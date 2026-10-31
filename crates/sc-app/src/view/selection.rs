@@ -288,7 +288,11 @@ fn contains(value: &str, text: &str, job: &Job) -> Result<bool, ViewError> {
     }
     Ok(false)
 }
-fn geometry(d: &Design, object: ObjectId, job: &Job) -> Result<ObjectGeometry, ViewError> {
+pub(super) fn geometry(
+    d: &Design,
+    object: ObjectId,
+    job: &Job,
+) -> Result<ObjectGeometry, ViewError> {
     charge(job)?;
     let reason = if object.kind != ObjectKind::Instance
         || matches!(*d.insts.master.get(object.raw), MasterRef::Module(_))

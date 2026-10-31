@@ -533,6 +533,7 @@ impl ResponseDecoder {
                 if v.data.object != q.object {
                     return Err(invalid("property object does not match request"));
                 }
+                check_geometry(&v.data.geometry)?;
                 check_count(v.data.properties.len(), q.limit, &self.limits)?;
                 for p in &v.data.properties {
                     match p {
@@ -757,11 +758,15 @@ fn check_selection(
         if let ObjectPath::Available { path } = &row.path {
             check_string(path, limits)?;
         }
-        if let ObjectGeometry::Available { bounds } = &row.geometry
-            && (bounds[0] > bounds[2] || bounds[1] > bounds[3])
-        {
-            return Err(invalid("selection geometry has inverted bounds"));
-        }
+        check_geometry(&row.geometry)?;
+    }
+    Ok(())
+}
+fn check_geometry(geometry: &ObjectGeometry) -> Result<(), ViewError> {
+    if let ObjectGeometry::Available { bounds } = geometry
+        && (bounds[0] > bounds[2] || bounds[1] > bounds[3])
+    {
+        return Err(invalid("selection geometry has inverted bounds"));
     }
     Ok(())
 }
@@ -782,6 +787,77 @@ pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
 #[cfg(test)]
 mod raw_owner_tests {
     use super::*;
+    #[test]
+    fn property_geometry_credit_covers_fixed_owner_and_lasts_through_last_clone() {
+        let limits = Limits::default();
+        let key = ViewKey {
+            session: crate::SessionId([4; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let object = crate::ObjectId {
+            kind: crate::ObjectKind::Instance,
+            raw: 0,
+        };
+        let request = Request::PropertiesQuery(crate::request::PropertiesQuery {
+            lease: crate::LeaseId(1),
+            key,
+            object,
+            limit: 1,
+            cursor: None,
+        });
+        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":key,"data":{"object":object,"geometry":{"availability":"available","bounds":[-50,20,90,70]},"properties":[{"property":"name","value":"source"}]},"truncated":true,"next":"cursor"}})).unwrap();
+        let allowance = payload.len() as u64 * 16 + 4096;
+        assert!(4096 >= crate::cache::encoded_owner_bytes::<QueryResult<PropertyPage>>());
+        let bytes = crate::frame::encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 2,
+                payload: payload.clone(),
+            },
+            &limits,
+        )
+        .unwrap();
+        let small = Budget::new(allowance - 1);
+        let mut decoder = ResponseDecoder::with_budget(limits.clone(), Arc::clone(&small));
+        decoder.expect(RequestId(2), &request).unwrap();
+        let error = decoder.feed(&bytes).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "client cache_bytes exhausted");
+        assert_eq!(small.used(), 0);
+        let budget = Budget::new(allowance);
+        for _ in 0..3 {
+            let mut decoder = ResponseDecoder::with_budget(limits.clone(), Arc::clone(&budget));
+            decoder.expect(RequestId(2), &request).unwrap();
+            let (_, result) = decoder.feed(&bytes).unwrap().pop().unwrap();
+            let ViewReply::Properties(page) = result.unwrap() else {
+                panic!("wrong property family");
+            };
+            assert_eq!(
+                page.data.geometry,
+                ObjectGeometry::Available {
+                    bounds: [-50, 20, 90, 70]
+                }
+            );
+            assert_eq!(budget.used(), allowance);
+            let held = page.clone();
+            drop(page);
+            drop(decoder);
+            assert_eq!(budget.used(), allowance);
+            assert_eq!(held.data.object, object);
+            drop(held);
+            assert_eq!(budget.used(), 0);
+        }
+        eprintln!(
+            "properties P={} allowance={} fixed_owner={} page_layout={}",
+            payload.len(),
+            allowance,
+            crate::cache::encoded_owner_bytes::<QueryResult<PropertyPage>>(),
+            std::mem::size_of::<PropertyPage>()
+        );
+    }
     fn observation_page() -> serde_json::Value {
         serde_json::json!({"session":crate::SessionId([4;16]),"after":0,"through":3,"first_sequence":2,"last_sequence":3,"dropped_before":1,
             "stream_state":"live","current":{"attempt":1,"step":"db.stats.s1","step_truncated":false,"state":"ok","progress":{"done":3,"total":10},"key":null,"readiness":"unavailable","publication":"detached"},

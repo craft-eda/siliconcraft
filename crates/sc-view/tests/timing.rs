@@ -203,10 +203,10 @@ fn client_rejects_hello_version_capability_and_limit_shape_mismatches() {
         let mut bad = base.clone();
         let (kind, detail) = match case {
             "version" => {
-                bad["version"]["minor"] = json!(3);
+                bad["version"]["minor"] = json!(4);
                 (
                     ErrorKind::IncompatibleProtocol,
-                    "version 1.3 is unsupported; expected 1.4",
+                    "version 1.4 is unsupported; expected 1.5",
                 )
             }
             "positive_analysis" => {

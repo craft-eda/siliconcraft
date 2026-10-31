@@ -31,12 +31,12 @@ mod observation_contract_tests {
             error.message,
             "limit exceeds the configured or protocol limit"
         );
-        assert_eq!(crate::request::Version::CURRENT.minor, 4);
-        let old = crate::request::Version { major: 1, minor: 3 }
+        assert_eq!(crate::request::Version::CURRENT.minor, 5);
+        let old = crate::request::Version { major: 1, minor: 4 }
             .validate(&limits)
             .unwrap_err();
         assert_eq!(old.kind, error::ErrorKind::IncompatibleProtocol);
-        assert_eq!(old.message, "version 1.3 is unsupported; expected 1.4");
+        assert_eq!(old.message, "version 1.4 is unsupported; expected 1.5");
         let header = crate::frame::FrameHeader {
             kind: crate::frame::FrameKind::Json,
             request_id: 1,

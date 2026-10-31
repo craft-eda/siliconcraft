@@ -109,7 +109,34 @@ fn instance_properties_are_paged_and_cursor_is_bound_to_full_view_and_object() {
     let available = budget.available_bytes();
     let first = properties::query(&catalog, &query, &limits, &job).unwrap();
     assert!(budget.available_bytes() < available);
+    let charged = available - budget.available_bytes();
+    let fixed =
+        std::mem::size_of::<sc_view::response::QueryResult<sc_view::response::PropertyPage>>();
+    assert_eq!(
+        charged,
+        fixed + 2 * std::mem::size_of::<Property>() + 7 * (2 + 4) + 2048
+    );
+    let remaining = budget.available_bytes();
+    let held = budget.reserve(remaining - (charged - 1)).unwrap();
+    let error = properties::query(&catalog, &query, &limits, &job).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.message, "view byte budget exhausted");
+    assert_eq!(budget.available_bytes(), charged - 1);
+    drop(held);
+    let held = budget.reserve(remaining - charged).unwrap();
+    let exact = properties::query(&catalog, &query, &limits, &job).unwrap();
+    assert_eq!(budget.available_bytes(), 0);
+    drop(exact);
+    drop(held);
+    assert_eq!(budget.available_bytes(), remaining);
+    eprintln!("property backend fixed={fixed} complete_reserve={charged}");
     assert_eq!(first.data.object, query.object);
+    assert_eq!(
+        first.data.geometry,
+        sc_view::response::ObjectGeometry::Unavailable {
+            reason: sc_view::response::GeometryUnavailable::AggregateUnavailable
+        }
+    );
     assert_eq!(
         first.data.properties,
         vec![
@@ -125,6 +152,7 @@ fn instance_properties_are_paged_and_cursor_is_bound_to_full_view_and_object() {
     next.cursor = first.next.clone();
     let second = properties::query(&catalog, &next, &limits, &job).unwrap();
     assert_eq!(second.data.object, query.object);
+    assert_eq!(second.data.geometry, first.data.geometry);
     assert_eq!(
         second.data.properties,
         vec![
@@ -136,6 +164,7 @@ fn instance_properties_are_paged_and_cursor_is_bound_to_full_view_and_object() {
     last.cursor = second.next.clone();
     let third = properties::query(&catalog, &last, &limits, &job).unwrap();
     assert_eq!(third.data.object, query.object);
+    assert_eq!(third.data.geometry, first.data.geometry);
     assert_eq!(
         third.data.properties,
         vec![Property::Status(sc_view::response::PropertyStatus::Fixed)]
@@ -183,6 +212,10 @@ fn instance_properties_are_paged_and_cursor_is_bound_to_full_view_and_object() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one source fixture checks unplaced rows, typed errors and independent refusal limits"
+)]
 fn deleted_instance_properties_report_error_and_unplaced_has_no_location() {
     use sc_app::view::properties;
     use sc_db::MasterRef;
@@ -254,6 +287,21 @@ fn deleted_instance_properties_report_error_and_unplaced_has_no_location() {
     assert_eq!(error.kind, ErrorKind::ResourceExhausted);
     assert!(error.message.contains("response"));
     assert_eq!(budget.available_bytes(), before);
+    for small in [
+        Limits {
+            frame_bytes: 64,
+            ..limits.clone()
+        },
+        Limits {
+            output_bytes_per_client: 64,
+            ..limits.clone()
+        },
+    ] {
+        let error = properties::query(&catalog, &query, &small, &job).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "property response exceeds byte limit");
+        assert_eq!(budget.available_bytes(), before);
+    }
     let budget = catalog.budget();
     let held = budget.reserve(budget.available_bytes()).unwrap();
     let error = properties::query(&catalog, &query, &limits, &job).unwrap_err();
@@ -273,6 +321,14 @@ fn deleted_instance_properties_report_error_and_unplaced_has_no_location() {
     let error = properties::query(&catalog, &query, &limits, &job).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidParams);
     assert!(error.message.contains("instance"));
+    query.object.raw = u32::MAX;
+    let error = properties::query(&catalog, &query, &limits, &job).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidParams);
+    assert_eq!(error.message, "instance is invalid or deleted");
+    query.object.kind = ObjectKind::Pin;
+    let error = properties::query(&catalog, &query, &limits, &job).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidParams);
+    assert_eq!(error.message, "object kind is not instance");
 }
 
 #[test]
@@ -282,6 +338,7 @@ fn deleted_instance_properties_report_error_and_unplaced_has_no_location() {
 )]
 fn library_master_identity_is_not_a_module_identity() {
     use sc_app::view::properties;
+    use sc_core::geom::Orient;
     use sc_core::id::{FootprintId, LibCellId, SiteId};
     use sc_db::{
         LibSet, LoadedLib, MasterRef,
@@ -361,6 +418,33 @@ fn library_master_identity_is_not_a_module_identity() {
     let unplaced = tx
         .add_inst("cell1", top, MasterRef::LibCell(LibCellId::new(0)))
         .unwrap();
+    let mut oriented = Vec::new();
+    for (index, orientation, bounds) in [
+        (0, Orient::N, [-50, 20, -45, 30]),
+        (1, Orient::S, [-50, 20, -45, 30]),
+        (2, Orient::E, [-50, 20, -40, 25]),
+        (3, Orient::W, [-50, 20, -40, 25]),
+        (4, Orient::FN, [-50, 20, -45, 30]),
+        (5, Orient::FS, [-50, 20, -45, 30]),
+        (6, Orient::FE, [-50, 20, -40, 25]),
+        (7, Orient::FW, [-50, 20, -40, 25]),
+    ] {
+        let placed = tx
+            .add_inst(
+                &format!("oriented{index}"),
+                top,
+                MasterRef::LibCell(LibCellId::new(0)),
+            )
+            .unwrap();
+        tx.place(
+            placed,
+            Point { x: -50, y: 20 },
+            orientation,
+            sc_db::PlaceStatus::Placed,
+        )
+        .unwrap();
+        oriented.push((placed, bounds));
+    }
     let _ = tx.commit("library");
     let limits = Limits::default();
     let (catalog, _publisher, lease, _view) = publish(&db, &limits, SessionId([3; 16]));
@@ -375,6 +459,53 @@ fn library_master_identity_is_not_a_module_identity() {
         cursor: None,
     };
     let result = properties::query(&catalog, &query, &limits, &Job::new(None)).unwrap();
+    assert_eq!(
+        result.data.geometry,
+        sc_view::response::ObjectGeometry::Available {
+            bounds: [13, 29, 23, 34]
+        }
+    );
+    for (placed, bounds) in oriented {
+        let mut paged = query.clone();
+        paged.object.raw = placed.raw();
+        paged.limit = 1;
+        let mut count = 0;
+        loop {
+            let page = properties::query(&catalog, &paged, &limits, &Job::new(None)).unwrap();
+            assert_eq!(page.data.object, paged.object);
+            assert_eq!(
+                page.data.geometry,
+                sc_view::response::ObjectGeometry::Available { bounds }
+            );
+            assert_eq!(page.data.properties.len(), 1);
+            count += 1;
+            if page.next.is_none() {
+                break;
+            }
+            paged.cursor.clone_from(&page.next);
+        }
+        assert_eq!(count, 5);
+    }
+    let mut unplaced_query = query.clone();
+    unplaced_query.object.raw = unplaced.raw();
+    let unplaced_page =
+        properties::query(&catalog, &unplaced_query, &limits, &Job::new(None)).unwrap();
+    assert_eq!(
+        unplaced_page.data.geometry,
+        sc_view::response::ObjectGeometry::Unavailable {
+            reason: sc_view::response::GeometryUnavailable::Unplaced
+        }
+    );
+    assert!(
+        !unplaced_page
+            .data
+            .properties
+            .iter()
+            .any(|property| matches!(
+                property,
+                Property::Location { .. } | Property::Orientation(_)
+            ))
+    );
     assert!(
         result
             .data

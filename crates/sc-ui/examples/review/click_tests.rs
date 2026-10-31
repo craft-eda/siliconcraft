@@ -118,6 +118,9 @@ fn click_completion_accepts_exact_scene_without_hierarchy_bounds() {
         data: PropertyPage {
             object: expected().object,
             properties: vec![Property::Name("independent".into())],
+            geometry: sc_view::response::ObjectGeometry::Available {
+                bounds: [10, 10, 90, 90],
+            },
         },
         truncated: false,
         next: None,
@@ -142,6 +145,9 @@ fn click_completion_waits_for_properties_with_or_without_prior_bounds() {
         data: PropertyPage {
             object: expected().object,
             properties: vec![Property::Name("independent".into())],
+            geometry: sc_view::response::ObjectGeometry::Available {
+                bounds: [10, 10, 90, 90],
+            },
         },
         truncated: false,
         next: None,
@@ -172,6 +178,9 @@ fn click_completion_rejects_wrong_completed_bounds_scene_and_incomplete_properti
         data: PropertyPage {
             object: expected().object,
             properties: vec![Property::Name("independent".into())],
+            geometry: sc_view::response::ObjectGeometry::Available {
+                bounds: [10, 10, 90, 90],
+            },
         },
         truncated: false,
         next: None,
@@ -298,6 +307,9 @@ fn maintained_click_input_reaches_real_canvas_on_release_with_both_pin_categorie
     let page = PropertyPage {
         object: expected().object,
         properties: vec![Property::Name("independent".into())],
+        geometry: sc_view::response::ObjectGeometry::Available {
+            bounds: [10, 10, 90, 90],
+        },
     };
     verify_selection(expected(), &[actual.picked.unwrap()], key(), &page).unwrap();
 }
@@ -347,6 +359,9 @@ fn click_selection_rejects_wrong_kind_raw_id_full_key_and_property_owner() {
     let page = PropertyPage {
         object: expected().object,
         properties: vec![],
+        geometry: sc_view::response::ObjectGeometry::Available {
+            bounds: [10, 10, 90, 90],
+        },
     };
     for wrong in [
         ObjectRef {

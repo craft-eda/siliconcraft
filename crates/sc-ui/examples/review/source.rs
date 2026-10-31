@@ -435,6 +435,9 @@ mod tests {
                 raw: 4,
             },
             properties: vec![Property::Name("source".into())],
+            geometry: sc_view::response::ObjectGeometry::Available {
+                bounds: [0, 0, 10, 10],
+            },
         };
         verify_properties(&expected, &expected).unwrap();
         let mut wrong = expected.clone();

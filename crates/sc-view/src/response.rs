@@ -334,6 +334,7 @@ pub enum Property {
 #[serde(deny_unknown_fields)]
 pub struct PropertyPage {
     pub object: ObjectId,
+    pub geometry: ObjectGeometry,
     pub properties: Vec<Property>,
 }
 

@@ -367,6 +367,16 @@ fn expected_instance(d: &Design, raw: u32) -> Result<(PropertyPage, Option<[i32;
                 kind: ObjectKind::Instance,
                 raw,
             },
+            geometry: bounds.map_or(
+                sc_view::response::ObjectGeometry::Unavailable {
+                    reason: if size.is_none() {
+                        sc_view::response::GeometryUnavailable::AggregateUnavailable
+                    } else {
+                        sc_view::response::GeometryUnavailable::Unplaced
+                    },
+                },
+                |bounds| sc_view::response::ObjectGeometry::Available { bounds },
+            ),
             properties,
         },
         bounds,
@@ -499,6 +509,7 @@ fn properties(
         cursor: None,
     };
     let mut properties = Vec::new();
+    let mut geometry = None;
     loop {
         let ViewReply::Properties(page) =
             query(client, display, &Request::PropertiesQuery(request.clone()))?
@@ -506,6 +517,10 @@ fn properties(
             bail!("expected properties reply");
         };
         same("object", &object, &page.data.object)?;
+        if let Some(previous) = geometry {
+            same("properties.geometry", &previous, &page.data.geometry)?;
+        }
+        geometry = Some(page.data.geometry);
         properties.extend(page.data.properties.clone());
         same(
             "properties.truncated",
@@ -520,7 +535,11 @@ fn properties(
         }
         request.cursor.clone_from(&page.next);
     }
-    Ok(PropertyPage { object, properties })
+    Ok(PropertyPage {
+        object,
+        geometry: geometry.context("properties geometry missing")?,
+        properties,
+    })
 }
 fn inspect_selected(
     client: &mut Client,
@@ -1509,6 +1528,9 @@ mod tests {
             object: ObjectId {
                 kind: ObjectKind::Instance,
                 raw: 0,
+            },
+            geometry: sc_view::response::ObjectGeometry::Unavailable {
+                reason: sc_view::response::GeometryUnavailable::AggregateUnavailable,
             },
             properties: vec![
                 Property::Name(d.names.get(d.insts.name.get(0).raw()).to_string()),

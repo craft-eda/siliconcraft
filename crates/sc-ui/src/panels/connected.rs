@@ -404,11 +404,7 @@ fn properties(ui: &mut egui::Ui, session: &mut Session) {
         {
             fit = true;
         }
-        if session.inspection.full_bounds.is_none() {
-            ui.weak(
-                "Full geometry unavailable. Search or browse this object to retrieve its bounds.",
-            );
-        }
+        geometry_status(ui, &session.inspection);
         if let Some(bounds) = session.inspection.full_bounds {
             ui.monospace(format!(
                 "Bounds · DBU\n{}, {}\n{}, {}",
@@ -431,6 +427,20 @@ fn properties(ui: &mut egui::Ui, session: &mut Session) {
     }
 }
 
+fn geometry_status(ui: &mut egui::Ui, inspection: &crate::inspection::Inspection) {
+    if inspection.full_bounds.is_some() {
+        return;
+    }
+    if let Some(sc_view::response::ObjectGeometry::Unavailable { reason }) =
+        inspection.selected_geometry()
+    {
+        ui.weak(format!("Full geometry unavailable: {reason:?}"));
+    } else if inspection.need_properties || inspection.property_request.is_some() {
+        ui.weak("Loading full geometry…");
+    } else {
+        ui.weak("Full geometry unavailable.");
+    }
+}
 fn net_properties(ui: &mut egui::Ui, session: &mut Session) {
     ui.label("Net endpoints");
     ui.weak("Direction and driver role are unavailable in this view.");

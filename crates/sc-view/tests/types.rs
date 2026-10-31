@@ -15,7 +15,7 @@ fn timing_requires_explicit_report_and_protocol_12() {
     );
     let error = decode_params::<Hello>(r#"{"version":{"major":1,"minor":1}}"#).unwrap_err();
     assert_eq!(error.kind, ErrorKind::IncompatibleProtocol);
-    assert!(error.message.contains("expected 1.4"));
+    assert!(error.message.contains("expected 1.5"));
 }
 
 #[test]
@@ -274,10 +274,10 @@ fn page_limit_is_required_and_bounded() -> Result<(), Box<dyn std::error::Error>
 // Unknown methods and version negotiation must remain distinguishable.
 #[test]
 fn version_and_request_tags_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
-    let hello = decode_params::<Hello>(r#"{"version":{"major":1,"minor":4}}"#)?;
+    let hello = decode_params::<Hello>(r#"{"version":{"major":1,"minor":5}}"#)?;
     assert_eq!(hello.version.major, 1);
     invalid::<Hello>(
-        &json!({"version":{"major":1,"minor":4},"guess":true}),
+        &json!({"version":{"major":1,"minor":5},"guess":true}),
         "guess",
     );
     let error = decode_params::<Hello>(r#"{"version":{"major":2,"minor":0}}"#).unwrap_err();

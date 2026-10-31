@@ -415,10 +415,28 @@ latency requirement would change the current full-label rendering choice.
 
 Canvas, hierarchy and search share complete ObjectRef selection. Properties
 display returned name, master, location, orientation and status fields. Paged
-results retain truncation and continuation controls. Fit selected requires the
-same-key SelectionObject's full geometry; a clipped tile rectangle is insufficient.
-Unplaced objects remain inspectable without invented geometry. The canvas and
-properties use DBU because the wire does not carry verified unit metadata.
+results retain truncation and continuation controls. A single canvas-selected
+Instance uses required full `ObjectGeometry` from its existing charged properties
+reply. The complete key, raw object, current request, connection and display must
+match before it can change fitting. Accepted properties refresh bounds without
+another query or retained geometry page. A matching retained endpoint keeps its
+exact geometry. Without matching properties, the current same-key
+`SelectionObject` row remains a source of full bounds. Clipped tile rectangles
+never supply fitting bounds. Explicit unavailable properties override older row
+bounds and display their actual reason. Unplaced objects remain inspectable
+without invented geometry; module-instance aggregate bounds are unavailable.
+Multiple selections have no Fit selected target. The canvas and properties use
+DBU because the wire does not carry verified unit metadata.
+
+The source-session canvas regression clicks Instance 0 in a clipped
+`[500,100,510,110]` record with no matching browse row. The correlated property
+reply supplies independent source bounds `[460,0,1840,2720]`; activating the
+actual Fit selected button centers on `[1150,1360]`, with both full corners
+inside the existing viewport margin. Removing property-triggered bounds refresh
+fails this regression. This supports reusing the current PropertiesQuery and
+ObjectGeometry instead of another lookup or cache. Existing serde types suffice;
+no new crate is needed. New selectable kinds or multi-object fitting would
+require their own exact source geometry and bounded ownership contract.
 
 Selecting one net requests a bounded `NetPage` through the displayed key and
 lease. The Properties panel shows each endpoint's name, bit, logical identity,

@@ -16,9 +16,9 @@ The frame payload has a hard 8 MiB limit. Resolved configuration can set lower f
 
 ## Local stream server
 
-JSON protocol 1.4 requires a timing capability, resolved limits and a fixed Session status in Hello, and a final metrics array in every available command report. Peers with another JSON version, including 1.3, fail explicitly with IncompatibleProtocol. The independent frame and binary tile encodings remain version 1.0.
+JSON protocol 1.5 requires a timing capability, resolved limits and a fixed Session status in Hello, a final metrics array in every available command report, and required ObjectGeometry on every PropertyPage. Peers with another JSON version, including 1.4, fail explicitly with IncompatibleProtocol. The independent frame and binary tile encodings remain version 1.0.
 
-Each connection starts with `hello` and explicit protocol version 1.4. Requests require `jsonrpc:"2.0"`, a method string, an increasing nonzero canonical decimal-string ID matching the header, and object parameters when present. Unknown or duplicate envelope fields are invalid. These restrictions, omission of positional parameters, and rejection of batches are the application profile. JSON-RPC defines notification silence; this service closes client notifications without executing them or replying. Error objects carry the numeric code, bounded message and typed `ViewError` data, preserving its kind, session, key and retry details. An invalid ID gives an uncorrelated `InvalidRequest`; detectable IDs remain correlated. A complete trustworthy frame with malformed JSON or a bad request does not consume the next frame. Unknown framing, unsupported client binary frames, truncated EOF and invalid advertised lengths close that connection.
+Each connection starts with `hello` and explicit protocol version 1.5. Requests require `jsonrpc:"2.0"`, a method string, an increasing nonzero canonical decimal-string ID matching the header, and object parameters when present. Unknown or duplicate envelope fields are invalid. These restrictions, omission of positional parameters, and rejection of batches are the application profile. JSON-RPC defines notification silence; this service closes client notifications without executing them or replying. Error objects carry the numeric code, bounded message and typed `ViewError` data, preserving its kind, session, key and retry details. An invalid ID gives an uncorrelated `InvalidRequest`; detectable IDs remain correlated. A complete trustworthy frame with malformed JSON or a bad request does not consume the next frame. Unknown framing, unsupported client binary frames, truncated EOF and invalid advertised lengths close that connection.
 
 The server dispatches geometry, instance properties, hierarchy, search and joined-net inspection through their catalog query APIs. Tiles produce a JSON `QueryResult<TileMetadata>` followed by the canonical binary tile in one admitted output item, with matching request ID, full key and tile ID. An optional serialized Session owner executes `command_request`; explicit no-writer constructors return `ReadOnly`. Checkpoint mode permits registered Query commands and refuses Mutation commands before output access. Whole-command undo and redo return `ReadOnly` in checkpoint mode, `Busy` during live execution and otherwise `Unavailable`. Frozen history and subscription return `Unavailable`; an unknown method returns `MethodNotFound`.
 
@@ -73,6 +73,37 @@ Session and checkpoint publications freeze complete lightweight current-step jou
 Frozen metadata belongs to the exact publication and lease. An unchanged pass-through step can retain the same full `ViewKey` while `start_step` clears its current-step journal. Two clients can therefore hold identical keys with different correct frozen histories. Reading one lease never consults another publication or mutable database history. The in-process representation exposes borrowed metadata; metadata-free low-level publications report `NotCaptured`, distinct from a captured empty history. Wire history remains `Unavailable`. [Persistent checked sessions](/design/tools-and-ui/persistent-sessions/) own accepted replay and command recovery. Live GUI swaps remain unavailable.
 
 Query allocations reserve credit from the same byte counter as publication before allocating. A reservation stays with its result until that result is destroyed. Each instance property request resolves its lease and complete key through the catalog and uses that catalog's budget. A request that has acquired a view may finish after its lease expires; a subsequent request must resolve a live lease again. Instance property pages carry typed values in a stable order; a continuation cursor binds the complete view key, lease, object and page limit. Unplaced instances have no location or orientation property. Library cell and module masters use separate identity namespaces. A missing master or library gives an unavailable error, and a deleted or invalid instance gives an invalid-parameters error.
+
+Every property page includes required `geometry: ObjectGeometry`, independent of
+the property count and continuation. After validating the live Instance, the
+backend reuses selection's metered source projection and the scene's checked
+library-cell size/orientation transform. It returns exact source DBU bounds or
+the existing explicit unavailability reason. Module-instance aggregate geometry
+is unavailable. Missing-library/master property lookup still returns an error.
+The decoder rejects absent, null or unknown geometry and inverted bounds, and
+checks exact response key and object before releasing a charged handle. The
+existing serde types and PropertiesQuery supply this bounded single-object
+response without a new crate, query or name lookup. A different object scope or
+source representation would require revisiting this choice.
+
+Property admission includes the complete fixed QueryResult/PropertyPage layout,
+property vector backing, retained strings and the existing escaped envelope and
+cursor bound. The server counts the complete serialized JSON response and frame
+before admitting overlapping encoded output. The client retains the existing
+16P+4096 typed-response allowance, including the enlarged fixed page owner;
+credit lasts through the last ReplyHandle clone. Eight asymmetric 5×10 master
+placements cover all orientations on five limit1 pages each: upright/reflected
+bounds are `[-50,20,-45,30]`, and sideways/reflected bounds are
+`[-50,20,-40,25]`. These expectations use source coordinates without TileQuery.
+
+On the supported Apple layout, PropertyPage occupies56 bytes and the immutable
+client QueryResult owner, credit and Arc headers occupy216 bytes. A334-byte
+property response retains9440 bytes under the existing client allowance. A
+complete empty-property response with source bounds uses295 JSON bytes and319
+framed bytes. Exact admission succeeds; one byte less refuses before allocating
+output. Client credit survives decoder destruction and the last shared clone,
+and repeated handle lifetimes refund all credit. These bounds describe named
+response owners, excluding allocator rounding and whole-process memory.
 
 The bounded `crossbeam-channel` crate is maintained, offers nonblocking bounded sends, and its 0.5.17 release is MIT or Apache-2.0 licensed [@crossbeam-channel]. A channel alone returns an owned value when a send fails and therefore does not guarantee worker-side destruction. Fixed slots using standard synchronization provide the required ownership boundary without adding a dependency. Reconsider this choice if a maintained abstraction provides a pre-reserved slot with the same destruction and accounting guarantees.
 

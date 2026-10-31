@@ -300,3 +300,200 @@ fn absent_die_with_nonempty_truncated_geometry_does_not_infer_design_fit() {
     );
     assert!(session.status.contains("Fit design unavailable"));
 }
+
+#[test]
+#[ignore = "requires explicit SC_UI_FIT_CHECKPOINT source20 and matching SC_UI_FIT_SC"]
+#[allow(
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "one real source session exercises raw canvas selection, correlated properties and Fit activation"
+)]
+fn source_canvas_click_fits_exact_property_geometry_without_browse_row() {
+    use egui::{Event, Modifiers, PointerButton};
+    use sc_view::{ObjectId, ObjectKind, response::ObjectGeometry};
+    use std::time::{Duration, Instant};
+    let input = |name| {
+        std::env::var_os(name)
+            .unwrap_or_else(|| panic!("explicit {name} required"))
+            .into()
+    };
+    crate::with_local_shutdown(|workers| {
+        let mut session = Session::open_tracked(
+            input("SC_UI_FIT_CHECKPOINT"),
+            Some(input("SC_UI_FIT_SC")),
+            &workers,
+        )
+        .unwrap();
+        let await_page = |session: &mut Session, properties: bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                session.poll();
+                if session.ready() && (!properties || session.inspection.properties.is_some()) {
+                    break;
+                }
+                assert!(!session.disconnected, "{}", session.status);
+                assert!(
+                    Instant::now() < deadline,
+                    "source fit timeout: {}",
+                    session.status
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        await_page(&mut session, false);
+        let key = session.displayed_key().unwrap();
+        let object = ObjectId {
+            kind: ObjectKind::Instance,
+            raw: 0,
+        };
+        let full = [460, 0, 1840, 2720];
+        let clipped = [500, 100, 510, 110];
+        session.scene = Some(
+            sc_render::Scene::from_tile(
+                key,
+                crate::session::test_support::decode_for(
+                    key,
+                    vec![sc_view::tile::TileRecord {
+                        layer: LayerKind::Instances,
+                        object: Some(object),
+                        coordinates: clipped,
+                        value: sc_view::tile::RecordValue::Rectangle,
+                    }],
+                    false,
+                ),
+            )
+            .unwrap(),
+        );
+        session.inspection.rows = None;
+        assert_eq!(session.inspection.selected, []);
+        assert!(session.inspection.full_bounds.is_none());
+        let ctx = egui::Context::default();
+        let frame = |session: &mut Session, events, panel| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if panel {
+                        properties(ui, session);
+                    } else {
+                        canvas(ui, session, crate::app::Tool::Select, 0.0);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut session, vec![], false).drop_without_applying_deltas();
+        // Zoom to make the clipped record a deliberate, unambiguous click target.
+        session.viewport.fit(
+            sc_render::Rect {
+                x: 400.0,
+                y: 0.0,
+                width: 200.0,
+                height: 200.0,
+            },
+            session.canvas.unwrap(),
+        );
+        let point = session.viewport.world_to_screen([505.0, 105.0]);
+        assert_eq!(
+            session.scene.as_ref().unwrap().records()[0].coordinates,
+            clipped
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut session,
+                vec![
+                    Event::PointerMoved(point),
+                    Event::PointerButton {
+                        pos: point,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                false,
+            )
+            .drop_without_applying_deltas();
+            if pressed {
+                assert_eq!(session.inspection.selected, []);
+            }
+        }
+        assert_eq!(session.inspection.selected, [ObjectRef { key, object }]);
+        assert!(
+            session.inspection.full_bounds.is_none(),
+            "a clipped tile supplied fitting bounds before properties"
+        );
+        await_page(&mut session, true);
+        let page = session.inspection.properties.as_ref().unwrap();
+        assert_eq!(page.key, key);
+        assert_eq!(page.data.object, object);
+        assert_eq!(
+            page.data.geometry,
+            ObjectGeometry::Available { bounds: full }
+        );
+        assert!(
+            !session
+                .inspection
+                .rows
+                .as_ref()
+                .is_some_and(|rows| rows.data.iter().any(|row| row.object == object))
+        );
+        assert_eq!(session.inspection.full_bounds, Some(full));
+        let output = frame(&mut session, vec![], true);
+        let fit = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "Fit selected" => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                _ => None,
+            })
+            .expect("Fit selected button missing");
+        output.drop_without_applying_deltas();
+        for pressed in [true, false] {
+            frame(
+                &mut session,
+                vec![
+                    Event::PointerMoved(fit),
+                    Event::PointerButton {
+                        pos: fit,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                true,
+            )
+            .drop_without_applying_deltas();
+        }
+        assert!(
+            session.fit_pending,
+            "Fit selected was disabled or did not activate"
+        );
+        frame(&mut session, vec![], false).drop_without_applying_deltas();
+        let canvas = session.canvas.unwrap();
+        let center = session.viewport.screen_to_world(canvas.center());
+        assert!(
+            (center[0] - 1150.0).abs() < 0.001 && (center[1] - 1360.0).abs() < 0.001,
+            "fitted clipped bounds: {center:?}"
+        );
+        for corner in [[460.0, 0.0], [1840.0, 2720.0]] {
+            assert!(
+                canvas
+                    .shrink(1.0)
+                    .contains(session.viewport.world_to_screen(corner)),
+                "full source corner outside fitted canvas: {corner:?}"
+            );
+        }
+        eprintln!(
+            "source fit key={key:?} object={object:?} clipped={clipped:?} full={full:?} center={center:?}"
+        );
+    });
+}

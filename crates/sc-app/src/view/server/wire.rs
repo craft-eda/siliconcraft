@@ -612,3 +612,128 @@ mod command_receipt_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod property_output_tests {
+    use super::*;
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one production encoder/decoder fixture checks exact and one-byte-short output ownership"
+    )]
+    fn complete_property_geometry_output_is_counted_before_admission_and_round_trips() {
+        use crate::view::{SystemClock, ViewCatalog, ViewConfig};
+        use sc_view::{
+            LeaseId, ObjectId, ObjectKind, RequestId, SessionId, ViewKey,
+            client::{ResponseDecoder, ViewReply},
+            request::{PropertiesQuery, Request},
+            response::{ObjectGeometry, PropertyPage, QueryResult},
+        };
+        use std::time::Duration;
+        let limits = Limits::default();
+        let (catalog, _publisher) = ViewCatalog::new(
+            &limits,
+            ViewConfig {
+                handoff_slots: 2,
+                anchors: 4,
+                poll_interval: Duration::from_millis(1),
+            },
+            Arc::new(SystemClock::default()),
+        )
+        .unwrap();
+        let server = super::super::ReadOnlyServer::new(
+            Arc::new(catalog),
+            SessionId([3; 16]),
+            limits.clone(),
+            super::super::ServerConfig {
+                poll_interval: Duration::from_millis(1),
+                cancel_requests: 1,
+            },
+        )
+        .unwrap();
+        let shared = &server.shared;
+        let target = Context {
+            budget: output::Budget::new(shared).unwrap(),
+            control: false,
+            deadline: None,
+        };
+        let key = ViewKey {
+            session: SessionId([3; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let object = ObjectId {
+            kind: ObjectKind::Instance,
+            raw: 0,
+        };
+        let page = QueryResult {
+            key,
+            data: PropertyPage {
+                object,
+                geometry: ObjectGeometry::Available {
+                    bounds: [-50, 20, 90, 70],
+                },
+                properties: vec![],
+            },
+            truncated: false,
+            next: None,
+        };
+        let encoded = success(shared, &target, 2, &page, None).unwrap();
+        let total = encoded.bytes.len();
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder
+            .expect(
+                RequestId(2),
+                &Request::PropertiesQuery(PropertiesQuery {
+                    lease: LeaseId(1),
+                    key,
+                    object,
+                    limit: 1,
+                    cursor: None,
+                }),
+            )
+            .unwrap();
+        let ViewReply::Properties(reply) = decoder
+            .feed(&encoded.bytes)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .1
+            .unwrap()
+        else {
+            panic!("wrong output family");
+        };
+        assert_eq!(*reply, page);
+        drop(encoded);
+        let available = shared.catalog.budget().available_bytes();
+        let normal = usize::try_from(limits.output_bytes_per_client).unwrap()
+            - output::control_bytes(&limits, 1).unwrap();
+        let held = target
+            .budget
+            .claim(shared, normal - total + 1, false)
+            .unwrap();
+        let before = shared.catalog.budget().available_bytes();
+        let error = success(shared, &target, 2, &page, None)
+            .err()
+            .expect("one-byte-short output admitted a property response");
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "per-client output byte limit reached");
+        assert_eq!(shared.catalog.budget().available_bytes(), before);
+        drop(held);
+        assert_eq!(shared.catalog.budget().available_bytes(), available);
+        let held = target.budget.claim(shared, normal - total, false).unwrap();
+        let exact = success(shared, &target, 2, &page, None).unwrap();
+        assert_eq!(exact.bytes.len(), total);
+        drop(exact);
+        drop(held);
+        assert_eq!(shared.catalog.budget().available_bytes(), available);
+        eprintln!(
+            "complete property output frame={total} JSON={}",
+            total - HEADER_BYTES
+        );
+        drop(target);
+        server.join().unwrap();
+    }
+}

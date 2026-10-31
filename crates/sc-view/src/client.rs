@@ -1982,6 +1982,9 @@ mod tests {
                         raw: 11,
                     },
                     properties: vec![Property::Name("source".into())],
+                    geometry: crate::response::ObjectGeometry::Available {
+                        bounds: [-50, 20, 90, 70],
+                    },
                 },
                 truncated: false,
                 next: None,
@@ -2829,7 +2832,7 @@ mod worker_tests {
         respond(
             peer,
             id.0,
-            &serde_json::json!({"key":lease.key,"data":{"object":{"kind":"instance","raw":0},"properties":[{"property":"name","value":name}]},"truncated":false,"next":null}),
+            &serde_json::json!({"key":lease.key,"data":{"object":{"kind":"instance","raw":0},"geometry":{"availability":"available","bounds":[-50,20,90,70]},"properties":[{"property":"name","value":name}]},"truncated":false,"next":null}),
         );
     }
     #[test]
@@ -3810,6 +3813,9 @@ mod worker_tests {
                         raw: 0,
                     },
                     properties: vec![],
+                    geometry: crate::response::ObjectGeometry::Available {
+                        bounds: [-50, 20, 90, 70],
+                    },
                 },
                 truncated: false,
                 next: None,

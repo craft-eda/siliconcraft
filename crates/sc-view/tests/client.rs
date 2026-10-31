@@ -19,6 +19,94 @@ fn key() -> ViewKey {
         revision: 0,
     }
 }
+
+#[test]
+fn properties_reject_wrong_identity_and_inverted_source_bounds() {
+    use sc_view::{ObjectId, ObjectKind, request::PropertiesQuery};
+    let object = ObjectId {
+        kind: ObjectKind::Instance,
+        raw: 0,
+    };
+    let request = Request::PropertiesQuery(PropertiesQuery {
+        lease: LeaseId(1),
+        key: key(),
+        object,
+        limit: 1,
+        cursor: None,
+    });
+    let base = serde_json::json!({"key":key(),"data":{"object":object,"geometry":{"availability":"available","bounds":[-50,20,90,70]},"properties":[]},"truncated":false,"next":null});
+    for case in 0..10 {
+        let mut result = base.clone();
+        let detail = match case {
+            0 => {
+                result["data"]["object"]["raw"] = serde_json::json!(1);
+                "property object does not match request"
+            }
+            1 => {
+                result["data"]["object"]["kind"] = serde_json::json!("pin");
+                "property object does not match request"
+            }
+            2 => {
+                result["key"]["session"] = serde_json::json!(SessionId([9; 16]));
+                "response key does not match request"
+            }
+            3 => {
+                result["key"]["design"] = serde_json::json!(8);
+                "response key does not match request"
+            }
+            4 => {
+                result["key"]["generation"] = serde_json::json!(3);
+                "response key does not match request"
+            }
+            5 => {
+                result["key"]["epoch"] = serde_json::json!(10);
+                "response key does not match request"
+            }
+            6 => {
+                result["key"]["revision"] = serde_json::json!(1);
+                "response key does not match request"
+            }
+            7 => {
+                result["data"]["geometry"]["bounds"] = serde_json::json!([90, 20, -50, 70]);
+                "selection geometry has inverted bounds"
+            }
+            8 => {
+                result["data"]["geometry"]["bounds"] = serde_json::json!([-50, 70, 90, 20]);
+                "selection geometry has inverted bounds"
+            }
+            _ => {
+                result["data"]["properties"] = serde_json::json!([{"property":"status","value":"placed"},{"property":"status","value":"fixed"}]);
+                "response page exceeds requested limit"
+            }
+        };
+        let limits = Limits::default();
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder.expect(RequestId(2), &request).unwrap();
+        let bytes = encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 2,
+                payload: serde_json::to_vec(
+                    &serde_json::json!({"jsonrpc":"2.0","id":"2","result":result}),
+                )
+                .unwrap(),
+            },
+            &limits,
+        )
+        .unwrap();
+        let error = decoder.feed(&bytes).unwrap_err();
+        assert_eq!(
+            error.kind,
+            if case == 9 {
+                ErrorKind::ResourceExhausted
+            } else {
+                ErrorKind::InvalidRequest
+            },
+            "case {case}: {error:?}"
+        );
+        assert_eq!(error.message, detail, "case {case}");
+    }
+}
 fn query() -> Request {
     Request::TileQuery(TileQuery {
         lease: LeaseId(1),

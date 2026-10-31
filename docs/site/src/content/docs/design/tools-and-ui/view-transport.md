@@ -21,7 +21,7 @@ Controlled socket tests fill a stream until writes would block, check exact cred
 
 ## Discovery ownership
 
-Discovery schema 1 is a JSON object with exactly `schema`, `protocol`, `session`, `socket` and `pid`. Application protocol is `{"major":1,"minor":4}`; fixed framing remains 1.0. Session is the protocol's 32 lowercase hexadecimal identity. Socket is exactly the relative string `session.sock`. PID explains a session to a person and supplies no liveness or ownership authority. Reads stop at 4,097 bytes and reject records above the 4,096-byte cap. Unknown fields, versions and socket paths fail explicitly.
+Discovery schema 1 is a JSON object with exactly `schema`, `protocol`, `session`, `socket` and `pid`. Application protocol is `{"major":1,"minor":5}`; fixed framing remains 1.0. Session is the protocol's 32 lowercase hexadecimal identity. Socket is exactly the relative string `session.sock`. PID explains a session to a person and supplies no liveness or ownership authority. Reads stop at 4,097 bytes and reject records above the 4,096-byte cap. Unknown fields, versions and socket paths fail explicitly.
 
 ## Session observations
 

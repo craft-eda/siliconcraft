@@ -167,7 +167,12 @@ fn output_bytes(
         .and_then(|n| n.checked_mul(7))
         .and_then(|n| n.checked_add(2048))
         .ok_or_else(|| err(ErrorKind::ResourceExhausted, "property size overflow"))?;
-    if strings as u64 > limits.json_bytes.min(limits.output_bytes_per_client) {
+    if strings as u64
+        > limits
+            .json_bytes
+            .min(limits.output_bytes_per_client)
+            .min(limits.frame_bytes)
+    {
         return Err(err(
             ErrorKind::ResourceExhausted,
             "property response exceeds byte limit",
@@ -175,6 +180,7 @@ fn output_bytes(
     }
     std::mem::size_of::<Property>()
         .checked_mul(count)
+        .and_then(|n| n.checked_add(std::mem::size_of::<QueryResult<PropertyPage>>()))
         .and_then(|n| n.checked_add(strings))
         .ok_or_else(|| err(ErrorKind::ResourceExhausted, "property size overflow"))
 }
@@ -240,6 +246,7 @@ fn project(
     }
     let name: &str = d.names.get(d.insts.name.get(id).raw());
     let (master_name, master_raw, library) = master(d, id, job)?;
+    let geometry = super::selection::geometry(d, q.object, job)?;
     if name.len() as u64 > limits.string_bytes || master_name.len() as u64 > limits.string_bytes {
         return Err(err(
             ErrorKind::ResourceExhausted,
@@ -303,6 +310,7 @@ fn project(
             key: q.key,
             data: PropertyPage {
                 object: q.object,
+                geometry,
                 properties: data,
             },
             truncated: end < count,
@@ -310,4 +318,64 @@ fn project(
         },
         _credit: credit,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_library_and_master_remain_property_lookup_errors() {
+        let mut db = sc_db::Db::new();
+        let mut tx = db.begin();
+        let top = tx.add_module("top");
+        let master_module = tx.add_module("master");
+        let inst = tx
+            .add_inst("inst", top, MasterRef::Module(master_module))
+            .unwrap();
+        let _ = tx.commit("fixture");
+        let mut d = db.snapshot().design.clone();
+        d.insts.master.set(
+            inst.raw(),
+            MasterRef::LibCell(sc_core::id::LibCellId::new(0)),
+        );
+        let error = master(&d, inst.raw(), &Job::new(None)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.message, "instance library unavailable");
+        d.libs = Some(std::sync::Arc::new(sc_db::LibSet {
+            corner: "missing".into(),
+            libs: vec![],
+        }));
+        let error = master(&d, inst.raw(), &Job::new(None)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert_eq!(error.message, "instance master unavailable");
+        assert_eq!(
+            super::super::selection::geometry(
+                &d,
+                sc_view::ObjectId {
+                    kind: ObjectKind::Instance,
+                    raw: inst.raw()
+                },
+                &Job::new(None)
+            )
+            .unwrap(),
+            sc_view::response::ObjectGeometry::Unavailable {
+                reason: sc_view::response::GeometryUnavailable::Unplaced
+            }
+        );
+        d.insts.status.set(inst.raw(), PlaceStatus::Placed);
+        assert_eq!(
+            super::super::selection::geometry(
+                &d,
+                sc_view::ObjectId {
+                    kind: ObjectKind::Instance,
+                    raw: inst.raw()
+                },
+                &Job::new(None)
+            )
+            .unwrap(),
+            sc_view::response::ObjectGeometry::Unavailable {
+                reason: sc_view::response::GeometryUnavailable::MissingMaster
+            }
+        );
+    }
 }

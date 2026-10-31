@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod console_tests;
 #[cfg(test)]
+mod fit_tests;
+#[cfg(test)]
 mod observation_tests;
 #[cfg(test)]
 mod tests {
@@ -727,6 +729,13 @@ pub(crate) mod test_support {
         records: Vec<sc_view::tile::TileRecord>,
         truncated: bool,
     ) -> sc_view::cache::ReplyHandle<sc_view::client::TileReply> {
+        decode_for(key(), records, truncated)
+    }
+    pub fn decode_for(
+        key: sc_view::ViewKey,
+        records: Vec<sc_view::tile::TileRecord>,
+        truncated: bool,
+    ) -> sc_view::cache::ReplyHandle<sc_view::client::TileReply> {
         use sc_view::{
             client::ResponseDecoder,
             frame::{Frame, FrameKind, encode_frame},
@@ -740,7 +749,7 @@ pub(crate) mod test_support {
                 RequestId(1),
                 &Request::TileQuery(TileQuery {
                     lease: sc_view::LeaseId(1),
-                    key: key(),
+                    key,
                     rect: domain(),
                     lod: 3,
                     layers: LAYERS.to_vec(),
@@ -749,7 +758,7 @@ pub(crate) mod test_support {
             )
             .unwrap();
         let meta = QueryResult {
-            key: key(),
+            key,
             data: TileMetadata {
                 tile_id: 1,
                 unavailable_layers: vec![],
@@ -779,7 +788,7 @@ pub(crate) mod test_support {
             "metadata alone must not be displayable"
         );
         let tile = Tile {
-            key: key(),
+            key,
             tile_id: 1,
             lod: 3,
             records,
@@ -1168,9 +1177,9 @@ impl Session {
             }
             return;
         }
-        // The inspection panel owns its one net page. Release the completed
+        // Inspection owns its charged pages. Release the completed
         // cache clone even when this reply is stale or no longer selected.
-        if matches!(reply, ViewReply::Net(_))
+        if matches!(reply, ViewReply::Net(_) | ViewReply::Properties(_))
             && let Some(client) = self.client.as_mut()
         {
             client.release_completed(id);
@@ -1200,6 +1209,7 @@ impl Session {
             {
                 self.inspection.property_request = None;
                 self.inspection.properties = Some(page);
+                self.inspection.refresh_bounds();
             }
             ViewReply::Net(page) => {
                 self.inspection.accept_net(id, page);

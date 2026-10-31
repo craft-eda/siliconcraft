@@ -161,6 +161,158 @@ mod tests {
         assert!(inspection.overlay().is_none());
         assert!(inspection.full_bounds.is_none());
     }
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one decoded source fixture proves property precedence, explicit unavailability and full selection identity"
+    )]
+    fn properties_geometry_is_exactly_scoped_authoritative_and_single_selection_only() {
+        use sc_view::{
+            LeaseId,
+            client::{ResponseDecoder, ViewReply},
+            frame::{Frame, FrameKind, encode_frame},
+            limits::Limits,
+            request::{PropertiesQuery, Request, SearchQuery},
+            response::{GeometryUnavailable, ObjectPath, SelectionObject},
+        };
+        let object = ObjectId {
+            kind: ObjectKind::Instance,
+            raw: 0,
+        };
+        let selected = ObjectRef {
+            key: key(1),
+            object,
+        };
+        let decode = |request, key, data| {
+            let limits = Limits::default();
+            let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+            decoder.expect(RequestId(4), &request).unwrap();
+            decoder.feed(&encode_frame(&Frame { kind: FrameKind::Json, request_id: 4, payload: serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"4","result":{"key":key,"data":data,"truncated":false,"next":null}})).unwrap() }, &limits).unwrap()).unwrap().pop().unwrap().1.unwrap()
+        };
+        let row = SelectionObject {
+            object,
+            name: "row".into(),
+            bit: None,
+            path: ObjectPath::Unavailable {
+                reason: sc_view::response::PathUnavailable::NoTop,
+            },
+            geometry: ObjectGeometry::Available {
+                bounds: [1, 2, 3, 4],
+            },
+        };
+        let ViewReply::Search(rows) = decode(
+            Request::SearchQuery(SearchQuery {
+                lease: LeaseId(1),
+                key: key(1),
+                text: String::new(),
+                limit: 1,
+                cursor: None,
+            }),
+            key(1),
+            serde_json::to_value(vec![row]).unwrap(),
+        ) else {
+            panic!("expected rows");
+        };
+        let property = |key, object, geometry| {
+            let ViewReply::Properties(page) = decode(
+                Request::PropertiesQuery(PropertiesQuery {
+                    lease: LeaseId(1),
+                    key,
+                    object,
+                    limit: 1,
+                    cursor: None,
+                }),
+                key,
+                serde_json::to_value(PropertyPage {
+                    object,
+                    geometry,
+                    properties: vec![],
+                })
+                .unwrap(),
+            ) else {
+                panic!("expected properties");
+            };
+            page
+        };
+        let mut inspection = Inspection {
+            rows: Some(rows),
+            ..Inspection::default()
+        };
+        inspection.select(key(1), vec![selected]);
+        assert_eq!(inspection.full_bounds, Some([1, 2, 3, 4]));
+        inspection.properties = Some(property(
+            key(1),
+            object,
+            ObjectGeometry::Available {
+                bounds: [-50, 20, 90, 70],
+            },
+        ));
+        inspection.refresh_bounds();
+        assert_eq!(inspection.full_bounds, Some([-50, 20, 90, 70]));
+        for reason in [
+            GeometryUnavailable::Unplaced,
+            GeometryUnavailable::MissingMaster,
+            GeometryUnavailable::AggregateUnavailable,
+        ] {
+            inspection.properties = Some(property(
+                key(1),
+                object,
+                ObjectGeometry::Unavailable { reason },
+            ));
+            inspection.refresh_bounds();
+            assert_eq!(
+                inspection.selected_geometry(),
+                Some(ObjectGeometry::Unavailable { reason })
+            );
+            assert_eq!(
+                inspection.full_bounds, None,
+                "unavailable properties fell through to an old row"
+            );
+        }
+        let mut foreign_session = key(1);
+        foreign_session.session = SessionId([9; 16]);
+        for (wrong_key, wrong_object) in [
+            (key(2), object),
+            (foreign_session, object),
+            (key(1), ObjectId { raw: 1, ..object }),
+            (
+                key(1),
+                ObjectId {
+                    kind: ObjectKind::Pin,
+                    ..object
+                },
+            ),
+        ] {
+            inspection.properties = Some(property(
+                wrong_key,
+                wrong_object,
+                ObjectGeometry::Available {
+                    bounds: [100, 200, 300, 400],
+                },
+            ));
+            inspection.refresh_bounds();
+            assert_eq!(
+                inspection.full_bounds,
+                Some([1, 2, 3, 4]),
+                "foreign property page changed fit"
+            );
+        }
+        inspection.select(
+            key(1),
+            vec![
+                selected,
+                ObjectRef {
+                    object: ObjectId { raw: 1, ..object },
+                    ..selected
+                },
+            ],
+        );
+        assert_eq!(inspection.full_bounds, None);
+        assert_eq!(inspection.selected_geometry(), None);
+        inspection.select(key(1), vec![]);
+        assert_eq!(inspection.full_bounds, None);
+        assert_eq!(inspection.selected_geometry(), None);
+    }
 }
 use sc_view::{
     ObjectId, ObjectRef, RequestId, ViewKey,
@@ -308,22 +460,37 @@ impl Inspection {
         }
         self.full_bounds = self
             .endpoint
+            .filter(|(object, _)| self.selected == [*object])
             .and_then(|(_, geometry)| match geometry {
                 EndpointGeometry::Available { bounds, .. } => Some(bounds),
                 EndpointGeometry::Unavailable { .. } => None,
             })
-            .or_else(|| {
-                self.selected.first().and_then(|selected| {
-                    let rows = self.rows.as_ref().filter(|rows| rows.key == selected.key)?;
-                    rows.data
-                        .iter()
-                        .find(|row| row.object == selected.object)
-                        .and_then(|row| match row.geometry {
-                            ObjectGeometry::Available { bounds } => Some(bounds),
-                            ObjectGeometry::Unavailable { .. } => None,
-                        })
-                })
+            .or_else(|| match self.selected_geometry() {
+                Some(ObjectGeometry::Available { bounds }) => Some(bounds),
+                Some(ObjectGeometry::Unavailable { .. }) | None => None,
             });
+    }
+    /// Exact full geometry from the currently selected scoped source response.
+    pub fn selected_geometry(&self) -> Option<ObjectGeometry> {
+        let [selected] = self.selected.as_slice() else {
+            return None;
+        };
+        if selected.object.kind == sc_view::ObjectKind::Instance
+            && let Some(page) = self
+                .properties
+                .as_ref()
+                .filter(|page| page.key == selected.key && page.data.object == selected.object)
+        {
+            // Explicit unavailability is authoritative, including over an older row.
+            return Some(page.data.geometry);
+        }
+        self.rows
+            .as_ref()
+            .filter(|rows| rows.key == selected.key)?
+            .data
+            .iter()
+            .find(|row| row.object == selected.object)
+            .map(|row| row.geometry)
     }
     pub fn browse(&mut self, browse: Browse) {
         self.browse = browse;

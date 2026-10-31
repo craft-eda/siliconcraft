@@ -190,6 +190,9 @@ impl ClickProbe {
                     raw: 0,
                 },
                 properties: vec![],
+                geometry: sc_view::response::ObjectGeometry::Available {
+                    bounds: [460, 0, 1840, 2720],
+                },
             },
             [460, 0, 1840, 2720],
             [0, 0, 29900, 10880],
