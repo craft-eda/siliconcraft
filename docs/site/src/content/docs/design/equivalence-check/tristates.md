@@ -22,7 +22,7 @@ An output bit where either side can leave the bit undriven (gold has a drive, or
 - `port[i].en` fires when gold's drive is known and differs from impl's enable.
 - `port[i]` fires when gold drives a defined value and impl's value differs.
 
-Every other bit has the single bad of the plain comparison. The cover model has one target for each bad: the drive is known after step 0 for `.en`, and the bit is driven and defined after step 0 for the value. A bit whose drive is unknown (an x enable) is not compared by either bad; its value target is unreachable and the run reports it as vacuous.
+Every other bit has the single bad of the plain comparison. The cover model has one target for each bad: the drive is known after step 0 for `.en`, and the bit is driven and defined after step 0 for the value. A bit whose drive is unknown (an x enable) is not compared by either bad; its `.en` target and its value target are unreachable there and the run reports them as vacuous.
 
 ## Cost
 

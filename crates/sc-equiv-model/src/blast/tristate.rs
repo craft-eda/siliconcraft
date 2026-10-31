@@ -7,7 +7,8 @@
 //! The drive is an enable, not a z rail: no operator reads it, and an operator that can read a
 //! bit that may be z is refused by the caller ([`super::Refusal::ZOperand`]).
 //!
-//! The rules (IEEE 1800-2023 6.6.1, Table 6-2, p. 128, with the enable of 28.14):
+//! The rules (IEEE 1800-2023 6.6.1, Table 6-2, p. 92; an x enable merges as 11.4.11, Table 11-20,
+//! p. 285):
 //!
 //! - [`driver`]: the bit is driven where the enable is 1, and its value is the data. An x enable
 //!   gives an unknown drive and an x value.

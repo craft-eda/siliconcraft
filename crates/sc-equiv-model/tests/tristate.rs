@@ -18,7 +18,10 @@ use std::collections::BTreeMap;
 use rules::seq::{B, model};
 use sc_equiv_model::aig::{Aig, AigBuilder, Init, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding, Refusal, XLit};
-use sc_equiv_model::ir::{Dir, Model, Module, Op, SigId};
+use sc_equiv_model::ir::{
+    Base, Bit4, Bits4, CellTarget, Conn, Dir, Inst, InstTarget, Model, Module, Op, SelectForm,
+    SigId,
+};
 use sc_equiv_model::miter::{MiterSpec, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
@@ -29,6 +32,7 @@ struct Seen {
     v: bool,
     x: bool,
     driven: Option<bool>,
+    unknown_drive: bool,
 }
 
 /// Blasts `m` in the dual encoding with the inputs of its ports as AIG inputs, runs one step on
@@ -85,12 +89,19 @@ fn run(m: &Module, values: &[(&str, u64)], out: SigId) -> Result<Vec<Seen>, Refu
     Ok((0..bits.len())
         .map(|_| {
             let (v, x) = (next(), next());
+            let mut unknown_drive = false;
             let driven = drives.as_ref().map(|_| {
                 let (dv, dx) = (next(), next());
                 assert!(!(dv && dx), "driven and unknown at once");
+                unknown_drive = dx;
                 dv
             });
-            Seen { v, x, driven }
+            Seen {
+                v,
+                x,
+                driven,
+                unknown_drive,
+            }
         })
         .collect())
 }
@@ -380,4 +391,173 @@ fn mixed_plain_and_tristate_is_eqv0333() {
         err.iter().all(|d| d.code().as_str() == "EQV0333"),
         "{err:?}"
     );
+}
+
+// ---- soundness guards ---------------------------------------------------------------------
+
+/// A one-bit tristate net `t` (inputs `e`, `d`) read by `op` as the data operand `at` of its
+/// `args`, with the other operands plain inputs.
+fn data_read(op: Op, args: &[&str], at: usize) -> Refusal {
+    let mut b = B::new("top");
+    let e = b.input("e", 1);
+    let d = b.input("d", 1);
+    let t = b.node(Op::Tristate { en: e, d }, &[], 1);
+    let mut ops = Vec::new();
+    for (k, name) in args.iter().enumerate() {
+        if k == at {
+            ops.push(t);
+        } else {
+            let w = if name.starts_with('w') { 2 } else { 1 };
+            ops.push(b.input(name, w));
+        }
+    }
+    let out = b.node(op, &ops, 1);
+    b.output("o", out);
+    run(&b.0, &[], out).unwrap_err()
+}
+
+fn eqv0311(r: &Refusal, op: &str, operand: usize) {
+    assert!(
+        matches!(r, Refusal::ZOperand { operand: k, .. } if *k == operand),
+        "{r:?}"
+    );
+    let d = r.diagnostic("top").unwrap();
+    assert_eq!(d.code().as_str(), "EQV0311");
+    assert!(
+        d.message.contains(op) && d.message.contains(&format!("operand {operand}")),
+        "{}",
+        d.message
+    );
+}
+
+#[test]
+fn tristate_net_as_mux_data_is_eqv0311() {
+    let mux = Op::Mux {
+        form: SelectForm::Cond,
+    };
+    eqv0311(&data_read(mux.clone(), &["s", "a", "b"], 1), "Mux", 1);
+    eqv0311(&data_read(mux, &["s", "a", "b"], 2), "Mux", 2);
+}
+
+#[test]
+fn tristate_net_as_select_data_is_eqv0311() {
+    let sel = || Op::Select {
+        form: SelectForm::Case,
+        wild: vec![],
+    };
+    // Selector, label, value, default: the value (2) and the default (3) are data.
+    eqv0311(&data_read(sel(), &["s", "l", "v", "dflt"], 2), "Select", 2);
+    eqv0311(&data_read(sel(), &["s", "l", "v", "dflt"], 3), "Select", 3);
+}
+
+#[test]
+fn tristate_net_as_dynslice_data_is_eqv0311() {
+    let op = Op::DynSlice {
+        width: 1,
+        base: Base::Up,
+    };
+    eqv0311(&data_read(op, &["v", "i"], 0), "DynSlice", 0);
+}
+
+#[test]
+fn tristate_net_into_a_cell_input_is_eqv0311() {
+    let mut b = B::new("top");
+    let e = b.input("e", 1);
+    let d = b.input("d", 1);
+    let t = b.node(Op::Tristate { en: e, d }, &[], 1);
+    let o = b.sig(1);
+    b.0.insts.push(Inst {
+        name: "u".to_owned(),
+        target: InstTarget::Cell(CellTarget::new("BUF")),
+        conns: vec![
+            Conn {
+                port: "a".into(),
+                dir: Dir::In,
+                sig: t,
+            },
+            Conn {
+                port: "y".into(),
+                dir: Dir::Out,
+                sig: o,
+            },
+        ],
+    });
+    b.output("o", o);
+    let m = model(vec![b.0]);
+    let err = build(&m, &m, &none(), &Rules::exact()).unwrap_err();
+    assert!(
+        err.iter().any(|d| d.code().as_str() == "EQV0311"
+            && d.message.contains("input `a` may be z")
+            && d.message.contains('u')),
+        "{err:?}"
+    );
+}
+
+/// A 2-bit port: bit 0 is a driver whose enable is the constant `en0` (x in gold) with data
+/// `d0`; bit 1 is a driver with the input enable `e` and data `d1`.
+fn two_bit(en0: Bit4, d0: bool, d1: bool) -> Model {
+    let mut b = B::new("top");
+    let e = b.input("e", 1);
+    let en = b.konst(Bits4::new(vec![en0]));
+    let a = b.konst(Bits4::from_u64(1, u64::from(d0)));
+    let c = b.konst(Bits4::from_u64(1, u64::from(d1)));
+    let t0 = b.node(Op::Tristate { en, d: a }, &[], 1);
+    let t1 = b.node(Op::Tristate { en: e, d: c }, &[], 1);
+    let y = b.node(Op::Concat, &[t1, t0], 2);
+    b.output("y", y);
+    model(vec![b.0])
+}
+
+#[test]
+fn x_enable_is_excused_exactly_there() {
+    // Gold bit 0 has an x enable; impl drives it with the opposite data. Gold bit 1 is the same
+    // driver as impl's except for its data, which differs.
+    let gold = two_bit(Bit4::X, true, true);
+    let imp = two_bit(Bit4::One, false, false);
+    let m = build(&gold, &imp, &none(), &Rules::exact()).unwrap();
+    // e = 1: bit 1 is driven in both with different data and is caught; bit 0 is excused in
+    // both its enable and its value.
+    assert_eq!(fired(&m.model, &[("e", true)]), vec!["y[1]"]);
+    // e = 0: bit 1 is off on both sides, so nothing fires; bit 0 stays excused.
+    assert_eq!(fired(&m.model, &[("e", false)]), Vec::<String>::new());
+    // The same design with a defined enable 1 in gold fires on bit 0.
+    let known = build(
+        &two_bit(Bit4::One, true, true),
+        &imp,
+        &none(),
+        &Rules::exact(),
+    )
+    .unwrap();
+    assert_eq!(fired(&known.model, &[("e", true)]), vec!["y[0]", "y[1]"]);
+}
+
+#[test]
+fn x_enable_driver_resolves_to_x_11_4_11_then_6_6_1() {
+    // Driver A: enable e0, data 1. Driver B: x enable, data 1. An x enable merges the data
+    // with z (Table 11-20), which is x; resolving 1 with x gives x (Table 6-2).
+    let build_net = || {
+        let mut b = B::new("top");
+        let e0 = b.input("e0", 1);
+        let en = b.konst(Bits4::new(vec![Bit4::X]));
+        let one = b.konst(Bits4::from_u64(1, 1));
+        let a = b.node(Op::Tristate { en: e0, d: one }, &[], 1);
+        let c = b.node(Op::Tristate { en, d: one }, &[], 1);
+        let y = b.node(Op::Resolve, &[a, c], 1);
+        b.output("y", y);
+        (b.0, y)
+    };
+    let (m, y) = build_net();
+    let on = run(&m, &[("e0", 1)], y).unwrap();
+    assert_eq!(
+        on,
+        vec![Seen {
+            v: on[0].v,
+            x: true,
+            driven: Some(true),
+            unknown_drive: false
+        }]
+    );
+    // A off: nobody is sure to drive; the drive is unknown and the value x.
+    let off = run(&m, &[("e0", 0)], y).unwrap();
+    assert!(off[0].x && off[0].unknown_drive && off[0].driven == Some(false));
 }
