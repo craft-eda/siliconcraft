@@ -1,6 +1,6 @@
 //! The witness circuit for the certificate check (untrusted).
 //!
-//! The form is the one the checker reads [@certifaiger-repo]: a circuit whose inputs and
+//! The form is the one the checker reads \[@certifaiger-repo\]: a circuit whose inputs and
 //! latches are the model's, in the same order (the checker maps the first inputs and latches
 //! of the witness to those of the model when the symbol table holds no mapping), with the
 //! model's circuit, and bad outputs. The checker shows that the model's bad properties are

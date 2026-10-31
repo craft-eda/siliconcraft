@@ -1,10 +1,10 @@
 //! Induction with candidate lemmas, to a fixed point (untrusted).
 //!
 //! The candidates (the guarded form `first | gx | (g == other)`) are the lemmas the loop starts
-//! from, after the houdini loop of Flanagan and Leino [@houdini01]: assume every surviving
+//! from, after the houdini loop of Flanagan and Leino \[@houdini01\]: assume every surviving
 //! lemma in a state, check each in the next state, drop every lemma that fails, repeat until
 //! none fails. The lemmas are register and internal-signal correspondences found by a fixed
-//! point as in [@vaneijk00]. A wrong lemma is never assumed for good: it is dropped,
+//! point as in \[@vaneijk00\]. A wrong lemma is never assumed for good: it is dropped,
 //! and what is left is inductive. The answer is still only a candidate invariant; the
 //! witness ([`crate::witness`]) goes to the certificate check, which decides.
 //!
