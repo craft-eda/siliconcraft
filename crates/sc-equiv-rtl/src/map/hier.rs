@@ -1,7 +1,1125 @@
-//! Hierarchy, instances and hierarchical references.
+//! Hierarchy: bodies, ports, continuous assignments, instances and local references.
+//!
+//! `map_design` maps the design below one top instance into a [`Model`]. The rules follow
+//! IEEE 1800-2023 clause 23 (modules and hierarchy), 27 (generate constructs) and 10.3
+//! (continuous assignments).
+//!
+//! - One model module for each distinct elaborated body (23.3, 23.10). slang writes the body of
+//!   instances with equal parameters once and links the others to it, so the module is found by
+//!   the node of the body; a different parameter value is a different body and a different
+//!   module. The module is named by its definition.
+//! - A port is the declared name of its symbol (`DeclName`: the identifier and the declared
+//!   range of each packed dimension, 7.4.1) and the signal of its internal net or variable. Value
+//!   bit 0 is the last declared position, the least significant bit; an ascending range
+//!   `[0:3]` has the bit with index 3 at value bit 0. A signal inside a generate block is named
+//!   by the path of the blocks (`g[2].w`, 27.4). A struct signal is named as one vector;
+//!   [`ExprCtx::reg_name`] gives the names of its members.
+//! - Each variable or net has one signal, read by every expression. Its drivers are pieces of bits
+//!   (continuous assignments, net declaration assignments, the output connections of instances);
+//!   when the last driver of a symbol is mapped the pieces are joined by one concatenation node
+//!   whose result is the signal. A bit with two drivers is `EQV0112` (6.5, 10.3.2); a bit nobody
+//!   drives is x for a variable and z for a net (6.5, 6.6.1), and a z that reaches logic is
+//!   refused by the model.
+//! - A reference by hierarchical name (`g[2].w`, `blk.t`, 23.6) into a generate or block scope
+//!   of the same body is the signal of the symbol it names. A name that leads out of the body
+//!   (into another instance or to an enclosing scope) is `EQV0113`. References inside the
+//!   constructs that are ignored are never mapped, so they are never refused.
+//! - Every signal is "maybe x" unless it is proved otherwise (see `ExprCtx::mark_defined`). An
+//!   input port is defined if its instances connect it, all of them, from a defined signal (the
+//!   top: always). A symbol is defined if all its bits are driven by defined pieces. The bodies are
+//!   mapped parents first, and the assignments and instances of one body in the order of their
+//!   dependencies (a driver before the items that read its symbol; a cycle falls back to the
+//!   source order), so the definedness of a wire does not depend on where it is written.
+//! - A module the compilation does not define is a library cell ([`cells`]);
+//!   procedural blocks, subroutines, interfaces, initial values and tri-state drivers belong to
+//!   their own modules, which are called from here and refuse until they exist.
+//!
+//! Costs, for `n` nodes of the AST: the bodies are found once each (`O(distinct bodies)` map
+//! operations, the work of a body is `O(its nodes)`), a model module is built once for all its
+//! instances, an instance costs its connections (`O(ports)`), a driver piece costs `O(log
+//! pieces)` for the overlap check, and the join of a symbol is `O(pieces)`. The ordering of the
+//! items of a body is `O(items + reads)` with a heap. The recursion depth is the depth of the
+//! hierarchy, capped at [`MAX_HIERARCHY_DEPTH`] (`EQV0125`).
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use sc_api::coverage::Construct;
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::cells::CellLib;
+use sc_equiv_model::ir::{
+    Bit4, Bits4, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId, Node as ModelNode,
+    Op, Port, Selector, SigId,
+};
+use sc_equiv_model::rules::Rules;
+
+use crate::ast::{Ast, Node, NodeId, Value};
+use crate::codes::{EQV0101, EQV0104, EQV0105, EQV0112, EQV0125, EQV0139, EQV0141};
+use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
+use crate::map::{cells, iface, init, proc_comb, proc_ff, subprog, tristate};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
-/// Filled by the mapping task.
-pub const SUPPORTED: &[Construct] = &[];
+pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
+    Supported("SymbolKind", "a port: its name, direction and the signal of its internal symbol, 23.2"; "Port");
+    Supported("SymbolKind", "a net of type wire, with the assignment of its declaration, 6.5, 10.3.1"; "Net");
+    Supported("SymbolKind", "a variable; an initial value is the initial value rules"; "Variable");
+    Supported("SymbolKind", "the built-in net type wire"; "NetType");
+    Supported("SymbolKind", "a continuous assignment, 10.3"; "ContinuousAssign");
+    Supported("SymbolKind", "a loop generate construct, 27.4: one block for each iteration"; "GenerateBlockArray");
+    Supported("SymbolKind", "a generate block; a block that is not instantiated is skipped, 27.3"; "GenerateBlock");
+    Ignored("SymbolKind", "the loop variable of a generate loop; its value is the parameter of each block"; "Genvar");
+    Supported("ExpressionKind", "the assignment of a continuous assignment or an output connection"; "Assignment");
+    Supported("ExpressionKind", "the value of the port in an output connection"; "EmptyArgument");
+    Supported("ExpressionKind", "a reference to a signal of a generate or block scope of the same body, 23.6"; "HierarchicalValue");
+    Supported("ArgumentDirection", "an input port"; "In");
+    Supported("ArgumentDirection", "an output port"; "Out");
+};
+
+/// The deepest hierarchy the mapping follows (the pinned slang limits it to 128).
+pub const MAX_HIERARCHY_DEPTH: u32 = 256;
+
+type R<T> = Result<T, Vec<Diagnostic>>;
+
+fn one(d: Diagnostic) -> Vec<Diagnostic> {
+    vec![d]
+}
+
+fn at(n: &Node) -> String {
+    n.span.map_or_else(String::new, |s| {
+        format!(" (line {} column {})", s.line, s.column)
+    })
+}
+
+fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0104,
+        format!(
+            "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
+            n.context, n.kind
+        ),
+    ))
+}
+
+fn invariant(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0139,
+        format!("node `{}::{}`{}: {why}", n.context, n.kind, at(n)),
+    ))
+}
+
+fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0101,
+        format!(
+            "slang construct `{}::{}`{} is not supported by the equivalence RTL mapping: {why}",
+            n.context,
+            n.kind,
+            at(n)
+        ),
+    ))
+}
+
+/// The refusal of a mapping module that is not written yet: `EQV0101`.
+#[must_use]
+pub fn not_mapped(n: &Node, what: &str) -> Vec<Diagnostic> {
+    unsupported(n, &format!("{what} is not mapped yet"))
+}
+
+/// The members of a scope (a body, a generate block or a generate array), each with its id.
+fn members<'a>(ast: &'a Ast, scope: &Node) -> R<Vec<(NodeId, &'a Node)>> {
+    match scope.get("members") {
+        None => Ok(Vec::new()),
+        Some(Value::List(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                Value::Node(id) => Some(*id),
+                _ => None,
+            })
+            .map(|id| ast.node(id).map(|n| (id, n)).map_err(one))
+            .collect(),
+        Some(_) => Err(malformed(scope, "members")),
+    }
+}
+
+/// The node of the body of an instance, whether slang wrote it there or linked to the one it
+/// wrote for an instance with the same parameters.
+fn body_of(ast: &Ast, inst: &Node) -> R<NodeId> {
+    match inst.get("body") {
+        Some(Value::Node(id)) => Ok(*id),
+        Some(Value::Link(l)) => ast.target(l).map_err(one),
+        _ => Err(malformed(inst, "body")),
+    }
+}
+
+/// The node a link member names.
+fn link_of(ast: &Ast, n: &Node, key: &str) -> R<NodeId> {
+    match n.get(key) {
+        Some(Value::Link(l)) => ast.target(l).map_err(one),
+        _ => Err(malformed(n, key)),
+    }
+}
+
+/// The symbols that the expression below `root` reads (by a `symbol` link), added to `out`. A
+/// subtree of a refused kind is skipped: the mapping reports it when it reaches it. The walk
+/// is iterative, so the depth of the expression does not matter.
+fn reads_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        for (key, v) in &n.fields {
+            if key == "type" {
+                continue;
+            }
+            visit(ast, n, key, v, &mut stack, out);
+        }
+    }
+}
+
+fn visit<'a>(
+    ast: &'a Ast,
+    parent: &Node,
+    key: &str,
+    v: &'a Value,
+    stack: &mut Vec<&'a Node>,
+    out: &mut BTreeSet<NodeId>,
+) {
+    match v {
+        Value::Node(id) => {
+            if let Ok(n) = ast.node(*id) {
+                stack.push(n);
+            }
+        }
+        Value::List(items) => {
+            for it in items {
+                visit(ast, parent, key, it, stack, out);
+            }
+        }
+        Value::Obj(items) => {
+            for (k, it) in items {
+                visit(ast, parent, k, it, stack, out);
+            }
+        }
+        Value::Link(l)
+            if key == "symbol"
+                && matches!(parent.kind.as_str(), "NamedValue" | "HierarchicalValue") =>
+        {
+            if let Ok(t) = ast.target(l) {
+                out.insert(t);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---- the body under construction ----
+
+/// A piece of the bits of a symbol with one driver.
+#[derive(Clone, Copy, Debug)]
+struct Piece {
+    width: u32,
+    sig: SigId,
+    defined: bool,
+}
+
+/// A variable or net of the body.
+#[derive(Debug)]
+struct Sym {
+    name: String,
+    net: bool,
+    /// An input port drives the symbol.
+    input: bool,
+    sig: SigId,
+    width: u32,
+    pieces: BTreeMap<u32, Piece>,
+    joined: bool,
+}
+
+/// An item of the declaration walk, mapped once all bodies are declared.
+#[derive(Clone, Copy, Debug)]
+enum Raw {
+    /// A continuous assignment: the `Assignment` node.
+    Assign(NodeId),
+    /// The assignment of a net declaration: the net and the initializer.
+    NetInit(NodeId, NodeId),
+    /// An instance: the node, its name in the body and the index of the callee body.
+    Inst(NodeId, usize),
+    /// A procedural block.
+    Proc(NodeId),
+    /// A function or task.
+    Sub(NodeId),
+    /// An instance of a module the compilation does not define.
+    Cell(NodeId),
+    /// A variable with an initial value.
+    VarInit(NodeId),
+}
+
+/// The state of the mapping of one body. The mapping modules for procedural blocks, cells and the
+/// like get it to read expressions through [`BodyMap::ctx`] and to register what they drive with
+/// [`BodyMap::drive`].
+pub struct BodyMap<'a> {
+    /// The expression context: the AST, the module under construction and the symbol signals.
+    pub ctx: ExprCtx<'a>,
+    syms: BTreeMap<NodeId, Sym>,
+    raw: Vec<(Raw, String)>,
+    ports: Vec<PortRec>,
+}
+
+impl<'a> BodyMap<'a> {
+    fn new(ast: &'a Ast, name: &str) -> BodyMap<'a> {
+        BodyMap {
+            ctx: ExprCtx::new(
+                ast,
+                Module {
+                    name: name.to_owned(),
+                    ports: Vec::new(),
+                    sigs: Vec::new(),
+                    nodes: Vec::new(),
+                    regs: Vec::new(),
+                    latches: Vec::new(),
+                    clock_gates: Vec::new(),
+                    insts: Vec::new(),
+                },
+            ),
+            syms: BTreeMap::new(),
+            raw: Vec::new(),
+            ports: Vec::new(),
+        }
+    }
+
+    /// The signal of a variable or net of this body.
+    #[must_use]
+    pub fn signal(&self, symbol: NodeId) -> Option<SigId> {
+        self.syms.get(&symbol).map(|s| s.sig)
+    }
+
+    /// Registers `sig` as the driver of the bits `[lo, lo + width)` of the variable or net
+    /// `symbol`. The signal is joined with the other pieces when the last driver of the symbol is
+    /// mapped.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0112` if a bit already has a driver, or the symbol is an input port; `EQV0139` if the
+    /// symbol is not one of this body or the piece does not fit it.
+    pub fn drive(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId) -> R<()> {
+        let defined = self.ctx.is_defined(sig);
+        let module = self.ctx.module.name.clone();
+        let Some(sym) = self.syms.get_mut(&symbol) else {
+            return Err(one(Diagnostic::new(
+                EQV0139,
+                format!(
+                    "module `{module}`: a driver names a symbol that is not a signal of the body"
+                ),
+            )));
+        };
+        let hi = u64::from(lo) + u64::from(width);
+        if width == 0 || hi > u64::from(sym.width) || self.ctx.width(sig) != width {
+            return Err(one(Diagnostic::new(
+                EQV0139,
+                format!(
+                    "module `{module}`: a driver of `{}` has {width} bits at {lo}, the signal has {} bits",
+                    sym.name, sym.width
+                ),
+            )));
+        }
+        let clash = sym.input
+            || sym
+                .pieces
+                .range(..lo + width)
+                .next_back()
+                .is_some_and(|(start, p)| u64::from(*start) + u64::from(p.width) > u64::from(lo));
+        if clash {
+            let why = if sym.input {
+                "is an input port, which drives it"
+            } else {
+                "has more than one driver"
+            };
+            return Err(one(Diagnostic::new(
+                EQV0112,
+                format!(
+                    "module `{module}`: bits {}..{} of `{}` {why}",
+                    lo + width - 1,
+                    lo,
+                    sym.name
+                ),
+            )));
+        }
+        sym.pieces.insert(
+            lo,
+            Piece {
+                width,
+                sig,
+                defined,
+            },
+        );
+        Ok(())
+    }
+
+    /// Drives the symbols of `parts` (most significant first) from the value `s`.
+    fn drive_parts(&mut self, s: SigId, parts: &[LvPart], at_node: &Node) -> R<()> {
+        let total: u64 = parts.iter().map(|p| u64::from(p.width)).sum();
+        if u64::from(self.ctx.width(s)) != total {
+            return Err(invariant(
+                at_node,
+                &format!(
+                    "the value has {} bits, the assigned lvalue has {total}",
+                    self.ctx.width(s)
+                ),
+            ));
+        }
+        let mut hi = u32::try_from(total).unwrap_or(u32::MAX);
+        for p in parts {
+            hi -= p.width;
+            let sig = if parts.len() == 1 {
+                s
+            } else {
+                self.ctx.emit(
+                    Op::Slice {
+                        lo: hi,
+                        width: p.width,
+                    },
+                    &[s],
+                    p.width,
+                )?
+            };
+            self.drive(p.symbol, p.lo, p.width, sig)?;
+        }
+        Ok(())
+    }
+
+    /// Joins the pieces of `symbol` into its signal. A bit without a driver is x (a variable) or
+    /// z (a net).
+    fn join(&mut self, symbol: NodeId) -> R<()> {
+        let Some(sym) = self.syms.get_mut(&symbol) else {
+            return Ok(());
+        };
+        if sym.joined || sym.input {
+            return Ok(());
+        }
+        sym.joined = true;
+        let (sig, width, fill) = (sym.sig, sym.width, if sym.net { Bit4::Z } else { Bit4::X });
+        let pieces: Vec<(u32, Piece)> = sym.pieces.iter().map(|(k, p)| (*k, *p)).collect();
+        let mut parts = Vec::new();
+        let mut defined = true;
+        let mut pos = 0u32;
+        for (lo, p) in pieces {
+            if lo > pos {
+                parts.push(self.ctx.constant(Bits4::repeat(fill, lo - pos))?);
+                defined = false;
+            }
+            parts.push(p.sig);
+            defined &= p.defined;
+            pos = lo + p.width;
+        }
+        if pos < width {
+            parts.push(self.ctx.constant(Bits4::repeat(fill, width - pos))?);
+            defined = false;
+        }
+        parts.reverse();
+        self.ctx.module.nodes.push(ModelNode {
+            op: Op::Concat,
+            args: parts,
+            out: sig,
+        });
+        if defined {
+            self.ctx.mark_defined(sig);
+        }
+        Ok(())
+    }
+}
+
+/// A port of a body.
+#[derive(Clone, Debug)]
+struct PortRec {
+    plain: String,
+    name: DeclName,
+    dir: Dir,
+    symbol: NodeId,
+    sig: SigId,
+    width: u32,
+}
+
+/// What the mapping of the parents needs to know about a body.
+#[derive(Default)]
+struct BodyInfo {
+    ports: Vec<PortRec>,
+    by_plain: BTreeMap<String, usize>,
+    /// For each port: whether every instance connects it from a defined signal.
+    defined_in: Vec<bool>,
+    children: Vec<usize>,
+}
+
+/// The discovery of the bodies.
+struct Disc<'a> {
+    ast: &'a Ast,
+    by_body: BTreeMap<NodeId, usize>,
+    bms: Vec<Option<BodyMap<'a>>>,
+    infos: Vec<BodyInfo>,
+}
+
+fn discover(d: &mut Disc<'_>, body_id: NodeId, depth: u32) -> R<usize> {
+    if let Some(&i) = d.by_body.get(&body_id) {
+        return Ok(i);
+    }
+    if depth > MAX_HIERARCHY_DEPTH {
+        return Err(one(Diagnostic::new(
+            EQV0125,
+            "the module hierarchy nests too deeply for the mapping",
+        )));
+    }
+    let ast = d.ast;
+    let body = ast.node(body_id).map_err(one)?;
+    let i = d.bms.len();
+    d.bms.push(None);
+    d.infos.push(BodyInfo::default());
+    d.by_body.insert(body_id, i);
+    let mut bm = BodyMap::new(ast, &body.name);
+    let mut path = Vec::new();
+    declare_scope(d, &mut bm, i, body, &mut path, depth)?;
+    // The ports: the internal symbols are declared now.
+    let mut recs = std::mem::take(&mut bm.ports);
+    for r in &mut recs {
+        let Some(sym) = bm.syms.get_mut(&r.symbol) else {
+            return Err(one(Diagnostic::new(
+                EQV0105,
+                format!(
+                    "the internal symbol of port `{}` is not a member of the body",
+                    r.plain
+                ),
+            )));
+        };
+        if sym.width != r.width {
+            return Err(one(Diagnostic::new(
+                EQV0139,
+                format!(
+                    "port `{}` has {} bits, its internal symbol has {}",
+                    r.plain, r.width, sym.width
+                ),
+            )));
+        }
+        r.sig = sym.sig;
+        if r.dir == Dir::In {
+            sym.input = true;
+        }
+    }
+    let info = &mut d.infos[i];
+    info.by_plain = recs
+        .iter()
+        .enumerate()
+        .map(|(k, r)| (r.plain.clone(), k))
+        .collect();
+    info.defined_in = vec![true; recs.len()];
+    info.ports = recs;
+    d.bms[i] = Some(bm);
+    Ok(i)
+}
+
+/// Walks the members of `scope`: declares the signals and ports and records what must be mapped
+/// later. `path` is the generate blocks around the scope.
+fn declare_scope<'a>(
+    d: &mut Disc<'a>,
+    bm: &mut BodyMap<'a>,
+    body_idx: usize,
+    scope: &Node,
+    path: &mut Vec<sc_equiv_model::ir::NamePiece>,
+    depth: u32,
+) -> R<()> {
+    let ast = d.ast;
+    for (id, m) in members(ast, scope)? {
+        match m.kind.as_str() {
+            "Port" => declare_port(bm, m)?,
+            "Net" | "Variable" => declare_signal(bm, id, m, path)?,
+            "ContinuousAssign" => {
+                let a = ast.child(m, "assignment").map_err(one)?;
+                let Some(a) = a else {
+                    return Err(malformed(m, "assignment"));
+                };
+                let Some(Value::Node(aid)) = m.get("assignment") else {
+                    return Err(malformed(m, "assignment"));
+                };
+                if a.kind != "Assignment" {
+                    return Err(unsupported(a, "a continuous assignment of another form"));
+                }
+                bm.raw.push((Raw::Assign(*aid), String::new()));
+            }
+            "Instance" => {
+                let callee = discover(d, body_of(ast, m)?, depth + 1)?;
+                d.infos[body_idx].children.push(callee);
+                bm.raw
+                    .push((Raw::Inst(id, callee), qualified(path, &m.name)));
+            }
+            "UninstantiatedDef" => bm.raw.push((Raw::Cell(id), String::new())),
+            "ProceduralBlock" => bm.raw.push((Raw::Proc(id), String::new())),
+            "Subroutine" => bm.raw.push((Raw::Sub(id), String::new())),
+            "GenerateBlockArray" => declare_array(d, bm, body_idx, m, path, depth)?,
+            "GenerateBlock" => {
+                if matches!(m.get("isUninstantiated"), Some(Value::Bool(true))) {
+                    continue;
+                }
+                let named = !m.name.is_empty();
+                if named {
+                    path.push(name_piece(&m.name, Vec::new()));
+                }
+                declare_scope(d, bm, body_idx, m, path, depth)?;
+                if named {
+                    path.pop();
+                }
+            }
+            "Parameter" | "TypeAlias" | "Genvar" => {}
+            "InterfacePort" | "MultiPort" | "Modport" | "ModportPort" => {
+                iface::map_member(bm, m)?;
+            }
+            _ => {
+                return Err(unsupported(
+                    m,
+                    "a member of a module body the mapping does not read",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A loop generate construct: one block for each iteration, named by the value of the loop
+/// variable (27.4, p. 733).
+fn declare_array<'a>(
+    d: &mut Disc<'a>,
+    bm: &mut BodyMap<'a>,
+    body_idx: usize,
+    array: &Node,
+    path: &mut Vec<sc_equiv_model::ir::NamePiece>,
+    depth: u32,
+) -> R<()> {
+    let ast = d.ast;
+    let items = members(ast, array)?;
+    let Some(genvar) = items
+        .iter()
+        .find(|(_, m)| m.kind == "Genvar")
+        .map(|(_, m)| m)
+    else {
+        return Err(malformed(array, "members"));
+    };
+    for (_, block) in items.iter().filter(|(_, m)| m.kind == "GenerateBlock") {
+        if matches!(block.get("isUninstantiated"), Some(Value::Bool(true))) {
+            continue;
+        }
+        let mut index = None;
+        for (_, p) in members(ast, block)? {
+            if p.kind == "Parameter" && p.name == genvar.name {
+                if let Some(Value::Const(c)) = p.get("value") {
+                    index = c.parse::<i64>().ok();
+                }
+                break;
+            }
+        }
+        let Some(index) = index else {
+            return Err(invariant(
+                block,
+                "the block of a generate loop has no value of the loop variable",
+            ));
+        };
+        path.push(name_piece(&array.name, vec![Selector::Index(index)]));
+        declare_scope(d, bm, body_idx, block, path, depth)?;
+        path.pop();
+    }
+    Ok(())
+}
+
+fn qualified(path: &[sc_equiv_model::ir::NamePiece], name: &str) -> String {
+    let mut out = String::new();
+    for p in path {
+        out.push_str(&p.to_string());
+        out.push('.');
+    }
+    out.push_str(name);
+    out
+}
+
+fn declare_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
+    let ast = bm.ctx.ast;
+    let dir = match m.get("direction") {
+        Some(Value::Str(s)) => s.as_str(),
+        _ => return Err(malformed(m, "direction")),
+    };
+    crate::check("ArgumentDirection", dir).map_err(one)?;
+    let dir = match dir {
+        "In" => Dir::In,
+        "Out" => Dir::Out,
+        "InOut" => return tristate::map_inout_port(bm, m),
+        _ => return Err(unsupported(m, "a port direction the mapping does not read")),
+    };
+    let symbol = link_of(ast, m, "internalSymbol")?;
+    let width = bm.ctx.type_of(m)?.width;
+    let name = bm.ctx.decl_name(m, &[name_piece(&m.name, Vec::new())])?;
+    bm.ports.push(PortRec {
+        plain: m.name.clone(),
+        name,
+        dir,
+        symbol,
+        sig: SigId(0),
+        width,
+    });
+    Ok(())
+}
+
+fn declare_signal(
+    bm: &mut BodyMap<'_>,
+    id: NodeId,
+    m: &Node,
+    path: &[sc_equiv_model::ir::NamePiece],
+) -> R<()> {
+    let ast = bm.ctx.ast;
+    let net = m.kind == "Net";
+    if net {
+        let Some(nt) = ast.child(m, "netType").map_err(one)? else {
+            return Err(malformed(m, "netType"));
+        };
+        if nt.name != "wire" {
+            return Err(unsupported(
+                m,
+                &format!("a net of type `{}`; only `wire` is mapped", nt.name),
+            ));
+        }
+    }
+    let width = bm.ctx.type_of(m)?.width;
+    let sig = bm.ctx.new_sig(width)?;
+    let mut full = path.to_vec();
+    full.push(name_piece(&m.name, Vec::new()));
+    let name = bm.ctx.decl_name(m, &full)?;
+    if let Some(s) = bm.ctx.module.sigs.get_mut(sig.index()) {
+        s.name = Some(name);
+    }
+    bm.ctx.symbols.insert(id, sig);
+    bm.syms.insert(
+        id,
+        Sym {
+            name: qualified(path, &m.name),
+            net,
+            input: false,
+            sig,
+            width,
+            pieces: BTreeMap::new(),
+            joined: false,
+        },
+    );
+    if let Some(Value::Node(init_id)) = m.get("initializer") {
+        if net {
+            bm.raw.push((Raw::NetInit(id, *init_id), String::new()));
+        } else {
+            bm.raw.push((Raw::VarInit(id), String::new()));
+        }
+    }
+    Ok(())
+}
+
+// ---- the mapping of a body ----
+
+/// What an item of a body does.
+enum Work {
+    /// `lhs = rhs`.
+    Assign { rhs: NodeId, lhs: Vec<LvPart> },
+    /// An instance with its connections in the port order of the callee.
+    Inst {
+        node: NodeId,
+        name: String,
+        callee: usize,
+        conns: Vec<ConnWork>,
+    },
+}
+
+enum ConnWork {
+    /// An input: the connected expression, if any.
+    In(Option<NodeId>),
+    /// An output: the `Assignment` node and the parts it drives, if connected.
+    Out(Option<(NodeId, Vec<LvPart>)>),
+}
+
+struct Item {
+    work: Work,
+    reads: BTreeSet<NodeId>,
+    writes: BTreeSet<NodeId>,
+}
+
+#[allow(clippy::too_many_lines, reason = "one case for each kind of item")]
+fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> R<Option<Item>> {
+    let ast = bm.ctx.ast;
+    match raw.0 {
+        Raw::Assign(aid) => {
+            let a = ast.node(aid).map_err(one)?;
+            if matches!(a.get("isNonBlocking"), Some(Value::Bool(true))) {
+                return Err(unsupported(a, "a nonblocking continuous assignment"));
+            }
+            let left = ast
+                .child(a, "left")
+                .map_err(one)?
+                .ok_or_else(|| malformed(a, "left"))?;
+            let Some(Value::Node(rhs_id)) = a.get("right") else {
+                return Err(malformed(a, "right"));
+            };
+            let rhs = ast.node(*rhs_id).map_err(one)?;
+            let lhs = bm.ctx.lvalue_parts(left)?;
+            let mut reads = BTreeSet::new();
+            reads_of(ast, rhs, &mut reads);
+            let writes = lhs.iter().map(|p| p.symbol).collect();
+            Ok(Some(Item {
+                work: Work::Assign { rhs: *rhs_id, lhs },
+                reads,
+                writes,
+            }))
+        }
+        Raw::NetInit(net, init_id) => {
+            let rhs = ast.node(init_id).map_err(one)?;
+            let width = bm.syms.get(&net).map_or(0, |s| s.width);
+            let mut reads = BTreeSet::new();
+            reads_of(ast, rhs, &mut reads);
+            Ok(Some(Item {
+                work: Work::Assign {
+                    rhs: init_id,
+                    lhs: vec![LvPart {
+                        symbol: net,
+                        lo: 0,
+                        width,
+                    }],
+                },
+                reads,
+                writes: BTreeSet::from([net]),
+            }))
+        }
+        Raw::Inst(node, callee) => {
+            let inst = ast.node(node).map_err(one)?;
+            let info = &infos[callee];
+            let mut conns: Vec<Option<ConnWork>> = (0..info.ports.len()).map(|_| None).collect();
+            let mut reads = BTreeSet::new();
+            let mut writes = BTreeSet::new();
+            if let Some(Value::List(list)) = inst.get("connections") {
+                for c in list {
+                    let Value::Obj(fields) = c else {
+                        return Err(malformed(inst, "connections"));
+                    };
+                    let field = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+                    let Some(Value::Node(pid)) = field("port") else {
+                        return Err(malformed(inst, "connections"));
+                    };
+                    let port = ast.node(*pid).map_err(one)?;
+                    let Some(&k) = info.by_plain.get(&port.name) else {
+                        return Err(invariant(
+                            inst,
+                            &format!(
+                                "the instance connects `{}`, which the module lacks",
+                                port.name
+                            ),
+                        ));
+                    };
+                    let expr = match field("expr") {
+                        Some(Value::Node(e)) => Some(*e),
+                        _ => None,
+                    };
+                    conns[k] = Some(match info.ports[k].dir {
+                        Dir::In => {
+                            if let Some(e) = expr {
+                                reads_of(ast, ast.node(e).map_err(one)?, &mut reads);
+                            }
+                            ConnWork::In(expr)
+                        }
+                        Dir::Out => ConnWork::Out(match expr {
+                            None => None,
+                            Some(e) => {
+                                let a = ast.node(e).map_err(one)?;
+                                let left = ast
+                                    .child(a, "left")
+                                    .map_err(one)?
+                                    .ok_or_else(|| malformed(a, "left"))?;
+                                let parts = bm.ctx.lvalue_parts(left)?;
+                                writes.extend(parts.iter().map(|p| p.symbol));
+                                Some((e, parts))
+                            }
+                        }),
+                    });
+                }
+            }
+            let conns = conns
+                .into_iter()
+                .zip(&info.ports)
+                .map(|(c, p)| {
+                    c.unwrap_or(match p.dir {
+                        Dir::In => ConnWork::In(None),
+                        Dir::Out => ConnWork::Out(None),
+                    })
+                })
+                .collect();
+            Ok(Some(Item {
+                work: Work::Inst {
+                    node,
+                    name: raw.1.clone(),
+                    callee,
+                    conns,
+                },
+                reads,
+                writes,
+            }))
+        }
+        Raw::Proc(_) | Raw::Sub(_) | Raw::Cell(_) | Raw::VarInit(_) => Ok(None),
+    }
+}
+
+fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()> {
+    let ast = bm.ctx.ast;
+    match &item.work {
+        Work::Assign { rhs, lhs } => {
+            let rhs_node = ast.node(*rhs).map_err(one)?;
+            let s = map_expr(&mut bm.ctx, rhs_node)?;
+            bm.drive_parts(s, lhs, rhs_node)
+        }
+        Work::Inst {
+            node,
+            name,
+            callee,
+            conns,
+        } => {
+            let inst = ast.node(*node).map_err(one)?;
+            let info = &mut infos[*callee];
+            let mut out = Vec::with_capacity(conns.len());
+            for (k, c) in conns.iter().enumerate() {
+                let port = &info.ports[k];
+                let sig = match c {
+                    ConnWork::In(Some(e)) => {
+                        let en = ast.node(*e).map_err(one)?;
+                        let s = map_expr(&mut bm.ctx, en)?;
+                        if bm.ctx.width(s) != port.width {
+                            return Err(invariant(
+                                en,
+                                &format!(
+                                    "the connection has {} bits, the port `{}` has {}",
+                                    bm.ctx.width(s),
+                                    port.plain,
+                                    port.width
+                                ),
+                            ));
+                        }
+                        info.defined_in[k] &= bm.ctx.is_defined(s);
+                        s
+                    }
+                    ConnWork::In(None) => {
+                        // An unconnected input net floats at z (6.5).
+                        info.defined_in[k] = false;
+                        bm.ctx.constant(Bits4::repeat(Bit4::Z, port.width))?
+                    }
+                    ConnWork::Out(connection) => {
+                        let s = bm.ctx.new_sig(port.width)?;
+                        if let Some((aid, parts)) = connection {
+                            let a = ast.node(*aid).map_err(one)?;
+                            let Some(Value::Node(rid)) = a.get("right") else {
+                                return Err(malformed(a, "right"));
+                            };
+                            let right = ast.node(*rid).map_err(one)?;
+                            bm.ctx.empty = Some(s);
+                            let v = map_expr(&mut bm.ctx, right);
+                            bm.ctx.empty = None;
+                            bm.drive_parts(v?, parts, a)?;
+                        }
+                        s
+                    }
+                };
+                out.push(Conn {
+                    port: port.name.to_string(),
+                    dir: port.dir,
+                    sig,
+                });
+            }
+            let _ = inst;
+            let id = u32::try_from(*callee).map_err(|_| unsupported(inst, "too many modules"))?;
+            bm.ctx.module.insts.push(Inst {
+                name: name.clone(),
+                target: InstTarget::Module(ModuleId(id)),
+                conns: out,
+            });
+            Ok(())
+        }
+    }
+}
+
+/// Maps the items of one body in the order of their dependencies and joins the symbols.
+fn map_body(
+    bm: &mut BodyMap<'_>,
+    infos: &mut [BodyInfo],
+    me: usize,
+    cells: Option<&CellLib>,
+    _rules: Rules,
+) -> R<()> {
+    let ast = bm.ctx.ast;
+    for p in &infos[me].ports {
+        if p.dir == Dir::In && infos[me].defined_in[infos[me].by_plain[&p.plain]] {
+            bm.ctx.mark_defined(p.sig);
+        }
+    }
+    let raws = std::mem::take(&mut bm.raw);
+    // Mapping modules for the constructs that drive signals in ways of their own run first; the
+    // items below see the pieces they registered.
+    for r in &raws {
+        match r.0 {
+            Raw::Proc(id) => {
+                let n = ast.node(id).map_err(one)?;
+                match n.get("procedureKind") {
+                    Some(Value::Str(k)) if k == "AlwaysComb" || k == "AlwaysLatch" => {
+                        proc_comb::map_block(bm, n)?;
+                    }
+                    Some(Value::Str(k)) if k == "Always" || k == "AlwaysFF" => {
+                        proc_ff::map_block(bm, n)?;
+                    }
+                    Some(Value::Str(k)) if k == "Initial" || k == "Final" => {
+                        init::map_block(bm, n)?;
+                    }
+                    _ => return Err(malformed(n, "procedureKind")),
+                }
+            }
+            Raw::Sub(id) => subprog::map_subroutine(bm, ast.node(id).map_err(one)?)?,
+            Raw::Cell(id) => cells::map_cell_inst(bm, ast.node(id).map_err(one)?, cells)?,
+            Raw::VarInit(id) => init::map_variable_init(bm, ast.node(id).map_err(one)?)?,
+            Raw::Assign(_) | Raw::NetInit(..) | Raw::Inst(..) => {}
+        }
+    }
+    let mut items = Vec::new();
+    for r in &raws {
+        if let Some(item) = build_item(bm, infos, r)? {
+            items.push(item);
+        }
+    }
+    // Writers of each symbol, and for each item the symbols it waits for.
+    let mut writers: BTreeMap<NodeId, u32> = BTreeMap::new();
+    for it in &items {
+        for w in &it.writes {
+            *writers.entry(*w).or_insert(0) += 1;
+        }
+    }
+    let mut waiting = vec![0u32; items.len()];
+    let mut dependents: BTreeMap<NodeId, Vec<usize>> = BTreeMap::new();
+    for (k, it) in items.iter().enumerate() {
+        for r in &it.reads {
+            if !it.writes.contains(r) && writers.contains_key(r) {
+                waiting[k] += 1;
+                dependents.entry(*r).or_default().push(k);
+            }
+        }
+    }
+    let mut ready: BinaryHeap<Reverse<usize>> = waiting
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| **w == 0)
+        .map(|(k, _)| Reverse(k))
+        .collect();
+    let mut done = vec![false; items.len()];
+    let mut cursor = 0usize;
+    let mut finished = 0usize;
+    while finished < items.len() {
+        let k = if let Some(Reverse(k)) = ready.pop() {
+            k
+        } else {
+            // A cycle of dependencies: continue in source order.
+            while done[cursor] {
+                cursor += 1;
+            }
+            cursor
+        };
+        if done[k] {
+            continue;
+        }
+        done[k] = true;
+        finished += 1;
+        exec_item(bm, infos, &items[k])?;
+        for w in &items[k].writes {
+            let Some(count) = writers.get_mut(w) else {
+                continue;
+            };
+            *count -= 1;
+            if *count > 0 {
+                continue;
+            }
+            bm.join(*w)?;
+            for dep in dependents.remove(w).unwrap_or_default() {
+                waiting[dep] = waiting[dep].saturating_sub(1);
+                if waiting[dep] == 0 && !done[dep] {
+                    ready.push(Reverse(dep));
+                }
+            }
+        }
+    }
+    let rest: Vec<NodeId> = bm.syms.keys().copied().collect();
+    for s in rest {
+        bm.join(s)?;
+    }
+    Ok(())
+}
+
+/// The map of [`crate::map::map`].
+pub(crate) fn map_design(ast: &Ast, top: &str, cells: Option<&CellLib>, rules: Rules) -> R<Model> {
+    let mut top_body = None;
+    for id in ast.root_members() {
+        let n = ast.node(id).map_err(one)?;
+        if n.kind == "Instance" && n.name == top {
+            top_body = Some(body_of(ast, n)?);
+            break;
+        }
+    }
+    let Some(top_body) = top_body else {
+        return Err(one(Diagnostic::new(
+            EQV0141,
+            format!("the AST has no top instance named `{top}`"),
+        )));
+    };
+    let mut d = Disc {
+        ast,
+        by_body: BTreeMap::new(),
+        bms: Vec::new(),
+        infos: Vec::new(),
+    };
+    discover(&mut d, top_body, 0)?;
+    // Parents first: a body is mapped after every body that instantiates it, so the
+    // definedness of its inputs is final.
+    let n = d.bms.len();
+    let mut parents = vec![0usize; n];
+    for info in &mut d.infos {
+        info.children.sort_unstable();
+        info.children.dedup();
+    }
+    for info in &d.infos {
+        for c in &info.children {
+            parents[*c] += 1;
+        }
+    }
+    let mut ready: BinaryHeap<Reverse<usize>> =
+        (0..n).filter(|i| parents[*i] == 0).map(Reverse).collect();
+    let mut modules: Vec<Option<Module>> = (0..n).map(|_| None).collect();
+    let mut mapped = 0usize;
+    while let Some(Reverse(i)) = ready.pop() {
+        let Some(mut bm) = d.bms[i].take() else {
+            continue;
+        };
+        map_body(&mut bm, &mut d.infos, i, cells, rules)?;
+        let mut module = bm.ctx.module;
+        module.ports = d.infos[i]
+            .ports
+            .iter()
+            .map(|p| Port {
+                name: p.name.clone(),
+                dir: p.dir,
+                sig: p.sig,
+            })
+            .collect();
+        modules[i] = Some(module);
+        mapped += 1;
+        for c in d.infos[i].children.clone() {
+            parents[c] -= 1;
+            if parents[c] == 0 {
+                ready.push(Reverse(c));
+            }
+        }
+    }
+    if mapped != n {
+        return Err(one(Diagnostic::new(
+            EQV0125,
+            "a module body instantiates itself",
+        )));
+    }
+    Ok(Model {
+        modules: modules.into_iter().flatten().collect(),
+        top: ModuleId(0),
+    })
+}

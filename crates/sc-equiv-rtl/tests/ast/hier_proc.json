@@ -1,0 +1,204 @@
+{
+  "design": {
+    "name": "$root",
+    "kind": "Root",
+    "addr": 1,
+    "members": [
+      {
+        "name": "",
+        "kind": "CompilationUnit",
+        "addr": 2
+      },
+      {
+        "name": "hier_proc",
+        "kind": "Instance",
+        "source_file": "hier_proc.sv",
+        "source_line": 2,
+        "source_column": 8,
+        "addr": 3,
+        "body": {
+          "name": "hier_proc",
+          "kind": "InstanceBody",
+          "source_file": "hier_proc.sv",
+          "source_line": 2,
+          "source_column": 8,
+          "addr": 4,
+          "members": [
+            {
+              "name": "a",
+              "kind": "Port",
+              "source_file": "hier_proc.sv",
+              "source_line": 2,
+              "source_column": 31,
+              "addr": 5,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "direction": "In",
+              "internalSymbol": "7 a"
+            },
+            {
+              "name": "a",
+              "kind": "Net",
+              "source_file": "hier_proc.sv",
+              "source_line": 2,
+              "source_column": 31,
+              "addr": 7,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "netType": {
+                "name": "wire",
+                "kind": "NetType",
+                "addr": 8,
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 6,
+                  "isSigned": false
+                }
+              }
+            },
+            {
+              "name": "y",
+              "kind": "Port",
+              "source_file": "hier_proc.sv",
+              "source_line": 2,
+              "source_column": 47,
+              "addr": 9,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "direction": "Out",
+              "internalSymbol": "10 y"
+            },
+            {
+              "name": "y",
+              "kind": "Variable",
+              "source_file": "hier_proc.sv",
+              "source_line": 2,
+              "source_column": 47,
+              "addr": 10,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "lifetime": "Static"
+            },
+            {
+              "name": "",
+              "kind": "ProceduralBlock",
+              "source_file": "hier_proc.sv",
+              "source_line": 3,
+              "source_column": 3,
+              "addr": 11,
+              "procedureKind": "AlwaysComb",
+              "body": {
+                "source_file_start": "hier_proc.sv",
+                "source_file_end": "hier_proc.sv",
+                "source_line_start": 3,
+                "source_line_end": 3,
+                "source_column_start": 15,
+                "source_column_end": 22,
+                "kind": "ExpressionStatement",
+                "expr": {
+                  "source_file_start": "hier_proc.sv",
+                  "source_file_end": "hier_proc.sv",
+                  "source_line_start": 3,
+                  "source_line_end": 3,
+                  "source_column_start": 15,
+                  "source_column_end": 21,
+                  "kind": "Assignment",
+                  "type": {
+                    "name": "logic",
+                    "kind": "ScalarType",
+                    "addr": 6,
+                    "isSigned": false
+                  },
+                  "left": {
+                    "source_file_start": "hier_proc.sv",
+                    "source_file_end": "hier_proc.sv",
+                    "source_line_start": 3,
+                    "source_line_end": 3,
+                    "source_column_start": 15,
+                    "source_column_end": 16,
+                    "kind": "NamedValue",
+                    "type": {
+                      "name": "logic",
+                      "kind": "ScalarType",
+                      "addr": 6,
+                      "isSigned": false
+                    },
+                    "symbol": "10 y"
+                  },
+                  "right": {
+                    "source_file_start": "hier_proc.sv",
+                    "source_file_end": "hier_proc.sv",
+                    "source_line_start": 3,
+                    "source_line_end": 3,
+                    "source_column_start": 19,
+                    "source_column_end": 21,
+                    "kind": "UnaryOp",
+                    "type": {
+                      "name": "logic",
+                      "kind": "ScalarType",
+                      "addr": 6,
+                      "isSigned": false
+                    },
+                    "op": "BitwiseNot",
+                    "operand": {
+                      "source_file_start": "hier_proc.sv",
+                      "source_file_end": "hier_proc.sv",
+                      "source_line_start": 3,
+                      "source_line_end": 3,
+                      "source_column_start": 20,
+                      "source_column_end": 21,
+                      "kind": "NamedValue",
+                      "type": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 6,
+                        "isSigned": false
+                      },
+                      "symbol": "7 a"
+                    }
+                  },
+                  "isNonBlocking": false
+                }
+              }
+            }
+          ],
+          "definition": "12 hier_proc"
+        },
+        "connections": [
+        ]
+      }
+    ]
+  },
+  "definitions": [
+    {
+      "name": "hier_proc",
+      "kind": "Definition",
+      "source_file": "hier_proc.sv",
+      "source_line": 2,
+      "source_column": 8,
+      "addr": 12,
+      "defaultNetType": "8 wire",
+      "definitionKind": "Module",
+      "defaultLifetime": "Static",
+      "unconnectedDrive": "None",
+      "cellDefine": false
+    }
+  ]
+}

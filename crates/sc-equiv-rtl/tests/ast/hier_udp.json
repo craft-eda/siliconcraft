@@ -1,0 +1,300 @@
+{
+  "design": {
+    "name": "$root",
+    "kind": "Root",
+    "addr": 1,
+    "members": [
+      {
+        "name": "",
+        "kind": "CompilationUnit",
+        "addr": 2,
+        "members": [
+          {
+            "name": "hier_udp_inv",
+            "kind": "Primitive",
+            "source_file": "hier_udp.sv",
+            "source_line": 2,
+            "source_column": 11,
+            "addr": 3,
+            "members": [
+              {
+                "name": "y",
+                "kind": "PrimitivePort",
+                "source_file": "hier_udp.sv",
+                "source_line": 2,
+                "source_column": 32,
+                "addr": 4,
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 5,
+                  "isSigned": false
+                },
+                "direction": "Out"
+              },
+              {
+                "name": "a",
+                "kind": "PrimitivePort",
+                "source_file": "hier_udp.sv",
+                "source_line": 2,
+                "source_column": 41,
+                "addr": 6,
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 5,
+                  "isSigned": false
+                },
+                "direction": "In"
+              }
+            ],
+            "isSequential": false,
+            "table": [
+              {
+                "inputs": "0",
+                "output": "1"
+              },
+              {
+                "inputs": "1",
+                "output": "0"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "hier_udp",
+        "kind": "Instance",
+        "source_file": "hier_udp.sv",
+        "source_line": 9,
+        "source_column": 8,
+        "addr": 7,
+        "body": {
+          "name": "hier_udp",
+          "kind": "InstanceBody",
+          "source_file": "hier_udp.sv",
+          "source_line": 9,
+          "source_column": 8,
+          "addr": 8,
+          "members": [
+            {
+              "name": "a",
+              "kind": "Port",
+              "source_file": "hier_udp.sv",
+              "source_line": 9,
+              "source_column": 30,
+              "addr": 9,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 5,
+                "isSigned": false
+              },
+              "direction": "In",
+              "internalSymbol": "10 a"
+            },
+            {
+              "name": "a",
+              "kind": "Net",
+              "source_file": "hier_udp.sv",
+              "source_line": 9,
+              "source_column": 30,
+              "addr": 10,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 5,
+                "isSigned": false
+              },
+              "netType": {
+                "name": "wire",
+                "kind": "NetType",
+                "addr": 11,
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 5,
+                  "isSigned": false
+                }
+              }
+            },
+            {
+              "name": "y",
+              "kind": "Port",
+              "source_file": "hier_udp.sv",
+              "source_line": 9,
+              "source_column": 46,
+              "addr": 12,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 5,
+                "isSigned": false
+              },
+              "direction": "Out",
+              "internalSymbol": "13 y"
+            },
+            {
+              "name": "y",
+              "kind": "Variable",
+              "source_file": "hier_udp.sv",
+              "source_line": 9,
+              "source_column": 46,
+              "addr": 13,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 5,
+                "isSigned": false
+              },
+              "lifetime": "Static"
+            },
+            {
+              "name": "u",
+              "kind": "PrimitiveInstance",
+              "source_file": "hier_udp.sv",
+              "source_line": 10,
+              "source_column": 16,
+              "addr": 14,
+              "primitiveType": "3 hier_udp_inv",
+              "ports": [
+                {
+                  "source_file_start": "hier_udp.sv",
+                  "source_file_end": "hier_udp.sv",
+                  "source_line_start": 10,
+                  "source_line_end": 10,
+                  "source_column_start": 19,
+                  "source_column_end": 20,
+                  "kind": "Assignment",
+                  "type": {
+                    "name": "logic",
+                    "kind": "ScalarType",
+                    "addr": 5,
+                    "isSigned": false
+                  },
+                  "left": {
+                    "source_file_start": "hier_udp.sv",
+                    "source_file_end": "hier_udp.sv",
+                    "source_line_start": 10,
+                    "source_line_end": 10,
+                    "source_column_start": 19,
+                    "source_column_end": 20,
+                    "kind": "NamedValue",
+                    "type": {
+                      "name": "logic",
+                      "kind": "ScalarType",
+                      "addr": 5,
+                      "isSigned": false
+                    },
+                    "symbol": "13 y"
+                  },
+                  "right": {
+                    "source_file_start": "hier_udp.sv",
+                    "source_file_end": "hier_udp.sv",
+                    "source_line_start": 10,
+                    "source_line_end": 10,
+                    "source_column_start": 19,
+                    "source_column_end": 20,
+                    "kind": "EmptyArgument",
+                    "type": {
+                      "name": "logic",
+                      "kind": "ScalarType",
+                      "addr": 5,
+                      "isSigned": false
+                    }
+                  },
+                  "isNonBlocking": false
+                },
+                {
+                  "source_file_start": "hier_udp.sv",
+                  "source_file_end": "hier_udp.sv",
+                  "source_line_start": 10,
+                  "source_line_end": 10,
+                  "source_column_start": 22,
+                  "source_column_end": 23,
+                  "kind": "NamedValue",
+                  "type": {
+                    "name": "logic",
+                    "kind": "ScalarType",
+                    "addr": 5,
+                    "isSigned": false
+                  },
+                  "symbol": "10 a"
+                }
+              ]
+            }
+          ],
+          "definition": "15 hier_udp"
+        },
+        "connections": [
+        ]
+      }
+    ]
+  },
+  "definitions": [
+    {
+      "name": "hier_udp",
+      "kind": "Definition",
+      "source_file": "hier_udp.sv",
+      "source_line": 9,
+      "source_column": 8,
+      "addr": 15,
+      "defaultNetType": "11 wire",
+      "definitionKind": "Module",
+      "defaultLifetime": "Static",
+      "unconnectedDrive": "None",
+      "cellDefine": false
+    },
+    {
+      "name": "hier_udp_inv",
+      "kind": "Primitive",
+      "source_file": "hier_udp.sv",
+      "source_line": 2,
+      "source_column": 11,
+      "addr": 3,
+      "members": [
+        {
+          "name": "y",
+          "kind": "PrimitivePort",
+          "source_file": "hier_udp.sv",
+          "source_line": 2,
+          "source_column": 32,
+          "addr": 4,
+          "type": {
+            "name": "logic",
+            "kind": "ScalarType",
+            "addr": 5,
+            "isSigned": false
+          },
+          "direction": "Out"
+        },
+        {
+          "name": "a",
+          "kind": "PrimitivePort",
+          "source_file": "hier_udp.sv",
+          "source_line": 2,
+          "source_column": 41,
+          "addr": 6,
+          "type": {
+            "name": "logic",
+            "kind": "ScalarType",
+            "addr": 5,
+            "isSigned": false
+          },
+          "direction": "In"
+        }
+      ],
+      "isSequential": false,
+      "table": [
+        {
+          "inputs": "0",
+          "output": "1"
+        },
+        {
+          "inputs": "1",
+          "output": "0"
+        }
+      ]
+    }
+  ]
+}

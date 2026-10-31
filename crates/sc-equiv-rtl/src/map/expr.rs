@@ -39,13 +39,14 @@ use std::collections::BTreeMap;
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{
-    Base, Bit4, Bits4, Module, Node as ModelNode, Op, SelectForm, Sig, SigId,
+    Base, Bit4, Bits4, DeclName, Module, NamePiece, Node as ModelNode, Op, RegName, SelectForm,
+    Selector, Sig, SigId,
 };
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
-    EQV0101, EQV0104, EQV0111, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125, EQV0135,
-    EQV0139, EQV0140,
+    EQV0101, EQV0104, EQV0111, EQV0113, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125,
+    EQV0135, EQV0139, EQV0140,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -255,6 +256,8 @@ pub struct ExprCtx<'a> {
     types: BTreeMap<NodeId, TypeInfo>,
     defined: Vec<bool>,
     depth: u32,
+    /// The value an `EmptyArgument` stands for: the port value in an output connection.
+    pub empty: Option<SigId>,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -271,6 +274,7 @@ impl<'a> ExprCtx<'a> {
             types: BTreeMap::new(),
             defined,
             depth: 0,
+            empty: None,
         }
     }
 
@@ -322,7 +326,7 @@ impl<'a> ExprCtx<'a> {
     }
 
     /// A node `op(args)` with a new result signal of `width` bits.
-    fn emit(&mut self, op: Op, args: &[SigId], width: u32) -> R<SigId> {
+    pub(crate) fn emit(&mut self, op: Op, args: &[SigId], width: u32) -> R<SigId> {
         let out = self.new_sig(width)?;
         let creates_x = match &op {
             Op::Const(b) => b.bits().iter().any(|x| matches!(x, Bit4::X | Bit4::Z)),
@@ -345,7 +349,7 @@ impl<'a> ExprCtx<'a> {
         }
     }
 
-    fn constant(&mut self, bits: Bits4) -> R<SigId> {
+    pub(crate) fn constant(&mut self, bits: Bits4) -> R<SigId> {
         let w = bits.width();
         self.emit(Op::Const(bits), &[], w)
     }
@@ -589,6 +593,16 @@ impl<'a> ExprCtx<'a> {
             let ty = self.type_of(n)?;
             return parse_int(t, ty.target()).map(Named::Const).map_err(one);
         }
+        if n.kind == "HierarchicalValue" {
+            return Err(one(Diagnostic::new(
+                EQV0113,
+                format!(
+                    "the reference `{}` names a symbol outside this module body (another instance \
+                     or an enclosing scope); only generate and block scopes of the same body are mapped",
+                    l.name
+                ),
+            )));
+        }
         Err(unsupported(
             n,
             &format!("the symbol `{}` has no signal in this context", l.name),
@@ -669,7 +683,7 @@ pub fn map_expr(ctx: &mut ExprCtx<'_>, e: &Node) -> Result<SigId, Vec<Diagnostic
 fn dispatch(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     match e.kind.as_str() {
         "IntegerLiteral" | "UnbasedUnsizedIntegerLiteral" => literal(ctx, e),
-        "NamedValue" => {
+        "NamedValue" | "HierarchicalValue" => {
             // The type first: a real or a queue is EQV0111 whatever the symbol is.
             let ty = ctx.type_of(e)?;
             match ctx.named(e)? {
@@ -695,6 +709,13 @@ fn dispatch(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         "MemberAccess" => member_access(ctx, e),
         "Call" => call(ctx, e),
         "Conversion" => conversion(ctx, e),
+        "EmptyArgument" => {
+            let ty = ctx.type_of(e)?;
+            let s = ctx
+                .empty
+                .ok_or_else(|| unsupported(e, "an empty argument outside an output connection"))?;
+            ctx.expect_width(e, s, ty.width, "the port value")
+        }
         "Streaming" => stream::map_stream(ctx, e),
         _ => Err(unsupported(
             e,
@@ -1473,4 +1494,333 @@ fn where_is(n: &Node) -> String {
         || "an unknown position".to_owned(),
         |s| format!("line {} column {}", s.line, s.column),
     )
+}
+
+// ---- declared names ----
+
+/// The piece of a declared name for the identifier `name`; the characters the name grammar
+/// reserves are quoted with a backslash.
+#[must_use]
+pub fn name_piece(name: &str, selectors: Vec<Selector>) -> NamePiece {
+    let mut prefix = String::new();
+    for c in name.chars() {
+        if matches!(c, '\\' | ',' | '.' | '[' | ']') {
+            prefix.push('\\');
+        }
+        prefix.push(c);
+    }
+    NamePiece {
+        prefix,
+        selectors,
+        written: None,
+    }
+}
+
+impl ExprCtx<'_> {
+    /// The id of the type of `holder`, through type aliases.
+    fn resolved_type(&self, holder: &Node, key: &str) -> R<NodeId> {
+        let ast = self.ast;
+        let mut cur = match holder.get(key) {
+            Some(Value::Node(id)) => *id,
+            Some(Value::Link(l)) => ast.target(l).map_err(one)?,
+            _ => return Err(malformed(holder, key)),
+        };
+        for _ in 0..=MAX_TYPE_DEPTH {
+            let t = ast.node(cur).map_err(one)?;
+            if t.kind != "TypeAlias" {
+                return Ok(cur);
+            }
+            cur = match t.get("target") {
+                Some(Value::Node(id)) => *id,
+                Some(Value::Link(l)) => ast.target(l).map_err(one)?,
+                _ => return Err(malformed(t, "target")),
+            };
+        }
+        Err(too_deep("a type"))
+    }
+
+    /// The selectors of the declared name of the symbol `holder`, from its type: one range
+    /// `[left:right]` for each packed dimension as declared (the first index names the most
+    /// significant element), and `[width-1:0]` for a predefined integer, an enum, a packed
+    /// struct or a packed union. A one-bit scalar has none. Their product is the width of the
+    /// type (IEEE 1800-2023 7.4.1, p. 143).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ExprCtx::type_of`].
+    pub fn declared_selectors(&mut self, holder: &Node) -> R<Vec<Selector>> {
+        let ast = self.ast;
+        let mut out = Vec::new();
+        let mut key = "type";
+        let mut cur_holder = holder;
+        for _ in 0..=MAX_TYPE_DEPTH {
+            let id = self.resolved_type(cur_holder, key)?;
+            let t = ast.node(id).map_err(one)?;
+            match t.kind.as_str() {
+                "PackedArrayType" => {
+                    let (left, right) = match t.get("range") {
+                        Some(Value::Str(s)) => {
+                            parse_range(s).ok_or_else(|| malformed(t, "range"))?
+                        }
+                        _ => return Err(malformed(t, "range")),
+                    };
+                    out.push(Selector::Range {
+                        msb: left,
+                        lsb: right,
+                    });
+                    cur_holder = t;
+                    key = "elementType";
+                }
+                "ScalarType" => return Ok(out),
+                _ => {
+                    let w = self.type_node(id, 0)?.width;
+                    out.push(Selector::Range {
+                        msb: i64::from(w) - 1,
+                        lsb: 0,
+                    });
+                    return Ok(out);
+                }
+            }
+        }
+        Err(too_deep("a type"))
+    }
+
+    /// The declared name of the symbol `holder` with the pieces `path` (the last one is the
+    /// symbol itself, without selectors).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ExprCtx::declared_selectors`].
+    pub fn decl_name(&mut self, holder: &Node, path: &[NamePiece]) -> R<DeclName> {
+        let sel = self.declared_selectors(holder)?;
+        let mut pieces = path.to_vec();
+        if let Some(last) = pieces.last_mut() {
+            last.selectors = sel;
+        }
+        Ok(DeclName { pieces })
+    }
+
+    /// The names of the bits of a register or latch `holder` (the items of a [`RegName`]): one
+    /// item for each member of a packed struct, the first member holding the most significant
+    /// bits, nested structs in turn; one item for any other type. `path` is as in
+    /// [`ExprCtx::decl_name`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ExprCtx::declared_selectors`].
+    pub fn reg_name(&mut self, holder: &Node, path: &[NamePiece]) -> R<RegName> {
+        let mut out = Vec::new();
+        let mut pieces = path.to_vec();
+        self.collect_names(holder, &mut pieces, &mut out, 0)?;
+        Ok(RegName(out))
+    }
+
+    fn collect_names(
+        &mut self,
+        holder: &Node,
+        pieces: &mut Vec<NamePiece>,
+        out: &mut Vec<DeclName>,
+        depth: u32,
+    ) -> R<()> {
+        if depth > MAX_TYPE_DEPTH {
+            return Err(too_deep("a type"));
+        }
+        let ast = self.ast;
+        let id = self.resolved_type(holder, "type")?;
+        let t = ast.node(id).map_err(one)?;
+        if t.kind == "PackedStructType" {
+            let Some(Value::List(items)) = t.get("members") else {
+                return Err(malformed(t, "members"));
+            };
+            for it in items {
+                let Value::Node(fid) = it else { continue };
+                let f = ast.node(*fid).map_err(one)?;
+                if f.kind != "Field" {
+                    continue;
+                }
+                pieces.push(name_piece(&f.name, Vec::new()));
+                self.collect_names(f, pieces, out, depth + 1)?;
+                pieces.pop();
+            }
+            return Ok(());
+        }
+        out.push(self.decl_name(holder, pieces)?);
+        Ok(())
+    }
+
+    // ---- lvalues ----
+
+    /// The parts of an lvalue, most significant first: an lvalue is a variable or net, a
+    /// constant bit or part select of one, a member of a packed struct or union, or a
+    /// concatenation of those (IEEE 1800-2023 10.3.2, 11.4.12).
+    ///
+    /// # Errors
+    ///
+    /// `EQV0101` for any other form (an index that is not constant, an unpacked array, a
+    /// part outside the vector), `EQV0113` for a hierarchical name outside this body.
+    pub fn lvalue_parts(&mut self, e: &Node) -> R<Vec<LvPart>> {
+        if self.depth >= MAX_EXPR_DEPTH {
+            return Err(too_deep("the lvalue"));
+        }
+        self.depth += 1;
+        let r = self.lvalue_dispatch(e);
+        self.depth -= 1;
+        r
+    }
+
+    fn lvalue_single(&mut self, e: &Node) -> R<LvPart> {
+        match self.lvalue_parts(e)?.as_slice() {
+            [one_part] => Ok(*one_part),
+            _ => Err(unsupported(e, "a select of a concatenation")),
+        }
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one case for each lvalue form")]
+    fn lvalue_dispatch(&mut self, e: &Node) -> R<Vec<LvPart>> {
+        let ast = self.ast;
+        let part = |symbol: NodeId, lo: i128, width: u128, of: &LvPart| -> R<Vec<LvPart>> {
+            let in_range =
+                lo >= 0 && u128::try_from(lo).is_ok_and(|l| l + width <= u128::from(of.width));
+            if !in_range {
+                return Err(unsupported(e, "a write outside the vector"));
+            }
+            let lo = u32::try_from(lo).map_err(|_| too_big("a select"))?;
+            let width = u32::try_from(width).map_err(|_| too_big("a select"))?;
+            Ok(vec![LvPart {
+                symbol,
+                lo: of.lo + lo,
+                width,
+            }])
+        };
+        match e.kind.as_str() {
+            "NamedValue" | "HierarchicalValue" => {
+                let _ = self.type_of(e)?;
+                let Named::Sig(s) = self.named(e)? else {
+                    return Err(unsupported(e, "a constant as an lvalue"));
+                };
+                let Some(Value::Link(l)) = e.get("symbol") else {
+                    return Err(malformed(e, "symbol"));
+                };
+                let symbol = ast.target(l).map_err(one)?;
+                Ok(vec![LvPart {
+                    symbol,
+                    lo: 0,
+                    width: self.width(s),
+                }])
+            }
+            "ElementSelect" => {
+                let value = child(ast, e, "value")?;
+                let selector = child(ast, e, "selector")?;
+                let vt = self.type_of(value)?;
+                let base = self.lvalue_single(value)?;
+                let dim = vt.dim;
+                let Some(i) = self.const_index(selector, "the index of an assigned element")?
+                else {
+                    return Err(unsupported(e, "an index that is x or z"));
+                };
+                if !dim.contains(i128::from(i)) {
+                    return Err(unsupported(e, "a write outside the vector"));
+                }
+                part(
+                    base.symbol,
+                    dim.position(i128::from(i)) * i128::from(dim.elem),
+                    u128::from(dim.elem),
+                    &base,
+                )
+            }
+            "RangeSelect" => {
+                let kind = text(e, "selectionKind")?;
+                let value = child(ast, e, "value")?;
+                let (ln, rn) = (child(ast, e, "left")?, child(ast, e, "right")?);
+                let vt = self.type_of(value)?;
+                let base = self.lvalue_single(value)?;
+                let dim = vt.dim;
+                let elem = i128::from(dim.elem);
+                let bound = |me: &mut Self, n: &Node| -> R<i64> {
+                    me.const_index(n, "the bound of an assigned part")?
+                        .ok_or_else(|| unsupported(e, "a bound that is x or z"))
+                };
+                if kind == "Simple" {
+                    let (a, b) = (bound(self, ln)?, bound(self, rn)?);
+                    let (pa, pb) = (dim.position(i128::from(a)), dim.position(i128::from(b)));
+                    let n = (pa - pb).unsigned_abs() + 1;
+                    part(
+                        base.symbol,
+                        pa.min(pb) * elem,
+                        n * elem.unsigned_abs(),
+                        &base,
+                    )
+                } else {
+                    let count = u128::try_from(bound(self, rn)?)
+                        .ok()
+                        .filter(|c| *c >= 1)
+                        .ok_or_else(|| unsupported(e, "a width that is not positive"))?;
+                    let i = bound(self, ln)?;
+                    let up = kind == "IndexedUp";
+                    let (ascending, w128, right) = (
+                        !dim.descending(),
+                        i128::try_from(count).map_err(|_| too_big("a part select"))?,
+                        i128::from(dim.right),
+                    );
+                    let c = match (ascending, up) {
+                        (false, true) => -right,
+                        (false, false) => -right - w128 + 1,
+                        (true, true) => right - w128 + 1,
+                        (true, false) => right,
+                    };
+                    let first = if ascending {
+                        c - i128::from(i)
+                    } else {
+                        c + i128::from(i)
+                    };
+                    part(
+                        base.symbol,
+                        first * elem,
+                        count * elem.unsigned_abs(),
+                        &base,
+                    )
+                }
+            }
+            "MemberAccess" => {
+                let Some(Value::Link(l)) = e.get("member") else {
+                    return Err(malformed(e, "member"));
+                };
+                let field = ast.node(ast.target(l).map_err(one)?).map_err(one)?;
+                if field.kind != "Field" {
+                    return Err(unsupported(
+                        e,
+                        "a member that is not a field of a packed struct or union",
+                    ));
+                }
+                let lo = match field.get("bitOffset") {
+                    Some(Value::Num(n)) => n
+                        .parse::<u32>()
+                        .map_err(|_| malformed(field, "bitOffset"))?,
+                    _ => return Err(malformed(field, "bitOffset")),
+                };
+                let ft = self.type_of(field)?;
+                let base = self.lvalue_single(child(ast, e, "value")?)?;
+                part(base.symbol, i128::from(lo), u128::from(ft.width), &base)
+            }
+            "Concatenation" => {
+                let mut out = Vec::new();
+                for op in list_of(ast, e, "operands")? {
+                    out.extend(self.lvalue_parts(op)?);
+                }
+                Ok(out)
+            }
+            _ => Err(unsupported(e, "an lvalue form the mapping does not read")),
+        }
+    }
+}
+
+/// One part of an lvalue: the bits `[lo, lo + width)` of the symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LvPart {
+    /// The node of the variable or net.
+    pub symbol: NodeId,
+    /// The lowest bit written.
+    pub lo: u32,
+    /// The number of bits written.
+    pub width: u32,
 }

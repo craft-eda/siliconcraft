@@ -80,6 +80,8 @@ pub const EQV0138: Code = Code::error("EQV0138");
 pub const EQV0139: Code = Code::error("EQV0139");
 /// Division or remainder with a two-state result and a divisor that may be zero.
 pub const EQV0140: Code = Code::error("EQV0140");
+/// The top module is not in the AST.
+pub const EQV0141: Code = Code::error("EQV0141");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -412,5 +414,14 @@ pub const CODES: &[CodeInfo] = &[
                       divisor is not defined by the model, which would carry a gold x. \
                       Use a constant divisor, or compute with a four-state type and \
                       convert after guarding the divisor. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0141,
+        summary: "top module not found in the AST",
+        explanation: "The module named as the top of the golden design is not a top \
+                      instance of the slang AST: the name is misspelled, the module is \
+                      instantiated by another module, or the compilation did not make it a \
+                      top. Name one of the top instances of the compilation. Severity: \
+                      error.",
     },
 ];

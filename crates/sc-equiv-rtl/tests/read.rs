@@ -107,17 +107,21 @@ fn reads_every_fixture() {
 fn structural_kinds_are_supported_and_the_rest_is_noted() {
     let (_, notes) = load("read_empty");
     assert!(notes.is_empty(), "{notes:?}");
-    let (ast, notes) = load("read_comb");
+    let (ast, notes) = load("read_seq");
     assert!(notes.iter().all(|d| d.code().as_str() == EQV0108.as_str()));
     let text: Vec<&str> = notes.iter().map(|d| d.message.as_str()).collect();
-    let port = text
+    let block = text
         .iter()
-        .find(|m| m.contains("`SymbolKind::Port`"))
-        .expect("Port is noted");
-    assert!(port.contains("read 4 times"), "{port}");
-    assert!(port.contains("read_comb.sv:4:22"), "{port}");
+        .find(|m| m.contains("`SymbolKind::ProceduralBlock`"))
+        .expect("ProceduralBlock is noted");
+    assert!(block.contains("read 2 times"), "{block}");
+    assert!(block.contains("read_seq.sv:10:3"), "{block}");
     assert!(text.iter().all(|m| !m.contains("`SymbolKind::Instance`")));
-    assert!(ast.nodes().iter().any(|n| n.kind == "Port" && n.refused));
+    assert!(
+        ast.nodes()
+            .iter()
+            .any(|n| n.kind == "ProceduralBlock" && n.refused)
+    );
     assert!(
         ast.nodes()
             .iter()
@@ -489,20 +493,27 @@ fn only_the_target_accessor_follows_a_link_and_it_can_fail() {
 
 #[test]
 fn a_refused_child_under_a_supported_parent_refuses() {
-    let (ast, _) = load("read_comb");
+    let (ast, _) = load("read_seq");
     let top = &ast.top_instances()[0];
     let body = top.body.expect("body");
     let Some(Value::List(members)) = body.get("members") else {
         panic!("members")
     };
-    let Some(Value::Node(port)) = members.first() else {
-        panic!("first member")
-    };
-    // The body is supported; its first member, a Port, is refused.
-    assert_eq!(ast.inspect(*port).kind, "Port");
+    let port = members
+        .iter()
+        .find_map(|m| match m {
+            Value::Node(id) if ast.inspect(*id).kind == "ProceduralBlock" => Some(id),
+            _ => None,
+        })
+        .expect("a procedural block");
+    // The body is supported; its procedural block is refused.
     let e = ast.node(*port).unwrap_err();
     assert_eq!(e.code(), &EQV0101);
-    assert!(e.message.contains("SymbolKind::Port"), "{}", e.message);
+    assert!(
+        e.message.contains("SymbolKind::ProceduralBlock"),
+        "{}",
+        e.message
+    );
     // `child` refuses the same way, and a supported child passes.
     let inst = ast.root_members()[1];
     let inst = ast.node(inst).unwrap();

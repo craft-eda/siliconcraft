@@ -19,4 +19,5 @@ Layer 3, see `xtask/layers.toml`. The RTL side: the slang AST JSON reader, the o
 - `tests/read.rs` reads the recorded worker output `tests/ast/*.json` (from `tests/rtl/read_*.sv`; `cargo xtask equiv record|check|control|measure`, all under `nix develop .#synth`) and damaged copies of it. Fixtures are rewritten only by `equiv record`.
 - The reader (`json.rs`) refuses nesting above `MAX_DEPTH` from a linear pre-scan of the bytes before `serde_json` runs (`EQV0106`), parses on a thread with a stack for that depth, and resolves links by address inside the file. Addresses never appear in a result or a dump. External crates: `serde`, `serde_json` (`unbounded_depth`), listed in `[isolated.equiv.external]`.
 - `tests/map_expr.rs` maps the recorded `tests/ast/expr_*.json` (from `tests/rtl/expr_*.sv`, recorded with `cargo xtask equiv record --case <name>` under `nix develop .#synth`) and evaluates the resulting nodes.
+- `tests/map_hier.rs` maps the recorded `tests/ast/hier_*.json` (from `tests/rtl/hier_*.sv`) with `map::map` and checks names, modules, drivers and refusals.
 - Design pages: `design/equivalence-check/index.md`, `rtl-mapping.md`.

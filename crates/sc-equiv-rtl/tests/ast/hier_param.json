@@ -1,0 +1,1207 @@
+{
+  "design": {
+    "name": "$root",
+    "kind": "Root",
+    "addr": 1,
+    "members": [
+      {
+        "name": "",
+        "kind": "CompilationUnit",
+        "addr": 2
+      },
+      {
+        "name": "hier_param",
+        "kind": "Instance",
+        "source_file": "hier_param.sv",
+        "source_line": 6,
+        "source_column": 8,
+        "addr": 3,
+        "body": {
+          "name": "hier_param",
+          "kind": "InstanceBody",
+          "source_file": "hier_param.sv",
+          "source_line": 6,
+          "source_column": 8,
+          "addr": 4,
+          "members": [
+            {
+              "name": "a",
+              "kind": "Port",
+              "source_file": "hier_param.sv",
+              "source_line": 6,
+              "source_column": 38,
+              "addr": 5,
+              "type": {
+                "name": "",
+                "kind": "PackedArrayType",
+                "addr": 6,
+                "elementType": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                },
+                "range": "[3:0]"
+              },
+              "direction": "In",
+              "internalSymbol": "8 a"
+            },
+            {
+              "name": "a",
+              "kind": "Net",
+              "source_file": "hier_param.sv",
+              "source_line": 6,
+              "source_column": 38,
+              "addr": 8,
+              "type": {
+                "name": "",
+                "kind": "PackedArrayType",
+                "addr": 6,
+                "elementType": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                },
+                "range": "[3:0]"
+              },
+              "netType": {
+                "name": "wire",
+                "kind": "NetType",
+                "addr": 9,
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                }
+              }
+            },
+            {
+              "name": "b",
+              "kind": "Port",
+              "source_file": "hier_param.sv",
+              "source_line": 6,
+              "source_column": 60,
+              "addr": 10,
+              "type": {
+                "name": "",
+                "kind": "PackedArrayType",
+                "addr": 6,
+                "elementType": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                },
+                "range": "[3:0]"
+              },
+              "direction": "Out",
+              "internalSymbol": "11 b"
+            },
+            {
+              "name": "b",
+              "kind": "Variable",
+              "source_file": "hier_param.sv",
+              "source_line": 6,
+              "source_column": 60,
+              "addr": 11,
+              "type": {
+                "name": "",
+                "kind": "PackedArrayType",
+                "addr": 6,
+                "elementType": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                },
+                "range": "[3:0]"
+              },
+              "lifetime": "Static"
+            },
+            {
+              "name": "c",
+              "kind": "Port",
+              "source_file": "hier_param.sv",
+              "source_line": 6,
+              "source_column": 82,
+              "addr": 12,
+              "type": {
+                "name": "",
+                "kind": "PackedArrayType",
+                "addr": 13,
+                "elementType": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                },
+                "range": "[1:0]"
+              },
+              "direction": "Out",
+              "internalSymbol": "14 c"
+            },
+            {
+              "name": "c",
+              "kind": "Variable",
+              "source_file": "hier_param.sv",
+              "source_line": 6,
+              "source_column": 82,
+              "addr": 14,
+              "type": {
+                "name": "",
+                "kind": "PackedArrayType",
+                "addr": 13,
+                "elementType": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                },
+                "range": "[1:0]"
+              },
+              "lifetime": "Static"
+            },
+            {
+              "name": "e",
+              "kind": "Port",
+              "source_file": "hier_param.sv",
+              "source_line": 6,
+              "source_column": 104,
+              "addr": 15,
+              "type": {
+                "name": "",
+                "kind": "PackedArrayType",
+                "addr": 6,
+                "elementType": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                },
+                "range": "[3:0]"
+              },
+              "direction": "Out",
+              "internalSymbol": "16 e"
+            },
+            {
+              "name": "e",
+              "kind": "Variable",
+              "source_file": "hier_param.sv",
+              "source_line": 6,
+              "source_column": 104,
+              "addr": 16,
+              "type": {
+                "name": "",
+                "kind": "PackedArrayType",
+                "addr": 6,
+                "elementType": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 7,
+                  "isSigned": false
+                },
+                "range": "[3:0]"
+              },
+              "lifetime": "Static"
+            },
+            {
+              "name": "u0",
+              "kind": "Instance",
+              "source_file": "hier_param.sv",
+              "source_line": 7,
+              "source_column": 28,
+              "addr": 17,
+              "body": {
+                "name": "hier_param_leaf",
+                "kind": "InstanceBody",
+                "source_file": "hier_param.sv",
+                "source_line": 2,
+                "source_column": 8,
+                "addr": 18,
+                "members": [
+                  {
+                    "name": "W",
+                    "kind": "Parameter",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 40,
+                    "addr": 19,
+                    "type": {
+                      "name": "int",
+                      "kind": "PredefinedIntegerType",
+                      "addr": 20
+                    },
+                    "initializer": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 7,
+                      "source_line_end": 7,
+                      "source_column_start": 24,
+                      "source_column_end": 25,
+                      "kind": "IntegerLiteral",
+                      "type": {
+                        "name": "int",
+                        "kind": "PredefinedIntegerType",
+                        "addr": 20
+                      },
+                      "value": "4",
+                      "constant": "4"
+                    },
+                    "value": "4",
+                    "isLocal": false,
+                    "isPort": true,
+                    "isBody": false
+                  },
+                  {
+                    "name": "x",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 68,
+                    "addr": 21,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "direction": "In",
+                    "internalSymbol": "22 x"
+                  },
+                  {
+                    "name": "x",
+                    "kind": "Net",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 68,
+                    "addr": 22,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "netType": {
+                      "name": "wire",
+                      "kind": "NetType",
+                      "addr": 9,
+                      "type": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "y",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 92,
+                    "addr": 23,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "direction": "Out",
+                    "internalSymbol": "24 y"
+                  },
+                  {
+                    "name": "y",
+                    "kind": "Variable",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 92,
+                    "addr": 24,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "lifetime": "Static"
+                  },
+                  {
+                    "name": "",
+                    "kind": "ContinuousAssign",
+                    "source_file": "hier_param.sv",
+                    "source_line": 3,
+                    "source_column": 10,
+                    "addr": 25,
+                    "assignment": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 3,
+                      "source_line_end": 3,
+                      "source_column_start": 10,
+                      "source_column_end": 16,
+                      "kind": "Assignment",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 6,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[3:0]"
+                      },
+                      "left": {
+                        "source_file_start": "hier_param.sv",
+                        "source_file_end": "hier_param.sv",
+                        "source_line_start": 3,
+                        "source_line_end": 3,
+                        "source_column_start": 10,
+                        "source_column_end": 11,
+                        "kind": "NamedValue",
+                        "type": {
+                          "name": "",
+                          "kind": "PackedArrayType",
+                          "addr": 6,
+                          "elementType": {
+                            "name": "logic",
+                            "kind": "ScalarType",
+                            "addr": 7,
+                            "isSigned": false
+                          },
+                          "range": "[3:0]"
+                        },
+                        "symbol": "24 y"
+                      },
+                      "right": {
+                        "source_file_start": "hier_param.sv",
+                        "source_file_end": "hier_param.sv",
+                        "source_line_start": 3,
+                        "source_line_end": 3,
+                        "source_column_start": 14,
+                        "source_column_end": 16,
+                        "kind": "UnaryOp",
+                        "type": {
+                          "name": "",
+                          "kind": "PackedArrayType",
+                          "addr": 6,
+                          "elementType": {
+                            "name": "logic",
+                            "kind": "ScalarType",
+                            "addr": 7,
+                            "isSigned": false
+                          },
+                          "range": "[3:0]"
+                        },
+                        "op": "BitwiseNot",
+                        "operand": {
+                          "source_file_start": "hier_param.sv",
+                          "source_file_end": "hier_param.sv",
+                          "source_line_start": 3,
+                          "source_line_end": 3,
+                          "source_column_start": 15,
+                          "source_column_end": 16,
+                          "kind": "NamedValue",
+                          "type": {
+                            "name": "",
+                            "kind": "PackedArrayType",
+                            "addr": 6,
+                            "elementType": {
+                              "name": "logic",
+                              "kind": "ScalarType",
+                              "addr": 7,
+                              "isSigned": false
+                            },
+                            "range": "[3:0]"
+                          },
+                          "symbol": "22 x"
+                        }
+                      },
+                      "isNonBlocking": false
+                    }
+                  }
+                ],
+                "definition": "26 hier_param_leaf"
+              },
+              "connections": [
+                {
+                  "port": {
+                    "name": "x",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 68,
+                    "addr": 21,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "direction": "In",
+                    "internalSymbol": "22 x"
+                  },
+                  "expr": {
+                    "source_file_start": "hier_param.sv",
+                    "source_file_end": "hier_param.sv",
+                    "source_line_start": 7,
+                    "source_line_end": 7,
+                    "source_column_start": 35,
+                    "source_column_end": 36,
+                    "kind": "NamedValue",
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "symbol": "8 a"
+                  }
+                },
+                {
+                  "port": {
+                    "name": "y",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 92,
+                    "addr": 23,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "direction": "Out",
+                    "internalSymbol": "24 y"
+                  },
+                  "expr": {
+                    "source_file_start": "hier_param.sv",
+                    "source_file_end": "hier_param.sv",
+                    "source_line_start": 7,
+                    "source_line_end": 7,
+                    "source_column_start": 42,
+                    "source_column_end": 43,
+                    "kind": "Assignment",
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "left": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 7,
+                      "source_line_end": 7,
+                      "source_column_start": 42,
+                      "source_column_end": 43,
+                      "kind": "NamedValue",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 6,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[3:0]"
+                      },
+                      "symbol": "11 b"
+                    },
+                    "right": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 7,
+                      "source_line_end": 7,
+                      "source_column_start": 42,
+                      "source_column_end": 43,
+                      "kind": "EmptyArgument",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 6,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[3:0]"
+                      }
+                    },
+                    "isNonBlocking": false
+                  }
+                }
+              ]
+            },
+            {
+              "name": "u1",
+              "kind": "Instance",
+              "source_file": "hier_param.sv",
+              "source_line": 8,
+              "source_column": 19,
+              "addr": 27,
+              "body": {
+                "name": "hier_param_leaf",
+                "kind": "InstanceBody",
+                "source_file": "hier_param.sv",
+                "source_line": 2,
+                "source_column": 8,
+                "addr": 28,
+                "members": [
+                  {
+                    "name": "W",
+                    "kind": "Parameter",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 40,
+                    "addr": 29,
+                    "type": {
+                      "name": "int",
+                      "kind": "PredefinedIntegerType",
+                      "addr": 20
+                    },
+                    "initializer": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 2,
+                      "source_line_end": 2,
+                      "source_column_start": 44,
+                      "source_column_end": 45,
+                      "kind": "IntegerLiteral",
+                      "type": {
+                        "name": "int",
+                        "kind": "PredefinedIntegerType",
+                        "addr": 20
+                      },
+                      "value": "2",
+                      "constant": "2"
+                    },
+                    "value": "2",
+                    "isLocal": false,
+                    "isPort": true,
+                    "isBody": false
+                  },
+                  {
+                    "name": "x",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 68,
+                    "addr": 30,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 13,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[1:0]"
+                    },
+                    "direction": "In",
+                    "internalSymbol": "31 x"
+                  },
+                  {
+                    "name": "x",
+                    "kind": "Net",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 68,
+                    "addr": 31,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 13,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[1:0]"
+                    },
+                    "netType": {
+                      "name": "wire",
+                      "kind": "NetType",
+                      "addr": 9,
+                      "type": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "y",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 92,
+                    "addr": 32,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 13,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[1:0]"
+                    },
+                    "direction": "Out",
+                    "internalSymbol": "33 y"
+                  },
+                  {
+                    "name": "y",
+                    "kind": "Variable",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 92,
+                    "addr": 33,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 13,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[1:0]"
+                    },
+                    "lifetime": "Static"
+                  },
+                  {
+                    "name": "",
+                    "kind": "ContinuousAssign",
+                    "source_file": "hier_param.sv",
+                    "source_line": 3,
+                    "source_column": 10,
+                    "addr": 34,
+                    "assignment": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 3,
+                      "source_line_end": 3,
+                      "source_column_start": 10,
+                      "source_column_end": 16,
+                      "kind": "Assignment",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 13,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[1:0]"
+                      },
+                      "left": {
+                        "source_file_start": "hier_param.sv",
+                        "source_file_end": "hier_param.sv",
+                        "source_line_start": 3,
+                        "source_line_end": 3,
+                        "source_column_start": 10,
+                        "source_column_end": 11,
+                        "kind": "NamedValue",
+                        "type": {
+                          "name": "",
+                          "kind": "PackedArrayType",
+                          "addr": 13,
+                          "elementType": {
+                            "name": "logic",
+                            "kind": "ScalarType",
+                            "addr": 7,
+                            "isSigned": false
+                          },
+                          "range": "[1:0]"
+                        },
+                        "symbol": "33 y"
+                      },
+                      "right": {
+                        "source_file_start": "hier_param.sv",
+                        "source_file_end": "hier_param.sv",
+                        "source_line_start": 3,
+                        "source_line_end": 3,
+                        "source_column_start": 14,
+                        "source_column_end": 16,
+                        "kind": "UnaryOp",
+                        "type": {
+                          "name": "",
+                          "kind": "PackedArrayType",
+                          "addr": 13,
+                          "elementType": {
+                            "name": "logic",
+                            "kind": "ScalarType",
+                            "addr": 7,
+                            "isSigned": false
+                          },
+                          "range": "[1:0]"
+                        },
+                        "op": "BitwiseNot",
+                        "operand": {
+                          "source_file_start": "hier_param.sv",
+                          "source_file_end": "hier_param.sv",
+                          "source_line_start": 3,
+                          "source_line_end": 3,
+                          "source_column_start": 15,
+                          "source_column_end": 16,
+                          "kind": "NamedValue",
+                          "type": {
+                            "name": "",
+                            "kind": "PackedArrayType",
+                            "addr": 13,
+                            "elementType": {
+                              "name": "logic",
+                              "kind": "ScalarType",
+                              "addr": 7,
+                              "isSigned": false
+                            },
+                            "range": "[1:0]"
+                          },
+                          "symbol": "31 x"
+                        }
+                      },
+                      "isNonBlocking": false
+                    }
+                  }
+                ],
+                "definition": "26 hier_param_leaf"
+              },
+              "connections": [
+                {
+                  "port": {
+                    "name": "x",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 68,
+                    "addr": 30,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 13,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[1:0]"
+                    },
+                    "direction": "In",
+                    "internalSymbol": "31 x"
+                  },
+                  "expr": {
+                    "source_file_start": "hier_param.sv",
+                    "source_file_end": "hier_param.sv",
+                    "source_line_start": 8,
+                    "source_line_end": 8,
+                    "source_column_start": 26,
+                    "source_column_end": 32,
+                    "kind": "RangeSelect",
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 35,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[1:0]"
+                    },
+                    "selectionKind": "Simple",
+                    "value": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 8,
+                      "source_line_end": 8,
+                      "source_column_start": 26,
+                      "source_column_end": 27,
+                      "kind": "NamedValue",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 6,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[3:0]"
+                      },
+                      "symbol": "8 a"
+                    },
+                    "left": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 8,
+                      "source_line_end": 8,
+                      "source_column_start": 28,
+                      "source_column_end": 29,
+                      "kind": "IntegerLiteral",
+                      "type": {
+                        "name": "int",
+                        "kind": "PredefinedIntegerType",
+                        "addr": 20
+                      },
+                      "value": "1",
+                      "constant": "1"
+                    },
+                    "right": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 8,
+                      "source_line_end": 8,
+                      "source_column_start": 30,
+                      "source_column_end": 31,
+                      "kind": "IntegerLiteral",
+                      "type": {
+                        "name": "int",
+                        "kind": "PredefinedIntegerType",
+                        "addr": 20
+                      },
+                      "value": "0",
+                      "constant": "0"
+                    }
+                  }
+                },
+                {
+                  "port": {
+                    "name": "y",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 92,
+                    "addr": 32,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 13,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[1:0]"
+                    },
+                    "direction": "Out",
+                    "internalSymbol": "33 y"
+                  },
+                  "expr": {
+                    "source_file_start": "hier_param.sv",
+                    "source_file_end": "hier_param.sv",
+                    "source_line_start": 8,
+                    "source_line_end": 8,
+                    "source_column_start": 38,
+                    "source_column_end": 39,
+                    "kind": "Assignment",
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 13,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[1:0]"
+                    },
+                    "left": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 8,
+                      "source_line_end": 8,
+                      "source_column_start": 38,
+                      "source_column_end": 39,
+                      "kind": "NamedValue",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 13,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[1:0]"
+                      },
+                      "symbol": "14 c"
+                    },
+                    "right": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 8,
+                      "source_line_end": 8,
+                      "source_column_start": 38,
+                      "source_column_end": 39,
+                      "kind": "EmptyArgument",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 13,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[1:0]"
+                      }
+                    },
+                    "isNonBlocking": false
+                  }
+                }
+              ]
+            },
+            {
+              "name": "u2",
+              "kind": "Instance",
+              "source_file": "hier_param.sv",
+              "source_line": 9,
+              "source_column": 28,
+              "addr": 36,
+              "body": "18 hier_param_leaf",
+              "connections": [
+                {
+                  "port": {
+                    "name": "x",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 68,
+                    "addr": 37,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "direction": "In",
+                    "internalSymbol": "38 x"
+                  },
+                  "expr": {
+                    "source_file_start": "hier_param.sv",
+                    "source_file_end": "hier_param.sv",
+                    "source_line_start": 9,
+                    "source_line_end": 9,
+                    "source_column_start": 35,
+                    "source_column_end": 36,
+                    "kind": "NamedValue",
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "symbol": "11 b"
+                  }
+                },
+                {
+                  "port": {
+                    "name": "y",
+                    "kind": "Port",
+                    "source_file": "hier_param.sv",
+                    "source_line": 2,
+                    "source_column": 92,
+                    "addr": 39,
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "direction": "Out",
+                    "internalSymbol": "40 y"
+                  },
+                  "expr": {
+                    "source_file_start": "hier_param.sv",
+                    "source_file_end": "hier_param.sv",
+                    "source_line_start": 9,
+                    "source_line_end": 9,
+                    "source_column_start": 42,
+                    "source_column_end": 43,
+                    "kind": "Assignment",
+                    "type": {
+                      "name": "",
+                      "kind": "PackedArrayType",
+                      "addr": 6,
+                      "elementType": {
+                        "name": "logic",
+                        "kind": "ScalarType",
+                        "addr": 7,
+                        "isSigned": false
+                      },
+                      "range": "[3:0]"
+                    },
+                    "left": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 9,
+                      "source_line_end": 9,
+                      "source_column_start": 42,
+                      "source_column_end": 43,
+                      "kind": "NamedValue",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 6,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[3:0]"
+                      },
+                      "symbol": "16 e"
+                    },
+                    "right": {
+                      "source_file_start": "hier_param.sv",
+                      "source_file_end": "hier_param.sv",
+                      "source_line_start": 9,
+                      "source_line_end": 9,
+                      "source_column_start": 42,
+                      "source_column_end": 43,
+                      "kind": "EmptyArgument",
+                      "type": {
+                        "name": "",
+                        "kind": "PackedArrayType",
+                        "addr": 6,
+                        "elementType": {
+                          "name": "logic",
+                          "kind": "ScalarType",
+                          "addr": 7,
+                          "isSigned": false
+                        },
+                        "range": "[3:0]"
+                      }
+                    },
+                    "isNonBlocking": false
+                  }
+                }
+              ]
+            }
+          ],
+          "definition": "41 hier_param"
+        },
+        "connections": [
+        ]
+      }
+    ]
+  },
+  "definitions": [
+    {
+      "name": "hier_param",
+      "kind": "Definition",
+      "source_file": "hier_param.sv",
+      "source_line": 6,
+      "source_column": 8,
+      "addr": 41,
+      "defaultNetType": "9 wire",
+      "definitionKind": "Module",
+      "defaultLifetime": "Static",
+      "unconnectedDrive": "None",
+      "cellDefine": false
+    },
+    {
+      "name": "hier_param_leaf",
+      "kind": "Definition",
+      "source_file": "hier_param.sv",
+      "source_line": 2,
+      "source_column": 8,
+      "addr": 26,
+      "defaultNetType": "9 wire",
+      "definitionKind": "Module",
+      "defaultLifetime": "Static",
+      "unconnectedDrive": "None",
+      "cellDefine": false
+    }
+  ]
+}

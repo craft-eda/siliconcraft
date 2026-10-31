@@ -1,0 +1,295 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::pedantic,
+    reason = "tests"
+)]
+
+//! The hierarchy mapping on the recorded worker output (`tests/ast/hier_*.json`, written by
+//! `cargo xtask equiv record` from `tests/rtl/hier_*.sv`).
+
+use std::path::PathBuf;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::ir::{Dir, InstTarget, Model, Module, Op, RegName};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::verify::verify;
+use sc_equiv_rtl::codes::{EQV0101, EQV0112, EQV0113, EQV0114, EQV0141};
+use sc_equiv_rtl::json::read;
+use sc_equiv_rtl::map::expr::{ExprCtx, name_piece};
+use sc_equiv_rtl::map::hier::SUPPORTED;
+
+type J = serde_json::Value;
+
+/// What the worker with `isSigned` and `conversionKind` would add to a recorded file.
+fn augment(v: &mut J) {
+    match v {
+        J::Object(o) => {
+            match o.get("kind").and_then(J::as_str) {
+                Some("PredefinedIntegerType") => {
+                    let signed = o.get("name") != Some(&J::from("time"));
+                    o.insert("isSigned".into(), J::Bool(signed));
+                }
+                Some("PackedStructType" | "PackedUnionType") => {
+                    o.insert("isSigned".into(), J::Bool(false));
+                }
+                Some("Conversion") => {
+                    o.insert("conversionKind".into(), J::from("Propagated"));
+                }
+                _ => {}
+            }
+            o.values_mut().for_each(augment);
+        }
+        J::Array(a) => a.iter_mut().for_each(augment),
+        _ => {}
+    }
+}
+
+fn bytes(name: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/ast")
+        .join(format!("{name}.json"));
+    let mut v: J = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    augment(&mut v);
+    serde_json::to_vec(&v).unwrap()
+}
+
+fn map(name: &str) -> Result<Model, Vec<Diagnostic>> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, None, &Rules::exact())
+}
+
+fn ok(name: &str) -> Model {
+    let m = map(name).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    verify(&m).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    m
+}
+
+fn err(name: &str) -> Vec<Diagnostic> {
+    map(name).expect_err(name)
+}
+
+fn top(m: &Model) -> &Module {
+    &m.modules[m.top.index()]
+}
+
+fn port<'a>(m: &'a Module, name: &str) -> &'a sc_equiv_model::ir::Port {
+    m.ports
+        .iter()
+        .find(|p| p.name.pieces[0].prefix == name)
+        .unwrap_or_else(|| panic!("no port {name}"))
+}
+
+#[test]
+fn port_bits_lsb_first_for_ascending_range() {
+    let m = ok("hier_ports");
+    let p = port(top(&m), "asc");
+    assert_eq!(p.name.to_string(), "asc[0:3]");
+    assert_eq!(p.name.bit(0), "asc[3]");
+    assert_eq!(p.name.bit(3), "asc[0]");
+    assert_eq!(p.dir, Dir::In);
+}
+
+#[test]
+fn port_bits_descending_range() {
+    let m = ok("hier_ports");
+    let p = port(top(&m), "d");
+    assert_eq!(p.name.to_string(), "d[3:0]");
+    assert_eq!(p.name.bit(0), "d[0]");
+    assert_eq!(p.name.bit(3), "d[3]");
+    let one = port(top(&m), "one");
+    assert_eq!(one.name.to_string(), "one");
+    assert_eq!(top(&m).sigs[one.sig.index()].width, 1);
+}
+
+#[test]
+fn offset_range() {
+    let m = ok("hier_ports");
+    let p = port(top(&m), "off");
+    assert_eq!(p.name.to_string(), "off[7:4]");
+    assert_eq!(p.name.bit(0), "off[4]");
+    assert_eq!(p.name.bit(3), "off[7]");
+}
+
+#[test]
+fn packed_2d_port_name_pieces() {
+    let m = ok("hier_ports");
+    let p = port(top(&m), "p2");
+    assert_eq!(p.name.to_string(), "p2[1:0][3:0]");
+    assert_eq!(p.name.bit(0), "p2[0][0]");
+    assert_eq!(p.name.bit(4), "p2[1][0]");
+    assert_eq!(top(&m).sigs[p.sig.index()].width, 8);
+}
+
+#[test]
+fn struct_member_names() {
+    let m = ok("hier_ports");
+    let p = port(top(&m), "s");
+    assert_eq!(p.name.to_string(), "s[5:0]");
+    let (ast, _) = read(&bytes("hier_ports")).unwrap();
+    let node = ast
+        .nodes()
+        .iter()
+        .find(|n| n.kind == "Port" && n.name == "s")
+        .unwrap();
+    let mut ctx = ExprCtx::new(&ast, top(&m).clone());
+    let names = ctx.reg_name(node, &[name_piece("s", vec![])]).unwrap();
+    assert_eq!(names, RegName::parse("s.a[3:0],s.b[1:0]").unwrap());
+    assert_eq!(names.bit(0), "s.b[0]");
+    assert_eq!(names.bit(2), "s.a[0]");
+}
+
+fn sig_named(m: &Module, name: &str) -> Option<usize> {
+    m.sigs
+        .iter()
+        .position(|s| s.name.as_ref().is_some_and(|n| n.to_string() == name))
+}
+
+#[test]
+fn generate_block_names() {
+    let m = ok("hier_gen");
+    let t = top(&m);
+    for n in ["g[0].w", "g[3].w", "blk.t", "genblk3.u"] {
+        assert!(sig_named(t, n).is_some(), "{n}");
+    }
+    assert!(sig_named(t, "off.dead").is_none());
+    let names: Vec<&str> = t.insts.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["g[0].u", "g[1].u", "g[2].u", "g[3].u"]);
+}
+
+#[test]
+fn param_override_specialises_body() {
+    let m = ok("hier_param");
+    assert_eq!(m.modules.len(), 3);
+    let t = top(&m);
+    let targets: Vec<_> = t
+        .insts
+        .iter()
+        .map(|i| match &i.target {
+            InstTarget::Module(id) => *id,
+            InstTarget::Cell(_) => panic!(),
+        })
+        .collect();
+    assert_eq!(targets.len(), 3);
+    assert_eq!(targets[0], targets[2]);
+    assert_ne!(targets[0], targets[1]);
+    let width = |id: sc_equiv_model::ir::ModuleId| {
+        let c = &m.modules[id.index()];
+        c.sigs[port(c, "x").sig.index()].width
+    };
+    assert_eq!((width(targets[0]), width(targets[1])), (4, 2));
+}
+
+fn driver_args(m: &Module, out: sc_equiv_model::ir::SigId) -> Vec<sc_equiv_model::ir::SigId> {
+    let n = m.nodes.iter().find(|n| n.out == out).unwrap();
+    assert_eq!(n.op, Op::Concat);
+    n.args.clone()
+}
+
+#[test]
+fn local_generate_reference_is_mapped() {
+    let m = ok("hier_gen");
+    let t = top(&m);
+    let z = port(t, "z").sig;
+    let w2 = sig_named(t, "g[2].w").unwrap();
+    assert_eq!(driver_args(t, z)[0].index(), w2);
+}
+
+#[test]
+fn named_block_reference_is_mapped() {
+    let m = ok("hier_gen");
+    let t = top(&m);
+    let q = port(t, "q").sig;
+    let blk = sig_named(t, "blk.t").unwrap();
+    assert_eq!(driver_args(t, q)[0].index(), blk);
+}
+
+#[test]
+fn cross_instance_reference_is_eqv0113() {
+    let d = err("hier_cross");
+    assert_eq!(*d[0].code(), EQV0113);
+    assert!(d[0].message.contains("`q`"), "{}", d[0].message);
+}
+
+#[test]
+fn two_drivers_is_eqv0112() {
+    let d = err("hier_two_drivers");
+    assert_eq!(*d[0].code(), EQV0112);
+    assert!(
+        d[0].message.contains("bits 0..0 of `y`"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn disjoint_parts_are_not_two_drivers() {
+    let m = ok("hier_partial");
+    assert_eq!(top(&m).ports.len(), 4);
+}
+
+#[test]
+fn udp_is_eqv0101() {
+    let d = err("hier_udp");
+    assert_eq!(*d[0].code(), EQV0101);
+    assert!(d[0].message.contains("Primitive"), "{}", d[0].message);
+}
+
+#[test]
+fn procedural_block_is_eqv0101_until_mapped() {
+    let d = err("hier_proc");
+    assert_eq!(*d[0].code(), EQV0101);
+    assert!(d[0].message.contains("ProceduralBlock"), "{}", d[0].message);
+}
+
+#[test]
+fn unknown_module_is_eqv0101_until_cells_are_mapped() {
+    let d = err("hier_cell");
+    assert_eq!(*d[0].code(), EQV0101);
+    assert!(
+        d[0].message.contains("UninstantiatedDef"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn unknown_top_is_eqv0141() {
+    let (ast, _) = read(&bytes("hier_ports")).unwrap();
+    let d = sc_equiv_rtl::map::map(&ast, "nope", None, &Rules::exact()).unwrap_err();
+    assert_eq!(*d[0].code(), EQV0141);
+}
+
+#[test]
+fn connection_forms() {
+    let m = ok("hier_conn");
+    let t = top(&m);
+    assert_eq!(t.insts.len(), 3);
+    assert!(t.insts.iter().all(|i| i.conns.len() == 4));
+    let names: Vec<&str> = t.insts[0].conns.iter().map(|c| c.port.as_str()).collect();
+    assert_eq!(names, ["x[3:0]", "en", "y[3:0]", "v"]);
+}
+
+#[test]
+fn definedness_reaches_wires_read_early_and_inputs_of_children() {
+    ok("hier_def");
+}
+
+#[test]
+fn input_fed_from_an_instance_output_may_be_x() {
+    let d = err("hier_undef");
+    assert_eq!(*d[0].code(), EQV0114);
+}
+
+#[test]
+fn supported_rows_have_the_hierarchy_kinds() {
+    for k in [
+        "Port",
+        "Net",
+        "ContinuousAssign",
+        "GenerateBlock",
+        "HierarchicalValue",
+    ] {
+        assert!(SUPPORTED.iter().any(|c| c.name == k), "{k}");
+    }
+}
