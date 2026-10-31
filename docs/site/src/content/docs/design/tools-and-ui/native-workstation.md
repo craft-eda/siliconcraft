@@ -741,6 +741,19 @@ each to allow antialiasing and pixel alignment. Tests reject an empty image and
 prove that PNG encoding preserves opaque outline colors. This checks the captured
 native frame; it does not establish long-running raster reliability or other GPU
 backends.
+`--verify-console --console-state metrics-report` submits the fixed
+`place.check --require report` line through the actual Console editor, retains
+its real terminal, then captures Metrics. The source20 verifier checks the
+complete report against independent values: 288560 DBU, 288.56 microns, 30
+objects, 26 nets and eight metric rows with zero violations. It checks the
+visible table title, operation and request, outcome, retained and omitted
+counts, both short HPWL tokens and visible zero rows. Long names are checked as
+bounded excerpts at their actual cell widths; complete names are checked in the
+raw report. Complete Console galley source is labelled separately from fully
+visible text. The helper uses the real dock divider to provide vertical room,
+retains the source key, scene and selected object, and records the matching
+executable hashes, protocol version and image dimensions. The source checkpoint
+hash is checked before and after the owned session closes.
 The 1512 by 982 clock-net captures in Medium Dark and Light contain 2,266 die
 pixels and 208 selected first-endpoint pixels each, using the actual source
 endpoint bounds for the selected-outline region.

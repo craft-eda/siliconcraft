@@ -33,6 +33,7 @@ mod spef_roundtrip;
 mod stats;
 mod timing;
 mod view;
+mod view_metrics;
 
 use std::path::PathBuf;
 
@@ -105,7 +106,7 @@ enum Command {
         /// Drive the actual connected Console editor and verify its native result.
         #[arg(long, requires_all=["checkpoint","sc","console_state"], conflicts_with_all=["verify_local","verify_net","verify_live","expectations","verify_existing","input"])]
         verify_console: bool,
-        #[arg(long, requires="verify_console", value_parser=["help","commands","query","readonly-refusal","busy","paused","finishing","observations","observations-gap","observations-console"], requires_ifs=[("paused","live"),("observations","live"),("observations-gap","live"),("observations-console","live")])]
+        #[arg(long, requires="verify_console", value_parser=["help","commands","query","metrics-report","readonly-refusal","busy","paused","finishing","observations","observations-gap","observations-console"], requires_ifs=[("paused","live"),("observations","live"),("observations-gap","live"),("observations-console","live")])]
         console_state: Option<String>,
         /// Match independently derived checkpoint expectations before native capture.
         #[arg(long,requires="checkpoint",conflicts_with_all=["verify_local","verify_net","verify_existing"])]
@@ -515,6 +516,18 @@ mod tests {
         let base = ["xtask", "ui-review", "--output", "/tmp/console.png"];
         let parse =
             |extra: &[&str]| Cli::try_parse_from(base.into_iter().chain(extra.iter().copied()));
+        assert!(
+            parse(&[
+                "--checkpoint",
+                "source",
+                "--sc",
+                "matching-sc",
+                "--verify-console",
+                "--console-state",
+                "metrics-report"
+            ])
+            .is_ok()
+        );
         assert!(
             parse(&[
                 "--checkpoint",

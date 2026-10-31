@@ -915,6 +915,23 @@ pub fn verify_console_capture(capture: &Path, work: Option<&Path>) -> Result<()>
         )?;
     }
     let mut evidence = json!({"state":state,"source":details,"source_properties":expected,"bounds":bounds,"instances_verified":geometry.len(),"console":source["console"]});
+    if state == "metrics-report" {
+        let visible_rows = crate::view_metrics::verify(source)?;
+        let completion: Value =
+            serde_json::from_slice(&std::fs::read(capture.with_extension("completion.json"))?)?;
+        same(
+            "native.metrics.source_hash_before",
+            &json!("616084a080146840b983c2a7c274a1f840ec6cf35d3b6f359c0f8cb117f712c9"),
+            &completion["source"]["sha256_before"],
+        )?;
+        same(
+            "native.metrics.source_hash_after",
+            &completion["source"]["sha256_before"],
+            &completion["source"]["sha256_after"],
+        )?;
+        evidence["metrics"] = source["metrics"].clone();
+        evidence["metrics"]["verified_visible_name_value_rows"] = json!(visible_rows);
+    }
     if state.starts_with("observations") {
         let raw = source["console"]["raw_report"]
             .as_str()

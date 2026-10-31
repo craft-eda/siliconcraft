@@ -16,6 +16,7 @@ pub struct ConsoleProbe {
     current_painted: Option<Vec<String>>,
     narrow_layout_step: u8,
     resize_target: Option<egui::Pos2>,
+    selected: Option<ObjectRef>,
 }
 impl ConsoleProbe {
     pub fn failure_metadata(&self, ctx: &egui::Context) -> Value {
@@ -64,6 +65,7 @@ impl ConsoleProbe {
             current_painted: None,
             narrow_layout_step: 0,
             resize_target: None,
+            selected: None,
         }
     }
     pub fn input(&mut self, input: &mut egui::RawInput) {
@@ -100,7 +102,7 @@ impl ConsoleProbe {
         ctx: &egui::Context,
     ) -> Result<Option<Value>, String> {
         if let Some(metadata) = &self.metadata
-            && self.phase != 6
+            && !matches!(self.phase, 6 | 7)
         {
             return Ok(Some(metadata.clone()));
         }
@@ -111,6 +113,8 @@ impl ConsoleProbe {
             .displayed_key()
             .ok_or("console capture missing displayed key")?;
         let mut labels = Vec::new();
+        let mut terminal = Vec::new();
+        let mut cells = Vec::new();
         let mut layers = Vec::new();
         let screen = ctx.content_rect();
         let mut y = screen.top();
@@ -131,6 +135,15 @@ impl ConsoleProbe {
                 if let Some(paint) = graphics.get(layer) {
                     for entry in paint.all_entries() {
                         collect(&entry.shape, entry.clip_rect, &mut labels);
+                        if self.state == "metrics-report" {
+                            collect_metrics(
+                                &entry.shape,
+                                entry.clip_rect,
+                                ctx,
+                                &mut terminal,
+                                &mut cells,
+                            );
+                        }
                     }
                 }
             }
@@ -155,7 +168,9 @@ impl ConsoleProbe {
                 })
                 .and_then(|record| record.object)
                 .ok_or("console capture requires a source instance")?;
-            session.select(vec![ObjectRef { key, object }]);
+            let selected = ObjectRef { key, object };
+            self.selected = Some(selected);
+            session.select(vec![selected]);
             session.browse(sc_ui::Browse::Search(String::new()));
             self.phase = 1;
             return Ok(None);
@@ -166,6 +181,12 @@ impl ConsoleProbe {
             }
             if session.inspection.properties.is_none() || session.inspection.full_bounds.is_none() {
                 return Ok(None);
+            }
+            if self.state == "metrics-report" {
+                if !session.review_view_settled() {
+                    return Ok(None);
+                }
+                self.frozen.clone_from(&session.scene);
             }
             let editor = labels
                 .iter()
@@ -205,7 +226,7 @@ impl ConsoleProbe {
                     path.replace('\'', "'\\''")
                 )
             } else {
-                match self.state.as_str(){"help"=>"help db.stats","commands"=>"commands db", "query"=>"db stats", "readonly-refusal"|"paused"|"busy"=>"place.global --init center", "finishing"=>return Err("Finishing requires an actual retiring parser observation; native capture cannot synthesize one.".into()),_=>return Err("unknown console state".into())}.into()
+                match self.state.as_str(){"help"=>"help db.stats","commands"=>"commands db", "query"=>"db stats", "metrics-report"=>"place.check --require report", "readonly-refusal"|"paused"|"busy"=>"place.global --init center", "finishing"=>return Err("Finishing requires an actual retiring parser observation; native capture cannot synthesize one.".into()),_=>return Err("unknown console state".into())}.into()
             };
             self.events.push(egui::Event::Text(line));
             self.phase = 3;
@@ -233,6 +254,30 @@ impl ConsoleProbe {
             .iter()
             .map(|(_, text)| text.as_str())
             .collect::<Vec<_>>();
+        if self.phase == 7 {
+            if !session.review_view_settled() {
+                return Ok(None);
+            }
+            self.check_metrics_geometry(session, key)?;
+            let mut metadata = self
+                .console_metadata
+                .clone()
+                .ok_or("Metrics lost its Console terminal")?;
+            let identity = metadata["console"]["identity_painted"]
+                .as_str()
+                .and_then(|text| text.lines().next())
+                .ok_or("Metrics terminal identity missing")?;
+            let visible = cells
+                .iter()
+                .filter_map(|cell| cell["visible"].as_str())
+                .collect::<Vec<_>>();
+            if !metrics_ready(&visible, identity) {
+                return Ok(None);
+            }
+            metadata["metrics"] = json!({"painted":visible,"cells":cells,"displayed_geometry":session.scene.as_ref().map(|scene|scene.records().iter().filter(|record|record.layer==LayerKind::Instances).map(|record|json!({"object":record.object,"bounds":record.coordinates})).collect::<Vec<_>>())});
+            self.metadata = Some(metadata.clone());
+            return Ok(Some(metadata));
+        }
         if self.phase == 6 {
             if ctx.input(|input| input.smooth_scroll_delta.y.abs() > 0.01) {
                 return Ok(None);
@@ -275,6 +320,9 @@ impl ConsoleProbe {
             return Ok(Some(metadata));
         }
         let complete = match self.state.as_str() {
+            "metrics-report" => terminal
+                .iter()
+                .any(|text| text.starts_with("{\"availability\":")),
             "help" => painted
                 .iter()
                 .any(|text| text.contains("Usage:") && text.contains("stats")),
@@ -304,6 +352,9 @@ impl ConsoleProbe {
             return Ok(None);
         }
         let initial = self.initial.ok_or("console initial key absent")?;
+        if self.state == "metrics-report" {
+            self.check_metrics_geometry(session, key)?;
+        }
         if self.state == "paused" || self.state.starts_with("observations") {
             if key != initial
                 || session.scene.as_ref().map(sc_render::Scene::records)
@@ -326,19 +377,35 @@ impl ConsoleProbe {
             .filter(|record| record.layer == LayerKind::Instances)
             .map(|record| json!({"object":record.object,"bounds":record.coordinates}))
             .collect::<Vec<_>>();
-        let raw = painted
+        let terminal_painted = terminal.iter().map(String::as_str).collect::<Vec<_>>();
+        let source_text = if self.state == "metrics-report" {
+            &terminal_painted
+        } else {
+            &painted
+        };
+        let raw = source_text
             .iter()
             .find(|text| text.starts_with("{\"availability\":"))
             .copied();
-        let identity = painted
+        let identity = source_text
             .iter()
             .find(|text| text.starts_with("operation "))
             .copied();
-        let fixed = painted
+        let fixed = source_text
             .iter()
             .find(|text| text.contains("recovery ") && text.contains("readiness "))
             .copied();
-        let metadata = json!({"state":self.state,"console":{"input_path":"actual native TextEdit and Run/Enter via raw_input_hook","expected":initial,"identity_painted":identity,"terminal_fields_painted":fixed,"raw_report":raw,"painted":painted,"focused":ctx.memory(egui::Memory::focused).map(|id|format!("{id:?}"))},"native_interactions":{"narrow_layout_step":self.narrow_layout_step,"divider_target":self.resize_target,"fit_design_shortcut":self.narrow_layout_step==5},"initial":initial,"observed":session.observed_status(),"accepted_geometry":geometry,"accepted_properties":session.inspection.properties.as_ref().map(|page|&page.data),"source_checkpoint":session.checkpoint});
+        let metadata = json!({"state":self.state,"console":{"input_path":"actual native TextEdit and Run/Enter via raw_input_hook","expected":initial,"identity_painted":identity,"terminal_fields_painted":fixed,"raw_report":raw,"painted":painted,"focused":ctx.memory(egui::Memory::focused).map(|id|format!("{id:?}"))},"native_interactions":{"narrow_layout_step":self.narrow_layout_step,"divider_target":self.resize_target,"fit_design_shortcut":self.narrow_layout_step==5},"initial":initial,"initial_selection":self.selected,"observed":session.observed_status(),"accepted_geometry":geometry,"accepted_properties":session.inspection.properties.as_ref().map(|page|&page.data),"source_checkpoint":session.checkpoint});
+        if self.state == "metrics-report" {
+            verify_metrics_terminal(raw, identity, fixed, initial)?;
+            let mut metadata = metadata;
+            metadata["console"]["raw_report_evidence"] =
+                json!("complete actual Console galley source; not a fully visible Console excerpt");
+            self.console_metadata = Some(metadata);
+            self.phase = 7;
+            app.review_panel(sc_craft_adapter::docking::Panel::Metrics, ctx);
+            return Ok(None);
+        }
         if self.state.starts_with("observations") && self.state != "observations-console" {
             self.console_metadata = Some(metadata);
             self.phase = 6;
@@ -349,9 +416,22 @@ impl ConsoleProbe {
         Ok(Some(metadata))
     }
 
+    fn check_metrics_geometry(&self, session: &sc_ui::Session, key: ViewKey) -> Result<(), String> {
+        if Some(key) != self.initial
+            || session.scene.as_ref().map(sc_render::Scene::records)
+                != self.frozen.as_ref().map(sc_render::Scene::records)
+            || session.inspection.selected.as_slice() != self.selected.as_slice()
+        {
+            return Err("Metrics command changed initial display, scene or selection".into());
+        }
+        Ok(())
+    }
+
     fn prepare_narrow_layout(&mut self, ctx: &egui::Context) -> Result<bool, String> {
         use craft_ui::docking::{Divider, Hit};
-        if ctx.content_rect().width() >= 1000.0 || !self.state.starts_with("observations") {
+        if self.state != "metrics-report"
+            && (ctx.content_rect().width() >= 1000.0 || !self.state.starts_with("observations"))
+        {
             return Ok(true);
         }
         match self.narrow_layout_step {
@@ -451,6 +531,131 @@ fn observation_ready(state: &str, painted: &[&str]) -> bool {
         final_receipt_visible(painted)
     }
 }
+fn metrics_ready(painted: &[&str], identity: &str) -> bool {
+    [
+        "Final command metrics",
+        identity,
+        "Accepted · recovery NotNeeded",
+        "Retained 8 of 8 rows · omitted 0",
+        "place.hpwl.dbu",
+        "288560.0",
+        "place.hpwl.um",
+        "288.56",
+        "0.0",
+        "session_command.c1",
+    ]
+    .iter()
+    .all(|text| painted.contains(text))
+        && painted
+            .iter()
+            .any(|text| text.starts_with("place.violations."))
+}
+
+fn verify_metrics_terminal(
+    raw: Option<&str>,
+    identity: Option<&str>,
+    fixed: Option<&str>,
+    initial: ViewKey,
+) -> Result<(), String> {
+    let identity = identity.ok_or("Metrics terminal omitted operation/request context")?;
+    let line = identity.lines().next().ok_or("Metrics operation missing")?;
+    let words = line.split_whitespace().collect::<Vec<_>>();
+    let valid_identity = matches!(words.as_slice(), ["operation", operation, "·", "request", request]
+        if operation.split_once(':').is_some_and(|(incarnation, operation)| incarnation.parse::<u64>().is_ok_and(|n| n > 0) && operation == "1")
+        && request.parse::<u64>().is_ok_and(|n| n > 0));
+    if !valid_identity || !identity.ends_with(&format!("expected: {initial:?}")) {
+        return Err("Metrics terminal has wrong operation or source authority".into());
+    }
+    let fixed = fixed.ok_or("Metrics terminal omitted fixed outcome fields")?;
+    if !fixed.starts_with("Accepted · recovery NotNeeded · readiness Ready · publication ")
+        || !fixed.ends_with(&format!("result key: {:?}", Some(initial)))
+    {
+        return Err("Metrics terminal has wrong outcome or returned authority".into());
+    }
+    let report: Value =
+        serde_json::from_str(raw.ok_or("Metrics terminal omitted full raw report")?)
+            .map_err(|_| "Metrics terminal report is invalid")?;
+    let rows = report["data"]["metrics"]
+        .as_array()
+        .ok_or("Metrics terminal omitted metrics")?;
+    let expected = [
+        "place.hpwl.dbu",
+        "place.hpwl.um",
+        "place.violations.fixed_moved",
+        "place.violations.outside_rows",
+        "place.violations.off_grid",
+        "place.violations.overlap",
+        "place.violations.orientation",
+        "place.violations.truncated",
+    ];
+    if report["availability"] != "available"
+        || report["data"]["output"]
+            != json!({"hpwl_dbu":288_560.0,"hpwl_um":288.56,"objects":30,"nets":26,"violations":[]})
+        || report["data"]["diagnostics"] != json!([])
+        || rows.len() != 8
+        || rows
+            .iter()
+            .zip(expected)
+            .enumerate()
+            .any(|(seq, (row, name))| {
+                row["name"] != name
+                    || row["step"] != "session_command.c1"
+                    || row["seq"] != seq
+                    || !row["iter"].is_null()
+                    || row["value"]
+                        != json!(match seq {
+                            0 => 288_560.0,
+                            1 => 288.56,
+                            _ => 0.0,
+                        })
+            })
+    {
+        return Err("Metrics terminal disagrees with independent source20 report".into());
+    }
+    Ok(())
+}
+
+// Retain complete source only from the actual Console text shapes. It is not
+// classified as fully visible text. Metrics cells record the drawn glyphs and
+// their real clipping width separately from the submitted bounded excerpt.
+fn collect_metrics(
+    shape: &egui::Shape,
+    clip: egui::Rect,
+    ctx: &egui::Context,
+    terminal: &mut Vec<String>,
+    cells: &mut Vec<Value>,
+) {
+    match shape {
+        egui::Shape::Text(text) => {
+            let source = &text.galley.job.text;
+            if source.starts_with("{\"availability\":")
+                || source.starts_with("operation ")
+                || source.contains("recovery ") && source.contains("readiness ")
+            {
+                terminal.push(source.clone());
+            }
+            if clip.contains_rect(text.visual_bounding_rect())
+                && let Some(section) = text.galley.job.sections.first()
+            {
+                let visible = text
+                    .galley
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+                    .collect::<String>();
+                let advance =
+                    ctx.fonts_mut(|fonts| fonts.glyph_width(&section.format.font_id, 'M'));
+                cells.push(json!({"submitted":source,"visible":visible,"clip":{"min":[clip.min.x,clip.min.y],"max":[clip.max.x,clip.max.y]},"position":[text.pos.x,text.pos.y],"advance":advance}));
+            }
+        }
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_metrics(shape, clip, ctx, terminal, cells);
+            }
+        }
+        _ => {}
+    }
+}
 fn collect(shape: &egui::Shape, clip: egui::Rect, labels: &mut Vec<(egui::Pos2, String)>) {
     match shape {
         egui::Shape::Text(text) if clip.contains_rect(text.visual_bounding_rect()) => {
@@ -468,6 +673,72 @@ fn collect(shape: &egui::Shape, clip: egui::Rect, labels: &mut Vec<(egui::Pos2, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metrics_capture_requires_actual_table_and_matching_operation() {
+        let painted = [
+            "Final command metrics",
+            "operation 2:1 · request 17",
+            "Accepted · recovery NotNeeded",
+            "Retained 8 of 8 rows · omitted 0",
+            "place.hpwl.dbu",
+            "288560.0",
+            "place.hpwl.um",
+            "288.56",
+            "place.violations.off_grid",
+            "0.0",
+            "session_command.c1",
+        ];
+        assert!(metrics_ready(&painted, "operation 2:1 · request 17"));
+        assert!(!metrics_ready(&[], "operation 2:1 · request 17"));
+        assert!(!metrics_ready(&painted, "operation 2:2 · request 17"));
+        let mut wrong = painted;
+        wrong[5] = "288561.0";
+        assert!(!metrics_ready(&wrong, "operation 2:1 · request 17"));
+    }
+    #[test]
+    fn metrics_cells_record_drawn_narrow_excerpt_and_actual_width() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(192.0, 24.0));
+            ui.set_clip_rect(rect);
+            ui.add_sized(
+                rect.size(),
+                egui::Label::new(
+                    egui::RichText::new("place.violations.orienta…")
+                        .font(egui::FontId::monospace(12.0)),
+                )
+                .truncate()
+                .show_tooltip_when_elided(false),
+            );
+        });
+        output.textures_delta.clear();
+        let mut terminal = Vec::new();
+        let mut cells = Vec::new();
+        for shape in output.shapes {
+            collect_metrics(
+                &shape.shape,
+                shape.clip_rect,
+                &ctx,
+                &mut terminal,
+                &mut cells,
+            );
+        }
+        let cell = cells
+            .iter()
+            .find(|cell| cell["submitted"] == "place.violations.orienta…")
+            .unwrap();
+        assert!(
+            cell["visible"]
+                .as_str()
+                .unwrap()
+                .starts_with("place.violations.orient")
+        );
+        assert_eq!(
+            cell["clip"]["max"][0].as_f64().unwrap() - cell["clip"]["min"][0].as_f64().unwrap(),
+            192.0
+        );
+        assert!(terminal.is_empty());
+    }
     #[test]
     fn explicit_gap_capture_never_assumes_final_retention() {
         let gap_only = ["Observation history unavailable: sequences 1 through 4"];

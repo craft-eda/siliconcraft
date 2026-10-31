@@ -569,6 +569,7 @@ impl eframe::App for Review {
                     if let Some(check) = self.outline_check {
                         let evidence = check.measure(&image);
                         if let Some(metadata) = &mut self.capture_metadata {
+                            metadata["image_dimensions"] = serde_json::json!(image.size);
                             metadata["raw_pixels"] =
                                 serde_json::json!({"expectation":check,"evidence":evidence,"required":if matches!(self.probe, Some(CaptureProbe::Click(_))) {"selected-instance"} else {"die-and-selection"}});
                             let file = File::create(self.path.with_extension("json"))
@@ -790,6 +791,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live_state = args.get(16).cloned().unwrap_or_else(|| "ready".into());
     let verify_console = args.get(17).is_some_and(|s| s == "verify-console");
     let console_state = args.get(18).cloned().unwrap_or_default();
+    let metrics_pair = if verify_console && console_state == "metrics-report" {
+        let helper = std::env::current_exe()?;
+        let companion = executable
+            .as_ref()
+            .ok_or("Metrics requires a matching companion")?;
+        Some(
+            serde_json::json!({"protocol":sc_view::request::Version::CURRENT,"helper":{"path":helper,"sha256":checkpoint_digest(&helper)?},"companion":{"path":companion,"sha256":checkpoint_digest(companion)?}}),
+        )
+    } else {
+        None
+    };
     let verify_click = review_click_mode(&args, inputs.is_empty())?;
     if verify_console {
         review_console_source_mode(is_live, &console_state)?;
@@ -801,6 +813,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "help",
                 "commands",
                 "query",
+                "metrics-report",
                 "readonly-refusal",
                 "busy",
                 "paused",
@@ -947,6 +960,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .take()
             .and_then(|observer| observer.lock().ok().and_then(|exit| *exit));
         evidence["service_exit"] = serde_json::json!(exit);
+        if let Some(pair) = metrics_pair {
+            evidence["pair"] = pair;
+        }
         if verify_console {
             let metadata: serde_json::Value =
                 serde_json::from_reader(File::open(console_metadata_path)?)?;
