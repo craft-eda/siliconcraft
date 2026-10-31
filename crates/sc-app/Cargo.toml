@@ -56,7 +56,10 @@ tracing-tracy = { version = "0.12.0", default-features = false, features = [
 ], optional = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.5", features = ["event", "fs", "process"] }
+rustix = { version = "=1.1.5", features = ["event", "fs", "process", "net"] }
+
+[target.'cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+nix = { version = "=0.31.3", default-features = false, features = ["socket", "user"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = "=0.2.191"

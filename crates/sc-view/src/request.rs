@@ -19,7 +19,7 @@ pub struct Version {
     pub minor: u16,
 }
 impl Version {
-    pub const CURRENT: Self = Self { major: 1, minor: 1 };
+    pub const CURRENT: Self = Self { major: 1, minor: 2 };
 }
 impl Validate for Version {
     fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
@@ -27,7 +27,7 @@ impl Validate for Version {
             return Err(ViewError::new(
                 ErrorKind::IncompatibleProtocol,
                 format!(
-                    "version {}.{} is unsupported; expected 1.1",
+                    "version {}.{} is unsupported; expected 1.2",
                     self.major, self.minor
                 ),
             ));
@@ -64,6 +64,39 @@ impl Validate for AcquireLatest {
         Ok(())
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStatus {}
+impl Validate for SessionStatus {
+    fn validate(&self, _: &Limits) -> Result<(), ViewError> {
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryList {
+    pub session: crate::SessionId,
+    pub limit: u32,
+    pub cursor: Option<Cursor>,
+}
+impl Validate for RegistryList {
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
+        page(self.limit, self.cursor.as_ref(), limits)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryDescribe {
+    pub session: crate::SessionId,
+    pub registry_id: String,
+}
+impl Validate for RegistryDescribe {
+    fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
+        bounded_string("registry_id", &self.registry_id, limits)
+    }
+}
+pub type CancelCommand = CancelQuery;
 
 macro_rules! lease_request {
     ($name:ident) => {
@@ -296,6 +329,10 @@ impl Validate for CancelQuery {
 )]
 pub enum Request {
     Hello(Hello),
+    SessionStatus(SessionStatus),
+    RegistryList(RegistryList),
+    RegistryDescribe(RegistryDescribe),
+    CancelCommand(CancelCommand),
     AcquireLatest(AcquireLatest),
     RenewLease(RenewLease),
     ReleaseLease(ReleaseLease),
@@ -315,6 +352,10 @@ impl Validate for Request {
     fn validate(&self, limits: &Limits) -> Result<(), ViewError> {
         match self {
             Self::Hello(v) => v.validate(limits),
+            Self::SessionStatus(v) => v.validate(limits),
+            Self::RegistryList(v) => v.validate(limits),
+            Self::RegistryDescribe(v) => v.validate(limits),
+            Self::CancelCommand(v) | Self::CancelQuery(v) => v.validate(limits),
             Self::AcquireLatest(v) => v.validate(limits),
             Self::RenewLease(v) => v.validate(limits),
             Self::ReleaseLease(v) => v.validate(limits),
@@ -328,7 +369,6 @@ impl Validate for Request {
             Self::CommandRequest(v) => v.validate(limits),
             Self::Undo(v) => v.validate(limits),
             Self::Redo(v) => v.validate(limits),
-            Self::CancelQuery(v) => v.validate(limits),
         }
     }
 }

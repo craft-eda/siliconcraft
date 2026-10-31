@@ -7,15 +7,15 @@ use sc_view::{SessionId, ViewKey};
 use serde_json::json;
 
 #[test]
-fn timing_requires_explicit_report_and_protocol_11() {
+fn timing_requires_explicit_report_and_protocol_12() {
     let old = json!({"lease":1,"key":key_json(),"limit":1,"cursor":null,"object":null});
     assert!(
         decode_params::<sc_view::request::TimingQuery>(&old.to_string()).is_err(),
         "legacy timing request has no explicit report/check/analysis"
     );
-    let error = decode_params::<Hello>(r#"{"version":{"major":1,"minor":0}}"#).unwrap_err();
+    let error = decode_params::<Hello>(r#"{"version":{"major":1,"minor":1}}"#).unwrap_err();
     assert_eq!(error.kind, ErrorKind::IncompatibleProtocol);
-    assert!(error.message.contains("expected 1.1"));
+    assert!(error.message.contains("expected 1.2"));
 }
 
 #[test]
@@ -274,10 +274,10 @@ fn page_limit_is_required_and_bounded() -> Result<(), Box<dyn std::error::Error>
 // Unknown methods and version negotiation must remain distinguishable.
 #[test]
 fn version_and_request_tags_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
-    let hello = decode_params::<Hello>(r#"{"version":{"major":1,"minor":1}}"#)?;
+    let hello = decode_params::<Hello>(r#"{"version":{"major":1,"minor":2}}"#)?;
     assert_eq!(hello.version.major, 1);
     invalid::<Hello>(
-        &json!({"version":{"major":1,"minor":1},"guess":true}),
+        &json!({"version":{"major":1,"minor":2},"guess":true}),
         "guess",
     );
     let error = decode_params::<Hello>(r#"{"version":{"major":2,"minor":0}}"#).unwrap_err();

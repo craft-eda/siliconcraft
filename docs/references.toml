@@ -684,6 +684,23 @@ url = "https://docs.rs/crate/rustix/1.1.5"
 title = "geteuid in rustix::process"
 url = "https://docs.rs/rustix/1.1.5/rustix/process/fn.geteuid.html"
 
+[rustix-peercred]
+title = "socket_peercred in rustix::net::sockopt"
+url = "https://docs.rs/rustix/1.1.5/rustix/net/sockopt/fn.socket_peercred.html"
+
+[apple-getpeereid]
+title = "getpeereid(3)"
+venue = "Apple Developer Documentation"
+url = "https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getpeereid.3.html"
+
+[nix-0313]
+title = "nix 0.31.3"
+url = "https://docs.rs/crate/nix/0.31.3"
+
+[nix-getpeereid]
+title = "nix 0.31.3 unistd.rs"
+url = "https://docs.rs/crate/nix/0.31.3/source/src/unistd.rs"
+
 [rustix-rename]
 title = "renameat_with in rustix::fs"
 url = "https://docs.rs/rustix/1.1.5/rustix/fs/fn.renameat_with.html"

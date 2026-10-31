@@ -354,7 +354,27 @@ fn shell_command() -> Command {
 fn service_commands(root: Command) -> Command {
     root.subcommand(
         Command::new("serve")
-            .about("Serve a checkpoint read-only over a local session socket")
+            .about("Serve checked registry commands and views from a checkpoint")
+            .arg(
+                Arg::new("live")
+                    .long("live")
+                    .action(ArgAction::SetTrue)
+                    .requires("command_run")
+                    .help("Enable mutation commands in an explicit command run"),
+            )
+            .arg(
+                Arg::new("command_run")
+                    .long("command-run")
+                    .value_name("DIRECTORY")
+                    .requires("live")
+                    .help("New owned run directory for live command checkpoints"),
+            )
+            .arg(
+                Arg::new("history_commands")
+                    .long("history-commands")
+                    .value_parser(value_parser!(usize))
+                    .help("Maximum accepted commands; omitted shared policy is reported"),
+            )
             .arg(
                 Arg::new("checkpoint")
                     .required(true)

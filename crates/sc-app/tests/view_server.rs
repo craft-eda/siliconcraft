@@ -133,10 +133,13 @@ fn connect(server: &ReadOnlyServer) -> UnixStream {
     a
 }
 fn hello(s: &mut UnixStream) {
-    send(s, 1, "hello", &json!({"version":{"major":1,"minor":1}}));
+    send(s, 1, "hello", &json!({"version":{"major":1,"minor":2}}));
     let v = reply(s, 1);
-    assert_eq!(v["result"]["session"], "03030303030303030303030303030303");
-    assert_eq!(v["result"]["version"], json!({"major":1,"minor":1}));
+    assert_eq!(
+        v["result"]["status"]["session"],
+        "03030303030303030303030303030303"
+    );
+    assert_eq!(v["result"]["version"], json!({"major":1,"minor":2}));
 }
 #[test]
 fn protocol_10_is_rejected_and_timing_requires_owned_lease() {
@@ -152,16 +155,16 @@ fn protocol_10_is_rejected_and_timing_requires_owned_lease() {
         &reply(&mut s, 1),
         "incompatible_protocol",
         -32001,
-        "expected 1.1",
+        "expected 1.2",
     );
     send(
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":1}}),
+        &json!({"version":{"major":1,"minor":2}}),
     );
     let hello = reply(&mut s, 2);
-    let key = hello["result"]["key"].clone();
+    let key = hello["result"]["status"]["key"].clone();
     assert_eq!(
         hello["result"]["timing"],
         json!({"configuration":null,"positive_analysis":false})
@@ -211,7 +214,7 @@ fn readonly_stream_enforces_envelope_and_recovers_at_trustworthy_boundaries() {
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":1}}),
+        &json!({"version":{"major":1,"minor":2}}),
     );
     assert!(reply(&mut s, 2)["result"].is_object());
     s.write_all(&bytes(
@@ -445,9 +448,9 @@ fn readonly_stream_rejects_foreign_session_and_supports_unpublished_startup() {
         &mut s,
         1,
         "hello",
-        &json!({"version":{"major":1,"minor":1}}),
+        &json!({"version":{"major":1,"minor":2}}),
     );
-    assert!(reply(&mut s, 1)["result"]["key"].is_null());
+    assert!(reply(&mut s, 1)["result"]["status"]["key"].is_null());
     let mut db = Db::new();
     db.configure_view_accounting(100_000);
     assert_eq!(

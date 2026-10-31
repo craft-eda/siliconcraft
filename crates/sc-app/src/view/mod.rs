@@ -1,11 +1,15 @@
 //! Session view projections.
 
+#[cfg(unix)]
+pub(crate) mod commands;
 pub mod connectivity;
 #[cfg(unix)]
 pub mod discovery;
 pub mod hierarchy;
 pub mod history;
 pub mod metadata;
+#[cfg(unix)]
+mod peer;
 pub mod properties;
 mod scene;
 pub mod search;
@@ -25,6 +29,11 @@ pub use publication::{
     ClientId, Clock, Lease, PublicationKind, PublishOutcome, PublishedView, SystemClock,
     ViewBudget, ViewCatalog, ViewConfig, ViewPublisher, ViewReservation,
 };
+
+#[cfg(unix)]
+pub(crate) fn command_synchronization_bytes() -> Option<usize> {
+    publication::synchronization_bytes(1)
+}
 
 /// Map a typed view error to its registered application diagnostic.
 #[must_use]

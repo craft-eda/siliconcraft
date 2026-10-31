@@ -5,6 +5,7 @@
 Layer 5, see `xtask/layers.toml`. Owns the `sc` command line: the clap command tree generated from the registry (`args.rs`), output and exit codes, `sc explain`, the flow entry point (`lib.rs`, `main.rs`) and Unix checkpoint-serving entry points (`serving.rs`).
 
 - It holds no engine or command logic. A command is added to the registry in `sc-app`, and the CLI picks it up.
+- `serve` supplies the actual registry, build and workers to one checked Session owner. Checkpoint mode executes Query commands in a temporary store; explicit `--live --command-run DIR` claims a fresh run and enables mutations. Both preserve source checkpoint bytes and emit the resolved history policy. Signal drain joins the writer before releasing store/discovery ownership.
 - Design pages: `design/tools-and-ui/flows-and-step-hashes.mdx`, `design/tools-and-ui/run-directory-and-resume.mdx`, `design/tools-and-ui/terminal-dashboard.mdx`, `design/tools-and-ui/interactive-shell.mdx`, `design/tools-and-ui/command-help.mdx`.
 
 ## Invariants

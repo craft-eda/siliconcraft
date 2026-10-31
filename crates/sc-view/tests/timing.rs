@@ -177,7 +177,7 @@ fn decoder() -> sc_view::client::ResponseDecoder {
         }),
     )
     .unwrap();
-    d.feed(&response(1,json!({"version":Version::CURRENT,"session":key().session,"key":key(),"limits":Limits::default(),"timing":{"configuration":analysis().configuration,"positive_analysis":false}}))).unwrap();
+    d.feed(&response(1,json!({"version":Version::CURRENT,"status":sc_view::response::SessionStatus::query_only(key().session, Some(key())),"limits":Limits::default(),"timing":{"configuration":analysis().configuration,"positive_analysis":false}}))).unwrap();
     d.expect(
         sc_view::RequestId(2),
         &Request::TimingQuery(TimingQuery {
@@ -192,7 +192,7 @@ fn decoder() -> sc_view::client::ResponseDecoder {
 #[cfg(unix)]
 #[test]
 fn client_rejects_hello_version_capability_and_limit_shape_mismatches() {
-    let base = json!({"version":Version::CURRENT,"session":key().session,"key":key(),"limits":Limits::default(),"timing":{"configuration":null,"positive_analysis":false}});
+    let base = json!({"version":Version::CURRENT,"status":sc_view::response::SessionStatus::query_only(key().session, Some(key())),"limits":Limits::default(),"timing":{"configuration":null,"positive_analysis":false}});
     for case in [
         "version",
         "positive_analysis",
@@ -204,7 +204,7 @@ fn client_rejects_hello_version_capability_and_limit_shape_mismatches() {
         let (kind, detail) = match case {
             "version" => {
                 bad["version"]["minor"] = json!(0);
-                (ErrorKind::IncompatibleProtocol, "expected 1.1")
+                (ErrorKind::IncompatibleProtocol, "expected 1.2")
             }
             "positive_analysis" => {
                 bad["timing"][case] = json!(true);

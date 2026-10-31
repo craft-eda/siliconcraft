@@ -2,10 +2,10 @@
 //!
 //! One nonblocking I/O scheduler owns socket progress and deadline scans. Separate
 //! workers own query execution. No server path calls or cancels an engine job.
-mod output;
+pub(crate) mod output;
 #[cfg(test)]
 mod tests;
-mod wire;
+pub(crate) mod wire;
 
 use super::{ClientId, Lease, ViewCatalog, ViewReservation};
 use sc_kernel::Job;
@@ -75,6 +75,11 @@ pub fn fresh_session() -> Result<SessionId, ViewError> {
     Ok(SessionId(bytes))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveWork {
+    Query,
+    Command,
+}
 struct Active {
     id: u64,
     job: Job,
@@ -82,6 +87,8 @@ struct Active {
     ready: bool,
     deadline_expired: bool,
     control: bool,
+    work: ActiveWork,
+    ticket: Option<crate::command_session::CommandTicket>,
 }
 struct Input {
     header: [u8; HEADER_BYTES],
@@ -103,7 +110,7 @@ impl Input {
         }
     }
 }
-struct Output {
+pub(crate) struct Output {
     bytes: Vec<u8>,
     written: usize,
     id: u64,
@@ -167,6 +174,7 @@ struct Shared {
     limits: Limits,
     config: ServerConfig,
     timing: Option<sc_view::timing::Digest32>,
+    writer: Option<crate::command_session::WriterHandle>,
     _credit: ViewReservation,
 }
 /// Dropping the handle requests shutdown without joining or reclaiming a publisher.
@@ -200,7 +208,21 @@ impl ReadOnlyServer {
         config: ServerConfig,
         timing: Option<&super::timing_config::ResolvedTimingConfig>,
     ) -> Result<Self, ViewError> {
+        Self::with_commands(catalog, session, limits, config, timing, None)
+    }
+    /// Start the sole dispatcher with an optional serialized command authority.
+    /// # Errors
+    /// Refuses invalid service limits and command receipt capacity before startup.
+    pub fn with_commands(
+        catalog: Arc<ViewCatalog>,
+        session: SessionId,
+        limits: Limits,
+        config: ServerConfig,
+        timing: Option<&super::timing_config::ResolvedTimingConfig>,
+        writer: Option<crate::command_session::WriterHandle>,
+    ) -> Result<Self, ViewError> {
         limits.validate_config()?;
+        validate_writer(writer.as_ref(), session, &limits, config)?;
         if !catalog.matches_configuration(timing) {
             return Err(error(
                 ErrorKind::InvalidParams,
@@ -253,6 +275,7 @@ impl ReadOnlyServer {
             limits,
             config,
             timing: timing.map(super::timing_config::ResolvedTimingConfig::digest),
+            writer,
             _credit: credit,
         });
         let mut threads = vector(count)?;
@@ -295,7 +318,17 @@ impl ReadOnlyServer {
     /// # Errors
     /// Rejects shutdown, the connection limit, shared byte exhaustion and socket errors.
     pub fn attach(&self, socket: UnixStream) -> Result<(), ViewError> {
+        self.attach_with_peer_check(socket, super::peer::same_user)
+    }
+    pub(crate) fn attach_with_peer_check(
+        &self,
+        socket: UnixStream,
+        peer_check: impl FnOnce(&UnixStream) -> Result<(), ViewError>,
+    ) -> Result<(), ViewError> {
         let s = &self.shared;
+        if s.writer.is_some() {
+            peer_check(&socket)?;
+        }
         let mut state = lock(&s.state);
         if s.closed.load(Ordering::Acquire) {
             return Err(error(ErrorKind::Unavailable, "server is shutting down"));
@@ -393,6 +426,9 @@ fn owned(c: &Connection, lease: LeaseId, key: ViewKey) -> Result<(), ViewError> 
     Ok(())
 }
 fn disconnect(s: &Shared, client: &Client, c: &mut Connection) {
+    if let Some(writer) = &s.writer {
+        writer.detach(client.id);
+    }
     c.closed = true;
     c.output_budget.closed.store(true, Ordering::Release);
     for active in &c.active {
@@ -422,7 +458,7 @@ fn scheduler(s: &Shared) {
             }
             let at = now();
             for active in &mut c.active {
-                if !active.ready && at >= active.deadline {
+                if active.work == ActiveWork::Query && !active.ready && at >= active.deadline {
                     active.deadline_expired = true;
                     active.job.cancel();
                 }
@@ -452,6 +488,16 @@ fn progress(
     c: &mut Connection,
     queue: &mut VecDeque<Task>,
 ) -> Result<(), ViewError> {
+    if let Some(writer) = &s.writer {
+        for index in 0..c.active.len() {
+            if let Some(ticket) = c.active[index].ticket
+                && let Some(output) = writer.poll(ticket)
+            {
+                c.active[index].ticket = None;
+                publish(c, output)?;
+            }
+        }
+    }
     // At most one bounded read and write per client per scheduler pass.
     if let Some(front) = c.output.front_mut() {
         match c.socket.write(&front.bytes[front.written..]) {
@@ -532,6 +578,65 @@ fn progress(
             dispatch(s, client, c, queue, &request, &mut input.credit)?;
         }
     }
+    if c.active.iter().any(|active| {
+        active.id == header.request_id
+            && active.work == ActiveWork::Command
+            && !active.ready
+            && active.ticket.is_none()
+    }) {
+        submit_command_input(s, client, c, input, header.request_id)?;
+    }
+    Ok(())
+}
+fn submit_command_input(
+    s: &Shared,
+    client: &Client,
+    c: &mut Connection,
+    mut input: Input,
+    id: u64,
+) -> Result<(), ViewError> {
+    let admission = (|| {
+        let writer = s
+            .writer
+            .as_ref()
+            .ok_or_else(|| error(ErrorKind::ReadOnly, "server has no command owner"))?;
+        let output = wire::command_buffer(s, c, id)?;
+        writer.try_command(
+            client.id,
+            sc_view::RequestId(id),
+            input.payload,
+            input
+                .credit
+                .take()
+                .ok_or_else(|| error(ErrorKind::Internal, "command input credit missing"))?,
+            output,
+        )
+    })();
+    match admission {
+        Ok(ticket) => {
+            if let Some(active) = c.active.iter_mut().find(|active| active.id == id) {
+                active.ticket = Some(ticket);
+            }
+        }
+        Err(error) => respond_error(s, c, id, error)?,
+    }
+    Ok(())
+}
+fn validate_writer(
+    writer: Option<&crate::command_session::WriterHandle>,
+    session: SessionId,
+    limits: &Limits,
+    config: ServerConfig,
+) -> Result<(), ViewError> {
+    if let Some(writer) = writer {
+        if writer.status().session != session {
+            return Err(error(
+                ErrorKind::InvalidParams,
+                "command owner session differs from server session",
+            ));
+        }
+        wire::validate_command_limits(limits, config.cancel_requests)?;
+    }
     Ok(())
 }
 fn respond_error(
@@ -602,6 +707,76 @@ fn accepted_lease(s: &Shared, client: &Client, c: &mut Connection) -> Result<Lea
     c.lease = Some(lease);
     Ok(lease)
 }
+fn readonly_status(session: SessionId, key: Option<ViewKey>) -> response::SessionStatus {
+    response::SessionStatus::query_only(session, key)
+}
+
+fn registry_list(
+    s: &Shared,
+    c: &mut Connection,
+    id: u64,
+    query: &request::RegistryList,
+) -> Result<(), ViewError> {
+    let writer = s
+        .writer
+        .as_ref()
+        .ok_or_else(|| error(ErrorKind::Unavailable, "registry owner unavailable"))?;
+    if query.session != s.session {
+        return Err(error(ErrorKind::StaleView, "registry session mismatch"));
+    }
+    let prefix = format!(
+        "{}:",
+        serde_json::to_string(&s.session)
+            .map_err(|_| error(ErrorKind::Internal, "cannot encode registry session"))?
+    );
+    let start = query.cursor.as_ref().map_or(Ok(0), |cursor| {
+        cursor
+            .0
+            .strip_prefix(&prefix)
+            .and_then(|index| index.parse::<usize>().ok())
+            .ok_or_else(|| error(ErrorKind::InvalidParams, "registry cursor binding mismatch"))
+    })?;
+    let total = writer.registry().commands().count();
+    if start > total {
+        return Err(error(
+            ErrorKind::InvalidParams,
+            "registry cursor exceeds command count",
+        ));
+    }
+    let mut count = (total - start).min(query.limit as usize);
+    loop {
+        let data = super::commands::RegistryPage {
+            session: s.session,
+            registry: writer.registry(),
+            start,
+            count,
+            next: (start + count < total)
+                .then(|| request::Cursor(format!("{prefix}{}", start + count))),
+        };
+        match wire::success(s, c, id, &data, None) {
+            Ok(output) => return publish(c, output),
+            Err(failure) if failure.kind == ErrorKind::ResourceExhausted && count > 1 => {
+                count -= 1;
+            }
+            Err(failure) => return Err(failure),
+        }
+    }
+}
+fn registry_describe(
+    s: &Shared,
+    c: &mut Connection,
+    id: u64,
+    query: &request::RegistryDescribe,
+) -> Result<(), ViewError> {
+    let writer = s
+        .writer
+        .as_ref()
+        .ok_or_else(|| error(ErrorKind::Unavailable, "registry owner unavailable"))?;
+    if query.session != s.session {
+        return Err(error(ErrorKind::StaleView, "registry session mismatch"));
+    }
+    result(s, c, id, &writer.description(&query.registry_id)?)
+}
 #[allow(
     clippy::too_many_lines,
     reason = "closed method dispatch keeps control transitions serialized with admission"
@@ -627,7 +802,7 @@ fn dispatch(
         );
     }
     c.last_id = id;
-    let control = request.method == "cancel_query";
+    let control = request.method == "cancel_query" || request.method == "cancel_command";
     let used = c.active.iter().filter(|a| a.control == control).count();
     if (control && used >= s.config.cancel_requests)
         || (!control && used as u64 >= s.limits.requests_per_client)
@@ -644,6 +819,12 @@ fn dispatch(
         ready: false,
         deadline_expired: false,
         control,
+        work: if request.method == "command_request" {
+            ActiveWork::Command
+        } else {
+            ActiveWork::Query
+        },
+        ticket: None,
     });
     if !c.hello && request.method != "hello" {
         return respond_error(
@@ -660,14 +841,18 @@ fn dispatch(
                 if c.hello {
                     return Err(error(ErrorKind::InvalidRequest, "hello already completed"));
                 }
-                let key = match accepted_lease(s, client, c) {
-                    Ok(lease) => {
-                        s.catalog.release(lease.id)?;
-                        c.lease = None;
-                        Some(lease.key)
+                let key = if let Some(writer) = &s.writer {
+                    writer.status().key
+                } else {
+                    match accepted_lease(s, client, c) {
+                        Ok(lease) => {
+                            s.catalog.release(lease.id)?;
+                            c.lease = None;
+                            Some(lease.key)
+                        }
+                        Err(e) if e.kind == ErrorKind::Unavailable => None,
+                        Err(e) => return Err(e),
                     }
-                    Err(e) if e.kind == ErrorKind::Unavailable => None,
-                    Err(e) => return Err(e),
                 };
                 c.hello = true;
                 result(
@@ -676,8 +861,10 @@ fn dispatch(
                     id,
                     &response::HelloResponse {
                         version: request::Version::CURRENT,
-                        session: s.session,
-                        key,
+                        status: s.writer.as_ref().map_or_else(
+                            || readonly_status(s.session, key),
+                            crate::command_session::WriterHandle::status,
+                        ),
                         limits: s.limits.clone(),
                         timing: sc_view::timing::TimingCapability {
                             configuration: s.timing,
@@ -717,18 +904,67 @@ fn dispatch(
             }
             "cancel_query" => {
                 let q: request::CancelQuery = params(request, s)?;
-                let cancelled = c
-                    .active
-                    .iter()
-                    .find(|a| a.id == q.request.0 && a.id != id && !a.ready);
+                let cancelled = c.active.iter().find(|a| {
+                    a.id == q.request.0 && a.id != id && !a.ready && a.work == ActiveWork::Query
+                });
                 if let Some(active) = cancelled {
                     active.job.cancel();
                 }
                 let found = cancelled.is_some();
                 result(s, c, id, &found)?;
             }
-            "command_request" | "undo" | "redo" => {
-                return Err(error(ErrorKind::ReadOnly, "server is read-only"));
+            "session_status" => {
+                let _: request::SessionStatus = params(request, s)?;
+                let status = s.writer.as_ref().map_or_else(
+                    || readonly_status(s.session, None),
+                    crate::command_session::WriterHandle::status,
+                );
+                result(s, c, id, &status)?;
+            }
+            "cancel_command" => {
+                let q: request::CancelCommand = params(request, s)?;
+                let state = s
+                    .writer
+                    .as_ref()
+                    .map_or(response::CancelCommandState::NotFound, |writer| {
+                        writer.cancel(client.id, q.request)
+                    });
+                result(s, c, id, &response::CancelCommandResponse { state })?;
+            }
+            "command_request" => {
+                if s.writer.is_none() {
+                    return Err(error(ErrorKind::ReadOnly, "server is read-only"));
+                }
+            }
+            "registry_list" => {
+                let q: request::RegistryList = params(request, s)?;
+                registry_list(s, c, id, &q)?;
+            }
+            "registry_describe" => {
+                let q: request::RegistryDescribe = params(request, s)?;
+                registry_describe(s, c, id, &q)?;
+            }
+            "undo" | "redo" => {
+                let status = s
+                    .writer
+                    .as_ref()
+                    .map(crate::command_session::WriterHandle::status);
+                return Err(if status.is_none() {
+                    error(ErrorKind::ReadOnly, "server is read-only")
+                } else if status
+                    .is_some_and(|status| status.mode == response::SessionMode::CheckpointReadOnly)
+                {
+                    error(ErrorKind::ReadOnly, "session is read-only")
+                } else if status
+                    .is_some_and(|status| status.activity == response::SessionActivity::Busy)
+                {
+                    error(ErrorKind::Busy, "a command is active")
+                } else {
+                    error(
+                        ErrorKind::Unavailable,
+                        "whole-command history actions unavailable",
+                    )
+                });
             }
             "history_query" | "subscribe" => {
                 return Err(error(ErrorKind::Unavailable, "method is unavailable"));

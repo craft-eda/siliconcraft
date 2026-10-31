@@ -50,6 +50,82 @@ fn serve_preserves_checkpoint_codes_and_reports_selected_policy_on_stderr() {
 }
 
 #[test]
+fn live_flags_require_each_other_and_occupied_runs_never_publish_readiness() {
+    for flags in [vec!["--live"], vec!["--command-run", "work"]] {
+        let mut args: Vec<std::ffi::OsString> = vec!["serve".into()];
+        args.extend(flags.into_iter().map(Into::into));
+        args.extend(
+            ["--run", "discovery", "--", "input.sckpt"]
+                .into_iter()
+                .map(Into::into),
+        );
+        let (code, out, err) = run(args);
+        assert_eq!(code, 2);
+        assert_eq!(out, "");
+        assert!(
+            err.contains("--live") && err.contains("--command-run"),
+            "{err}"
+        );
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let discovery = directory.path().join("discovery");
+    std::fs::create_dir(&discovery).unwrap();
+    let command_run = directory.path().join("occupied work");
+    std::fs::create_dir(&command_run).unwrap();
+    let marker = command_run.join("source.txt");
+    std::fs::write(&marker, b"preserved").unwrap();
+    let checkpoint = directory.path().join("invalid.sckpt");
+    std::fs::write(&checkpoint, b"not a checkpoint").unwrap();
+    let (code, out, err) = run(vec![
+        "serve".into(),
+        "--live".into(),
+        "--command-run".into(),
+        command_run.into_os_string(),
+        "--run".into(),
+        discovery.clone().into_os_string(),
+        "--".into(),
+        checkpoint.into_os_string(),
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(out, "");
+    assert!(err.contains("APP0501") && err.contains("in use"), "{err}");
+    assert_eq!(std::fs::read(marker).unwrap(), b"preserved");
+    assert!(!discovery.join("session.json").exists());
+    assert!(!discovery.join("session.sock").exists());
+}
+
+#[test]
+fn invalid_live_checkpoint_has_no_discovery_or_owned_initial_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let discovery = directory.path().join("discovery");
+    std::fs::create_dir(&discovery).unwrap();
+    let command_run = directory.path().join("work");
+    let checkpoint = directory.path().join("invalid.sckpt");
+    std::fs::write(&checkpoint, b"not a checkpoint").unwrap();
+    let (code, out, err) = run(vec![
+        "serve".into(),
+        "--live".into(),
+        "--command-run".into(),
+        command_run.clone().into_os_string(),
+        "--run".into(),
+        discovery.clone().into_os_string(),
+        "--".into(),
+        checkpoint.clone().into_os_string(),
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(out, "");
+    assert!(err.contains("DB0102"), "{err}");
+    assert_eq!(std::fs::read(checkpoint).unwrap(), b"not a checkpoint");
+    assert!(!discovery.join("session.json").exists());
+    assert!(!discovery.join("session.sock").exists());
+    assert!(
+        !command_run
+            .join("checkpoints/session_input.initial.sckpt")
+            .exists()
+    );
+}
+
+#[test]
 fn service_commands_reject_flow_options_and_bad_limits_without_stdout() {
     let (code, out, err) = run(["rpc-proxy", "literal run", "--set", "run.seed=1"]
         .into_iter()

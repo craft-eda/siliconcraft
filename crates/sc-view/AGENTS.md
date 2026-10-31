@@ -15,9 +15,10 @@ Layer 2. Owns bounded wire types, local byte relay, process transport and the as
 - JSON command payloads are validated by the registry downstream.
 - Missing configuration policy values produce one explicit note. Query limits are required.
 - Ordinary client calls and drop never perform process, filesystem or descriptor I/O, wait for replies, or join workers. One Unix worker owns spawn, partial I/O and child reaping. An explicit completion handle may be joined only by a background owner or after its UI event loop has returned.
-- Client responses use the expected request family. Tile metadata and binary geometry escape only as one correlated pair. Reply handles preserve byte credit through actual last-owner drop.
+- Strict JSON 1.2 client responses use the expected request family. Tile metadata and binary geometry escape only as one correlated pair. Command reports and registry descriptions retain admitted frame bytes and fixed ranges; explicit decoding returns caller-owned trees. Reply handles preserve byte credit through actual last-owner drop.
 - Releasing a completed response removes only that request's cache ownership. Pending guards and caller-held reply credit remain unchanged.
-- Client submission borrows requests. Only prepaid framed bytes and fixed-size expectations enter queues; caller-owned String, Vec and opaque JSON map backing never enter retained client state.
+- View changes suppress display-scoped queries. Session status, registry discovery, cancellation and command terminal delivery survive display changes. Query deadlines and cancellation never become engine cancellation; command cancellation uses its own method and returns the real eventual outcome.
+- Client submission borrows requests. Queues retain prepaid framed bytes and fixed-size expectations, plus one separately prepaid exact command ID for registry descriptions. Decoder handoff reserves independent identity credit while the queued wire/identity credit remains live. Caller-owned String, Vec and opaque JSON map backing never enter retained client state.
 - Asynchronous failures are immutable charged handles, including disconnection. The shared wire error DTO carries no client accounting fields.
 - Display generations and connection identities never repeat. Full-key equality alone cannot validate a reply. Frozen checkpoints keep one renewed lease; expiry is explicit and never rebinds to latest.
 - Ordinary admission, speculative tiles, response queues and cancellation are bounded. Cancellation records local suppression even with a full ordinary queue.

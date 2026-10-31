@@ -1,5 +1,6 @@
 //! Persistent checked execution against the Session's accepted live database.
 
+use super::ExecutionAccess;
 use super::interactive_history::{encode, evidence, normalized_settings};
 use super::{
     AcceptedRecord, CheckedExecution, Event, EventBody, FactSet, Flow, Hook, Metric, Registry,
@@ -106,10 +107,36 @@ pub enum InteractiveDisposition {
     Rejected,
 }
 
+/// Actual checkpoint restore outcome, independent of publication identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InteractiveRecovery {
+    NotNeeded,
+    Restored,
+    Failed,
+}
+
+/// Whether the accepted state can admit another command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InteractiveReadiness {
+    Ready,
+    RecoveryBaselinePending,
+    InvalidCurrent,
+    Unavailable,
+    Ended,
+}
+
+pub(crate) struct InteractiveState {
+    pub key: Option<ViewKey>,
+    pub readiness: InteractiveReadiness,
+    pub publication: SessionViewStatus,
+}
+
 /// Engine-owned result of one persistent checked command.
 #[derive(Debug)]
 pub struct InteractiveResult {
     pub disposition: InteractiveDisposition,
+    pub recovery: InteractiveRecovery,
+    pub readiness: InteractiveReadiness,
     pub output: Option<Value>,
     pub diagnostics: Vec<Diagnostic>,
     pub events: Vec<Event>,
@@ -120,6 +147,37 @@ pub struct InteractiveResult {
 }
 
 impl Session {
+    pub(crate) fn interactive_state(&self) -> InteractiveState {
+        let publication = self.view_status();
+        let readiness = if self.failed_checkpoint.is_some() || self.accepted.is_none() {
+            InteractiveReadiness::InvalidCurrent
+        } else if publication == SessionViewStatus::Ended {
+            InteractiveReadiness::Ended
+        } else if self.interactive.is_none()
+            || self.views.is_none()
+            || matches!(
+                publication,
+                SessionViewStatus::Ineligible | SessionViewStatus::Detached
+            )
+        {
+            InteractiveReadiness::Unavailable
+        } else if self.recovery.cleanup.is_some()
+            || (self.recovery.pending
+                && self
+                    .accepted
+                    .as_ref()
+                    .is_some_and(|seed| seed.origin.is_none()))
+        {
+            InteractiveReadiness::RecoveryBaselinePending
+        } else {
+            InteractiveReadiness::Ready
+        };
+        InteractiveState {
+            key: self.canonical_command_key(),
+            readiness,
+            publication,
+        }
+    }
     /// Enables an explicit bounded replay lifetime. Re-enabling preserves it.
     /// # Errors
     /// `APP1101` for an unsupported store, `APP1104` without trusted input,
@@ -218,7 +276,18 @@ impl Session {
         opts: &RunOptions,
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<InteractiveResult, InteractiveAdmissionError> {
-        let mut result = self.interactive_step(expected, step, opts, sinks);
+        self.run_interactive_with_access(expected, step, opts, sinks, ExecutionAccess::ReadWrite)
+    }
+
+    pub(crate) fn run_interactive_with_access(
+        &mut self,
+        expected: ViewKey,
+        step: Step,
+        opts: &RunOptions,
+        sinks: &mut [Box<dyn Sink>],
+        access: ExecutionAccess,
+    ) -> Result<InteractiveResult, InteractiveAdmissionError> {
+        let mut result = self.interactive_step(expected, step, opts, sinks, access);
         let finished = finish_all(sinks);
         if let Ok(result) = &mut result
             && result.sink_error.is_none()
@@ -331,6 +400,7 @@ impl Session {
         step: Step,
         opts: &RunOptions,
         sinks: &mut [Box<dyn Sink>],
+        access: ExecutionAccess,
     ) -> Result<InteractiveResult, InteractiveAdmissionError> {
         let (step, reservation) = self.admit_interactive(expected, step, opts)?;
         // The complete retained owners and vector slot are admitted before any baseline write.
@@ -374,23 +444,27 @@ impl Session {
             scx,
             &scratch,
             entry.seed.origin.as_ref(),
+            access,
         );
-        let disposition = if execution.failed {
+        let (disposition, recovery) = if execution.failed {
             execution.output = None;
-            self.reject_interactive(
+            let recovery = self.reject_interactive(
                 checkpoint,
                 entry.seed,
                 &mut execution.diags,
                 step.path.as_str(),
             );
-            InteractiveDisposition::Rejected
+            (InteractiveDisposition::Rejected, recovery)
         } else {
             checkpoint.accept();
             self.accept_interactive(&entry, reservation)?;
             let _ = std::fs::remove_dir_all(&scratch);
-            InteractiveDisposition::Accepted
+            (
+                InteractiveDisposition::Accepted,
+                InteractiveRecovery::NotNeeded,
+            )
         };
-        Ok(self.interactive_result(step, execution, disposition, sinks))
+        Ok(self.interactive_result(step, execution, disposition, recovery, sinks))
     }
 
     fn accept_interactive(
@@ -439,6 +513,7 @@ impl Session {
         step: &Step,
         execution: CheckedExecution,
         disposition: InteractiveDisposition,
+        recovery: InteractiveRecovery,
         sinks: &mut [Box<dyn Sink>],
     ) -> InteractiveResult {
         let out = out_of(
@@ -467,14 +542,17 @@ impl Session {
                 break;
             }
         }
+        let state = self.interactive_state();
         InteractiveResult {
             disposition,
+            recovery,
+            readiness: state.readiness,
             output: out.output,
             diagnostics,
             events: out.events,
             metrics: out.metrics,
-            key: self.canonical_command_key(),
-            publication: self.view_status(),
+            key: state.key,
+            publication: state.publication,
             sink_error,
         }
     }
@@ -485,7 +563,7 @@ impl Session {
         before: AcceptedSeed,
         diags: &mut Vec<SeqDiag>,
         path: &str,
-    ) {
+    ) -> InteractiveRecovery {
         match checkpoint.restore(&mut self.ctx.db) {
             Ok(_) => {
                 let facts = before.facts;
@@ -503,6 +581,7 @@ impl Session {
                     views.source_changed(&mut self.ctx.db);
                     views.publish(&self.ctx.db, PublicationKind::Restored);
                 }
+                InteractiveRecovery::Restored
             }
             Err(error) => {
                 self.accepted = None;
@@ -515,6 +594,7 @@ impl Session {
                     views.invalidate();
                 }
                 self.failed_checkpoint = Some(checkpoint);
+                InteractiveRecovery::Failed
             }
         }
     }
@@ -626,6 +706,312 @@ mod tests {
     use sc_worker::Workers;
     use std::sync::Arc;
 
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    enum ReadonlyAction {
+        Commit,
+        Replace,
+        Compact,
+        Reserve,
+        Query,
+    }
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct ReadonlyParams {
+        /// The deliberate design action.
+        action: ReadonlyAction,
+    }
+    struct ReadonlyQuery;
+    impl sc_api::command::Command<sc_kernel::Ctx> for ReadonlyQuery {
+        type Params = ReadonlyParams;
+        type Output = u32;
+        fn meta(&self) -> sc_api::command::CommandMeta {
+            sc_api::command::CommandMeta::new(
+                "test.readonly",
+                "Exercise the design read-only boundary.",
+                sc_api::command::CommandKind::Query,
+                sc_api::command::Stability::Experimental,
+                &[],
+                &[],
+            )
+            .with_stub_help()
+        }
+        fn run(&self, ctx: &mut sc_kernel::Ctx, params: ReadonlyParams) -> Result<u32, Diagnostic> {
+            match params.action {
+                ReadonlyAction::Commit => {
+                    let mut txn = ctx.db.begin();
+                    txn.add_module("committed");
+                    let _ = txn.commit("misclassified query");
+                }
+                ReadonlyAction::Replace => ctx.db = sc_db::Db::new(),
+                ReadonlyAction::Compact => {
+                    ctx.db.compact()?;
+                }
+                ReadonlyAction::Reserve => {
+                    ctx.db.begin().add_module("reserved");
+                }
+                ReadonlyAction::Query => (),
+            }
+            Ok(ctx.db.snapshot().design.modules.len())
+        }
+    }
+    fn readonly_fixture() -> (
+        Session,
+        crate::view::ViewCatalog,
+        RunOptions,
+        tempfile::TempDir,
+    ) {
+        use sc_api::command::Registry as _;
+        let build = BuildId::from_parts("0.0.0", Some("abc"), false);
+        let registry = Arc::new(
+            Registry::standard_with_extra(&build, |registry| registry.add(Box::new(ReadonlyQuery)))
+                .unwrap(),
+        );
+        let options = RunOptions {
+            from: None,
+            to: None,
+            set: Vec::new(),
+            hermetic: false,
+            python: false,
+            build: build.clone(),
+            workers: Workers::default(),
+        };
+        let limits = sc_view::limits::Limits::default();
+        let (catalog, publisher) = crate::view::ViewCatalog::new_with_metadata(
+            &limits,
+            crate::view::ViewConfig {
+                handoff_slots: 4,
+                anchors: 4,
+                poll_interval: std::time::Duration::from_millis(1),
+            },
+            Arc::new(crate::view::SystemClock::default()),
+            FrozenMetadataPolicy::from_limits(&limits, 100_000).unwrap(),
+            None,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let run = crate::rundir::RunDir::create(&dir.path().join("run")).unwrap();
+        let mut session = Session::new(registry, build.clone(), &options.workers)
+            .unwrap()
+            .with_views(publisher)
+            .unwrap();
+        session
+            .replace_store(Box::new(crate::store::CheckpointStore::new(
+                &run,
+                None,
+                &build,
+                &options.workers,
+                false,
+            )))
+            .unwrap();
+        session
+            .enable_interactive(SessionHistoryPolicy::new(4, 1_048_576).unwrap())
+            .unwrap();
+        (session, catalog, options, dir)
+    }
+    fn readonly_step(action: &str) -> Step {
+        Step {
+            path: StepPath::parse("command").unwrap(),
+            command: "test.readonly".into(),
+            params: serde_json::json!({"action":action}),
+            knobs: toml::Table::new(),
+            enabled: true,
+            input: None,
+            pre: Vec::new(),
+            post: Vec::new(),
+        }
+    }
+    #[test]
+    fn readonly_boundary_rejects_commit_replace_compact_and_dropped_reservations_before_save() {
+        for action in ["commit", "replace", "compact", "reserve"] {
+            let (mut session, _catalog, options, dir) = readonly_fixture();
+            let key = session.canonical_command_key().unwrap();
+            let facts = session.accepted_facts();
+            let result = session
+                .run_interactive_with_access(
+                    key,
+                    readonly_step(action),
+                    &options,
+                    &mut [],
+                    ExecutionAccess::DesignReadOnly,
+                )
+                .unwrap();
+            assert_eq!(
+                result.disposition,
+                InteractiveDisposition::Rejected,
+                "{action}"
+            );
+            assert_eq!(result.recovery, InteractiveRecovery::Restored, "{action}");
+            assert_eq!(
+                result.readiness,
+                InteractiveReadiness::RecoveryBaselinePending,
+                "{action}"
+            );
+            assert!(result.output.is_none());
+            let error = result
+                .diagnostics
+                .iter()
+                .find(|diagnostic| diagnostic.code().as_str() == "APP1115")
+                .unwrap();
+            assert_eq!(
+                error.message,
+                "command changed the design across a read-only execution boundary"
+            );
+            assert_eq!(session.accepted_facts(), facts);
+            assert!(session.interactive_history().unwrap().records().is_empty());
+            assert!(session.db().history().is_empty());
+            assert_eq!(session.db().snapshot().design.modules.len(), 0);
+            assert!(!dir.path().join("run/checkpoints/command.sckpt").exists());
+            assert!(!dir.path().join("run/checkpoints/command.alias").exists());
+        }
+    }
+    #[test]
+    fn ordinary_query_keeps_readwrite_behavior_and_readonly_query_succeeds() {
+        let (mut session, _catalog, options, _dir) = readonly_fixture();
+        let result = session
+            .run_interactive(
+                session.canonical_command_key().unwrap(),
+                readonly_step("commit"),
+                &options,
+                &mut [],
+            )
+            .unwrap();
+        assert_eq!(
+            result.disposition,
+            InteractiveDisposition::Accepted,
+            "{:?}",
+            result.diagnostics
+        );
+        assert_eq!(result.recovery, InteractiveRecovery::NotNeeded);
+        let mut step = readonly_step("query");
+        step.path = StepPath::parse("query").unwrap();
+        let result = session
+            .run_interactive_with_access(
+                session.canonical_command_key().unwrap(),
+                step,
+                &options,
+                &mut [],
+                ExecutionAccess::DesignReadOnly,
+            )
+            .unwrap();
+        assert_eq!(result.disposition, InteractiveDisposition::Accepted);
+        assert_eq!(result.output, Some(serde_json::json!(1)));
+    }
+
+    #[test]
+    fn stale_key_is_rejected_before_output_file_or_epoch_change() {
+        let (mut session, _catalog, options, dir) = readonly_fixture();
+        let output = dir.path().join("stale.def");
+        let mut step = readonly_step("query");
+        step.command = "io.write_def".into();
+        step.params = serde_json::json!({"out":output,"def_version":"5.8"});
+        let before = session.db().command_revision();
+        let facts = session.accepted_facts();
+        let key = session.canonical_command_key().unwrap();
+        assert!(matches!(
+            session.run_interactive_with_access(
+                ViewKey {
+                    epoch: key.epoch + 1,
+                    ..key
+                },
+                step,
+                &options,
+                &mut [],
+                ExecutionAccess::DesignReadOnly
+            ),
+            Err(InteractiveAdmissionError::StaleView)
+        ));
+        assert!(!output.exists());
+        assert_eq!(session.db().command_revision(), before);
+        assert_eq!(session.accepted_facts(), facts);
+        assert!(session.interactive_history().unwrap().records().is_empty());
+        assert!(!session.recovery.pending);
+        assert!(session.recovery.current.is_none());
+    }
+    #[test]
+    fn restored_and_accepted_outcomes_do_not_infer_failure_from_ended_key() {
+        for reject in [false, true] {
+            let (mut session, _catalog, options, _dir) = readonly_fixture();
+            let key = session.canonical_command_key().unwrap();
+            session.views.as_mut().unwrap().design = u64::MAX;
+            let expected = ViewKey {
+                design: u64::MAX,
+                ..key
+            };
+            let result = session
+                .run_interactive_with_access(
+                    expected,
+                    readonly_step("replace"),
+                    &options,
+                    &mut [],
+                    if reject {
+                        ExecutionAccess::DesignReadOnly
+                    } else {
+                        ExecutionAccess::ReadWrite
+                    },
+                )
+                .unwrap();
+            assert_eq!(result.key, None);
+            assert_eq!(result.readiness, InteractiveReadiness::Ended);
+            assert_eq!(result.publication, SessionViewStatus::Ended);
+            assert_eq!(
+                result.recovery,
+                if reject {
+                    InteractiveRecovery::Restored
+                } else {
+                    InteractiveRecovery::NotNeeded
+                }
+            );
+            assert_eq!(
+                result.disposition,
+                if reject {
+                    InteractiveDisposition::Rejected
+                } else {
+                    InteractiveDisposition::Accepted
+                }
+            );
+        }
+    }
+    #[test]
+    fn materialized_baseline_is_ready_after_preparation_refusal_despite_pending_flag() {
+        let (mut session, _catalog, options, _dir) = readonly_fixture();
+        let result = session
+            .run_interactive_with_access(
+                session.canonical_command_key().unwrap(),
+                readonly_step("commit"),
+                &options,
+                &mut [],
+                ExecutionAccess::DesignReadOnly,
+            )
+            .unwrap();
+        assert_eq!(
+            result.readiness,
+            InteractiveReadiness::RecoveryBaselinePending
+        );
+        let mut step = readonly_step("query");
+        step.path = StepPath::parse("missing_facts").unwrap();
+        step.command = "place.check".into();
+        step.params = serde_json::json!({"require":"legal"});
+        let error = session
+            .run_interactive_with_access(
+                session.canonical_command_key().unwrap(),
+                step,
+                &options,
+                &mut [],
+                ExecutionAccess::DesignReadOnly,
+            )
+            .unwrap_err();
+        let InteractiveAdmissionError::Diagnostic(error) = error else {
+            panic!("expected missing-facts diagnostic")
+        };
+        assert_eq!(error.code().as_str(), "APP0701");
+        assert!(session.recovery.pending);
+        assert!(session.accepted.as_ref().unwrap().origin.is_some());
+        assert_eq!(
+            session.interactive_state().readiness,
+            InteractiveReadiness::Ready
+        );
+    }
+
     #[test]
     fn recovery_sequence_exhaustion_has_its_own_diagnostic_without_a_file_owner() {
         let build = BuildId::from_parts("0.0.0", Some("abc"), false);
@@ -688,5 +1074,27 @@ mod tests {
         catalog.synchronize();
         assert!(catalog.acquire_latest(crate::view::ClientId(1)).is_err());
         assert_ne!(session.canonical_command_key(), Some(key));
+    }
+
+    #[test]
+    fn recovery_observation_reports_restore_failure_without_key_inference() {
+        let build = BuildId::from_parts("0.0.0", Some("abc"), false);
+        let mut session = Session::new(
+            Arc::new(Registry::standard(&build).unwrap()),
+            build,
+            &Workers::default(),
+        )
+        .unwrap();
+        let before = session.accepted.clone().unwrap();
+        let mut checkpoint = session.ctx.db.begin_command_checkpoint();
+        checkpoint.restore(&mut session.ctx.db).unwrap();
+        assert_eq!(
+            session.reject_interactive(checkpoint, before, &mut Vec::new(), "a"),
+            InteractiveRecovery::Failed
+        );
+        assert_eq!(
+            session.interactive_state().readiness,
+            InteractiveReadiness::InvalidCurrent
+        );
     }
 }

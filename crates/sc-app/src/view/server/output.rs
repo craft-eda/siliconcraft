@@ -35,7 +35,7 @@ pub(super) struct Claim {
     _credit: Option<ViewReservation>,
 }
 /// Worst-case duplicated escaped message, identities, RPC fields and SCVW header.
-pub(super) fn control_bytes(limits: &Limits, cancel_requests: usize) -> Result<usize, ViewError> {
+pub(crate) fn control_bytes(limits: &Limits, cancel_requests: usize) -> Result<usize, ViewError> {
     if cancel_requests == 0 {
         return Err(error(
             ErrorKind::InvalidParams,

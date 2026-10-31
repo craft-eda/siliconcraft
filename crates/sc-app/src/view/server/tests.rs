@@ -59,6 +59,7 @@ fn fixture(limits: Limits, nets: u32) -> Fixture {
         },
         _credit: credit,
         timing: None,
+        writer: None,
     });
     let (client, peer) = client(&s, 1);
     Fixture {

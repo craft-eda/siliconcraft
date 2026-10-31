@@ -9,6 +9,8 @@
 pub mod buildid;
 pub(crate) mod builtin;
 pub mod codes;
+#[cfg(unix)]
+pub mod command_session;
 pub mod config;
 pub mod contract;
 pub(crate) mod floorplan;

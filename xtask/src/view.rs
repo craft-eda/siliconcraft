@@ -736,8 +736,11 @@ fn inspect_checkpoint(checkpoint: &Path, sc: &Path) -> Result<Value> {
         let ViewReply::Hello(hello) = wait(client, RequestId(1))? else {
             bail!("expected initial hello");
         };
-        same("session", &session, &hello.session)?;
-        let key = hello.key.context("published checkpoint has no view")?;
+        same("session", &session, &hello.status.session)?;
+        let key = hello
+            .status
+            .key
+            .context("published checkpoint has no view")?;
         same("hello.session", &session, &key.session)?;
         same(
             "generation",

@@ -134,7 +134,12 @@ fn checkpoint(path: &Path, library_path: &Path, constrained: bool) -> u32 {
         &db,
         sc_db::checkpoint::CheckpointHash::root(b"local-client"),
         "test",
-        sc_api::fact::FactSet::default(),
+        sc_api::fact::FactSet::from_iter([
+            sc_api::fact::Fact::Library,
+            sc_api::fact::Fact::Netlist,
+            sc_api::fact::Fact::Floorplan,
+            sc_api::fact::Fact::Placed,
+        ]),
         path,
     )
     .unwrap();
@@ -174,6 +179,198 @@ fn wait(client: &mut Client, id: RequestId) -> Result<ViewReply, sc_view::client
 )]
 fn actual_checkpoint_roundtrip_exposes_source_instance_geometry_and_properties() {
     checkpoint_roundtrip(false);
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one real process fixture covers both modes, complete command results, literal paths and owned shutdown"
+)]
+fn live_executable_executes_real_mutation_and_query_without_changing_source() {
+    for live in [false, true] {
+        let directory = tempfile::Builder::new()
+            .prefix("scc-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let discovery = directory.path().join("r a';$()");
+        std::fs::create_dir(&discovery).unwrap();
+        std::fs::set_permissions(&discovery, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let source = directory.path().join("--source a';$().sckpt");
+        checkpoint(&source, &directory.path().join("source.sclib"), false);
+        let original = std::fs::read(&source).unwrap();
+        let command_run = directory.path().join("work a';$()");
+        let executable = Path::new(env!("CARGO_BIN_EXE_sc"));
+        let mut command = Command::new(executable);
+        command.arg("serve").arg("--run").arg(&discovery);
+        if live {
+            command.arg("--live").arg("--command-run").arg(&command_run);
+        }
+        command.arg("--").arg(&source);
+        let mut server = Server(
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !discovery.join("session.json").exists() {
+            assert!(
+                server.0.try_wait().unwrap().is_none(),
+                "server exited before command readiness"
+            );
+            assert!(Instant::now() < deadline, "discovery timeout");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut client = Client::connect_local(
+            LocalTarget {
+                executable: executable.into(),
+                run: discovery.clone(),
+            },
+            Limits::default(),
+        )
+        .unwrap();
+        let ViewReply::Hello(hello) = wait(&mut client, RequestId(1)).unwrap() else {
+            panic!("missing hello")
+        };
+        assert_eq!(hello.version.minor, 2);
+        assert_eq!(hello.status.readiness, sc_view::response::Readiness::Ready);
+        let initial = hello.status.key.unwrap();
+        let query = |expected, registry_id: &str, params| {
+            Request::CommandRequest(sc_view::request::CommandRequest {
+                expected,
+                registry_id: registry_id.into(),
+                params,
+                knob_overrides: std::collections::BTreeMap::default(),
+            })
+        };
+        let id = client
+            .submit(&query(initial, "db.stats", serde_json::json!({})))
+            .unwrap();
+        let ViewReply::Command(stats) = wait(&mut client, id).unwrap() else {
+            panic!("missing query command")
+        };
+        assert_eq!(stats.outcome, sc_view::response::CommandOutcome::Accepted);
+        assert_eq!(stats.key, Some(initial));
+        let sc_view::response::CommandReportAvailability::Available { data } =
+            stats.decode_report().unwrap()
+        else {
+            panic!("missing complete stats report")
+        };
+        assert_eq!(data.output["modules"], 1);
+        let export = directory.path().join("query a';$().def");
+        let id = client
+            .submit(&query(
+                initial,
+                "io.write_def",
+                serde_json::json!({"out":export,"def_version":"5.8"}),
+            ))
+            .unwrap();
+        let ViewReply::Command(exported) = wait(&mut client, id).unwrap() else {
+            panic!("missing query export result")
+        };
+        let sc_view::response::CommandReportAvailability::Available { data } =
+            exported.decode_report().unwrap()
+        else {
+            panic!("missing query export report")
+        };
+        assert_eq!(
+            exported.outcome,
+            sc_view::response::CommandOutcome::Accepted,
+            "{:?}",
+            data.diagnostics
+        );
+        assert!(
+            std::fs::read_to_string(&export)
+                .unwrap()
+                .contains("DESIGN checkpoint_top")
+        );
+        let constraints = directory.path().join("clock a';$().sdc");
+        std::fs::write(&constraints, "create_clock -name test_clock -period 10\n").unwrap();
+        let id = client
+            .submit(&query(
+                initial,
+                "io.read_sdc",
+                serde_json::json!({"files":[constraints]}),
+            ))
+            .unwrap();
+        if live {
+            let ViewReply::Command(result) = wait(&mut client, id).unwrap() else {
+                panic!("missing mutation result")
+            };
+            let sc_view::response::CommandReportAvailability::Available { data } =
+                result.decode_report().unwrap()
+            else {
+                panic!("missing mutation report")
+            };
+            assert_eq!(
+                result.outcome,
+                sc_view::response::CommandOutcome::Accepted,
+                "{:?}",
+                data.diagnostics
+            );
+            assert_eq!(
+                result.recovery,
+                sc_view::response::CommandRecovery::NotNeeded
+            );
+            let current = result.key.unwrap();
+            assert_ne!(current, initial);
+            let id = client
+                .submit(&query(current, "db.stats", serde_json::json!({})))
+                .unwrap();
+            let ViewReply::Command(after) = wait(&mut client, id).unwrap() else {
+                panic!("missing query after mutation")
+            };
+            assert_eq!(after.outcome, sc_view::response::CommandOutcome::Accepted);
+            assert_eq!(after.key, Some(current));
+            assert!(
+                command_run
+                    .join("checkpoints/session_input.initial.sckpt")
+                    .is_file()
+            );
+            assert!(
+                command_run
+                    .join("checkpoints/session_command.c3.sckpt")
+                    .is_file()
+            );
+            assert!(
+                command_run
+                    .join("checkpoints/session_command.c4.alias")
+                    .is_file()
+            );
+            let stale_export = directory.path().join("stale.def");
+            let id = client
+                .submit(&query(
+                    initial,
+                    "io.write_def",
+                    serde_json::json!({"out":stale_export,"def_version":"5.8"}),
+                ))
+                .unwrap();
+            let stale = wait(&mut client, id).unwrap_err();
+            assert_eq!(stale.kind, sc_view::error::ErrorKind::StaleView);
+            assert!(!stale_export.exists());
+        } else {
+            let error = wait(&mut client, id).unwrap_err();
+            assert_eq!(error.kind, sc_view::error::ErrorKind::ReadOnly);
+            assert!(error.message.contains("Query classification"));
+        }
+        let shutdown = client.take_shutdown().unwrap();
+        drop(client);
+        shutdown.finish().unwrap();
+        assert!(
+            Command::new("/bin/kill")
+                .arg("-TERM")
+                .arg(server.0.id().to_string())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(server.0.wait().unwrap().code(), Some(143));
+        assert!(!discovery.join("session.sock").exists());
+        assert!(!discovery.join("session.json").exists());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
 }
 #[test]
 fn constrained_complete_configuration_refuses_unbounded_analysis() {
@@ -236,7 +433,7 @@ fn checkpoint_roundtrip(constrained: bool) {
     let ViewReply::Hello(hello) = wait(&mut client, RequestId(1)).unwrap() else {
         panic!("missing hello")
     };
-    let session = hello.session;
+    let session = hello.status.session;
     assert_eq!(hello.version, sc_view::request::Version::CURRENT);
     assert!(!hello.timing.positive_analysis);
     assert_eq!(hello.timing.configuration.is_some(), constrained);
@@ -307,7 +504,7 @@ fn checkpoint_roundtrip(constrained: bool) {
         .unwrap();
     let error = wait(&mut client, id).unwrap_err();
     assert_eq!(error.kind, sc_view::error::ErrorKind::ReadOnly);
-    assert_eq!(error.message, "server is read-only");
+    assert_eq!(error.message, "session is read-only");
     let command = Request::CommandRequest(sc_view::request::CommandRequest {
         expected: lease.key,
         registry_id: "db.stats".into(),
@@ -316,9 +513,20 @@ fn checkpoint_roundtrip(constrained: bool) {
     });
     let id = client.submit(&command).unwrap();
     drop(command);
-    let command_error = wait(&mut client, id).unwrap_err();
-    assert_eq!(command_error.kind, sc_view::error::ErrorKind::ReadOnly);
-    assert_eq!(command_error.message, "server is read-only");
+    let ViewReply::Command(command_error) = wait(&mut client, id).unwrap() else {
+        panic!("missing checked command response")
+    };
+    assert_eq!(
+        command_error.outcome,
+        sc_view::response::CommandOutcome::Rejected
+    );
+    let sc_view::response::CommandReportAvailability::Available { data } =
+        command_error.decode_report().unwrap()
+    else {
+        panic!("missing complete diagnostic report")
+    };
+    assert_eq!(data.diagnostics[0].code().as_str(), "API0001");
+    assert!(data.diagnostics[0].message.contains("unknown field"));
     let id = client
         .submit(&Request::TimingQuery(TimingQuery {
             lease: lease.lease,

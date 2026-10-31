@@ -340,6 +340,30 @@ fn load_copy(
         tempfile::tempdir().map_err(|e| io_error("create a scratch folder for", path, &e))?;
     let r = Reader::open_copy(path, scratch.path())?;
     check_hash(&r, hash, step)?;
+    checked_reader(&r, step, tool, hermetic)
+}
+
+/// Load trusted service input using the same copied reader and identity checks as resume.
+#[cfg(unix)]
+pub(crate) fn load_service_input(
+    path: &Path,
+    tool: &str,
+    hermetic: bool,
+) -> Result<(Loaded, CheckpointHash), Diagnostic> {
+    let scratch =
+        tempfile::tempdir().map_err(|e| io_error("create a scratch folder for", path, &e))?;
+    let reader = Reader::open_copy(path, scratch.path())?;
+    let step = StepPath::parse("session_input.initial")?;
+    let loaded = checked_reader(&reader, &step, tool, hermetic)?;
+    Ok((loaded, reader.hash()))
+}
+
+fn checked_reader(
+    r: &Reader,
+    step: &StepPath,
+    tool: &str,
+    hermetic: bool,
+) -> Result<Loaded, Diagnostic> {
     let mut notes = Vec::new();
     if r.tool_version() != tool {
         let msg = format!(
@@ -358,7 +382,7 @@ fn load_copy(
         }
         notes.push(d);
     }
-    let db = Db::from_checkpoint(&r, &section_registry())?;
+    let db = Db::from_checkpoint(r, &section_registry())?;
     Ok(Loaded {
         db,
         facts: r.facts(),

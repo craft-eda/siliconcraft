@@ -243,8 +243,7 @@ fn acquired_lease_must_keep_the_handshake_session() {
         .unwrap();
     let hello = HelloResponse {
         version: Version::CURRENT,
-        session: key().session,
-        key: Some(key()),
+        status: sc_view::response::SessionStatus::query_only(key().session, Some(key())),
         limits: limits.clone(),
         timing: sc_view::timing::TimingCapability {
             configuration: None,

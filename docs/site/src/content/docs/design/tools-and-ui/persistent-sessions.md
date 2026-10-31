@@ -7,6 +7,10 @@ description: Trusted live execution, bounded accepted replay and owned recovery 
 
 ## Admission and acceptance
 
+The local command service imports a verified copied checkpoint through the same reader and build/worker checks as resume. It reads Db, facts and hash from that reader and saves a fresh owned `session_input.initial` before recording exact provenance. The source file is unchanged. Checkpoint service Query commands use `DesignReadOnly` at the shared execution boundary. A source, generation, epoch, allocator or name change emits `APP1115` before save and enters ordinary command recovery. Query exports may write their explicit destinations. Ordinary ReadWrite execution retains its existing behavior.
+
+Interactive results explicitly distinguish restore not needed, restored and failed. Readiness distinguishes ready, recovery baseline pending, invalid current, unavailable and ended. It reads actual accepted origin and pending cleanup, so a successful baseline followed by preparation refusal is ready. Publication closure or loss of a key never substitutes for restore outcome.
+
 The Session owns accepted facts, an input hash and an optional exact store origin. A new empty Session has known empty facts and the ordinary empty root hash. Successful ordinary loads and saves update this seed. Failed ordinary recovery invalidates it. Callers cannot supply a fact set or turn an arbitrary database into a trusted input.
 
 Enabling persistent history requires a store that explicitly supports recovery baselines. The caller selects positive accepted-command and record-byte limits. The shared normal command limit is 200, matching the terminal shell. The record limit comes from resolved JSON policy at the calling boundary. `SessionHistoryPolicy::startup_note` supplies both selected numbers as `APP1107`. Enabling history again preserves the same policy, records and capacity.
@@ -59,7 +63,7 @@ Per-record admission includes the complete envelope bytes and both origin path b
 
 Each record keeps sequence and parent, current replay disposition, before and after facts, hashes and origins, fixed Session design namespaces, generations and undo evidence. It retains no source Weak handle. Records survive source replacement and count toward the same explicit command limit. Queries consume records without creating journal groups. Zero-group fact transitions remain recorded.
 
-`NoGroups` records a command with no newly issued epoch. A `DenseEpochSpan` requires the same exact source and generation and every applied `Group.epoch` in the issued interval, in order. Matching counts alone do not certify a span. Missing or trimmed epochs and internal undo or redo make a fixed barrier. Source or generation replacement makes a source barrier. An action consumer must revalidate a dense span after later pruning. This API records evidence; whole-command undo, redo, replay export action policy, wire command dispatch and live GUI swaps are unavailable.
+`NoGroups` records a command with no newly issued epoch. A `DenseEpochSpan` requires the same exact source and generation and every applied `Group.epoch` in the issued interval, in order. Matching counts alone do not certify a span. Missing or trimmed epochs and internal undo or redo make a fixed barrier. Source or generation replacement makes a source barrier. An action consumer must revalidate a dense span after later pruning. This API records evidence; whole-command undo, redo, replay export action policy and live GUI swaps are unavailable. The local service executes checked registry commands through this Session boundary.
 
 ## Evidence and choice
 

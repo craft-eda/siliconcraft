@@ -30,6 +30,8 @@ pub const SESSION_STORE_LIFETIME: Code = Code::error("APP1112");
 pub const REPLAY_BUILD_MISMATCH: Code = Code::error("APP1113");
 /// Interactive options name worker pins that will not execute.
 pub const REPLAY_WORKERS_MISMATCH: Code = Code::error("APP1114");
+/// A command changed design state across a read-only execution boundary.
+pub const QUERY_CHANGED_READ_ONLY: Code = Code::error("APP1115");
 
 /// Command ID is not valid.
 pub(crate) const COMMAND_ID: Code = Code::error("APP0001");
@@ -247,6 +249,11 @@ pub const VIEW_OPTION: Code = Code::error("APP1021");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: QUERY_CHANGED_READ_ONLY,
+        summary: "Command changed a read-only design.",
+        explanation: "A command changed source identity, generation, epoch, allocator high-water marks or names across an explicitly read-only execution boundary. The Session rejects the command and attempts checkpoint recovery before admitting more work. Severity: error.",
+    },
     CodeInfo {
         code: REPLAY_BUILD_MISMATCH,
         summary: "Interactive build identity differs from the Session.",

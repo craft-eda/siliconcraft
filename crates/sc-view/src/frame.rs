@@ -261,6 +261,17 @@ impl FrameDecoder {
     pub fn buffered_bytes(&self) -> usize {
         self.header_len + self.payload.len()
     }
+    /// Called only by the client after its checked header has prepaid exact response credit.
+    pub(crate) fn reserve_admitted_payload(&mut self) -> Result<(), ViewError> {
+        self.payload
+            .try_reserve_exact(self.expected.saturating_sub(self.payload.len()))
+            .map_err(|_| {
+                err(
+                    ErrorKind::ResourceExhausted,
+                    "cannot reserve admitted frame payload",
+                )
+            })
+    }
     /// Consumes a prefix and returns at most one complete frame.
     ///
     /// # Errors

@@ -7,8 +7,8 @@ use crate::{
     limits::Limits,
     request::Request,
     response::{
-        CommandResponse, HelloResponse, Lease, NetPage, ObjectGeometry, ObjectPath, Property,
-        PropertyMaster, PropertyPage, QueryResult, SelectionObject, TileMetadata,
+        HelloResponse, Lease, NetPage, ObjectGeometry, ObjectPath, Property, PropertyMaster,
+        PropertyPage, QueryResult, RawCommandResponse, SelectionObject, TileMetadata,
     },
     rpc::{self, Response},
     tile::decode_tile,
@@ -48,10 +48,19 @@ pub(super) struct NetExpected {
     limit: u32,
     net: crate::ObjectId,
 }
-/// Only response validation data. Caller strings, vectors and JSON maps never enter it.
-#[derive(Clone, Copy)]
+/// Response validation data, including one separately prepaid descriptor identity.
 pub(super) enum Expectation {
     Hello,
+    SessionStatus,
+    RegistryList {
+        session: crate::SessionId,
+        limit: u32,
+    },
+    RegistryDescribe {
+        session: crate::SessionId,
+        registry_id: Box<str>,
+    },
+    CancelCommand,
     AcquireLatest,
     RenewLease(ViewKey),
     ReleaseLease(ViewKey),
@@ -75,6 +84,16 @@ impl Expectation {
     pub(super) fn from_request(request: &Request) -> Self {
         match request {
             Request::Hello(_) => Self::Hello,
+            Request::SessionStatus(_) => Self::SessionStatus,
+            Request::RegistryList(q) => Self::RegistryList {
+                session: q.session,
+                limit: q.limit,
+            },
+            Request::RegistryDescribe(q) => Self::RegistryDescribe {
+                session: q.session,
+                registry_id: q.registry_id.as_str().into(),
+            },
+            Request::CancelCommand(_) => Self::CancelCommand,
             Request::AcquireLatest(_) => Self::AcquireLatest,
             Request::RenewLease(q) => Self::RenewLease(q.key),
             Request::ReleaseLease(q) => Self::ReleaseLease(q.key),
@@ -124,16 +143,22 @@ impl Expectation {
             Request::CancelQuery(_) => Self::CancelQuery,
         }
     }
-    pub(super) fn key(self) -> Option<ViewKey> {
+    pub(super) fn key(&self) -> Option<ViewKey> {
         match self {
-            Self::Hello | Self::AcquireLatest | Self::CancelQuery => None,
+            Self::Hello
+            | Self::AcquireLatest
+            | Self::CancelQuery
+            | Self::SessionStatus
+            | Self::RegistryList { .. }
+            | Self::RegistryDescribe { .. }
+            | Self::CancelCommand => None,
             Self::RenewLease(key)
             | Self::ReleaseLease(key)
             | Self::HistoryQuery(key)
             | Self::CommandRequest(key)
             | Self::Undo(key)
             | Self::Redo(key)
-            | Self::TimingQuery { key, .. } => Some(key),
+            | Self::TimingQuery { key, .. } => Some(*key),
             Self::TileQuery(q) => Some(q.key),
             Self::PropertiesQuery(q) => Some(q.key),
             Self::HierarchyQuery(q) | Self::SearchQuery(q) => Some(q.key),
@@ -146,6 +171,8 @@ struct Expected {
     stamp: Stamp,
     metadata: Option<ReplyHandle<QueryResult<TileMetadata>>>,
     budget: Option<Arc<Budget>>,
+    // The request/boxed identity is destroyed before this exact identity backing credit.
+    _identity_credit: Option<Credit>,
 }
 /// One completed response with its original request identity.
 pub type DecodedResponse = (RequestId, Result<ViewReply, ClientError>);
@@ -159,6 +186,7 @@ pub struct ResponseDecoder {
     header_len: usize,
     remaining: usize,
     credit: Option<Credit>,
+    raw_scratch: Option<Credit>,
     session: Option<crate::SessionId>,
     timing: Option<crate::timing::TimingCapability>,
 }
@@ -180,6 +208,7 @@ impl ResponseDecoder {
             header_len: 0,
             remaining: 0,
             credit: None,
+            raw_scratch: None,
             session: None,
             timing: None,
         }
@@ -189,6 +218,12 @@ impl ResponseDecoder {
     /// Rejects zero/duplicate IDs and exhausted request admission.
     pub fn expect(&mut self, id: RequestId, request: &Request) -> Result<(), ViewError> {
         request.validate(&self.limits)?;
+        // Public codec callers have no queued-command credit. Prepay before copying the ID.
+        let _identity_admission = if let Request::RegistryDescribe(query) = request {
+            Some(self.budget.reserve(query.registry_id.len() as u64)?)
+        } else {
+            None
+        };
         self.register(
             id,
             Expectation::from_request(request),
@@ -215,6 +250,18 @@ impl ResponseDecoder {
                 "response expectation limit reached",
             ));
         }
+        // Queued callers fund construction with their existing encoded-request credit.
+        // This transfers an exact independent reservation into the decoder expectation.
+        let identity_credit = if let Expectation::RegistryDescribe { registry_id, .. } = &request {
+            Some(
+                budget
+                    .as_ref()
+                    .unwrap_or(&self.budget)
+                    .reserve(registry_id.len() as u64)?,
+            )
+        } else {
+            None
+        };
         self.expected.insert(
             id,
             Expected {
@@ -222,6 +269,7 @@ impl ResponseDecoder {
                 stamp,
                 metadata: None,
                 budget,
+                _identity_credit: identity_credit,
             },
         );
         Ok(())
@@ -241,9 +289,28 @@ impl ResponseDecoder {
                     break;
                 }
                 let header = FrameHeader::decode(&self.header, &self.limits)?;
+                let raw = self
+                    .expected
+                    .get(&RequestId(header.request_id))
+                    .is_some_and(|expected| {
+                        matches!(
+                            expected.request,
+                            Expectation::CommandRequest(_) | Expectation::RegistryDescribe { .. }
+                        )
+                    });
+                let fixed = if matches!(
+                    self.expected
+                        .get(&RequestId(header.request_id))
+                        .map(|expected| &expected.request),
+                    Some(Expectation::RegistryDescribe { .. })
+                ) {
+                    crate::cache::encoded_owner_bytes::<crate::response::RawRegistryDescription>()
+                } else {
+                    crate::cache::encoded_owner_bytes::<RawCommandResponse>()
+                };
                 let allowance = (header.payload_bytes as u64)
-                    .checked_mul(16)
-                    .and_then(|n| n.checked_add(4096))
+                    .checked_mul(if raw { 1 } else { 16 })
+                    .and_then(|n| n.checked_add(if raw { fixed as u64 } else { 4096 }))
                     .ok_or_else(|| {
                         ViewError::new(ErrorKind::ResourceExhausted, "response allocation overflow")
                     })?;
@@ -253,15 +320,28 @@ impl ResponseDecoder {
                     .and_then(|e| e.budget.as_ref())
                     .unwrap_or(&self.budget);
                 self.credit = Some(budget.reserve(allowance)?);
+                if raw {
+                    // RawValue skips report/schema nodes. Only field text is decoded:
+                    // <=2P parser scratch growth + P owned field + <=2P error formatting.
+                    // The fixed reserve covers response-vector and serde error bookkeeping.
+                    let scratch = (header.payload_bytes as u64)
+                        .checked_mul(5)
+                        .and_then(|n| n.checked_add(4096))
+                        .ok_or_else(|| invalid("raw parser scratch overflow"))?;
+                    self.raw_scratch = Some(budget.reserve(scratch)?);
+                }
                 self.remaining = header.payload_bytes;
                 let (_, frame) = self.frames.feed_partial(&self.header)?;
+                self.frames.reserve_admitted_payload()?;
                 if let Some(frame) = frame {
                     let credit = self
                         .credit
                         .take()
                         .ok_or_else(|| invalid("missing frame credit"))?;
                     self.header_len = 0;
-                    if let Some(reply) = self.frame(&frame, credit)? {
+                    let decoded = self.frame(frame, credit);
+                    self.raw_scratch.take();
+                    if let Some(reply) = decoded? {
                         out.push(reply);
                     }
                     continue;
@@ -277,7 +357,9 @@ impl ResponseDecoder {
                     .take()
                     .ok_or_else(|| invalid("missing frame credit"))?;
                 self.header_len = 0;
-                if let Some(reply) = self.frame(&frame, credit)? {
+                let decoded = self.frame(frame, credit);
+                self.raw_scratch.take();
+                if let Some(reply) = decoded? {
                     out.push(reply);
                 }
             }
@@ -290,7 +372,7 @@ impl ResponseDecoder {
     )]
     fn frame(
         &mut self,
-        frame: &Frame,
+        frame: Frame,
         credit: Credit,
     ) -> Result<Option<DecodedResponse>, ViewError> {
         let id = RequestId(frame.request_id);
@@ -368,12 +450,15 @@ impl ResponseDecoder {
                 let v = typed!(HelloResponse);
                 v.version.validate(&self.limits)?;
                 v.limits.validate_config()?;
-                if v.key.is_some_and(|key| key.session != v.session) {
+                if v.status
+                    .key
+                    .is_some_and(|key| key.session != v.status.session)
+                {
                     return Err(invalid("hello key does not match session"));
                 }
                 self.limits.negotiate(&v.limits)?;
                 self.budget.restrict(self.limits.cache_bytes)?;
-                self.session = Some(v.session);
+                self.session = Some(v.status.session);
                 if v.timing.positive_analysis {
                     return Err(invalid(
                         "positive timing analysis is unsupported by this client",
@@ -462,8 +547,53 @@ impl ResponseDecoder {
                 ViewReply::Cancelled(ReplyHandle::new(typed!(bool), credit, stamp))
             }
             Expectation::CommandRequest(_) | Expectation::Undo(_) | Expectation::Redo(_) => {
-                ViewReply::Command(ReplyHandle::new(typed!(CommandResponse), credit, stamp))
+                let start = raw.get().as_ptr() as usize - frame.payload.as_ptr() as usize;
+                let end = start + raw.get().len();
+                ViewReply::Command(ReplyHandle::new(
+                    RawCommandResponse::from_frame(frame.payload, start..end, self.session)?,
+                    credit,
+                    stamp,
+                ))
             }
+            Expectation::SessionStatus => {
+                let value = typed!(crate::response::SessionStatus);
+                if Some(value.session) != self.session
+                    || value.key.is_some_and(|key| key.session != value.session)
+                {
+                    return Err(invalid("status session mismatch"));
+                }
+                ViewReply::Status(ReplyHandle::new(value, credit, stamp))
+            }
+            Expectation::RegistryList { session, limit } => {
+                let value = typed!(crate::response::RegistryListResponse);
+                if value.session != *session {
+                    return Err(invalid("registry list session mismatch"));
+                }
+                check_count(value.commands.len(), *limit, &self.limits)?;
+                ViewReply::RegistryList(ReplyHandle::new(value, credit, stamp))
+            }
+            Expectation::RegistryDescribe {
+                session,
+                registry_id,
+            } => {
+                let start = raw.get().as_ptr() as usize - frame.payload.as_ptr() as usize;
+                let end = start + raw.get().len();
+                ViewReply::RegistryDescription(ReplyHandle::new(
+                    crate::response::RawRegistryDescription::from_frame(
+                        frame.payload,
+                        start..end,
+                        *session,
+                        registry_id,
+                    )?,
+                    credit,
+                    stamp,
+                ))
+            }
+            Expectation::CancelCommand => ViewReply::CommandCancelled(ReplyHandle::new(
+                typed!(crate::response::CancelCommandResponse),
+                credit,
+                stamp,
+            )),
             Expectation::TimingQuery {
                 key,
                 analysis,
@@ -589,5 +719,118 @@ fn check_selection(
     Ok(())
 }
 pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
-    Expectation::from_request(request).key()
+    if matches!(
+        request,
+        Request::CommandRequest(_)
+            | Request::Undo(_)
+            | Request::Redo(_)
+            | Request::RegistryDescribe(_)
+    ) {
+        None
+    } else {
+        Expectation::from_request(request).key()
+    }
+}
+
+#[cfg(test)]
+mod raw_owner_tests {
+    use super::*;
+    #[test]
+    fn registry_description_matches_the_admitted_command_identity() {
+        let limits = Limits::default();
+        let session = crate::SessionId([4; 16]);
+        for registry_id in ["io.write_def", "db.stats"] {
+            let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+            decoder
+                .expect(
+                    RequestId(2),
+                    &Request::RegistryDescribe(crate::request::RegistryDescribe {
+                        session,
+                        registry_id: "io.write_def".into(),
+                    }),
+                )
+                .unwrap();
+            let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"session":session,"registry_id":registry_id,"metadata":{},"params_schema":{"type":"object"},"output_schema":{"type":"null"}}})).unwrap();
+            let wire = crate::frame::encode_frame(
+                &Frame {
+                    kind: FrameKind::Json,
+                    request_id: 2,
+                    payload,
+                },
+                &limits,
+            )
+            .unwrap();
+            let result = decoder.feed(&wire);
+            if registry_id == "io.write_def" {
+                assert!(matches!(
+                    &result.unwrap()[0].1,
+                    Ok(ViewReply::RegistryDescription(_))
+                ));
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .message
+                        .contains("registry description command mismatch")
+                );
+            }
+        }
+    }
+    #[test]
+    fn complete_raw_command_credit_survives_decoder_and_last_clone() {
+        let limits = Limits::default();
+        let budget = Budget::new(limits.cache_bytes);
+        let session = crate::SessionId([4; 16]);
+        let key = ViewKey {
+            session,
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let mut decoder = ResponseDecoder::with_budget(limits.clone(), Arc::clone(&budget));
+        decoder.session = Some(session);
+        decoder
+            .expect(
+                RequestId(2),
+                &Request::CommandRequest(crate::request::CommandRequest {
+                    expected: key,
+                    registry_id: "db.stats".into(),
+                    params: serde_json::json!({}),
+                    knob_overrides: BTreeMap::default(),
+                }),
+            )
+            .unwrap();
+        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":key,"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":vec![true; 10_000],"diagnostics":[]}}}})).unwrap();
+        let bytes = crate::frame::encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 2,
+                payload: payload.clone(),
+            },
+            &limits,
+        )
+        .unwrap();
+        let mut replies = decoder.feed(&bytes).unwrap();
+        let (_, result) = replies.pop().unwrap();
+        let ViewReply::Command(reply) = result.unwrap() else {
+            panic!("wrong report family")
+        };
+        assert_eq!(
+            budget.used(),
+            payload.len() as u64 + crate::cache::encoded_owner_bytes::<RawCommandResponse>() as u64
+        );
+        let held = reply.clone();
+        drop(replies);
+        drop(decoder);
+        drop(reply);
+        assert!(budget.used() > payload.len() as u64);
+        assert!(held.raw_report().contains("true,true"));
+        drop(held);
+        assert_eq!(budget.used(), 0);
+        eprintln!(
+            "raw command fixed owner={} bytes",
+            crate::cache::encoded_owner_bytes::<RawCommandResponse>()
+        );
+    }
 }

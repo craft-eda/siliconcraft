@@ -4,7 +4,7 @@ use clap::{ArgMatches, parser::ValueSource};
 use sc_api::diag::Diagnostic;
 use sc_app::{
     codes::{VIEW_DEFAULTS, VIEW_OPTION},
-    view::serving::{ServeConfig, rpc_proxy, serve_checkpoint, service_diagnostic},
+    view::serving::{ServeConfig, rpc_proxy, serve_commands, service_diagnostic},
 };
 use sc_view::{
     error::{ErrorKind, ViewError},
@@ -12,7 +12,14 @@ use sc_view::{
 };
 use std::{io::Read, os::fd::AsFd, path::Path};
 
-pub(super) fn run(command: &str, args: &ArgMatches, io: &mut Io) -> i32 {
+pub(super) fn run(
+    command: &str,
+    args: &ArgMatches,
+    registry: std::sync::Arc<sc_app::Registry>,
+    build: sc_app::BuildId,
+    workers: Result<sc_worker::Workers, Diagnostic>,
+    io: &mut Io,
+) -> i32 {
     for option in ["hermetic", "set", "run_dir", "sarif"] {
         if args.value_source(option) == Some(ValueSource::CommandLine) {
             return io.fail(Diagnostic::new(
@@ -42,6 +49,10 @@ pub(super) fn run(command: &str, args: &ArgMatches, io: &mut Io) -> i32 {
             Err(error) => io.fail(service_diagnostic(&error)),
         };
     }
+    let workers = match workers {
+        Ok(workers) => workers,
+        Err(error) => return io.fail(error),
+    };
     let limits = match text(args, "limits") {
         None => LimitConfig::default(),
         Some(path) => match load_limits(Path::new(&path)) {
@@ -77,14 +88,30 @@ pub(super) fn run(command: &str, args: &ArgMatches, io: &mut Io) -> i32 {
             )));
         }
     };
-    let server = match serve_checkpoint(
+    let command_run = text(args, "command_run");
+    let (server, notes) = match serve_commands(
         Path::new(&required(args, "checkpoint")),
         Path::new(&required(args, "run")),
         config,
+        registry,
+        sc_app::prepare::RunOptions {
+            from: None,
+            to: None,
+            set: Vec::new(),
+            hermetic: false,
+            python: false,
+            build,
+            workers,
+        },
+        command_run.as_deref().map(Path::new),
+        args.get_one::<usize>("history_commands").copied(),
     ) {
         Ok(server) => server,
         Err(error) => return io.fail(error.diagnostic()),
     };
+    for note in notes {
+        io.print(note);
+    }
     let signal = signals.forever().next();
     match server.join() {
         Ok(()) => signal.map_or(0, |signal| 128 + signal),

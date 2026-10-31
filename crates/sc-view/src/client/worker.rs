@@ -122,6 +122,18 @@ enum Audience {
     Caller,
     Worker,
 }
+#[derive(Clone, Copy)]
+enum DeadlineKind {
+    Display,
+    Session,
+    Engine,
+    Retired,
+}
+impl DeadlineKind {
+    fn soft(self) -> bool {
+        matches!(self, Self::Display | Self::Session)
+    }
+}
 struct Flight {
     cancelled: Arc<AtomicBool>,
     cancel_sent: bool,
@@ -130,6 +142,7 @@ struct Flight {
     credit: Arc<Credit>,
     audience: Audience,
     control: bool,
+    deadline_kind: DeadlineKind,
     renew: Option<Lease>,
     release: bool,
     key: Option<crate::ViewKey>,
@@ -137,6 +150,27 @@ struct Flight {
 impl Flight {
     fn internal(&self) -> bool {
         matches!(self.audience, Audience::Worker)
+    }
+}
+fn expire_display(
+    lease: &mut Option<(Lease, Instant)>,
+    active: &mut BTreeMap<RequestId, Flight>,
+    shared: &Shared,
+) {
+    if let Some((expired, _)) = lease.take() {
+        shared
+            .expired_lease
+            .store(expired.lease.0, Ordering::Release);
+        for flight in active.values_mut() {
+            if matches!(flight.deadline_kind, DeadlineKind::Display) {
+                if flight.renew.is_some() {
+                    flight.deadline_kind = DeadlineKind::Retired;
+                    flight.cancel_sent = true;
+                } else {
+                    flight.cancelled.store(true, Ordering::Release);
+                }
+            }
+        }
     }
 }
 struct Output {
@@ -249,24 +283,31 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
     let mut staged = VecDeque::<ClientEvent>::new();
     let mut bytes = [0; 8192];
     while !shared.stop.load(Ordering::Acquire) {
-        if let Some((lease, _)) = &lease
+        let at = Instant::now();
+        let expired = lease.is_some()
             && shared.started.elapsed().as_millis()
-                >= u128::from(shared.renewed_until.load(Ordering::Acquire))
-        {
-            return Err(ViewError::new(
-                ErrorKind::LeaseExpired,
-                "displayed lease expired before renewal",
-            )
-            .with_key(lease.key));
+                >= u128::from(shared.renewed_until.load(Ordering::Acquire));
+        let renewal_timeout = active.values().any(|flight| {
+            flight.internal()
+                && flight.renew.is_some()
+                && !matches!(flight.deadline_kind, DeadlineKind::Retired)
+                && at >= flight.deadline
+        });
+        if expired || renewal_timeout {
+            expire_display(&mut lease, &mut active, shared);
         }
-        if active
-            .values()
-            .any(|f| (f.internal() || !ready) && Instant::now() >= f.deadline)
-        {
+        if !ready && active.values().any(|flight| at >= flight.deadline) {
             return Err(ViewError::new(
                 ErrorKind::Cancelled,
-                "local handshake or control deadline expired",
+                "local handshake deadline expired",
             ));
+        }
+        for flight in active.values_mut() {
+            if ready && flight.internal() && flight.deadline_kind.soft() && at >= flight.deadline {
+                // Keep correlation and admission until a late reply, but never close engine transport.
+                flight.deadline_kind = DeadlineKind::Retired;
+                flight.cancel_sent = true;
+            }
         }
         while let Some(event) = staged.pop_front() {
             match events.try_send(event) {
@@ -305,7 +346,8 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                         !control_busy
                             && !f.control
                             && !f.cancel_sent
-                            && (f.cancelled.load(Ordering::Acquire) || Instant::now() >= f.deadline)
+                            && (f.cancelled.load(Ordering::Acquire)
+                                || (f.deadline_kind.soft() && Instant::now() >= f.deadline))
                     })
                     .map(|(id, _)| *id);
                 let renewal = if cancel.is_none()
@@ -333,7 +375,13 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                         Ok(funding) => {
                             let id = RequestId(queue.next);
                             let request = if let Some(target) = cancel {
-                                Request::CancelQuery(CancelQuery { request: target })
+                                if active.get(&target).is_some_and(|flight| {
+                                    matches!(flight.deadline_kind, DeadlineKind::Engine)
+                                }) {
+                                    Request::CancelCommand(CancelQuery { request: target })
+                                } else {
+                                    Request::CancelQuery(CancelQuery { request: target })
+                                }
                             } else if let Some(lease) = &renewal {
                                 Request::RenewLease(RenewLease {
                                     lease: lease.lease,
@@ -438,7 +486,10 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                         let flight = active
                             .remove(&id)
                             .ok_or_else(|| unavailable("completed request was not active"))?;
-                        if reply.is_ok() && Instant::now() >= flight.deadline {
+                        if flight.deadline_kind.soft()
+                            && reply.is_ok()
+                            && Instant::now() >= flight.deadline
+                        {
                             let mut error = ViewError::new(
                                 ErrorKind::Cancelled,
                                 "local query deadline expired",
@@ -461,6 +512,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                             ready = true;
                         }
                         if let Ok(ViewReply::Lease(value)) = &reply {
+                            shared.expired_lease.store(0, Ordering::Release);
                             shared.renewed_until.store(
                                 u64::try_from(
                                     flight
@@ -481,6 +533,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                         if let Some(renewed) = flight.renew {
                             shared.renewal_active.store(false, Ordering::Release);
                             match &reply {
+                                _ if matches!(flight.deadline_kind, DeadlineKind::Retired) => (),
                                 Ok(ViewReply::Unit(_)) => {
                                     shared.renewed_until.store(
                                         u64::try_from(
@@ -529,7 +582,9 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                             shared.renewed_lease.store(0, Ordering::Release);
                             shared.renewed_until.store(0, Ordering::Release);
                         }
-                        if matches!(flight.audience, Audience::Caller) || reply.is_err() {
+                        if !matches!(flight.deadline_kind, DeadlineKind::Retired)
+                            && (matches!(flight.audience, Audience::Caller) || reply.is_err())
+                        {
                             staged.push_back(ClientEvent::Response { request: id, reply });
                         }
                     }
@@ -554,10 +609,27 @@ fn enqueue(
     active: &mut BTreeMap<RequestId, Flight>,
     writes: &mut VecDeque<Output>,
 ) -> Result<(), ViewError> {
-    let bytes = command.wire;
     let credit = Arc::new(command.credit);
+    // Error paths destroy moved wire backing before its admission guard.
+    let bytes = command.wire;
     let release = matches!(command.expectation, Expectation::ReleaseLease(_));
-    let control = matches!(command.expectation, Expectation::CancelQuery);
+    let control = matches!(
+        command.expectation,
+        Expectation::CancelQuery | Expectation::CancelCommand
+    );
+    let engine_command = matches!(command.expectation, Expectation::CommandRequest(_));
+    let deadline_kind = if engine_command {
+        DeadlineKind::Engine
+    } else if command.expectation.key().is_some()
+        && !matches!(
+            command.expectation,
+            Expectation::Undo(_) | Expectation::Redo(_)
+        )
+    {
+        DeadlineKind::Display
+    } else {
+        DeadlineKind::Session
+    };
     let key = command.expectation.key();
     decoder.register(
         command.id,
@@ -580,6 +652,7 @@ fn enqueue(
                 Audience::Caller
             },
             control,
+            deadline_kind,
             renew,
             release,
             key,
@@ -639,6 +712,10 @@ pub(super) fn encode_request(
     }
     let payload = match request {
         Request::Hello(q) => encode!("hello", q),
+        Request::SessionStatus(q) => encode!("session_status", q),
+        Request::RegistryList(q) => encode!("registry_list", q),
+        Request::RegistryDescribe(q) => encode!("registry_describe", q),
+        Request::CancelCommand(q) => encode!("cancel_command", q),
         Request::AcquireLatest(q) => encode!("acquire_latest", q),
         Request::RenewLease(q) => encode!("renew_lease", q),
         Request::ReleaseLease(q) => encode!("release_lease", q),

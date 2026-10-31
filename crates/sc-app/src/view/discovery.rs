@@ -381,7 +381,7 @@ pub(crate) fn read(run: &Path) -> Result<(Discovery, UnixStream), ViewError> {
 pub fn discover(run: &Path) -> Result<Discovery, ViewError> {
     use sc_view::frame::{Frame, FrameKind, encode_frame};
     let (record, mut stream) = read(run)?;
-    let request = Frame {kind: FrameKind::Json, request_id: 1, payload: br#"{"jsonrpc":"2.0","id":"1","method":"hello","params":{"version":{"major":1,"minor":1}}}"#.to_vec()};
+    let request = Frame {kind: FrameKind::Json, request_id: 1, payload: br#"{"jsonrpc":"2.0","id":"1","method":"hello","params":{"version":{"major":1,"minor":2}}}"#.to_vec()};
     stream
         .write_all(&encode_frame(&request, &Limits::default())?)
         .map_err(io_error)?;
@@ -419,7 +419,12 @@ pub(crate) fn verify_hello(
         ));
     }
     reply.result.version.validate(&Limits::default())?;
-    if reply.result.session != session || reply.result.key.is_some_and(|key| key.session != session)
+    if reply.result.status.session != session
+        || reply
+            .result
+            .status
+            .key
+            .is_some_and(|key| key.session != session)
     {
         return Err(error(ErrorKind::StaleView, "discovery session mismatch"));
     }

@@ -263,7 +263,7 @@ fn run_on(
         for note in notes {
             io.print(note);
         }
-        return serving::run(path[0], leaf, &mut io);
+        return serving::run(path[0], leaf, Arc::new(reg), build, workers, &mut io);
     }
     #[cfg(feature = "tui")]
     if path == ["watch"] {

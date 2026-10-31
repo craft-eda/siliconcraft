@@ -32,7 +32,16 @@ use sc_worker::Workers;
 
 mod interactive;
 mod interactive_history;
-pub use interactive::{InteractiveAdmissionError, InteractiveDisposition, InteractiveResult};
+pub use interactive::{
+    InteractiveAdmissionError, InteractiveDisposition, InteractiveReadiness, InteractiveRecovery,
+    InteractiveResult,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExecutionAccess {
+    ReadWrite,
+    DesignReadOnly,
+}
 pub use interactive_history::{
     AcceptedRecord, DEFAULT_MAX_ACCEPTED_COMMANDS, RecordedBuild, ReplayDisposition,
     ReplayEnvelope, ReplayExecution, SessionHistory, SessionHistoryPolicy, StoredOrigin,
@@ -471,6 +480,7 @@ struct Marker {
     epoch: sc_db::Epoch,
     hwm: sc_db::HighWater,
     names: usize,
+    generation: u32,
 }
 
 impl Marker {
@@ -479,10 +489,50 @@ impl Marker {
             && self.epoch == other.epoch
             && self.hwm == other.hwm
             && self.names == other.names
+            && self.generation == other.generation
     }
 }
 
 impl Session {
+    /// A checked source import into a dedicated fresh service store.
+    #[cfg(unix)]
+    pub(crate) fn from_service_checkpoint(
+        reg: Arc<Registry>,
+        opts: &RunOptions,
+        checkpoint: &Path,
+        mut store: CheckpointStore,
+        work_dir: Option<PathBuf>,
+    ) -> Result<(Self, Vec<Diagnostic>), Diagnostic> {
+        let (loaded, hash) = crate::store::load_service_input(
+            checkpoint,
+            &crate::store::tool_version(&opts.build, &opts.workers),
+            opts.hermetic,
+        )?;
+        let path = crate::flow::StepPath::parse("session_input.initial")?;
+        store.save(&path, hash, loaded.facts, &loaded.db)?;
+        let session = Self {
+            cancel: None,
+            reg,
+            ctx: Ctx::new(loaded.db),
+            store: Box::new(store),
+            build: opts.build.clone(),
+            workers: Arc::new(opts.workers.clone()),
+            scratch: work_dir.map_or(Scratch::Temp(None), Scratch::Dir),
+            views: None,
+            accepted: Some(interactive::AcceptedSeed {
+                facts: loaded.facts,
+                hash,
+                origin: Some(StoredOrigin {
+                    path: path.as_str().into(),
+                    hash,
+                }),
+            }),
+            interactive: None,
+            recovery: interactive::RecoveryState::default(),
+            failed_checkpoint: None,
+        };
+        Ok((session, loaded.notes))
+    }
     /// A session with an empty database and a store in a temporary folder.
     ///
     /// # Errors
@@ -834,6 +884,7 @@ impl Session {
             epoch: self.ctx.db.command_revision().1,
             hwm: self.ctx.db.high_water(),
             names: self.ctx.db.name_count(),
+            generation: self.ctx.db.command_revision().0,
         }
     }
 
@@ -998,6 +1049,7 @@ impl Session {
             scx,
             &scratch_dir,
             None,
+            ExecutionAccess::ReadWrite,
         );
         if result.failed {
             if let Err(d) = self.restore(flow, p, i) {
@@ -1041,10 +1093,12 @@ impl Session {
         scx: StepCx,
         scratch_dir: &Path,
         origin: Option<&StoredOrigin>,
+        access: ExecutionAccess,
     ) -> CheckedExecution {
         let step = &flow.steps[i];
         let path = step.path.as_str();
         let before = (step.enabled && contract::is_query(&self.reg, step)).then(|| self.marker());
+        let readonly_before = (access == ExecutionAccess::DesignReadOnly).then(|| self.marker());
         let job = Job::new(scx.budget);
         if let Some(c) = &self.cancel {
             c.attach(&job);
@@ -1072,6 +1126,14 @@ impl Session {
                     failed = true;
                 }
             }
+        }
+        if !failed && readonly_before.is_some_and(|marker| !marker.same_as(&self.marker())) {
+            self.ctx.env.emit(Diagnostic::new(
+                codes::QUERY_CHANGED_READ_ONLY,
+                "command changed the design across a read-only execution boundary",
+            ));
+            failed = true;
+            output = None;
         }
         if let Some(views) = &mut self.views {
             views.source_changed(&mut self.ctx.db);

@@ -12,8 +12,8 @@ use crate::{
     limits::Limits,
     request::Request,
     response::{
-        CommandResponse, HelloResponse, Lease, NetPage, PropertyPage, QueryResult, SelectionObject,
-        TileMetadata,
+        HelloResponse, Lease, NetPage, PropertyPage, QueryResult, RawCommandResponse,
+        SelectionObject, TileMetadata,
     },
     tile::Tile,
 };
@@ -57,21 +57,30 @@ pub enum ViewReply {
     Timing(ReplyHandle<QueryResult<crate::timing::TimingView>>),
     Unit(ReplyHandle<()>),
     Cancelled(ReplyHandle<bool>),
-    Command(ReplyHandle<CommandResponse>),
+    Command(ReplyHandle<RawCommandResponse>),
+    Status(ReplyHandle<crate::response::SessionStatus>),
+    RegistryList(ReplyHandle<crate::response::RegistryListResponse>),
+    RegistryDescription(ReplyHandle<crate::response::RawRegistryDescription>),
+    CommandCancelled(ReplyHandle<crate::response::CancelCommandResponse>),
 }
 impl ViewReply {
     #[must_use]
     pub fn key(&self) -> Option<ViewKey> {
         match self {
-            Self::Hello(v) => v.key,
+            Self::Hello(v) => v.status.key,
             Self::Lease(v) => Some(v.key),
             Self::Tile(v) => Some(v.metadata.key),
             Self::Properties(v) => Some(v.key),
             Self::Hierarchy(v) | Self::Search(v) => Some(v.key),
             Self::Net(v) => Some(v.key),
             Self::Timing(v) => Some(v.key),
-            Self::Command(v) => Some(v.key),
-            Self::Unit(_) | Self::Cancelled(_) => None,
+            Self::Command(v) => v.key,
+            Self::Status(v) => v.key,
+            Self::Unit(_)
+            | Self::Cancelled(_)
+            | Self::RegistryList(_)
+            | Self::RegistryDescription(_)
+            | Self::CommandCancelled(_) => None,
         }
     }
     fn stamp(&self) -> Stamp {
@@ -86,6 +95,10 @@ impl ViewReply {
             Self::Unit(v) => v.stamp(),
             Self::Cancelled(v) => v.stamp(),
             Self::Command(v) => v.stamp(),
+            Self::Status(v) => v.stamp(),
+            Self::RegistryList(v) => v.stamp(),
+            Self::RegistryDescription(v) => v.stamp(),
+            Self::CommandCancelled(v) => v.stamp(),
         }
     }
 }
@@ -107,11 +120,29 @@ pub enum ClientEvent {
     },
     Disconnected(ClientError),
 }
+#[derive(Clone, Copy)]
+enum RequestScope {
+    Display,
+    Session,
+    Engine,
+}
+impl RequestScope {
+    fn of(request: &Request) -> Self {
+        if matches!(request, Request::CommandRequest(_)) {
+            Self::Engine
+        } else if decode::request_key(request).is_some() {
+            Self::Display
+        } else {
+            Self::Session
+        }
+    }
+}
 struct Pending {
     cancelled: Arc<AtomicBool>,
     tile: bool,
     prefetch: bool,
     release: bool,
+    scope: RequestScope,
 }
 pub(super) struct Command {
     id: RequestId,
@@ -132,6 +163,7 @@ pub(super) struct Shared {
     started: Instant,
     renewed_lease: AtomicU64,
     renewed_until: AtomicU64,
+    expired_lease: AtomicU64,
     renewal_active: AtomicBool,
     terminal: Arc<crate::cache::Credit>,
     _bookkeeping: Option<crate::cache::Credit>,
@@ -212,6 +244,7 @@ impl Client {
             started: Instant::now(),
             renewed_lease: AtomicU64::new(0),
             renewed_until: AtomicU64::new(0),
+            expired_lease: AtomicU64::new(0),
             renewal_active: AtomicBool::new(false),
             terminal,
             _bookkeeping: Some(bookkeeping),
@@ -318,7 +351,7 @@ impl Client {
                 .with_key(key));
             }
         }
-        let credit = self.reserve_request(bytes)?;
+        let credit = self.reserve_request(bytes, request)?;
         let mut queue = self
             .shared
             .queue
@@ -363,24 +396,35 @@ impl Client {
                 tile,
                 prefetch,
                 release,
+                scope: RequestScope::of(request),
             },
         );
         Ok(id)
     }
-    fn reserve_request(&mut self, bytes: u64) -> Result<crate::cache::Credit, ViewError> {
-        self.budget
-            .reserve(bytes.saturating_mul(8).saturating_add(2048))
-            .or_else(|error| {
-                while self.cache.evict_oldest() {
-                    if let Ok(credit) = self
-                        .budget
-                        .reserve(bytes.saturating_mul(8).saturating_add(2048))
-                    {
-                        return Ok(credit);
-                    }
+    fn reserve_request(
+        &mut self,
+        bytes: u64,
+        request: &Request,
+    ) -> Result<crate::cache::Credit, ViewError> {
+        // The framed request and its construction scratch retain their full allowance.
+        // A descriptor identity is separate backing, live alongside the encoded buffer.
+        let identity_bytes = if let Request::RegistryDescribe(q) = request {
+            q.registry_id.len() as u64
+        } else {
+            0
+        };
+        let bytes = bytes
+            .saturating_mul(8)
+            .saturating_add(2048)
+            .saturating_add(identity_bytes);
+        self.budget.reserve(bytes).or_else(|error| {
+            while self.cache.evict_oldest() {
+                if let Ok(credit) = self.budget.reserve(bytes) {
+                    return Ok(credit);
                 }
-                Err(error)
-            })
+            }
+            Err(error)
+        })
     }
     /// Local suppression is immediate and independent of ordinary queue admission.
     pub fn cancel(&mut self, request: RequestId) {
@@ -398,7 +442,9 @@ impl Client {
             self.shared.stop.store(true, Ordering::Release);
         }
         for pending in self.pending.values() {
-            pending.cancelled.store(true, Ordering::Release);
+            if matches!(pending.scope, RequestScope::Display) {
+                pending.cancelled.store(true, Ordering::Release);
+            }
         }
         self.cache.clear();
         let display = DisplayRequest {
@@ -418,10 +464,11 @@ impl Client {
     }
     fn lease_valid(&self) -> bool {
         self.display.as_ref().is_some_and(|(lease, deadline)| {
-            Instant::now() < *deadline
-                || (self.shared.renewed_lease.load(Ordering::Acquire) == lease.lease.0
-                    && self.shared.started.elapsed().as_millis()
-                        < u128::from(self.shared.renewed_until.load(Ordering::Acquire)))
+            self.shared.expired_lease.load(Ordering::Acquire) != lease.lease.0
+                && (Instant::now() < *deadline
+                    || (self.shared.renewed_lease.load(Ordering::Acquire) == lease.lease.0
+                        && self.shared.started.elapsed().as_millis()
+                            < u128::from(self.shared.renewed_until.load(Ordering::Acquire))))
         })
     }
     #[must_use]
@@ -463,11 +510,14 @@ impl Client {
                     let cancelled = pending
                         .as_ref()
                         .is_some_and(|p| p.cancelled.load(Ordering::Acquire));
+                    let command = pending
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.scope, RequestScope::Engine));
                     if pending.is_some_and(|p| p.release) && reply.is_ok() {
                         self.display = None;
                         self.cache.clear();
                     }
-                    if cancelled {
+                    if cancelled && !command {
                         continue;
                     }
                     if let Ok(ViewReply::Hello(hello)) = reply {
@@ -627,6 +677,7 @@ mod tests {
             started: Instant::now(),
             renewed_lease: AtomicU64::new(0),
             renewed_until: AtomicU64::new(0),
+            expired_lease: AtomicU64::new(0),
             _bookkeeping: None,
             renewal_active: AtomicBool::new(false),
             terminal,
@@ -660,6 +711,123 @@ mod tests {
             limit: 8,
             cursor: None,
         })
+    }
+    #[test]
+    fn descriptor_identity_is_admitted_alongside_wire_and_decoder_handoff() {
+        let (mut client, _) = fixture(Limits::default());
+        let request = Request::RegistryDescribe(crate::request::RegistryDescribe {
+            session: key().session,
+            registry_id: "io.write_def".into(),
+        });
+        let count = request_bytes(&request, client.limits.json_bytes).unwrap();
+        let before = client.budget.used();
+        let id = client.submit(&request).unwrap();
+        let queued = count * 8 + 2048 + "io.write_def".len() as u64;
+        assert_eq!(client.budget.used(), before + queued);
+        let command = client
+            .shared
+            .queue
+            .lock()
+            .unwrap()
+            .commands
+            .pop_front()
+            .unwrap();
+        assert_ne!(command.wire, [] as [u8; 0]);
+        let mut decoder =
+            decode::ResponseDecoder::with_budget(client.limits.clone(), client.budget.clone());
+        decoder
+            .register(id, command.expectation, command.stamp, None)
+            .unwrap();
+        assert_eq!(
+            client.budget.used(),
+            before + queued + "io.write_def".len() as u64
+        );
+        drop(command.wire);
+        drop(command.credit);
+        assert_eq!(client.budget.used(), before + "io.write_def".len() as u64);
+        drop(decoder);
+        assert_eq!(client.budget.used(), before);
+
+        let mut decoder = decode::ResponseDecoder::with_budget(
+            client.limits.clone(),
+            Budget::new("io.write_def".len() as u64 - 1),
+        );
+        let error = decoder.expect(id, &request).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert!(error.message.contains("cache_bytes"));
+    }
+    #[test]
+    fn begin_view_preserves_session_families_and_terminal_command_delivery() {
+        let (mut client, tx) = fixture(Limits::default());
+        let requests = [
+            Request::SessionStatus(crate::request::SessionStatus {}),
+            Request::RegistryList(crate::request::RegistryList {
+                session: key().session,
+                limit: 1,
+                cursor: None,
+            }),
+            Request::RegistryDescribe(crate::request::RegistryDescribe {
+                session: key().session,
+                registry_id: "db.stats".into(),
+            }),
+            Request::CancelCommand(crate::request::CancelCommand {
+                request: RequestId(2),
+            }),
+            Request::CommandRequest(crate::request::CommandRequest {
+                expected: key(),
+                registry_id: "db.stats".into(),
+                params: serde_json::json!({}),
+                knob_overrides: BTreeMap::default(),
+            }),
+        ];
+        let ids: Vec<_> = requests
+            .iter()
+            .map(|request| client.submit(request).unwrap())
+            .collect();
+        client.begin_view(lease(key()));
+        let query = client.submit(&properties(key())).unwrap();
+        client.begin_view(lease(ViewKey {
+            epoch: key().epoch + 1,
+            ..key()
+        }));
+        assert!(client.pending[&query].cancelled.load(Ordering::Acquire));
+        for id in &ids {
+            assert!(!client.pending[id].cancelled.load(Ordering::Acquire));
+        }
+        for (index, id) in ids.into_iter().enumerate() {
+            let status = crate::response::SessionStatus::query_only(key().session, Some(key()));
+            let stamp = Stamp {
+                connection: client.connection,
+                generation: 0,
+                request: id.0,
+            };
+            let credit = client.budget.reserve(4096).unwrap();
+            let reply = if index == 4 {
+                let bytes = serde_json::to_vec(&serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[]}}})).unwrap();
+                let len = bytes.len();
+                ViewReply::Command(ReplyHandle::new(
+                    crate::response::RawCommandResponse::from_frame(
+                        bytes,
+                        0..len,
+                        Some(key().session),
+                    )
+                    .unwrap(),
+                    credit,
+                    stamp,
+                ))
+            } else {
+                ViewReply::Status(ReplyHandle::new(status, credit, stamp))
+            };
+            tx.send(ClientEvent::Response {
+                request: id,
+                reply: Ok(reply),
+            })
+            .unwrap();
+            let events = client.poll();
+            assert!(
+                matches!(events.as_slice(), [ClientEvent::Response { request, .. }] if *request == id)
+            );
+        }
     }
     fn reply(client: &Client, id: RequestId) -> ViewReply {
         ViewReply::Properties(ReplyHandle::new(
@@ -1162,6 +1330,7 @@ mod worker_tests {
             started: Instant::now(),
             renewed_lease: AtomicU64::new(0),
             renewed_until: AtomicU64::new(0),
+            expired_lease: AtomicU64::new(0),
             _bookkeeping: None,
             renewal_active: AtomicBool::new(false),
             terminal,
@@ -1202,8 +1371,7 @@ mod worker_tests {
             id,
             &HelloResponse {
                 version: crate::request::Version::CURRENT,
-                session: key().session,
-                key: Some(key()),
+                status: crate::response::SessionStatus::query_only(key().session, Some(key())),
                 limits: client.limits.clone(),
                 timing: crate::timing::TimingCapability {
                     configuration: None,
@@ -1394,6 +1562,135 @@ mod worker_tests {
             .unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unavailable);
         assert_eq!(error.message, "local rpc-proxy closed stdout");
+    }
+    #[test]
+    fn held_engine_command_survives_one_slot_expiry() {
+        held_engine_command_survives(false);
+    }
+    #[test]
+    fn held_engine_command_survives_renewal_timeout() {
+        held_engine_command_survives(true);
+    }
+    #[allow(
+        clippy::too_many_lines,
+        reason = "real worker/socket witness covers expiry and late renewal independently of engine delivery"
+    )]
+    fn held_engine_command_survives(renewal_timeout: bool) {
+        let limits = Limits {
+            requests_per_client: if renewal_timeout { 2 } else { 1 },
+            refresh_ms: 1,
+            query_soft_deadline_ms: 50,
+            lease_renew_ms: 10,
+            lease_idle_ms: if renewal_timeout { 1500 } else { 80 },
+            ..Limits::default()
+        };
+        let (mut client, mut peer, done) = start(limits.clone());
+        handshake(&mut client, &mut peer);
+        let acquire = client
+            .submit(&Request::AcquireLatest(AcquireLatest {}))
+            .unwrap();
+        assert_eq!(receive(&mut peer).0, acquire.0);
+        let lease = Lease {
+            lease: LeaseId(7),
+            key: key(),
+            idle_ms: limits.lease_idle_ms,
+        };
+        respond(&mut peer, acquire.0, &lease);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while client.pending.contains_key(&acquire) {
+            client.poll();
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        client.begin_view(lease);
+        let command = client
+            .submit(&Request::CommandRequest(crate::request::CommandRequest {
+                expected: key(),
+                registry_id: "db.stats".into(),
+                params: serde_json::json!({}),
+                knob_overrides: BTreeMap::new(),
+            }))
+            .unwrap();
+        let (id, request) = receive(&mut peer);
+        assert_eq!(id, command.0);
+        assert_eq!(request["method"], "command_request");
+        let renewal = if renewal_timeout {
+            let (id, request) = receive(&mut peer);
+            assert_eq!(request["method"], "renew_lease");
+            Some(id)
+        } else {
+            None
+        };
+        std::thread::sleep(Duration::from_millis(if renewal_timeout {
+            90
+        } else {
+            120
+        }));
+        assert!(
+            matches!(done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "display lifetime ended the healthy transport"
+        );
+        assert!(!client.lease_valid(), "display expiry must remain explicit");
+        peer.set_nonblocking(true).unwrap();
+        let mut byte = [0];
+        assert_eq!(
+            peer.read(&mut byte).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "display expiry sent engine cancellation"
+        );
+        peer.set_nonblocking(false).unwrap();
+        if let Some(renewal) = renewal {
+            respond(&mut peer, renewal, &());
+        }
+        respond(
+            &mut peer,
+            command.0,
+            &serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[]}}}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let terminal = loop {
+            let mut terminal = None;
+            for event in client.poll() {
+                match event {
+                    ClientEvent::Response { request, reply } if request == command => {
+                        terminal = Some(reply.unwrap());
+                    }
+                    other => panic!("unexpected event: {other:?}"),
+                }
+            }
+            if let Some(terminal) = terminal {
+                break terminal;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        let ViewReply::Command(terminal) = terminal else {
+            panic!("missing actual terminal result")
+        };
+        assert_eq!(terminal.outcome, crate::response::CommandOutcome::Accepted);
+        assert_eq!(
+            terminal.recovery,
+            crate::response::CommandRecovery::NotNeeded
+        );
+        assert!(
+            !client.lease_valid(),
+            "late renewal revived the expired display"
+        );
+        let error = client
+            .submit(&Request::PropertiesQuery(PropertiesQuery {
+                lease: LeaseId(7),
+                key: key(),
+                object: ObjectId {
+                    kind: ObjectKind::Instance,
+                    raw: 0,
+                },
+                limit: 1,
+                cursor: None,
+            }))
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::LeaseExpired);
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
     }
     #[test]
     fn saturated_ordinary_admission_still_sends_one_ordered_cancel() {

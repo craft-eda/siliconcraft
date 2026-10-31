@@ -84,6 +84,12 @@ struct Owned<T> {
     _credit: Arc<Credit>,
     stamp: Stamp,
 }
+/// Requested layouts of the immutable owner, credit owner and both Arc headers.
+pub(crate) const fn encoded_owner_bytes<T>() -> usize {
+    std::mem::size_of::<Owned<T>>()
+        + std::mem::size_of::<Credit>()
+        + 4 * std::mem::size_of::<usize>()
+}
 /// Cloning shares immutable data and its byte credit. Dropping a cache entry cannot
 /// refund credit still held by an event, a renderer, or another caller.
 #[derive(Debug)]

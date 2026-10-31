@@ -5,6 +5,7 @@ use sc_kernel::Job;
 use sc_view::{
     error::{ErrorKind, ViewError},
     frame::{FrameHeader, FrameKind, HEADER_BYTES},
+    limits::Limits,
     tile::{TileRecord, encode_tile_checked},
 };
 use serde::Serialize;
@@ -330,4 +331,284 @@ pub(super) fn tile_scratch(
         .and_then(|n| n.checked_add(encoded))
         .and_then(|n| n.checked_add(256))
         .ok_or_else(|| exhausted("tile encoder scratch overflow"))
+}
+
+/// The sole prepaid delivery buffer, transferred intact from admission to socket output.
+pub(crate) struct CommandBuffer {
+    output: Output,
+    limits: Limits,
+}
+
+pub(super) fn command_buffer(
+    s: &Shared,
+    c: &Connection,
+    id: u64,
+) -> Result<CommandBuffer, ViewError> {
+    let control = output::control_bytes(&s.limits, s.config.cancel_requests)?;
+    let normal = usize::try_from(s.limits.output_bytes_per_client)
+        .map_err(|_| exhausted("command output cap exceeds platform"))?
+        .checked_sub(control)
+        .ok_or_else(|| exhausted("command output cap underflow"))?;
+    let payload = usize::try_from(s.limits.json_bytes.min(s.limits.frame_bytes))
+        .map_err(|_| exhausted("command JSON cap exceeds platform"))?
+        .min(
+            normal
+                .checked_sub(HEADER_BYTES)
+                .ok_or_else(|| exhausted("command receipt cannot fit"))?,
+        );
+    let output = admitted(s, c, id, HEADER_BYTES + payload)?;
+    Ok(CommandBuffer {
+        output,
+        limits: s.limits.clone(),
+    })
+}
+impl CommandBuffer {
+    pub(crate) fn encode(mut self, mut response: sc_view::response::CommandResponse) -> Output {
+        let id = self.output.id;
+        let len = encode_terminal(
+            &mut self.output.bytes[HEADER_BYTES..],
+            id,
+            &mut response,
+            |buffer, response| {
+                serde_json::to_writer(
+                    buffer,
+                    &Success {
+                        jsonrpc: "2.0",
+                        id: id.to_string(),
+                        result: response,
+                    },
+                )
+            },
+        );
+        let header = FrameHeader {
+            kind: FrameKind::Json,
+            request_id: id,
+            payload_bytes: len,
+        }
+        .encode(&self.limits);
+        if let Ok(header) = header {
+            self.output.bytes[..HEADER_BYTES].copy_from_slice(&header);
+        }
+        self.output.bytes.truncate(HEADER_BYTES + len);
+        self.output
+    }
+}
+
+// The concrete report contains only JSON values, typed diagnostics and scalar identities.
+// A generic serializer seam also exercises the non-I/O fallback without runtime fault knobs.
+#[allow(
+    clippy::mut_mut,
+    reason = "the slice writer advances a cursor while its caller retains the prepaid backing"
+)]
+fn encode_terminal(
+    backing: &mut [u8],
+    id: u64,
+    response: &mut sc_view::response::CommandResponse,
+    encode: impl FnOnce(&mut &mut [u8], &sc_view::response::CommandResponse) -> serde_json::Result<()>,
+) -> usize {
+    let available = backing.len();
+    let mut buffer = &mut *backing;
+    if let Err(error) = encode(&mut buffer, response) {
+        response.report = sc_view::response::CommandReportAvailability::Unavailable {
+            reason: if error.is_io() {
+                sc_view::response::ReportUnavailable::ResourceExhausted
+            } else {
+                sc_view::response::ReportUnavailable::EncodingFailed
+            },
+        };
+        let mut buffer = backing;
+        let encoded = serde_json::to_writer(
+            &mut buffer,
+            &Success {
+                jsonrpc: "2.0",
+                id: id.to_string(),
+                result: response,
+            },
+        );
+        debug_assert!(encoded.is_ok(), "validated fixed command receipt must fit");
+        available - buffer.len()
+    } else {
+        available - buffer.len()
+    }
+}
+
+pub(crate) fn command_receipt_bytes() -> Result<usize, ViewError> {
+    use sc_view::response::{
+        CommandOutcome, CommandRecovery, CommandReportAvailability, CommandResponse,
+        PublicationStatus, Readiness, ReportUnavailable,
+    };
+    let key = sc_view::ViewKey {
+        session: sc_view::SessionId([255; 16]),
+        design: u64::MAX,
+        generation: u32::MAX,
+        epoch: u64::MAX,
+        revision: 0,
+    };
+    let mut largest = 0;
+    for key in [None, Some(key)] {
+        for outcome in [CommandOutcome::Accepted, CommandOutcome::Rejected] {
+            for recovery in [
+                CommandRecovery::NotNeeded,
+                CommandRecovery::Restored,
+                CommandRecovery::Failed,
+            ] {
+                for readiness in [
+                    Readiness::Ready,
+                    Readiness::RecoveryBaselinePending,
+                    Readiness::InvalidCurrent,
+                    Readiness::Unavailable,
+                    Readiness::Ended,
+                ] {
+                    for publication in [
+                        PublicationStatus::Detached,
+                        PublicationStatus::Queued,
+                        PublicationStatus::HandoffFull,
+                        PublicationStatus::ResourceExhausted,
+                        PublicationStatus::BaselineTooLarge,
+                        PublicationStatus::AccountingUnavailable,
+                        PublicationStatus::MetadataRefused,
+                        PublicationStatus::Closed,
+                        PublicationStatus::Ineligible,
+                        PublicationStatus::Ended,
+                    ] {
+                        for reason in [
+                            ReportUnavailable::ResourceExhausted,
+                            ReportUnavailable::EncodingFailed,
+                        ] {
+                            let value = CommandResponse {
+                                key,
+                                outcome,
+                                recovery,
+                                readiness,
+                                publication,
+                                report: CommandReportAvailability::Unavailable { reason },
+                            };
+                            let mut counter = Counter {
+                                len: 0,
+                                max: usize::MAX,
+                                work: Work {
+                                    job: None,
+                                    deadline: None,
+                                },
+                            };
+                            serde_json::to_writer(
+                                &mut counter,
+                                &Success {
+                                    jsonrpc: "2.0",
+                                    id: u64::MAX.to_string(),
+                                    result: &value,
+                                },
+                            )
+                            .map_err(|_| exhausted("cannot size command receipt"))?;
+                            largest = largest.max(counter.len);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(largest)
+}
+
+pub(crate) fn validate_command_limits(
+    limits: &Limits,
+    cancel_requests: usize,
+) -> Result<(), ViewError> {
+    let receipt = command_receipt_bytes()?;
+    let control = output::control_bytes(limits, cancel_requests)? as u64;
+    if receipt as u64 > limits.json_bytes.min(limits.frame_bytes)
+        || (receipt + HEADER_BYTES) as u64 > limits.output_bytes_per_client.saturating_sub(control)
+    {
+        return Err(error(
+            ErrorKind::InvalidParams,
+            &format!(
+                "command terminal receipt requires {receipt} JSON bytes and {} output bytes after control allowance",
+                receipt + HEADER_BYTES
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn descriptor_lengths<T: Serialize>(
+    value: &T,
+    max: usize,
+) -> Result<(usize, usize), ViewError> {
+    let work = Work {
+        job: None,
+        deadline: None,
+    };
+    let mut result = Counter { len: 0, max, work };
+    serde_json::to_writer(&mut result, value)
+        .map_err(|_| exhausted("registry descriptor exceeds JSON limit"))?;
+    let mut complete = Counter { len: 0, max, work };
+    serde_json::to_writer(
+        &mut complete,
+        &Success {
+            jsonrpc: "2.0",
+            id: u64::MAX.to_string(),
+            result: value,
+        },
+    )
+    .map_err(|_| exhausted("registry descriptor envelope exceeds JSON limit"))?;
+    Ok((result.len, complete.len))
+}
+
+#[cfg(test)]
+mod command_receipt_tests {
+    use super::*;
+    #[test]
+    fn serializer_failure_keeps_truthful_terminal_fields_in_the_same_backing() {
+        use sc_view::response::*;
+        struct Fails;
+        impl Serialize for Fails {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom(
+                    "injected report serializer failure",
+                ))
+            }
+        }
+        let mut response = CommandResponse {
+            key: Some(sc_view::ViewKey {
+                session: sc_view::SessionId([3; 16]),
+                design: 1,
+                generation: 0,
+                epoch: 2,
+                revision: 0,
+            }),
+            outcome: CommandOutcome::Accepted,
+            recovery: CommandRecovery::Restored,
+            readiness: Readiness::RecoveryBaselinePending,
+            publication: PublicationStatus::HandoffFull,
+            report: CommandReportAvailability::Unavailable {
+                reason: ReportUnavailable::ResourceExhausted,
+            },
+        };
+        let expected = serde_json::to_value(&response).unwrap();
+        let mut backing = vec![0; command_receipt_bytes().unwrap()];
+        let pointer = backing.as_ptr();
+        let len = encode_terminal(&mut backing, 7, &mut response, |buffer, _| {
+            serde_json::to_writer(buffer, &Fails)
+        });
+        assert_eq!(pointer, backing.as_ptr());
+        let result: serde_json::Value = serde_json::from_slice(&backing[..len]).unwrap();
+        assert_eq!(result["id"], "7");
+        for field in ["key", "outcome", "recovery", "readiness", "publication"] {
+            assert_eq!(result["result"][field], expected[field], "{field}");
+        }
+        assert_eq!(
+            result["result"]["report"],
+            serde_json::json!({"availability":"unavailable","reason":"encoding_failed"})
+        );
+    }
+    #[test]
+    fn finite_terminal_receipts_have_a_production_counted_bound() {
+        let bytes = command_receipt_bytes().unwrap();
+        assert!(bytes > 300);
+        assert!(bytes < 1024);
+        eprintln!(
+            "command terminal maximum JSON bytes={bytes}, frame bytes={}",
+            bytes + HEADER_BYTES
+        );
+    }
 }
