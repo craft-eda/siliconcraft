@@ -114,6 +114,11 @@ pub trait SatSolver {
         job: &Job,
     ) -> Result<SatResult, Diagnostic>;
 
+    /// Drops every variable and clause, so the next variable is 0 again. The work counts
+    /// keep counting. A caller that loads only the cones it asks about uses it to keep the
+    /// clauses small.
+    fn reset(&mut self);
+
     /// The work counts so far.
     fn stats(&self) -> SatStats;
 }

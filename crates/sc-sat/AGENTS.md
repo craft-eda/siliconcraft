@@ -16,7 +16,7 @@ Layer 3, see `xtask/layers.toml`. Owns SAT solving behind the `SatSolver` trait 
 - Results are the same at any thread count only with one `Job` per task. A job shared by parallel tasks makes the stop point (and so which task gets `KRN0002`) depend on timing. Give each task `parent.child(budget)` (`Job::child`): its own counters, the parent's cancellation. Sum the children at a serial point, and pass `KRN0002` up.
 - A worker engine is one process per job that keeps its state across the calls of that job; its budget is the job, not the per-call `Budget`.
 - A solver is single-threaded and not shared. Parallel callers use one solver per task, with tasks cut by data. Results do not depend on the thread count.
-- A model is total (unassigned variables are `false`). A core is a sorted subset of the assumptions.
+- A model is total (unassigned variables are `false`). A core is a sorted subset of the assumptions. `reset` drops every variable and clause; the stats keep counting.
 - The conflict count that stops a search is the number of learnt clauses, one per conflict; the stop is checked once per search step.
 
 ## Recurring mistakes
