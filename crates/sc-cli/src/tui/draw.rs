@@ -576,6 +576,57 @@ fn status_text(v: &View, now_ms: u64, with_values: bool) -> Vec<Span<'static>> {
     spans
 }
 
+/// The context row under the composer. Left, in the accent colour: the run directory, the
+/// step `k/n`, its name and the elapsed time. Right: the warning and error counts (coloured
+/// only when above zero) and the newest values.
+pub(super) fn footer_context(v: &View, now_ms: u64, run_dir: &str) -> super::footer::Context {
+    let st = v.status();
+    let accent = fg(Color::Cyan);
+    let sep = || Span::styled(" \u{b7} ", dim());
+    let mut left = Vec::new();
+    if !run_dir.is_empty() {
+        left.push(Span::styled(clean(run_dir), accent));
+    }
+    if st.k > 0 {
+        if !left.is_empty() {
+            left.push(sep());
+        }
+        left.push(Span::styled(
+            format!("{}/{} {}", st.k, st.n, clean(&st.step)),
+            accent.add_modifier(Modifier::BOLD),
+        ));
+        let elapsed = match v.running() {
+            Some(r) if r.step == st.step => Some(now_ms.saturating_sub(r.began_ms)),
+            _ => st.elapsed_ms,
+        };
+        if let Some(e) = elapsed {
+            left.push(sep());
+            left.push(Span::styled(clock_text(e), accent));
+        }
+    }
+    let command = (!st.command.is_empty()).then_some(st.command.as_str());
+    let mut right = Vec::new();
+    if !st.values.is_empty() {
+        let text: Vec<String> = st
+            .values
+            .iter()
+            .map(|(n, x)| metric_text(n, *x, command))
+            .collect();
+        right.push(Span::styled(text.join(" "), dim()));
+        right.push(sep());
+    }
+    right.push(Span::styled(
+        format!("\u{26a0} {}", st.warnings),
+        count_style(st.warnings, Color::Yellow),
+    ));
+    right.push(sep());
+    right.push(Span::styled(
+        format!("\u{2717} {}", st.errors),
+        count_style(st.errors, Color::Red),
+    ));
+    super::footer::Context { left, right }
+}
+
 /// The status line text: `6/9 place.global . 0:42 . WNS ... . warnings errors`. The values
 /// are left out first when the line is wider than `width`.
 fn status_line(v: &View, now_ms: u64, width: u16) -> Line<'static> {
@@ -612,7 +663,7 @@ pub fn history_lines(item: &HistoryItem, _width: u16) -> Vec<Line<'static>> {
                 clean(build),
                 clean(run_dir)
             ),
-            bold(),
+            fg(Color::Cyan).add_modifier(Modifier::BOLD),
         )],
         HistoryItem::StepResult {
             status, elapsed_ms, ..
@@ -656,8 +707,8 @@ pub fn history_lines(item: &HistoryItem, _width: u16) -> Vec<Line<'static>> {
 fn result_line(text: &str, status: StepStatus, elapsed_ms: Option<u64>) -> Line<'static> {
     let (glyph, rest) = text.split_once(' ').unwrap_or((text, ""));
     let glyph_style = match status {
-        StepStatus::Ok => fg(Color::Green),
-        StepStatus::Failed => fg(Color::Red),
+        StepStatus::Ok => fg(Color::Green).add_modifier(Modifier::BOLD),
+        StepStatus::Failed => fg(Color::Red).add_modifier(Modifier::BOLD),
         StepStatus::Disabled => dim(),
     };
     let mut pieces = rest.split(SEP);

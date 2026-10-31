@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Rect, Size};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use sc_api::diag::Diagnostic;
@@ -43,7 +43,7 @@ use sc_kernel::job::Progress;
 
 use super::catalog::Catalog;
 use super::composer::{Composer, ComposerAction};
-use super::draw::{Motion, draw_live, draw_status, history_lines, live_height};
+use super::draw::{Motion, draw_live, draw_status, footer_context, history_lines, live_height};
 use super::engine::{Control, Engine, Out};
 use super::frame::FrameClock;
 use super::terminal::{Frame, InlineTerminal};
@@ -200,6 +200,8 @@ pub(crate) struct App {
     pub busy: bool,
     /// A cancel was asked for the running step.
     pub cancelling: bool,
+    /// The run directory, for the context row.
+    run_dir: String,
     pub trace: Option<TracePane>,
     pub show_trace: bool,
     motion: Motion,
@@ -238,6 +240,7 @@ impl App {
             queue: VecDeque::new(),
             busy: true,
             cancelling: false,
+            run_dir: String::new(),
             trace,
             show_trace: false,
             motion: Motion::from_env(),
@@ -343,6 +346,9 @@ impl App {
                 threads,
             } => {
                 self.live = live;
+                if let Some(dir) = &run_dir {
+                    self.run_dir.clone_from(dir);
+                }
                 if self.draws
                     && let Some(dir) = run_dir
                 {
@@ -417,23 +423,37 @@ impl App {
     }
 }
 
+/// The short note above the composer, right-aligned: a pending cancel and the queued lines.
+fn note(app: &App) -> Option<String> {
+    let mut parts = Vec::new();
+    if app.cancelling {
+        parts.push(app.running_step().map_or_else(
+            || "cancel requested".to_owned(),
+            |s| format!("cancel requested for {s}"),
+        ));
+    }
+    if !app.queue.is_empty() {
+        parts.push(format!("queued: {}", app.queue.len()));
+    }
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
+}
+
 /// The rows the pinned area wants at `width`.
 pub(crate) fn app_height(app: &App, width: u16) -> u16 {
-    let mut h = live_height(&app.view) + 1;
+    let mut h = live_height(&app.view);
     if app.show_trace && app.trace.is_some() {
         h += TRACE_ROWS;
     }
-    if app.cancelling {
+    if note(app).is_some() {
         h += 1;
     }
-    if let Some(c) = &app.composer {
-        h += c.height(width);
-    }
+    h += app.composer.as_ref().map_or(1, |c| c.height(width));
     h
 }
 
-/// Draws the pinned area: the live area, the trace pane, the cancel notice, the composer
-/// and the status line, top to bottom. What does not fit is cut from the top.
+/// Draws the pinned area: the live area, the trace pane, the note, the composer with its
+/// context and hint rows (or the status line without a composer), top to bottom. What does
+/// not fit is cut from the top.
 pub(crate) fn draw_app(f: &mut Frame, app: &App, now_ms: u64) {
     let area = f.area();
     if area.is_empty() {
@@ -445,32 +465,36 @@ pub(crate) fn draw_app(f: &mut Frame, app: &App, now_ms: u64) {
         bottom -= h;
         Rect::new(area.x, bottom, area.width, h)
     };
-    let status = take(1);
     let composer = app
         .composer
         .as_ref()
         .map(|c| (c, take(c.height(area.width))));
-    let notice = app.cancelling.then(|| take(1));
+    let status = composer.is_none().then(|| take(1));
+    let notice = note(app).map(|t| (t, take(1)));
     let trace = (app.show_trace && app.trace.is_some()).then(|| take(TRACE_ROWS));
     let live = take(live_height(&app.view));
     draw_live(f, live, &app.view, now_ms, app.motion);
     if let (Some(t), Some(r)) = (&app.trace, trace) {
         t.draw(f, r);
     }
-    if let Some(r) = notice {
-        let text = app.running_step().map_or_else(
-            || "cancel requested".to_owned(),
-            |s| format!("cancel requested for {s}; it stops when it next checks its job"),
+    if let Some((text, r)) = notice {
+        let text = format!("{text} ");
+        let w = u16::try_from(text.chars().count())
+            .unwrap_or(r.width)
+            .min(r.width);
+        let style = Style::default().add_modifier(Modifier::DIM);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(text, style))),
+            Rect::new(r.right() - w, r.y, w, r.height),
         );
-        let style = Style::default()
-            .fg(Color::Yellow)
-            .add_modifier(Modifier::DIM);
-        f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), r);
     }
     if let Some((c, r)) = composer {
-        c.draw(f, r);
+        let ctx = footer_context(&app.view, now_ms, &app.run_dir);
+        c.draw(f, r, &ctx);
     }
-    draw_status(f, status, &app.view, now_ms);
+    if let Some(r) = status {
+        draw_status(f, r, &app.view, now_ms);
+    }
 }
 
 /// The terminal of `sc run`: the pinned area is always on the bottom rows of the screen.

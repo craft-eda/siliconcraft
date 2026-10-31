@@ -15,7 +15,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Widget;
 use ratatui_textarea::{CursorMove, TextArea, WrapMode};
 
-use super::footer::{self, Mode};
+use super::footer::{self, Context, Mode};
 use super::popup::Popup;
 use super::terminal::Frame;
 
@@ -195,10 +195,11 @@ impl Composer {
 
     /// Rows the composer needs at `width`: popup, an empty row, the text, an empty row, the hint
     /// row. The empty rows are inside the tint, as in the Codex composer.
+    /// Under the block come the context row and the hint row.
     pub fn height(&self, width: u16) -> u16 {
         self.body_width.set(text_width(width));
         let text = screen_rows(self.area.lines(), text_width(width)).clamp(1, MAX_TEXT_ROWS);
-        self.popup.as_ref().map_or(0, Popup::height) + to_u16(text) + 3
+        self.popup.as_ref().map_or(0, Popup::height) + to_u16(text) + 4
     }
 
     /// The candidates in the open popup as `(value, description)`.
@@ -510,20 +511,20 @@ impl Composer {
     }
 
     /// Draws into the frame and places the cursor.
-    pub fn draw(&self, f: &mut Frame, area: Rect) {
-        let cursor = self.render(area, f.buffer_mut());
+    pub fn draw(&self, f: &mut Frame, area: Rect, ctx: &Context) {
+        let cursor = self.render(area, f.buffer_mut(), ctx);
         if let Some(p) = cursor {
             f.set_cursor_position(p);
         }
     }
 
     /// Renders into `buf`; returns the cursor position (none while searching or if clipped).
-    fn render(&self, area: Rect, buf: &mut Buffer) -> Option<Position> {
+    fn render(&self, area: Rect, buf: &mut Buffer, ctx: &Context) -> Option<Position> {
         self.body_width.set(text_width(area.width));
         if area.width == 0 || area.height == 0 {
             return None;
         }
-        let footer_h = u16::from(area.height >= 2);
+        let footer_h = area.height.saturating_sub(1).min(2);
         let popup_h = self
             .popup
             .as_ref()
@@ -593,11 +594,21 @@ impl Composer {
             (None, Some(step)) => Mode::Running(step),
             (None, None) => Mode::Idle,
         };
-        if footer_h == 1 {
-            footer::render(&mode, Rect::new(area.x, block.bottom(), area.width, 1), buf);
+        if footer_h == 2 {
+            footer::render_context(ctx, inset(area, block.bottom()), buf);
+        }
+        if footer_h >= 1 {
+            let y = block.bottom() + footer_h - 1;
+            footer::render(&mode, inset(area, y), buf);
         }
         cursor
     }
+}
+
+/// The row `y` of `area` with the margin of the footer on the left.
+fn inset(area: Rect, y: u16) -> Rect {
+    let m = 2.min(area.width / 2);
+    Rect::new(area.x + m, y, area.width - m, 1)
 }
 
 /// The newest history index below `before` whose line contains `query`.
@@ -624,6 +635,7 @@ fn common_prefix(cands: &[Candidate]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::text::Span;
 
     struct Fixed;
     impl Completer for Fixed {
@@ -666,10 +678,26 @@ mod tests {
     }
 
     fn shown(c: &Composer, w: u16) -> String {
+        shown_with(c, w, &Context::default())
+    }
+
+    /// A context row as the session draws it: run directory, step, time, counts.
+    fn context() -> Context {
+        let accent = Style::default().fg(Color::Cyan);
+        Context {
+            left: vec![Span::styled(
+                ".sc/runs/003 \u{b7} 2/4 synth.map \u{b7} 0:42",
+                accent,
+            )],
+            right: vec![Span::raw("\u{26a0} 1 \u{b7} \u{2717} 0")],
+        }
+    }
+
+    fn shown_with(c: &Composer, w: u16, ctx: &Context) -> String {
         let h = c.height(w);
         let area = Rect::new(0, 0, w, h);
         let mut buf = Buffer::empty(area);
-        c.render(area, &mut buf);
+        c.render(area, &mut buf, ctx);
         (0..h)
             .map(|y| {
                 let row: String = (0..w).map(|x| buf[(x, y)].symbol().to_owned()).collect();
@@ -828,7 +856,7 @@ mod tests {
             type_str(&mut c, &format!("line{i}"));
             c.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         }
-        assert_eq!(c.height(40), to_u16(MAX_TEXT_ROWS) + 3);
+        assert_eq!(c.height(40), to_u16(MAX_TEXT_ROWS) + 4);
         let s = shown(&c, 40);
         assert!(s.lines().nth(1).unwrap().ends_with('↑'), "{s}");
     }
@@ -838,7 +866,7 @@ mod tests {
         let c = Composer::new(Box::new(Fixed), Some((0, 0, 0)));
         let area = Rect::new(0, 0, 20, c.height(20));
         let mut buf = Buffer::empty(area);
-        c.render(area, &mut buf);
+        c.render(area, &mut buf, &Context::default());
         assert_eq!(buf[(5, 0)].bg, Color::Rgb(30, 30, 30));
         // The empty rows around the text are tinted, the hint row is not.
         assert_eq!(buf[(5, 1)].bg, Color::Rgb(30, 30, 30));
@@ -857,7 +885,7 @@ mod tests {
             for comp in [&c, &idle] {
                 let area = Rect::new(0, 0, w, h);
                 let mut buf = Buffer::empty(area);
-                let _ = comp.render(area, &mut buf);
+                let _ = comp.render(area, &mut buf, &Context::default());
                 let drawn = buf.content().iter().any(|cell| cell.symbol() != " ");
                 assert_eq!(drawn, w > 1 && h > 0, "{w}x{h}");
             }
@@ -865,7 +893,7 @@ mod tests {
         // One row: only the text row, with its gutter.
         let area = Rect::new(0, 0, 10, 1);
         let mut buf = Buffer::empty(area);
-        idle.render(area, &mut buf);
+        idle.render(area, &mut buf, &Context::default());
         assert_eq!(buf[(1, 0)].symbol(), "›");
     }
 
@@ -876,7 +904,9 @@ mod tests {
         let h = c.height(width);
         let area = Rect::new(0, 0, width, h);
         let mut buf = Buffer::empty(area);
-        let cursor = c.render(area, &mut buf).expect("cursor");
+        let cursor = c
+            .render(area, &mut buf, &Context::default())
+            .expect("cursor");
         assert!(
             cursor.y < h - 2,
             "cursor row {} of {h} at {width}",
@@ -897,10 +927,10 @@ mod tests {
         // down, so four of them need four rows, not three.
         let mut c = composer();
         c.paste("犬犬犬犬");
-        assert_eq!(c.height(7), 4 + 3);
+        assert_eq!(c.height(7), 4 + 4);
         let mut c = composer();
         c.paste("😀😀😀😀");
-        assert_eq!(c.height(7), 4 + 3);
+        assert_eq!(c.height(7), 4 + 4);
         for text in [
             "犬犬犬犬犬",
             "a犬b犬c犬",
@@ -919,7 +949,7 @@ mod tests {
         let mut c = composer();
         // 12 wide characters at 3 columns: 12 rows, 8 shown, cursor at the end.
         c.paste(&"犬".repeat(12));
-        assert_eq!(c.height(7), to_u16(MAX_TEXT_ROWS) + 3);
+        assert_eq!(c.height(7), to_u16(MAX_TEXT_ROWS) + 4);
         let s = shown(&c, 7);
         assert!(s.lines().nth(1).unwrap().ends_with('↑'), "{s}");
         let c2 = {
@@ -954,7 +984,7 @@ mod tests {
         c.paste(&"犬".repeat(MAX_PASTE_BYTES));
         assert_eq!(c.text().len(), MAX_PASTE_BYTES / 3 * 3);
         // The box stays cheap to size and draw.
-        assert!(c.height(80) <= to_u16(MAX_TEXT_ROWS) + 3);
+        assert!(c.height(80) <= to_u16(MAX_TEXT_ROWS) + 4);
     }
 
     #[test]
@@ -1054,7 +1084,7 @@ mod tests {
     #[test]
     fn composer_idle() {
         snap(
-            &shown(&composer(), 72),
+            &shown_with(&composer(), 72, &context()),
             include_str!("snapshots/composer_idle.txt"),
         );
     }
@@ -1067,7 +1097,7 @@ mod tests {
         c.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         type_str(&mut c, "db.stats");
         snap(
-            &shown(&c, 80),
+            &shown_with(&c, 80, &context()),
             include_str!("snapshots/composer_running_multiline.txt"),
         );
     }

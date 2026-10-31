@@ -3,4 +3,5 @@
 
  › db.
 
-Tab complete · ↑ history · Ctrl-R search · Ctrl-T trace · Ctrl-D quit
+
+  Tab complete · ↑ history · Ctrl-R search · Ctrl-T trace · Ctrl-D quit
