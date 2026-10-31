@@ -44,6 +44,9 @@ fn opts() -> CheckOpts {
     CheckOpts {
         sim_words: 4,
         budget: Budget::conflicts(200_000),
+        escalation: 0,
+        members: 1,
+        local: false,
         seed: 7,
     }
 }
@@ -1321,7 +1324,7 @@ fn an_output_the_solver_cannot_decide_is_syn0529() {
     assert!(
         errs[0].message.starts_with("synth.map: module top: output `")
             && errs[0].message.ends_with(
-                "is undecided within the conflict budget; the netlist is not committed; raise `sat.inproc_conflicts`"
+                "is undecided within the conflict budget; the netlist is not committed; raise `check.escalation_conflicts`"
             ),
         "{}",
         errs[0].message

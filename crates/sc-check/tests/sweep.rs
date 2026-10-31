@@ -10,8 +10,8 @@
 
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::{
-    CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CheckOpts, CutPoint, OutStatus,
-    Pairs, Patterns, SeqPin, check_comb, comb_cut, id_key, pair, simulate,
+    CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CheckOpts, CutPoint,
+    MEMBER_TRIES, OutStatus, Pairs, Patterns, SeqPin, check_comb, comb_cut, id_key, pair, simulate,
 };
 use sc_core::id::LibCellId;
 use sc_kernel::{Job, determinism_check};
@@ -125,6 +125,9 @@ fn opts() -> CheckOpts {
     CheckOpts {
         sim_words: 4,
         budget: Budget::conflicts(100_000),
+        escalation: 0,
+        members: 1,
+        local: false,
         seed: 11,
     }
 }
@@ -1010,4 +1013,367 @@ fn a_large_check_at_budget_zero_decides_nothing() {
     let diags = r.diagnostics(&key);
     assert_eq!(diags.len(), LANES * 9);
     assert!(diags.iter().all(|d| d.code().as_str() == CHK0002.as_str()));
+}
+
+// ---- escalation of undecided outputs ----
+
+/// The options of a check whose calls stop at their first step (budget 0), so every output
+/// that simulation does not decide is left open by the first query, with `escalation`
+/// conflicts for the rounds of doubled budgets.
+fn escalating(escalation: u64) -> CheckOpts {
+    CheckOpts {
+        budget: Budget::conflicts(0),
+        escalation,
+        members: MEMBER_TRIES,
+        ..opts()
+    }
+}
+
+/// `check_comb` of `a` and `b` and the conflicts its solver used.
+fn run_counted(
+    a: &(BitIr, BModuleId),
+    b: &(BitIr, BModuleId),
+    o: &CheckOpts,
+) -> (sc_check::CheckReport, u64) {
+    let pairs = paired(a, b);
+    let mut solver = BatSolver::new();
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        o,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    (r, solver.stats().conflicts)
+}
+
+#[test]
+fn escalation_decides_outputs_that_the_first_budget_leaves_open() {
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, None);
+    // Without escalation the first budget decides no output.
+    let (r, _) = run_counted(&a, &b, &escalating(0));
+    assert_eq!(r.outputs.len(), 9);
+    assert!(
+        r.outputs.iter().all(|o| o.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+    let diags = r.diagnostics(&id_key(&a.0));
+    assert_eq!(diags.len(), 9);
+    assert!(diags.iter().all(|d| d.code().as_str() == CHK0002.as_str()));
+    // The rounds decide every output, as equal; the first queries were still exhausted.
+    let (r, used) = run_counted(&a, &b, &escalating(1_000_000));
+    assert!(r.all_equal(), "{r:?}");
+    assert!(r.exhausted);
+    assert!(used > 0);
+    // The sweep merged nothing at budget 0; the rounds asked its open pairs again first.
+    assert!(r.merged > 0, "{r:?}");
+}
+
+#[test]
+fn escalation_asks_the_open_pairs_of_the_sweep_again() {
+    // At budget 0 every candidate pair of the sweep is left open. The rounds ask them again
+    // in the cones of the undecided outputs before the outputs, and merge those proved equal:
+    // the internal carries of the two adders are equal, so most pairs are merged.
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, None);
+    let (r, _) = run_counted(&a, &b, &escalating(0));
+    assert_eq!(r.merged, 0);
+    let (r, _) = run_counted(&a, &b, &escalating(1_000_000));
+    assert!(r.all_equal(), "{r:?}");
+    let (sweep, _) = run_counted(
+        &a,
+        &b,
+        &CheckOpts {
+            members: MEMBER_TRIES,
+            ..opts()
+        },
+    );
+    // Most of the pairs that a sweep with a budget large enough for each of them merges (a
+    // round stops asking the pairs once their outputs are decided).
+    assert!(sweep.merged >= 8, "{sweep:?}");
+    assert!(
+        r.merged + 2 >= sweep.merged && r.merged <= sweep.merged,
+        "{r:?} {sweep:?}"
+    );
+}
+
+#[test]
+fn a_node_refuted_against_the_representative_is_asked_against_the_next_members() {
+    // On one word of patterns every AND of six or more of the 16 inputs reads 0, so these
+    // nodes share the class of the constant, the representative. A node of the second
+    // circuit is refuted against the constant and is equal to a later member of the class,
+    // the same AND of the first circuit (Mishchenko et al. 2005, figure 4).
+    let a = wide_and(16, Some(16), None);
+    let b = wide_and(16, Some(16), None);
+    let one = |members: u32| {
+        run(
+            &a,
+            &b,
+            &CheckOpts {
+                sim_words: 1,
+                members,
+                ..opts()
+            },
+        )
+    };
+    let (r1, r16) = (one(1), one(MEMBER_TRIES));
+    assert!(r1.all_equal(), "{r1:?}");
+    assert!(r16.all_equal(), "{r16:?}");
+    // The chain has 16 AND gates; with the members asked in turn every one is merged, with
+    // the representative only the narrow ones are.
+    assert_eq!(r16.merged, 16, "{r16:?}");
+    assert!(r1.merged < 8, "{r1:?}");
+}
+
+#[test]
+fn escalation_stays_within_its_conflicts() {
+    let a = adder(Adder::Ripple, None);
+    let b = adder(Adder::Sklansky, None);
+    // What the whole escalation needs, and an allowance of a quarter of it.
+    let (r, need) = run_counted(&a, &b, &escalating(1_000_000));
+    assert!(r.all_equal(), "{r:?}");
+    let allowance = need / 4;
+    assert!(allowance > 8, "{need}");
+    let (r, used) = run_counted(&a, &b, &escalating(allowance));
+    // A call may run a few conflicts over its budget; the rounds never start a call whose
+    // budget is above what is left.
+    assert!(used <= allowance + 9, "{used} of {allowance}");
+    assert!(
+        r.outputs.iter().any(|o| o.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+    // An allowance below the budget of the first round asks nothing again.
+    let (r, used) = run_counted(&a, &b, &escalating(1));
+    assert_eq!(used, 0);
+    assert!(
+        r.outputs.iter().all(|o| o.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn escalation_finds_a_planted_difference_with_a_witness_that_replays() {
+    // Lane 1 differs only when all 16 of its inputs are 1, which the random patterns do not
+    // hit, so only the solver can show it; its first query is exhausted.
+    let a = lanes(2, Adder::Ripple, &[]);
+    let b = lanes(2, Adder::Ripple, &[1]);
+    let pairs = paired(&a, &b);
+    let bad = port(&a, "cout1", 0);
+    let (r, _) = run_counted(&a, &b, &escalating(0));
+    assert_eq!(*status(&r, bad), OutStatus::Undecided);
+    let (r, _) = run_counted(&a, &b, &escalating(1_000_000));
+    let k = r.outputs.iter().position(|o| o.0 == bad).unwrap();
+    let OutStatus::Differs(cex) = status(&r, bad) else {
+        panic!("the planted difference is found: {r:?}");
+    };
+    assert!(replay_differs(&a, &b, &pairs, k, cex));
+    let lane1: Vec<&(CutPoint, bool)> = cex
+        .iter()
+        .filter(|c| {
+            let name = id_key(&a.0)(&c.0).unwrap();
+            name.starts_with("a1[") || name.starts_with("b1[")
+        })
+        .collect();
+    assert_eq!(lane1.len(), 16, "{cex:?}");
+    assert!(
+        lane1.iter().all(|c| c.1),
+        "every input of lane 1 is 1: {cex:?}"
+    );
+    // Every other output is proved equal.
+    for (p, st) in &r.outputs {
+        if *p != bad {
+            assert_eq!(*st, OutStatus::Equal, "{p:?}");
+        }
+    }
+    let diags = r.diagnostics(&id_key(&a.0));
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].code().as_str(), CHK0001.as_str());
+    assert!(
+        diags[0].message.contains("output `cout1[0]` differs"),
+        "{}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn escalation_asks_a_set_against_a_reset_control_again() {
+    let (a, b) = (
+        ctrl_flop(SetReset::Reset, false),
+        ctrl_flop(SetReset::Set, false),
+    );
+    let pin = CutPoint::Seq {
+        seq: sc_bit::SeqId::new(0),
+        pin: SeqPin::Async,
+    };
+    let (r, _) = run_counted(&a, &b, &escalating(0));
+    assert_eq!(*status(&r, pin), OutStatus::Undecided);
+    let (r, _) = run_counted(&a, &b, &escalating(1_000));
+    let OutStatus::Differs(cex) = status(&r, pin) else {
+        panic!("the control can fire: {r:?}");
+    };
+    assert!(cex.contains(&(port(&a, "rst", 0), true)), "{cex:?}");
+}
+
+#[test]
+fn escalation_is_deterministic_at_any_thread_count() {
+    let a = lanes(8, Adder::Ripple, &[]);
+    let b = lanes(8, Adder::Sklansky, &[3]);
+    let o = escalating(1_000_000);
+    let (r, _) = determinism_check(|| run_counted(&a, &b, &o));
+    let differs: Vec<CutPoint> = r
+        .outputs
+        .iter()
+        .filter(|o| matches!(o.1, OutStatus::Differs(_)))
+        .map(|o| o.0)
+        .collect();
+    assert_eq!(differs, vec![port(&a, "cout3", 0)], "{r:?}");
+    assert_eq!(
+        r.outputs
+            .iter()
+            .filter(|o| o.1 == OutStatus::Undecided)
+            .count(),
+        0
+    );
+}
+
+// ---- local matching ----
+
+/// An 8-bit ripple adder with a carry in `ci` and outputs `s[0..8]` and `cout`. With `as_ands` each XOR is built
+/// from ANDs, `(x & !y) | (!x & y)`, so the circuit has the function of the plain one and
+/// other nodes. With `bad` the carry of that bit is an AND of the operands only (a planted
+/// difference that random patterns see).
+fn ripple(as_ands: bool, bad: Option<usize>) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("r");
+    let xor = |ir: &mut BitIr, x: Lit, y: Lit| {
+        if as_ands {
+            let l = ir.and(m, x, y.not(), None).unwrap();
+            let r = ir.and(m, x.not(), y, None).unwrap();
+            or(ir, m, l, r)
+        } else {
+            ir.xor(m, x, y, None).unwrap()
+        }
+    };
+    let a: Vec<Lit> = (0..8).map(|i| ir.add_input(m, "a", i).unwrap()).collect();
+    let b: Vec<Lit> = (0..8).map(|i| ir.add_input(m, "b", i).unwrap()).collect();
+    let mut c = ir.add_input(m, "ci", 0).unwrap();
+    for i in 0..8 {
+        let p = xor(&mut ir, a[i], b[i]);
+        let s = xor(&mut ir, p, c);
+        ir.add_output(m, "s", i as u32, s).unwrap();
+        let g = ir.and(m, a[i], b[i], None).unwrap();
+        let t = ir.and(m, p, c, None).unwrap();
+        c = if bad == Some(i) {
+            g
+        } else {
+            or(&mut ir, m, g, t)
+        };
+    }
+    ir.add_output(m, "cout", 0, c).unwrap();
+    (ir, m)
+}
+
+fn local(on: bool) -> CheckOpts {
+    CheckOpts {
+        budget: Budget::conflicts(0),
+        local: on,
+        ..opts()
+    }
+}
+
+#[test]
+fn local_matching_proves_a_restructured_circuit_without_sat() {
+    let a = ripple(false, None);
+    let b = ripple(true, None);
+    // At budget 0 no SAT call decides anything: without local matching every output that is
+    // not the same literal stays open.
+    let (r, _) = run_counted(&a, &b, &local(false));
+    assert!(
+        r.outputs.iter().any(|o| o.1 == OutStatus::Undecided),
+        "{r:?}"
+    );
+    // Each XOR built from ANDs closes on merged points and matches the XOR of the first
+    // circuit, so every node is merged and every output is the same literal.
+    let (r, used) = run_counted(&a, &b, &local(true));
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(used, 0, "no conflict was needed");
+    assert!(r.merged >= 8 * 3, "{r:?}");
+}
+
+#[test]
+fn local_matching_never_merges_a_difference() {
+    // The carry of bit 3 is wrong in the second circuit: local matching must leave every
+    // node that reads it alone, and the difference is found and replayed.
+    let a = ripple(false, None);
+    let b = ripple(true, Some(3));
+    let o = CheckOpts {
+        local: true,
+        ..opts()
+    };
+    let pairs = paired(&a, &b);
+    let r = run(&a, &b, &o);
+    for (k, (p, st)) in r.outputs.iter().enumerate() {
+        let name = id_key(&a.0)(p).unwrap();
+        let low = ["s[0]", "s[1]", "s[2]", "s[3]"].contains(&name.as_str());
+        if low {
+            assert_eq!(*st, OutStatus::Equal, "{name}");
+        } else {
+            let OutStatus::Differs(cex) = st else {
+                panic!("{name} differs: {r:?}");
+            };
+            assert!(replay_differs(&a, &b, &pairs, k, cex), "{name}");
+        }
+    }
+}
+
+/// Inputs `a`, `b`, `c`, `d[0..4]`; output `p` is `a & b`, and `y[i]` is `x | d[i]` where `x`
+/// is `a & ((b ^ c) ^ c)`, a second node of the function of `p` built on another structure.
+fn redundant() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("r");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let p = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "p", 0, p).unwrap();
+    let t = ir.xor(m, b, c, None).unwrap();
+    let u = ir.xor(m, t, c, None).unwrap();
+    let x = ir.and(m, a, u, None).unwrap();
+    for i in 0..4 {
+        let d = ir.add_input(m, "d", i).unwrap();
+        let y = or(&mut ir, m, x, d);
+        ir.add_output(m, "y", i, y).unwrap();
+    }
+    (ir, m)
+}
+
+#[test]
+fn the_first_circuit_is_reduced_before_the_second_is_matched() {
+    // The first circuit holds `x` and `p`, two nodes of one function. Reducing it replaces
+    // `u` by `b` and `x` by `p` (two SAT calls); the cones built on `x` then close on `p`, so
+    // every node of the second circuit is matched locally, without a SAT call. Without the
+    // reduction each `y[i]` reads `p` on the second side and `x` on the first, and needs its
+    // own call.
+    let (a, b) = (redundant(), redundant());
+    let o = CheckOpts {
+        local: true,
+        members: MEMBER_TRIES,
+        ..opts()
+    };
+    let pairs = paired(&a, &b);
+    let mut solver = BatSolver::new();
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        &o,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(solver.stats().calls, 2, "{r:?}");
 }

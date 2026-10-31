@@ -294,6 +294,9 @@ fn equal(x: &BitIr, y: &BitIr, m: BModuleId) -> bool {
     let opts = CheckOpts {
         sim_words: 4,
         budget: Budget::UNLIMITED,
+        escalation: 0,
+        members: 1,
+        local: false,
         seed: 1,
     };
     check_comb(

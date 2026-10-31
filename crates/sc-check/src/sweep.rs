@@ -10,9 +10,15 @@
 //!    pair is merged: its equality is added as clauses and the node of the second circuit is
 //!    replaced by its partner, so later cones read the first circuit through it. A pair that
 //!    the budget does not decide is left alone. A pair that differs gives a counterexample;
-//!    every 64 of them are simulated as one more word, which splits the classes.
+//!    every 64 of them are simulated as one more word, which splits the classes. With
+//!    `CheckOpts::local` the first circuit is reduced first (equal gates of one class merged)
+//!    and a node is matched by its function over merged points before SAT (`crate::local`);
+//!    with `CheckOpts::members` above 1 a refuted node is asked against the next members of
+//!    its class.
 //! 4. Decide each output pair: simulation first (a differing pattern is a counterexample),
-//!    then the solver.
+//!    then the solver. The outputs that the budget leaves undecided are asked again in
+//!    rounds, with the budget of a call doubled in each round, while the escalation
+//!    allowance lasts (`CheckOpts::escalation`).
 //! 5. Replay every counterexample through the simulator on both circuits. One that does not
 //!    show its difference is a fault of the check (`CHK0003`), never a `CHK0001`.
 //!
@@ -39,6 +45,7 @@ use sc_sat::{Budget, SatResult, SatSolver};
 use crate::cnf::{Encoder, Side};
 use crate::codes::{CHK0001, CHK0002, CHK0003};
 use crate::cut::{Cut, CutPoint, Pairs, SeqPin};
+use crate::local::{Fanouts, local_match};
 use crate::patterns::{Patterns, patterns};
 use crate::sim::{Values, simulate, topo};
 
@@ -47,8 +54,22 @@ use crate::sim::{Values, simulate, topo};
 pub struct CheckOpts {
     /// Words of 64 patterns to simulate before SAT is asked. At least one word is run.
     pub sim_words: u32,
-    /// The conflict budget of each SAT call.
+    /// The conflict budget of each SAT call of the sweep and of the first query of each
+    /// output.
     pub budget: Budget,
+    /// The conflicts that the escalation of the undecided outputs may use in total, 0 for no
+    /// escalation. An output that the first query leaves undecided is asked again in rounds,
+    /// with the budget of a call doubled in each round, while the calls fit in what is left.
+    pub escalation: u64,
+    /// The members of a candidate class that a node of the second circuit is asked against
+    /// at most, in topological order, until one is proved equal; 1 asks the representative
+    /// only.
+    pub members: u32,
+    /// Whether the first circuit is reduced first (a gate proved equal to an earlier member
+    /// of its class is replaced by it) and a node of the second circuit is then matched to a
+    /// node of the first by its function over the merged points of its cone
+    /// (`crate::local`), before SAT.
+    pub local: bool,
     /// The seed of the patterns.
     pub seed: u64,
 }
@@ -75,6 +96,9 @@ pub struct CheckReport {
     /// Whether any SAT call used its budget without an answer. A call on a candidate pair
     /// that is exhausted only costs a merge; a call on an output makes it `Undecided`.
     pub exhausted: bool,
+    /// The pairs proved equal and merged: the gates of the first circuit merged by its
+    /// reduction, and the nodes of the second merged by the sweep and the escalation.
+    pub merged: u32,
 }
 
 impl CheckReport {
@@ -279,14 +303,15 @@ impl Miter<'_> {
 }
 
 /// The candidate classes: per node of each circuit its class (or [`NONE`]) and whether it is
-/// in it complemented, and per class its representative, the first node of the first
-/// circuit in topological order (the constant for class 0).
+/// in it complemented, and per class its members of the first circuit in topological order,
+/// each complemented by its flip. The first member is the representative (the constant for
+/// class 0).
 struct Classes {
     class_a: Vec<u32>,
     flip_a: Vec<bool>,
     class_b: Vec<u32>,
     flip_b: Vec<bool>,
-    rep: Vec<Lit>,
+    members: Vec<Vec<Lit>>,
 }
 
 impl Classes {
@@ -306,18 +331,19 @@ impl Classes {
             flip_a: vec![false; mark_a.len()],
             class_b: vec![NONE; mark_b.len()],
             flip_b: vec![false; mark_b.len()],
-            rep: vec![Lit::FALSE],
+            members: vec![vec![Lit::FALSE]],
         };
         for &n in ta {
             if !mark_a[n.raw() as usize] {
                 continue;
             }
             if let Some((key, flip)) = signature(va, n) {
-                let next = u32::try_from(c.rep.len()).unwrap_or(NONE);
+                let next = u32::try_from(c.members.len()).unwrap_or(NONE);
                 let id = *ids.entry(key).or_insert(next);
                 if id == next {
-                    c.rep.push(Lit::new(n, flip));
+                    c.members.push(Vec::new());
                 }
+                c.members[id as usize].push(Lit::new(n, flip));
                 c.class_a[n.raw() as usize] = id;
                 c.flip_a[n.raw() as usize] = flip;
             }
@@ -342,7 +368,7 @@ impl Classes {
         let mut ids: std::collections::BTreeMap<(u32, u64), u32> =
             std::collections::BTreeMap::new();
         ids.insert((0, 0), 0);
-        let mut rep = vec![Lit::FALSE];
+        let mut members = vec![vec![Lit::FALSE]];
         for &n in ta {
             let i = n.raw() as usize;
             if self.class_a[i] == NONE {
@@ -353,11 +379,12 @@ impl Classes {
                 self.class_a[i] = NONE;
                 continue;
             };
-            let next = u32::try_from(rep.len()).unwrap_or(NONE);
+            let next = u32::try_from(members.len()).unwrap_or(NONE);
             let id = *ids.entry((self.class_a[i], w)).or_insert(next);
             if id == next {
-                rep.push(l);
+                members.push(Vec::new());
             }
+            members[id as usize].push(l);
             self.class_a[i] = id;
         }
         for &n in rest {
@@ -370,7 +397,7 @@ impl Classes {
                 .and_then(|w| ids.get(&(self.class_b[i], w)).copied())
                 .unwrap_or(NONE);
         }
-        self.rep = rep;
+        self.members = members;
     }
 }
 
@@ -511,6 +538,24 @@ pub fn check_comb(
     .entered();
     let mut sat_calls = 0u32;
     let mut cex: Vec<Vec<bool>> = Vec::new();
+    let mut open: Vec<Open> = Vec::new();
+    let mut merged = 0u32;
+    if opts.local {
+        merged += reduce_first(
+            &mut miter,
+            solver,
+            (ira, &ta, &mark_a),
+            &classes,
+            (pairs, &mut cex),
+            opts,
+            job,
+        )?;
+    }
+    let fanouts = if opts.local {
+        Fanouts::new(ira, &ta, &mark_a, &miter.enc)
+    } else {
+        Fanouts::empty()
+    };
     for (k, &n) in tb.iter().enumerate() {
         if cex.len() >= CEX_BATCH {
             if let Some(word) = cex_patterns(&cex, pairs.inputs.len()) {
@@ -524,32 +569,115 @@ pub fn check_comb(
         if c == NONE {
             continue;
         }
-        let ra = classes.rep[c as usize];
         let flip = classes.flip_b[n.raw() as usize];
-        miter.restart_if_due(solver);
-        let x = miter.lit(solver, Side::A, ra);
-        let y = miter.lit(solver, Side::B, Lit::new(n, flip));
-        if x == y {
+        if opts.local && merge_local(&mut miter, solver, &fanouts, n) {
+            merged += 1;
             continue;
         }
-        sat_calls += 1;
-        miter.calls += 1;
-        match can_differ(solver, x, y, opts.budget, job)? {
-            SatResult::Unsat(_) => {
-                merge(solver, x, y);
-                // Node `n` is `ra` complemented by `flip`: later cones read the first circuit.
-                miter.enc.replace(n, if flip { ra.not() } else { ra });
-                miter.enc.alias(n, if flip { !x } else { x });
+        let tries = classes.members[c as usize]
+            .len()
+            .min(opts.members.max(1) as usize);
+        // The members of the class in turn, until one is proved equal (Mishchenko et al. 2005,
+        // figure 4): a class of the first circuit can hold nodes that simulation did not tell
+        // apart, and the node may be equal to a later one.
+        for t in 0..tries {
+            let ra = classes.members[c as usize][t];
+            // A member replaced by an earlier one is that one, which was asked already.
+            if miter.enc.canon(ra.node()).node() != ra.node() {
+                continue;
             }
-            SatResult::Sat(model) => cex.push(miter.witness(pairs, &model)),
-            SatResult::Exhausted => exhausted = true,
+            miter.restart_if_due(solver);
+            let x = miter.lit(solver, Side::A, ra);
+            let y = miter.lit(solver, Side::B, Lit::new(n, flip));
+            if x == y {
+                break;
+            }
+            sat_calls += 1;
+            miter.calls += 1;
+            match can_differ(solver, x, y, opts.budget, job)? {
+                SatResult::Unsat(_) => {
+                    merge(solver, x, y);
+                    // Node `n` is `ra` complemented by `flip`: later cones read the first
+                    // circuit.
+                    miter.enc.replace(n, if flip { ra.not() } else { ra });
+                    miter.enc.alias(n, if flip { !x } else { x });
+                    merged += 1;
+                    break;
+                }
+                SatResult::Sat(model) => cex.push(miter.witness(pairs, &model)),
+                SatResult::Exhausted => {
+                    exhausted = true;
+                    open.push(Open { n, flip, ra });
+                }
+            }
         }
     }
 
     sweep_span.record("sat_calls", sat_calls);
     drop(sweep_span);
-    let _outs = tracing::info_span!("check_outputs", outputs = pairs.outputs.len()).entered();
+    let out_span = tracing::info_span!(
+        "check_outputs",
+        outputs = pairs.outputs.len(),
+        escalated = tracing::field::Empty
+    )
+    .entered();
     // The output pairs.
+    let sim = (&va, &vb, &pats);
+    let mut outputs = Vec::with_capacity(pairs.outputs.len());
+    let mut fire = Vec::with_capacity(pairs.outputs.len());
+    for p in &pairs.outputs {
+        let kinds_differ = is_control(&p.a.0)
+            && is_control(&p.b.0)
+            && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
+        miter.restart_if_due(solver);
+        let status = decide(
+            &mut miter,
+            solver,
+            pairs,
+            (p.a.1, p.b.1, kinds_differ),
+            sim,
+            opts.budget,
+            job,
+        )?;
+        exhausted |= status == OutStatus::Undecided;
+        outputs.push((p.a.0, status));
+        fire.push(kinds_differ);
+    }
+    let escalated = escalate(
+        &mut miter,
+        solver,
+        (pairs, &mut outputs, &fire),
+        (irb, &tb, &mut open, &mut merged, &fanouts),
+        sim,
+        opts,
+        job,
+    )?;
+    out_span.record("escalated", escalated);
+    drop(out_span);
+    replay((ira, ma, &cut_a), (irb, mb, &cut_b), &outputs, &fire)?;
+    Ok(CheckReport {
+        outputs,
+        exhausted,
+        merged,
+    })
+}
+
+/// The values of both circuits on the patterns, and the patterns.
+type Sim<'a> = (&'a Values, &'a Values, &'a Patterns);
+
+/// Decides one output pair `(la, lb)` within `budget` conflicts a solver call: simulation
+/// first (a differing pattern is a counterexample), then the solver. With `kinds_differ` (a
+/// set control against a reset control) the solver is first asked whether one of the two
+/// controls can be active. `Undecided` when a call used its budget.
+fn decide(
+    miter: &mut Miter<'_>,
+    solver: &mut dyn SatSolver,
+    pairs: &Pairs,
+    (la, lb, kinds_differ): (Lit, Lit, bool),
+    (va, vb, pats): Sim<'_>,
+    budget: Budget,
+    job: &Job,
+) -> Result<OutStatus, Diagnostic> {
     let assignment = |values: &dyn Fn(usize) -> bool| -> Vec<(CutPoint, bool)> {
         pairs
             .inputs
@@ -558,68 +686,266 @@ pub fn check_comb(
             .map(|(i, p)| (p.a.0, values(i)))
             .collect()
     };
-    let mut outputs = Vec::with_capacity(pairs.outputs.len());
-    let mut fire = Vec::with_capacity(pairs.outputs.len());
-    for p in &pairs.outputs {
-        let (la, lb) = (p.a.1, p.b.1);
-        let kinds_differ = is_control(&p.a.0)
-            && is_control(&p.b.0)
-            && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
-        miter.restart_if_due(solver);
-        // A control that sets on one side and resets on the other differs whenever either
-        // control is active, so ask the solver whether one can be.
-        let early = if kinds_differ {
-            let x = miter.lit(solver, Side::A, la);
-            let y = miter.lit(solver, Side::B, lb);
-            miter.calls += 1;
-            match can_fire(solver, x, y, opts.budget, job)? {
-                SatResult::Sat(model) => {
-                    let w = miter.witness(pairs, &model);
-                    Some(OutStatus::Differs(assignment(&|i| w[i])))
-                }
-                SatResult::Exhausted => {
-                    exhausted = true;
-                    Some(OutStatus::Undecided)
-                }
-                SatResult::Unsat(_) => None,
+    // A control that sets on one side and resets on the other differs whenever either
+    // control is active, so ask the solver whether one can be.
+    if kinds_differ {
+        let x = miter.lit(solver, Side::A, la);
+        let y = miter.lit(solver, Side::B, lb);
+        miter.calls += 1;
+        match can_fire(solver, x, y, budget, job)? {
+            SatResult::Sat(model) => {
+                let w = miter.witness(pairs, &model);
+                return Ok(OutStatus::Differs(assignment(&|i| w[i])));
             }
-        } else {
-            None
-        };
-        let status = if let Some(status) = early {
-            status
-        } else if let Some(pattern) = first_difference(&va, &vb, la, lb, pats.words()) {
-            OutStatus::Differs(assignment(&|i| {
-                pats.bit(u32::try_from(i).unwrap_or(0), pattern)
-            }))
-        } else {
-            let x = miter.lit(solver, Side::A, la);
-            let y = miter.lit(solver, Side::B, lb);
-            if x == y {
-                OutStatus::Equal
-            } else {
-                miter.calls += 1;
-                match can_differ(solver, x, y, opts.budget, job)? {
-                    SatResult::Unsat(_) => {
-                        merge(solver, x, y);
-                        OutStatus::Equal
-                    }
-                    SatResult::Sat(model) => {
-                        let w = miter.witness(pairs, &model);
-                        OutStatus::Differs(assignment(&|i| w[i]))
-                    }
-                    SatResult::Exhausted => {
-                        exhausted = true;
-                        OutStatus::Undecided
-                    }
-                }
-            }
-        };
-        outputs.push((p.a.0, status));
-        fire.push(kinds_differ);
+            SatResult::Exhausted => return Ok(OutStatus::Undecided),
+            SatResult::Unsat(_) => {}
+        }
     }
-    replay((ira, ma, &cut_a), (irb, mb, &cut_b), &outputs, &fire)?;
-    Ok(CheckReport { outputs, exhausted })
+    if let Some(pattern) = first_difference(va, vb, la, lb, pats.words()) {
+        return Ok(OutStatus::Differs(assignment(&|i| {
+            pats.bit(u32::try_from(i).unwrap_or(0), pattern)
+        })));
+    }
+    let x = miter.lit(solver, Side::A, la);
+    let y = miter.lit(solver, Side::B, lb);
+    if x == y {
+        return Ok(OutStatus::Equal);
+    }
+    miter.calls += 1;
+    Ok(match can_differ(solver, x, y, budget, job)? {
+        SatResult::Unsat(_) => {
+            merge(solver, x, y);
+            OutStatus::Equal
+        }
+        SatResult::Sat(model) => {
+            let w = miter.witness(pairs, &model);
+            OutStatus::Differs(assignment(&|i| w[i]))
+        }
+        SatResult::Exhausted => OutStatus::Undecided,
+    })
+}
+
+/// The members of a candidate class that `synth.map` and `synth.check` ask a node against,
+/// at most ([`CheckOpts::members`]). A proposed bound, not a measured one: it bounds the
+/// calls after a refutation; see the design page `equivalence`.
+pub const MEMBER_TRIES: u32 = 16;
+
+/// The factor by which the budget of a solver call grows from one escalation round to the
+/// next. Doubling keeps the conflicts of all rounds of an output below twice those of its
+/// last round, so an output costs at most about four times the conflicts it needs.
+const ESCALATE_FACTOR: u64 = 2;
+
+/// A candidate pair of the sweep that the budget left open: node `n` of the second circuit,
+/// complemented by `flip`, against `ra` of the first.
+struct Open {
+    n: NodeId,
+    flip: bool,
+    ra: Lit,
+}
+
+/// Asks again, in rounds with the budget of a call doubled in each round, what the first
+/// budget left open: the candidate pairs of the sweep in the cones of the undecided outputs
+/// (in topological order, so a pair proved and merged makes the pairs after it easier), then
+/// the undecided outputs in the order of the pairs. Sweeping and the output queries both get
+/// more effort in each round (Kuehlmann et al. 2002, p. 1389). The rounds stop when every
+/// output is decided, or before a call whose budget is above the conflicts of
+/// [`CheckOpts::escalation`] still left, so the escalation uses at most that many conflicts
+/// (plus the few a call may run over). An output still undecided then stays `Undecided`.
+/// Gives the number of outputs that the escalation decided.
+fn escalate(
+    miter: &mut Miter<'_>,
+    solver: &mut dyn SatSolver,
+    (pairs, outputs, fire): (&Pairs, &mut [(CutPoint, OutStatus)], &[bool]),
+    (irb, tb, open, merged, fanouts): (&BitIr, &[NodeId], &mut Vec<Open>, &mut u32, &Fanouts),
+    sim: Sim<'_>,
+    opts: &CheckOpts,
+    job: &Job,
+) -> Result<u32, Diagnostic> {
+    let mut left = opts.escalation;
+    let mut budget = opts.budget.conflicts.unwrap_or(0).max(1);
+    let mut decided = 0u32;
+    while outputs.iter().any(|o| o.1 == OutStatus::Undecided) {
+        budget = budget.saturating_mul(ESCALATE_FACTOR);
+        // The open pairs in the cones of the undecided outputs, in topological order.
+        let mark = cone(
+            irb,
+            tb,
+            pairs
+                .outputs
+                .iter()
+                .zip(outputs.iter())
+                .filter(|(_, o)| o.1 == OutStatus::Undecided)
+                .map(|(p, _)| p.b.1),
+        );
+        let mut k = 0;
+        while k < open.len() {
+            let o = &open[k];
+            if miter.enc.replaced(o.n) {
+                open.remove(k);
+                continue;
+            }
+            if !mark[o.n.raw() as usize] {
+                k += 1;
+                continue;
+            }
+            if budget > left {
+                return Ok(decided);
+            }
+            miter.restart_if_due(solver);
+            let before = solver.stats().conflicts;
+            let r = if opts.local && merge_local(miter, solver, fanouts, open[k].n) {
+                SatResult::Unsat(Vec::new())
+            } else {
+                prove_open(miter, solver, &open[k], Budget::conflicts(budget), job)?
+            };
+            left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
+            match r {
+                SatResult::Exhausted => k += 1,
+                SatResult::Unsat(_) => {
+                    *merged += 1;
+                    open.remove(k);
+                }
+                SatResult::Sat(_) => {
+                    open.remove(k);
+                }
+            }
+        }
+        for (k, p) in pairs.outputs.iter().enumerate() {
+            if outputs[k].1 != OutStatus::Undecided {
+                continue;
+            }
+            if budget > left {
+                return Ok(decided);
+            }
+            miter.restart_if_due(solver);
+            let before = solver.stats().conflicts;
+            let status = decide(
+                miter,
+                solver,
+                pairs,
+                (p.a.1, p.b.1, fire[k]),
+                sim,
+                Budget::conflicts(budget),
+                job,
+            )?;
+            left = left.saturating_sub(solver.stats().conflicts.saturating_sub(before));
+            if status != OutStatus::Undecided {
+                decided += 1;
+            }
+            outputs[k].1 = status;
+        }
+    }
+    Ok(decided)
+}
+
+/// Reduces the first circuit: each gate of a class that is not its first member is asked,
+/// in topological order, against the earlier members that are not replaced, at most
+/// [`CheckOpts::members`] of them, and replaced by the first that is proved equal. The second
+/// circuit then meets one node of the first for each function, and a node of the second
+/// circuit merged with one of two equal nodes of the first still matches the cones built on
+/// the other (Kuehlmann et al. 2002 and Mishchenko et al. 2005 merge every pair of equal
+/// nodes of the miter, not only pairs across the two circuits). Counterexamples go to `cex`
+/// to split the classes. Gives the number of nodes replaced.
+fn reduce_first(
+    miter: &mut Miter<'_>,
+    solver: &mut dyn SatSolver,
+    (ira, ta, mark_a): (&BitIr, &[NodeId], &[bool]),
+    classes: &Classes,
+    (pairs, cex): (&Pairs, &mut Vec<Vec<bool>>),
+    opts: &CheckOpts,
+    job: &Job,
+) -> Result<u32, Diagnostic> {
+    let mut merged = 0u32;
+    for &x in ta {
+        let i = x.raw() as usize;
+        if !mark_a[i] || !is_gate(ira, x) {
+            continue;
+        }
+        let c = classes.class_a[i];
+        if c == NONE {
+            continue;
+        }
+        let fx = classes.flip_a[i];
+        let mut tries = 0;
+        for &m in &classes.members[c as usize] {
+            if m.node() == x || tries >= opts.members.max(1) {
+                break;
+            }
+            if miter.enc.canon(m.node()).node() != m.node() {
+                continue;
+            }
+            tries += 1;
+            miter.restart_if_due(solver);
+            let a = miter.lit(solver, Side::A, m);
+            let b = miter.lit(solver, Side::A, Lit::new(x, fx));
+            if a == b {
+                break;
+            }
+            miter.calls += 1;
+            match can_differ(solver, a, b, opts.budget, job)? {
+                SatResult::Unsat(_) => {
+                    merge(solver, a, b);
+                    // `x` complemented by `fx` is `m`.
+                    miter.enc.replace_a(x, if fx { m.not() } else { m });
+                    miter.enc.alias_a(x, if fx { !a } else { a });
+                    merged += 1;
+                    break;
+                }
+                SatResult::Sat(model) => cex.push(miter.witness(pairs, &model)),
+                SatResult::Exhausted => {}
+            }
+        }
+    }
+    Ok(merged)
+}
+
+/// Merges node `n` of the second circuit with a literal of the first that
+/// [`local_match`] finds equal to it, and tells whether it found one.
+fn merge_local(
+    miter: &mut Miter<'_>,
+    solver: &mut dyn SatSolver,
+    fanouts: &Fanouts,
+    n: NodeId,
+) -> bool {
+    let Some(l) = local_match(miter.irs, &miter.enc, fanouts, n) else {
+        return false;
+    };
+    if let Some(y) = miter.enc.var(Side::B, n) {
+        // Cones already loaded read the variable of `n`: tie it to its partner.
+        let x = miter.lit(solver, Side::A, l);
+        merge(solver, x, y);
+        miter.enc.replace(n, l);
+        miter.enc.alias(n, x);
+    } else {
+        miter.enc.replace(n, l);
+    }
+    true
+}
+
+/// Asks an open candidate pair again within `budget`, and merges it when it is proved.
+fn prove_open(
+    miter: &mut Miter<'_>,
+    solver: &mut dyn SatSolver,
+    o: &Open,
+    budget: Budget,
+    job: &Job,
+) -> Result<SatResult, Diagnostic> {
+    let x = miter.lit(solver, Side::A, o.ra);
+    let y = miter.lit(solver, Side::B, Lit::new(o.n, o.flip));
+    let r = if x == y {
+        SatResult::Unsat(Vec::new())
+    } else {
+        miter.calls += 1;
+        can_differ(solver, x, y, budget, job)?
+    };
+    if let SatResult::Unsat(_) = r {
+        merge(solver, x, y);
+        miter
+            .enc
+            .replace(o.n, if o.flip { o.ra.not() } else { o.ra });
+        miter.enc.alias(o.n, if o.flip { !x } else { x });
+    }
+    Ok(r)
 }
 
 /// The first pattern on which `la` of `va` and `lb` of `vb` differ.

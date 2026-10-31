@@ -535,7 +535,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0529,
         summary: "the self-check of the netlist cannot decide an output",
-        explanation: "The solver used all the conflicts of `sat.inproc_conflicts` on an output of the netlist and found neither equality nor a difference. A netlist that is not proved equal to its Bit IR is not committed, like an answer of the worker that the self-check cannot decide. The message names the module and the output. Raise `sat.inproc_conflicts`. The design is as it was. Severity: error.",
+        explanation: "The solver used all the conflicts it may spend on an output of the netlist (`sat.inproc_conflicts` a call, then the rounds of doubled budgets within `check.escalation_conflicts` per module) and found neither equality nor a difference. A netlist that is not proved equal to its Bit IR is not committed, like an answer of the worker that the self-check cannot decide. The message names the module and the output. Raise `check.escalation_conflicts`. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0530,
@@ -545,7 +545,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0531,
         summary: "the check against the frozen Word IR cannot decide outputs",
-        explanation: "The solver used all the conflicts of `sat.inproc_conflicts` on some outputs and found neither equality nor a difference, so the netlist is not shown equal to the frozen Word IR. An unchecked result is never a pass: the query fails. A warning `CHK0002` names each undecided output. The message gives their number. Raise `sat.inproc_conflicts`. Severity: error.",
+        explanation: "The solver used all the conflicts it may spend on some outputs (`sat.inproc_conflicts` a call, then the rounds of doubled budgets within `check.escalation_conflicts` per module) and found neither equality nor a difference, so the netlist is not shown equal to the frozen Word IR. An unchecked result is never a pass: the query fails. A warning `CHK0002` names each undecided output. The message gives their number. Raise `check.escalation_conflicts`. Severity: error.",
     },
     CodeInfo {
         code: SYN0532,

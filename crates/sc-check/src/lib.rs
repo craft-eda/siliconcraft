@@ -4,6 +4,8 @@
 //! - [`cut`] holds the combinational cut of a module, and the pairing of two cuts by key.
 //! - [`sim`] holds bit-parallel simulation of a cut.
 //! - [`cnf`] holds the Tseitin encoding of cones, built lazily.
+//! - [`local`] holds the matching of a node to a node of the other circuit by its function
+//!   over merged points.
 //! - [`sweep`] holds simulation classes, then SAT on candidate pairs, then the output pairs.
 //! - [`knobs`] holds `CheckKnobs`.
 //! - [`codes`] holds the `CHK` diagnostic codes.
@@ -15,6 +17,7 @@ pub mod cnf;
 pub mod codes;
 pub mod cut;
 pub mod knobs;
+pub mod local;
 pub mod patterns;
 pub mod sim;
 pub mod sweep;
@@ -25,4 +28,4 @@ pub use cut::{Cut, CutPoint, Pair, Pairs, SeqPin, TriPin, comb_cut, id_key, pair
 pub use knobs::CheckKnobs;
 pub use patterns::{Patterns, patterns};
 pub use sim::{Values, simulate};
-pub use sweep::{CheckOpts, CheckReport, OutStatus, check_comb};
+pub use sweep::{CheckOpts, CheckReport, MEMBER_TRIES, OutStatus, check_comb};

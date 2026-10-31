@@ -336,6 +336,9 @@ fn equivalent(ir: &BitIr, m: BModuleId, cover: &Cover, libs: &LibSet) -> bool {
     let opts = CheckOpts {
         sim_words: 4,
         budget: Budget::UNLIMITED,
+        escalation: 0,
+        members: 1,
+        local: false,
         seed: 3,
     };
     check_comb(

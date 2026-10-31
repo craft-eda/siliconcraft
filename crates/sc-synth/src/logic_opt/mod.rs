@@ -498,6 +498,11 @@ fn compare(
     let check = CheckOpts {
         sim_words: opts.sim_words,
         budget: Budget::conflicts(opts.conflicts),
+        // A job with an undecided output is refused and keeps its logic, so the check of an
+        // answer does not escalate.
+        escalation: 0,
+        members: 1,
+        local: false,
         seed,
     };
     let rep = check_comb(

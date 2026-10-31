@@ -1683,7 +1683,7 @@ fn classify(
             debug_assert_eq!(*d.code(), CHK0002);
             errors.push(Diagnostic::new(
                 SYN0529,
-                format!("{msg}; the netlist is not committed; raise `sat.inproc_conflicts`"),
+                format!("{msg}; the netlist is not committed; raise `check.escalation_conflicts`"),
             ));
         }
     }
@@ -1868,7 +1868,7 @@ pub(crate) fn compare_netlist(
             all.push(Diagnostic::new(
                 SYN0531,
                 format!(
-                    "{pname}: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `sat.inproc_conflicts`"
+                    "{pname}: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `check.escalation_conflicts`"
                 ),
             ));
         }

@@ -4,8 +4,9 @@
 //!
 //! A node of the second circuit can be replaced by a literal of the first (its inputs by
 //! their pair, its gates once they are proved equal), so its cone is the cone of that
-//! literal. [`Encoder::forget`] drops the variables after a restart of the solver; the
-//! replacements stay.
+//! literal. A node of the first circuit can be replaced by an earlier literal of the first
+//! that it is proved equal to. [`Encoder::forget`] drops the variables after a restart of the
+//! solver; the replacements stay.
 #![allow(
     clippy::many_single_char_names,
     reason = "literals and nodes read best as a, b, n, x, y"
@@ -32,6 +33,9 @@ pub struct Encoder {
     used_b: Vec<u32>,
     /// Per node of the second circuit: the literal of the first circuit it is equal to.
     subst: Vec<Option<Lit>>,
+    /// Per node of the first circuit: an earlier literal of the first circuit it is proved
+    /// equal to, which is not replaced itself.
+    subst_a: Vec<Option<Lit>>,
     konst: Option<sc_sat::Lit>,
 }
 
@@ -46,6 +50,7 @@ impl Encoder {
             used_a: Vec::new(),
             used_b: Vec::new(),
             subst: vec![None; nodes_b as usize],
+            subst_a: vec![None; nodes_a as usize],
             konst: None,
         }
     }
@@ -54,6 +59,33 @@ impl Encoder {
     /// before its node is encoded; for a gate, after the solver proved the two equal.
     pub fn replace(&mut self, b: NodeId, a: Lit) {
         self.subst[b.raw() as usize] = Some(a);
+    }
+
+    /// Makes node `a` of the first circuit equal to `to`, an earlier literal of the first
+    /// circuit that is not replaced itself, after the solver proved the two equal. Cones
+    /// encoded later read `to` in place of `a`.
+    pub fn replace_a(&mut self, a: NodeId, to: Lit) {
+        debug_assert!(self.subst_a[to.node().raw() as usize].is_none());
+        self.subst_a[a.raw() as usize] = Some(to);
+    }
+
+    /// The literal that node `a` of the first circuit stands for: the literal it is replaced
+    /// by, or the node itself.
+    #[must_use]
+    pub fn canon(&self, a: NodeId) -> Lit {
+        self.subst_a[a.raw() as usize].unwrap_or(Lit::new(a, false))
+    }
+
+    /// Whether node `b` of the second circuit is replaced by a literal of the first.
+    #[must_use]
+    pub fn replaced(&self, b: NodeId) -> bool {
+        self.subst[b.raw() as usize].is_some()
+    }
+
+    /// The literal of the first circuit that node `b` of the second circuit is replaced by.
+    #[must_use]
+    pub fn replacement(&self, b: NodeId) -> Option<Lit> {
+        self.subst[b.raw() as usize]
     }
 
     /// Drops every variable, for a solver that was reset. The replacements stay.
@@ -100,6 +132,16 @@ impl Encoder {
         self.var_b[n.raw() as usize] = Some(v);
     }
 
+    /// Points node `a` of the first circuit at the solver literal `v`, for a node that was
+    /// just proved equal to `v` and replaced ([`Encoder::replace_a`]).
+    pub fn alias_a(&mut self, a: NodeId, v: sc_sat::Lit) {
+        debug_assert!(
+            self.var_a[a.raw() as usize].is_some(),
+            "alias of a node not encoded"
+        );
+        self.var_a[a.raw() as usize] = Some(v);
+    }
+
     /// The solver literal of `l` of `side`, encoding its cone first. The constant node is a
     /// variable that a unit clause fixes to 0, shared by both circuits. Any node that is not
     /// an AND or XOR is a source and is free unless replaced.
@@ -129,9 +171,11 @@ impl Encoder {
                 stack.pop();
                 continue;
             }
-            if sd == Side::B
-                && let Some(r) = self.subst[n.raw() as usize]
-            {
+            let r = match sd {
+                Side::B => self.subst[n.raw() as usize],
+                Side::A => self.subst_a[n.raw() as usize],
+            };
+            if let Some(r) = r {
                 if let Some(v) = self.var(Side::A, r.node()) {
                     self.set(sd, n, if r.is_compl() { !v } else { v });
                     stack.pop();

@@ -1026,6 +1026,9 @@ fn sweep_report(
     let opts = CheckOpts {
         sim_words: 8,
         budget: Budget::conflicts(budget),
+        escalation: 0,
+        members: 1,
+        local: false,
         seed: 5,
     };
     let mut solver = BatSolver::new();

@@ -761,6 +761,9 @@ fn sweep(l: &Lowered, reference: &(BitIr, BModuleId)) -> usize {
     let opts = CheckOpts {
         sim_words: 8,
         budget: Budget::conflicts(2_000_000),
+        escalation: 0,
+        members: 1,
+        local: false,
         seed: 5,
     };
     let mut solver = BatSolver::new();
@@ -921,6 +924,9 @@ fn wide_adder_with_a_wrong_carry_is_found() {
     let opts = CheckOpts {
         sim_words: 4,
         budget: Budget::conflicts(100_000),
+        escalation: 0,
+        members: 1,
+        local: false,
         seed: 3,
     };
     let mut solver = BatSolver::new();

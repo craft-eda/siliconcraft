@@ -6,7 +6,7 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
-use sc_check::{CheckKnobs, CheckOpts};
+use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0006, SYN0110, SYN0532};
@@ -60,8 +60,8 @@ impl Command<Ctx> for CheckCmd {
             &[],
         )
         .with_description(
-            "Checks the mapped netlist against the frozen copy of the Word IR that `synth.elaborate` made. The frozen Word IR is lowered with the rules of `synth.lower`, the netlist is read back as a Bit IR from the Liberty function and sequential data of each cell, and the two are compared on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts. Registers, latches and clock gates are cut points, paired by name (`sc_bit::name_key`); a register is compared by its next-state value, and the pins of cells kept as they are and of instances are compared too.\n\n\
-            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`, except a register of the Word IR that the netlist lacks and that nothing reads (`synth.remove_unread` removes those): it is shown unread on the lowered Word IR, left out of the pairing and counted in `unread_registers`. An output that the solver does not decide within the budget is `CHK0002`, and the command then fails with `SYN0531`: an unchecked output is never a pass. Raise `sat.inproc_conflicts` to decide it. The command reports every module that fails, not only the first. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`; a frozen Word IR that fails the verifier is `SYN0006`, and one without a module for the top of the netlist is `SYN0533`.\n\n\
+            "Checks the mapped netlist against the frozen copy of the Word IR that `synth.elaborate` made. The frozen Word IR is lowered with the rules of `synth.lower`, the netlist is read back as a Bit IR from the Liberty function and sequential data of each cell, and the two are compared on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call; an output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). Registers, latches and clock gates are cut points, paired by name (`sc_bit::name_key`); a register is compared by its next-state value, and the pins of cells kept as they are and of instances are compared too.\n\n\
+            A difference is `CHK0001` naming `synth.check`, with the module, the output and a counterexample. A register that only one side has is `SYN0530`, except a register of the Word IR that the netlist lacks and that nothing reads (`synth.remove_unread` removes those): it is shown unread on the lowered Word IR, left out of the pairing and counted in `unread_registers`. An output that the solver does not decide within these budgets is `CHK0002`, and the command then fails with `SYN0531`: an unchecked output is never a pass. Raise `check.escalation_conflicts` to decide it. The command reports every module that fails, not only the first. A design without a frozen Word IR is `SYN0532`, one without a top module `SYN0518`; a frozen Word IR that fails the verifier is `SYN0006`, and one without a module for the top of the netlist is `SYN0533`.\n\n\
             This is the internal check of our own work. It is not the sign-off verdict: sign-off is `cargo xtask bench sec`, which runs the external checker. The command changes nothing in the design.",
         )
         .with_examples(const { &[
@@ -178,6 +178,9 @@ command = "synth.check"
         let limits = CheckOpts {
             sim_words: words,
             budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+            escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
+            members: MEMBER_TRIES,
+            local: check.local_match,
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
         };
         let _phase = ctx.env.live.phase("check");

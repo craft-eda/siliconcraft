@@ -26,6 +26,9 @@ fn opts(conflicts: u64) -> CheckOpts {
     CheckOpts {
         sim_words: 4,
         budget: Budget::conflicts(conflicts),
+        escalation: 0,
+        members: 1,
+        local: false,
         seed: 7,
     }
 }
@@ -318,7 +321,7 @@ fn an_undecided_output_is_reported_and_is_not_a_pass() {
     assert_eq!(
         last.message,
         format!(
-            "synth.check: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `sat.inproc_conflicts`"
+            "synth.check: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `check.escalation_conflicts`"
         )
     );
 }

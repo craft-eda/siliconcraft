@@ -302,11 +302,17 @@ fn an_undecided_output_fails_the_query() {
     c.env
         .knobs
         .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));
+    c.env
+        .knobs
+        .insert("check.escalation_conflicts".into(), KnobValue::Int(0));
+    c.env
+        .knobs
+        .insert("check.local_match".into(), KnobValue::Bool(false));
     let epoch = c.db.snapshot().epoch;
     let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0531", "{e:?}");
     assert!(
-        e.message.ends_with("raise `sat.inproc_conflicts`"),
+        e.message.ends_with("raise `check.escalation_conflicts`"),
         "{}",
         e.message
     );
@@ -314,6 +320,48 @@ fn an_undecided_output_fails_the_query() {
     assert!(!warnings.is_empty());
     assert!(warnings.iter().all(|d| d.code().as_str() == "CHK0002"));
     assert_eq!(c.db.snapshot().epoch, epoch);
+}
+
+#[test]
+fn the_escalation_decides_what_the_first_budget_leaves_open() {
+    // The same budget as above decides nothing, and the rounds of doubled budgets decide
+    // every output, so the query passes (local matching off, so only SAT decides).
+    let reg = registry();
+    let r = rig();
+    let mut c = flow(&reg, &r);
+    c.env
+        .knobs
+        .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));
+    c.env
+        .knobs
+        .insert("check.local_match".into(), KnobValue::Bool(false));
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert!(
+        emitted(&mut c)
+            .iter()
+            .all(|d| d.code().as_str() != "CHK0002")
+    );
+}
+
+#[test]
+fn local_matching_decides_without_sat() {
+    // The same budget and no escalation: local matching (on by default) proves every
+    // output by the functions of the netlist cells over merged points.
+    let reg = registry();
+    let r = rig();
+    let mut c = flow(&reg, &r);
+    c.env
+        .knobs
+        .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));
+    c.env
+        .knobs
+        .insert("check.escalation_conflicts".into(), KnobValue::Int(0));
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert!(
+        emitted(&mut c)
+            .iter()
+            .all(|d| d.code().as_str() != "CHK0002")
+    );
 }
 
 #[test]
