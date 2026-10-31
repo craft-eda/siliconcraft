@@ -15,10 +15,12 @@ testing = []
 [dev-dependencies]
 tempfile = "3.27.0"
 sc-equiv = { path = ".", features = ["testing"] }
-sc-io = { path = "../sc-io" }
+sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] }
 
 [dependencies]
+blake3 = "1.8.7"
 sc-api = { path = "../sc-api" }
+sc-io = { path = "../sc-io" }
 serde_json = { workspace = true }
 sc-equiv-aig = { path = "../sc-equiv-aig" }
 sc-equiv-cert = { path = "../sc-equiv-cert" }

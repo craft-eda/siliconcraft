@@ -3868,6 +3868,7 @@ dependencies = [
 name = "sc-equiv"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "sc-api",
  "sc-equiv",
  "sc-equiv-aig",

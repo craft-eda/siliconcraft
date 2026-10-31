@@ -99,13 +99,13 @@ build-allow = []
 "sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-word"]
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-slang", "sc-worker"]
 "sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-io", "sc-sat", "sc-check", "sc-kernel"]
-"sc-equiv" = ["sc-api", "sc-worker", "sc-kernel"]
+"sc-equiv" = ["sc-api", "sc-io", "sc-worker", "sc-kernel"]
 
 # Per group crate: the external (non-workspace) crates it may depend on, as normal, build or dev
 # dependencies. Default deny: a dependency that is not listed fails, and so does a listed one
 # that the crate does not have. A group crate that is not listed may have none.
 [isolated.equiv.external]
-"sc-equiv" = ["serde_json", "tempfile"]
+"sc-equiv" = ["blake3", "serde_json", "tempfile"]
 "sc-equiv-aig" = ["flussab", "flussab-aiger", "vcd", "serde_json"]
 "sc-equiv-rtl" = ["serde", "serde_json"]
 

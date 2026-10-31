@@ -56,10 +56,10 @@ The checker owns the meaning of its verdict and shares only plumbing. The rule i
 | `sc-equiv-word` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-word` |
 | `sc-equiv-rtl` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-slang`, `sc-worker` |
 | `sc-equiv-search` | `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-sat`, `sc-check`, `sc-kernel` |
-| `sc-equiv` | `sc-api`, `sc-worker`, `sc-kernel` |
+| `sc-equiv` | `sc-api`, `sc-io`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
-External crates: `sc-equiv` may use `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-rtl` may use `serde`, `serde_json`.
+External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-rtl` may use `serde`, `serde_json`.
 
 No other group crate may use an external crate.
 
@@ -130,6 +130,20 @@ A latch is accepted only as the latch of a standard clock gate: transparent whil
 - The name table maps each value latch of a named register bit to its side and its absolute declared bit name without the top module (`u0.q[7]`); the search pairs gold and impl latches by it. The rail map gives the x literal of every non-constant gold value literal that can be x (the signals of the flattened design and the latches). If two bits share a value literal with different x literals the entry is their or, which only weakens a guarded lemma.
 
 The cost is linear in both models plus one pairing map per table (ports, pins, resets, each built once) and one ordered-map entry per signal bit of the rail map and per named register bit of the name table. `cover.aig` is made from a clone of the builder, so the graph is in memory twice while the miter is built and twice in the result.
+
+## The run in frontend mode
+
+`sc_equiv::run::run_frontend` takes a `FrontendJob` (the slang AST JSON of gold, the hash of its bundle, the Word IR text of the implementation, the top, clock, resets, optional Liberty files, the run directory, the budget, simulation rounds, search depth, x-rate limit and seed) and returns a `Report` (diagnostics, verdict, stats). The steps:
+
+1. The Liberty files, if any, are read with the `sc-io` reader and become one `CellLib` that both mappings get. Gold is mapped from the AST and verified; the implementation is read from the Word IR text and verified. A refusal of any of these is `EQV0005` with its reasons; nothing is searched.
+2. The miter and the cover model are built and written to `equiv/cert/model.aig` and `equiv/cover/cover.aig`. No output bit is `EQV0012`.
+3. Name pairs and simulation give candidate lemmas; induction keeps the inductive ones.
+4. Only if the lemmas prove every bad: the witness is written to `equiv/cert/witness.aig` and the pinned certifaiger runs through the `Runner`; its log is `equiv/cert/checker.log`. A rejection is `EQV0006` and an internal error. Only an accepted check of the full `model.aig` proves a bit.
+5. Otherwise bounded model checking runs on the bads (they share one unrolling). Each trace is written to `equiv/cex/b<i>.witness`, replayed on the model, and only then counts as a difference; the same trace is written as a waveform `b<i>.vcd` with the inputs, the gold and impl register bits and the bad. A trace that fails the replay is `EQV0007`.
+6. The same search on `cover.aig`: a replayed trace in `equiv/cover/c<i>.witness` covers the target. A target without a trace is checked by induction on the cover model; if it is proved unreachable the bit is vacuous, else it is open. The x rate comes from simulation of the cover model.
+7. `equiv/verdict.json` (no times, no memory, no paths: the same bytes at any job count), `equiv/stats.json` (times, peak memory, SAT calls, load average) and `equiv/report.txt`. The verdict holds the hashes of the inputs, the models and the certifaiger binary.
+
+The status is `equivalent` only if an accepted certificate covers the full model and every cover target has a replayed trace. The searches are single threaded, so the job count does not change the result; wall time only decides where a search stops. A certificate check that fails for a reason of the tool (not found, stopped, cancelled) leaves the bits undecided; a rejection, an unrecognised output or an exit the script does not document is an internal error. Clocked procedural blocks of gold are not mapped yet, so a run with a clock needs a gold design without them.
 
 ## Pages, in reading order
 

@@ -1,0 +1,106 @@
+//! Helpers of the run tests: recorded gold ASTs, Word IR texts and a fake certifaiger.
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code"
+)]
+
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sc_equiv::budget::Budget;
+use sc_equiv::model::seq::ClockSpec;
+use sc_equiv::run::FrontendJob;
+use sc_equiv::runner::{ProcessResult, Tool, ToolIdentity};
+use sc_equiv::testing::FakeRunner;
+
+pub fn ast(name: &str) -> Vec<u8> {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sc-equiv-rtl/tests/ast")
+        .join(format!("{name}.json"));
+    std::fs::read(p).unwrap()
+}
+
+pub const MUX: &str = "sc.word 1\nmodule \"run_mux\" {\n  %0 = input \"c\" : i1\n  \
+    %1 = input \"a\" : i2\n  %2 = input \"b\" : i2\n  %3 = mux %0, %1, %2 : i2\n  \
+    output \"y\" %3\n}\n";
+pub const MUX_SWAPPED: &str = "sc.word 1\nmodule \"run_mux\" {\n  %0 = input \"c\" : i1\n  \
+    %1 = input \"a\" : i2\n  %2 = input \"b\" : i2\n  %3 = mux %0, %2, %1 : i2\n  \
+    output \"y\" %3\n}\n";
+pub const IFX: &str = "sc.word 1\nmodule \"run_ifx\" {\n  %0 = input \"a\" : i1\n  \
+    %1 = input \"b\" : i1\n  output \"y\" %0\n}\n";
+pub const VAC: &str = "sc.word 1\nmodule \"run_vac\" {\n  %0 = input \"a\" : i1\n  \
+    output \"y\" %0\n}\n";
+pub const EMPTY: &str = "sc.word 1\nmodule \"read_empty\" {\n}\n";
+
+pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
+    let word = dir.join("impl.wir");
+    std::fs::write(&word, text).unwrap();
+    FrontendJob {
+        ast_json: ast(gold),
+        bundle_hash: "bundle-hash".to_owned(),
+        word_text: word,
+        top: gold.to_owned(),
+        clock: ClockSpec::None,
+        resets: vec![],
+        liberty: vec![],
+        run_dir: dir.to_owned(),
+        budget: Budget {
+            time: Duration::from_secs(120),
+            memory_bytes: 1 << 30,
+            conflicts: None,
+            jobs: NonZeroUsize::new(1).unwrap(),
+        },
+        sim_rounds: 4,
+        bmc_depth: 4,
+        x_rate_limit: (1, 2),
+        seed: 7,
+    }
+}
+
+pub fn certifaiger_result(name: &str) -> ProcessResult {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-cert/tests/fixtures");
+    let read = |ext: &str| std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
+    ProcessResult {
+        exit: Some(
+            String::from_utf8(read("exit"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap(),
+        ),
+        stdout: read("stdout"),
+        stderr: read("stderr"),
+        truncated: false,
+        wall: Duration::ZERO,
+        peak_rss_bytes: None,
+        stopped: None,
+    }
+}
+
+/// A runner whose certifaiger answers with the recorded output `name`.
+pub fn runner(dir: &Path, name: &str) -> FakeRunner {
+    let eq = dir.join("equiv/cert");
+    let abs = |p: PathBuf| std::path::absolute(p).unwrap();
+    FakeRunner::new()
+        .with_identity(
+            Tool::Certifaiger,
+            ToolIdentity {
+                path: PathBuf::from("/nix/store/x/bin/check"),
+                version: "10.4.0".to_owned(),
+                blake3: "00".repeat(32),
+            },
+        )
+        .with_run(
+            Tool::Certifaiger,
+            [abs(eq.join("model.aig")), abs(eq.join("witness.aig"))],
+            certifaiger_result(name),
+        )
+}
+
+/// A runner that must not be called.
+pub fn no_runner() -> FakeRunner {
+    FakeRunner::new()
+}

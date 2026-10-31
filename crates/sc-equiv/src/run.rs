@@ -1,1 +1,827 @@
-//! The run API: inputs, steps and outputs of one equivalence run.
+//! The run API: inputs, steps and outputs of one equivalence run in frontend mode.
+//!
+//! [`run_frontend`] reads the recorded slang AST of the gold design and the Word IR text of the
+//! implementation, maps both onto the model, builds the miter and the cover model and searches:
+//! name pairs and simulation give candidate lemmas, induction keeps the inductive ones. Only
+//! when the lemmas prove every bad does the run write the witness and ask the pinned
+//! certifaiger; only an accepted certificate for the full `model.aig` proves a bit. Otherwise
+//! bounded model checking looks for a counterexample for the bads that are not proved, and every
+//! trace is replayed on the model before it counts. The covers get the same treatment: a bit
+//! needs a checked cover trace, and a target without one is vacuous only if induction proves it
+//! unreachable.
+//!
+//! Nothing here decides: the search is untrusted, the certificate and the trace check decide.
+//! A bit is `Proved` only with `CertOutcome::Accepted`; a status of the run is `Equivalent`
+//! only if every bit is proved and covered (`Verdict::new`).
+//!
+//! # Cost
+//!
+//! Besides the mapping, the miter and the search, each of which states its own cost: one pass
+//! over the AIG to write each of `model.aig`, `cover.aig` and `witness.aig`; one restriction
+//! of the AIG to the unproved bads and one to the uncovered targets (`O(size)` each, not one per
+//! target, because the targets share an unrolling); sorting and de-duplicating the candidate
+//! lemmas, `O(n log n)`. The search crates are single threaded and deterministic, so the
+//! verdict does not depend on `Budget::jobs`; wall time only decides where a search stops.
+//!
+//! # Determinism
+//!
+//! `verdict.json` holds no time, no memory and no path. Everything that varies with the host
+//! (times, peak memory, the load average) goes to `stats.json`.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_aig::aig::Node;
+use sc_equiv_aig::{Aig, Form, Lit, NameTable, Side, Trace, eval, write_trace};
+use sc_equiv_model::cells::{CellLib, from_liberty};
+use sc_equiv_model::ir::{Level, Model};
+use sc_equiv_model::miter::{Miter, MiterSpec, build};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::seq::ClockSpec;
+use sc_equiv_model::verify::verify;
+use sc_equiv_search::SearchBudget;
+use sc_equiv_search::bmc::{BmcResult, covers};
+use sc_equiv_search::induct::induct;
+use sc_equiv_search::names::name_pairs;
+use sc_equiv_search::sim::{Candidate, candidates};
+use sc_equiv_search::witness::witness;
+use sc_equiv_search::xrate::x_rate;
+
+use crate::budget::{Budget, Meter};
+use crate::cert::check;
+use crate::codes::{EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015};
+use crate::outputs::{Layout, write_file};
+use crate::runner::{Limits, Runner, Tool, ToolIdentity};
+use crate::verdict::{
+    BitStatus, CoverStatus, OutputBit, Stats, Verdict, diagnostics as verdict_diagnostics,
+};
+
+/// The steps of each simulation round (candidate lemmas and the x rate).
+const SIM_STEPS: u32 = 16;
+
+/// The inputs of one run in frontend mode.
+#[derive(Debug, Clone)]
+pub struct FrontendJob {
+    /// The slang AST JSON of the gold design (the `--ast-json` output of the worker).
+    pub ast_json: Vec<u8>,
+    /// The hash of the recorded bundle the AST was made from, kept in `verdict.json`.
+    pub bundle_hash: String,
+    /// The Word IR text of the implementation.
+    pub word_text: PathBuf,
+    /// The top module, in both designs.
+    pub top: String,
+    /// The clock of the run.
+    pub clock: ClockSpec,
+    /// The reset ports and their active levels.
+    pub resets: Vec<(String, Level)>,
+    /// Liberty files, optional. Their cells go to both mappings.
+    pub liberty: Vec<PathBuf>,
+    /// The directory the files of the run are written below (`equiv/`).
+    pub run_dir: PathBuf,
+    /// The budget of the run.
+    pub budget: Budget,
+    /// The simulation rounds of the candidate lemmas and of the x rate.
+    pub sim_rounds: u32,
+    /// The bounded search depth for counterexamples and cover traces.
+    pub bmc_depth: u32,
+    /// The x rate above which a bit gets a hint, as numerator and denominator.
+    pub x_rate_limit: (u64, u64),
+    /// The seed of the random streams.
+    pub seed: u64,
+}
+
+/// The result of a run.
+#[derive(Debug, Clone)]
+pub struct Report {
+    /// The diagnostics of the run: refusals, the summary of the verdict, the hints and the
+    /// internal errors, in the order they arose.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The verdict.
+    pub verdict: Verdict,
+    /// The times and resources of the run.
+    pub stats: Stats,
+}
+
+/// Runs the frontend check with the exact rules.
+#[must_use]
+pub fn run_frontend(job: &FrontendJob, runner: &dyn Runner, meter: &dyn Meter) -> Report {
+    run_frontend_with_rules(job, runner, meter, &Rules::exact())
+}
+
+/// [`run_frontend`] with a given rule set. Only a test with the `mutation-controls` feature of
+/// `sc-equiv-model` can build rules other than the exact ones.
+#[must_use]
+pub fn run_frontend_with_rules(
+    job: &FrontendJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    rules: &Rules,
+) -> Report {
+    run(job, runner, meter, *rules, None)
+}
+
+/// [`run_frontend_with_rules`] where `corrupt` changes the text of every trace before the trace
+/// check reads it: a test of the check, which must refuse what it is given (`EQV0007`).
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn run_frontend_corrupting_traces(
+    job: &FrontendJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    rules: &Rules,
+    corrupt: fn(String) -> String,
+) -> Report {
+    run(job, runner, meter, *rules, Some(corrupt))
+}
+
+/// The wall clock, for the search limits and `stats.json`. Times never reach `verdict.json`.
+struct Clock(std::time::Instant);
+
+impl Clock {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the limits of the searches and stats.json are wall times; the verdict has none"
+    )]
+    fn start() -> Self {
+        Self(std::time::Instant::now())
+    }
+
+    fn ms(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+/// What the steps of a run leave for the verdict.
+#[derive(Default)]
+struct State {
+    diags: Vec<Diagnostic>,
+    internal_errors: u64,
+    refusals: u64,
+    bits: Vec<OutputBit>,
+    accepted: bool,
+    input_hashes: Vec<(String, String)>,
+    model_hashes: Vec<(String, String)>,
+    tools: Vec<ToolIdentity>,
+    times: Vec<(String, u64)>,
+    sat_calls: u64,
+}
+
+struct Ctx<'a> {
+    job: &'a FrontendJob,
+    runner: &'a dyn Runner,
+    meter: &'a dyn Meter,
+    rules: Rules,
+    layout: Layout,
+    clock: Clock,
+    corrupt: Option<fn(String) -> String>,
+}
+
+impl Ctx<'_> {
+    /// The time left of the run.
+    fn remaining(&self) -> Duration {
+        self.job
+            .budget
+            .time
+            .saturating_sub(Duration::from_millis(self.clock.ms()))
+    }
+
+    fn search_budget(&self) -> SearchBudget {
+        SearchBudget {
+            conflicts: self.job.budget.conflicts,
+            time: self.remaining(),
+            rounds: u32::MAX,
+        }
+    }
+}
+
+fn hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map_or_else(|| "?".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+fn run(
+    job: &FrontendJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    rules: Rules,
+    corrupt: Option<fn(String) -> String>,
+) -> Report {
+    let load_average = std::fs::read_to_string("/proc/loadavg")
+        .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    let cx = Ctx {
+        job,
+        runner,
+        meter,
+        rules,
+        layout: Layout::new(&job.run_dir),
+        clock: Clock::start(),
+        corrupt,
+    };
+    let mut st = State::default();
+    execute(&cx, &mut st);
+
+    let total = cx.clock.ms();
+    st.times.push(("total".to_owned(), total));
+    let verdict = Verdict::new(
+        std::mem::take(&mut st.bits),
+        st.internal_errors,
+        st.refusals,
+        !st.accepted,
+        std::mem::take(&mut st.input_hashes),
+        std::mem::take(&mut st.model_hashes),
+        std::mem::take(&mut st.tools),
+    );
+    // A refusal says so itself (`EQV0005` with its reasons); the summary of a verdict adds the
+    // hint for an empty set of bits only when nothing was refused.
+    let mut diagnostics = std::mem::take(&mut st.diags);
+    if st.refusals > 0 {
+        diagnostics.push(Diagnostic::new(EQV0005, "the run refused its input"));
+    } else {
+        diagnostics.extend(verdict_diagnostics(&verdict, job.x_rate_limit));
+    }
+    let stats = Stats {
+        times: st.times,
+        peak_rss_bytes: peak_rss(),
+        sat_calls: st.sat_calls,
+        load_average,
+    };
+    for (path, bytes) in [
+        (cx.layout.verdict(), verdict.to_canonical_json()),
+        (cx.layout.stats(), stats.to_json()),
+        (cx.layout.report(), report_text(&diagnostics, &verdict)),
+    ] {
+        if let Err(d) = write_file(&path, bytes.as_bytes()) {
+            diagnostics.push(d);
+        }
+    }
+    Report {
+        diagnostics,
+        verdict,
+        stats,
+    }
+}
+
+fn peak_rss() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = s.lines().find(|l| l.starts_with("VmHWM:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kb.checked_mul(1024)
+}
+
+fn report_text(diags: &[Diagnostic], verdict: &Verdict) -> String {
+    let mut out = String::new();
+    for d in diags {
+        out.push_str(d.code().as_str());
+        out.push_str(": ");
+        out.push_str(&d.message);
+        out.push('\n');
+    }
+    let c = verdict.counts();
+    let _ = writeln!(
+        out,
+        "status {}: {} outputs, {} proved, {} different, {} vacuous, {} undecided",
+        verdict.status().as_str(),
+        c.outputs,
+        c.proved,
+        c.different,
+        c.vacuous,
+        c.undecided
+    );
+    out
+}
+
+/// Marks the end of a phase in the times.
+fn lap(cx: &Ctx<'_>, st: &mut State, name: &str, since: u64) {
+    st.times
+        .push((name.to_owned(), cx.clock.ms().saturating_sub(since)));
+}
+
+fn refuse(st: &mut State, diags: Vec<Diagnostic>) {
+    st.refusals += u64::try_from(diags.len().max(1)).unwrap_or(u64::MAX);
+    st.diags.extend(diags);
+}
+
+fn read_input(st: &mut State, path: &Path) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            refuse(
+                st,
+                vec![Diagnostic::new(
+                    EQV0005,
+                    format!("cannot read {}: {e}", file_name(path)),
+                )],
+            );
+            None
+        }
+    }
+}
+
+/// The Liberty cells of the job, or `None` without a Liberty file.
+fn liberty(job: &FrontendJob, st: &mut State) -> Result<Option<CellLib>, ()> {
+    let mut merged: Option<sc_io::liberty::Library> = None;
+    for path in &job.liberty {
+        let bytes = read_input(st, path).ok_or(())?;
+        st.input_hashes
+            .push((format!("liberty:{}", file_name(path)), hash(&bytes)));
+        match sc_io::liberty::read(&bytes, &file_name(path)) {
+            Ok((lib, notes)) => {
+                st.diags.extend(notes);
+                match &mut merged {
+                    None => merged = Some(lib),
+                    // When a name repeats, the first cell counts (`CellLib`).
+                    Some(m) => m.cells.extend(lib.cells),
+                }
+            }
+            Err(ds) => {
+                refuse(st, ds);
+                return Err(());
+            }
+        }
+    }
+    let Some(lib) = merged else {
+        return Ok(None);
+    };
+    match from_liberty(&lib) {
+        Ok(cells) => Ok(Some(cells)),
+        Err(ds) => {
+            refuse(st, ds);
+            Err(())
+        }
+    }
+}
+
+/// Reads and maps both designs. `None` after a refusal (already recorded).
+fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
+    let job = cx.job;
+    st.input_hashes
+        .push(("ast".to_owned(), hash(&job.ast_json)));
+    st.input_hashes
+        .push(("bundle".to_owned(), job.bundle_hash.clone()));
+    let cells = liberty(job, st).ok()?;
+    let word = read_input(st, &job.word_text)?;
+    st.input_hashes.push(("word".to_owned(), hash(&word)));
+
+    let gold = match sc_equiv_rtl::json::read(&job.ast_json) {
+        Ok((ast, notes)) => {
+            st.diags.extend(notes);
+            sc_equiv_rtl::map::map(&ast, &job.top, cells.as_ref(), &cx.rules)
+                .and_then(|m| verify(&m).map(|()| m))
+        }
+        Err(ds) => Err(ds),
+    };
+    let gold = match gold {
+        Ok(m) => m,
+        Err(ds) => {
+            refuse(st, ds);
+            return None;
+        }
+    };
+
+    let text = String::from_utf8_lossy(&word);
+    let lib = cells.unwrap_or_default();
+    let imp = match sc_equiv_word::read_text(&text, &file_name(&job.word_text)) {
+        Ok((ir, notes)) => {
+            st.diags.extend(notes);
+            sc_equiv_word::to_model_with(&ir, &job.top, &lib).map(|v| {
+                let (m, notes) = v.into_parts();
+                st.diags.extend(notes);
+                m
+            })
+        }
+        Err(ds) => Err(ds),
+    };
+    match imp {
+        Ok(m) => Some((gold, m)),
+        Err(ds) => {
+            refuse(st, ds);
+            None
+        }
+    }
+}
+
+fn aig_bytes(aig: &Aig) -> Vec<u8> {
+    let mut out = Vec::new();
+    // A write into a vector fails only for a name with a line break or a graph too large for
+    // the format; the model builder makes neither.
+    if let Err(e) = sc_equiv_aig::write(aig, &mut out, Form::Binary) {
+        unreachable!("the miter graph is writable: {e}");
+    }
+    out
+}
+
+/// Writes one model file and records its hash. `false` after an error (recorded).
+fn put_model(st: &mut State, name: &str, path: &Path, aig: &Aig) -> bool {
+    let bytes = aig_bytes(aig);
+    st.model_hashes.push((name.to_owned(), hash(&bytes)));
+    match write_file(path, &bytes) {
+        Ok(()) => true,
+        Err(d) => {
+            st.internal_errors += 1;
+            st.diags.push(d);
+            false
+        }
+    }
+}
+
+/// The one call of the trace check: whether `trace` (the text of the witness file) drives the
+/// claimed bad property of the model file `model` to hold in its last step.
+fn check_trace(model: &[u8], trace: &str, claim: Claim) -> Result<(), String> {
+    use sc_equiv_aig::trace::{Claim as C, TraceVerdict, check_trace};
+    let claim = match claim {
+        Claim::Bad(i) => C::Bad(i),
+        Claim::Cover(i) => C::Cover(i),
+    };
+    match check_trace(model, trace, claim) {
+        Ok(TraceVerdict::Confirmed { .. }) => Ok(()),
+        Ok(TraceVerdict::NotReached) => {
+            Err("the property does not hold in the last step".to_owned())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The claim a trace makes about the file it is checked against.
+#[derive(Clone, Copy)]
+enum Claim {
+    /// Bad `i` of `model.aig` holds in the last step.
+    Bad(u32),
+    /// Target `i` of `cover.aig` holds in the last step.
+    Cover(u32),
+}
+
+/// A trace of the search, written, read back and replayed. `Some(text)` only for a trace that
+/// the check confirms; an unconfirmed one is `EQV0007` and an internal error.
+fn confirmed(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    model: &[u8],
+    trace: &Trace,
+    claim: Claim,
+    path: &Path,
+) -> Option<String> {
+    let (Claim::Bad(index) | Claim::Cover(index)) = claim;
+    let mut buf = Vec::new();
+    let text = match write_trace(trace, &[index as usize], &mut buf) {
+        Ok(()) => String::from_utf8_lossy(&buf).into_owned(),
+        Err(e) => unreachable!("a write into a vector: {e}"),
+    };
+    let text = cx.corrupt.map_or(text.clone(), |f| f(text));
+    let result = check_trace(model, &text, claim);
+    if let Err(d) = write_file(path, text.as_bytes()) {
+        st.internal_errors += 1;
+        st.diags.push(d);
+    }
+    match result {
+        Ok(()) => Some(text),
+        Err(why) => {
+            st.internal_errors += 1;
+            st.diags.push(Diagnostic::new(
+                EQV0007,
+                format!("the trace for {} was not confirmed: {why}", file_name(path)),
+            ));
+            None
+        }
+    }
+}
+
+/// The waveform of a counterexample: the inputs, the declared register bits of both sides and
+/// the bad.
+fn write_waveform(
+    st: &mut State,
+    model: &Aig,
+    names: &NameTable,
+    trace: &Trace,
+    bad: u32,
+    path: &Path,
+) {
+    let ev = eval(model, trace);
+    let mut signals: Vec<(String, Vec<Lit>)> = model
+        .inputs()
+        .map(|(n, v)| (format!("in.{n}"), vec![Lit::new(v, false)]))
+        .collect();
+    for (id, side, name) in names.iter() {
+        let Some(l) = model.latches().get(id.index()) else {
+            continue;
+        };
+        let prefix = if side == Side::Gold { "gold" } else { "impl" };
+        signals.push((format!("{prefix}.{name}"), vec![Lit::new(l.var, false)]));
+    }
+    if let Some((n, lit)) = model.bads().get(bad as usize) {
+        signals.push((format!("bad.{n}"), vec![*lit]));
+    }
+    let mut out = Vec::new();
+    let res = sc_equiv_aig::write_vcd(&ev, &signals, &mut out);
+    if let Err(e) = res {
+        st.diags.push(Diagnostic::new(
+            EQV0013,
+            format!("cannot make {}: {e}", file_name(path)),
+        ));
+    } else if let Err(d) = write_file(path, &out) {
+        st.diags.push(d);
+    }
+}
+
+/// `aig` with only the bads in `keep` (indices in increasing order), in that order. The inputs,
+/// latches and gates keep their variables, so literals of `aig` are literals of the result.
+/// Cost `O(size)`.
+fn restrict_bads(aig: &Aig, keep: &[u32]) -> Aig {
+    let names: Vec<&str> = aig.inputs().map(|(n, _)| n).collect();
+    let mut b = Aig::builder();
+    let mut ids = Vec::with_capacity(aig.latches().len());
+    for var in 1..=aig.num_vars() {
+        match aig.node(var) {
+            Some(Node::Input(k)) => {
+                b.input(names.get(k).copied().unwrap_or(""));
+            }
+            Some(Node::Latch(id)) => {
+                let l = &aig.latches()[id.index()];
+                ids.push(b.latch(l.name.clone(), l.init));
+            }
+            Some(Node::And(x, y)) => {
+                b.and(x, y);
+            }
+            None => {}
+        }
+    }
+    for (id, l) in ids.iter().zip(aig.latches()) {
+        b.set_next(*id, l.next);
+    }
+    for (n, lit) in aig.outputs() {
+        b.output(n.clone(), *lit);
+    }
+    for &k in keep {
+        if let Some((n, lit)) = aig.bads().get(k as usize) {
+            b.bad(n.clone(), *lit);
+        }
+    }
+    match b.finish() {
+        Ok(a) => a,
+        Err(e) => unreachable!("a copy of a valid graph: {e}"),
+    }
+}
+
+fn spend(cx: &Ctx<'_>, st: &mut State, units: u64) -> bool {
+    match cx.meter.charge(units) {
+        Ok(()) => true,
+        Err(d) => {
+            st.diags.push(d);
+            false
+        }
+    }
+}
+
+/// Whether the certificate check failed in a way that is a defect of the run, not a missing
+/// tool or a stop.
+fn is_defect(d: &Diagnostic) -> bool {
+    let c = d.code();
+    !(*c == EQV0008 || *c == EQV0010 || *c == EQV0015)
+}
+
+fn execute(cx: &Ctx<'_>, st: &mut State) {
+    let job = cx.job;
+    let t = cx.clock.ms();
+    let Some((gold, imp)) = load(cx, st) else {
+        return;
+    };
+    lap(cx, st, "read", t);
+
+    let t = cx.clock.ms();
+    let spec = MiterSpec {
+        clock: job.clock.clone(),
+        resets: job.resets.clone(),
+    };
+    let m = match build(&gold, &imp, &spec, &cx.rules) {
+        Ok(m) => m,
+        Err(ds) => {
+            refuse(st, ds);
+            return;
+        }
+    };
+    lap(cx, st, "miter", t);
+    // No output bit: nothing to prove. The verdict is `Refused` with `EQV0012`.
+    if m.outputs.is_empty() {
+        return;
+    }
+    let size = u64::try_from(m.model.num_ands() + m.model.latches().len() + 1).unwrap_or(u64::MAX);
+    if !put_model(st, "model.aig", &cx.layout.model(), &m.model)
+        || !put_model(st, "cover.aig", &cx.layout.cover(), &m.cover)
+    {
+        st.bits = bits(&m, &[], &[], &[], &[]);
+        return;
+    }
+    let n = m.outputs.len();
+    let mut proved = false;
+    let mut different: Vec<bool> = vec![false; n];
+    let mut cover: Vec<CoverStatus> = vec![CoverStatus::Open; n];
+    let rates = x_rate(&m.cover, job.sim_rounds, SIM_STEPS, job.seed);
+
+    if spend(cx, st, size) {
+        proved = prove(cx, st, &m);
+        if !proved {
+            different = counterexamples(cx, st, &m);
+        }
+        cover = covered(cx, st, &m);
+    }
+    st.accepted = proved;
+    st.bits = bits(&m, &rates, &different, &cover, &[proved]);
+}
+
+/// The candidate lemmas of the search, sorted and without repeats.
+fn lemma_candidates(job: &FrontendJob, m: &Miter) -> Vec<Candidate> {
+    let mut c = name_pairs(&m.model, &m.names);
+    c.extend(candidates(
+        &m.model,
+        &m.rails,
+        job.sim_rounds,
+        SIM_STEPS,
+        job.seed,
+    ));
+    c.sort_unstable();
+    c.dedup();
+    c
+}
+
+/// Steps 3 and 4: the lemmas, and if they prove every bad, the witness and the certificate.
+/// `true` only for an accepted certificate of the full model.
+fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> bool {
+    let t = cx.clock.ms();
+    let first = m.first.unwrap_or(Lit::FALSE);
+    let cands = lemma_candidates(cx.job, m);
+    let ind = induct(&m.model, &m.rails, first, cands, &cx.search_budget());
+    st.sat_calls += u64::from(ind.rounds);
+    lap(cx, st, "induct", t);
+    let bads = m.model.bads().len();
+    if ind.stopped.is_some() || bads == 0 || ind.proves.len() != bads {
+        return false;
+    }
+
+    let t = cx.clock.ms();
+    let w = match witness(&m.model, &ind.lemmas, &m.rails, first, &ind.proves) {
+        Ok(w) => w,
+        Err(e) => {
+            st.internal_errors += 1;
+            st.diags.push(Diagnostic::new(
+                EQV0006,
+                format!("no witness for proved bads: {e:?}"),
+            ));
+            return false;
+        }
+    };
+    if !put_model(st, "witness.aig", &cx.layout.witness(), &w) {
+        return false;
+    }
+    let tool = match cx.runner.identify(Tool::Certifaiger) {
+        Ok(t) => t,
+        Err(d) => {
+            st.diags.push(d);
+            return false;
+        }
+    };
+    st.tools.push(tool);
+    let limits = Limits {
+        time: cx.remaining(),
+        memory_bytes: cx.job.budget.memory_bytes,
+    };
+    let res = check(
+        cx.runner,
+        &cx.layout.model(),
+        &cx.layout.witness(),
+        &cx.layout.checker_log(),
+        &limits,
+    );
+    lap(cx, st, "cert", t);
+    match res {
+        Ok(_) => true,
+        Err(d) => {
+            if is_defect(&d) {
+                st.internal_errors += 1;
+            }
+            st.diags.push(d);
+            false
+        }
+    }
+}
+
+/// Step 5: bounded search for the bads, all of which are unproved. Every trace is checked on
+/// `model.aig`. The flags say which bad has a confirmed counterexample.
+fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<bool> {
+    let t = cx.clock.ms();
+    let n = m.model.bads().len();
+    let mut found = vec![false; n];
+    let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
+    let results = covers(&m.model, cx.job.bmc_depth, &cx.search_budget());
+    st.sat_calls += 1;
+    for (target, r) in results {
+        if let BmcResult::Trace(trace) = r {
+            let claim = Claim::Bad(target);
+            if confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target)).is_some() {
+                found[target as usize] = true;
+                write_waveform(
+                    st,
+                    &m.model,
+                    &m.names,
+                    &trace,
+                    target,
+                    &cx.layout.cex_vcd(target),
+                );
+            }
+        }
+    }
+    lap(cx, st, "bmc", t);
+    found
+}
+
+/// Step 6: a checked trace for each cover target, or a proof that it is unreachable.
+fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
+    let t = cx.clock.ms();
+    let n = m.cover.bads().len();
+    let mut out = vec![CoverStatus::Open; n];
+    let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
+    let results = covers(&m.cover, cx.job.bmc_depth, &cx.search_budget());
+    st.sat_calls += 1;
+    let mut open = Vec::new();
+    for (target, r) in results {
+        let ok = match r {
+            BmcResult::Trace(trace) => confirmed(
+                cx,
+                st,
+                &bytes,
+                &trace,
+                Claim::Cover(target),
+                &cx.layout.cover_trace(target),
+            )
+            .is_some(),
+            BmcResult::NoneUpTo(_) | BmcResult::Stopped(_) => false,
+        };
+        if ok {
+            out[target as usize] = CoverStatus::Covered;
+        } else {
+            open.push(target);
+        }
+    }
+    if !open.is_empty() {
+        // One induction over all open targets: a target that survives the fixed point is
+        // proved by an inductive set of its own (the largest inductive set contains it).
+        let sub = restrict_bads(&m.cover, &open);
+        let first = m.first.unwrap_or(Lit::FALSE);
+        let ind = induct(
+            &sub,
+            &m.rails,
+            first,
+            lemma_candidates(cx.job, m),
+            &cx.search_budget(),
+        );
+        st.sat_calls += u64::from(ind.rounds);
+        if ind.stopped.is_none() {
+            for k in ind.proves {
+                if let Some(&target) = open.get(k as usize) {
+                    out[target as usize] = CoverStatus::Unreachable;
+                }
+            }
+        }
+    }
+    lap(cx, st, "cover", t);
+    out
+}
+
+/// The output bits of the miter with what the steps found. `proved` is `[true]` for an accepted
+/// certificate; the other slices are empty when their step did not run.
+fn bits(
+    m: &Miter,
+    rates: &[(u64, u64)],
+    different: &[bool],
+    cover: &[CoverStatus],
+    proved: &[bool],
+) -> Vec<OutputBit> {
+    let proved = proved.first().copied().unwrap_or(false);
+    m.outputs
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let (x_steps, sim_steps) = rates.get(i).copied().unwrap_or((0, 0));
+            let status = if different.get(i).copied().unwrap_or(false) {
+                BitStatus::Different
+            } else if proved {
+                BitStatus::Proved
+            } else {
+                BitStatus::Undecided
+            };
+            OutputBit {
+                port: o.port.clone(),
+                bit: o.bit.clone(),
+                status,
+                cover: cover.get(i).copied().unwrap_or(CoverStatus::Open),
+                x_steps,
+                sim_steps,
+            }
+        })
+        .collect()
+}
