@@ -236,6 +236,15 @@ constexpr std::string_view kSlotKey = "\"conversionKind\": ";
 // for values that the serializer asks for later, and an expression that has a value writes it),
 // so the first pass, whose text is the output, runs before it. The attributes live in `store`,
 // which must outlive the serialization. An attribute the design has on the expression stays.
+//
+// The walk can miss a conversion: the serializer writes expressions from members that the
+// visitor of slang does not follow (the port connections, the enum values, the generate loops and
+// conditions and the fields of struct types are handled below), and any construct whose members
+// are added to slang later is a gap until a handler is added. A miss is not guessed: the second
+// pass finds the conversion without a marker, `writeAstJson` fails with the source position, and
+// the worker empties the output file and exits with 3. Known gap: a struct with a field that has
+// an initial value, when the struct is only the default of a type parameter (the probe
+// `conversions` of `cargo xtask frontend check` keeps it).
 class ConversionMarker
     : public slang::ast::ASTVisitor<ConversionMarker, slang::ast::VisitFlags::AllGood |
                                                           slang::ast::VisitFlags::Bad> {
@@ -269,6 +278,8 @@ public:
     void handle(const T& symbol) {
         visitDefault(symbol);
         if constexpr (std::is_base_of_v<slang::ast::ValueSymbol, T>) visitType(symbol.getType());
+        if constexpr (std::is_same_v<slang::ast::TypeAliasType, T>)
+            visitType(symbol.targetType.getType());
     }
 
     // The scope of a struct or union type holds its fields, whose initial values the serializer
@@ -510,8 +521,10 @@ private:
 // - A type is written in full once. slang writes the type of every symbol and expression in
 //   full at each use (a scalar, a packed array, a net type). The first use stays; a later use
 //   (an object that is the value of a type member and whose `addr` was written before) is a
-//   reference: an object with the `name`, `kind` and `addr` of the type and nothing else. The
-//   reader finds the type by `addr`, the same way it does for a type written again in full.
+//   reference: an object with the `name`, `kind`, `source_file`, `source_line`,
+//   `source_column` and `addr` of the type and nothing else. The reader finds the type by `addr`,
+//   the same way it does for a type written again in full; it takes a repeated `addr` only with
+//   the same position, which an anonymous struct or union and a user net type have.
 // - The indentation is left out; the text keeps a line for each member and bracket.
 // - The end file of a source range (`source_file_end`) is left out when it is the start file
 //   (`source_file_start`), which it is but for a range that crosses files. Lines and columns,
@@ -683,17 +696,18 @@ private:
         head_.clear();
     }
 
-    // The reference that stands for a type written before: its name, kind and addr. `close` is
+    // The reference that stands for a type written before: its name, kind, source position
+    // (`source_file`, `source_line`, `source_column`, which an anonymous type and a user net type
+    // have; the reader takes a repeated `addr` only with the same position) and addr. `close` is
     // the line that ends the object it replaces.
     void stub(const std::string& close) {
         emit(open_);
-        for (std::string_view key : {"\"name\": ", "\"kind\": "}) {
-            for (auto& l : head_) {
-                if (startsWith(std::string_view(l).substr(indent_ + 2), key)) {
-                    emit(std::string(withoutComma(l)) + ",");
-                    break;
-                }
-            }
+        for (auto& l : head_) {
+            std::string_view member = std::string_view(l).substr(indent_ + 2);
+            if (startsWith(member, "\"name\": ") || startsWith(member, "\"kind\": ") ||
+                startsWith(member, "\"source_file\": ") || startsWith(member, "\"source_line\": ") ||
+                startsWith(member, "\"source_column\": "))
+                emit(std::string(withoutComma(l)) + ",");
         }
         emit(std::string(withoutComma(addrLine_)));
         emit(close);

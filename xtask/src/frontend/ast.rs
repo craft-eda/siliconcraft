@@ -469,6 +469,14 @@ const NESTED_RUNS: usize = 8;
 /// The format of `OWN_FORMAT`.
 const OWN_FORMAT_LINE: &str = "acme,begin_off,end_on";
 
+/// A cast: the worker writes its kind over a slot of the first pass.
+const CAST: &str =
+    "module m (input logic [3:0] a, output logic [7:0] y);\n  assign y = 8'(a);\nendmodule\n";
+/// A conversion that the walk of the worker does not reach: the initial value of a field of a
+/// struct that is only the default of a type parameter (`ConversionMarker` in `astjson.cpp`).
+const CONVERSION_OUT_OF_REACH: &str =
+    "module m #(parameter type T = struct { logic [7:0] f = 4'd5; });\nendmodule\n";
+
 /// The digits in front of each occurrence of `tail` in `text` (`<digits><tail>`).
 fn link_prefixes(text: &str, tail: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -554,6 +562,44 @@ fn probe_nested(worker: &Worker) -> Result<Vec<String>> {
     Ok(failures)
 }
 
+/// The probe `conversions`: a cast gets its kind written over the slot of the first pass, and a
+/// conversion that the walk misses is an error that leaves no output (the file is emptied: a
+/// consumer must not read a slot that was not filled).
+fn probe_conversions(worker: &Worker) -> Result<Vec<String>> {
+    let mut failures = Vec::new();
+    let run = worker.ast_json(probe_bundle(CAST).as_bytes())?;
+    let text = String::from_utf8_lossy(&run.json);
+    if run.exit != 0 || !text.contains("\"conversionKind\": \"Explicit\"") {
+        failures.push(format!(
+            "probe `conversions`: the cast has no `Explicit` kind (exit {}): {}",
+            run.exit,
+            run.stderr.trim()
+        ));
+    }
+    if text.contains("\"conversionKind\": \"0") {
+        failures.push("probe `conversions`: a slot of the first pass is not filled".into());
+    }
+    let run = worker.ast_json(probe_bundle(CONVERSION_OUT_OF_REACH).as_bytes())?;
+    if run.exit != EXIT_ERRORS
+        || !run
+            .stderr
+            .contains("conversion expressions were serialized without their conversion kind")
+    {
+        failures.push(format!(
+            "probe `conversions`: a conversion out of reach ended with {}, not the error: {}",
+            run.exit,
+            run.stderr.trim()
+        ));
+    }
+    if !run.json.is_empty() {
+        failures.push(format!(
+            "probe `conversions`: the output holds {} bytes after the error, not none",
+            run.json.len()
+        ));
+    }
+    Ok(failures)
+}
+
 /// The failures of the settings probes.
 pub(super) fn probes(worker: &Worker) -> Result<Vec<String>> {
     let mut failures = Vec::new();
@@ -614,6 +660,7 @@ pub(super) fn probes(worker: &Worker) -> Result<Vec<String>> {
     }
     failures.extend(probe_data(worker)?);
     failures.extend(probe_nested(worker)?);
+    failures.extend(probe_conversions(worker)?);
     // The formats of the bundle are the ones that the lexer skips and that the note counts: a
     // format of the bundle that the worker does not know is a region, one that the bundle lacks
     // is not.

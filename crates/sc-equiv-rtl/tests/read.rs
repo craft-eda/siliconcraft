@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_rtl::ast::{Ast, Value};
+use sc_equiv_rtl::ast::{Ast, Node, Value};
 use sc_equiv_rtl::codes::{EQV0101, EQV0102, EQV0104, EQV0105, EQV0106, EQV0107, EQV0108};
 use sc_equiv_rtl::json::{MAX_DEPTH, read};
 
@@ -540,60 +540,138 @@ fn deep_lists_inside_a_node_are_eqv0106_and_the_rest_dumps_on_a_small_stack() {
     drop(copy);
 }
 
-/// The `isSigned` of the nodes of a kind, in node order.
-fn signs(ast: &Ast, kind: &str) -> Vec<bool> {
-    ast.nodes()
+/// The type node of the variable `name`, through a link when the type is a typedef or an enum.
+fn type_of<'a>(ast: &'a Ast, name: &str) -> &'a Node {
+    let var = ast
+        .nodes()
         .iter()
-        .filter(|n| n.kind == kind)
-        .filter_map(|n| match n.get("isSigned") {
-            Some(Value::Bool(b)) => Some(*b),
-            _ => None,
-        })
-        .collect()
+        .find(|n| n.kind == "Variable" && n.name == name)
+        .unwrap_or_else(|| panic!("no variable {name}"));
+    match var.get("type") {
+        Some(Value::Node(id)) => ast.node(*id).unwrap(),
+        Some(Value::Link(l)) => ast.node(ast.target(l).unwrap()).unwrap(),
+        other => panic!("{name}: type {other:?}"),
+    }
 }
 
+/// One line per declaration of `tests/rtl/read_types.sv`: the variable, the kind of its type
+/// and the sign that IEEE 1800-2023 gives it (6.11.1: `int`, `shortint`, `longint`, `byte` and
+/// `integer` are signed and `bit`, `logic` and `reg` vectors are not, unless `signed` or
+/// `unsigned` says otherwise; 7.2.1 and 7.3.1: a packed struct or union is unsigned unless
+/// `signed`; 6.19.4: an enum has the sign of its base type, `int` if there is none; a typedef
+/// has the sign of its type).
+const SIGNS: &[(&str, &str, bool)] = &[
+    ("v_int", "PredefinedIntegerType", true),
+    ("v_uint", "PredefinedIntegerType", false),
+    ("v_byte", "PredefinedIntegerType", true),
+    ("v_ubyte", "PredefinedIntegerType", false),
+    ("v_short", "PredefinedIntegerType", true),
+    ("v_ushort", "PredefinedIntegerType", false),
+    ("v_long", "PredefinedIntegerType", true),
+    ("v_ulong", "PredefinedIntegerType", false),
+    ("v_integer", "PredefinedIntegerType", true),
+    ("v_uinteger", "PredefinedIntegerType", false),
+    ("v_bit", "PackedArrayType", false),
+    ("v_sbit", "PackedArrayType", true),
+    ("v_logic", "PackedArrayType", false),
+    ("v_slogic", "PackedArrayType", true),
+    ("v_pa", "PackedArrayType", false),
+    ("v_spa", "PackedArrayType", true),
+    ("v_ps", "PackedStructType", false),
+    ("v_pss", "PackedStructType", true),
+    ("v_pu", "PackedUnionType", false),
+    ("v_psu", "PackedUnionType", true),
+    ("v_enum", "EnumType", true),
+    ("v_enum_u", "EnumType", false),
+    ("v_enum_l", "EnumType", false),
+    ("v_enum_ls", "EnumType", true),
+    ("v_t_int", "TypeAlias", true),
+    ("v_t_uint", "TypeAlias", false),
+    ("v_t_logic", "TypeAlias", false),
+    ("v_t_slogic", "TypeAlias", true),
+    ("v_t_ps", "TypeAlias", false),
+    ("v_t_pss", "TypeAlias", true),
+    ("v_t_enum_u", "TypeAlias", false),
+    ("v_t_enum_ls", "TypeAlias", true),
+];
+
 #[test]
-fn the_sign_of_an_integral_type_is_written() {
-    let (a, _) = load("read_conv");
-    // `int` and `int unsigned` print alike in slang's own output; each node has its sign (two
-    // declarations of `int unsigned` are two nodes).
-    let mut ints = signs(&a, "PredefinedIntegerType");
-    ints.sort_unstable();
-    ints.dedup();
-    assert_eq!(ints, [false, true]);
-    // A packed struct is signed only if it says so (IEEE 1800-2023 7.2.1).
-    let mut structs = signs(&a, "PackedStructType");
-    structs.sort_unstable();
-    structs.dedup();
-    assert_eq!(structs, [false, true]);
-    // No integral type of these kinds is without the member.
-    for kind in ["PredefinedIntegerType", "PackedStructType"] {
-        let all = a.nodes().iter().filter(|n| n.kind == kind).count();
-        assert_eq!(signs(&a, kind).len(), all, "{kind}");
+fn the_sign_of_every_declared_integral_type_is_written() {
+    let (a, _) = load("read_types");
+    for (name, kind, signed) in SIGNS {
+        let t = type_of(&a, name);
+        assert_eq!(t.kind, *kind, "{name}");
+        assert_eq!(
+            t.get("isSigned"),
+            Some(&Value::Bool(*signed)),
+            "{name}: {} {}",
+            t.kind,
+            t.name
+        );
     }
 }
 
 #[test]
-fn the_kind_of_a_conversion_is_written() {
+fn a_type_used_twice_and_a_user_net_type_read_with_their_position() {
+    let (a, _) = load("read_types");
+    // The anonymous packed struct of `v_ps` is the type of `v_ps` where it is declared and again
+    // in the assignments; it is one node, at the line of its declaration.
+    let structs = a
+        .nodes()
+        .iter()
+        .filter(|n| {
+            n.kind == "PackedStructType"
+                && n.name.is_empty()
+                && n.span.is_some_and(|s| s.line == 20)
+        })
+        .count();
+    assert_eq!(structs, 1);
+    let unions = a
+        .nodes()
+        .iter()
+        .filter(|n| n.kind == "PackedUnionType" && n.span.is_some_and(|s| s.line == 22))
+        .count();
+    assert_eq!(unions, 1);
+    // Both nets have the one user net type.
+    let net = |name: &str| {
+        a.nodes()
+            .iter()
+            .find(|n| n.kind == "Net" && n.name == name)
+            .and_then(|n| n.get("netType"))
+            .cloned()
+    };
+    assert!(net("n1").is_some());
+    assert_eq!(net("n1"), net("n2"));
+}
+
+#[test]
+fn the_kind_of_every_conversion_is_written() {
     let (a, _) = load("read_conv");
-    let kinds: Vec<&str> = a
+    let mut found: Vec<(u32, String)> = a
         .nodes()
         .iter()
         .filter(|n| n.kind == "Conversion")
-        .map(|n| match n.get("conversionKind") {
-            Some(Value::Str(s)) => s.as_str(),
-            other => panic!("a conversion without its kind: {other:?}"),
+        .map(|n| {
+            let kind = match n.get("conversionKind") {
+                Some(Value::Str(s)) => s.clone(),
+                other => panic!("a conversion without its kind: {other:?}"),
+            };
+            (n.span.expect("a conversion has a position").line, kind)
         })
         .collect();
-    // The casts `8'(a)`, `s_t'(..)` and `u_t'(..)` are explicit, `e = c` is implicit.
-    assert_eq!(
-        kinds.iter().filter(|k| **k == "Explicit").count(),
-        3,
-        "{kinds:?}"
-    );
-    assert!(kinds.contains(&"Implicit"), "{kinds:?}");
-    assert!(kinds.iter().all(|k| matches!(
-        *k,
-        "Implicit" | "Propagated" | "StreamingConcat" | "Explicit" | "BitstreamCast"
-    )));
+    found.sort();
+    // `tests/rtl/read_conv.sv`, one statement to a line: `w = a` widens by an implicit
+    // conversion (11.8.2), the two operands of `a + b` are propagated to the width of the
+    // context (11.6.1), `8'(a)` is a cast (6.24.1), `{<<4{c}}` is a streaming concatenation
+    // (11.4.14) and `w64_t'(arr)` casts an unpacked array to a packed type (6.24.3).
+    let want = [
+        (15, "Implicit"),
+        (16, "Propagated"),
+        (16, "Propagated"),
+        (17, "Explicit"),
+        (18, "StreamingConcat"),
+        (19, "BitstreamCast"),
+    ];
+    let want: Vec<(u32, String)> = want.iter().map(|(l, k)| (*l, (*k).to_owned())).collect();
+    assert_eq!(found, want);
 }

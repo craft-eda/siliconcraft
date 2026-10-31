@@ -50,17 +50,14 @@ fn link_target(ast: &Ast, v: &Value) -> NodeId {
     }
 }
 
-/// What the worker with `isSigned` and `conversionKind` would add to a recorded file.
+/// What is left of the members `isSigned` and `conversionKind` of a recorded file. The worker
+/// writes both; a test that needs a file without them takes them out.
 #[derive(Clone, Default)]
 struct Aug {
-    /// `isSigned` on predefined integer types (signed, `time` unsigned) and packed aggregates.
+    /// Keep `isSigned` on predefined integer types and packed aggregates.
     signs: bool,
-    /// `conversionKind` on every conversion: propagated if it has the range of its operand.
+    /// Keep `conversionKind` on every conversion.
     kinds: bool,
-    /// Ports whose predefined type is unsigned (`int unsigned u`).
-    unsigned_ports: Vec<&'static str>,
-    /// Packed structs are signed.
-    signed_structs: bool,
 }
 
 impl Aug {
@@ -68,84 +65,50 @@ impl Aug {
         Aug {
             signs: true,
             kinds: true,
-            unsigned_ports: vec!["u"],
-            signed_structs: true,
         }
     }
 }
 
 type J = serde_json::Value;
 
-fn range_of(o: &serde_json::Map<String, J>) -> Vec<J> {
-    [
-        "source_file_start",
-        "source_line_start",
-        "source_line_end",
-        "source_column_start",
-        "source_column_end",
-    ]
-    .iter()
-    .map(|k| o.get(*k).cloned().unwrap_or(J::Null))
-    .collect()
-}
-
-fn unsigned_addrs(v: &J, ports: &[&str], out: &mut Vec<u64>) {
+fn strip_walk(v: &mut J, aug: &Aug) {
     match v {
         J::Object(o) => {
-            if o.get("kind") == Some(&J::from("Port"))
-                && ports.iter().any(|p| o.get("name") == Some(&J::from(*p)))
-                && let Some(a) = o
-                    .get("type")
-                    .and_then(|t| t.get("addr"))
-                    .and_then(J::as_u64)
-            {
-                out.push(a);
+            match o.get("kind").and_then(J::as_str) {
+                Some("PredefinedIntegerType" | "PackedStructType" | "PackedUnionType")
+                    if !aug.signs =>
+                {
+                    o.remove("isSigned");
+                }
+                Some("Conversion") if !aug.kinds => {
+                    o.remove("conversionKind");
+                }
+                _ => {}
             }
-            o.values().for_each(|x| unsigned_addrs(x, ports, out));
+            o.values_mut().for_each(|x| strip_walk(x, aug));
         }
-        J::Array(a) => a.iter().for_each(|x| unsigned_addrs(x, ports, out)),
+        J::Array(a) => a.iter_mut().for_each(|x| strip_walk(x, aug)),
         _ => {}
     }
 }
 
-fn augment_walk(v: &mut J, aug: &Aug, unsigned: &[u64]) {
+/// The first node of a kind and name, as written in full.
+fn first_node(v: &J, kind: &str, name: &str) -> Option<J> {
     match v {
         J::Object(o) => {
-            match o.get("kind").and_then(J::as_str) {
-                Some("PredefinedIntegerType") if aug.signs => {
-                    let addr = o.get("addr").and_then(J::as_u64).unwrap_or(0);
-                    let signed =
-                        o.get("name") != Some(&J::from("time")) && !unsigned.contains(&addr);
-                    o.insert("isSigned".into(), J::Bool(signed));
-                }
-                Some("PackedStructType") if aug.signs => {
-                    o.insert("isSigned".into(), J::Bool(aug.signed_structs));
-                }
-                Some("PackedUnionType") if aug.signs => {
-                    o.insert("isSigned".into(), J::Bool(false));
-                }
-                Some("Conversion") if aug.kinds => {
-                    let same = o
-                        .get("operand")
-                        .and_then(J::as_object)
-                        .is_some_and(|op| range_of(op) == range_of(o));
-                    let kind = if same { "Propagated" } else { "Explicit" };
-                    o.insert("conversionKind".into(), J::from(kind));
-                }
-                _ => {}
+            if o.get("kind") == Some(&J::from(kind)) && o.get("name") == Some(&J::from(name)) {
+                return Some(v.clone());
             }
-            o.values_mut().for_each(|x| augment_walk(x, aug, unsigned));
+            o.values().find_map(|x| first_node(x, kind, name))
         }
-        J::Array(a) => a.iter_mut().for_each(|x| augment_walk(x, aug, unsigned)),
-        _ => {}
+        J::Array(a) => a.iter().find_map(|x| first_node(x, kind, name)),
+        _ => None,
     }
 }
 
 fn augmented(name: &str, aug: &Aug) -> Vec<u8> {
     let mut v: J = serde_json::from_slice(&fixture(name)).unwrap();
-    let mut unsigned = Vec::new();
-    unsigned_addrs(&v, &aug.unsigned_ports, &mut unsigned);
-    augment_walk(&mut v, aug, &unsigned);
+    strip_walk(&mut v, aug);
     serde_json::to_vec(&v).unwrap()
 }
 
@@ -923,7 +886,6 @@ fn missing_sign_members_are_eqv0117() {
     let aug = Aug {
         signs: false,
         kinds: true,
-        ..Aug::default()
     };
     let h = run_with("expr_signed", &aug);
     let d = h.err("o_uw");
@@ -960,7 +922,6 @@ fn a_widening_sign_change_without_conversion_kind_is_eqv0118() {
     let aug = Aug {
         signs: true,
         kinds: false,
-        ..Aug::default()
     };
     let h = run_with("expr_sign", &aug);
     for out in ["o_mix", "o_cast"] {
@@ -1068,8 +1029,9 @@ fn the_depth_cap_fits_the_default_test_stack_and_has_its_own_code() {
 #[test]
 fn a_broken_sizing_invariant_is_eqv0139() {
     let mut v: J = serde_json::from_slice(&augmented("expr_ops", &Aug::full())).unwrap();
+    let v_copy = v.clone();
     let a = assignment_of(&mut v, "o_add").unwrap();
-    let elem = a["right"]["type"]["elementType"].clone();
+    let elem = first_node(&v_copy, "ScalarType", "logic").unwrap();
     a["right"]["type"] = serde_json::json!({
         "name": "", "kind": "PackedArrayType", "elementType": elem, "range": "[3:0]"
     });

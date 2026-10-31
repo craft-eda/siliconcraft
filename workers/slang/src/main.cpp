@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <fcntl.h>
+#include <unistd.h>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -273,6 +275,14 @@ int run(const std::string& requestPath, const std::string& outPath, bool astJson
         std::cerr << "cannot create " << outPath << "\n";
         return kExitInvalid;
     }
+    // A second descriptor of the same file, for `ftruncate`: a file opened before the sandbox
+    // keeps the right to be truncated, a file opened after it is denied. Only `--ast-json`
+    // truncates, when it has to leave no output.
+    int truncateFd = astJson ? ::open(outPath.c_str(), O_WRONLY | O_CLOEXEC) : -1;
+    if (astJson && truncateFd < 0) {
+        std::cerr << "cannot open " << outPath << " again\n";
+        return kExitInvalid;
+    }
     std::string bytes;
     if (!readFile(requestPath, bytes)) {
         std::cerr << "cannot read " << requestPath << "\n";
@@ -523,8 +533,15 @@ int run(const std::string& requestPath, const std::string& outPath, bool astJson
         }
         std::string astProblem;
         if (!sc::writeAstJson(compilation, outFile, astProblem)) {
+            // The text may hold slots that were not filled, or a type name that is not
+            // renumbered: no consumer may read it.
             std::cerr << "error: " << astProblem << "\n";
             errors++;
+            outFile.flush();
+            if (ftruncate(truncateFd, 0) != 0) {
+                std::cerr << "cannot empty " << outPath << "\n";
+                return kExitInternal;
+            }
         }
         outFile.flush();
         if (!outFile) {
