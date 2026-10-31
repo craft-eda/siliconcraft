@@ -215,7 +215,7 @@ fn builtin(name: &str, args: &[String]) -> Result<Line, LineError> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use sc_app::{BuildId, Registry};
     use serde_json::json;

@@ -9,11 +9,11 @@
 //! The line parser, the completer and the engine know nothing about the terminal; `term.rs`
 //! is the only file that uses reedline.
 
-mod catalog;
-mod complete;
+pub(crate) mod catalog;
+pub(crate) mod complete;
 mod engine;
 mod lex;
-mod line;
+pub(crate) mod line;
 #[cfg(test)]
 mod props;
 mod signals;
