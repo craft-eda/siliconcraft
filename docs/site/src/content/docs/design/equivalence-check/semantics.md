@@ -54,6 +54,18 @@ The model has one clock and one edge, or none. One step is one cycle.
 - A clock or gated clock read as data is refused with `EQV0316`; a register on another clock or edge with `EQV0317`; a clock through logic with `EQV0318`.
 - The z analysis is exact for the nets of three-state drivers. When a constant with a z bit reaches logic, the top inputs and the outputs of library cells may be z (an over-approximation); the stored value of a register never is.
 
+## Initial values and ignored constructs
+
+The rules follow the frontend this check compares against; where they differ from IEEE 1800-2023 they are named deviations.
+
+- The initial value of a variable that becomes a register is ignored (a deviation from 6.8 and 10.5). A four-state register starts at x, a two-state register at 0 (Table 6-7, p. 107); a two-state value never carries a gold x.
+- A variable that nothing drives reads its initial value (6.8). A bit of a variable that no driver covers reads the same bit of the initial value. Without an initial value, a four-state variable reads x and a two-state variable 0 (Table 6-7).
+- The members of an unpacked struct that have initial values (7.2.2) give the variable its value where nothing drives it; a member without one reads the default of its type.
+- A net that nothing drives reads x, as an undriven net (not z): it has no drive, and the comparison sees the missing drive.
+- A static variable of a function or task with an initial value is refused (`EQV0137`); the value at the first call and the order of calls are not part of the model.
+- `initial` and `final` blocks are ignored with the note `EQV0128`, assertions with `EQV0129`, and the delay of a continuous assignment with `EQV0130`. The body of an ignored block is not mapped, so a construct in it is never refused.
+- A system task call as a statement of mapped code (`$display`, `$fopen`, `$finish` and the like) is ignored with the note `EQV0136`; its arguments are not mapped. A system function whose value is used is no task: it is mapped as an expression or refused.
+
 ## Deviations from IEEE 1800 simulation
 
 | Construct | IEEE 1800 simulation | The model | Reason |
@@ -68,6 +80,7 @@ The model has one clock and one edge, or none. One step is one cycle.
 | `===` and `!==` | Compare x and z as values: x matches x, z matches z. | `==` and `!=`. | A run-time value is never a real x. |
 | x on a clock | A possible edge. | Not representable: the clock is not data, and one clock with one edge steps the model. | One-clock mode. |
 | Register not reset | Starts at x. | Gold starts at x, the implementation at a free value. | Refinement: the implementation may choose. |
+| Initial value of a register | The register starts at the initial value (6.8). | Ignored: a four-state register starts at x, a two-state register at 0. | The frontend drops it; a netlist has no initial value. |
 | Implementation x | A four-state value. | A free value. | The implementation side is two-valued. |
 | x in an asynchronous reset | The output follows the simulated if. | The output is a conditional on the reset; the stored value merges the reset value with the next value. | The if rule above. |
 

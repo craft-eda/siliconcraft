@@ -116,8 +116,8 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("SystemSubroutine", "bit width of a type or expression; the constant slang evaluated, 20.6.2"; "$bits");
     Supported("SystemSubroutine", "ceiling of the base 2 logarithm of a constant; the constant slang evaluated, 20.8.1"; "$clog2");
     Supported("SystemSubroutine", "array query functions of a fixed type; the constant slang evaluated, 20.7"; "$size", "$high", "$low", "$left", "$right");
-    Supported("SymbolKind", "a type: width, sign and state come from it"; "ScalarType", "PredefinedIntegerType", "PackedArrayType", "EnumType", "TypeAlias", "PackedStructType", "PackedUnionType");
-    Supported("SymbolKind", "a member of a packed struct or union, by its offset"; "Field");
+    Supported("SymbolKind", "a type: width, sign and state come from it"; "ScalarType", "PredefinedIntegerType", "PackedArrayType", "EnumType", "TypeAlias", "PackedStructType", "PackedUnionType", "UnpackedStructType");
+    Supported("SymbolKind", "a member of a struct or union, by its offset"; "Field");
     Supported("SymbolKind", "a parameter, by its value"; "Parameter");
     Supported("SymbolKind", "a named constant of an enum type, by its value, 6.19"; "EnumValue");
     Supported("SymbolKind", "a type the model cannot hold, refused with EQV0111"; "FloatingType", "StringType", "QueueType", "DynamicArrayType", "AssociativeArrayType");
@@ -282,6 +282,8 @@ pub struct ExprCtx<'a> {
     /// For each signal, the index in `module.nodes` of the node [`ExprCtx::emit`] made for it
     /// (`u32::MAX`: none), for [`ExprCtx::fold`].
     producer: Vec<u32>,
+    /// The notes of the mapping so far: ignored blocks, assertions, delays and system tasks.
+    pub notes: Vec<Diagnostic>,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -305,6 +307,7 @@ impl<'a> ExprCtx<'a> {
             consts: BTreeMap::new(),
             unroll_cap: crate::map::proc_loop::UNROLL_CAP,
             producer: vec![u32::MAX; module_sigs],
+            notes: Vec::new(),
         }
     }
 
@@ -519,7 +522,9 @@ impl<'a> ExprCtx<'a> {
                 TypeInfo::vector(base.width, base.signed, base.four_state)
             }
             "TypeAlias" => self.type_ref(n, "target", depth + 1)?,
-            "PackedStructType" | "PackedUnionType" => self.aggregate(n, depth)?,
+            "PackedStructType" | "PackedUnionType" | "UnpackedStructType" => {
+                self.aggregate(n, depth)?
+            }
             "FloatingType"
             | "StringType"
             | "QueueType"
@@ -568,7 +573,8 @@ impl<'a> ExprCtx<'a> {
         if width == 0 {
             return Err(malformed(n, "members"));
         }
-        Ok(TypeInfo::vector(width, type_sign(n)?, four))
+        let signed = n.kind != "UnpackedStructType" && type_sign(n)?;
+        Ok(TypeInfo::vector(width, signed, four))
     }
 
     // ---- constants ----

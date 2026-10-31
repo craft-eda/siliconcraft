@@ -75,5 +75,22 @@ pub fn map_with(
     rules: &Rules,
     opts: &MapOptions,
 ) -> Result<Model, Vec<Diagnostic>> {
+    hier::map_design(ast, top, cells, *rules, *opts).map(|(model, _)| model)
+}
+
+/// As [`map_with`], and the notes of the mapping too: the blocks, assertions, delays and system
+/// tasks it ignored (`EQV0128`, `EQV0129`, `EQV0130`, `EQV0136`), one note for each construct, in
+/// the order of the bodies and of the source.
+///
+/// # Errors
+///
+/// As [`map_with`].
+pub fn map_noted(
+    ast: &Ast,
+    top: &str,
+    cells: Option<&CellLib>,
+    rules: &Rules,
+    opts: &MapOptions,
+) -> Result<(Model, Vec<Diagnostic>), Vec<Diagnostic>> {
     hier::map_design(ast, top, cells, *rules, *opts)
 }

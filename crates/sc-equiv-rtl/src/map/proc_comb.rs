@@ -62,7 +62,7 @@ use crate::codes::{EQV0101, EQV0104, EQV0122, EQV0139, EQV0147, EQV0151, EQV0152
 use crate::map::constant::truth;
 use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
 use crate::map::hier::BodyMap;
-use crate::map::{proc_ff, stream};
+use crate::map::{init, proc_ff, stream};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -566,7 +566,18 @@ impl Lower<'_, '_> {
                     None => Ok(()),
                 }
             }
-            "ExpressionStatement" => self.expr_stmt(child(ast, n, "expr")?),
+            "ExpressionStatement" => {
+                let e = child(ast, n, "expr")?;
+                if init::is_system_task_call(e) {
+                    init::note_system_task(self.ctx, e);
+                    return Ok(());
+                }
+                self.expr_stmt(e)
+            }
+            "ImmediateAssertion" | "ConcurrentAssertion" => {
+                init::note_assertion(self.ctx, n);
+                Ok(())
+            }
             "Conditional" => self.conditional(n),
             "Case" => self.case(n),
             "ForLoop" | "WhileLoop" | "DoWhileLoop" | "RepeatLoop" | "ForeachLoop" => {

@@ -238,6 +238,9 @@ struct Sym {
     /// plain pieces, and the overlapping bits are resolved (6.6.1).
     multi: Vec<(u32, Piece)>,
     joined: bool,
+    /// The value of a variable no driver covers: its initial value (IEEE 1800-2023 6.8, 7.2.2),
+    /// else the default of Table 6-7.
+    init: Option<Bits4>,
 }
 
 /// An item of the declaration walk, mapped once all bodies are declared.
@@ -431,14 +434,33 @@ impl<'a> BodyMap<'a> {
     /// 0, so the comparison sees the missing drive, IEEE 1800-2023 6.6.1), a
     /// four-state variable holds x and a two-state variable holds 0 (Table 6-7, p. 107).
     /// Pushes it on `parts` and returns whether it is defined.
-    fn gap(&mut self, parts: &mut Vec<SigId>, net: bool, four: bool, width: u32) -> R<bool> {
-        if net {
-            parts.push(self.floating(width)?);
+    fn gap(&mut self, parts: &mut Vec<SigId>, gap: Gap<'_>) -> R<bool> {
+        if gap.net {
+            parts.push(self.floating(gap.width)?);
             return Ok(false);
         }
-        let fill = if four { Bit4::X } else { Bit4::Zero };
-        parts.push(self.ctx.constant(Bits4::repeat(fill, width))?);
-        Ok(!four)
+        if let Some(init) = gap.init {
+            let lo = gap.lo as usize;
+            let bits = init.bits()[lo..lo + gap.width as usize].to_vec();
+            let known = bits.iter().all(|b| matches!(b, Bit4::Zero | Bit4::One));
+            parts.push(self.ctx.constant(Bits4::new(bits))?);
+            return Ok(known);
+        }
+        let fill = if gap.four { Bit4::X } else { Bit4::Zero };
+        parts.push(self.ctx.constant(Bits4::repeat(fill, gap.width))?);
+        Ok(!gap.four)
+    }
+
+    /// Sets the value a variable reads where no driver covers it (see [`Sym::init`]).
+    pub(crate) fn set_initial(&mut self, symbol: NodeId, value: Bits4) {
+        if let Some(sym) = self.syms.get_mut(&symbol) {
+            sym.init = Some(value);
+        }
+    }
+
+    /// Whether `symbol` is a variable the mapping declared, and its width.
+    pub(crate) fn variable_width(&self, symbol: NodeId) -> Option<u32> {
+        self.syms.get(&symbol).filter(|s| !s.net).map(|s| s.width)
     }
 
     /// A net of `width` bits with no driver: `Op::Undriven` (value x, known drive 0, not a z
@@ -464,9 +486,10 @@ impl<'a> BodyMap<'a> {
         }
         sym.joined = true;
         let (sig, width, net, four) = (sym.sig, sym.width, sym.net, sym.four_state);
+        let init = sym.init.take();
         let mut all: Vec<(u32, Piece)> = sym.pieces.iter().map(|(k, p)| (*k, *p)).collect();
         all.extend(std::mem::take(&mut sym.multi));
-        let (mut parts, defined) = self.segments(&mut all, width, net, four)?;
+        let (mut parts, defined) = self.segments(&mut all, width, net, four, init.as_ref())?;
         parts.reverse();
         self.ctx.module.nodes.push(ModelNode {
             op: Op::Concat,
@@ -489,6 +512,7 @@ impl<'a> BodyMap<'a> {
         width: u32,
         net: bool,
         four: bool,
+        init: Option<&Bits4>,
     ) -> R<(Vec<SigId>, bool)> {
         all.sort_by_key(|(lo, _)| *lo);
         let mut bounds: BTreeSet<u32> = BTreeSet::from([0, width]);
@@ -524,7 +548,18 @@ impl<'a> BodyMap<'a> {
                 });
             }
             match ops.as_slice() {
-                [] => defined &= self.gap(&mut parts, net, four, seg)?,
+                [] => {
+                    defined &= self.gap(
+                        &mut parts,
+                        Gap {
+                            net,
+                            four,
+                            lo: s,
+                            width: seg,
+                            init,
+                        },
+                    )?;
+                }
                 [only] => {
                     parts.push(*only);
                     defined &= all[active[0]].1.defined;
@@ -543,6 +578,18 @@ impl<'a> BodyMap<'a> {
         }
         Ok((parts, defined))
     }
+}
+
+/// What a gap in the drivers of a symbol reads.
+#[derive(Clone, Copy)]
+struct Gap<'a> {
+    net: bool,
+    four: bool,
+    /// The first bit of the gap and its width.
+    lo: u32,
+    width: u32,
+    /// The initial value of the whole symbol.
+    init: Option<&'a Bits4>,
 }
 
 /// A port of a body.
@@ -718,6 +765,7 @@ fn declare_scope<'a>(
                     return Err(unsupported(a, "a continuous assignment of another form"));
                 }
                 tristate::refuse_strength(m)?;
+                init::note_delay(&mut bm.ctx, m);
                 bm.raw.push((Raw::Assign(*aid), String::new()));
             }
             "Instance" => {
@@ -975,16 +1023,19 @@ fn declare_signal(
             pieces: BTreeMap::new(),
             multi: Vec::new(),
             joined: false,
+            init: None,
         },
     );
-    if let Some(Value::Node(init_id)) = m.get("initializer") {
-        if net {
-            bm.raw.push((Raw::NetInit(id, *init_id), String::new()));
-        } else if !matches!(m.get("lifetime"), Some(Value::Str(l)) if l == "Automatic") {
-            // An automatic variable is initialised each time its block runs, which is an
-            // assignment of the statements (the loop rules map a `for` variable that way).
-            bm.raw.push((Raw::VarInit(id), String::new()));
-        }
+    let initial = matches!(m.get("initializer"), Some(Value::Node(_)));
+    if let (true, Some(Value::Node(init_id))) = (net, m.get("initializer")) {
+        bm.raw.push((Raw::NetInit(id, *init_id), String::new()));
+    } else if !net
+        && (initial || init::has_member_defaults(&bm.ctx, m))
+        && !matches!(m.get("lifetime"), Some(Value::Str(l)) if l == "Automatic")
+    {
+        // An automatic variable is initialised each time its block runs, which is an
+        // assignment of the statements (the loop rules map a `for` variable that way).
+        bm.raw.push((Raw::VarInit(id), String::new()));
     }
     Ok(())
 }
@@ -1315,6 +1366,16 @@ fn map_body(
         match r.0 {
             Raw::Proc(id) => {
                 let n = ast.node(id).map_err(one)?;
+                // The bodies of initial and final blocks and the assertions are ignored, so
+                // they are never read.
+                if init::is_ignored_block(n) {
+                    init::map_block(bm, n)?;
+                    continue;
+                }
+                if init::is_assertion_block(ast, n)? {
+                    init::map_assertion_block(bm, n)?;
+                    continue;
+                }
                 tristate::refuse_procedural_z(&mut bm.ctx, n)?;
                 match n.get("procedureKind") {
                     Some(Value::Str(k))
@@ -1327,21 +1388,19 @@ fn map_body(
                     Some(Value::Str(k)) if k == "Always" || k == "AlwaysFF" => {
                         proc_ff::map_block(bm, n)?;
                     }
-                    Some(Value::Str(k)) if k == "Initial" || k == "Final" => {
-                        init::map_block(bm, n)?;
-                    }
                     _ => return Err(malformed(n, "procedureKind")),
                 }
             }
             Raw::Sub(id) => {
                 let n = ast.node(id).map_err(one)?;
+                init::refuse_static_initialiser(ast, n)?;
                 tristate::refuse_procedural_z(&mut bm.ctx, n)?;
                 subprog::map_subroutine(bm, n)?;
             }
             Raw::Cell(id) => {
                 cells::map_cell_inst(bm, ast.node(id).map_err(one)?, &r.1, cells)?;
             }
-            Raw::VarInit(id) => init::map_variable_init(bm, ast.node(id).map_err(one)?)?,
+            Raw::VarInit(id) => init::map_variable_init(bm, id, ast.node(id).map_err(one)?)?,
             Raw::Assign(_) | Raw::NetInit(..) | Raw::Inst(..) => {}
         }
     }
@@ -1453,7 +1512,7 @@ pub(crate) fn map_design(
     cells: Option<&CellLib>,
     rules: Rules,
     opts: MapOptions,
-) -> R<Model> {
+) -> R<(Model, Vec<Diagnostic>)> {
     let mut top_body = None;
     for id in ast.root_members() {
         let n = ast.node(id).map_err(one)?;
@@ -1492,11 +1551,13 @@ pub(crate) fn map_design(
         (0..n).filter(|i| parents[*i] == 0).map(Reverse).collect();
     let mut modules: Vec<Option<Module>> = (0..n).map(|_| None).collect();
     let mut mapped = 0usize;
+    let mut notes = Vec::new();
     while let Some(Reverse(i)) = ready.pop() {
         let Some(mut bm) = d.bms[i].take() else {
             continue;
         };
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
+        notes.append(&mut bm.ctx.notes);
         let mut module = bm.ctx.module;
         module.ports = d.infos[i]
             .ports
@@ -1522,10 +1583,13 @@ pub(crate) fn map_design(
             "a module body instantiates itself",
         )));
     }
-    Ok(Model {
-        modules: modules.into_iter().flatten().collect(),
-        top: ModuleId(0),
-    })
+    Ok((
+        Model {
+            modules: modules.into_iter().flatten().collect(),
+            top: ModuleId(0),
+        },
+        notes,
+    ))
 }
 
 #[cfg(test)]
@@ -1552,6 +1616,7 @@ mod tests {
                 pieces: BTreeMap::new(),
                 multi: Vec::new(),
                 joined: false,
+                init: None,
             },
         );
         bm.join(id).unwrap();

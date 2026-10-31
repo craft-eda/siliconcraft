@@ -1,0 +1,161 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "init_sysfunc",
+"kind": "Instance",
+"source_file": "init_sysfunc.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "init_sysfunc",
+"kind": "InstanceBody",
+"source_file": "init_sysfunc.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "y",
+"kind": "Port",
+"source_file": "init_sysfunc.sv",
+"source_line": 2,
+"source_column": 42,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[31:0]"
+},
+"direction": "Out",
+"internalSymbol": "8 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "init_sysfunc.sv",
+"source_line": 2,
+"source_column": 42,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "init_sysfunc.sv",
+"source_line": 3,
+"source_column": 3,
+"addr": 9,
+"procedureKind": "AlwaysComb",
+"body": {
+"source_file_start": "init_sysfunc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 15,
+"source_column_end": 28,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "init_sysfunc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 15,
+"source_column_end": 27,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "init_sysfunc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 y"
+},
+"right": {
+"source_file_start": "init_sysfunc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 19,
+"source_column_end": 27,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"operand": {
+"source_file_start": "init_sysfunc.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 19,
+"source_column_end": 27,
+"kind": "Call",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 10,
+"isSigned": false
+},
+"subroutine": "$urandom"
+}
+},
+"isNonBlocking": false
+}
+}
+}
+],
+"definition": "11 init_sysfunc"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "init_sysfunc",
+"kind": "Definition",
+"source_file": "init_sysfunc.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 11,
+"defaultNetType": "12 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}
