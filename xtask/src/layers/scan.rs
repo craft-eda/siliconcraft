@@ -423,7 +423,7 @@ impl Finder<'_> {
             let was_rooted = std::mem::take(&mut rooted);
             let pending = include.take();
             let cur = input.cursor();
-            if self.descend(input, in_attr || was_attr, pending)? {
+            if self.descend(input, in_attr || was_attr, pending.as_ref())? {
                 continue;
             }
             if let Some((p, rest)) = cur.punct() {
@@ -520,14 +520,14 @@ impl Finder<'_> {
         &mut self,
         input: &ParseBuffer,
         in_attr: bool,
-        include: Option<(usize, String)>,
+        include: Option<&(usize, String)>,
     ) -> syn::Result<bool> {
         let cur = input.cursor();
         macro_rules! into {
             ($mac:ident) => {{
                 let content;
                 syn::$mac!(content in input);
-                if let Some((at, name)) = &include {
+                if let Some((at, name)) = include {
                     self.include_call(*at, name, &content);
                 }
                 let attr = in_attr;
