@@ -8,7 +8,7 @@
 //! Diagnostics come from the record only, so each is printed once. Every collection is
 //! capped, so a long or hostile input cannot grow memory without bound.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::event::{Event, EventBody, StepStatus};
@@ -27,6 +27,12 @@ pub const MAX_PHASES: usize = 200;
 pub const MAX_METRICS: usize = 1_000;
 /// The iteration rows kept in the live area.
 pub const MAX_ITERS: usize = 8;
+/// The most metrics in one iteration row.
+pub const MAX_ITER_VALUES: usize = 64;
+/// The deepest phase path kept; deeper paths are cut to this depth.
+pub const MAX_PHASE_DEPTH: usize = 8;
+/// The most ended steps remembered, so a late live event cannot restart one.
+pub const MAX_ENDED: usize = 10_000;
 
 /// A row for the scrollback.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +114,8 @@ pub struct RunningStep {
     pub iterations: VecDeque<IterRow>,
     /// The latest job progress, if any.
     pub progress: Option<Progress>,
+    /// Phase rows not kept because [`MAX_PHASES`] was reached.
+    pub phases_dropped: u64,
 }
 
 /// The line under the live area.
@@ -144,7 +152,10 @@ struct StepState {
 /// The view model. See the module documentation.
 pub struct View {
     meta: BTreeMap<String, Meta>,
-    history: Vec<HistoryItem>,
+    history: VecDeque<HistoryItem>,
+    rows_dropped: u64,
+    ended: BTreeSet<String>,
+    ended_order: VecDeque<String>,
     held: Vec<(String, Box<Diagnostic>)>,
     diags_dropped: u64,
     running: Option<RunningStep>,
@@ -179,7 +190,10 @@ impl View {
             .collect();
         View {
             meta,
-            history: Vec::new(),
+            history: VecDeque::new(),
+            rows_dropped: 0,
+            ended: BTreeSet::new(),
+            ended_order: VecDeque::new(),
             held: Vec::new(),
             diags_dropped: 0,
             running: None,
@@ -191,7 +205,7 @@ impl View {
 
     /// Adds the header row.
     pub fn header(&mut self, build: &str, run_dir: &str, threads: u32) {
-        self.history.push(HistoryItem::Header {
+        self.push_row(HistoryItem::Header {
             build: clip(build),
             run_dir: clip(run_dir),
             threads,
@@ -236,19 +250,25 @@ impl View {
             }
             LiveEvent::Metric(m) => {
                 let Some((s, st)) = &mut self.cur else { return };
-                if *s != clip(&m.step) {
+                let step = clip(&m.step);
+                if *s != step || self.ended.contains(&step) {
                     return;
                 }
                 let name = clip(&m.name);
-                if st.metrics.len() < MAX_METRICS || st.metrics.contains_key(&name) {
+                let listed = self
+                    .meta
+                    .get(&st.command)
+                    .is_some_and(|mt| mt.summary.contains(&name));
+                if st.metrics.len() < MAX_METRICS || listed || st.metrics.contains_key(&name) {
                     st.metrics.insert(name.clone(), m.value);
                 }
                 if let (Some(iter), Some(r)) = (m.iter, &mut self.running) {
                     match r.iterations.back_mut() {
                         Some(row) if row.iter == iter => {
-                            match row.values.iter_mut().find(|(n, _)| *n == name) {
-                                Some(v) => v.1 = m.value,
-                                None => row.values.push((name, m.value)),
+                            if let Some(v) = row.values.iter_mut().find(|(n, _)| *n == name) {
+                                v.1 = m.value;
+                            } else if row.values.len() < MAX_ITER_VALUES {
+                                row.values.push((name, m.value));
                             }
                         }
                         _ => {
@@ -278,14 +298,40 @@ impl View {
 
     /// Adds a line the user typed to the history.
     pub fn typed(&mut self, line: &str) {
-        if self.history.len() < MAX_PENDING {
-            self.history.push(HistoryItem::Typed(clip(line)));
+        self.push_row(HistoryItem::Typed(clip(line)));
+    }
+
+    /// Moves the held diagnostics of steps that never ended into the history, oldest
+    /// first. Call it when a run is aborted.
+    pub fn flush_held(&mut self) {
+        for (_, d) in std::mem::take(&mut self.held) {
+            if self.history.len() < MAX_PENDING {
+                self.history.push_back(HistoryItem::Diag(d));
+            } else {
+                self.diags_dropped += 1;
+            }
         }
+    }
+
+    /// Adds a row. At the cap the oldest row goes and is counted, so the newest stay.
+    fn push_row(&mut self, item: HistoryItem) {
+        if self.history.len() >= MAX_PENDING {
+            self.history.pop_front();
+            self.rows_dropped += 1;
+        }
+        self.history.push_back(item);
+    }
+
+    /// Rows (headers, results, typed lines) dropped from the history because
+    /// [`MAX_PENDING`] rows were waiting. The oldest go first.
+    #[must_use]
+    pub fn rows_dropped(&self) -> u64 {
+        self.rows_dropped
     }
 
     /// Takes the rows for the scrollback, oldest first.
     pub fn take_history(&mut self) -> Vec<HistoryItem> {
-        std::mem::take(&mut self.history)
+        std::mem::take(&mut self.history).into()
     }
 
     /// The step that runs now.
@@ -315,7 +361,7 @@ impl View {
 
     fn begin(&mut self, step: &str, command: &str, t_ms: u64) {
         let step = clip(step);
-        if self.running.as_ref().is_some_and(|r| r.step == step) {
+        if self.ended.contains(&step) || self.running.as_ref().is_some_and(|r| r.step == step) {
             return;
         }
         let command = clip(command);
@@ -351,17 +397,22 @@ impl View {
             phases,
             iterations: VecDeque::new(),
             progress: None,
+            phases_dropped: 0,
         });
         self.refresh_status(t_ms);
     }
 
     fn phase(&mut self, path: &[String], begin: bool, t_ms: u64) {
         let Some(r) = &mut self.running else { return };
-        let path: Vec<String> = path.iter().map(|p| clip(p)).collect();
+        let path: Vec<String> = path.iter().take(MAX_PHASE_DEPTH).map(|p| clip(p)).collect();
+        if path.is_empty() {
+            return;
+        }
         let at = if let Some(i) = r.phases.iter().position(|p| p.path == path) {
             i
         } else {
             if r.phases.len() >= MAX_PHASES {
+                r.phases_dropped += 1;
                 return;
             }
             // After the last row below the parent, else at the end.
@@ -398,6 +449,16 @@ impl View {
 
     fn end(&mut self, step: &str, status: StepStatus, t_ms: u64) {
         let step = clip(step);
+        if self.ended.contains(&step) {
+            return;
+        }
+        if self.ended.len() >= MAX_ENDED
+            && let Some(old) = self.ended_order.pop_front()
+        {
+            self.ended.remove(&old);
+        }
+        self.ended.insert(step.clone());
+        self.ended_order.push_back(step.clone());
         // A step that was never begun: a disabled one, or a record that starts late.
         if self.cur.as_ref().is_none_or(|(s, _)| *s != step) {
             self.count_step();
@@ -411,20 +472,18 @@ impl View {
         let summary = self.cur.as_ref().map(|(_, st)| self.summary_of(st));
         let summary = summary.unwrap_or_default();
         let elapsed_ms = began_ms.map(|b| t_ms.saturating_sub(b));
-        if self.history.len() < MAX_PENDING {
-            self.history.push(HistoryItem::StepResult {
-                step: step.clone(),
-                command,
-                status,
-                elapsed_ms,
-                summary: summary.clone(),
-            });
-        }
+        self.push_row(HistoryItem::StepResult {
+            step: step.clone(),
+            command,
+            status,
+            elapsed_ms,
+            summary: summary.clone(),
+        });
         for (s, d) in std::mem::take(&mut self.held) {
             if s != step {
                 self.held.push((s, d));
             } else if self.history.len() < MAX_PENDING {
-                self.history.push(HistoryItem::Diag(d));
+                self.history.push_back(HistoryItem::Diag(d));
             } else {
                 self.diags_dropped += 1;
             }
@@ -734,6 +793,92 @@ mod tests {
             "child follows parent"
         );
         assert_eq!(n[3], ("write".to_owned(), PhaseState::Pending));
+    }
+
+    #[test]
+    fn late_live_events_do_not_restart_an_ended_step() {
+        let mut v = view();
+        v.record(&begin("s1"), 0);
+        v.record(&end("s1"), 10);
+        v.take_history();
+        v.live(&lbegin("s1"), 20);
+        v.live(&phase("s1", &["init"], true), 21);
+        v.live(&metric("s1", Some(0), "hpwl", 99.0), 22);
+        assert!(v.running().is_none(), "an ended step stays ended");
+        assert_eq!(v.status().k, 1, "counted once");
+        assert!(v.status().values.is_empty(), "no late metric after the end");
+        assert_eq!(v.status().elapsed_ms, 10);
+        v.record(&end("s1"), 30);
+        assert!(v.take_history().is_empty(), "no second result");
+    }
+
+    #[test]
+    fn iteration_rows_and_metric_names_are_capped() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        for i in 0..(MAX_METRICS + 500) {
+            v.live(&metric("s1", Some(0), &format!("n{i}"), 1.0), 1);
+        }
+        let row = v.running().unwrap().iterations.back().unwrap();
+        assert_eq!(row.values.len(), MAX_ITER_VALUES);
+        // A listed summary metric is accepted after the cap.
+        v.live(&metric("s1", None, "hpwl", 5.0), 2);
+        assert_eq!(v.status().values, [("hpwl".to_owned(), 5.0)]);
+    }
+
+    #[test]
+    fn full_history_keeps_the_newest_rows_and_counts_the_rest() {
+        let mut v = view();
+        for i in 0..(MAX_PENDING + 7) {
+            v.typed(&format!("l{i}"));
+        }
+        v.record(&begin("s1"), 0);
+        v.record(&end("s1"), 1);
+        assert_eq!(v.rows_dropped(), 8);
+        let h = v.take_history();
+        assert_eq!(h.len(), MAX_PENDING);
+        assert!(
+            matches!(h.last(), Some(HistoryItem::StepResult { .. })),
+            "the result is kept"
+        );
+        assert!(matches!(&h[0], HistoryItem::Typed(t) if t == "l8"));
+    }
+
+    #[test]
+    fn phases_past_the_cap_are_counted_and_depth_is_cut() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        for i in 0..(MAX_PHASES + 5) {
+            v.live(&phase("s1", &[&format!("p{i}")], true), 1);
+        }
+        let r = v.running().unwrap();
+        assert_eq!(r.phases.len(), MAX_PHASES);
+        assert_eq!(
+            r.phases_dropped, 8,
+            "three listed phases exist, five more dropped"
+        );
+        let deep: Vec<&str> = vec!["d"; 30];
+        v.live(&phase("s1", &deep, true), 2);
+        assert!(
+            v.running()
+                .unwrap()
+                .phases
+                .iter()
+                .all(|p| p.path.len() <= MAX_PHASE_DEPTH)
+        );
+    }
+
+    #[test]
+    fn flush_held_moves_diagnostics_of_an_unfinished_step() {
+        let mut v = view();
+        v.record(&begin("s1"), 0);
+        v.record(&diag("s1", Diagnostic::new(API0001, "stuck")), 1);
+        assert!(v.take_history().is_empty(), "held until the step ends");
+        v.flush_held();
+        let h = v.take_history();
+        assert!(matches!(&h[..], [HistoryItem::Diag(d)] if d.message == "stuck"));
+        v.flush_held();
+        assert!(v.take_history().is_empty(), "flushed once");
     }
 
     #[test]
