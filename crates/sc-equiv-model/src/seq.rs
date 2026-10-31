@@ -469,7 +469,7 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
     let top = &m.modules[m.top.index()];
     flat.top_map = (0..top.sigs.len()).map(|i| SigId(rep[i])).collect();
     for p in &top.ports {
-        let entry = (p.name.to_string(), f(p.sig));
+        let entry = (p.name.key(), f(p.sig));
         match p.dir {
             Dir::In => flat.inputs.push(entry),
             Dir::Out => flat.outputs.push(entry),
@@ -623,7 +623,7 @@ pub fn clock_nets_with(
             let Some(p) = top
                 .ports
                 .iter()
-                .find(|p| p.dir == Dir::In && p.name.to_string() == *port)
+                .find(|p| p.dir == Dir::In && p.name.key() == *port)
             else {
                 return Err(vec![Diagnostic::new(
                     EQV0319,

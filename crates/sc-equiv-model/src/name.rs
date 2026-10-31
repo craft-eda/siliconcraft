@@ -299,6 +299,33 @@ impl DeclName {
         self.pieces.last().and_then(|p| width_of(&p.selectors))
     }
 
+    /// The key that pairs a port of the golden model with one of the implementation: the pieces
+    /// as written, with the trailing range selectors of the last piece dropped (an index selector, `a[0]`, stays). The implementation names a
+    /// packed port by its plain name (`d`), the golden model by its declared range (`d[3:0]`);
+    /// both have the key `d`, and the widths are compared apart.
+    #[must_use]
+    pub fn key(&self) -> String {
+        let mut out = String::new();
+        for (k, p) in self.pieces.iter().enumerate() {
+            if k > 0 {
+                out.push('.');
+            }
+            if k + 1 == self.pieces.len() {
+                let mut keep = p.selectors.len();
+                while keep > 0 && matches!(p.selectors[keep - 1], Selector::Range { .. }) {
+                    keep -= 1;
+                }
+                out.push_str(&p.prefix);
+                p.selectors[..keep]
+                    .iter()
+                    .for_each(|s| out.push_str(&s.to_string()));
+            } else {
+                out.push_str(&p.to_string());
+            }
+        }
+        out
+    }
+
     /// The absolute declared name of value bit `i` (bit 0 is the least significant), or `None`
     /// when `i` is not below [`DeclName::width`]. The last selector changes fastest and each
     /// range runs from its first to its second index; bit 0 is the last position of the item.

@@ -7,10 +7,11 @@
 //!
 //! # Inputs and step 0
 //!
-//! The top input ports are paired by the full text of the port name and the position of the
-//! value bit (bit 0 is the least significant); both sides read the same AIG input. A gold port
-//! declared with a range (`q[7:0]`) does not pair with an impl port `q`: the Word text uses plain
-//! names, so a ranged name is a known false refusal (`EQV0323`). The clock port is the step and
+//! The top input ports are paired by the key of the port name and the position of the
+//! value bit (bit 0 is the least significant); both sides read the same AIG input. The key of a
+//! port is its name without the selectors of the last piece (`DeclName::key`), so a gold port
+//! declared with a range (`q[7:0]`) pairs with an impl port `q`; the widths must be equal
+//! (`EQV0324`). The clock port is the step and
 //! is not an input. A reset port is forced to its active level in step 0 by the `first` latch
 //! (initial value 1, next state 0): the input the sides read is `first | in` (active high) or
 //! `!first & in` (active low), so the reset is active in step 0 and free after. Without a clock
@@ -146,7 +147,7 @@ fn ports_by_name(m: &Model, dir: Dir) -> BTreeMap<String, TopPort> {
         .filter(|(_, p)| p.dir == dir)
         .map(|(i, p)| {
             (
-                p.name.to_string(),
+                p.name.key(),
                 TopPort {
                     width: top.sigs[p.sig.index()].width,
                     port: i,
@@ -504,7 +505,7 @@ pub fn build(
     let levels: BTreeMap<&str, Level> = spec.resets.iter().map(|(n, l)| (n.as_str(), *l)).collect();
     for &pi in &paired.ins {
         let port = &gtop.ports[pi];
-        let name = port.name.to_string();
+        let name = port.name.key();
         let w = gtop.sigs[port.sig.index()].width;
         let level = levels.get(name.as_str()).copied();
         for i in 0..w {

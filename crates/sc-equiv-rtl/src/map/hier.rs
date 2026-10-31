@@ -18,8 +18,9 @@
 //!   (continuous assignments, net declaration assignments, the output connections of instances);
 //!   when the last driver of a symbol is mapped the pieces are joined by one concatenation node
 //!   whose result is the signal. A bit with two drivers is `EQV0112` (6.5, 10.3.2); a bit nobody
-//!   drives is x for a variable and z for a net (6.5, 6.6.1), and a z that reaches logic is
-//!   refused by the model.
+//!   drives is x for a four-state variable, 0 for a two-state one (Table 6-7, p. 107; defined),
+//!   and for a net an `Op::Tristate` that is never enabled, so the comparison sees the missing
+//!   drive (6.6.1); a z that reaches logic is refused by the model.
 //! - A reference by hierarchical name (`g[2].w`, `blk.t`, 23.6) into a generate or block scope
 //!   of the same body is the signal of the symbol it names. A name that leads out of the body
 //!   (into another instance or to an enclosing scope) is `EQV0113`. References inside the
@@ -39,7 +40,8 @@
 //! instances, an instance costs its connections (`O(ports)`), a driver piece costs `O(log
 //! pieces)` for the overlap check, and the join of a symbol is `O(pieces)`. The ordering of the
 //! items of a body is `O(items + reads)` with a heap. The recursion depth is the depth of the
-//! hierarchy, capped at [`MAX_HIERARCHY_DEPTH`] (`EQV0125`).
+//! hierarchy plus the nesting of generate blocks, capped at [`MAX_HIERARCHY_DEPTH`] and
+//! [`MAX_GENERATE_DEPTH`] (`EQV0146`); the walk over the reads of an expression is iterative.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -54,7 +56,9 @@ use sc_equiv_model::ir::{
 use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
-use crate::codes::{EQV0101, EQV0104, EQV0105, EQV0112, EQV0125, EQV0139, EQV0141};
+use crate::codes::{
+    EQV0101, EQV0104, EQV0112, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145, EQV0146,
+};
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
 use crate::map::{cells, iface, init, proc_comb, proc_ff, subprog, tristate};
 
@@ -77,6 +81,9 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
 
 /// The deepest hierarchy the mapping follows (the pinned slang limits it to 128).
 pub const MAX_HIERARCHY_DEPTH: u32 = 256;
+
+/// The deepest nesting of generate blocks inside one body the mapping follows.
+pub const MAX_GENERATE_DEPTH: u32 = 256;
 
 type R<T> = Result<T, Vec<Diagnostic>>;
 
@@ -107,6 +114,11 @@ fn invariant(n: &Node, why: &str) -> Vec<Diagnostic> {
     ))
 }
 
+/// A state the mapping should have made impossible (`EQV0143`).
+fn internal(why: String) -> Vec<Diagnostic> {
+    one(Diagnostic::new(EQV0143, why))
+}
+
 fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0101,
@@ -131,11 +143,10 @@ fn members<'a>(ast: &'a Ast, scope: &Node) -> R<Vec<(NodeId, &'a Node)>> {
         None => Ok(Vec::new()),
         Some(Value::List(items)) => items
             .iter()
-            .filter_map(|v| match v {
-                Value::Node(id) => Some(*id),
-                _ => None,
+            .map(|v| match v {
+                Value::Node(id) => ast.node(*id).map(|n| (*id, n)).map_err(one),
+                _ => Err(malformed(scope, "members")),
             })
-            .map(|id| ast.node(id).map(|n| (id, n)).map_err(one))
             .collect(),
         Some(_) => Err(malformed(scope, "members")),
     }
@@ -161,52 +172,37 @@ fn link_of(ast: &Ast, n: &Node, key: &str) -> R<NodeId> {
 
 /// The symbols that the expression below `root` reads (by a `symbol` link), added to `out`. A
 /// subtree of a refused kind is skipped: the mapping reports it when it reaches it. The walk
-/// is iterative, so the depth of the expression does not matter.
+/// keeps its own stack of nodes and of values, so neither the depth of the expression nor the
+/// nesting of lists inside a node uses the call stack.
 fn reads_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        for (key, v) in &n.fields {
-            if key == "type" {
-                continue;
-            }
-            visit(ast, n, key, v, &mut stack, out);
-        }
-    }
-}
-
-fn visit<'a>(
-    ast: &'a Ast,
-    parent: &Node,
-    key: &str,
-    v: &'a Value,
-    stack: &mut Vec<&'a Node>,
-    out: &mut BTreeSet<NodeId>,
-) {
-    match v {
-        Value::Node(id) => {
-            if let Ok(n) = ast.node(*id) {
-                stack.push(n);
-            }
-        }
-        Value::List(items) => {
-            for it in items {
-                visit(ast, parent, key, it, stack, out);
+    let mut nodes = vec![root];
+    while let Some(n) = nodes.pop() {
+        let mut values: Vec<(&str, &Value)> = n
+            .fields
+            .iter()
+            .filter(|(k, _)| k != "type")
+            .map(|(k, v)| (k.as_str(), v))
+            .collect();
+        while let Some((key, v)) = values.pop() {
+            match v {
+                Value::Node(id) => {
+                    if let Ok(c) = ast.node(*id) {
+                        nodes.push(c);
+                    }
+                }
+                Value::List(items) => values.extend(items.iter().map(|i| (key, i))),
+                Value::Obj(items) => values.extend(items.iter().map(|(k, i)| (k.as_str(), i))),
+                Value::Link(l)
+                    if key == "symbol"
+                        && matches!(n.kind.as_str(), "NamedValue" | "HierarchicalValue") =>
+                {
+                    if let Ok(t) = ast.target(l) {
+                        out.insert(t);
+                    }
+                }
+                _ => {}
             }
         }
-        Value::Obj(items) => {
-            for (k, it) in items {
-                visit(ast, parent, k, it, stack, out);
-            }
-        }
-        Value::Link(l)
-            if key == "symbol"
-                && matches!(parent.kind.as_str(), "NamedValue" | "HierarchicalValue") =>
-        {
-            if let Ok(t) = ast.target(l) {
-                out.insert(t);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -222,9 +218,15 @@ struct Piece {
 
 /// A variable or net of the body.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts of a symbol"
+)]
 struct Sym {
     name: String,
     net: bool,
+    /// Whether a variable has x and z values; a two-state variable starts at 0.
+    four_state: bool,
     /// An input port drives the symbol.
     input: bool,
     sig: SigId,
@@ -298,18 +300,21 @@ impl<'a> BodyMap<'a> {
     /// # Errors
     ///
     /// `EQV0112` if a bit already has a driver, or the symbol is an input port; `EQV0139` if the
-    /// symbol is not one of this body or the piece does not fit it.
+    /// piece does not fit the symbol; `EQV0143` if the symbol is not one of this body or is joined.
     pub fn drive(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId) -> R<()> {
         let defined = self.ctx.is_defined(sig);
         let module = self.ctx.module.name.clone();
         let Some(sym) = self.syms.get_mut(&symbol) else {
-            return Err(one(Diagnostic::new(
-                EQV0139,
-                format!(
-                    "module `{module}`: a driver names a symbol that is not a signal of the body"
-                ),
+            return Err(internal(format!(
+                "module `{module}`: a driver names a symbol that is not a signal of the body"
             )));
         };
+        if sym.joined {
+            return Err(internal(format!(
+                "module `{module}`: a driver of `{}` came after its signal was joined",
+                sym.name
+            )));
+        }
         let hi = u64::from(lo) + u64::from(width);
         if width == 0 || hi > u64::from(sym.width) || self.ctx.width(sig) != width {
             return Err(one(Diagnostic::new(
@@ -320,13 +325,20 @@ impl<'a> BodyMap<'a> {
                 ),
             )));
         }
-        let clash = sym.input
-            || sym
-                .pieces
-                .range(..lo + width)
+        // The bits of the new piece that an existing piece already drives (all of them for an
+        // input port, which drives the whole symbol).
+        let end = lo + width;
+        let clash = if sym.input {
+            Some((lo, end))
+        } else {
+            sym.pieces
+                .range(..end)
                 .next_back()
-                .is_some_and(|(start, p)| u64::from(*start) + u64::from(p.width) > u64::from(lo));
-        if clash {
+                .map(|(start, p)| (*start, *start + p.width))
+                .filter(|(_, other_end)| *other_end > lo)
+                .map(|(start, other_end)| (lo.max(start), end.min(other_end)))
+        };
+        if let Some((from, to)) = clash {
             let why = if sym.input {
                 "is an input port, which drives it"
             } else {
@@ -335,9 +347,8 @@ impl<'a> BodyMap<'a> {
             return Err(one(Diagnostic::new(
                 EQV0112,
                 format!(
-                    "module `{module}`: bits {}..{} of `{}` {why}",
-                    lo + width - 1,
-                    lo,
+                    "module `{module}`: bits {}..{from} of `{}` {why}",
+                    to - 1,
                     sym.name
                 ),
             )));
@@ -385,6 +396,33 @@ impl<'a> BodyMap<'a> {
         Ok(())
     }
 
+    /// A signal of `width` bits that nothing drives: a net floats (a three-state driver that is
+    /// never enabled, so the comparison sees the missing drive, IEEE 1800-2023 6.6.1), a
+    /// four-state variable holds x and a two-state variable holds 0 (Table 6-7, p. 107).
+    /// Pushes it on `parts` and returns whether it is defined.
+    fn gap(&mut self, parts: &mut Vec<SigId>, net: bool, four: bool, width: u32) -> R<bool> {
+        if net {
+            parts.push(self.floating(width)?);
+            return Ok(false);
+        }
+        let fill = if four { Bit4::X } else { Bit4::Zero };
+        parts.push(self.ctx.constant(Bits4::repeat(fill, width))?);
+        Ok(!four)
+    }
+
+    /// A net of `width` bits with no driver: `Op::Tristate` with the enable 0 and the value x.
+    fn floating(&mut self, width: u32) -> R<SigId> {
+        let en = self.ctx.constant(Bits4::repeat(Bit4::Zero, 1))?;
+        let d = self.ctx.constant(Bits4::repeat(Bit4::X, width))?;
+        let out = self.ctx.new_sig(width)?;
+        self.ctx.module.nodes.push(ModelNode {
+            op: Op::Tristate { en, d },
+            args: Vec::new(),
+            out,
+        });
+        Ok(out)
+    }
+
     /// Joins the pieces of `symbol` into its signal. A bit without a driver is x (a variable) or
     /// z (a net).
     fn join(&mut self, symbol: NodeId) -> R<()> {
@@ -395,23 +433,21 @@ impl<'a> BodyMap<'a> {
             return Ok(());
         }
         sym.joined = true;
-        let (sig, width, fill) = (sym.sig, sym.width, if sym.net { Bit4::Z } else { Bit4::X });
+        let (sig, width, net, four) = (sym.sig, sym.width, sym.net, sym.four_state);
         let pieces: Vec<(u32, Piece)> = sym.pieces.iter().map(|(k, p)| (*k, *p)).collect();
         let mut parts = Vec::new();
         let mut defined = true;
         let mut pos = 0u32;
         for (lo, p) in pieces {
             if lo > pos {
-                parts.push(self.ctx.constant(Bits4::repeat(fill, lo - pos))?);
-                defined = false;
+                defined &= self.gap(&mut parts, net, four, lo - pos)?;
             }
             parts.push(p.sig);
             defined &= p.defined;
             pos = lo + p.width;
         }
         if pos < width {
-            parts.push(self.ctx.constant(Bits4::repeat(fill, width - pos))?);
-            defined = false;
+            defined &= self.gap(&mut parts, net, four, width - pos)?;
         }
         parts.reverse();
         self.ctx.module.nodes.push(ModelNode {
@@ -461,7 +497,7 @@ fn discover(d: &mut Disc<'_>, body_id: NodeId, depth: u32) -> R<usize> {
     }
     if depth > MAX_HIERARCHY_DEPTH {
         return Err(one(Diagnostic::new(
-            EQV0125,
+            EQV0146,
             "the module hierarchy nests too deeply for the mapping",
         )));
     }
@@ -473,19 +509,29 @@ fn discover(d: &mut Disc<'_>, body_id: NodeId, depth: u32) -> R<usize> {
     d.by_body.insert(body_id, i);
     let mut bm = BodyMap::new(ast, &body.name);
     let mut path = Vec::new();
-    declare_scope(d, &mut bm, i, body, &mut path, depth)?;
+    declare_scope(d, &mut bm, i, body, &mut path, depth, 0)?;
     // The ports: the internal symbols are declared now.
     let mut recs = std::mem::take(&mut bm.ports);
+    let mut seen_symbols = BTreeSet::new();
     for r in &mut recs {
         let Some(sym) = bm.syms.get_mut(&r.symbol) else {
             return Err(one(Diagnostic::new(
-                EQV0105,
+                EQV0145,
                 format!(
                     "the internal symbol of port `{}` is not a member of the body",
                     r.plain
                 ),
             )));
         };
+        if !seen_symbols.insert(r.symbol) {
+            return Err(one(Diagnostic::new(
+                EQV0142,
+                format!(
+                    "module `{}`: port `{}` names an internal symbol that another port has",
+                    body.name, r.plain
+                ),
+            )));
+        }
         if sym.width != r.width {
             return Err(one(Diagnostic::new(
                 EQV0139,
@@ -521,7 +567,14 @@ fn declare_scope<'a>(
     scope: &Node,
     path: &mut Vec<sc_equiv_model::ir::NamePiece>,
     depth: u32,
+    nest: u32,
 ) -> R<()> {
+    if nest > MAX_GENERATE_DEPTH {
+        return Err(one(Diagnostic::new(
+            EQV0146,
+            "generate blocks nest too deeply for the mapping",
+        )));
+    }
     let ast = d.ast;
     for (id, m) in members(ast, scope)? {
         match m.kind.as_str() {
@@ -549,7 +602,7 @@ fn declare_scope<'a>(
             "UninstantiatedDef" => bm.raw.push((Raw::Cell(id), String::new())),
             "ProceduralBlock" => bm.raw.push((Raw::Proc(id), String::new())),
             "Subroutine" => bm.raw.push((Raw::Sub(id), String::new())),
-            "GenerateBlockArray" => declare_array(d, bm, body_idx, m, path, depth)?,
+            "GenerateBlockArray" => declare_array(d, bm, body_idx, m, path, depth, nest + 1)?,
             "GenerateBlock" => {
                 if matches!(m.get("isUninstantiated"), Some(Value::Bool(true))) {
                     continue;
@@ -558,7 +611,7 @@ fn declare_scope<'a>(
                 if named {
                     path.push(name_piece(&m.name, Vec::new()));
                 }
-                declare_scope(d, bm, body_idx, m, path, depth)?;
+                declare_scope(d, bm, body_idx, m, path, depth, nest + 1)?;
                 if named {
                     path.pop();
                 }
@@ -587,6 +640,7 @@ fn declare_array<'a>(
     array: &Node,
     path: &mut Vec<sc_equiv_model::ir::NamePiece>,
     depth: u32,
+    nest: u32,
 ) -> R<()> {
     let ast = d.ast;
     let items = members(ast, array)?;
@@ -611,13 +665,10 @@ fn declare_array<'a>(
             }
         }
         let Some(index) = index else {
-            return Err(invariant(
-                block,
-                "the block of a generate loop has no value of the loop variable",
-            ));
+            return Err(malformed(block, "members"));
         };
         path.push(name_piece(&array.name, vec![Selector::Index(index)]));
-        declare_scope(d, bm, body_idx, block, path, depth)?;
+        declare_scope(d, bm, body_idx, block, path, depth, nest)?;
         path.pop();
     }
     Ok(())
@@ -679,7 +730,8 @@ fn declare_signal(
             ));
         }
     }
-    let width = bm.ctx.type_of(m)?.width;
+    let ty = bm.ctx.type_of(m)?;
+    let width = ty.width;
     let sig = bm.ctx.new_sig(width)?;
     let mut full = path.to_vec();
     full.push(name_piece(&m.name, Vec::new()));
@@ -693,6 +745,7 @@ fn declare_signal(
         Sym {
             name: qualified(path, &m.name),
             net,
+            four_state: ty.four_state,
             input: false,
             sig,
             width,
@@ -789,7 +842,12 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
             let mut conns: Vec<Option<ConnWork>> = (0..info.ports.len()).map(|_| None).collect();
             let mut reads = BTreeSet::new();
             let mut writes = BTreeSet::new();
-            if let Some(Value::List(list)) = inst.get("connections") {
+            let list = match inst.get("connections") {
+                None | Some(Value::Null) => None,
+                Some(Value::List(list)) => Some(list),
+                Some(_) => return Err(malformed(inst, "connections")),
+            };
+            if let Some(list) = list {
                 for c in list {
                     let Value::Obj(fields) = c else {
                         return Err(malformed(inst, "connections"));
@@ -800,17 +858,15 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                     };
                     let port = ast.node(*pid).map_err(one)?;
                     let Some(&k) = info.by_plain.get(&port.name) else {
-                        return Err(invariant(
-                            inst,
-                            &format!(
-                                "the instance connects `{}`, which the module lacks",
-                                port.name
-                            ),
-                        ));
+                        return Err(internal(format!(
+                            "the instance connects `{}`, which the module lacks",
+                            port.name
+                        )));
                     };
                     let expr = match field("expr") {
                         Some(Value::Node(e)) => Some(*e),
-                        _ => None,
+                        None | Some(Value::Null) => None,
+                        Some(_) => return Err(malformed(inst, "connections")),
                     };
                     conns[k] = Some(match info.ports[k].dir {
                         Dir::In => {
@@ -898,9 +954,9 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                         s
                     }
                     ConnWork::In(None) => {
-                        // An unconnected input net floats at z (6.5).
+                        // An unconnected input net floats (6.5, 6.6.1).
                         info.defined_in[k] = false;
-                        bm.ctx.constant(Bits4::repeat(Bit4::Z, port.width))?
+                        bm.floating(port.width)?
                     }
                     ConnWork::Out(connection) => {
                         let s = bm.ctx.new_sig(port.width)?;
@@ -1114,7 +1170,7 @@ pub(crate) fn map_design(ast: &Ast, top: &str, cells: Option<&CellLib>, rules: R
     }
     if mapped != n {
         return Err(one(Diagnostic::new(
-            EQV0125,
+            EQV0144,
             "a module body instantiates itself",
         )));
     }
@@ -1122,4 +1178,40 @@ pub(crate) fn map_design(ast: &Ast, top: &str, cells: Option<&CellLib>, rules: R
         modules: modules.into_iter().flatten().collect(),
         top: ModuleId(0),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codes::EQV0143;
+
+    #[test]
+    fn a_driver_after_the_join_is_an_internal_error() {
+        let (ast, _) = crate::json::read(include_bytes!("../../tests/ast/hier_partial.json"))
+            .expect("fixture");
+        let mut bm = BodyMap::new(&ast, "t");
+        let sig = bm.ctx.new_sig(2).unwrap();
+        let id = NodeId(0);
+        bm.syms.insert(
+            id,
+            Sym {
+                name: "s".to_owned(),
+                net: false,
+                four_state: true,
+                input: false,
+                sig,
+                width: 2,
+                pieces: BTreeMap::new(),
+                joined: false,
+            },
+        );
+        bm.join(id).unwrap();
+        let piece = bm.ctx.new_sig(1).unwrap();
+        let d = bm.drive(id, 0, 1, piece).unwrap_err();
+        assert_eq!(*d[0].code(), EQV0143);
+        assert!(d[0].message.contains("joined"), "{}", d[0].message);
+        let d = bm.drive(NodeId(1), 0, 1, piece).unwrap_err();
+        assert_eq!(*d[0].code(), EQV0143);
+        assert!(d[0].message.contains("not a signal"), "{}", d[0].message);
+    }
 }

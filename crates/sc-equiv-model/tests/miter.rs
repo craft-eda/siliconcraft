@@ -215,6 +215,80 @@ fn ports_pair_by_name_and_bit_position() {
     assert_eq!(got, vec![vec![false, true, false, false]]);
 }
 
+/// A top with the input `input` and the output `out`, both of `w` bits: `out = !input`.
+fn not_top(input: &str, out: &str, w: u32) -> Model {
+    let mut b = B::new("top");
+    let a = b.input(input, w);
+    let y = b.node(Op::Not, &[a], w);
+    b.output(out, y);
+    model(vec![b.0])
+}
+
+#[test]
+fn ranged_gold_port_pairs_with_the_plain_impl_port() {
+    // The mapping names a packed port by its declared range, the implementation by its plain
+    // name: both have the key `d`, and the labels come from gold.
+    let g = not_top("d[3:0]", "y[3:0]", 4);
+    let i = not_top("d", "y", 4);
+    let m = mk(&g, &i, &spec(ClockSpec::None, &[]));
+    let names: Vec<&str> = m.model.inputs().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["d[0]", "d[1]", "d[2]", "d[3]"]);
+    assert_eq!(bad_names(&m.model), vec!["y[0]", "y[1]", "y[2]", "y[3]"]);
+    // The other way round pairs as well.
+    mk(&i, &g, &spec(ClockSpec::None, &[]));
+}
+
+#[test]
+fn ranged_gold_port_with_another_impl_width_is_eqv0324() {
+    let d = refused(build(
+        &not_top("d[3:0]", "y[3:0]", 4),
+        &not_top("d", "y", 3),
+        &spec(ClockSpec::None, &[]),
+        &Rules::exact(),
+    ));
+    let codes: Vec<&str> = d.iter().map(|x| x.0.as_str()).collect();
+    assert_eq!(codes, vec!["EQV0324", "EQV0324"]);
+    assert!(
+        d[0].1
+            .contains("input port `d` has 4 bits in gold and 3 in impl"),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn ascending_range_keeps_bit_0_least_significant_on_both_sides() {
+    let side = |input: &str, lo: u32| {
+        let mut b = B::new("top");
+        let a = b.input(input, 4);
+        let low = b.node(Op::Slice { lo, width: 1 }, &[a], 1);
+        b.output("y", low);
+        model(vec![b.0])
+    };
+    let g = side("asc[0:3]", 0);
+    let same = mk(&g, &side("asc", 0), &spec(ClockSpec::None, &[]));
+    let names: Vec<&str> = same.model.inputs().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["asc[0]", "asc[1]", "asc[2]", "asc[3]"]);
+    assert_eq!(
+        bads_at(&same.model, &[&[("asc[0]", true)]]),
+        vec![vec![false]]
+    );
+    // Impl reads value bit 3: with only value bit 0 set the sides differ.
+    let other = mk(&g, &side("asc", 3), &spec(ClockSpec::None, &[]));
+    assert_eq!(
+        bads_at(&other.model, &[&[("asc[0]", true)]]),
+        vec![vec![true]]
+    );
+}
+
+#[test]
+fn a_port_with_an_index_selector_is_not_a_range() {
+    // `a[0]` names bit 0 of a vector `a`, not a range: it keeps its own key.
+    let g = not_top("a[0]", "y", 1);
+    let i = not_top("a", "y", 1);
+    let d = refused(build(&g, &i, &spec(ClockSpec::None, &[]), &Rules::exact()));
+    assert!(d.iter().all(|x| x.0 == "EQV0323"), "{d:?}");
+}
+
 #[test]
 fn port_in_one_side_only_is_eqv0323() {
     let g = and_top(2, "y", Op::And);

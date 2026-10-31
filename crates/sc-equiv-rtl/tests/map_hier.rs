@@ -11,10 +11,10 @@
 use std::path::PathBuf;
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::ir::{Dir, InstTarget, Model, Module, Op, RegName};
+use sc_equiv_model::ir::{Bit4, Bits4, Dir, InstTarget, Model, Module, Op, RegName};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0112, EQV0113, EQV0114, EQV0141};
+use sc_equiv_rtl::codes::{EQV0101, EQV0104, EQV0112, EQV0113, EQV0114, EQV0141, EQV0142, EQV0146};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, name_piece};
 use sc_equiv_rtl::map::hier::SUPPORTED;
@@ -292,4 +292,192 @@ fn supported_rows_have_the_hierarchy_kinds() {
     ] {
         assert!(SUPPORTED.iter().any(|c| c.name == k), "{k}");
     }
+}
+
+fn map_edited(name: &str, edit: impl FnOnce(&mut J)) -> Result<Model, Vec<Diagnostic>> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/ast")
+        .join(format!("{name}.json"));
+    let mut v: J = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    augment(&mut v);
+    edit(&mut v);
+    let (ast, _) = read(&serde_json::to_vec(&v).unwrap()).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, None, &Rules::exact())
+}
+
+fn body_members(v: &mut J) -> &mut Vec<J> {
+    v["design"]["members"][1]["body"]["members"]
+        .as_array_mut()
+        .unwrap()
+}
+
+#[test]
+fn a_net_nobody_drives_is_a_never_enabled_tristate() {
+    let m = ok("hier_undriven");
+    let t = top(&m);
+    let y = port(t, "y").sig;
+    let args = driver_args(t, y);
+    let hi = t.nodes.iter().find(|n| n.out == args[0]).unwrap();
+    let Op::Tristate { en, d } = &hi.op else {
+        panic!("{:?}", hi.op)
+    };
+    let konst = |s| match &t.nodes.iter().find(|n| n.out == s).unwrap().op {
+        Op::Const(b) => b.clone(),
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(konst(*en), Bits4::from_u64(1, 0));
+    assert_eq!(konst(*d), Bits4::repeat(Bit4::X, 1));
+}
+
+#[test]
+fn an_undriven_bit_of_a_two_state_variable_is_a_defined_zero() {
+    // `p` converts the net `w`, which reads `y`: the conversion needs `y` defined, so the zero
+    // fill of the undriven bit must be defined.
+    let m = ok("hier_twostate");
+    let t = top(&m);
+    let y = sig_named(t, "y[1:0]").unwrap();
+    let args = driver_args(t, sig_id(t, y));
+    let c = t.nodes.iter().find(|n| n.out == args[0]).unwrap();
+    assert_eq!(c.op, Op::Const(Bits4::from_u64(1, 0)));
+}
+
+fn sig_id(_t: &Module, i: usize) -> sc_equiv_model::ir::SigId {
+    sc_equiv_model::ir::SigId(u32::try_from(i).unwrap())
+}
+
+#[test]
+fn an_undriven_bit_of_a_four_state_variable_is_not_defined() {
+    let d = err("hier_gap");
+    assert_eq!(*d[0].code(), EQV0114);
+}
+
+#[test]
+fn overlapping_parts_are_eqv0112() {
+    let d = err("hier_overlap");
+    assert_eq!(*d[0].code(), EQV0112);
+    assert!(
+        d[0].message.contains("bits 1..1 of `y`"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn driving_an_input_port_is_eqv0112() {
+    let d = err("hier_inport");
+    assert_eq!(*d[0].code(), EQV0112);
+    assert!(
+        d[0].message.contains("`a`") && d[0].message.contains("input port"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_body_is_defined_only_if_all_its_instances_are() {
+    let d = err("hier_defmix");
+    assert_eq!(*d[0].code(), EQV0114);
+}
+
+#[test]
+fn an_unconnected_input_is_not_defined() {
+    let d = err("hier_unconn");
+    assert_eq!(*d[0].code(), EQV0114);
+}
+
+#[test]
+fn a_second_port_on_one_symbol_is_eqv0142() {
+    let d = map_edited("hier_ports", |v| {
+        let members = body_members(v);
+        let ports: Vec<usize> = (0..members.len())
+            .filter(|i| members[*i]["kind"] == "Port")
+            .collect();
+        let first = members[ports[0]]["internalSymbol"].clone();
+        members[ports[1]]["internalSymbol"] = first;
+    })
+    .unwrap_err();
+    assert_eq!(*d[0].code(), EQV0142);
+    assert!(d[0].message.contains("another port"), "{}", d[0].message);
+}
+
+#[test]
+fn malformed_members_and_connections_are_eqv0104() {
+    let d = map_edited("hier_ports", |v| body_members(v).push(J::from(7))).unwrap_err();
+    assert_eq!(*d[0].code(), EQV0104);
+    assert!(d[0].message.contains("members"), "{}", d[0].message);
+    let inst = |v: &mut J| {
+        body_members(v)
+            .iter_mut()
+            .find(|m| m["kind"] == "Instance")
+            .unwrap()
+            .clone()
+    };
+    let _ = inst;
+    let d = map_edited("hier_conn", |v| {
+        let m = body_members(v)
+            .iter_mut()
+            .find(|m| m["kind"] == "Instance")
+            .unwrap();
+        m["connections"] = J::from(5);
+    })
+    .unwrap_err();
+    assert_eq!(*d[0].code(), EQV0104);
+    assert!(d[0].message.contains("connections"), "{}", d[0].message);
+    let d = map_edited("hier_conn", |v| {
+        let m = body_members(v)
+            .iter_mut()
+            .find(|m| m["kind"] == "Instance")
+            .unwrap();
+        m["connections"][0]["expr"] = J::from(5);
+    })
+    .unwrap_err();
+    assert_eq!(*d[0].code(), EQV0104);
+    assert!(d[0].message.contains("connections"), "{}", d[0].message);
+}
+
+fn nested_blocks(depth: u32) -> J {
+    let mut node = serde_json::json!({
+        "name": "leaf", "kind": "GenerateBlock", "addr": 900_000, "members": [],
+        "isUninstantiated": false, "constructIndex": 0, "branchKind": "IfTrue"
+    });
+    for k in 1..depth {
+        node = serde_json::json!({
+            "name": "b", "kind": "GenerateBlock", "addr": 900_000 + k, "members": [node],
+            "isUninstantiated": false, "constructIndex": 0, "branchKind": "IfTrue"
+        });
+    }
+    node
+}
+
+fn on_small_stack(depth: u32) -> Result<Model, Vec<Diagnostic>> {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || map_edited("hier_ports", |v| body_members(v).push(nested_blocks(depth))))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn generate_nesting_is_capped_and_fits_a_small_stack() {
+    assert!(on_small_stack(200).is_ok());
+    let d = on_small_stack(300).unwrap_err();
+    assert_eq!(*d[0].code(), EQV0146);
+    assert!(d[0].message.contains("generate"), "{}", d[0].message);
+}
+
+#[test]
+fn an_undriven_bit_between_two_parts_is_not_defined() {
+    let d = err("hier_gap_mid");
+    assert_eq!(*d[0].code(), EQV0114);
+}
+
+#[test]
+fn an_unconnected_input_floats_as_a_never_enabled_tristate() {
+    let m = ok("hier_conn");
+    let t = top(&m);
+    let u2 = t.insts.iter().find(|i| i.name == "u2").unwrap();
+    let en = u2.conns.iter().find(|c| c.port == "en").unwrap();
+    let n = t.nodes.iter().find(|n| n.out == en.sig).unwrap();
+    assert!(matches!(n.op, Op::Tristate { .. }), "{:?}", n.op);
 }

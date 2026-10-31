@@ -82,6 +82,16 @@ pub const EQV0139: Code = Code::error("EQV0139");
 pub const EQV0140: Code = Code::error("EQV0140");
 /// The top module is not in the AST.
 pub const EQV0141: Code = Code::error("EQV0141");
+/// Two ports share one internal symbol.
+pub const EQV0142: Code = Code::error("EQV0142");
+/// Internal error of the hierarchy mapping.
+pub const EQV0143: Code = Code::error("EQV0143");
+/// A module body instantiates itself.
+pub const EQV0144: Code = Code::error("EQV0144");
+/// A port has no internal symbol in its body.
+pub const EQV0145: Code = Code::error("EQV0145");
+/// Hierarchy or generate nesting too deep.
+pub const EQV0146: Code = Code::error("EQV0146");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -423,5 +433,46 @@ pub const CODES: &[CodeInfo] = &[
                       instantiated by another module, or the compilation did not make it a \
                       top. Name one of the top instances of the compilation. Severity: \
                       error.",
+    },
+    CodeInfo {
+        code: EQV0142,
+        summary: "two ports share one internal symbol",
+        explanation: "Two ports of one module are connected to the same internal net or \
+                      variable (for example a port list that names one signal twice). The \
+                      model pairs a port with one signal, so the mapping refuses the module \
+                      instead of choosing one port. Give each port its own signal. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0143,
+        summary: "internal error of the hierarchy mapping",
+        explanation: "A step of the hierarchy mapping met a state that the mapping itself \
+                      should have made impossible, for example a driver registered for a \
+                      symbol that is not a signal of the body or after the signal was \
+                      joined. This is a bug of the mapping, never a property of a legal \
+                      design. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0144,
+        summary: "a module body instantiates itself",
+        explanation: "The instances of the golden design form a cycle: a module body is \
+                      its own descendant, so the hierarchy cannot be mapped module by \
+                      module. slang refuses a recursive instantiation that never ends, so \
+                      the file is damaged or comes from another slang. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0145,
+        summary: "a port has no internal symbol in its body",
+        explanation: "The internal net or variable that a port names is not a member of \
+                      the body that declares the port. The file is damaged or comes from \
+                      another slang. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0146,
+        summary: "hierarchy or generate nesting too deep",
+        explanation: "The instances of the golden design nest deeper than 256 levels of \
+                      modules, or generate blocks nest deeper than 256 levels inside one \
+                      body. The mapping follows both on the stack of the thread. Flatten \
+                      the generate constructs or the hierarchy. Severity: error.",
     },
 ];
