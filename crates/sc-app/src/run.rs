@@ -172,7 +172,6 @@ fn file_sinks(
 /// file and a rename, so a reader never sees half a file. An interactive session calls it
 /// after each accepted line; the file then holds the flow so far.
 ///
-/// # Errors
 /// `p` is the check of `flow` (`prepare`), which the caller also runs the flow with, so the
 /// lock and the run use the same hashes and the input files are read once.
 ///
@@ -204,7 +203,10 @@ pub fn execute(reg: Arc<Registry>, inv: Invocation) -> Result<RunReport, Diagnos
     let opts = inv.opts.clone();
     let (mut session, mut run) =
         open_execution(reg, inv, Vec::new(), None, CancelHandle::default())?;
-    let report = session.run_in(&mut run, &flow, &opts);
+    let report = match run.take_checked() {
+        Some(p) => session.run_in_prepared(&mut run, &flow, &p, &opts),
+        None => session.run_in(&mut run, &flow, &opts),
+    };
     let finished = run.finish();
     let report = report?;
     finished.map(|()| report)
@@ -282,7 +284,7 @@ pub fn open_execution(
     }
     file_sinks(&reg, &inv, run.as_ref(), &mut sinks)?;
     sinks.extend(extra);
-    let mut open = OpenRun::new(sinks, start, Some((inv.flow.clone(), p)));
+    let mut open = OpenRun::new(sinks, start, Some(p));
     let mut failed = None;
     if !notes.is_empty() {
         for s in open.sinks_mut() {

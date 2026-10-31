@@ -316,13 +316,18 @@ fn lock_and_run_use_one_check_of_the_input_files() {
         "t.read",
         &format!("params = {{ path = \"{}\" }}", input.display()),
     )]);
+    let reg = registry();
     let inv = invocation(&text, &root, 1);
     let (flow1, opts1) = (inv.flow.clone(), inv.opts.clone());
     let (mut s, mut run) =
-        open_execution(registry(), inv, Vec::new(), None, CancelHandle::default()).unwrap();
+        open_execution(reg.clone(), inv, Vec::new(), None, CancelHandle::default()).unwrap();
+    // The caller checks once, writes the lock from that check, and runs with the same check.
+    let checked = sc_app::prepare::prepare(&reg, &flow1, &opts1).unwrap();
+    sc_app::run::rewrite_config_lock(&reg, &flow1, &checked, &root).unwrap();
     // The file changes after the check and before the run.
     std::fs::write(&input, b"second, longer").unwrap();
-    s.run_in(&mut run, &flow1, &opts1).unwrap();
+    s.run_in_prepared(&mut run, &flow1, &checked, &opts1)
+        .unwrap();
     run.finish().unwrap();
     let lock = std::fs::read_to_string(root.join("config.lock")).unwrap();
     let scratch = tempfile::tempdir().unwrap();
@@ -333,6 +338,24 @@ fn lock_and_run_use_one_check_of_the_input_files() {
     assert!(
         lock.contains(&step_hash),
         "the lock must hold the hash the step was stored with ({step_hash}): {lock}"
+    );
+}
+
+#[test]
+fn run_in_checks_the_flow_with_its_own_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("run");
+    let mut inv = invocation(&two_loops(), &root, 1);
+    inv.opts.to = Some("s1".to_owned());
+    let flow1 = inv.flow.clone();
+    let (mut s, mut run) =
+        open_execution(registry(), inv, Vec::new(), None, CancelHandle::default()).unwrap();
+    // Other options for the same flow select other steps.
+    let r = s.run_in(&mut run, &flow1, &opts()).unwrap();
+    run.finish().unwrap();
+    assert_eq!(
+        r.steps.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+        ["s1", "s2"]
     );
 }
 

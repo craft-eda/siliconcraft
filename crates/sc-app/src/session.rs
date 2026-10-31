@@ -51,9 +51,8 @@ pub struct CancelHandle(Arc<std::sync::Mutex<CancelState>>);
 
 #[derive(Debug, Default)]
 struct CancelState {
-    job: Option<Job>,
-    /// The step path of `job`.
-    step: Option<String>,
+    /// The job of the latest step that has one, with the path of that step.
+    job: Option<(Job, String)>,
     requested: bool,
 }
 
@@ -68,7 +67,7 @@ impl CancelHandle {
     pub fn request(&self) {
         let mut s = self.state();
         s.requested = true;
-        if let Some(j) = &s.job {
+        if let Some((j, _)) = &s.job {
             j.cancel();
         }
     }
@@ -84,7 +83,6 @@ impl CancelHandle {
         let mut s = self.state();
         s.requested = false;
         s.job = None;
-        s.step = None;
     }
 
     /// The step path and the work done and expected total of the job of the latest step
@@ -94,8 +92,8 @@ impl CancelHandle {
     #[must_use]
     pub fn job_progress(&self) -> Option<(String, Progress)> {
         let s = self.state();
-        let job = s.job.as_ref()?;
-        Some((s.step.clone().unwrap_or_default(), job.progress()))
+        let (job, step) = s.job.as_ref()?;
+        Some((step.clone(), job.progress()))
     }
 
     fn attach(&self, job: &Job, step: &str) {
@@ -103,8 +101,7 @@ impl CancelHandle {
         if s.requested {
             job.cancel();
         }
-        s.job = Some(job.clone());
-        s.step = Some(step.to_owned());
+        s.job = Some((job.clone(), step.to_owned()));
     }
 }
 
@@ -125,9 +122,8 @@ pub struct OpenRun {
     sinks: Vec<Box<dyn Sink>>,
     /// The resume input of the first selected step, read before the run directory was claimed.
     start: Option<Loaded>,
-    /// The flow that [`crate::run::open_execution`] checked, with its check. The first
-    /// [`Session::run_in`] of the same flow uses it, so the input files are read once.
-    checked: Option<(Flow, Prepared)>,
+    /// The check that [`crate::run::open_execution`] made of its flow, for `execute`.
+    checked: Option<Prepared>,
 }
 
 impl std::fmt::Debug for OpenRun {
@@ -143,13 +139,18 @@ impl OpenRun {
     pub(crate) fn new(
         sinks: Vec<Box<dyn Sink>>,
         start: Option<Loaded>,
-        checked: Option<(Flow, Prepared)>,
+        checked: Option<Prepared>,
     ) -> OpenRun {
         OpenRun {
             sinks,
             start,
             checked,
         }
+    }
+
+    /// The check of the flow of [`crate::run::open_execution`], once.
+    pub(crate) fn take_checked(&mut self) -> Option<Prepared> {
+        self.checked.take()
     }
 
     /// The sinks, for the notes of the start of a run.
@@ -566,7 +567,6 @@ impl Session {
         opts: &RunOptions,
     ) -> Result<RunReport, Diagnostic> {
         let start = run.start.take();
-        run.checked = None;
         self.run_loaded(flow, p, opts, start, &mut run.sinks)
     }
 
@@ -585,7 +585,7 @@ impl Session {
         opts: &RunOptions,
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<RunReport, Diagnostic> {
-        let run = self.run_checked(flow, opts, None, None, sinks);
+        let run = self.run_checked(flow, opts, None, sinks);
         let finished = finish_all(sinks);
         let report = run?;
         finished.map(|()| report)
@@ -602,7 +602,9 @@ impl Session {
     }
 
     /// Like [`Session::run_flow`], into the sinks of `run`, which are not finished. Steps
-    /// that ran in an earlier call are in the step store, so `flow` may continue them.
+    /// that ran in an earlier call are in the step store, so `flow` may continue them. The
+    /// flow is always checked with `opts` (selection, knobs, hashes); to run a flow that is
+    /// checked already use [`Session::run_in_prepared`].
     ///
     /// # Errors
     /// The errors of [`Session::run_flow`], except the errors of `finish`.
@@ -613,11 +615,7 @@ impl Session {
         opts: &RunOptions,
     ) -> Result<RunReport, Diagnostic> {
         let start = run.start.take();
-        let prepared = match run.checked.take() {
-            Some((f, p)) if f == *flow => Some(p),
-            _ => None,
-        };
-        self.run_checked(flow, opts, start, prepared, &mut run.sinks)
+        self.run_checked(flow, opts, start, &mut run.sinks)
     }
 
     /// Checks the flow, loads the input of the first selected step (unless `start` holds it)
@@ -627,13 +625,9 @@ impl Session {
         flow: &Flow,
         opts: &RunOptions,
         start: Option<Loaded>,
-        prepared: Option<Prepared>,
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<RunReport, Diagnostic> {
-        let p = match prepared {
-            Some(p) => p,
-            None => prepare(&self.reg, flow, opts)?,
-        };
+        let p = prepare(&self.reg, flow, opts)?;
         self.run_loaded(flow, &p, opts, start, sinks)
     }
 
