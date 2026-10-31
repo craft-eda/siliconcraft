@@ -3076,7 +3076,10 @@ mod tests {
     fn exact_externals() -> Vec<(String, Vec<String>)> {
         vec![
             one("sc-equiv", &["serde_json", "tempfile"]),
-            one("sc-equiv-aig", &["flussab", "flussab-aiger", "vcd", "serde_json"]),
+            one(
+                "sc-equiv-aig",
+                &["flussab", "flussab-aiger", "vcd", "serde_json"],
+            ),
             one("sc-equiv-rtl", &["serde", "serde_json"]),
         ]
     }
