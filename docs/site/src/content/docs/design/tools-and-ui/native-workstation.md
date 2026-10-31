@@ -460,8 +460,17 @@ The scene exposes unavailable layers, partial status and truncation unchanged.
 No missing die, core, row or pin geometry is filled with sample data.
 
 The painter uses protocol layer order, then the unchanged source order within
-each layer. Point picking reverses that order. Marquee selection follows paint
-order and returns each source object once. Selection includes the full key and
+each layer. Labels are decorative and supply no point or marquee selection
+targets. Point picking reverses visible physical paint order, with one geometric
+preference: a winning Pins-layer Rectangle with exact Pin identity selects the
+topmost visible Instances-layer Rectangle with exact Instance identity containing
+the same point, if one is supplied. This does not infer pin ownership. Hiding
+Instances allows direct cell-pin selection. Other physical winners, including
+I/O pins, logical connections and blockages, keep their order. Same-key inspection
+overlays retain their explicit priority. The preference requires at most one extra
+bounded record scan on a physical cell-pin hit, with no per-frame work or cache.
+Marquee selection follows physical paint order and returns each source object
+once. Selection includes the full key and
 raw database ID, including valid ID zero. Aggregate records have no selectable
 identity. Hidden layers cannot be picked. Logical connections and density start
 hidden; density has no supported visual encoding. Supplied placement rows and

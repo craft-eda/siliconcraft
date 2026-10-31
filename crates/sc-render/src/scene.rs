@@ -216,10 +216,13 @@ impl Scene {
         if !point.iter().all(|v| v.is_finite()) || !tolerance.is_finite() || tolerance < 0.0 {
             return None;
         }
-        self.paint_records().rev().find_map(|record| {
+        let (record, object) = self.paint_records().rev().find_map(|record| {
             let object = record.object?;
             if !visible.show_source(record.layer, record.object)
-                || matches!(record.value, RecordValue::Density(_))
+                || matches!(
+                    record.value,
+                    RecordValue::Density(_) | RecordValue::Label(_)
+                )
             {
                 return None;
             }
@@ -228,10 +231,33 @@ impl Scene {
             } else {
                 record_bounds(record).contains(point)
             };
-            contains.then_some(ObjectRef {
-                key: self.key(),
-                object,
-            })
+            contains.then_some((record, object))
+        })?;
+        // Only a physical cell-pin winner permits one extra bounded scan.
+        // This is geometric preference, not inferred pin ownership.
+        let object = if record.layer == LayerKind::Pins
+            && matches!(record.value, RecordValue::Rectangle)
+            && object.kind == ObjectKind::Pin
+            && visible.show(LayerKind::Instances)
+        {
+            self.records()
+                .iter()
+                .rev()
+                .find_map(|candidate| {
+                    let cell = candidate.object?;
+                    (candidate.layer == LayerKind::Instances
+                        && matches!(candidate.value, RecordValue::Rectangle)
+                        && cell.kind == ObjectKind::Instance
+                        && record_bounds(candidate).contains(point))
+                    .then_some(cell)
+                })
+                .unwrap_or(object)
+        } else {
+            object
+        };
+        Some(ObjectRef {
+            key: self.key(),
+            object,
         })
     }
     /// Intersect visible records in paint order, returning each source identity once.
@@ -257,7 +283,10 @@ impl Scene {
             .filter_map(|record| {
                 let object = record.object?;
                 if !visible.show_source(record.layer, record.object)
-                    || matches!(record.value, RecordValue::Density(_))
+                    || matches!(
+                        record.value,
+                        RecordValue::Density(_) | RecordValue::Label(_)
+                    )
                 {
                     return None;
                 }

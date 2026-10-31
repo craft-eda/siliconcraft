@@ -1375,3 +1375,255 @@ fn real_canvas_marquee_and_empty_click_return_scoped_selection() {
     assert!(result.clear_selection);
     assert_eq!(result.picked, None);
 }
+
+fn cell_pin_overlap(label: bool) -> Scene {
+    let mut pin = record(Some(7), [15, 15, 20, 20]);
+    pin.layer = LayerKind::Pins;
+    pin.object.as_mut().unwrap().kind = ObjectKind::Pin;
+    let mut source = tile(vec![record(Some(0), [10, 10, 30, 30]), pin]);
+    if label {
+        let mut label = record(Some(0), [10, 10, 30, 30]);
+        label.layer = LayerKind::Labels;
+        label.value = RecordValue::Label(0);
+        source.records.push(label);
+        source.label_pool = vec![1, 0, b'a'];
+    }
+    Scene::from_tile(key(), reply(source)).unwrap()
+}
+
+#[test]
+fn cell_pin_overlap_without_labels_prefers_cell() {
+    assert_eq!(
+        cell_pin_overlap(false).pick([17.0, 17.0], 0.0, &SceneVisibility::default()),
+        Some(ObjectRef {
+            key: key(),
+            object: object(0)
+        })
+    );
+}
+
+#[test]
+fn cell_pin_overlap_with_visible_or_hidden_labels_prefers_cell() {
+    let scene = cell_pin_overlap(true);
+    for labels in [true, false] {
+        let mut visible = SceneVisibility::default();
+        visible.set(LayerKind::Labels, labels);
+        assert_eq!(
+            scene.pick([17.0, 17.0], 0.0, &visible),
+            Some(ObjectRef {
+                key: key(),
+                object: object(0)
+            }),
+            "labels={labels}"
+        );
+    }
+}
+
+#[test]
+fn cell_pin_overlap_visibility_and_marquee_keep_physical_identities() {
+    let scene = cell_pin_overlap(true);
+    let cell = ObjectRef {
+        key: key(),
+        object: object(0),
+    };
+    let pin = ObjectRef {
+        key: key(),
+        object: ObjectId {
+            kind: ObjectKind::Pin,
+            raw: 7,
+        },
+    };
+    let area = Rect {
+        x: 16.0,
+        y: 16.0,
+        width: 2.0,
+        height: 2.0,
+    };
+    let mut visible = SceneVisibility::default();
+    assert_eq!(scene.pick_many(area, &visible), vec![cell, pin]);
+    visible.set(LayerKind::Instances, false);
+    assert_eq!(scene.pick([17.0, 17.0], 0.0, &visible), Some(pin));
+    assert_eq!(scene.pick_many(area, &visible), vec![pin]);
+    visible.set(LayerKind::Pins, false);
+    assert_eq!(scene.pick([17.0, 17.0], 0.0, &visible), None);
+    assert_eq!(scene.pick_many(area, &visible), []);
+}
+
+#[test]
+fn cell_pin_overlap_preference_has_exact_layer_value_and_kind_guards() {
+    let base = cell_pin_overlap(false);
+    for (layer, value, kind, expected) in [
+        (
+            LayerKind::Pins,
+            RecordValue::Rectangle,
+            ObjectKind::Pin,
+            object(0),
+        ),
+        (
+            LayerKind::Pins,
+            RecordValue::Rectangle,
+            ObjectKind::IoPin,
+            ObjectId {
+                kind: ObjectKind::IoPin,
+                raw: 7,
+            },
+        ),
+        (
+            LayerKind::Pins,
+            RecordValue::Rectangle,
+            ObjectKind::Instance,
+            object(7),
+        ),
+        (
+            LayerKind::Blockages,
+            RecordValue::Rectangle,
+            ObjectKind::Pin,
+            ObjectId {
+                kind: ObjectKind::Pin,
+                raw: 7,
+            },
+        ),
+        (
+            LayerKind::LogicalConnections,
+            RecordValue::LogicalSegment,
+            ObjectKind::Pin,
+            ObjectId {
+                kind: ObjectKind::Pin,
+                raw: 7,
+            },
+        ),
+        (
+            LayerKind::LogicalConnections,
+            RecordValue::LogicalSegment,
+            ObjectKind::Net,
+            ObjectId {
+                kind: ObjectKind::Net,
+                raw: 7,
+            },
+        ),
+    ] {
+        let mut records = base.records().to_vec();
+        records[1].layer = layer;
+        records[1].value = value.clone();
+        records[1].object = Some(ObjectId { kind, raw: 7 });
+        let scene = Scene::from_tile(key(), reply(tile(records))).unwrap();
+        let mut visible = SceneVisibility::default();
+        visible.set(LayerKind::LogicalConnections, true);
+        assert_eq!(
+            scene.pick([17.0, 17.0], 1.0, &visible),
+            Some(ObjectRef {
+                key: key(),
+                object: expected
+            }),
+            "{layer:?}/{value:?}/{kind:?}"
+        );
+    }
+    // A Pin on Instances is not a cell, and a cell identity on another
+    // rectangle layer is not candidate cell geometry.
+    for (layer, kind) in [
+        (LayerKind::Instances, ObjectKind::Pin),
+        (LayerKind::Rows, ObjectKind::Instance),
+    ] {
+        let mut records = base.records().to_vec();
+        records[0].layer = layer;
+        records[0].object.as_mut().unwrap().kind = kind;
+        let scene = Scene::from_tile(key(), reply(tile(records))).unwrap();
+        assert_eq!(
+            scene.pick([17.0, 17.0], 0.0, &SceneVisibility::default()),
+            Some(ObjectRef {
+                key: key(),
+                object: ObjectId {
+                    kind: ObjectKind::Pin,
+                    raw: 7
+                }
+            })
+        );
+    }
+}
+
+#[test]
+fn cell_pin_overlap_keeps_topmost_cell_and_independent_pin() {
+    let base = cell_pin_overlap(false);
+    let mut records = base.records().to_vec();
+    records.push(record(Some(9), [12, 12, 28, 28]));
+    // Later non-containing cells cannot replace the geometric winner.
+    records.push(record(Some(10), [25, 25, 35, 35]));
+    records[1].coordinates = [15, 15, 50, 50];
+    let scene = Scene::from_tile(key(), reply(tile(records))).unwrap();
+    assert_eq!(
+        scene.pick([17.0, 17.0], 0.0, &SceneVisibility::default()),
+        Some(ObjectRef {
+            key: key(),
+            object: object(9)
+        })
+    );
+    assert_eq!(
+        scene.pick([45.0, 45.0], 0.0, &SceneVisibility::default()),
+        Some(ObjectRef {
+            key: key(),
+            object: ObjectId {
+                kind: ObjectKind::Pin,
+                raw: 7
+            }
+        })
+    );
+}
+
+#[test]
+fn cell_pin_overlap_raw_canvas_click_prefers_cell() {
+    use egui::{Event, Modifiers, PointerButton};
+    for (label, labels_visible) in [(false, true), (true, true), (true, false)] {
+        let scene = cell_pin_overlap(label);
+        let ctx = egui::Context::default();
+        let mut viewport = Viewport::physical();
+        viewport.pan(egui::vec2(100.0, 200.0));
+        let mut visible = SceneVisibility::default();
+        visible.set(LayerKind::Labels, labels_visible);
+        let mut frame = |events| {
+            let mut response = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    response = Some(crate::draw_scene(
+                        ui,
+                        &scene,
+                        &mut viewport,
+                        &[],
+                        &visible,
+                        crate::CanvasTool::Select,
+                    ));
+                },
+            );
+            output.drop_without_applying_deltas();
+            response.unwrap()
+        };
+        // Fixed world [17,17], projected without consulting the picker.
+        let pos = egui::pos2(117.0, 183.0);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![]);
+        frame(vec![Event::PointerMoved(pos), button(true)]);
+        let response = frame(vec![button(false)]);
+        assert_eq!(
+            response.picked,
+            Some(ObjectRef {
+                key: key(),
+                object: object(0)
+            }),
+            "label={label}, visible={labels_visible}"
+        );
+        assert!(!response.clear_selection);
+        assert_eq!(response.picked_many, None);
+    }
+}
