@@ -14,6 +14,7 @@ use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
 use sc_api::fact::{Fact, SYNTH_CONTRACTS};
 use sc_api::knob::{KnobValue, KnobValues};
+use sc_api::live::{Live, LiveEvent, LiveListener};
 use sc_app::{BuildId, Registry};
 use sc_core::id::{InstId, NetId};
 use sc_core::names::NameLookup;
@@ -139,6 +140,15 @@ fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
 /// Reads the register `ff_async_reset` through the fake slang, elaborates, lowers, optimises
 /// and maps it.
 fn flow(reg: &Registry, rig: &Rig) -> Ctx {
+    flow_live(reg, rig, None)
+}
+
+/// `flow` with the live events of the last four steps going to `listener`.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "test helper; callers hand over the listener"
+)]
+fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<dyn LiveListener>>) -> Ctx {
     let mut c = ctx(reg, Some(rig), true);
     let recorded = std::fs::read(format!("{FRONTEND_TESTS}/exchange/ff_async_reset.json")).unwrap();
     std::fs::create_dir_all(rig.root.join("fake")).unwrap();
@@ -167,6 +177,12 @@ fn flow(reg: &Registry, rig: &Rig) -> Ctx {
         "synth.logic_opt",
         "synth.map",
     ] {
+        if let Some(l) = &listener {
+            let phases = reg.command(id).unwrap().meta().phases;
+            c.env.live = Live::new(l.clone(), id.to_owned(), phases);
+            c.env.events.set_live(c.env.live.clone());
+            id.clone_into(&mut c.env.step);
+        }
         call(reg, &mut c, id, json!({})).unwrap();
     }
     let _ = emitted(&mut c);
@@ -355,4 +371,58 @@ fn a_golden_that_fails_the_verifier_is_syn0006() {
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert!(diags[0].code().as_str().starts_with("WRD"), "{diags:?}");
     assert_eq!(c.db.snapshot().epoch, epoch);
+}
+
+#[derive(Default)]
+struct Collect(std::sync::Mutex<Vec<LiveEvent>>);
+
+impl LiveListener for Collect {
+    fn live(&self, e: &LiveEvent) {
+        self.0.lock().unwrap().push(e.clone());
+    }
+}
+
+#[test]
+fn synth_steps_send_their_summaries_and_phases() {
+    let reg = registry();
+    let r = rig();
+    let live = Arc::new(Collect::default());
+    let mut c = flow_live(&reg, &r, Some(live.clone()));
+    c.env.live = Live::new(live.clone(), "synth.check".to_owned(), &[]);
+    c.env.events.set_live(c.env.live.clone());
+    c.env.step = "synth.check".to_owned();
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    let events = live.0.lock().unwrap().clone();
+    for id in [
+        "synth.lower",
+        "synth.remove_unread",
+        "synth.logic_opt",
+        "synth.map",
+        "synth.check",
+    ] {
+        let names = reg.command(id).unwrap().meta().summary_metrics;
+        assert!(!names.is_empty(), "{id} lists no summary");
+        for name in names {
+            assert!(
+                events.iter().any(|e| matches!(e, LiveEvent::Metric(m)
+                    if m.step == id && m.name == *name)),
+                "{id} sent no live metric `{name}`"
+            );
+        }
+    }
+    let phases = |id: &str| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                LiveEvent::Phase {
+                    step,
+                    path,
+                    begin: true,
+                } if step == id => Some(path.join("/")),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(phases("synth.logic_opt"), ["optimise", "verify"]);
+    assert_eq!(phases("synth.map"), ["map", "check"]);
 }

@@ -170,6 +170,8 @@ command = "synth.logic_opt"
         ])
         .with_undoable(true)
         .with_cancellable(true)
+        .with_phases(&["optimise", "verify"])
+        .with_summary(&["synth.logic_opt.aig_ands_after", "synth.logic_opt.area_after_um2"])
         .with_facts(
             contract("synth.logic_opt").requires,
             contract("synth.logic_opt").provides,
@@ -212,6 +214,7 @@ command = "synth.logic_opt"
             conflicts: u64::try_from(sat.inproc_conflicts).unwrap_or(1),
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
         };
+        let optimise = ctx.env.live.phase("optimise");
         let mut work = bit.clone();
         let result = {
             let wenv = WorkerEnv::of(&ctx.env)?;
@@ -221,6 +224,8 @@ command = "synth.logic_opt"
             Ok(r) => r,
             Err(diags) => return Err(fail(ctx, diags, "optimising the logic")),
         };
+        drop(optimise);
+        let _verify = ctx.env.live.phase("verify");
         let verified = sc_bit::verify(&work, &design.dp_regions);
         refuse(ctx, verified.diags)?;
         let out = LogicOptimisation {

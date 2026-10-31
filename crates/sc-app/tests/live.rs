@@ -617,3 +617,179 @@ fn a_prepared_flow_runs_without_a_second_check() {
     let lock = std::fs::read_to_string(root.join("config.lock")).unwrap();
     assert!(lock.contains("s2"), "{lock}");
 }
+
+/// A sky130 placement and timing flow with the standard commands (needs `SC_SKY130_HD`).
+mod standard {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::{Collect, LiveEvent};
+    use sc_app::flow::Flow;
+    use sc_app::session::Session;
+    use sc_app::sink::MemorySink;
+    use sc_app::{BuildId, Registry};
+
+    fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
+        let params = toml::Value::try_from(params).unwrap();
+        format!("[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n")
+    }
+
+    fn lib_params(out: &Path) -> serde_json::Value {
+        let hd = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .map(|p| p.display().to_string())
+            .collect();
+        cells.sort();
+        serde_json::json!({
+            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+            "cell_lefs": cells,
+            "out": out,
+        })
+    }
+
+    fn flow_text(dir: &Path) -> String {
+        let p = |n: &str| dir.join(n);
+        std::fs::write(p("flat.v"), sc_io::testdata::SKY130_FLAT_V).unwrap();
+        let sdc = Path::new(env!("CARGO_MANIFEST_DIR")).join("help/data/flat.sdc");
+        let sclib = p("hd.sclib");
+        let fp = serde_json::json!({
+            "utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+            "site": "unithd", "io_layer": "met2",
+        });
+        let report = serde_json::json!({
+            "out_dir": p("timing"), "paths": 2, "digits": 3, "fanout": true, "cap": true,
+            "nets": false, "slack_bins": [0.0, 1000.0],
+        });
+        let allow = "[knobs.diag.policy]\nTIM0303 = \"allow\"\nTIM0304 = \"allow\"\n\n";
+        [
+            allow.to_owned(),
+            step("build", "lib.build", &lib_params(&sclib)),
+            step(
+                "load",
+                "lib.load",
+                &serde_json::json!({"corner": "tt", "sclib": [sclib]}),
+            ),
+            step(
+                "netlist",
+                "io.read_verilog",
+                &serde_json::json!({"files": [p("flat.v")]}),
+            ),
+            step(
+                "constraints",
+                "io.read_sdc",
+                &serde_json::json!({"files": [sdc]}),
+            ),
+            step("floorplan", "floorplan.init", &fp),
+            step(
+                "global",
+                "place.global",
+                &serde_json::json!({"init": "center"}),
+            ),
+            step(
+                "legalize",
+                "place.legalize",
+                &serde_json::json!({"scope": "all"}),
+            ),
+            step("detailed", "place.detailed", &serde_json::json!({})),
+            step(
+                "check",
+                "place.check",
+                &serde_json::json!({"require": "legal"}),
+            ),
+            step("report", "timing.report", &report),
+        ]
+        .concat()
+    }
+
+    /// Runs the flow with a listener; returns the registry, the events and the steps.
+    pub(super) fn run() -> (Arc<Registry>, Vec<LiveEvent>, Vec<(String, String)>) {
+        let dir = tempfile::tempdir().unwrap();
+        let build = BuildId::from_parts("0.0.0", None, false);
+        let reg = Arc::new(Registry::standard(&build).unwrap());
+        let live = Arc::new(Collect::default());
+        let mut s = Session::new(reg.clone(), build, &sc_worker::Workers::default())
+            .unwrap()
+            .with_live(live.clone());
+        let flow = Flow::parse(&flow_text(dir.path()), "flow.toml", &reg).unwrap();
+        let steps: Vec<(String, String)> = flow
+            .steps
+            .iter()
+            .map(|s| (s.path.as_str().to_owned(), s.command.clone()))
+            .collect();
+        let r = s
+            .run_flow(
+                &flow,
+                &super::opts(),
+                &mut [Box::new(MemorySink::default())],
+            )
+            .unwrap();
+        assert!(r.ok, "{:?}", r.steps);
+        let events = live.0.lock().unwrap().clone();
+        (reg, events, steps)
+    }
+}
+
+#[test]
+fn flow_steps_send_their_summaries() {
+    let (reg, events, steps) = standard::run();
+    let mut listed = 0;
+    for (path, command) in &steps {
+        for name in reg.command(command).unwrap().meta().summary_metrics {
+            listed += 1;
+            assert!(
+                events.iter().any(|e| matches!(e, LiveEvent::Metric(m)
+                    if m.step == *path && m.name == *name)),
+                "step `{path}` ({command}) sent no live metric `{name}`"
+            );
+        }
+    }
+    // The flow has placement and timing steps with summaries.
+    assert!(listed >= 8, "only {listed} summary metrics were checked");
+}
+
+#[test]
+fn place_global_sends_phases_and_iterations_live() {
+    let (_, events, _) = standard::run();
+    let at = |f: &dyn Fn(&LiveEvent) -> bool| events.iter().position(f);
+    let phase = |name: &str, begin: bool| {
+        at(&|e| {
+            matches!(e, LiveEvent::Phase { step, path, begin: b }
+                if step == "global" && path == &[name.to_owned()] && *b == begin)
+        })
+    };
+    // The phases of a plain run, in order, each closed before the next opens.
+    let mut last =
+        at(&|e| matches!(e, LiveEvent::StepBegin { step, .. } if step == "global")).unwrap();
+    for name in ["model", "density", "global", "commit"] {
+        let b = phase(name, true).unwrap_or_else(|| panic!("no phase `{name}`"));
+        let e = phase(name, false).unwrap();
+        assert!(last < b && b < e, "{name}: {last} {b} {e}");
+        last = e;
+    }
+    // The iteration metrics arrive inside the solver phase, before the step ends.
+    let (gb, ge) = (
+        phase("global", true).unwrap(),
+        phase("global", false).unwrap(),
+    );
+    let iters: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            matches!(e, LiveEvent::Metric(m)
+                if m.step == "global" && m.name == "place.global.overflow" && m.iter.is_some())
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!iters.is_empty());
+    assert!(
+        iters.iter().all(|&i| gb < i && i < ge),
+        "{iters:?} in {gb}..{ge}"
+    );
+    let next =
+        at(&|e| matches!(e, LiveEvent::StepBegin { step, .. } if step == "legalize")).unwrap();
+    assert!(ge < next);
+}

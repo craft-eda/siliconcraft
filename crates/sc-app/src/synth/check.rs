@@ -112,6 +112,7 @@ command = "synth.check"
             "SYN0527", "SYN0528", "SYN0530", "SYN0531", "SYN0532", "SYN0533", "CHK0001", "CHK0002",
             "CHK0101", "CHK0102", "CHK0103", "CHK0104",
         ])
+        .with_summary(&["synth.check.registers", "synth.check.outputs"])
         .with_facts(
             contract("synth.check").requires,
             contract("synth.check").provides,

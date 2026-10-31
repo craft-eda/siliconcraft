@@ -37,7 +37,10 @@ fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
     let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;
     let snap = ctx.db.snapshot();
+    let build = ctx.env.live.phase("build");
     let (mut t, notes) = Timer::new(&snap, &knobs, &wire, &ctx.env.job)?;
+    drop(build);
+    let _update = ctx.env.live.phase("update");
     for n in notes {
         ctx.env.emit(n);
     }

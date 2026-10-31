@@ -248,6 +248,7 @@ params = { path = "out/help/flat.spef" }
         .with_see_also(&["timing.report", "place.legalize"])
         .with_diagnostics(&["TIM0401", "TIM0403", "TIM0408", "SPF0001", "SPF0002", "SPF0003", "SPF0006", "IO0002"])
         .with_outputs(&["path"])
+        .with_summary(&["timing.spef.nets", "timing.spef.capacitors"])
         .with_facts(
             &[
                 Fact::Library,

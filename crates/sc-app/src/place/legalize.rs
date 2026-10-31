@@ -101,6 +101,7 @@ params = { scope = "all" }
         .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)
+        .with_summary(&["place.lg.disp.max", "place.hpwl.dbu"])
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Placed],
             &[Fact::Legal],

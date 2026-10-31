@@ -108,6 +108,7 @@ command = "synth.remove_unread"
         ])
         .with_undoable(true)
         .with_cancellable(true)
+        .with_summary(&["synth.remove_unread.registers_removed", "synth.remove_unread.gates_removed"])
         .with_facts(
             contract("synth.remove_unread").requires,
             contract("synth.remove_unread").provides,

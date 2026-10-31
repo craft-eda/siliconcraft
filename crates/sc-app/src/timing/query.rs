@@ -343,6 +343,7 @@ params = { pin = "f0/D" }
         .with_see_also(&["timing.paths", "timing.report"])
         .with_diagnostics(&["TIM0702", "TIM0404"])
         .with_plain_strings(&["pin"])
+        .with_phases(&["build", "update"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
@@ -442,6 +443,7 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
         .with_see_also(&["timing.report", "timing.slack"])
         .with_diagnostics(&["TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404"])
         .with_plain_strings(&["clock", "endpoint", "through"])
+        .with_phases(&["build", "update"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 

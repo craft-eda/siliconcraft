@@ -94,6 +94,7 @@ command = "place.detailed"
         .with_diagnostics(&["PLC0701", "PLC0702", "PLC0703", "PLC0752", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)
+        .with_summary(&["place.dp.gain.dbu", "place.hpwl.dbu"])
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Legal],
             &[],

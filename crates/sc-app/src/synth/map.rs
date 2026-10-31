@@ -158,6 +158,8 @@ command = "synth.map"
         ])
         .with_undoable(true)
         .with_cancellable(true)
+        .with_phases(&["map", "check"])
+        .with_summary(&["synth.map.area_um2", "synth.map.instances"])
         .with_facts(
             contract("synth.map").requires,
             contract("synth.map").provides,
@@ -206,6 +208,7 @@ command = "synth.map"
             node_limit: MAX_NODES,
         };
         let mut t = ctx.db.begin();
+        let mapping = ctx.env.live.phase("map");
         let mapped = match map_design(bit, &lib, libs, &opts, &mut t) {
             Ok(m) => m,
             Err(diags) => {
@@ -213,6 +216,8 @@ command = "synth.map"
                 return Err(fail(ctx, diags, "mapping"));
             }
         };
+        drop(mapping);
+        let _check = ctx.env.live.phase("check");
         if synth.self_check {
             let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
             let opts = CheckOpts {

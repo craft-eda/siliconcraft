@@ -181,6 +181,7 @@ command = "synth.lower"
         ])
         .with_undoable(true)
         .with_cancellable(true)
+        .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
             contract("synth.lower").requires,
             contract("synth.lower").provides,

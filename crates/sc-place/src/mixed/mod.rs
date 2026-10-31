@@ -131,6 +131,7 @@ pub fn run(
     let mut hits = Hits::default();
 
     // mGP: every movable object and the fillers.
+    let phase = env.live.phase("global");
     let mgp = descend(
         &mut s,
         &Phase {
@@ -145,12 +146,14 @@ pub fn run(
         knobs,
         env,
     )?;
+    drop(phase);
     hits.add(&mgp, 0);
     if mgp.tau > knobs.overflow_stop {
         env.emit(max_iters_warning(mgp.iters, mgp.tau, knobs));
     }
 
     // mLG: the macros, with the standard cells where mGP left them and no fillers.
+    let phase = env.live.phase("mlg");
     let legal = mlg::legalize_macros(m, &s.st.x, &s.st.y, s.density.bins(), &knobs.mlg, env)?;
     for i in 0..m.objs.len() {
         if m.objs.movable[i] && m.objs.multi_row[i] {
@@ -159,7 +162,9 @@ pub fn run(
         }
     }
 
+    drop(phase);
     // The fillers again, alone.
+    let phase = env.live.phase("filler");
     filler::scatter(&plan, &m.region, &mut s.st, &mut env.rng(TaskKey(2)));
     let fillers: Vec<usize> = s.st.fillers.clone().collect();
     let mut s = s.relive(fillers);
@@ -181,9 +186,11 @@ pub fn run(
     } else {
         idle(mgp.tau, mgp.lambda)
     };
+    drop(phase);
     hits.add(&fill, mgp.iters);
 
     // cGP: the standard cells and the fillers, with the macros fixed.
+    let phase = env.live.phase("cgp");
     let live: Vec<usize> =
         s.st.movable
             .iter()
@@ -212,6 +219,7 @@ pub fn run(
     } else {
         idle(fill.tau, mgp.lambda)
     };
+    drop(phase);
     hits.add(&cgp, mgp.iters + fill.iters);
     hits.emit(knobs, env);
     if cgp.tau > knobs.cgp_overflow_stop {
