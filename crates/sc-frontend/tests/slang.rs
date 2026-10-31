@@ -361,36 +361,6 @@ fn ast_json_request_carries_the_bundle_unchanged() {
     assert_eq!(req.outputs, ["ast.json"]);
 }
 
-/// The settings that `workers/slang/src/main.cpp` held in its own code at worker-23, before they
-/// moved into the bundle. The exchange fixtures of worker-23 and worker-25 differ only in the
-/// stamp, and `cargo xtask frontend check` runs the worker on every case against them; this test
-/// keeps the bundle at the values the code had, so a change of one is a change of the output.
-#[test]
-fn synthesis_output_unchanged_by_bundle_move() {
-    use sc_frontend::exchange::bundle::{SLANG_SETTINGS, TRANSLATE_OFF_FORMATS};
-    assert_eq!(SLANG_SETTINGS.language_version, "1800-2023");
-    assert_eq!(
-        (
-            SLANG_SETTINGS.ignore_unknown_modules,
-            SLANG_SETTINGS.analysis
-        ),
-        (true, false)
-    );
-    assert_eq!(SLANG_SETTINGS.synthesis_macro, "SYNTHESIS=1");
-    // The six rows of `kTranslateOff`, in the order of the table.
-    let old = [
-        ("pragma", "synthesis_off", "synthesis_on"),
-        ("pragma", "translate_off", "translate_on"),
-        ("synopsys", "synthesis_off", "synthesis_on"),
-        ("synopsys", "translate_off", "translate_on"),
-        ("synthesis", "translate_off", "translate_on"),
-        ("xilinx", "translate_off", "translate_on"),
-    ];
-    let want: Vec<String> = old.iter().map(|(a, b, c)| format!("{a},{b},{c}")).collect();
-    assert_eq!(TRANSLATE_OFF_FORMATS.to_vec(), want);
-    assert_eq!(SLANG_SETTINGS.translate_off_formats, &TRANSLATE_OFF_FORMATS);
-}
-
 #[test]
 fn ast_json_errors_are_a_failure_with_the_diagnostics() {
     use sc_worker::{Exchange, Outcome, Response};

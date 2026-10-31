@@ -11,7 +11,7 @@
 //!   `design/equivalence-check/slang-settings`, writes the same JSON as the worker, once its
 //!   addresses are renumbered the same way.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::process::Command;
 
@@ -711,17 +711,6 @@ pub(super) fn driver_control(worker: &Worker, cases: &[Case]) -> Result<(usize, 
         failures.push(format!("the driver wrote no JSON for {skipped:?}"));
     }
     Ok((compared, failures))
-}
-
-/// A summary of the failures by case name prefix, for a readable report.
-#[allow(dead_code, reason = "kept for the report of a long list of failures")]
-fn _group(failures: &[String]) -> BTreeMap<String, usize> {
-    let mut m = BTreeMap::new();
-    for f in failures {
-        *m.entry(f.split(':').next().unwrap_or("").to_owned())
-            .or_insert(0) += 1;
-    }
-    m
 }
 
 #[cfg(test)]
