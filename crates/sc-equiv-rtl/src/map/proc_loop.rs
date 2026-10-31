@@ -9,7 +9,7 @@
 //! - `foreach` over a packed array (12.7.3, pp. 331 and 332) is one loop for each loop variable
 //!   that is named, the first variable outermost, each from the left bound of its dimension to
 //!   the right bound (`[5:1]` counts 5 down to 1). A variable that is left out is not iterated.
-//!   `foreach` over an unpacked array is mapped by the array rules.
+//!   `foreach` over a fixed-size unpacked array is the same loop (the dimensions are its ranges).
 //! - `break` leaves the whole loop, also a `foreach` of several dimensions, and `continue` goes
 //!   to the step (12.8, p. 334).
 //! - `i++`, `--i`, `i--` and `++i` as a statement are the blocking assignments `i = i + 1` and
@@ -255,12 +255,12 @@ impl Lower<'_, '_> {
         };
         if !matches!(
             ty.kind.as_str(),
-            "PackedArrayType" | "PredefinedIntegerType"
+            "PackedArrayType" | "PredefinedIntegerType" | "FixedSizeUnpackedArrayType"
         ) {
             return Err(unsupported(
                 n,
                 &format!(
-                    "a foreach over an array of type `{}`: only a packed array is unrolled here",
+                    "a foreach over an array of type `{}`: only a packed or fixed-size unpacked array is unrolled",
                     ty.kind
                 ),
             ));

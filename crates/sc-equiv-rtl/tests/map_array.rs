@@ -1,0 +1,582 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::pedantic,
+    reason = "tests"
+)]
+
+//! The mapping of unpacked arrays and instance arrays on the recorded worker output
+//! (`tests/ast/array_*.json`, written by `cargo xtask equiv record` from `tests/rtl/array_*.sv`).
+//! Combinational cases are blasted with the four-state rules and evaluated on inputs given as
+//! strings of `0`, `1` and `x` (most significant bit first); registers are evaluated step by step
+//! with the one-clock encoding. A port is named by its key: `y` for a vector, `y[2]` for the
+//! element 2 of an array port.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::aig::{AigBuilder, Init, Trace, eval};
+use sc_equiv_model::blast::{self, Encoding, XLit};
+use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+use sc_equiv_model::verify::verify;
+use sc_equiv_rtl::codes::{EQV0133, EQV0151};
+use sc_equiv_rtl::json::read;
+
+fn bytes(name: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/ast")
+        .join(format!("{name}.json"));
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+fn map_name(name: &str) -> Result<Model, Vec<Diagnostic>> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, None, &Rules::exact())
+}
+
+fn ok(name: &str) -> Model {
+    let m = map_name(name).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    verify(&m).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    m
+}
+
+fn err(name: &str) -> Vec<Diagnostic> {
+    map_name(name).expect_err(name)
+}
+
+fn top(m: &Model) -> &Module {
+    &m.modules[m.top.index()]
+}
+
+fn bin(v: u32, w: usize) -> String {
+    (0..w)
+        .rev()
+        .map(|b| if v >> b & 1 == 1 { '1' } else { '0' })
+        .collect()
+}
+
+fn text(bits: &[XLit], e: &sc_equiv_model::aig::Evaluation, step: usize) -> String {
+    bits.iter()
+        .rev()
+        .map(|l| {
+            if e.value(step, l.x) {
+                'x'
+            } else if e.value(step, l.v) {
+                '1'
+            } else {
+                '0'
+            }
+        })
+        .collect()
+}
+
+/// Evaluates every output port of the top module on the inputs (a missing input is all 0).
+fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let module = top(m);
+    let mut aig = AigBuilder::new();
+    let mut inputs = BTreeMap::new();
+    let mut values: Vec<bool> = Vec::new();
+    for p in module.ports.iter().filter(|p| p.dir == Dir::In) {
+        let name = p.name.key();
+        let width = module.sigs[p.sig.index()].width as usize;
+        let given = ins
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or("0".repeat(width), |(_, t)| (*t).to_owned());
+        let chars: Vec<char> = given.chars().rev().collect();
+        assert_eq!(chars.len(), width, "{name}");
+        let mut xl = Vec::new();
+        for (i, c) in chars.iter().enumerate() {
+            let v = aig.input(format!("{name}[{i}].v"));
+            let x = aig.input(format!("{name}[{i}].x"));
+            values.push(*c == '1');
+            values.push(*c == 'x');
+            xl.push(XLit { v, x });
+        }
+        inputs.insert(p.sig, xl);
+    }
+    let b = blast::comb(
+        module,
+        Encoding::Dual,
+        &Rules::exact(),
+        &mut aig,
+        &inputs,
+        false,
+    )
+    .unwrap_or_else(|r| panic!("blast: {r:?}"));
+    let outs: Vec<(String, Vec<XLit>)> = module
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::Out)
+        .map(|p| (p.name.key(), b.sigs[&p.sig].clone()))
+        .collect();
+    let g = aig.finish().unwrap();
+    let trace = Trace {
+        init: vec![],
+        steps: vec![values],
+    };
+    let e = eval(&g, &trace);
+    outs.into_iter()
+        .map(|(n, bits)| (n, text(&bits, &e, 0)))
+        .collect()
+}
+
+fn out(m: &Model, ins: &[(&str, &str)], name: &str) -> String {
+    run(m, ins)
+        .remove(name)
+        .unwrap_or_else(|| panic!("no output {name}"))
+}
+
+/// Runs the model for the steps given as `(input, value)` lists (a missing input is all 0) and
+/// returns the outputs of each step (values before the edge of the step).
+fn run_seq(m: &Model, clock: &str, steps: &[&[(&str, &str)]]) -> Vec<BTreeMap<String, String>> {
+    let spec = ClockSpec::One {
+        port: clock.to_owned(),
+        edge: Edge::Pos,
+    };
+    let rules = Rules::exact();
+    let nets = clock_nets_with(m, &spec, &rules).unwrap_or_else(|d| panic!("clock: {d:?}"));
+    let mut b = AigBuilder::new();
+    let blasted = one_clock(m, &nets, Encoding::Dual, &rules, &mut b)
+        .unwrap_or_else(|d| panic!("encode: {d:?}"));
+    let module = top(m);
+    let outs: Vec<(String, SigId)> = module
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::Out)
+        .map(|p| (p.name.key(), p.sig))
+        .collect();
+    let aig = b.finish().unwrap();
+    let ins: Vec<_> = module
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::In && p.name.key() != clock)
+        .collect();
+    let values: Vec<Vec<bool>> = steps
+        .iter()
+        .map(|st| {
+            let mut v = Vec::new();
+            for p in &ins {
+                let name = p.name.key();
+                let w = module.sigs[p.sig.index()].width as usize;
+                let given = st
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map_or("0".repeat(w), |(_, t)| (*t).to_owned());
+                assert_eq!(given.len(), w, "{name}");
+                v.extend(given.chars().rev().map(|c| c == '1'));
+            }
+            v
+        })
+        .collect();
+    let init: Vec<bool> = aig
+        .latches()
+        .iter()
+        .map(|l| matches!(l.init, Init::One))
+        .collect();
+    let trace = Trace {
+        init,
+        steps: values,
+    };
+    trace.check_shape(&aig).unwrap();
+    let ev = eval(&aig, &trace);
+    (0..steps.len())
+        .map(|t| {
+            outs.iter()
+                .map(|(n, s)| (n.clone(), text(&blasted.sigs[s], &ev, t)))
+                .collect()
+        })
+        .collect()
+}
+
+fn col(got: &[BTreeMap<String, String>], out: &str) -> Vec<String> {
+    got.iter().map(|s| s[out].clone()).collect()
+}
+
+fn reg_names(m: &Model) -> Vec<String> {
+    let mut v: Vec<String> = top(m).regs.iter().map(|r| r.name.to_string()).collect();
+    v.sort();
+    v
+}
+
+fn producer(m: &Module, s: SigId) -> &sc_equiv_model::ir::Node {
+    m.nodes
+        .iter()
+        .find(|n| n.out == s)
+        .unwrap_or_else(|| panic!("no node makes sig {}", s.index()))
+}
+
+// ---- names ----
+
+#[test]
+fn element_names_by_declared_index() {
+    let m = ok("array_names");
+    // A descending range names the elements 2, 1, 0; the two-dimensional array has a descending
+    // and an ascending range. Only the written elements are registers.
+    assert_eq!(
+        reg_names(&m),
+        [
+            "m[0][0][7:0]",
+            "m[1][2][7:0]",
+            "mem[0][7:0]",
+            "mem[1][7:0]",
+            "mem[2][7:0]"
+        ]
+    );
+    // The elements hold the values the declared indices name: a three-stage shift.
+    let got = run_seq(
+        &m,
+        "clk",
+        &[
+            &[("d", "01011010")],
+            &[("d", "00000000")],
+            &[("d", "00000000")],
+            &[("d", "00000000")],
+        ],
+    );
+    let x = "xxxxxxxx";
+    let a = "01011010";
+    assert_eq!(col(&got, "q"), [x, x, x, a]);
+    assert_eq!(col(&got, "r"), [x, x, a, "00000000"]);
+}
+
+// ---- reads ----
+
+fn rd(i: &str) -> Vec<(&str, &str)> {
+    vec![
+        ("i", i),
+        ("a", "00010001"),
+        ("b", "00100010"),
+        ("c", "00110011"),
+    ]
+}
+
+#[test]
+fn constant_index_read() {
+    let m = ok("array_read");
+    assert_eq!(out(&m, &rd("00"), "k1"), "00100010");
+}
+
+#[test]
+fn computed_index_read_merges() {
+    let m = ok("array_read");
+    // The element the index names, for every index inside the array.
+    assert_eq!(out(&m, &rd("00"), "dyn"), "00010001");
+    assert_eq!(out(&m, &rd("01"), "dyn"), "00100010");
+    assert_eq!(out(&m, &rd("10"), "dyn"), "00110011");
+    assert_eq!(out(&m, &rd("01"), "two"), "00100010");
+}
+
+#[test]
+fn x_index_read_is_x_11_5_1() {
+    let m = ok("array_read");
+    for i in ["x0", "0x", "xx"] {
+        assert_eq!(out(&m, &rd(i), "dyn"), "xxxxxxxx", "{i}");
+    }
+}
+
+#[test]
+fn out_of_range_read_is_x_11_5_1() {
+    let m = ok("array_read");
+    // Constant index 3 of a 3-element array, and the computed index 3.
+    assert_eq!(out(&m, &rd("00"), "oob"), "xxxxxxxx");
+    assert_eq!(out(&m, &rd("11"), "dyn"), "xxxxxxxx");
+    // A two-state element reads 0.
+    assert_eq!(out(&m, &rd("11"), "two"), "00000000");
+}
+
+// ---- writes ----
+
+fn wr(i: &str) -> Vec<(&str, &str)> {
+    vec![("i", i), ("v", "10101010")]
+}
+
+#[test]
+fn computed_index_write_changes_one_element() {
+    let m = ok("array_write");
+    let got = run(&m, &wr("01"));
+    assert_eq!(
+        (got["o0"].as_str(), got["o1"].as_str(), got["o2"].as_str()),
+        ("00010000", "10101010", "00010010")
+    );
+}
+
+#[test]
+fn out_of_range_write_has_no_effect() {
+    let m = ok("array_write");
+    let got = run(&m, &wr("11"));
+    assert_eq!(
+        (got["o0"].as_str(), got["o1"].as_str(), got["o2"].as_str()),
+        ("00010000", "00010001", "00010010")
+    );
+}
+
+#[test]
+fn x_index_write_merges_the_elements_it_can_name() {
+    let m = ok("array_write");
+    // The index 1x names 2 or 3: element 2 is merged with the new value, 0 and 1 are kept.
+    let got = run(&m, &wr("1x"));
+    assert_eq!(
+        (got["o0"].as_str(), got["o1"].as_str(), got["o2"].as_str()),
+        ("00010000", "00010001", "x0xxx010")
+    );
+}
+
+#[test]
+fn x_index_into_a_two_state_array_is_eqv0151() {
+    let d = err("array_x_index_two");
+    assert_eq!(*d[0].code(), EQV0151, "{d:?}");
+}
+
+// ---- slices, whole arrays, tables ----
+
+#[test]
+fn array_slice_assignment() {
+    let m = ok("array_slice");
+    let ins = [
+        ("a0", "00000001"),
+        ("a1", "00000010"),
+        ("a2", "00000011"),
+        ("a3", "00000100"),
+    ];
+    let got = run(&m, &ins);
+    // dst[0:1] = src[2:3] and dst[2:3] = src[0:1].
+    assert_eq!(got["w0"], "00000011");
+    assert_eq!(got["w1"], "00000100");
+    assert_eq!(got["w2"], "00000001");
+    assert_eq!(got["w3"], "00000010");
+    // cp = src copies element for element.
+    assert_eq!(got["c0"], "00000001");
+    assert_eq!(got["c3"], "00000100");
+    // two = src[1+:2]: its first element is src[1].
+    assert_eq!(got["t0"], "00000010");
+}
+
+#[test]
+fn rom_parameter_table() {
+    let m = ok("array_rom");
+    assert_eq!(out(&m, &[], "c"), "00110011");
+    for (i, v) in [(0, 0x11), (1, 0x22), (2, 0x33), (3, 0x44)] {
+        assert_eq!(out(&m, &[("i", &bin(i, 2))], "dyn"), bin(v, 8), "{i}");
+    }
+    assert_eq!(out(&m, &[], "oob"), "xxxxxxxx");
+}
+
+#[test]
+fn rom_parameter_shapes() {
+    let m = ok("array_rom_shapes");
+    // R[3:1] = '{10, 20, 30}: the first value is R[3].
+    assert_eq!(out(&m, &[], "a"), "00001010");
+    assert_eq!(out(&m, &[], "b"), "00011110");
+    // T[2][3] = '{'{1, 2, 3}, '{4, 5, 6}}: T[1][2] is 6.
+    assert_eq!(out(&m, &[], "d"), "0110");
+    for (i, v) in ["0100", "0101", "0110", "xxxx"].iter().enumerate() {
+        assert_eq!(out(&m, &[("i", &bin(i as u32, 2))], "e"), *v, "{i}");
+    }
+}
+
+// ---- loops, ports, registers ----
+
+#[test]
+fn unpacked_foreach_unrolled() {
+    let m = ok("array_foreach");
+    let ins = [
+        ("a", "00000101"),
+        ("p[0]", "00000000"),
+        ("p[1]", "00000000"),
+    ];
+    let got = run(&m, &ins);
+    // mem[k] = a + k; z = p0 ^ p1 ^ mem[0] ^ ... ^ mem[3] = 5 ^ 6 ^ 7 ^ 8.
+    assert_eq!(got["z"], "00001100");
+    // g[i][j] = 2 i + j.
+    assert_eq!(got["o2"], "0011001000010000");
+    let ins = [
+        ("a", "00000101"),
+        ("p[0]", "00001111"),
+        ("p[1]", "00000001"),
+    ];
+    assert_eq!(out(&m, &ins, "z"), "00000010");
+    // No dynamic select: the loop variable is a constant.
+    assert!(
+        !top(&m)
+            .nodes
+            .iter()
+            .any(|n| matches!(n.op, Op::DynSlice { .. }))
+    );
+}
+
+#[test]
+fn top_unpacked_port_paired_per_element() {
+    let m = ok("array_foreach");
+    let t = top(&m);
+    let names: Vec<(String, Dir, u32)> = t
+        .ports
+        .iter()
+        .map(|p| (p.name.key(), p.dir, t.sigs[p.sig.index()].width))
+        .collect();
+    let has = |n: &str, d: Dir| {
+        names
+            .iter()
+            .any(|(k, dir, w)| k == n && *dir == d && *w == 8)
+    };
+    for k in 0..4 {
+        assert!(has(&format!("y[{k}]"), Dir::Out), "{names:?}");
+    }
+    assert!(has("p[0]", Dir::In) && has("p[1]", Dir::In), "{names:?}");
+    // The port keeps its declared range for the miter: y[2][7:0].
+    assert!(
+        t.ports.iter().any(|p| p.name.to_string() == "y[2][7:0]"),
+        "{names:?}"
+    );
+    // The elements are the declared ones in order.
+    let got = run(&m, &[("a", "00000101")]);
+    for k in 0..4u32 {
+        assert_eq!(got[&format!("y[{k}]")], bin(5 + k, 8), "y[{k}]");
+    }
+}
+
+#[test]
+fn register_array_per_element() {
+    let m = ok("array_reg");
+    let t = top(&m);
+    assert_eq!(
+        reg_names(&m),
+        ["rf[0][7:0]", "rf[1][7:0]", "rf[2][7:0]", "rf[3][7:0]"]
+    );
+    for r in &t.regs {
+        let (_, level, value) = r.async_rst.clone().expect("async reset");
+        assert_eq!(level, Level::Low);
+        assert_eq!(value, Bits4::repeat(Bit4::Zero, 8));
+        assert_eq!(t.sigs[r.q.index()].width, 8);
+    }
+    let w = |rst: &'static str, we: &'static str, wa: &'static str, ra: &'static str| {
+        vec![
+            ("rst_n", rst),
+            ("we", we),
+            ("wa", wa),
+            ("ra", ra),
+            ("wd", "01011010"),
+        ]
+    };
+    let steps = [
+        w("1", "0", "00", "00"),
+        w("0", "0", "00", "00"),
+        w("1", "1", "10", "10"),
+        w("1", "0", "00", "10"),
+        w("1", "0", "00", "01"),
+        w("1", "0", "00", "11"),
+    ];
+    let refs: Vec<&[(&str, &str)]> = steps.iter().map(Vec::as_slice).collect();
+    let got = run_seq(&m, "clk", &refs);
+    let (x, z, a) = ("xxxxxxxx", "00000000", "01011010");
+    assert_eq!(col(&got, "rd"), [x, z, z, a, z, z]);
+}
+
+// ---- instance arrays ----
+
+#[test]
+fn instance_array_names() {
+    let m = ok("array_inst");
+    assert_eq!(m.modules.len(), 2);
+    let t = top(&m);
+    let names: Vec<&str> = t.insts.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["u[3]", "u[4]", "u[5]"]);
+    // The leaf has one port for each element of its array port.
+    let leaf = &m.modules[1];
+    let mut lp: Vec<String> = leaf.ports.iter().map(|p| p.name.to_string()).collect();
+    lp.sort();
+    assert_eq!(lp, ["a[3:0]", "arr[0][3:0]", "arr[1][3:0]", "y[3:0]"]);
+    // The highest index is the leftmost instance and takes the most significant bits of the
+    // vector (23.3.3.5); every
+    // instance gets the array element for element.
+    let x = t.ports.iter().find(|p| p.name.key() == "x").unwrap().sig;
+    let z0 = t.ports.iter().find(|p| p.name.key() == "z[0]").unwrap().sig;
+    let z1 = t.ports.iter().find(|p| p.name.key() == "z[1]").unwrap().sig;
+    for (inst, lo) in t.insts.iter().zip([0u32, 4, 8]) {
+        let conn = |port: &str| inst.conns.iter().find(|c| c.port == port).unwrap().sig;
+        let a = producer(t, conn("a[3:0]"));
+        assert_eq!(a.op, Op::Slice { lo, width: 4 }, "{}", inst.name);
+        assert_eq!(a.args, [x], "{}", inst.name);
+        for (port, lo) in [("arr[0][3:0]", 4u32), ("arr[1][3:0]", 0)] {
+            let el = producer(t, conn(port));
+            assert_eq!(el.op, Op::Slice { lo, width: 4 }, "{} {port}", inst.name);
+            let whole = producer(t, el.args[0]);
+            assert_eq!(whole.op, Op::Concat);
+            assert_eq!(whole.args, [z0, z1], "{}", inst.name);
+        }
+    }
+}
+
+// ---- negative controls and refusals ----
+
+#[test]
+fn index_off_by_one_differs() {
+    let m = ok("array_neg");
+    let ins = [
+        ("i", "01"),
+        ("a", "00000001"),
+        ("b", "00000010"),
+        ("c", "00000011"),
+        ("d", "00000100"),
+    ];
+    let got = run(&m, &ins);
+    assert_eq!(got["same"], "00000010");
+    assert_eq!(got["off"], "00000011");
+    assert_ne!(got["same"], got["off"]);
+}
+
+#[test]
+fn range_reversed_differs() {
+    let m = ok("array_neg");
+    let ins = [
+        ("i", "01"),
+        ("a", "00000001"),
+        ("b", "00000010"),
+        ("c", "00000011"),
+        ("d", "00000100"),
+    ];
+    let got = run(&m, &ins);
+    // f[0:3] and r[3:0] with r = f: r[3] = f[0], so r[1] = f[2].
+    assert_eq!(got["fwd"], "00000010");
+    assert_eq!(got["rev"], "00000011");
+    assert_ne!(got["fwd"], got["rev"]);
+}
+
+#[test]
+fn inout_array_port_is_eqv0133() {
+    let d = err("array_inout");
+    assert_eq!(*d[0].code(), EQV0133, "{d:?}");
+    assert!(d[0].message.contains("bus"), "{d:?}");
+}
+
+// ---- cost ----
+
+fn nodes(name: &str) -> usize {
+    top(&ok(name)).nodes.len()
+}
+
+/// A write through a computed index into an array of `D` rows, unpacked or packed, is one select
+/// for each row: `O(D)` nodes of the width of a row, `O(D * W)` bits, never one select for each
+/// bit of the array.
+#[test]
+fn dynamic_write_costs_one_select_per_row() {
+    let (n8, n16, n32) = (
+        nodes("array_scale_d8"),
+        nodes("array_scale_d16"),
+        nodes("array_scale_d32"),
+    );
+    eprintln!("nodes: D=8 {n8}, D=16 {n16}, D=32 {n32}");
+    // Doubling the depth doubles the nodes (a constant part for the ports and the reads).
+    for (small, big) in [(n8, n16), (n16, n32)] {
+        let ratio = big as f64 / small as f64;
+        assert!((1.7..=2.3).contains(&ratio), "{small} -> {big}: {ratio}");
+    }
+    // A bounded number of nodes per row for both arrays together.
+    assert!(n32 <= 32 * 26, "{n32} nodes for 32 rows");
+    // The nodes do not depend on the width of a row.
+    let w32 = nodes("array_scale_d16w32");
+    assert!(w32 <= n16 + 8, "{n16} nodes at 8 bits, {w32} at 32");
+}

@@ -859,8 +859,9 @@ fn stream_and_array_stubs_are_eqv0101() {
     assert!(is(&d, &EQV0101), "{d:?}");
     let d = sc_equiv_rtl::map::stream::map_stream(&mut ctx, n).unwrap_err();
     assert!(is(&d, &EQV0101));
+    // A select on an array of unpacked elements is an array form outside the mapped ones.
     let d = sc_equiv_rtl::map::array::map_select(&mut ctx, n).unwrap_err();
-    assert!(is(&d, &EQV0101));
+    assert!(is(&d, &sc_equiv_rtl::codes::EQV0133));
 }
 
 #[test]

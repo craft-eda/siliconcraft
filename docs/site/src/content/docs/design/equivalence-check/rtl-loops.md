@@ -3,13 +3,13 @@ title: RTL mapping of loops
 description: How the equivalence check unrolls loops of procedural code on the gold side, and what it refuses.
 ---
 
-`map::proc_loop` lowers `for`, `while`, `do ... while`, `repeat`, `foreach` over a packed array, `break` and `continue`, and the statements `i++`, `++i`, `i--` and `--i`. The loops belong to the statement lowering of `proc_comb` (`lower_stmts`): an iteration is the body lowered once more, in program order, through the same current-value view as the statements around it.
+`map::proc_loop` lowers `for`, `while`, `do ... while`, `repeat`, `foreach` over a packed or unpacked array, `break` and `continue`, and the statements `i++`, `++i`, `i--` and `--i`. The loops belong to the statement lowering of `proc_comb` (`lower_stmts`): an iteration is the body lowered once more, in program order, through the same current-value view as the statements around it.
 
 ## Rules
 
 - `for` runs its initial assignments, tests the condition, runs the body and the steps, and tests again. A condition that is x or z counts as false [@ieee1800-2023, clause 12.7.1, p. 330]. `while` tests first and `do ... while` after the body [@ieee1800-2023, clauses 12.7.4 and 12.7.5, p. 333]. `repeat` evaluates its count once; a count that is negative, x or z runs nothing [@ieee1800-2023, clause 12.7.2, p. 331].
 - `for (int i = 0; ...)`: the loop variable is a block-local automatic variable that the loop initialises. The mapping writes it as `i = 0` right before the loop. An initial value on any other block-local variable is still refused.
-- `foreach` over a packed array runs one nested loop for each named loop variable, the first outermost, each from the left bound of its dimension to the right bound, so `[5:1]` counts 5 down to 1. A variable that is left out is not iterated [@ieee1800-2023, clause 12.7.3, pp. 331 and 332]. `foreach` over an unpacked array is `EQV0101` here.
+- `foreach` over a packed array runs one nested loop for each named loop variable, the first outermost, each from the left bound of its dimension to the right bound, so `[5:1]` counts 5 down to 1. A variable that is left out is not iterated [@ieee1800-2023, clause 12.7.3, pp. 331 and 332]. `foreach` over a fixed-size unpacked array is the same loop, with the ranges of its dimensions.
 - `break` leaves the whole loop (all dimensions of a `foreach`) and `continue` goes to the steps [@ieee1800-2023, clause 12.8, p. 334].
 - `i++` and its relatives are the blocking assignments `i = i + 1` and `i = i - 1` in the width of the operand [@ieee1800-2023, clause 11.4.2, p. 275]. Compound assignments (`+=`) are the assignment rules of `proc_comb`. In a block of nonblocking assignments they are `EQV0101`, as every blocking assignment is there.
 
@@ -49,7 +49,7 @@ For `n` iterations of a body that writes variables of `W` bits:
 | `EQV0123` | a loop condition or `repeat` count is not a constant |
 | `EQV0153` | a `break` or `continue` is under a condition that is not a constant |
 | `EQV0127` | the block unrolls more iterations than the cap |
-| `EQV0101` | `foreach` over an unpacked array, a jump outside a loop, an increment in a nonblocking block |
+| `EQV0101` | a jump outside a loop, an increment in a nonblocking block |
 
 ## Tests
 

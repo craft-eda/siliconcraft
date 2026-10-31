@@ -57,10 +57,11 @@ use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
-    EQV0101, EQV0104, EQV0112, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145, EQV0146,
+    EQV0101, EQV0104, EQV0112, EQV0133, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145,
+    EQV0146,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
-use crate::map::{MapOptions, cells, iface, init, proc_comb, proc_ff, subprog, tristate};
+use crate::map::{MapOptions, array, cells, iface, init, proc_comb, proc_ff, subprog, tristate};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -546,12 +547,28 @@ impl<'a> BodyMap<'a> {
 /// A port of a body.
 #[derive(Clone, Debug)]
 struct PortRec {
+    /// For an element of an unpacked array port: where it sits among the elements.
+    group: Option<Group>,
     plain: String,
     name: DeclName,
     dir: Dir,
     symbol: NodeId,
     sig: SigId,
     width: u32,
+}
+
+/// An element port of an unpacked array port: the records of one array port are consecutive,
+/// the first element (the most significant bits of the array) first.
+#[derive(Clone, Copy, Debug)]
+struct Group {
+    /// The index of the first record of the array port.
+    start: usize,
+    /// The number of element ports.
+    count: usize,
+    /// The lowest bit of the element in the signal of the array.
+    lo: u32,
+    /// The width of the whole array.
+    total: u32,
 }
 
 /// What the mapping of the parents needs to know about a body.
@@ -595,6 +612,32 @@ fn discover(d: &mut Disc<'_>, body_id: NodeId, depth: u32) -> R<usize> {
     let mut recs = std::mem::take(&mut bm.ports);
     let mut seen_symbols = BTreeSet::new();
     for r in &mut recs {
+        if let Some(g) = r.group {
+            let Some(sym) = bm.syms.get_mut(&r.symbol) else {
+                return Err(one(Diagnostic::new(
+                    EQV0145,
+                    format!(
+                        "the internal symbol of port `{}` is not a member of the body",
+                        r.plain
+                    ),
+                )));
+            };
+            if sym.width != g.total || (r.dir == Dir::In && !sym.pieces.is_empty()) {
+                return Err(one(Diagnostic::new(
+                    EQV0139,
+                    format!(
+                        "port `{}` has {} bits, its internal symbol has {}",
+                        r.plain, g.total, sym.width
+                    ),
+                )));
+            }
+            if r.dir == Dir::In {
+                sym.input = true;
+            }
+            r.sig = bm.ctx.new_sig(r.width)?;
+            seen_symbols.insert(r.symbol);
+            continue;
+        }
         let Some(sym) = bm.syms.get_mut(&r.symbol) else {
             return Err(one(Diagnostic::new(
                 EQV0145,
@@ -631,6 +674,7 @@ fn discover(d: &mut Disc<'_>, body_id: NodeId, depth: u32) -> R<usize> {
     info.by_plain = recs
         .iter()
         .enumerate()
+        .filter(|(k, r)| r.group.is_none_or(|g| g.start == *k))
         .map(|(k, r)| (r.plain.clone(), k))
         .collect();
     info.defined_in = vec![true; recs.len()];
@@ -680,6 +724,9 @@ fn declare_scope<'a>(
                 d.infos[body_idx].children.push(callee);
                 bm.raw
                     .push((Raw::Inst(id, callee), qualified(path, &m.name)));
+            }
+            "InstanceArray" => {
+                declare_inst_array(d, bm, body_idx, &m.name, m, path, depth, &mut Vec::new())?;
             }
             "UninstantiatedDef" => bm.raw.push((Raw::Cell(id), qualified(path, &m.name))),
             "ProceduralBlock" => bm.raw.push((Raw::Proc(id), String::new())),
@@ -756,6 +803,55 @@ fn declare_array<'a>(
     Ok(())
 }
 
+/// An instance array (23.3.2): one instance for each element, named by the declared index, in
+/// the order of the declared range. `sels` holds the indices of the enclosing arrays.
+#[allow(clippy::too_many_arguments, reason = "one walk")]
+fn declare_inst_array<'a>(
+    d: &mut Disc<'a>,
+    bm: &mut BodyMap<'a>,
+    body_idx: usize,
+    name: &str,
+    array: &Node,
+    path: &[sc_equiv_model::ir::NamePiece],
+    depth: u32,
+    sels: &mut Vec<Selector>,
+) -> R<()> {
+    let ast = d.ast;
+    let range = match array.get("range") {
+        Some(Value::Str(s)) => crate::map::expr::parse_range(s),
+        _ => None,
+    };
+    let Some((left, right)) = range else {
+        return Err(malformed(array, "range"));
+    };
+    let items = members(ast, array)?;
+    if u128::try_from(items.len()).ok()
+        != Some((i128::from(left) - i128::from(right)).unsigned_abs() + 1)
+    {
+        return Err(malformed(array, "members"));
+    }
+    for (pos, (id, m)) in items.iter().enumerate() {
+        let pos = i64::try_from(pos).map_err(|_| malformed(array, "members"))?;
+        // slang lists the elements by increasing index.
+        sels.push(Selector::Index(left.min(right) + pos));
+        match m.kind.as_str() {
+            "Instance" => {
+                let callee = discover(d, body_of(ast, m)?, depth + 1)?;
+                d.infos[body_idx].children.push(callee);
+                let piece = name_piece(name, sels.clone());
+                bm.raw
+                    .push((Raw::Inst(*id, callee), qualified(path, &piece.to_string())));
+            }
+            "InstanceArray" => {
+                declare_inst_array(d, bm, body_idx, name, m, path, depth, sels)?;
+            }
+            _ => return Err(unsupported(m, "a member of an instance array")),
+        }
+        sels.pop();
+    }
+    Ok(())
+}
+
 fn qualified(path: &[sc_equiv_model::ir::NamePiece], name: &str) -> String {
     let mut out = String::new();
     for p in path {
@@ -772,6 +868,43 @@ fn declare_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
         Some(Value::Str(s)) => s.as_str(),
         _ => return Err(malformed(m, "direction")),
     };
+    let path = [name_piece(&m.name, Vec::new())];
+    if let Some(elems) = array::elements(&mut bm.ctx, m, &path)? {
+        let dir = match dir {
+            "In" => Dir::In,
+            "Out" => Dir::Out,
+            other => {
+                return Err(one(Diagnostic::new(
+                    EQV0133,
+                    format!(
+                        "the array port `{}` has the direction `{other}`; only input and output \
+                         array ports are mapped",
+                        m.name
+                    ),
+                )));
+            }
+        };
+        let symbol = link_of(ast, m, "internalSymbol")?;
+        let total = bm.ctx.type_of(m)?.width;
+        let (start, count) = (bm.ports.len(), elems.len());
+        for e in elems {
+            bm.ports.push(PortRec {
+                group: Some(Group {
+                    start,
+                    count,
+                    lo: e.lo,
+                    total,
+                }),
+                plain: m.name.clone(),
+                name: e.name,
+                dir,
+                symbol,
+                sig: SigId(0),
+                width: e.width,
+            });
+        }
+        return Ok(());
+    }
     crate::check("ArgumentDirection", dir).map_err(one)?;
     let dir = match dir {
         "In" => Dir::In,
@@ -783,6 +916,7 @@ fn declare_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
     let width = bm.ctx.type_of(m)?.width;
     let name = bm.ctx.decl_name(m, &[name_piece(&m.name, Vec::new())])?;
     bm.ports.push(PortRec {
+        group: None,
         plain: m.name.clone(),
         name,
         dir,
@@ -868,6 +1002,7 @@ enum Work {
     },
 }
 
+#[derive(Clone)]
 enum ConnWork {
     /// An input: the connected expression, if any.
     In(Option<NodeId>),
@@ -981,6 +1116,17 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                     });
                 }
             }
+            // The connection of an array port is the connection of each of its element ports.
+            for k in 0..conns.len() {
+                if let Some(g) = info.ports[k].group
+                    && g.start == k
+                    && let Some(w) = conns[k].clone()
+                {
+                    for slot in &mut conns[k + 1..k + g.count] {
+                        *slot = Some(w.clone());
+                    }
+                }
+            }
             let conns = conns
                 .into_iter()
                 .zip(&info.ports)
@@ -1006,6 +1152,7 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one case for each kind of item")]
 fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()> {
     let ast = bm.ctx.ast;
     match &item.work {
@@ -1023,45 +1170,82 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
             let inst = ast.node(*node).map_err(one)?;
             let info = &mut infos[*callee];
             let mut out = Vec::with_capacity(conns.len());
+            // The signals of the element ports of an array port, made at its first element.
+            let mut made: BTreeMap<usize, SigId> = BTreeMap::new();
             for (k, c) in conns.iter().enumerate() {
                 let port = &info.ports[k];
-                let sig = match c {
-                    ConnWork::In(Some(e)) => {
-                        let en = ast.node(*e).map_err(one)?;
-                        let (s, _) = tristate::map_value(&mut bm.ctx, en)?;
-                        if bm.ctx.width(s) != port.width {
-                            return Err(invariant(
-                                en,
-                                &format!(
-                                    "the connection has {} bits, the port `{}` has {}",
-                                    bm.ctx.width(s),
-                                    port.plain,
-                                    port.width
-                                ),
-                            ));
+                let (start, total) = port.group.map_or((k, port.width), |g| (g.start, g.total));
+                let sig = if let Some(s) = made.remove(&k) {
+                    s
+                } else {
+                    match c {
+                        ConnWork::In(Some(e)) => {
+                            let en = ast.node(*e).map_err(one)?;
+                            let (s, _) = tristate::map_value(&mut bm.ctx, en)?;
+                            if bm.ctx.width(s) != total {
+                                return Err(invariant(
+                                    en,
+                                    &format!(
+                                        "the connection has {} bits, the port `{}` has {}",
+                                        bm.ctx.width(s),
+                                        port.plain,
+                                        total
+                                    ),
+                                ));
+                            }
+                            info.defined_in[start] &= bm.ctx.is_defined(s);
+                            if let Some(g) = port.group {
+                                for i in 0..g.count {
+                                    let el = &info.ports[start + i];
+                                    let lo = el.group.map_or(0, |x| x.lo);
+                                    let piece = bm.ctx.emit(
+                                        Op::Slice {
+                                            lo,
+                                            width: el.width,
+                                        },
+                                        &[s],
+                                        el.width,
+                                    )?;
+                                    made.insert(start + i, piece);
+                                }
+                                made.remove(&k).unwrap_or(s)
+                            } else {
+                                s
+                            }
                         }
-                        info.defined_in[k] &= bm.ctx.is_defined(s);
-                        s
-                    }
-                    ConnWork::In(None) => {
-                        // An unconnected input net floats (6.5, 6.6.1).
-                        info.defined_in[k] = false;
-                        bm.floating(port.width)?
-                    }
-                    ConnWork::Out(connection) => {
-                        let s = bm.ctx.new_sig(port.width)?;
-                        if let Some((aid, parts)) = connection {
-                            let a = ast.node(*aid).map_err(one)?;
-                            let Some(Value::Node(rid)) = a.get("right") else {
-                                return Err(malformed(a, "right"));
+                        ConnWork::In(None) => {
+                            // An unconnected input net floats (6.5, 6.6.1).
+                            info.defined_in[start] = false;
+                            bm.floating(port.width)?
+                        }
+                        ConnWork::Out(connection) => {
+                            let (s, full) = if let Some(g) = port.group {
+                                let mut elems = Vec::with_capacity(g.count);
+                                for i in 0..g.count {
+                                    elems.push(bm.ctx.new_sig(info.ports[start + i].width)?);
+                                }
+                                let full = bm.ctx.emit(Op::Concat, &elems, g.total)?;
+                                for (i, e) in elems.iter().enumerate().skip(1) {
+                                    made.insert(start + i, *e);
+                                }
+                                (elems[0], full)
+                            } else {
+                                let s = bm.ctx.new_sig(port.width)?;
+                                (s, s)
                             };
-                            let right = ast.node(*rid).map_err(one)?;
-                            bm.ctx.empty = Some(s);
-                            let v = map_expr(&mut bm.ctx, right);
-                            bm.ctx.empty = None;
-                            bm.drive_parts(v?, parts, a, false)?;
+                            if let Some((aid, parts)) = connection {
+                                let a = ast.node(*aid).map_err(one)?;
+                                let Some(Value::Node(rid)) = a.get("right") else {
+                                    return Err(malformed(a, "right"));
+                                };
+                                let right = ast.node(*rid).map_err(one)?;
+                                bm.ctx.empty = Some(full);
+                                let v = map_expr(&mut bm.ctx, right);
+                                bm.ctx.empty = None;
+                                bm.drive_parts(v?, parts, a, false)?;
+                            }
+                            s
                         }
-                        s
                     }
                 };
                 out.push(Conn {
@@ -1098,6 +1282,28 @@ fn map_body(
     for p in &infos[me].ports {
         if p.dir == Dir::In && infos[me].defined_in[infos[me].by_plain[&p.plain]] {
             bm.ctx.mark_defined(p.sig);
+        }
+    }
+    // The signal of an input array port is the concatenation of its element ports.
+    for (k, p) in infos[me].ports.iter().enumerate() {
+        let Some(g) = p.group else { continue };
+        if p.dir != Dir::In || g.start != k {
+            continue;
+        }
+        let els = &infos[me].ports[k..k + g.count];
+        let args: Vec<SigId> = els.iter().map(|e| e.sig).collect();
+        let defined = infos[me].defined_in[k];
+        let Some(sym) = bm.syms.get(&p.symbol) else {
+            continue;
+        };
+        let out = sym.sig;
+        bm.ctx.module.nodes.push(ModelNode {
+            op: Op::Concat,
+            args,
+            out,
+        });
+        if defined {
+            bm.ctx.mark_defined(out);
         }
     }
     let raws = std::mem::take(&mut bm.raw);
@@ -1216,6 +1422,24 @@ fn map_body(
     let rest: Vec<NodeId> = bm.syms.keys().copied().collect();
     for s in rest {
         bm.join(s)?;
+    }
+    // An output element port is a slice of the signal of its array.
+    for p in &infos[me].ports {
+        let Some(g) = p.group else { continue };
+        if p.dir != Dir::Out {
+            continue;
+        }
+        let Some(sym) = bm.syms.get(&p.symbol) else {
+            continue;
+        };
+        bm.ctx.module.nodes.push(ModelNode {
+            op: Op::Slice {
+                lo: g.lo,
+                width: p.width,
+            },
+            args: vec![sym.sig],
+            out: p.sig,
+        });
     }
     Ok(())
 }

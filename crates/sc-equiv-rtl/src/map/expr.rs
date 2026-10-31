@@ -454,7 +454,7 @@ impl<'a> ExprCtx<'a> {
         }
     }
 
-    fn type_node(&mut self, id: NodeId, depth: u32) -> R<TypeInfo> {
+    pub(crate) fn type_node(&mut self, id: NodeId, depth: u32) -> R<TypeInfo> {
         if let Some(t) = self.types.get(&id) {
             return Ok(*t);
         }
@@ -484,7 +484,9 @@ impl<'a> ExprCtx<'a> {
                 let signed = type_sign(n)?;
                 TypeInfo::vector(width, signed, four)
             }
-            "PackedArrayType" => {
+            // An unpacked array of packed elements is laid out as the packed array of the same
+            // dimensions (see `map::array`).
+            "PackedArrayType" | "FixedSizeUnpackedArrayType" => {
                 let elem = self.type_ref(n, "elementType", depth + 1)?;
                 let (left, right) = match n.get("range") {
                     Some(Value::Str(s)) => parse_range(s).ok_or_else(|| malformed(n, "range"))?,
@@ -686,6 +688,9 @@ impl<'a> ExprCtx<'a> {
                 return Err(malformed(sym, "value"));
             };
             let ty = self.type_of(n)?;
+            if let Some(bits) = array::table(self, n, t)? {
+                return Ok(Named::Const(bits));
+            }
             return parse_int(t, ty.target()).map(Named::Const).map_err(one);
         }
         if n.kind == "HierarchicalValue" {
@@ -725,7 +730,7 @@ fn type_sign(n: &Node) -> R<bool> {
     }
 }
 
-fn parse_range(s: &str) -> Option<(i64, i64)> {
+pub(crate) fn parse_range(s: &str) -> Option<(i64, i64)> {
     let inner = s.strip_prefix('[')?.strip_suffix(']')?;
     let (l, r) = inner.split_once(':')?;
     Some((l.trim().parse().ok()?, r.trim().parse().ok()?))
@@ -1625,7 +1630,7 @@ pub fn name_piece(name: &str, selectors: Vec<Selector>) -> NamePiece {
 
 impl ExprCtx<'_> {
     /// The id of the type of `holder`, through type aliases.
-    fn resolved_type(&self, holder: &Node, key: &str) -> R<NodeId> {
+    pub(crate) fn resolved_type(&self, holder: &Node, key: &str) -> R<NodeId> {
         let ast = self.ast;
         let mut cur = match holder.get(key) {
             Some(Value::Node(id)) => *id,
@@ -1656,15 +1661,25 @@ impl ExprCtx<'_> {
     ///
     /// The errors of [`ExprCtx::type_of`].
     pub fn declared_selectors(&mut self, holder: &Node) -> R<Vec<Selector>> {
+        self.selectors_from(holder, "type")
+    }
+
+    /// As [`ExprCtx::declared_selectors`], for the type that the member `key` of `holder`
+    /// names.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ExprCtx::type_of`].
+    pub(crate) fn selectors_from(&mut self, holder: &Node, key: &'static str) -> R<Vec<Selector>> {
         let ast = self.ast;
         let mut out = Vec::new();
-        let mut key = "type";
+        let mut key = key;
         let mut cur_holder = holder;
         for _ in 0..=MAX_TYPE_DEPTH {
             let id = self.resolved_type(cur_holder, key)?;
             let t = ast.node(id).map_err(one)?;
             match t.kind.as_str() {
-                "PackedArrayType" => {
+                "PackedArrayType" | "FixedSizeUnpackedArrayType" => {
                     let (left, right) = match t.get("range") {
                         Some(Value::Str(s)) => {
                             parse_range(s).ok_or_else(|| malformed(t, "range"))?

@@ -647,6 +647,7 @@ struct Plan {
     clippy::many_single_char_names,
     reason = "d, q, w, e: the names of the register fields"
 )]
+#[allow(clippy::too_many_lines, reason = "one pass over the planned registers")]
 fn build(
     bm: &mut BodyMap<'_>,
     plans: &[Plan],
@@ -678,6 +679,15 @@ fn build(
             .sigs
             .get(orig.index())
             .and_then(|s| s.name.clone());
+        // The elements of an array of registers are registers of their own.
+        let elems = match &sig_name {
+            Some(dn) => crate::map::array::elements(&mut bm.ctx, node, &dn.pieces)?,
+            None => None,
+        };
+        let leaf = elems
+            .as_ref()
+            .and_then(|e| e.first())
+            .map_or(0, |e| e.width as usize);
         let mut lo = 0usize;
         while lo < width {
             if cls[lo] == Class::None {
@@ -685,7 +695,10 @@ fn build(
                 continue;
             }
             let mut hi = lo + 1;
-            while hi < width && same_class(cls[lo], cls[hi]) {
+            while hi < width
+                && same_class(cls[lo], cls[hi])
+                && (leaf == 0 || !hi.is_multiple_of(leaf))
+            {
                 hi += 1;
             }
             let w = as_u32(hi - lo);
@@ -702,8 +715,15 @@ fn build(
                 )?
             };
             let q = bm.ctx.new_sig(w)?;
-            let name = match &sig_name {
-                Some(dn) if lo == 0 && hi == width => bm.ctx.reg_name(node, &dn.pieces)?,
+            let name = match (&sig_name, &elems) {
+                (_, Some(el)) => {
+                    // A run of one whole element is named by its indices.
+                    let at = as_u32(lo);
+                    el.iter()
+                        .find(|e| e.lo == at && e.width == w)
+                        .map_or_else(|| RegName(Vec::new()), |e| RegName(vec![e.name.clone()]))
+                }
+                (Some(dn), None) if lo == 0 && hi == width => bm.ctx.reg_name(node, &dn.pieces)?,
                 _ => RegName(Vec::new()),
             };
             let mut en = None;

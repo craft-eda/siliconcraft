@@ -1,0 +1,102 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "array_inout",
+"kind": "Instance",
+"source_file": "array_inout.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "array_inout",
+"kind": "InstanceBody",
+"source_file": "array_inout.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "bus",
+"kind": "Port",
+"source_file": "array_inout.sv",
+"source_line": 2,
+"source_column": 38,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 6,
+"elementType": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 7,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 8,
+"isSigned": false
+},
+"range": "[7:0]"
+},
+"range": "[0:1]"
+},
+"direction": "InOut",
+"internalSymbol": "9 bus"
+},
+{
+"name": "bus",
+"kind": "Net",
+"source_file": "array_inout.sv",
+"source_line": 2,
+"source_column": 38,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 8
+}
+}
+}
+],
+"definition": "11 array_inout"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "array_inout",
+"kind": "Definition",
+"source_file": "array_inout.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 11,
+"defaultNetType": "10 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}
