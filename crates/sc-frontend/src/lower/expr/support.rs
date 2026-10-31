@@ -586,7 +586,8 @@ pub(crate) fn static_hit(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<
 
 /// A plain `case` with a constant selector that has an x or z bit compares by case equality
 /// (IEEE 1800-2023 12.5): an item matches only with the same value, x and z bits, so with no
-/// such item the default is taken. `None` for any other selector or kind of `case`.
+/// such item the default is taken; an item that is not a constant never matches. `None` for
+/// any other selector or kind of `case`.
 fn case_equal(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<Option<bool>> {
     if kind != CaseKind::Case {
         return Ok(None);
@@ -598,7 +599,8 @@ fn case_equal(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<Option<bool
         Some(c) => c,
         None => match kval(cx, item)? {
             Some(k) => cval_of(&k),
-            None => return Ok(None),
+            // A signal is two-valued, so case equality with the unknown selector never holds.
+            None => return Ok(Some(false)),
         },
     };
     let w = s.width.max(c.width);

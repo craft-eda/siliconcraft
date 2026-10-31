@@ -14,10 +14,11 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 180] = [
+const CASES: [&str; 181] = [
     "arrays",
     "case_inside_value_range",
     "case_xz_selector",
+    "case_xz_wild",
     "casez_casex_inside",
     "clog2_runtime",
     "comb_if_case",
@@ -1349,6 +1350,42 @@ fn only_the_unknown_bits_that_reach_a_condition_are_warned() {
             ),
             at("if (en && !(a == Pat))", 4, 17),
         ),
+        (
+            format!(
+                "the condition `!(en && Cfg)` of this `if` reads the parameter `Cfg` = 1'bx{tail}"
+            ),
+            at("if (!(en && Cfg))", 4, 12),
+        ),
+        (
+            format!(
+                "the condition `(en && Cfg) || (!en && Cfg)` of this `if` reads the parameter `Cfg` = 1'bx{tail}"
+            ),
+            at("if ((en && Cfg) ||", 4, 27),
+        ),
+        (
+            format!(
+                "the condition `en && (a < Pat)` of this `if` reads the parameter `Pat` = 4'b1x0x{tail}"
+            ),
+            at("if (en && (a < Pat))", 4, 15),
+        ),
+        (
+            format!(
+                "the condition `(en && Cfg) || (a < Pat)` of this `if` reads the parameter `Cfg` = 1'bx{tail}"
+            ),
+            at("if ((en && Cfg) || (a < Pat))", 4, 24),
+        ),
+        (
+            format!(
+                "the condition `(en && Cfg) || (a < Pat)` of this `if` reads the parameter `Pat` = 4'b1x0x{tail}"
+            ),
+            at("if ((en && Cfg) || (a < Pat))", 4, 24),
+        ),
+        (
+            format!(
+                "the condition `(a != Pat) || (a < Pat)` of this `if` reads the parameter `Pat` = 4'b1x0x{tail}"
+            ),
+            at("if ((a != Pat) || (a < Pat))", 4, 23),
+        ),
     ];
     let w = warnings("cond_unknown_reach", "UnknownCondition");
     assert_eq!(w.len(), want.len(), "{w:?}");
@@ -1375,19 +1412,27 @@ fn only_the_unknown_bits_that_reach_a_condition_are_warned() {
 #[test]
 fn a_case_on_an_unknown_selector_is_warned_at_the_selector() {
     let src = fs::read_to_string(crate_dir().join("tests/rtl/case_xz_selector.sv")).unwrap();
-    let p1 = src.find("case (Sel)").unwrap();
-    let p2 = p1 + 1 + src[p1 + 1..].find("case (Sel)").unwrap();
-    let (first, second) = (p1 + 6, p2 + 6);
-    let msg = "the selector `Sel` of this `case` is 4'b1x0x, a value with x or z bits; the case \
-               equality of IEEE 1800-2023 12.5 matches only an item with the same bits, \
-               otherwise the default is taken";
-    let w = warnings("case_xz_selector", "UnknownCaseSelector");
-    let at = |p: usize| (u32::try_from(p).unwrap(), u32::try_from(p + 3).unwrap());
-    assert_eq!(
-        w,
-        vec![(msg.to_owned(), at(first)), (msg.to_owned(), at(second))]
-    );
-    for case in ["cond_unknown_if", "cond_unknown_compound", "static_case_xz"] {
+    let tail = ", a value with x or z bits; the case equality of IEEE 1800-2023 12.5 matches \
+                only an item with the same bits, otherwise the default is taken";
+    let mut want = Vec::new();
+    for (p, _) in src.match_indices("case (") {
+        let sel: String = src[p + 6..].chars().take_while(|c| *c != ')').collect();
+        let text = if sel == "SelZ" { "4'b1z00" } else { "4'b1x0x" };
+        let at = u32::try_from(p + 6).unwrap();
+        want.push((
+            format!("the selector `{sel}` of this `case` is {text}{tail}"),
+            (at, at + u32::try_from(sel.len()).unwrap()),
+        ));
+    }
+    assert_eq!(want.len(), 4);
+    assert_eq!(warnings("case_xz_selector", "UnknownCaseSelector"), want);
+    // casez, casex and the other cases raise none.
+    for case in [
+        "case_xz_wild",
+        "cond_unknown_if",
+        "cond_unknown_compound",
+        "static_case_xz",
+    ] {
         assert!(warnings(case, "UnknownCaseSelector").is_empty(), "{case}");
     }
 }

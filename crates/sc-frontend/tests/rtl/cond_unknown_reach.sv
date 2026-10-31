@@ -22,7 +22,12 @@ module cond_unknown_reach #(
     output logic [3:0] y_land,
     output logic [3:0] y_or,
     output logic [3:0] y_ne,
-    output logic [3:0] y_not
+    output logic [3:0] y_not,
+    output logic [3:0] y_nand,
+    output logic [3:0] y_split,
+    output logic [3:0] y_opq,
+    output logic [3:0] y_opmix,
+    output logic [3:0] y_dead
 );
   always_comb begin
     if (en && (a ==? Pat)) y_weq = a;
@@ -89,5 +94,34 @@ module cond_unknown_reach #(
   always_comb begin
     if (en && !(a == Pat)) y_not = a;
     else y_not = b;
+  end
+
+  // `!(en && x)` is true where en is 0; `(en && x) || (!en && x)` is never a known 1.
+  always_comb begin
+    if (!(en && Cfg)) y_nand = a;
+    else y_nand = b;
+  end
+
+  always_comb begin
+    if ((en && Cfg) || (!en && Cfg)) y_split = a;
+    else y_split = b;
+  end
+
+  // `<` against x bits is not three-valued: the unknown bits are don't-cares, and the whole
+  // condition is lowered once as it is, also next to a part that is three-valued.
+  always_comb begin
+    if (en && (a < Pat)) y_opq = a;
+    else y_opq = b;
+  end
+
+  always_comb begin
+    if ((en && Cfg) || (a < Pat)) y_opmix = a;
+    else y_opmix = b;
+  end
+
+  // The part `a != Pat` is three-valued but `a < Pat` is not: no op of the first is built.
+  always_comb begin
+    if ((a != Pat) || (a < Pat)) y_dead = a;
+    else y_dead = b;
   end
 endmodule

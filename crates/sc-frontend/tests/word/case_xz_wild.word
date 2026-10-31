@@ -1,0 +1,17 @@
+sc.word 1
+module "case_xz_wild" {
+  %0 = input "a" : i4 loc "case_xz_wild.sv" 276..277
+  %1 = input "b" : i4 loc "case_xz_wild.sv" 302..303
+  %2 = const 0x1 : i1 loc "case_xz_wild.sv" 497..500
+  %3 = dontcare : i1 loc "case_xz_wild.sv" 497..500
+  %4 = const 0x0 : i1 loc "case_xz_wild.sv" 497..500
+  %5 = dontcare : i1 loc "case_xz_wild.sv" 497..500
+  %6 = concat %2, %3, %4, %5 : i4 loc "case_xz_wild.sv" 497..500
+  %7 = const 0xa : i4 loc "case_xz_wild.sv" 490..561
+  %8 = and %6, %7 : i4 loc "case_xz_wild.sv" 490..561
+  %9 = const 0x8 : i4 loc "case_xz_wild.sv" 490..561
+  %10 = icmp eq %8, %9 : i1 loc "case_xz_wild.sv" 490..561
+  %11 = mux %10, %0, %1 : i4 loc "case_xz_wild.sv" 490..561
+  output "y_z" %1 loc "case_xz_wild.sv" 328..331
+  output "y_x" %11 loc "case_xz_wild.sv" 356..359
+}

@@ -1,7 +1,10 @@
 sc.word 1
 module "case_xz_selector" {
-  %0 = input "a" : i4 loc "case_xz_selector.sv" 327..328
-  %1 = input "b" : i4 loc "case_xz_selector.sv" 353..354
-  output "y_hit" %0 loc "case_xz_selector.sv" 379..384
-  output "y_def" %1 loc "case_xz_selector.sv" 409..414
+  %0 = input "sig" : i4 loc "case_xz_selector.sv" 369..372
+  %1 = input "a" : i4 loc "case_xz_selector.sv" 397..398
+  %2 = input "b" : i4 loc "case_xz_selector.sv" 423..424
+  output "y_hit" %1 loc "case_xz_selector.sv" 449..454
+  output "y_def" %2 loc "case_xz_selector.sv" 479..484
+  output "y_sig" %2 loc "case_xz_selector.sv" 509..514
+  output "y_z" %1 loc "case_xz_selector.sv" 539..542
 }

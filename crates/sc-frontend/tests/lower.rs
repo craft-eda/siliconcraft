@@ -22,10 +22,11 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 180] = [
+const RECORDED: [&str; 181] = [
     "arrays",
     "case_inside_value_range",
     "case_xz_selector",
+    "case_xz_wild",
     "casez_casex_inside",
     "clog2_runtime",
     "comb_if_case",
@@ -470,16 +471,40 @@ fn recorded_cases_without_golden_fail_as_listed() {
     }
 }
 
+/// The id (`%n`) of input `inp` in the Word text.
+fn input_id(text: &str, inp: &str) -> String {
+    let pat = format!(" = input \"{inp}\"");
+    text.lines()
+        .find_map(|l| l.trim().split_once(&pat).map(|(id, _)| id.to_owned()))
+        .unwrap_or_else(|| panic!("no input {inp}"))
+}
+
+/// The id of the value that output `out` drives.
+fn driver(text: &str, out: &str) -> String {
+    let pat = format!("output \"{out}\" ");
+    text.lines()
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix(&pat)?;
+            rest.split(' ').next().map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no output {out}"))
+}
+
+/// The op of value `id` without its type and place: `mux %7, %1, %2`.
+fn defn(text: &str, id: &str) -> String {
+    let pat = format!("{id} = ");
+    text.lines()
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix(&pat)?;
+            rest.split(" : ").next().map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no value {id}"))
+}
+
 /// Whether output `out` of the lowered recorded case is driven by the input `inp` itself.
 fn output_is_input(case: &str, out: &str, inp: &str) -> bool {
     let text = lowered_text(&recorded(case), &[]);
-    let pat = format!(" = input \"{inp}\"");
-    let id = text
-        .lines()
-        .find_map(|l| l.trim().split_once(&pat).map(|(id, _)| id.to_owned()))
-        .unwrap_or_else(|| panic!("no input {inp}"));
-    text.lines()
-        .any(|l| l.trim().starts_with(&format!("output \"{out}\" {id} ")))
+    driver(&text, out) == input_id(&text, inp)
 }
 
 /// A condition that reads a constant with x or z bits is false where it is unknown (IEEE
@@ -496,20 +521,52 @@ fn an_unknown_constant_in_a_condition_is_three_valued_and_never_a_dont_care() {
         ("cond_unknown_reach", "y_lo"),
         ("cond_unknown_reach", "y_zero"),
         ("cond_unknown_reach", "y_land"),
+        ("cond_unknown_reach", "y_split"),
         ("case_xz_selector", "y_def"),
+        ("case_xz_selector", "y_sig"),
     ] {
-        let inp = "b";
-        assert!(output_is_input(case, out, inp), "{case} {out}");
+        assert!(output_is_input(case, out, "b"), "{case} {out}");
     }
-    // The then value `a` is the output of a known 1 bit among the x bits, and of the matching
-    // item of a case on an unknown selector.
+    // The then value `a` is the output of a known 1 bit among the x bits, and of the item of a
+    // case on an unknown selector that has the same bits (and not of an item that differs in the
+    // z bit only).
     assert!(output_is_input("cond_unknown_if", "y_mix", "a"));
     assert!(output_is_input("case_xz_selector", "y_hit", "a"));
-    // `en || x` is `en`, `en && x` is false, and `!=` against x bits compares the known bits.
+    assert!(output_is_input("case_xz_selector", "y_z", "a"));
     let text = lowered_text(&recorded("cond_unknown_reach"), &[]);
-    assert!(!text.contains("dontcare"), "{text}");
-    assert!(text.contains("mux %0, %1, %2"), "{text}");
-    assert!(text.contains("or_r"), "{text}");
+    let (en, a, b) = (
+        input_id(&text, "en"),
+        input_id(&text, "a"),
+        input_id(&text, "b"),
+    );
+    // `en || x` is `en`.
+    assert_eq!(
+        defn(&text, &driver(&text, "y_or")),
+        format!("mux {en}, {a}, {b}")
+    );
+    // `!(en && x)` is `!en`.
+    let nand = defn(&text, &driver(&text, "y_nand"));
+    let (sel, rest) = nand
+        .strip_prefix("mux ")
+        .and_then(|r| r.split_once(", "))
+        .unwrap_or_else(|| panic!("{nand}"));
+    assert_eq!(rest, format!("{a}, {b}"));
+    assert_eq!(defn(&text, sel), format!("not {en}"));
+    // `en && (a != x bits)` is `en` and a difference of the known bits.
+    let ne = defn(&text, &driver(&text, "y_ne"));
+    let sel = ne
+        .strip_prefix("mux ")
+        .and_then(|r| r.split(',').next())
+        .unwrap_or_else(|| panic!("{ne}"));
+    let and = defn(&text, sel);
+    let diff = and
+        .strip_prefix(&format!("and {en}, "))
+        .unwrap_or_else(|| panic!("{and}"));
+    assert!(defn(&text, diff).starts_with("or_r "), "{and}");
+    // `<` against x bits is a don't care: one in `y_opq`; in `y_opmix` and `y_dead` the whole
+    // condition is lowered as it is, so each unknown part is one (the golden holds no op that a
+    // three-valued part built before the walk gave up).
+    assert_eq!(text.matches("dontcare").count(), 5, "{text}");
 }
 
 #[test]

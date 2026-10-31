@@ -266,7 +266,7 @@ pub const IFACE_ALIAS: Code = Code::error("RTL0419");
 pub const IFACE_OF_IFACE: Code = Code::error("RTL0420");
 /// An interface instance is declared inside an interface.
 pub const IFACE_IN_IFACE: Code = Code::error("RTL0421");
-/// A condition reads an x or z, which counts as false where it is unknown.
+/// A condition reads a constant with x or z bits.
 pub const COND_UNKNOWN: Code = Code::warning("RTL0422");
 /// A value with x or z bits is converted to a two-state type.
 pub const UNKNOWN_TWO_STATE: Code = Code::warning("RTL0423");

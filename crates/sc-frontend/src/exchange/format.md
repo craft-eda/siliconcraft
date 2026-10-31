@@ -253,8 +253,8 @@ are in the message, the span is the condition); a generate `if` holds only the b
 an unknown condition, IEEE 1800-2023 27.5); a procedural `if` holds both branches and the lowering
 decides (12.4). `UnknownCaseSelector`: the selector of a plain `case` is a constant with x or z bits (IEEE 1800-2023 12.5).
 `UnknownToTwoState`: a constant with x or z bits is converted to
-a two-state type (a parameter, variable or assignment target, a cast, a port connection, an argument or a
-returned value) and its unknown bits are 0 (IEEE 1800-2023 6.11.2).
+a two-state type (a parameter, variable or assignment target, a cast, a port connection, an argument, a
+returned value or the initial value of a local variable) and its unknown bits are 0 (IEEE 1800-2023 6.11.2).
 
 # Request
 

@@ -768,15 +768,18 @@ impl<'e> Exec<'e> {
     /// it through `&&`, `||`, `!` or `==` and `!=` against a signal (IEEE 1800-2023 11.4.7,
     /// 11.4.5, 12.4): only the bits of that constant are unknown, the signals are not. `None`
     /// when no such constant is there, or when it reaches the condition through any other
-    /// operator, which the lowering then treats as a don't care.
+    /// operator (or `==` against a value of another width): the whole condition is then
+    /// lowered once as it is, and the unknown bits are don't-cares.
+    ///
+    /// The cost is linear in the condition: one walk, which lowers each operand that no x or z
+    /// constant reaches once and gives up at the first operator that is not handled (the ops it
+    /// built are dead and are dropped), after which the whole condition is lowered once.
     #[allow(clippy::too_many_lines, reason = "one walk on an explicit stack")]
     fn known_true(&mut self, cx: &mut Cx<'_>, root: u32) -> R<Option<Cond>> {
         /// What a sub-condition is.
         enum Rail {
             /// No x or z constant reaches it: it is lowered as it is.
             Clean,
-            /// An x or z constant reaches it through an operator that is not handled.
-            Opaque,
             /// The paths where it is a known 1 and where it is a known 0.
             Rails(Cond, Cond),
         }
@@ -784,6 +787,7 @@ impl<'e> Exec<'e> {
             Enter(u32),
             Exit(u32, usize),
         }
+        let short = || Diagnostic::new(RTL0252, "the operand stack of a condition ran short");
         let mut steps = vec![Step::Enter(root)];
         let mut out: Vec<Rail> = Vec::new();
         while let Some(step) = steps.pop() {
@@ -843,29 +847,12 @@ impl<'e> Exec<'e> {
                     }
                 }
                 Step::Exit(i, count) => {
-                    let at = out.len() - count;
+                    let at = out.len().checked_sub(count).ok_or_else(short)?;
                     let kids: Vec<Rail> = out.drain(at..).collect();
                     let n = expr_node(cx, i)?;
                     let span = expr_span(n);
                     let any_rails = kids.iter().any(|k| matches!(k, Rail::Rails(..)));
                     let all_clean = kids.iter().all(|k| matches!(k, Rail::Clean));
-                    // A rail of an operand that no x or z constant reaches is its truth.
-                    let rails_of = |this: &mut Self,
-                                    cx: &mut Cx<'_>,
-                                    k: Rail,
-                                    child: u32|
-                     -> R<(Cond, Cond)> {
-                        Ok(match k {
-                            Rail::Rails(t, f) => (t, f),
-                            Rail::Clean | Rail::Opaque => {
-                                let sp = expr_span(expr_node(cx, child)?);
-                                let v = this.lower_expr(cx, child)?;
-                                let t = truth_value(cx, v, &sp)?;
-                                let t = Cond::of(cx, t);
-                                (t, t.not(cx, &sp)?)
-                            }
-                        })
-                    };
                     match n {
                         Expr::Binary {
                             op: op @ (BinOp::Land | BinOp::Lor),
@@ -873,13 +860,28 @@ impl<'e> Exec<'e> {
                             b,
                             ..
                         } if any_rails => {
-                            let mut it = kids.into_iter();
-                            let (ra, rb) = (it.next(), it.next());
-                            let (Some(ra), Some(rb)) = (ra, rb) else {
-                                continue;
+                            let Ok([ra, rb]) = <[Rail; 2]>::try_from(kids) else {
+                                return Err(short());
                             };
-                            let (ta, fa) = rails_of(self, cx, ra, *a)?;
-                            let (tb, fb) = rails_of(self, cx, rb, *b)?;
+                            let rail = |this: &mut Self,
+                                        cx: &mut Cx<'_>,
+                                        k: Rail,
+                                        child: u32|
+                             -> R<(Cond, Cond)> {
+                                Ok(match k {
+                                    Rail::Rails(t, f) => (t, f),
+                                    // No x or z constant reaches it: its truth, lowered once.
+                                    Rail::Clean => {
+                                        let sp = expr_span(expr_node(cx, child)?);
+                                        let v = this.lower_expr(cx, child)?;
+                                        let t = truth_value(cx, v, &sp)?;
+                                        let t = Cond::of(cx, t);
+                                        (t, t.not(cx, &sp)?)
+                                    }
+                                })
+                            };
+                            let (ta, fa) = rail(self, cx, ra, *a)?;
+                            let (tb, fb) = rail(self, cx, rb, *b)?;
                             out.push(if *op == BinOp::Land {
                                 Rail::Rails(ta.and(tb, cx, &span)?, fa.or(fb, cx, &span)?)
                             } else {
@@ -889,9 +891,10 @@ impl<'e> Exec<'e> {
                         Expr::Unary {
                             op: UnaryOp::Lnot, ..
                         } if any_rails => {
-                            if let Some(Rail::Rails(t, f)) = kids.into_iter().next() {
-                                out.push(Rail::Rails(f, t));
-                            }
+                            let Ok([Rail::Rails(t, f)]) = <[Rail; 1]>::try_from(kids) else {
+                                return Err(short());
+                            };
+                            out.push(Rail::Rails(f, t));
                         }
                         Expr::Binary {
                             op: op @ (BinOp::Eq | BinOp::Ne),
@@ -899,14 +902,18 @@ impl<'e> Exec<'e> {
                             b,
                             ..
                         } if !any_rails && all_clean => {
-                            out.push(
-                                match self.eq_rails(cx, *op == BinOp::Eq, (*a, *b), &span)? {
-                                    Some((t, f)) => Rail::Rails(t, f),
-                                    None => Rail::Opaque,
-                                },
-                            );
+                            if let Some((t, f)) =
+                                self.eq_rails(cx, *op == BinOp::Eq, (*a, *b), &span)?
+                            {
+                                out.push(Rail::Rails(t, f));
+                            } else {
+                                return Ok(None);
+                            }
                         }
-                        _ => out.push(if all_clean { Rail::Clean } else { Rail::Opaque }),
+                        // A constant with an x or z bit reaches this node through an operator
+                        // that is not handled.
+                        _ if !all_clean => return Ok(None),
+                        _ => out.push(Rail::Clean),
                     }
                 }
             }
