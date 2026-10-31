@@ -637,3 +637,69 @@ fn gold_tristate_into_a_cell_input_stays_eqv0311() {
         "{err:?}"
     );
 }
+
+// ---- undriven nets -------------------------------------------------------------------------
+
+#[test]
+fn undriven_has_a_known_zero_drive_and_reads_x() {
+    let mut b = B::new("top");
+    let u = b.node(Op::Undriven, &[], 4);
+    let c = b.node(Op::Slice { lo: 1, width: 2 }, &[u], 2);
+    b.output("y", c);
+    let r = run(&b.0, &[], c).unwrap();
+    assert_eq!(r.len(), 2);
+    assert!(
+        r.iter()
+            .all(|s| s.x && s.driven == Some(false) && !s.unknown_drive)
+    );
+}
+
+#[test]
+fn undriven_in_a_resolution_is_a_driver_that_is_never_on() {
+    let mut b = B::new("top");
+    let e = b.input("e", 1);
+    let d = b.input("d", 4);
+    let t = b.node(Op::Tristate { en: e, d }, &[], 4);
+    let u = b.node(Op::Undriven, &[], 4);
+    let r = b.node(Op::Resolve, &[u, t], 4);
+    b.output("y", r);
+    let on = run(&b.0, &[("e", 1), ("d", 5)], r).unwrap();
+    assert!(on.iter().all(|s| !s.x && s.driven == Some(true)));
+    assert_eq!(val(&on), 5);
+    let off = run(&b.0, &[("e", 0), ("d", 5)], r).unwrap();
+    assert!(off.iter().all(|s| s.x && s.driven == Some(false)));
+}
+
+#[test]
+fn undriven_read_by_data_and_enable_is_x_without_a_refusal() {
+    // A mux and a select read it as data, a driver as enable and data, an adder as an operand.
+    let mut b = B::new("top");
+    let s = b.input("s", 1);
+    let a = b.input("a", 1);
+    let u = b.node(Op::Undriven, &[], 1);
+    let mux = b.node(
+        Op::Mux {
+            form: SelectForm::Cond,
+        },
+        &[s, u, a],
+        1,
+    );
+    b.output("m", mux);
+    let m = run(&b.0, &[("s", 1), ("a", 1)], mux).unwrap();
+    assert!(m[0].x && m[0].driven.is_none_or(|d| d));
+    let t = b.node(Op::Tristate { en: u, d: u }, &[], 1);
+    b.output("t", t);
+    let r = run(&b.0, &[], t).unwrap();
+    assert!(r[0].x);
+    let add = b.node(Op::Add, &[u, a], 1);
+    b.output("p", add);
+    assert!(run(&b.0, &[("a", 1)], add).unwrap()[0].x);
+}
+
+#[test]
+fn a_driver_net_as_mux_data_is_still_refused() {
+    let mux = Op::Mux {
+        form: SelectForm::Cond,
+    };
+    eqv0311(&data_read(mux, &["s", "a", "b"], 1), "Mux", 1);
+}

@@ -425,8 +425,8 @@ impl<'a> BodyMap<'a> {
         Ok(())
     }
 
-    /// A signal of `width` bits that nothing drives: a net floats (a three-state driver that is
-    /// never enabled, so the comparison sees the missing drive, IEEE 1800-2023 6.6.1), a
+    /// A signal of `width` bits that nothing drives: a net is `Op::Undriven` (value x, drive
+    /// 0, so the comparison sees the missing drive, IEEE 1800-2023 6.6.1), a
     /// four-state variable holds x and a two-state variable holds 0 (Table 6-7, p. 107).
     /// Pushes it on `parts` and returns whether it is defined.
     fn gap(&mut self, parts: &mut Vec<SigId>, net: bool, four: bool, width: u32) -> R<bool> {
@@ -452,7 +452,7 @@ impl<'a> BodyMap<'a> {
     }
 
     /// Joins the pieces of `symbol` into its signal. A bit without a driver is x (a variable) or
-    /// z (a net).
+    /// `Op::Undriven` (a net).
     fn join(&mut self, symbol: NodeId) -> R<()> {
         let Some(sym) = self.syms.get_mut(&symbol) else {
             return Ok(());

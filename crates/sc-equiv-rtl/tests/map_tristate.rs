@@ -407,3 +407,17 @@ fn a_local_variable_is_not_a_constant_for_the_procedural_check() {
         refuse_assignment_z(&mut ctx, a).unwrap();
     }
 }
+
+#[test]
+fn undriven_gold_against_a_driven_impl_differs_in_the_enable() {
+    // Gold leaves w[7:4] undriven (drive 0); the impl drives them to 0. The enable bad of
+    // the port fires for the upper bits and not for the driven ones.
+    let gold = ok("tristate_undriven");
+    let imp = ok("tristate_undriven_zero");
+    let mm = build(&gold, &imp, &none(), &Rules::exact()).unwrap();
+    let f = fired(&mm.model, &[]);
+    for i in 4..8 {
+        assert!(f.contains(&format!("w[{i}].en")), "{f:?}");
+    }
+    assert!(!f.contains(&"w[0].en".to_owned()), "{f:?}");
+}
