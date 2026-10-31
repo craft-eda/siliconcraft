@@ -1,3 +1,5 @@
-› synth.map --effort high
-  db.stats
+
+ › synth.map --effort high
+   db.stats
+
 ⏎ queue (runs after synth.map) · ⇧⏎ newline · Tab complete · Esc cancel step

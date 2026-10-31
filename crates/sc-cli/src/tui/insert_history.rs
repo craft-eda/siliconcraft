@@ -101,6 +101,48 @@ pub(super) fn insert<W: Write>(t: &mut InlineTerminal<W>, lines: &[Line<'_>]) ->
         return insert_above_empty_viewport(t, &lines, rows, wrap_width);
     }
 
+    let mut lines = lines;
+    if t.anchored {
+        // The room above the content of the viewport takes lines without scrolling: they are
+        // written on its first rows and the viewport starts below them.
+        let cap = if screen_height > 1 {
+            screen_height - 1
+        } else {
+            screen_height
+        };
+        let mut room = area.height.saturating_sub(t.wanted_height.min(cap));
+        let mut taken = 0;
+        let mut used = 0;
+        for line in &lines {
+            let r = u16::try_from(line.width().max(1).div_ceil(wrap_width)).unwrap_or(u16::MAX);
+            if r > room {
+                break;
+            }
+            room -= r;
+            used += r;
+            taken += 1;
+        }
+        if taken > 0 {
+            let mut y = area.top();
+            for line in &lines[..taken] {
+                let r = u16::try_from(line.width().max(1).div_ceil(wrap_width)).unwrap_or(u16::MAX);
+                queue!(t.writer, MoveTo(0, y))?;
+                write_history_line(&mut t.writer, line, wrap_width)?;
+                y += r;
+            }
+            area.y += used;
+            area.height -= used;
+            t.set_viewport_area(area);
+            t.dirty = true;
+            lines.drain(..taken);
+            if lines.is_empty() {
+                let c = t.cursor_pos;
+                queue!(t.writer, MoveTo(c.x, c.y))?;
+                t.writer.flush()?;
+                return Ok(());
+            }
+        }
+    }
     let mut last_cursor = t.cursor_pos;
     let writer = &mut t.writer;
     // The row the line feeds start from: the last row above the viewport as it was, so the

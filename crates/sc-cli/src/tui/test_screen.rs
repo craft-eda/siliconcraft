@@ -48,6 +48,37 @@ impl Screen {
         self.col = self.col.min(w.saturating_sub(1));
     }
 
+    /// Gives the screen `h` rows: a taller one pulls rows back from the scrollback (blank rows
+    /// at the bottom if there are none); a shorter screen loses its top rows into the scrollback. The region is reset and the cursor kept on screen.
+    pub(super) fn set_height(&mut self, h: usize) {
+        while self.grid.len() > h {
+            let line = self.grid.remove(0);
+            self.scrollback.push(trim(&line));
+            self.row = self.row.saturating_sub(1);
+        }
+        while self.grid.len() < h {
+            // A taller screen pulls the newest scrollback line back to the top, as a terminal
+            // with a scrollback does; without one it adds a blank row at the bottom.
+            if let Some(line) = self.scrollback.pop() {
+                let mut row: Vec<char> = line.chars().collect();
+                row.resize(self.w, ' ');
+                self.grid.insert(0, row);
+                self.row += 1;
+            } else {
+                self.grid.push(vec![' '; self.w]);
+            }
+        }
+        self.h = h;
+        self.top = 0;
+        self.bottom = h - 1;
+        self.row = self.row.min(h - 1);
+    }
+
+    /// The row of the cursor, as a terminal reports it.
+    pub(super) fn cursor_row(&self) -> u16 {
+        u16::try_from(self.row).unwrap_or(u16::MAX)
+    }
+
     pub(super) fn rows(&self) -> Vec<String> {
         self.grid.iter().map(|r| trim(r)).collect()
     }

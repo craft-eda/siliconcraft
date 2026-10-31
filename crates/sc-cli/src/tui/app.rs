@@ -84,6 +84,8 @@ pub(crate) enum UiMsg {
     },
     /// Text of a built-in or the output of a step.
     Text(String),
+    /// A help page or list with SGR escapes for bold, colour and dim (see `sgr.rs`).
+    Page(String),
     /// A diagnostic outside the record (a bad line, a run that did not start).
     Diag(Box<Diagnostic>),
     /// The session waits for a line.
@@ -355,6 +357,13 @@ impl App {
                     self.out.push(t);
                 }
             }
+            UiMsg::Page(t) => {
+                if self.interactive {
+                    self.extra.extend(super::sgr::lines(&t));
+                } else {
+                    self.out.push(super::sgr::strip(&t));
+                }
+            }
             UiMsg::Diag(d) => {
                 if self.draws {
                     self.extra.extend(history_lines(&HistoryItem::Diag(d), 0));
@@ -464,6 +473,11 @@ pub(crate) fn draw_app(f: &mut Frame, app: &App, now_ms: u64) {
     draw_status(f, status, &app.view, now_ms);
 }
 
+/// The terminal of `sc run`: the pinned area is always on the bottom rows of the screen.
+fn pinned_terminal<W: Write>(w: W, size: Size, cursor_row: u16) -> InlineTerminal<W> {
+    InlineTerminal::new(w, size, cursor_row).anchor_bottom()
+}
+
 /// The surface of a real terminal.
 pub(crate) struct TermSurface {
     term: InlineTerminal<io::Stdout>,
@@ -483,7 +497,7 @@ impl TermSurface {
             crossterm::execute!(out, crossterm::event::EnableBracketedPaste)?;
         }
         Ok(TermSurface {
-            term: InlineTerminal::new(out, size, cursor_row),
+            term: pinned_terminal(out, size, cursor_row),
             paste,
         })
     }
@@ -512,7 +526,9 @@ impl Surface for TermSurface {
     }
 
     fn resize(&mut self, size: Size) {
-        self.term.resize(size);
+        // Where the terminal left the cursor tells how it moved the rows.
+        let row = crossterm::cursor::position().ok().map(|(_, y)| y);
+        self.term.resize_to(size, row);
     }
 
     fn restore(&mut self) {
@@ -590,9 +606,22 @@ impl LiveListener for UiLive {
 }
 
 /// The text and the diagnostics of the engine, to the main loop.
-struct UiOut(SyncSender<UiMsg>);
+struct UiOut(SyncSender<UiMsg>, bool);
 
 impl Out for UiOut {
+    fn styled(&self) -> bool {
+        self.1
+    }
+
+    fn page(&mut self, text: &str) {
+        let msg = if self.1 {
+            UiMsg::Page(text.to_owned())
+        } else {
+            UiMsg::Text(text.to_owned())
+        };
+        let _ = self.0.send(msg);
+    }
+
     fn text(&mut self, text: &str) {
         let _ = self.0.send(UiMsg::Text(text.to_owned()));
     }
@@ -672,7 +701,7 @@ fn session(req: Request, env: EngineEnv) {
         gone: _,
     } = env;
     let threads = run_threads(&req.reg, &req.inv);
-    let mut out = UiOut(tx.clone());
+    let mut out = UiOut(tx.clone(), plain.is_none() && req.color);
     let fail = |out: &mut UiOut, d: Diagnostic| {
         out.diag(d);
         let _ = tx.send(UiMsg::Done(1));
@@ -1387,6 +1416,82 @@ mod tests {
         // The step that never checks its job ends normally.
         let text = surface.inserted();
         assert!(text.contains("\u{2713} s1"), "{text}");
+    }
+
+    /// The row of the composer on a screen that shows the pinned area of `app` under the
+    /// history it printed: the row with the placeholder of the empty box.
+    fn composer_row(screen: &super::super::test_screen::Screen) -> usize {
+        let rows = screen.rows();
+        let found: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.contains("type a command"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(found.len(), 1, "{rows:?}");
+        found[0]
+    }
+
+    /// The composer is on the same screen row whatever a command printed, and after a
+    /// resize it is on the bottom rows of the new screen again.
+    #[test]
+    fn the_composer_row_does_not_depend_on_the_output() {
+        use super::super::test_screen::Screen;
+        let (tx, _rx) = mpsc::channel();
+        let reg = registry(&Arc::new(AtomicBool::new(false)));
+        let cat = Arc::new(Catalog::new(&reg, &build()));
+        let composer = Composer::new(Box::new(SharedCatalog(cat)), None);
+        let mut app = App::new(
+            &reg,
+            Some(composer),
+            None,
+            CancelHandle::default(),
+            tx,
+            true,
+            String::new(),
+        );
+        app.handle(UiMsg::Idle, 0);
+        let size = Size::new(60, 20);
+        let mut term = pinned_terminal(Vec::new(), size, 4);
+        let mut screen = Screen::new(60, 20);
+        screen.put_line(0, "$ sc run -i");
+        screen.set_cursor(1, 0);
+        let mut fed = 0;
+        let mut show = |app: &mut App, term: &mut InlineTerminal<Vec<u8>>, screen: &mut Screen| {
+            let lines = app.take_lines();
+            if !lines.is_empty() {
+                term.insert_history(&lines).unwrap();
+            }
+            term.set_viewport_height(app_height(app, term.viewport().width.max(60)));
+            term.draw(|f| draw_app(f, app, 0)).unwrap();
+            screen.feed(&term.writer()[fed..]);
+            fed = term.writer().len();
+        };
+        show(&mut app, &mut term, &mut screen);
+        let at_start = composer_row(&screen);
+        // The composer has an empty row above and below, the hint row and the status line.
+        assert_eq!(at_start, 20 - 4, "{:?}", screen.rows());
+
+        app.handle(UiMsg::Text("{\"epoch\": 0}\n".to_owned()), 1);
+        show(&mut app, &mut term, &mut screen);
+        assert_eq!(composer_row(&screen), at_start, "{:?}", screen.rows());
+        assert!(screen.rows().iter().any(|r| r.contains("epoch")));
+
+        let long: String = (0..100).map(|i| format!("help line {i}\n")).collect();
+        app.handle(UiMsg::Text(long), 2);
+        show(&mut app, &mut term, &mut screen);
+        assert_eq!(composer_row(&screen), at_start, "{:?}", screen.rows());
+        let rows = screen.rows();
+        assert_eq!(rows[at_start - 2], "help line 99", "{rows:?}");
+
+        screen.set_height(26);
+        term.resize_to(Size::new(60, 26), Some(screen.cursor_row()));
+        show(&mut app, &mut term, &mut screen);
+        assert_eq!(composer_row(&screen), 26 - 4, "{:?}", screen.rows());
+        screen.set_height(12);
+        term.resize_to(Size::new(60, 12), Some(screen.cursor_row()));
+        show(&mut app, &mut term, &mut screen);
+        assert_eq!(composer_row(&screen), 12 - 4, "{:?}", screen.rows());
     }
 
     #[test]

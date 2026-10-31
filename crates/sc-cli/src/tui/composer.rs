@@ -22,7 +22,7 @@ use super::terminal::Frame;
 /// The most text rows the box grows to; more text scrolls and shows the overflow markers.
 const MAX_TEXT_ROWS: usize = 8;
 /// Columns before the text (`› `) and after it (the overflow marker).
-const GUTTER: u16 = 2;
+const GUTTER: u16 = 3;
 const MARGIN: u16 = 1;
 /// The most history entries kept; the oldest is dropped first.
 const MAX_HISTORY: usize = 1000;
@@ -193,11 +193,12 @@ impl Composer {
         a
     }
 
-    /// Rows the composer needs at `width`: popup, text, hint row.
+    /// Rows the composer needs at `width`: popup, an empty row, the text, an empty row, the hint
+    /// row. The empty rows are inside the tint, as in the Codex composer.
     pub fn height(&self, width: u16) -> u16 {
         self.body_width.set(text_width(width));
         let text = screen_rows(self.area.lines(), text_width(width)).clamp(1, MAX_TEXT_ROWS);
-        self.popup.as_ref().map_or(0, Popup::height) + to_u16(text) + 1
+        self.popup.as_ref().map_or(0, Popup::height) + to_u16(text) + 3
     }
 
     /// The candidates in the open popup as `(value, description)`.
@@ -528,8 +529,15 @@ impl Composer {
             .as_ref()
             .map_or(0, Popup::height)
             .min(area.height.saturating_sub(1 + footer_h));
-        let text_h = area.height - popup_h - footer_h;
-        let text = Rect::new(area.x, area.y + popup_h, area.width, text_h);
+        let block = Rect::new(
+            area.x,
+            area.y + popup_h,
+            area.width,
+            area.height - popup_h - footer_h,
+        );
+        // The empty rows above and below the text, when the block has the room.
+        let pad = u16::from(block.height >= 3);
+        let text = Rect::new(block.x, block.y + pad, block.width, block.height - 2 * pad);
         if let Some(p) = &self.popup {
             p.render(Rect::new(area.x, area.y, area.width, popup_h), buf);
         }
@@ -540,10 +548,18 @@ impl Composer {
             text.height,
         );
         if let Some(bg) = self.background {
-            buf.set_style(text, Style::default().bg(tint(bg)));
+            buf.set_style(block, Style::default().bg(tint(bg)));
         }
         let dim = Style::default().add_modifier(Modifier::DIM);
-        buf.set_stringn(text.x, text.y, "›", usize::from(text.width), dim);
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let prompt = if self.running.is_some() { dim } else { bold };
+        buf.set_stringn(
+            text.x + 1,
+            text.y,
+            "›",
+            usize::from(text.width.saturating_sub(1)),
+            prompt,
+        );
         let mut cursor = None;
         if body.width > 0 {
             Widget::render(&self.area, body, buf);
@@ -578,7 +594,7 @@ impl Composer {
             (None, None) => Mode::Idle,
         };
         if footer_h == 1 {
-            footer::render(&mode, Rect::new(area.x, text.bottom(), area.width, 1), buf);
+            footer::render(&mode, Rect::new(area.x, block.bottom(), area.width, 1), buf);
         }
         cursor
     }
@@ -812,9 +828,9 @@ mod tests {
             type_str(&mut c, &format!("line{i}"));
             c.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         }
-        assert_eq!(c.height(40), to_u16(MAX_TEXT_ROWS) + 1);
+        assert_eq!(c.height(40), to_u16(MAX_TEXT_ROWS) + 3);
         let s = shown(&c, 40);
-        assert!(s.lines().next().unwrap().ends_with('↑'), "{s}");
+        assert!(s.lines().nth(1).unwrap().ends_with('↑'), "{s}");
     }
 
     #[test]
@@ -824,8 +840,10 @@ mod tests {
         let mut buf = Buffer::empty(area);
         c.render(area, &mut buf);
         assert_eq!(buf[(5, 0)].bg, Color::Rgb(30, 30, 30));
-        // The hint row is not tinted.
-        assert_eq!(buf[(5, 1)].bg, Color::Reset);
+        // The empty rows around the text are tinted, the hint row is not.
+        assert_eq!(buf[(5, 1)].bg, Color::Rgb(30, 30, 30));
+        assert_eq!(buf[(5, 2)].bg, Color::Rgb(30, 30, 30));
+        assert_eq!(buf[(5, 3)].bg, Color::Reset);
         assert_eq!(tint((255, 255, 255)), Color::Rgb(245, 245, 245));
     }
 
@@ -841,14 +859,14 @@ mod tests {
                 let mut buf = Buffer::empty(area);
                 let _ = comp.render(area, &mut buf);
                 let drawn = buf.content().iter().any(|cell| cell.symbol() != " ");
-                assert_eq!(drawn, w > 0 && h > 0, "{w}x{h}");
+                assert_eq!(drawn, w > 1 && h > 0, "{w}x{h}");
             }
         }
         // One row: only the text row, with its gutter.
         let area = Rect::new(0, 0, 10, 1);
         let mut buf = Buffer::empty(area);
         idle.render(area, &mut buf);
-        assert_eq!(buf[(0, 0)].symbol(), "›");
+        assert_eq!(buf[(1, 0)].symbol(), "›");
     }
 
     /// Every character of `text` is visible when the box has the height `height()` asks for.
@@ -860,12 +878,12 @@ mod tests {
         let mut buf = Buffer::empty(area);
         let cursor = c.render(area, &mut buf).expect("cursor");
         assert!(
-            cursor.y < h - 1,
+            cursor.y < h - 2,
             "cursor row {} of {h} at {width}",
             cursor.y
         );
         let shown: String = (0..h - 1)
-            .flat_map(|y| (2..width - 1).map(move |x| (x, y)))
+            .flat_map(|y| (3..width - 1).map(move |x| (x, y)))
             .map(|p| buf[p].symbol().to_owned())
             .collect();
         let want: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
@@ -875,14 +893,14 @@ mod tests {
 
     #[test]
     fn wide_characters_and_tabs_get_the_rows_the_text_area_draws() {
-        // Width 6 leaves 3 columns for the text: a wide character that does not fit moves
+        // Width 7 leaves 3 columns for the text: a wide character that does not fit moves
         // down, so four of them need four rows, not three.
         let mut c = composer();
         c.paste("犬犬犬犬");
-        assert_eq!(c.height(6), 4 + 1);
+        assert_eq!(c.height(7), 4 + 3);
         let mut c = composer();
         c.paste("😀😀😀😀");
-        assert_eq!(c.height(6), 4 + 1);
+        assert_eq!(c.height(7), 4 + 3);
         for text in [
             "犬犬犬犬犬",
             "a犬b犬c犬",
@@ -890,7 +908,7 @@ mod tests {
             "\t\t\tx",
             "😀a😀b😀c",
         ] {
-            for w in 5..14 {
+            for w in 6..15 {
                 assert_all_visible(text, w);
             }
         }
@@ -901,20 +919,17 @@ mod tests {
         let mut c = composer();
         // 12 wide characters at 3 columns: 12 rows, 8 shown, cursor at the end.
         c.paste(&"犬".repeat(12));
-        assert_eq!(c.height(6), to_u16(MAX_TEXT_ROWS) + 1);
-        let s = shown(&c, 6);
-        assert!(s.lines().next().unwrap().ends_with('↑'), "{s}");
+        assert_eq!(c.height(7), to_u16(MAX_TEXT_ROWS) + 3);
+        let s = shown(&c, 7);
+        assert!(s.lines().nth(1).unwrap().ends_with('↑'), "{s}");
         let c2 = {
             let mut c = composer();
             c.paste(&"犬".repeat(12));
             c.handle_key(ctrl('a'));
             c
         };
-        let s = shown(&c2, 6);
-        assert!(
-            s.lines().nth(MAX_TEXT_ROWS - 1).unwrap().ends_with('↓'),
-            "{s}"
-        );
+        let s = shown(&c2, 7);
+        assert!(s.lines().nth(MAX_TEXT_ROWS).unwrap().ends_with('↓'), "{s}");
     }
 
     #[test]
@@ -939,7 +954,7 @@ mod tests {
         c.paste(&"犬".repeat(MAX_PASTE_BYTES));
         assert_eq!(c.text().len(), MAX_PASTE_BYTES / 3 * 3);
         // The box stays cheap to size and draw.
-        assert!(c.height(80) <= to_u16(MAX_TEXT_ROWS) + 1);
+        assert!(c.height(80) <= to_u16(MAX_TEXT_ROWS) + 3);
     }
 
     #[test]

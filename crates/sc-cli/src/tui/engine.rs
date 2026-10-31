@@ -33,6 +33,7 @@ use sc_app::sink::Sink;
 use sc_app::sink::live::LiveWriter;
 
 use super::catalog::Catalog;
+use super::helpview;
 use super::line::{BUILTINS, Line, parse};
 
 /// What the loop does after a line.
@@ -46,6 +47,15 @@ pub(crate) enum Control {
 /// of a step, and diagnostics of lines that did not run.
 pub(crate) trait Out {
     fn text(&mut self, text: &str);
+    /// Whether the text of a help page may carry escapes for bold, colour and dim (only the
+    /// drawn session does; plain output never does).
+    fn styled(&self) -> bool {
+        false
+    }
+    /// A help page or list, with escapes if [`styled`](Self::styled).
+    fn page(&mut self, text: &str) {
+        self.text(text);
+    }
     fn diag(&mut self, d: Diagnostic);
 }
 
@@ -216,12 +226,8 @@ impl Engine {
             Line::Text(t) => out.text(&t),
             Line::Help(words) => self.help(&words, out),
             Line::Commands(prefix) => {
-                let p = prefix.unwrap_or_default();
-                let mut t = String::new();
-                for c in self.cat.cmds().filter(|c| c.id.starts_with(&p)) {
-                    let _ = writeln!(t, "{:<28} {}", c.id, c.summary);
-                }
-                out.text(&t);
+                let t = helpview::commands(&self.cat, &prefix.unwrap_or_default(), out.styled());
+                out.page(&t);
             }
             Line::Knobs(prefix) => self.knobs(&prefix.unwrap_or_default(), out),
             Line::Set { name, text } => self.set(&name, &text, out),
@@ -244,25 +250,17 @@ impl Engine {
     }
 
     fn help(&self, words: &[String], out: &mut dyn Out) {
+        let styled = out.styled();
         let Some(first) = words.first() else {
-            let mut t = String::from("Built-ins:\n");
-            for (_, usage, summary) in BUILTINS {
-                let _ = writeln!(t, "  {usage:<22} {summary}");
-            }
-            t.push_str(
-                "\nAny registry command runs as `db.stats` or `db stats`, with the options \
-                 of `sc <command>`. Tab completes; `help <command>` shows the full help of a \
-                 command and `help knob <name>` that of a knob, as `sc help` does.\n",
-            );
-            out.text(&t);
+            out.page(&helpview::builtins(styled));
             return;
         };
         if let ([_], Some((_, usage, summary))) =
             (words, BUILTINS.iter().find(|(n, _, _)| n == first))
         {
             out.text(&format!("{usage}\n  {summary}\n"));
-        } else if let Some(h) = self.cat.topic_help(words) {
-            out.text(&h);
+        } else if let Some(h) = self.cat.topic_help(words, styled) {
+            out.page(&h);
         } else {
             out.diag(Diagnostic::new(
                 HELP_TOPIC_UNKNOWN,
@@ -276,20 +274,8 @@ impl Engine {
     }
 
     fn knobs(&self, prefix: &str, out: &mut dyn Out) {
-        let mut t = String::new();
-        for k in self
-            .cat
-            .knobs()
-            .iter()
-            .filter(|k| k.name.starts_with(prefix))
-        {
-            let set = self
-                .staged
-                .get(&k.name)
-                .map_or_else(String::new, |v| format!("  [set: {v}]"));
-            let _ = writeln!(t, "{} = {}{set}\n    {}", k.name, k.default, k.doc);
-        }
-        out.text(&t);
+        let t = helpview::knobs(self.cat.knobs(), &self.staged, prefix, out.styled());
+        out.page(&t);
     }
 
     /// Checks a knob like `--set` does, and keeps it for the lines that follow.
@@ -686,9 +672,14 @@ mod tests {
     struct TestOut {
         out: Buf,
         err: Buf,
+        styled: bool,
     }
 
     impl Out for TestOut {
+        fn styled(&self) -> bool {
+            self.styled
+        }
+
         fn text(&mut self, text: &str) {
             self.out.write_all(text.as_bytes()).unwrap();
         }
@@ -764,7 +755,11 @@ mod tests {
             Rig {
                 eng: Some(eng),
                 reg,
-                out: TestOut { out, err },
+                out: TestOut {
+                    out,
+                    err,
+                    styled: false,
+                },
                 dir,
                 run,
             }
@@ -1254,6 +1249,46 @@ mod tests {
         assert!(out.starts_with("APP0406:"), "{out}");
         let (_, err) = r.run("explain ZZ9999");
         assert!(err.contains("APP0401"), "{err}");
+    }
+
+    /// The pages of a drawn session have bold titles and coloured names; the plain ones have
+    /// no escape byte, whatever the page.
+    #[test]
+    fn help_pages_have_escapes_only_when_styled() {
+        let lines = [
+            "help",
+            "help db.stats",
+            "help knob run.seed",
+            "help knob",
+            "commands db",
+            "knobs run",
+        ];
+        let mut r = Rig::new();
+        for line in lines {
+            let (plain, _) = r.run(line);
+            assert!(!plain.contains('\x1b'), "{line}: {plain:?}");
+            assert!(!plain.is_empty(), "{line}");
+        }
+        r.out.styled = true;
+        let (page, _) = r.run("help db.stats");
+        assert!(page.contains("\x1b[1mNAME\x1b[0m"), "{page}");
+        assert!(page.contains("\x1b[36m"), "{page}");
+        let (list, _) = r.run("commands db");
+        assert!(list.contains("\x1b[36mdb.stats\x1b[0m"), "{list}");
+        assert!(list.contains("\x1b[2m"), "{list}");
+        let (top, _) = r.run("help");
+        assert!(top.starts_with("\x1b[1mBuilt-ins\x1b[0m\n"), "{top}");
+        for line in lines {
+            r.out.styled = false;
+            let (plain, _) = r.run(line);
+            r.out.styled = true;
+            let (styled, _) = r.run(line);
+            assert_eq!(
+                crate::tui::sgr::strip(&styled),
+                plain,
+                "{line}: the same text, with and without escapes"
+            );
+        }
     }
 
     #[test]

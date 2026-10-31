@@ -110,7 +110,7 @@ pub struct InlineTerminal<W: Write> {
     pub(super) screen: Size,
     pub(super) viewport: Rect,
     /// Wanted height of the viewport; the drawn height is clamped to the screen.
-    wanted_height: u16,
+    pub(super) wanted_height: u16,
     buffers: [Buffer; 2],
     current: usize,
     hidden_cursor: bool,
@@ -119,6 +119,12 @@ pub struct InlineTerminal<W: Write> {
     /// The next draw clears and repaints the whole viewport.
     pub(super) dirty: bool,
     restored: bool,
+    /// The viewport always reaches the bottom row of the screen: see [`anchor_bottom`].
+    ///
+    /// [`anchor_bottom`]: Self::anchor_bottom
+    pub(super) anchored: bool,
+    /// The first draw of an anchored terminal moved the screen up to the bottom.
+    pushed: bool,
     /// Set by the guard after a panic: the screen holds the panic message, so `restore` must
     /// not move the cursor or clear.
     keep_screen: Option<Arc<AtomicBool>>,
@@ -140,8 +146,23 @@ impl<W: Write> InlineTerminal<W> {
             cursor_pos: Position { x: 0, y: row },
             dirty: false,
             restored: false,
+            anchored: false,
+            pushed: false,
             keep_screen: None,
         }
+    }
+
+    /// Pins the viewport to the bottom rows of the screen. The viewport then reaches the
+    /// bottom row: what the frame draws is placed from the bottom (so a row that is last
+    /// stays on the same screen row whatever happens above it), and the rows of the viewport
+    /// above that content are blank room. The first draw scrolls the screen up so the viewport
+    /// ends at the bottom (what was above goes into the scrollback), history written later
+    /// fills the room before it scrolls anything, a taller viewport takes the room before it
+    /// scrolls the history, and a resize puts the viewport on the new bottom row.
+    #[must_use]
+    pub fn anchor_bottom(mut self) -> Self {
+        self.anchored = true;
+        self
     }
 
     /// Makes [`restore`](Self::restore) leave the screen as it is once `flag` is set (the
@@ -181,6 +202,29 @@ impl<W: Write> InlineTerminal<W> {
 
     /// Takes a new screen size. The next draw repaints the viewport.
     pub fn resize(&mut self, size: Size) {
+        self.resize_to(size, None);
+    }
+
+    /// [`resize`](Self::resize) when the terminal told where the cursor is now (`cursor_row`).
+    /// A terminal moves the rows when its height changes (it pulls rows back from the
+    /// scrollback or pushes them into it); the cursor moved with them, so the viewport moves by
+    /// the same amount. Without the row, an anchored viewport keeps its distance from the
+    /// bottom of a shorter screen.
+    pub fn resize_to(&mut self, size: Size, cursor_row: Option<u16>) {
+        if self.anchored {
+            if let Some(row) = cursor_row {
+                let moved = i32::from(row) - i32::from(self.cursor_pos.y);
+                let y = (i32::from(self.viewport.y) + moved)
+                    .clamp(0, i32::from(size.height.saturating_sub(1)));
+                self.viewport.y = u16::try_from(y).unwrap_or(0);
+                self.cursor_pos.y = row;
+            } else if size.height < self.screen.height {
+                let have = self.screen.height.saturating_sub(self.viewport.y);
+                self.viewport.y = size
+                    .height
+                    .saturating_sub(have.min(size.height.saturating_sub(1)));
+            }
+        }
         self.screen = size;
         self.viewport.width = size.width;
         self.viewport.y = self.viewport.y.min(size.height.saturating_sub(1));
@@ -276,6 +320,9 @@ impl<W: Write> InlineTerminal<W> {
     /// Fits the viewport to the wanted height and the screen. If it grows past the bottom,
     /// the rows above it scroll up into the scrollback to make room.
     fn fit_viewport(&mut self) -> io::Result<()> {
+        if self.anchored {
+            return self.fit_anchored();
+        }
         let h = self.screen.height;
         // One row stays for history, or a region above the viewport cannot exist.
         let cap = if h > 1 { h - 1 } else { h };
@@ -307,6 +354,60 @@ impl<W: Write> InlineTerminal<W> {
             }
             area.y = h - area.height;
         }
+        if self.dirty || area != self.viewport {
+            queue!(
+                self.writer,
+                MoveTo(0, area.y),
+                Clear(ClearType::FromCursorDown)
+            )?;
+            self.set_viewport_area(area);
+            self.invalidate_viewport();
+            self.dirty = false;
+        }
+        Ok(())
+    }
+
+    /// [`fit_viewport`](Self::fit_viewport) of an anchored terminal: the viewport is the rows
+    /// from its top to the bottom of the screen, and its top moves up only when the wanted
+    /// height needs more rows than it has.
+    fn fit_anchored(&mut self) -> io::Result<()> {
+        let h = self.screen.height;
+        let cap = if h > 1 { h - 1 } else { h };
+        let wanted = self.wanted_height.min(cap);
+        let mut top = self.viewport.y.min(h.saturating_sub(1));
+        if !self.pushed {
+            // Start: what is above the viewport becomes scrollback, so the viewport ends at
+            // the bottom row. A screen with less above than the room moves up completely.
+            self.pushed = true;
+            let room = (h - top).saturating_sub(wanted);
+            let k = room.min(top);
+            if k > 0 {
+                queue!(self.writer, MoveTo(0, h - 1))?;
+                for _ in 0..k {
+                    queue!(self.writer, Print("\n"))?;
+                }
+                top -= k;
+            }
+        }
+        let have = h - top;
+        if have < wanted {
+            // The viewport grows past its room: the rows above it scroll up.
+            let over = wanted - have;
+            if top >= 2 {
+                queue!(self.writer, SetScrollRegion(1..top), MoveTo(0, top - 1))?;
+                for _ in 0..over {
+                    queue!(self.writer, Print("\n"))?;
+                }
+                queue!(self.writer, ResetScrollRegion)?;
+            } else if top == 1 {
+                queue!(self.writer, MoveTo(0, h - 1))?;
+                for _ in 0..over {
+                    queue!(self.writer, Print("\n"))?;
+                }
+            }
+            top = h - wanted;
+        }
+        let area = Rect::new(0, top, self.screen.width, h - top);
         if self.dirty || area != self.viewport {
             queue!(
                 self.writer,
@@ -760,6 +861,132 @@ mod tests {
         assert_eq!(t.cursor_pos, Position { x: 1, y: 3 });
         // The cursor is put back on the shifted row (1-based `4;2`).
         assert!(t.writer().ends_with(b"\x1b[4;2H"), "{:?}", t.writer());
+    }
+
+    /// The viewport of an anchored terminal: `live` rows, the input row, a hint row.
+    fn draw_input(t: &mut InlineTerminal<Vec<u8>>, live: u16) {
+        t.set_viewport_height(live + 2);
+        t.draw(|f| {
+            let area = f.area();
+            let bottom = area.bottom();
+            for i in 0..live {
+                f.render_widget(
+                    Paragraph::new("LIVE"),
+                    Rect::new(area.x, bottom - 2 - live + i, area.width, 1),
+                );
+            }
+            f.render_widget(
+                Paragraph::new("INPUT"),
+                Rect::new(area.x, bottom - 2, 20, 1),
+            );
+            f.render_widget(Paragraph::new("hint"), Rect::new(area.x, bottom - 1, 20, 1));
+        })
+        .unwrap();
+    }
+
+    fn input_row(screen: &Screen) -> Vec<usize> {
+        rows(screen)
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.as_str() == "INPUT")
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The input row is the second last row of the screen after any output: a line, a
+    /// hundred lines, a taller live area, and a resize. Without the bottom anchor it follows
+    /// the output.
+    #[test]
+    fn the_input_stays_on_the_same_screen_row() {
+        let mut t = InlineTerminal::new(Vec::new(), SIZE, 3).anchor_bottom();
+        let mut screen = Screen::new(20, 10);
+        for r in 0..3 {
+            screen.put_line(r, &format!("prompt{r}"));
+        }
+        screen.set_cursor(3, 0);
+        draw_input(&mut t, 0);
+        let mut fed = 0;
+        let mut sync = |t: &InlineTerminal<Vec<u8>>, screen: &mut Screen| {
+            screen.feed(&t.writer()[fed..]);
+            fed = t.writer().len();
+        };
+        sync(&t, &mut screen);
+        assert_eq!(input_row(&screen), [8], "at start: {:?}", rows(&screen));
+
+        t.insert_history(&[Line::from("one line")]).unwrap();
+        draw_input(&mut t, 0);
+        sync(&t, &mut screen);
+        assert_eq!(input_row(&screen), [8], "{:?}", rows(&screen));
+        assert!(rows(&screen).contains(&"one line".to_owned()));
+
+        let hundred: Vec<Line> = (0..100).map(|i| Line::from(format!("out{i}"))).collect();
+        t.insert_history(&hundred).unwrap();
+        draw_input(&mut t, 0);
+        sync(&t, &mut screen);
+        assert_eq!(input_row(&screen), [8], "{:?}", rows(&screen));
+        assert_eq!(rows(&screen)[7], "out99");
+        assert_eq!(rows(&screen)[6], "out98");
+
+        // The live area grows upward and the history above it moves up, not the input.
+        draw_input(&mut t, 3);
+        sync(&t, &mut screen);
+        assert_eq!(input_row(&screen), [8], "{:?}", rows(&screen));
+        assert_eq!(
+            &rows(&screen)[5..8],
+            ["LIVE", "LIVE", "LIVE"],
+            "{:?}",
+            rows(&screen)
+        );
+        assert_eq!(rows(&screen)[4], "out99");
+        // It shrinks again; the input stays and the room above it is blank.
+        draw_input(&mut t, 0);
+        t.insert_history(&[Line::from("later")]).unwrap();
+        draw_input(&mut t, 0);
+        sync(&t, &mut screen);
+        assert_eq!(input_row(&screen), [8], "{:?}", rows(&screen));
+        // The room the live area left takes the new line, right under the older ones.
+        assert_eq!(
+            &rows(&screen)[4..6],
+            ["out99", "later"],
+            "{:?}",
+            rows(&screen)
+        );
+
+        // A taller screen: the input is on its new last-but-one row.
+        screen.set_height(14);
+        t.resize_to(
+            Size {
+                width: 20,
+                height: 14,
+            },
+            Some(screen.cursor_row()),
+        );
+        draw_input(&mut t, 0);
+        sync(&t, &mut screen);
+        assert_eq!(input_row(&screen), [12], "{:?}", rows(&screen));
+        // A shorter one.
+        screen.set_height(6);
+        t.resize_to(
+            Size {
+                width: 20,
+                height: 6,
+            },
+            Some(screen.cursor_row()),
+        );
+        draw_input(&mut t, 0);
+        sync(&t, &mut screen);
+        assert_eq!(input_row(&screen), [4], "{:?}", rows(&screen));
+    }
+
+    /// The same sequence without the anchor moves the input: the test above can fail.
+    #[test]
+    fn a_floating_viewport_follows_the_output() {
+        let mut t = InlineTerminal::new(Vec::new(), SIZE, 3);
+        let mut screen = Screen::new(20, 10);
+        screen.set_cursor(3, 0);
+        draw_input(&mut t, 0);
+        screen.feed(t.writer());
+        assert_ne!(input_row(&screen), [8]);
     }
 
     struct Flaky {

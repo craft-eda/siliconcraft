@@ -4,6 +4,7 @@
 //! command added to the registry is in the session with no change here. No terminal code.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use clap::builder::ValueRange;
 use clap::{ArgMatches, Command, ValueHint};
@@ -35,8 +36,6 @@ pub(crate) struct CmdInfo {
     pub summary: String,
     pub params: Vec<ParamInfo>,
     pub schema: Value,
-    /// The full help text, from the same renderer as `sc help`.
-    pub help: String,
 }
 
 /// One knob.
@@ -46,16 +45,13 @@ pub(crate) struct KnobInfo {
     pub doc: String,
     /// The default value as JSON text.
     pub default: String,
-    /// The full help text, from the same renderer as `sc help knob`.
-    pub help: String,
 }
 
 /// The commands and knobs of a registry.
 pub(crate) struct Catalog {
     cmds: BTreeMap<String, CmdInfo>,
     knobs: Vec<KnobInfo>,
-    /// The list of knobs, from the same code as `sc help knob`.
-    knob_list: String,
+    reg: Arc<Registry>,
     root: Command,
 }
 
@@ -94,11 +90,9 @@ fn params_of(cmd: &Command) -> Vec<ParamInfo> {
 }
 
 impl Catalog {
-    pub(crate) fn new(reg: &Registry, build: &BuildId) -> Catalog {
+    pub(crate) fn new(reg: &Arc<Registry>, build: &BuildId) -> Catalog {
         let mut root = crate::args::command(reg, build);
         root.build();
-        let width = crate::help_width(crate::terminal_width());
-        let fmt = sc_app::help::Format::Text { width, bold: false };
         let mut cmds = BTreeMap::new();
         for c in reg.commands() {
             let meta = c.meta();
@@ -115,7 +109,6 @@ impl Catalog {
                     summary: summary(meta.summary),
                     params,
                     schema: c.params_schema(),
-                    help: sc_app::help::command(reg, meta.id, fmt).unwrap_or_default(),
                 },
             );
         }
@@ -125,13 +118,12 @@ impl Catalog {
                 name: k.name.clone(),
                 doc: k.doc.clone(),
                 default: serde_json::to_string(&k.default).unwrap_or_default(),
-                help: sc_app::help::knob(reg, &k.name, fmt).unwrap_or_default(),
             })
             .collect();
         Catalog {
             cmds,
             knobs,
-            knob_list: sc_app::help::knob_list(reg, width),
+            reg: Arc::clone(reg),
             root,
         }
     }
@@ -177,24 +169,36 @@ impl Catalog {
         self.root.clone().try_get_matches_from(argv)
     }
 
-    /// The help text of command `id`, the same as `sc help <id>`.
+    /// The page format at the width of the terminal now, with bold titles and coloured names
+    /// if `styled`.
+    pub(crate) fn format(styled: bool) -> sc_app::help::Format {
+        sc_app::help::Format::Text {
+            width: crate::help_width(crate::terminal_width()),
+            bold: styled,
+            color: styled,
+        }
+    }
+
+    /// The help text of command `id`, the same as `sc help <id>`, without escapes.
     pub(crate) fn help(&self, id: &str) -> Option<String> {
-        self.cmds.get(id).map(|c| c.help.clone())
+        sc_app::help::command(&self.reg, id, Self::format(false))
     }
 
     /// The help of a topic, written as in `sc help`: a command (`db.stats` or `db stats`),
-    /// `knob NAME`, `knob` alone (the knobs), or a group of commands (`place`).
-    pub(crate) fn topic_help(&self, words: &[String]) -> Option<String> {
+    /// `knob NAME`, `knob` alone (the knobs), or a group of commands (`place`). With `styled`
+    /// the text has escapes for bold titles and coloured names.
+    pub(crate) fn topic_help(&self, words: &[String], styled: bool) -> Option<String> {
+        let fmt = Self::format(styled);
         match words {
             [k] if k == "knob" => Some(format!(
                 "The knobs. `help knob <name>` shows one.\n\n{}",
-                self.knob_list
+                crate::tui::helpview::knob_names(&self.knobs, "", styled)
             )),
-            [k, name] if k == "knob" => self.knob_help(name),
+            [k, name] if k == "knob" => self.knob_help(name, styled),
             [] => None,
             _ => {
                 let id = words.join(".");
-                self.help(&id).or_else(|| {
+                sc_app::help::command(&self.reg, &id, fmt).or_else(|| {
                     let mut cmd = &self.root;
                     for w in words.iter().flat_map(|w| w.split('.')) {
                         cmd = cmd.find_subcommand(w)?;
@@ -206,11 +210,8 @@ impl Catalog {
     }
 
     /// The help text of knob `name`, the same as `sc help knob <name>`.
-    pub(crate) fn knob_help(&self, name: &str) -> Option<String> {
-        self.knobs
-            .iter()
-            .find(|k| k.name == name)
-            .map(|k| k.help.clone())
+    pub(crate) fn knob_help(&self, name: &str, styled: bool) -> Option<String> {
+        sc_app::help::knob(&self.reg, name, Self::format(styled))
     }
 }
 

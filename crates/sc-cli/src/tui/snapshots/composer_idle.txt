@@ -1,2 +1,4 @@
-› type a command, or "help"
+
+ › type a command, or "help"
+
 Tab complete · ↑ history · Ctrl-R search · Ctrl-T trace · Ctrl-D quit

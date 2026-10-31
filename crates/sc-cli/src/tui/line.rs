@@ -223,7 +223,7 @@ pub(crate) mod tests {
     pub(crate) fn catalog() -> Catalog {
         let build = BuildId::from_parts("0.0.0", Some("0123456789ab"), false);
         let reg = Registry::standard(&build).unwrap();
-        Catalog::new(&reg, &build)
+        Catalog::new(&std::sync::Arc::new(reg), &build)
     }
 
     fn msg(line: &str) -> String {

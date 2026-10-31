@@ -16,6 +16,7 @@ pub(crate) mod engine;
 mod footer;
 mod frame;
 mod guard;
+mod helpview;
 mod insert_history;
 pub(crate) mod lex;
 pub(crate) mod line;
@@ -23,6 +24,7 @@ mod popup;
 mod probe;
 #[cfg(test)]
 mod props;
+mod sgr;
 mod shimmer;
 mod terminal;
 #[cfg(test)]

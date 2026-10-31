@@ -353,9 +353,10 @@ fn start(
         ));
     }
     let build = inv.opts.build.clone();
+    let reg = Arc::new(reg);
     let cat = Arc::new(Catalog::new(&reg, &build));
     let req = Request {
-        reg: Arc::new(reg),
+        reg,
         cat,
         inv,
         interactive,

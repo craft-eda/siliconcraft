@@ -162,14 +162,14 @@ const MAX_WIDTH: usize = 100;
 
 /// The width of the terminal on standard output, or `None` if it is not a terminal.
 #[must_use]
-fn terminal_width() -> Option<usize> {
+pub(crate) fn terminal_width() -> Option<usize> {
     terminal_size::terminal_size_of(std::io::stdout()).map(|(w, _)| usize::from(w.0))
 }
 
 /// The width for help text: the terminal width (at most [`MAX_WIDTH`], at least 40), or
 /// [`PLAIN_WIDTH`] when standard output is not a terminal.
 #[must_use]
-fn help_width(terminal: Option<usize>) -> usize {
+pub(crate) fn help_width(terminal: Option<usize>) -> usize {
     terminal.map_or(PLAIN_WIDTH, |w| w.clamp(40, MAX_WIDTH))
 }
 
@@ -302,6 +302,7 @@ fn command_help_flag(reg: &Registry, args: &[OsString], host: &Host, io: &mut Io
     let fmt = sc_app::help::Format::Text {
         width: host.width,
         bold,
+        color: bold,
     };
     let text = sc_app::help::command(reg, &id, fmt)?;
     Some(io.write_out(text.as_bytes()).err().unwrap_or(0))
@@ -370,6 +371,7 @@ fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io
     let fmt = Format::Text {
         width: host.width,
         bold,
+        color: bold,
     };
     let unknown = |what: &str| {
         Diagnostic::new(
