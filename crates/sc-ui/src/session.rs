@@ -444,6 +444,13 @@ pub(crate) mod test_support {
         session.scene = Some(Scene::from_tile(key(), reply([10, 10, 20, 20], false)).unwrap());
         session
     }
+    pub fn live_status_session() -> Session {
+        let mut session = connected_session();
+        session.mode = LocalMode::Live {
+            command_run: PathBuf::from("test-status-work"),
+        };
+        session
+    }
     pub fn pending_rect(session: &Session) -> Option<CoreRect> {
         session.wanted
     }

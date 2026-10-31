@@ -23,6 +23,13 @@ that mode. The connected Console runs discovered registry lines, help and comman
 The canvas document title names the displayed checkpoint, sample or
 empty state through the shared panel-content interface.
 
+The status bar reserves measured coordinate and selection widths before sharing
+the remaining space between session status and activity. Narrow layouts shorten
+coordinate text and the live update control's label. Full coordinates, session
+mode, Work directory, lease policy and activity details remain available on
+hover. Status and activity have no minimum width that can push them over the
+trailing fields.
+
 The initial chrome uses the shared Medium Dark palette. Stored brightness is
 explicit; all four shared brightness modes are available. The selected brightness
 selects the matching egui theme, so OS appearance cannot mix light widgets with
@@ -419,6 +426,20 @@ have one instance style because the protocol does not distinguish cell and macro
 classes. Logical segments require both the explicit segment value and the
 logical-connections layer. Label records use their actual UTF-8 pool entry,
 clipped to their returned rectangle; they do not supply inferred names or masters.
+Only labels intersecting the canvas and at least 12 points wide and high are
+laid out. The painter measures the actual 12-point proportional text with four
+points of horizontal padding and reuses that galley when the full name fits.
+Otherwise it measures a source suffix from the existing glyph advances and lays
+out one shortened candidate with a leading ellipsis and a hard width bound.
+The tentative suffix start advances to an extended grapheme boundary using
+egui's existing Unicode segmentation helper, so combining marks and emoji
+continuations stay with their cluster [@egui-scene-grapheme]. If suffix reshaping
+still exceeds the width, one constant cached ellipsis layout replaces the
+candidate. There is no repeated suffix search or separate segmentation library.
+The pinned egui API supplies single-row width bounds and trailing overflow
+behavior [@egui-scene-text-layout]. The painter uses its existing font and galley
+caches, with no retained label cache beside the charged scene
+[@egui-observation-galley-cache; @egui-observation-font-pass].
 Density values are retained as unsupported content and are not painted.
 The scene exposes unavailable layers, partial status and truncation unchanged.
 No missing die, core, row or pin geometry is filled with sample data.
@@ -427,9 +448,10 @@ The painter uses protocol layer order, then the unchanged source order within
 each layer. Point picking reverses that order. Marquee selection follows paint
 order and returns each source object once. Selection includes the full key and
 raw database ID, including valid ID zero. Aggregate records have no selectable
-identity. Hidden layers cannot be picked. Rows and logical connections start
-hidden, matching the sample's corresponding visibility roles; density is hidden
-because it has no supported visual encoding. Other real layers start visible.
+identity. Hidden layers cannot be picked. Logical connections and density start
+hidden; density has no supported visual encoding. Supplied placement rows and
+the other real layers start visible. The placement-row toggle removes rows from
+both painting and picking.
 All shapes and selection outlines share the canvas clip rectangle.
 
 Real coordinates are exact source DBU, already projected to world orientation
@@ -458,6 +480,16 @@ uses the published parametric clipping inequalities, intersecting each axis's
 allowed interval with the segment parameter range [@liang-barsky-slater-clipping, section 2].
 Reconsider this choice if curved geometry or a different protocol
 requires a broader geometry library.
+
+The explicit `measure_visible_label_paint_cold_and_warm` renderer fixture uses
+768 distinct supplied visible labels in a 600 by 400 point frame, 18 by 14 point
+cells and a 12-point font on an M1 MacBook Air with arm64 macOS. In the optimized
+test profile its cold frame took
+16.880792 ms; the mean of 20 warm frames using the same egui context was
+1.272916 ms. All 768 label shapes were painted. These are renderer
+fixture-frame measurements, not native GUI or whole-process measurements.
+Reconsider full-text measurement if visible-label costs prevent responsive pan
+and zoom on supported hardware.
 
 Tests use canonical encoded tiles and the bounded response decoder to construct
 charged handles. They check raw ID zero versus aggregate records, full-key

@@ -243,13 +243,11 @@ fn paint_scene(
                 if rect.intersects(canvas) && rect.width() >= 12.0 && rect.height() >= 12.0 =>
             {
                 if let Some(label) = scene.record_label(record) {
-                    painter.with_clip_rect(canvas.intersect(rect)).text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        crate::canvas::elide_label(label, rect.width(), true),
-                        egui::FontId::proportional(12.0),
-                        color,
-                    );
+                    let galley = fit_label(painter, label, rect.width() - 4.0, color);
+                    let position = rect.center() - galley.size() * 0.5;
+                    painter
+                        .with_clip_rect(canvas.intersect(rect))
+                        .galley(position, galley, color);
                 }
             }
             // Quantitative density needs a defined legend and units before painting.
@@ -287,5 +285,132 @@ fn paint_scene(
                 painter.rect_stroke(rect, 0.0, Stroke::new(2.0, SELECTED), StrokeKind::Outside);
             }
         }
+    }
+}
+
+fn fit_label(
+    painter: &Painter,
+    label: &str,
+    width: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let font = egui::FontId::proportional(12.0);
+    let job = egui::text::LayoutJob::simple_singleline(label.into(), font.clone(), color);
+    let full = painter.layout_job(job);
+    if full.size().x <= width {
+        return full;
+    }
+    // Egui elides at the end. Retain the source suffix using the already measured
+    // glyph advances, then lay out that one candidate with a hard width bound.
+    let ellipsis = painter.fonts_mut(|fonts| fonts.glyph_width(&font, '…'));
+    let mut used = ellipsis + 2.0;
+    let count = full
+        .rows
+        .iter()
+        .rev()
+        .flat_map(|row| row.glyphs.iter().rev())
+        .take_while(|glyph| {
+            used += glyph.advance_width;
+            used <= width
+        })
+        .count();
+    let first = full.rows.iter().map(|row| row.glyphs.len()).sum::<usize>() - count;
+    // Continuation glyphs can have zero advance. Never begin inside their
+    // extended grapheme cluster, even when only the continuation would fit.
+    let first = egui::epaint::text::grapheme::ceil_boundary(label, egui::text::CharIndex(first));
+    let start = label
+        .char_indices()
+        .nth(first.0)
+        .map_or(label.len(), |(index, _)| index);
+    let text = format!("…{}", &label[start..]);
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font.clone(), color);
+    job.wrap = egui::text::TextWrapping {
+        max_width: width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: None,
+    };
+    let shortened = painter.layout_job(job);
+    if shortened.elided {
+        // Reshaping a suffix can change its width. Do not paint a truncated
+        // prefix that would misrepresent the source name's ending.
+        painter.layout_no_wrap("…".into(), font, color)
+    } else {
+        shortened
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn shortened_label_does_not_detach_a_combining_accent() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let font = egui::FontId::proportional(12.0);
+            let full =
+                painter.layout_no_wrap("hierarchy/e\u{301}".into(), font.clone(), Color32::WHITE);
+            let glyphs = &full.rows[0].glyphs;
+            let base = &glyphs[glyphs.len() - 2];
+            assert_eq!(base.chr, 'e');
+            assert_eq!(glyphs.last().map(|glyph| glyph.chr), Some('\u{301}'));
+            assert!(
+                glyphs
+                    .last()
+                    .is_some_and(|glyph| glyph.advance_width.abs() < f32::EPSILON)
+            );
+            let ellipsis = painter.fonts_mut(|fonts| fonts.glyph_width(&font, '…'));
+            let width = ellipsis + 2.0 + base.advance_width * 0.5;
+            let fitted = fit_label(painter, "hierarchy/e\u{301}", width, Color32::WHITE);
+            assert_eq!(
+                fitted.job.text, "…",
+                "the base and accent do not fit together"
+            );
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn shortened_labels_keep_ligature_and_emoji_suffixes() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            for (name, cluster) in [
+                ("hierarchy/ffi", "i"),
+                ("hierarchy/👍🏽", "👍🏽"),
+                ("hierarchy/👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
+            ] {
+                for width in 12_u16..100 {
+                    let fitted = fit_label(painter, name, f32::from(width), Color32::WHITE);
+                    let rendered: String = fitted
+                        .rows
+                        .iter()
+                        .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+                        .collect();
+                    let suffix = rendered.trim_start_matches('…');
+                    assert!(name.ends_with(suffix), "{name} width {width}: {rendered:?}");
+                    assert!(
+                        suffix.is_empty()
+                            || suffix.starts_with(|c: char| c.is_ascii())
+                            || suffix == cluster,
+                        "detached cluster for {name} width {width}: {rendered:?}"
+                    );
+                }
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn shortened_label_uses_only_ellipsis_when_suffix_reshaping_overflows() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let fitted = fit_label(ui.painter(), "hierarchy/ffi", 14.0, Color32::WHITE);
+            assert_eq!(fitted.job.text, "…");
+            assert!(!fitted.elided);
+        });
+        output.drop_without_applying_deltas();
     }
 }

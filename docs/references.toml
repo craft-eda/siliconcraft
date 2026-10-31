@@ -786,3 +786,11 @@ url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b684
 [egui-observation-font-pass]
 title = "epaint/src/text/fonts.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/fonts.rs"
+
+[egui-scene-text-layout]
+title = "epaint/src/text/text_layout_types.rs"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/text_layout_types.rs"
+
+[egui-scene-grapheme]
+title = "epaint/src/text/grapheme.rs"
+url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/grapheme.rs"

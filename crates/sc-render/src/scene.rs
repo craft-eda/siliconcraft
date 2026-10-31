@@ -31,7 +31,7 @@ pub struct SceneVisibility {
 impl Default for SceneVisibility {
     fn default() -> Self {
         Self {
-            visible: [true, true, false, true, true, true, false, true, false],
+            visible: [true, true, true, true, true, true, false, true, false],
         }
     }
 }

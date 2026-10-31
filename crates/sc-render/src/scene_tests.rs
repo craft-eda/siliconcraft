@@ -73,7 +73,7 @@ fn decoder(tile: &Tile) -> ResponseDecoder {
                     },
                 ),
                 lod: 3,
-                max_records: 100,
+                max_records: u32::try_from(tile.records.len().max(100)).unwrap(),
                 layers: vec![
                     LayerKind::Die,
                     LayerKind::Core,
@@ -676,6 +676,188 @@ fn real_canvas_paints_only_supplied_geometry_labels_and_clipped_selection() {
     assert_eq!(selected.len(), 1);
     assert!(instance_shapes[0].min.y < instance_shapes[0].max.y);
     output.drop_without_applying_deltas();
+}
+
+fn paint_fixture(scene: &Scene, scale: f64, visibility: &SceneVisibility) -> egui::FullOutput {
+    let ctx = egui::Context::default();
+    paint_fixture_with_context(&ctx, scene, scale, visibility)
+}
+
+fn paint_fixture_with_context(
+    ctx: &egui::Context,
+    scene: &Scene,
+    scale: f64,
+    visibility: &SceneVisibility,
+) -> egui::FullOutput {
+    let mut viewport = Viewport::physical();
+    viewport.pan(egui::vec2(20.0, 180.0));
+    viewport.zoom_at(scale, egui::pos2(20.0, 180.0));
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            crate::draw_scene(
+                ui,
+                scene,
+                &mut viewport,
+                &[],
+                visibility,
+                crate::CanvasTool::Select,
+            );
+        },
+    );
+    output.textures_delta.clear();
+    output
+}
+
+#[test]
+fn supplied_rows_paint_by_default_under_instances_and_toggle_picking() {
+    let mut row = record(Some(3), [0, 0, 100, 40]);
+    row.layer = LayerKind::Rows;
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![row, record(Some(0), [20, 10, 40, 30])])),
+    )
+    .unwrap();
+    let mut visibility = SceneVisibility::default();
+    assert_eq!(
+        crate::scene::LAYERS.map(|layer| visibility.show(layer)),
+        [true, true, true, true, true, true, false, true, false]
+    );
+    let painted = paint_fixture(&scene, 1.0, &visibility);
+    let strokes: Vec<_> = painted
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.stroke.color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strokes, vec![crate::canvas::ROW, crate::canvas::CELL]);
+    assert_eq!(
+        scene.pick([10.0, 10.0], 0.0, &visibility).unwrap().object,
+        object(3)
+    );
+    assert_eq!(
+        scene.pick([30.0, 20.0], 0.0, &visibility).unwrap().object,
+        object(0)
+    );
+    visibility.set(LayerKind::Rows, false);
+    assert_eq!(scene.pick([10.0, 10.0], 0.0, &visibility), None);
+    let hidden = paint_fixture(&scene, 1.0, &visibility);
+    assert!(!hidden.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::ROW)));
+    let absent =
+        Scene::from_tile(key(), reply(tile(vec![record(Some(0), [20, 10, 40, 30])]))).unwrap();
+    assert!(!paint_fixture(&absent, 1.0, &SceneVisibility::default()).shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::ROW)));
+}
+
+#[test]
+fn real_labels_fit_actual_glyph_width_and_keep_suffix_within_cell() {
+    for (name, width, full_at_one) in [
+        ("iiiiiiiiiiiiiiii", 65, true),
+        ("WWWWWWWWWWWWWWWW", 120, false),
+        ("hierarchy/μικρό/終点", 80, false),
+        ("hierarchy/office/e\u{301}/終点", 80, false),
+        ("long/instance", 12, false),
+    ] {
+        let mut label = record(Some(0), [0, 0, width, 30]);
+        label.layer = LayerKind::Labels;
+        label.value = RecordValue::Label(0);
+        let mut offscreen = label.clone();
+        offscreen.coordinates = [1000, 1000, 1100, 1030];
+        let mut tiny = label.clone();
+        tiny.coordinates = [100, 0, 101, 1];
+        let mut source = tile(vec![label, offscreen, tiny]);
+        source
+            .label_pool
+            .extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        source.label_pool.extend_from_slice(name.as_bytes());
+        let scene = Scene::from_tile(key(), reply(source)).unwrap();
+        for (scale, zoomed) in [(1.0, false), (3.0, true)] {
+            let output = paint_fixture(&scene, scale, &SceneVisibility::default());
+            let texts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((shape.clip_rect, text)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(texts.len(), 1, "{name} scale {scale}");
+            let (clip, text) = texts[0];
+            let painted: String = text
+                .galley
+                .rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+                .collect();
+            if full_at_one || (zoomed && width > 12) {
+                assert_eq!(painted, name, "scale {scale}");
+            } else {
+                assert!(painted.starts_with('…'), "{painted}");
+                assert!(name.ends_with(painted.trim_start_matches('…')), "{painted}");
+            }
+            let bounds = text.galley.rect.translate(text.pos.to_vec2());
+            assert!(
+                clip.contains_rect(bounds),
+                "{name}: {bounds:?} outside {clip:?}"
+            );
+            assert!(
+                clip.contains_rect(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+                "glyph paint exceeds cell for {name}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "focused label-paint measurement, run explicitly with output"]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "explicit renderer-only timing measurement, never a result or threshold"
+)]
+fn measure_visible_label_paint_cold_and_warm() {
+    let mut source = tile(Vec::new());
+    for index in 0..768 {
+        let x = (index % 32) * 18;
+        let y = (index / 32) * 14 - 160;
+        let name = format!("design/cluster_{index}/inst_{index}");
+        let offset = u32::try_from(source.label_pool.len()).unwrap();
+        source
+            .label_pool
+            .extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        source.label_pool.extend_from_slice(name.as_bytes());
+        let mut label = record(Some(u32::try_from(index).unwrap()), [x, y, x + 18, y + 14]);
+        label.layer = LayerKind::Labels;
+        label.value = RecordValue::Label(offset);
+        source.records.push(label);
+    }
+    let scene = Scene::from_tile(key(), reply(source)).unwrap();
+    let ctx = egui::Context::default();
+    let visible = SceneVisibility::default();
+    let started = std::time::Instant::now();
+    let output = paint_fixture_with_context(&ctx, &scene, 1.0, &visible);
+    let cold = started.elapsed();
+    let count = output
+        .shapes
+        .iter()
+        .filter(|shape| matches!(shape.shape, egui::Shape::Text(_)))
+        .count();
+    assert_eq!(count, 768);
+    output.drop_without_applying_deltas();
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        paint_fixture_with_context(&ctx, &scene, 1.0, &visible).drop_without_applying_deltas();
+    }
+    eprintln!(
+        "visible_labels={count}; cell=18x14; font=12; cold_frame={cold:?}; warm_frame_mean={:?}; frames=20",
+        started.elapsed() / 20
+    );
 }
 
 #[test]

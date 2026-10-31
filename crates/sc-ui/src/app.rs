@@ -164,6 +164,28 @@ fn menu_trigger(ui: &mut egui::Ui, label: &str, width: f32, t: &theme::Tokens) -
     response
 }
 
+fn status_details(ui: &mut egui::Ui, local: &crate::Session) {
+    ui.label(&local.status);
+    ui.label(if local.is_live() {
+        "Mode: live session"
+    } else {
+        "Mode: checkpoint (read-only)"
+    });
+    if let crate::LocalMode::Live { command_run } = local.local_mode() {
+        ui.label("Work directory (local configuration)");
+        ui.add(
+            egui::Label::new(command_run.to_string_lossy())
+                .selectable(true)
+                .wrap(),
+        );
+    }
+    ui.label(format!(
+        "Selected lease_per_client={}; refresh_ms={}",
+        local.local_limits().lease_per_client,
+        local.local_limits().refresh_ms
+    ));
+}
+
 pub struct Workstation {
     workspace: Workspace,
     brightness: Brightness,
@@ -595,109 +617,140 @@ impl eframe::App for Workstation {
                     .stroke(egui::Stroke::new(1.0, tokens.border)),
             )
             .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let response = menu_trigger(
-                        ui,
-                        &format!(
-                            "{:.2}%",
-                            self.local
-                                .as_ref()
-                                .map_or(self.model.viewport.scale(), |s| s.viewport.scale())
-                                * 100.0
-                        ),
-                        72.0,
-                        &tokens,
-                    );
-                    egui::Popup::menu(&response).show(|ui| {
-                        if ui.button("Fit view").clicked() {
-                            actions.push(menu::Action::FitView);
-                            ui.close();
-                        }
-                    });
-                    ui.separator();
-                    ui.weak(self.model.tool.label());
-                    ui.separator();
-                    if let Some(opening) = &self.opening {
-                        ui.weak(&opening.status);
-                    } else if let Some(error) = &self.open_error {
-                        ui.add(egui::Label::new("Open failed · see Diagnostics").truncate())
-                            .on_hover_text(error);
-                    } else if let Some(local) = &mut self.local {
-                        if local.is_live() {
-                            let mut continuous = local.continuous_update();
-                            if ui.checkbox(&mut continuous, "Continuous update").changed() {
-                                local.set_continuous_update(continuous);
-                            }
-                        }
-                        let available = (ui.available_width() - 90.0).max(160.0);
-                        let width = available * 0.4;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let coordinates = if let Some(local) = &self.local {
+                        local
+                            .pointer
+                            .map(|[x, y]| format!("x {x:.0} DBU · y {y:.0} DBU"))
+                    } else {
+                        self.model
+                            .pointer
+                            .filter(|_| self.model.sample)
+                            .map(|[x, y]| format!("x {x:.3} µm · y {y:.3} µm"))
+                    };
+                    if let Some(coordinates) = coordinates {
+                        let width = ui
+                            .painter()
+                            .layout_no_wrap(
+                                coordinates.clone(),
+                                egui::TextStyle::Monospace.resolve(ui.style()),
+                                tokens.text,
+                            )
+                            .size()
+                            .x
+                            .min(ui.available_width() * 0.45);
                         ui.add_sized(
                             [width, 18.0],
-                            egui::Label::new(&local.status)
-                                .truncate()
-                                .show_tooltip_when_elided(false),
+                            egui::Label::new(egui::RichText::new(&coordinates).monospace())
+                                .truncate(),
                         )
-                        .on_hover_ui(|ui| {
-                            ui.label(&local.status);
-                            ui.label(if local.is_live() {
-                                "Mode: live session"
-                            } else {
-                                "Mode: checkpoint (read-only)"
-                            });
-                            if let crate::LocalMode::Live { command_run } = local.local_mode() {
-                                ui.label("Work directory (local configuration)");
-                                ui.add(
-                                    egui::Label::new(command_run.to_string_lossy())
-                                        .selectable(true)
-                                        .wrap(),
+                        .on_hover_text(coordinates);
+                    }
+                    if let Some(local) = &self.local {
+                        ui.label(format!("{} selected", local.inspection.selected.len()))
+                            .on_hover_ui(|ui| {
+                                status_details(ui, local);
+                                crate::panels::connected::observations::diagnostics(
+                                    ui,
+                                    &local.events,
                                 );
-                            }
-                            ui.label(format!(
-                                "Selected lease_per_client={}; refresh_ms={}",
-                                local.local_limits().lease_per_client,
-                                local.local_limits().refresh_ms
-                            ));
-                        });
-                        crate::panels::connected::observations::status(
-                            ui,
-                            &local.events,
-                            available * 0.6,
-                        );
-                        ui.label(format!("{} selected", local.inspection.selected.len()));
-                    } else if self.model.sample {
-                        ui.weak("Sample fixture");
-                    } else {
-                        ui.weak("No checkpoint open · File > Open checkpoint");
+                            });
                     }
-                    if self.local.is_none()
-                        && self.model.sample
-                        && self.model.selected_many.len() > 1
-                    {
-                        ui.label(format!(
-                            "{} objects selected",
-                            self.model.selected_many.len()
-                        ));
-                    } else if self.local.is_none()
-                        && self.model.sample
-                        && let Some(name) = self
-                            .model
-                            .selected
-                            .and_then(|id| self.model.fixture.object(id))
-                            .map(|object| object.name.as_str())
-                    {
-                        ui.label(name);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(local) = &self.local {
-                            if let Some([x, y]) = local.pointer {
-                                ui.monospace(format!("x {x:.0} DBU · y {y:.0} DBU"));
+                    ui.allocate_ui_with_layout(
+                        ui.available_size(),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                            let response = menu_trigger(
+                                ui,
+                                &format!(
+                                    "{:.2}%",
+                                    self.local
+                                        .as_ref()
+                                        .map_or(self.model.viewport.scale(), |s| s
+                                            .viewport
+                                            .scale())
+                                        * 100.0
+                                ),
+                                88.0,
+                                &tokens,
+                            );
+                            egui::Popup::menu(&response).show(|ui| {
+                                if ui.button("Fit view").clicked() {
+                                    actions.push(menu::Action::FitView);
+                                    ui.close();
+                                }
+                            });
+                            ui.separator();
+                            ui.weak(self.model.tool.label());
+                            ui.separator();
+                            if let Some(opening) = &self.opening {
+                                ui.weak(&opening.status);
+                            } else if let Some(error) = &self.open_error {
+                                ui.add(
+                                    egui::Label::new("Open failed · see Diagnostics").truncate(),
+                                )
+                                .on_hover_text(error);
+                            } else if let Some(local) = &mut self.local {
+                                if local.is_live() {
+                                    let mut continuous = local.continuous_update();
+                                    let label = if ui.available_width() >= 250.0 {
+                                        "Continuous update"
+                                    } else {
+                                        "Update"
+                                    };
+                                    if ui
+                                        .checkbox(&mut continuous, label)
+                                        .on_hover_text("Continuous update")
+                                        .changed()
+                                    {
+                                        local.set_continuous_update(continuous);
+                                    }
+                                }
+                                let available =
+                                    (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
+                                let width = available * 0.4;
+                                if width >= 16.0 {
+                                    ui.add_sized(
+                                        [width, 18.0],
+                                        egui::Label::new(&local.status)
+                                            .truncate()
+                                            .show_tooltip_when_elided(false),
+                                    )
+                                    .on_hover_ui(|ui| {
+                                        status_details(ui, local);
+                                    });
+                                    crate::panels::connected::observations::status(
+                                        ui,
+                                        &local.events,
+                                        available * 0.6,
+                                    );
+                                }
+                            } else if self.model.sample {
+                                ui.weak("Sample fixture");
+                            } else {
+                                ui.weak("No checkpoint open · File > Open checkpoint");
                             }
-                        } else if self.model.sample
-                            && let Some([x, y]) = self.model.pointer
-                        {
-                            ui.monospace(format!("x {x:.3} µm · y {y:.3} µm"));
-                        }
-                    });
+                            if self.local.is_none()
+                                && self.model.sample
+                                && self.model.selected_many.len() > 1
+                            {
+                                ui.label(format!(
+                                    "{} objects selected",
+                                    self.model.selected_many.len()
+                                ));
+                            } else if self.local.is_none()
+                                && self.model.sample
+                                && let Some(name) = self
+                                    .model
+                                    .selected
+                                    .and_then(|id| self.model.fixture.object(id))
+                                    .map(|object| object.name.as_str())
+                            {
+                                ui.label(name);
+                            }
+                        },
+                    );
                 });
             });
         show_tool_hint(ui, self.model.tool, &tokens);
@@ -827,6 +880,125 @@ mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers};
     use sc_craft_adapter::docking::Panel;
+
+    fn collect_status_text(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        texts: &mut Vec<(String, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let bounds = text
+                    .galley
+                    .rect
+                    .translate(text.pos.to_vec2())
+                    .intersect(clip);
+                if bounds.is_positive() {
+                    texts.push((text.galley.job.text.clone(), bounds));
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_status_text(shape, clip, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+    #[test]
+    fn status_text_paint_bounds_do_not_overlap_at_small_and_normal_widths() {
+        for width in [640.0, 900.0, 1440.0] {
+            for live in [false, true] {
+                for pointer in [None, Some([-2_147_483_648.0, 2_147_483_647.0])] {
+                    let mut app = Workstation::from_saved(None);
+                    let mut session = if live {
+                        crate::session::test_support::live_status_session()
+                    } else {
+                        crate::session::test_support::connected_session()
+                    };
+                    session.pointer = pointer;
+                    session.status = "Connected checkpoint with a long geometry availability message and source details".into();
+                    session.inspection.selected = vec![
+                        sc_view::ObjectRef {
+                            key: crate::session::test_support::key(),
+                            object: sc_view::ObjectId {
+                                kind: sc_view::ObjectKind::Instance,
+                                raw: 0
+                            }
+                        };
+                        10000
+                    ];
+                    app.local = Some(session);
+                    let ctx = egui::Context::default();
+                    theme::install_fonts(&ctx);
+                    let mut frame = eframe::Frame::_new_kittest();
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 700.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| eframe::App::ui(&mut app, ui, &mut frame),
+                    );
+                    let mut texts = Vec::new();
+                    for shape in &output.shapes {
+                        collect_status_text(&shape.shape, shape.clip_rect, &mut texts);
+                    }
+                    let texts: Vec<_> = texts
+                        .into_iter()
+                        .filter(|(_, bounds)| bounds.min.y > 676.0)
+                        .collect();
+                    assert!(
+                        texts.iter().any(|(text, _)| text == "10000 selected"),
+                        "selection missing at {width}"
+                    );
+                    if width >= 900.0 {
+                        assert!(
+                            texts
+                                .iter()
+                                .any(|(text, _)| text == &app.local.as_ref().unwrap().status),
+                            "status missing at {width}"
+                        );
+                        assert!(
+                            texts
+                                .iter()
+                                .any(|(text, _)| text == "Waiting for session observations…"),
+                            "activity missing at {width}"
+                        );
+                    }
+                    if live {
+                        assert!(
+                            texts
+                                .iter()
+                                .any(|(text, _)| text == "Continuous update" || text == "Update"),
+                            "update control missing at {width}"
+                        );
+                    }
+                    if pointer.is_some() {
+                        assert!(
+                            texts.iter().any(|(text, _)| text.contains("DBU")),
+                            "coordinates missing at {width}"
+                        );
+                    }
+                    for (index, (text, bounds)) in texts.iter().enumerate() {
+                        assert!(
+                            bounds.min.x >= 0.0 && bounds.max.x <= width,
+                            "{text}: {bounds:?}"
+                        );
+                        for (other, other_bounds) in &texts[index + 1..] {
+                            assert!(
+                                !bounds.intersects(*other_bounds),
+                                "{width}: {text} {bounds:?} overlaps {other} {other_bounds:?}"
+                            );
+                        }
+                    }
+                    output.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
 
     #[test]
     fn fit_shortcut_respects_text_focus_and_forwarded_modifiers() {
