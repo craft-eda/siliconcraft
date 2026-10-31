@@ -130,24 +130,14 @@ impl ConsoleProbe {
             }
             y += 32.0;
         }
-        ctx.graphics(|graphics| {
-            for layer in layers {
-                if let Some(paint) = graphics.get(layer) {
-                    for entry in paint.all_entries() {
-                        collect(&entry.shape, entry.clip_rect, &mut labels);
-                        if self.state == "metrics-report" {
-                            collect_metrics(
-                                &entry.shape,
-                                entry.clip_rect,
-                                ctx,
-                                &mut terminal,
-                                &mut cells,
-                            );
-                        }
-                    }
-                }
-            }
-        });
+        collect_frame(
+            ctx,
+            &layers,
+            self.state == "metrics-report",
+            &mut labels,
+            &mut terminal,
+            &mut cells,
+        );
         if self.phase == 0 {
             if !labels
                 .iter()
@@ -615,15 +605,54 @@ fn verify_metrics_terminal(
     Ok(())
 }
 
+fn collect_frame(
+    ctx: &egui::Context,
+    layers: &[egui::LayerId],
+    metrics: bool,
+    labels: &mut Vec<(egui::Pos2, String)>,
+    terminal: &mut Vec<String>,
+    cells: &mut Vec<Value>,
+) {
+    let first_cell = cells.len();
+    let mut font_ids = Vec::new();
+    ctx.graphics(|graphics| {
+        for &layer in layers {
+            if let Some(paint) = graphics.get(layer) {
+                for entry in paint.all_entries() {
+                    collect(&entry.shape, entry.clip_rect, labels);
+                    if metrics {
+                        collect_metrics(
+                            &entry.shape,
+                            entry.clip_rect,
+                            terminal,
+                            cells,
+                            &mut font_ids,
+                        );
+                    }
+                }
+            }
+        }
+    });
+    // Context::graphics holds the Context write lock. Resolve fonts only after
+    // that transaction returns; the shape collector has no Context access.
+    if !font_ids.is_empty() {
+        ctx.fonts_mut(|fonts| {
+            for (cell, font) in cells[first_cell..].iter_mut().zip(font_ids) {
+                cell["advance"] = json!(fonts.glyph_width(&font, 'M'));
+            }
+        });
+    }
+}
+
 // Retain complete source only from the actual Console text shapes. It is not
 // classified as fully visible text. Metrics cells record the drawn glyphs and
 // their real clipping width separately from the submitted bounded excerpt.
 fn collect_metrics(
     shape: &egui::Shape,
     clip: egui::Rect,
-    ctx: &egui::Context,
     terminal: &mut Vec<String>,
     cells: &mut Vec<Value>,
+    font_ids: &mut Vec<egui::FontId>,
 ) {
     match shape {
         egui::Shape::Text(text) => {
@@ -643,14 +672,13 @@ fn collect_metrics(
                     .iter()
                     .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
                     .collect::<String>();
-                let advance =
-                    ctx.fonts_mut(|fonts| fonts.glyph_width(&section.format.font_id, 'M'));
-                cells.push(json!({"submitted":source,"visible":visible,"clip":{"min":[clip.min.x,clip.min.y],"max":[clip.max.x,clip.max.y]},"position":[text.pos.x,text.pos.y],"advance":advance}));
+                cells.push(json!({"submitted":source,"visible":visible,"clip":{"min":[clip.min.x,clip.min.y],"max":[clip.max.x,clip.max.y]},"position":[text.pos.x,text.pos.y]}));
+                font_ids.push(section.format.font_id.clone());
             }
         }
         egui::Shape::Vec(shapes) => {
             for shape in shapes {
-                collect_metrics(shape, clip, ctx, terminal, cells);
+                collect_metrics(shape, clip, terminal, cells, font_ids);
             }
         }
         _ => {}
@@ -696,8 +724,11 @@ mod tests {
         assert!(!metrics_ready(&wrong, "operation 2:1 · request 17"));
     }
     #[test]
-    fn metrics_cells_record_drawn_narrow_excerpt_and_actual_width() {
+    fn metrics_production_frame_collector_records_narrow_excerpt_without_reentrant_lock() {
         let ctx = egui::Context::default();
+        let mut labels = Vec::new();
+        let mut terminal = Vec::new();
+        let mut cells = Vec::new();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(192.0, 24.0));
             ui.set_clip_rect(rect);
@@ -710,19 +741,16 @@ mod tests {
                 .truncate()
                 .show_tooltip_when_elided(false),
             );
-        });
-        output.textures_delta.clear();
-        let mut terminal = Vec::new();
-        let mut cells = Vec::new();
-        for shape in output.shapes {
-            collect_metrics(
-                &shape.shape,
-                shape.clip_rect,
+            collect_frame(
                 &ctx,
+                &[ui.layer_id()],
+                true,
+                &mut labels,
                 &mut terminal,
                 &mut cells,
             );
-        }
+        });
+        output.textures_delta.clear();
         let cell = cells
             .iter()
             .find(|cell| cell["submitted"] == "place.violations.orienta…")
@@ -736,6 +764,12 @@ mod tests {
         assert_eq!(
             cell["clip"]["max"][0].as_f64().unwrap() - cell["clip"]["min"][0].as_f64().unwrap(),
             192.0
+        );
+        assert!(cell["advance"].as_f64().unwrap() > 0.0);
+        assert!(
+            labels
+                .iter()
+                .any(|(_, text)| text == "place.violations.orienta…")
         );
         assert!(terminal.is_empty());
     }
