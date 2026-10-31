@@ -44,6 +44,7 @@ struct Inner {
     listener: Option<Arc<dyn LiveListener>>,
     step: String,
     phases: &'static [&'static str],
+    optional: &'static [&'static str],
     open: Mutex<Vec<&'static str>>,
 }
 
@@ -97,9 +98,20 @@ impl Live {
                 listener,
                 step,
                 phases,
+                optional: &[],
                 open: Mutex::new(Vec::new()),
             })),
         }
+    }
+
+    /// The same handle, before it is cloned, that also accepts the phases of `optional`
+    /// (see `CommandMeta::optional_phases`).
+    #[must_use]
+    pub fn with_optional(mut self, optional: &'static [&'static str]) -> Live {
+        if let Some(i) = self.inner.as_mut().and_then(Arc::get_mut) {
+            i.optional = optional;
+        }
+        self
     }
 
     /// A handle with no listener and no phase list; every call does nothing.
@@ -130,7 +142,7 @@ impl Live {
             };
         };
         debug_assert!(
-            inner.phases.contains(&name),
+            inner.phases.contains(&name) || inner.optional.contains(&name),
             "phase `{name}` is not listed in the meta of the command of step `{}`",
             inner.step
         );
@@ -380,6 +392,21 @@ mod tests {
         let l = Live::unlistened("s1".into(), PHASES);
         assert!(!l.is_listened());
         let _ok = l.phase("a");
+        let _g = l.phase("zzz");
+    }
+
+    #[test]
+    fn an_optional_phase_is_accepted() {
+        let l = Live::unlistened("s1".into(), PHASES).with_optional(&["opt"]);
+        let _a = l.phase("a");
+        let _o = l.phase("opt");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "not listed")]
+    fn a_phase_in_neither_list_panics_with_an_optional_list() {
+        let l = Live::unlistened("s1".into(), PHASES).with_optional(&["opt"]);
         let _g = l.phase("zzz");
     }
 

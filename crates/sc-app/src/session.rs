@@ -753,11 +753,15 @@ impl Session {
         let phases = self
             .reg
             .command(&step.command)
-            .map_or(&[][..], |c| c.meta().phases);
+            .map_or((&[][..], &[][..]), |c| {
+                let m = c.meta();
+                (m.phases, m.optional_phases)
+            });
+        let (phases, optional) = phases;
         let path = step.path.as_str().to_owned();
         match &self.live {
-            Some(l) => Live::new(Arc::clone(l), path, phases),
-            None => Live::unlistened(path, phases),
+            Some(l) => Live::new(Arc::clone(l), path, phases).with_optional(optional),
+            None => Live::unlistened(path, phases).with_optional(optional),
         }
     }
 

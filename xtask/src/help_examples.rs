@@ -95,6 +95,15 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
         while b.get(j).is_some_and(u8::is_ascii_digit) {
             j += 1;
         }
+        // A group of a number written with thin spaces (`171 014.5`, `1 000 000`): three
+        // digits after `<digit><space>`, or a leading zero before another digit.
+        let digits = j - i - sign;
+        let mut before = text[..i].chars().rev();
+        let grouped = sign == 0
+            && digits == 3
+            && before.next().is_some_and(char::is_whitespace)
+            && before.next().is_some_and(|c| c.is_ascii_digit());
+        let leading_zero = digits > 1 && b[i + sign] == b'0';
         let mut float = false;
         if b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
             float = true;
@@ -116,7 +125,9 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
             }
         }
         let after = b.get(j).copied();
-        let bad = after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
+        let bad = grouped
+            || leading_zero
+            || after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
             || (after == Some(b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit));
         if bad {
             i = j.max(i + 1);
@@ -356,6 +367,20 @@ mod tests {
         let keep = "blake3:4e5a12.3 0.0.0+x out/help/a1.5 PLC0601 d[3]";
         assert_eq!(round_floats(keep), keep);
         assert_eq!(round_floats("-0.0"), "0.0");
+    }
+
+    #[test]
+    fn grouped_numbers_are_not_rewritten() {
+        for keep in [
+            "hpwl 171 014.5 overflow",
+            "hpwl 171\u{202f}014.5 overflow",
+            "n 1 000 000 x",
+            "n 1\u{202f}000\u{202f}000.25 x",
+        ] {
+            assert_eq!(round_floats(keep), keep);
+        }
+        // A float after a word is still rounded.
+        assert_eq!(round_floats("x 0.09980490435456159"), "x 0.0998049");
     }
 
     #[test]

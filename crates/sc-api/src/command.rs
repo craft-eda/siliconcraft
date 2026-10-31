@@ -152,6 +152,10 @@ pub struct CommandMeta {
     /// The phases the command opens with `Live::phase`, in the order it opens them. A name
     /// twice is refused (`APP0031`). The terminal view lists them before they start.
     pub phases: &'static [&'static str],
+    /// Phases the command opens only in some runs (a mixed-size placement, a timer). They
+    /// are allowed to `Live::phase` like the others, but the terminal view shows one only
+    /// once it opens. A name in both lists, or twice, is refused (`APP0031`).
+    pub optional_phases: &'static [&'static str],
     /// The metrics shown on the result line of a step and in the status line, in order. A
     /// name twice is refused (`APP0032`).
     pub summary_metrics: &'static [&'static str],
@@ -202,6 +206,7 @@ impl CommandMeta {
             provides: &[],
             invalidates: &[],
             phases: &[],
+            optional_phases: &[],
             summary_metrics: &[],
         }
     }
@@ -275,6 +280,13 @@ impl CommandMeta {
     #[must_use]
     pub const fn with_phases(mut self, phases: &'static [&'static str]) -> Self {
         self.phases = phases;
+        self
+    }
+
+    /// Sets the optional phases of the command. See [`CommandMeta::optional_phases`].
+    #[must_use]
+    pub const fn with_optional_phases(mut self, phases: &'static [&'static str]) -> Self {
+        self.optional_phases = phases;
         self
     }
 

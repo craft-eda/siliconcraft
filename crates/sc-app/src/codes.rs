@@ -411,7 +411,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PHASE_DUPLICATE,
         summary: "command lists a phase twice",
-        explanation: "The `phases` list of a command holds the same name more than once. A phase name identifies a phase of the step in the terminal view, so list each name once. Severity: error.",
+        explanation: "The `phases` and `optional_phases` lists of a command hold the same name more than once, in one list or in both. A phase name identifies a phase of the step in the terminal view, so list each name once. Severity: error.",
     },
     CodeInfo {
         code: SUMMARY_DUPLICATE,

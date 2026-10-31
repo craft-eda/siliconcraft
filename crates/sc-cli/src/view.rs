@@ -436,10 +436,14 @@ impl View {
                 r.phases_dropped += 1;
                 return;
             }
-            // After the last row below the parent, else at the end.
+            // After the last row below the parent, else before the first pending listed phase
+            // (an optional phase opens in its place), else at the end.
             let parent = &path[..path.len().saturating_sub(1)];
             let at = if parent.is_empty() {
-                r.phases.len()
+                r.phases
+                    .iter()
+                    .position(|p| p.state == PhaseState::Pending && p.path.len() == 1)
+                    .unwrap_or(r.phases.len())
             } else {
                 r.phases
                     .iter()
@@ -574,6 +578,7 @@ mod tests {
             )
             .with_stub_help()
             .with_phases(&["init", "solve", "write"])
+            .with_optional_phases(&["extra"])
             .with_summary(&["hpwl", "overflow"])
         }
 
@@ -804,6 +809,29 @@ mod tests {
             "the result survives"
         );
         assert!(v.running().is_none());
+    }
+
+    #[test]
+    fn an_optional_phase_is_never_pending_and_shows_once_opened() {
+        let mut v = view();
+        v.live(&lbegin("s1"), 0);
+        let rows = |v: &View| -> Vec<(String, PhaseState)> {
+            v.running()
+                .unwrap()
+                .phases
+                .iter()
+                .map(|p| (p.path.join("/"), p.state))
+                .collect()
+        };
+        assert!(rows(&v).iter().all(|(n, _)| n != "extra"), "{:?}", rows(&v));
+        v.live(&phase("s1", &["init"], true), 5);
+        v.live(&phase("s1", &["init"], false), 6);
+        v.live(&phase("s1", &["extra"], true), 7);
+        let n = rows(&v);
+        assert_eq!(n[1], ("extra".to_owned(), PhaseState::Running), "{n:?}");
+        assert_eq!(n[2].1, PhaseState::Pending, "solve stays after it: {n:?}");
+        v.live(&phase("s1", &["extra"], false), 9);
+        assert_eq!(rows(&v)[1].1, PhaseState::Done);
     }
 
     #[test]

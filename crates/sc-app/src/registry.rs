@@ -48,8 +48,14 @@ impl Default for Registry {
 
 /// Checks that the phases and the summary metrics of a command hold no name twice.
 fn check_live_lists(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
-    for (i, name) in meta.phases.iter().enumerate() {
-        if meta.phases[..i].contains(name) {
+    let all: Vec<&str> = meta
+        .phases
+        .iter()
+        .chain(meta.optional_phases)
+        .copied()
+        .collect();
+    for (i, name) in all.iter().enumerate() {
+        if all[..i].contains(name) {
             return Some(err(
                 codes::PHASE_DUPLICATE,
                 format!("command `{id}` lists phase `{name}` twice"),
@@ -913,6 +919,20 @@ mod tests {
             "{}",
             e.message
         );
+    }
+
+    #[test]
+    fn a_phase_in_both_lists_is_app0031() {
+        let mut ok = meta("a.b");
+        ok.phases = &["init"];
+        ok.optional_phases = &["solve"];
+        assert!(with(vec![ok]).is_ok());
+        let mut both = meta("a.b");
+        both.phases = &["init", "solve"];
+        both.optional_phases = &["solve"];
+        let e = with(vec![both]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0031");
+        assert!(e.message.contains("`solve`"), "{}", e.message);
     }
 
     #[test]

@@ -651,7 +651,7 @@ mod standard {
         })
     }
 
-    fn flow_text(dir: &Path) -> String {
+    fn flow_text(dir: &Path, knobs: &str) -> String {
         let p = |n: &str| dir.join(n);
         std::fs::write(p("flat.v"), sc_io::testdata::SKY130_FLAT_V).unwrap();
         let sdc = Path::new(env!("CARGO_MANIFEST_DIR")).join("help/data/flat.sdc");
@@ -664,9 +664,11 @@ mod standard {
             "out_dir": p("timing"), "paths": 2, "digits": 3, "fanout": true, "cap": true,
             "nets": false, "slack_bins": [0.0, 1000.0],
         });
-        let allow = "[knobs.diag.policy]\nTIM0303 = \"allow\"\nTIM0304 = \"allow\"\n\n";
+        let allow = format!(
+            "[knobs]\n{knobs}\n[knobs.diag.policy]\nTIM0303 = \"allow\"\nTIM0304 = \"allow\"\n\n"
+        );
         [
-            allow.to_owned(),
+            allow,
             step("build", "lib.build", &lib_params(&sclib)),
             step(
                 "load",
@@ -707,6 +709,11 @@ mod standard {
 
     /// Runs the flow with a listener; returns the registry, the events and the steps.
     pub(super) fn run() -> (Arc<Registry>, Vec<LiveEvent>, Vec<(String, String)>) {
+        run_with("")
+    }
+
+    /// `run` with lines for the `[knobs]` table.
+    pub(super) fn run_with(knobs: &str) -> (Arc<Registry>, Vec<LiveEvent>, Vec<(String, String)>) {
         let dir = tempfile::tempdir().unwrap();
         let build = BuildId::from_parts("0.0.0", None, false);
         let reg = Arc::new(Registry::standard(&build).unwrap());
@@ -714,7 +721,7 @@ mod standard {
         let mut s = Session::new(reg.clone(), build, &sc_worker::Workers::default())
             .unwrap()
             .with_live(live.clone());
-        let flow = Flow::parse(&flow_text(dir.path()), "flow.toml", &reg).unwrap();
+        let flow = Flow::parse(&flow_text(dir.path(), knobs), "flow.toml", &reg).unwrap();
         let steps: Vec<(String, String)> = flow
             .steps
             .iter()
@@ -792,4 +799,33 @@ fn place_global_sends_phases_and_iterations_live() {
     let next =
         at(&|e| matches!(e, LiveEvent::StepBegin { step, .. } if step == "legalize")).unwrap();
     assert!(ge < next);
+}
+
+/// The phases that opened in step `step`, in order.
+fn opened(events: &[LiveEvent], step: &str) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            LiveEvent::Phase {
+                step: s,
+                path,
+                begin: true,
+            } if s == step => Some(path.join("/")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_timer_phase_opens_only_with_timing_driven_placement() {
+    let (_, plain, _) = standard::run();
+    assert_eq!(
+        opened(&plain, "global"),
+        ["model", "density", "global", "commit"]
+    );
+    let (_, timed, _) = standard::run_with("\"place.timing.enabled\" = true\n");
+    assert_eq!(
+        opened(&timed, "global"),
+        ["model", "timer", "density", "global", "commit"]
+    );
 }
