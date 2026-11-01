@@ -39,6 +39,9 @@
 //! equivalence model carry the controls. The runner checks the result against the Word IR of
 //! the frontend with [`crate::WordRefinement`], which compares every register by its next state.
 //!
+//! After the controls, [`holds`] removes a hold that the data of a register already makes
+//! (a hold multiplexer on top of the data, or the enable), proved exactly per register.
+//!
 //! [`Carriers`] says which controls the usable flops of a library can carry; the lowering keeps
 //! those as controls of the Bit IR flop and puts the others back into the data, where the logic
 //! optimisation sees them.
@@ -51,6 +54,8 @@ use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
 use crate::codes::{SYN0114, SYN0115, SYN0116};
+
+pub mod holds;
 use crate::runner::Pass;
 use crate::word::WordSubject;
 
@@ -69,6 +74,11 @@ pub struct ControlCounts {
     pub bits: u64,
     /// Registers left as they were because their check did not finish (`SYN0115`).
     pub unproven: u32,
+    /// Holds removed because the data of their register already makes them: hold
+    /// multiplexers on top of the data and enables ([`holds`]).
+    pub folded: u32,
+    /// Registers that keep a hold because its proof did not finish (`SYN0118`).
+    pub fold_unproven: u32,
 }
 
 /// What one usable flop of the library has, as the mapping reads it.
@@ -390,63 +400,101 @@ pub fn take_controls_with(
             .collect();
         let mut bypassed = Vec::new();
         for op in regs {
-            let Some(p) = plan(&ir, op) else {
-                continue;
-            };
-            let mut added = Vec::new();
-            let mut ens = Vec::with_capacity(p.terms.len());
-            for (sel, take) in &p.terms {
-                ens.push(phase(&mut ir, m, *sel, *take, op, &mut added)?);
-            }
-            let en = match ens.as_slice() {
-                [] => None,
-                [one] => Some(*one),
-                many => {
-                    let and = ir.add_op(
-                        m,
-                        OpSpec::Nary {
-                            kind: OpKind::And,
-                            args: many,
-                        },
-                        ir.op_dp_region(op),
-                        None,
-                    )?;
-                    added.push(and);
-                    Some(ValueId::new(ir.op_results(and).start))
-                }
-            };
-            let reset = match p.reset {
-                None => None,
-                Some((sel, active, value, kind)) => Some(Reset {
-                    kind,
-                    signal: phase(&mut ir, m, sel, active, op, &mut added)?,
-                    value,
-                }),
-            };
-            ir.set_reg_controls(op, p.d, en, reset)?;
-            if let Some(u) = check_register(word, &ir, m, op, budget, job)? {
-                restore(word, &mut ir, op)?;
-                if !added.is_empty() {
-                    ir.kill_ops(&added)?;
-                }
-                notes.push(u.note());
-                counts.unproven += 1;
+            if let Some(p) = plan(&ir, op)
+                && !take(
+                    word,
+                    &mut ir,
+                    (m, op),
+                    &p,
+                    (budget, job),
+                    &mut counts,
+                    &mut notes,
+                    &mut bypassed,
+                )?
+            {
+                // The register keeps its multiplexers as data (`SYN0115`).
                 continue;
             }
-            bypassed.extend_from_slice(&p.bypassed);
-            if p.taken_reset {
-                match reset.map(|r| r.kind) {
-                    Some(ResetKind::SyncEn) => counts.resets_under_enable += 1,
-                    _ => counts.resets += 1,
-                }
+            let f = holds::fold(&mut ir, m, op, budget, job)?;
+            counts.folded += f.holds;
+            bypassed.extend(f.removed);
+            if let Some(n) = f.note {
+                counts.fold_unproven += 1;
+                notes.push(n);
             }
-            counts.registers += 1;
-            counts.holds += p.holds;
-            counts.bits += u64::from(ir.value_width(p.d));
         }
         kill_unread(&mut ir, m, bypassed)?;
     }
     Ok(Taken { ir, counts, notes })
+}
+
+/// Takes the controls of register `op` of module `m` by `p`, and checks it. False when the
+/// check did not finish and the register got its operands back.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state of the pass that one register changes"
+)]
+fn take(
+    word: &WordIr,
+    ir: &mut WordIr,
+    (m, op): (WModuleId, OpId),
+    p: &Plan,
+    (budget, job): (ProofBudget, &Job),
+    counts: &mut ControlCounts,
+    notes: &mut Vec<Diagnostic>,
+    bypassed: &mut Vec<OpId>,
+) -> Result<bool, Diagnostic> {
+    let mut added = Vec::new();
+    let mut ens = Vec::with_capacity(p.terms.len());
+    for (sel, take) in &p.terms {
+        ens.push(phase(ir, m, *sel, *take, op, &mut added)?);
+    }
+    let en = match ens.as_slice() {
+        [] => None,
+        [one] => Some(*one),
+        many => {
+            let and = ir.add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::And,
+                    args: many,
+                },
+                ir.op_dp_region(op),
+                None,
+            )?;
+            added.push(and);
+            Some(ValueId::new(ir.op_results(and).start))
+        }
+    };
+    let reset = match p.reset {
+        None => None,
+        Some((sel, active, value, kind)) => Some(Reset {
+            kind,
+            signal: phase(ir, m, sel, active, op, &mut added)?,
+            value,
+        }),
+    };
+    ir.set_reg_controls(op, p.d, en, reset)?;
+    if let Some(u) = check_register(word, ir, m, op, budget, job)? {
+        restore(word, ir, op)?;
+        if !added.is_empty() {
+            ir.kill_ops(&added)?;
+        }
+        notes.push(u.note());
+        counts.unproven += 1;
+        return Ok(false);
+    }
+    bypassed.extend_from_slice(&p.bypassed);
+    if p.taken_reset {
+        match reset.map(|r| r.kind) {
+            Some(ResetKind::SyncEn) => counts.resets_under_enable += 1,
+            _ => counts.resets += 1,
+        }
+    }
+    counts.registers += 1;
+    counts.holds += p.holds;
+    counts.bits += u64::from(ir.value_width(p.d));
+    Ok(true)
 }
 
 /// Gives register `op` of `ir` the operands it has in `word` again.

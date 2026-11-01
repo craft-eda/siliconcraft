@@ -32,7 +32,7 @@ pub use check::{Checked, check_golden, check_golden_with};
 pub use codes::CODES;
 pub use controls::{
     Carriers, ControlCounts, ENUMERATE_SELECTS, FlopKind, Limit, ProofBudget, TakeControls, Taken,
-    Unproven, take_controls, take_controls_with, verify_controls,
+    Unproven, holds::verify_holds, take_controls, take_controls_with, verify_controls,
 };
 pub use knobs::{DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 pub use logic_opt::{

@@ -301,6 +301,8 @@ fn a_hold_in_either_phase_is_the_enable() {
             resets_under_enable: 0,
             bits: 4,
             unproven: 0,
+            folded: 0,
+            fold_unproven: 0,
         }
     );
     for k in 0..2 {
@@ -716,7 +718,13 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
         });
         output(&mut ir, m, "q", q);
         let (out, c, _) = take(&ir);
-        both_methods_agree(&ir, &out, q);
+        // The check of the holds compares the next state run by run and so covers the
+        // controls as well; the check of the controls alone cannot follow a removed hold.
+        assert_eq!(exact_holds(&ir, &out).unwrap(), 0, "seed {seed}");
+        if c.folded == 0 {
+            both_methods_agree(&ir, &out, q);
+        }
+        total.folded += c.folded;
         total.registers += c.registers;
         total.holds += c.holds;
         total.resets += c.resets;
@@ -725,6 +733,7 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
     assert!(total.holds > 100, "{total:?}");
     assert!(total.resets > 20, "{total:?}");
     assert!(total.resets_under_enable > 20, "{total:?}");
+    assert!(total.folded > 0, "{total:?}");
 }
 
 #[test]
@@ -1238,4 +1247,306 @@ fn an_asynchronous_register_keeps_its_enable_bit_by_bit() {
     for k in 0..2 {
         assert_eq!(flop(&l, q, k).en, Some(lit(&l, e)), "bit {k}");
     }
+}
+
+fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Nary { kind, args }, None, None)
+        .unwrap();
+    value(ir, op)
+}
+
+/// A memory of two rows of two bits, written as the frontend writes a FIFO with an unpacked
+/// memory: `if (c) mem_n[wp] = x;` and `mem_q <= mem_n` under the load `c`, with a clear
+/// `clr` and an asynchronous reset. Each row is `mux(g, mux(wp == i, x, q_i), q_i)`; the
+/// register data is `mux(clr | !mux(c, 0, 1), mux(clr, 0, concat(rows)), concat(q_1, q_0))`.
+/// With `implied`, the row guard `g` is the load `c`; otherwise it is another input `c2`.
+struct Rows {
+    ir: WordIr,
+    q: ValueId,
+    /// `mux(clr, 0, concat(rows))`.
+    inner: ValueId,
+    /// The data of the register.
+    d: ValueId,
+}
+
+fn rows(implied: bool) -> Rows {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (a, clr, c, c2, wp, x) = (
+        input(&mut ir, m, "a", 1),
+        input(&mut ir, m, "clr", 1),
+        input(&mut ir, m, "c", 1),
+        input(&mut ir, m, "c2", 1),
+        input(&mut ir, m, "wp", 1),
+        input(&mut ir, m, "x", 2),
+    );
+    let zero = konst(&mut ir, m, 4, 0);
+    let reset = Reset {
+        kind: ResetKind::Async,
+        signal: a,
+        value: zero,
+    };
+    let g = if implied { c } else { c2 };
+    let mut parts = (ValueId::new(0), ValueId::new(0));
+    let q = fed_reg(&mut ir, m, "q[3:0]", clk, 4, None, Some(reset), |ir, q| {
+        let mut rows = Vec::new();
+        let mut held = Vec::new();
+        for i in 0..2u32 {
+            let qi = slice(ir, m, q, 2 * i, 2);
+            let k = konst(ir, m, 1, u64::from(i));
+            let e = icmp_eq(ir, m, wp, k);
+            let w = mux(ir, m, e, x, qi);
+            rows.push(mux(ir, m, g, w, qi));
+            held.push(slice(ir, m, q, 2 * i, 2));
+        }
+        rows.reverse();
+        held.reverse();
+        let mem_n = nary(ir, m, OpKind::Concat, &rows);
+        let q_cat = nary(ir, m, OpKind::Concat, &held);
+        let (k0, k1) = (konst(ir, m, 1, 0), konst(ir, m, 1, 1));
+        let gate = mux(ir, m, c, k0, k1);
+        let load = nary(ir, m, OpKind::Not, &[gate]);
+        let en = nary(ir, m, OpKind::Or, &[clr, load]);
+        let z = konst(ir, m, 4, 0);
+        let inner = mux(ir, m, clr, z, mem_n);
+        parts = (inner, mux(ir, m, en, inner, q_cat));
+        parts.1
+    });
+    output(&mut ir, m, "q", q);
+    Rows {
+        ir,
+        q,
+        inner: parts.0,
+        d: parts.1,
+    }
+}
+
+/// [`sc_synth::verify_holds`] with the enumeration and with the SAT proof for every register:
+/// both must give the same verdict and code.
+fn exact_holds(before: &WordIr, after: &WordIr) -> Result<usize, Diagnostic> {
+    let job = Job::default();
+    let found = sc_synth::verify_holds(before, after, ProofBudget::DEFAULT, &job);
+    let sat = ProofBudget {
+        enumerate: 0,
+        ..ProofBudget::DEFAULT
+    };
+    match (&found, sc_synth::verify_holds(before, after, sat, &job)) {
+        (Ok(a), Ok(b)) => assert_eq!(*a, b),
+        (Err(a), Err(b)) => assert_eq!(a.code(), b.code(), "{}\n{}", a.message, b.message),
+        (a, b) => panic!("the enumeration and the proof disagree: {a:?} {b:?}"),
+    }
+    found
+}
+
+#[test]
+fn a_hold_that_the_rows_already_make_is_removed() {
+    let r = rows(true);
+    let (out, counts, _) = take(&r.ir);
+    let s = shape(&out, r.q);
+    // The outer hold is gone; the clear and the row writes stay as data.
+    assert_eq!(s.d, r.inner);
+    assert_eq!(s.en, None);
+    assert!(matches!(s.reset, Some((ResetKind::Async, _, _))));
+    assert_eq!((counts.folded, counts.fold_unproven), (1, 0));
+    assert!(!out.is_alive(out.value_op(r.d)));
+    assert_eq!(exact_holds(&r.ir, &out).unwrap(), 0);
+    // The SAT proof inside the pass removes it as well.
+    let sat = ProofBudget {
+        enumerate: 0,
+        ..ProofBudget::DEFAULT
+    };
+    let t = take_controls_with(&r.ir, sat, &Job::default()).unwrap();
+    assert_eq!(shape(&t.ir, r.q).d, r.inner);
+    assert_eq!(t.counts.folded, 1);
+}
+
+#[test]
+fn a_hold_whose_rows_write_under_another_guard_stays() {
+    // The rows write under `c2`, which the load `c` does not imply: with `c` 0, `c2` 1 and
+    // `wp == i` the rows load `x`, so the outer hold is needed.
+    let r = rows(false);
+    let (out, counts, _) = take(&r.ir);
+    let op = r.ir.value_op(r.q);
+    assert_eq!(out.op_args(op), r.ir.op_args(op));
+    assert_eq!(shape(&out, r.q).d, r.d);
+    assert_eq!((counts.folded, counts.fold_unproven), (0, 0));
+    // The SAT proof finds the difference too.
+    let sat = ProofBudget {
+        enumerate: 0,
+        ..ProofBudget::DEFAULT
+    };
+    let t = take_controls_with(&r.ir, sat, &Job::default()).unwrap();
+    assert_eq!(shape(&t.ir, r.q).d, r.d);
+    assert_eq!((t.counts.folded, t.counts.fold_unproven), (0, 0));
+}
+
+/// A register `q[3:0]` with the enable `c` (taken from a hold of the data when `hold`) whose
+/// data is the rows of [`rows`] without the clear, written under `c` (`implied`) or `c2`.
+fn enabled_rows(implied: bool, hold: bool, reset: Option<ResetKind>) -> (WordIr, ValueId, ValueId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (c, c2, wp, x, r) = (
+        input(&mut ir, m, "c", 1),
+        input(&mut ir, m, "c2", 1),
+        input(&mut ir, m, "wp", 1),
+        input(&mut ir, m, "x", 2),
+        input(&mut ir, m, "r", 1),
+    );
+    let zero = konst(&mut ir, m, 4, 0);
+    let reset = reset.map(|kind| Reset {
+        kind,
+        signal: r,
+        value: zero,
+    });
+    let g = if implied { c } else { c2 };
+    let mut mem = ValueId::new(0);
+    let en = (!hold).then_some(c);
+    let q = fed_reg(&mut ir, m, "q[3:0]", clk, 4, en, reset, |ir, q| {
+        let mut rows = Vec::new();
+        for i in (0..2u32).rev() {
+            let qi = slice(ir, m, q, 2 * i, 2);
+            let k = konst(ir, m, 1, u64::from(i));
+            let e = icmp_eq(ir, m, wp, k);
+            let w = mux(ir, m, e, x, qi);
+            rows.push(mux(ir, m, g, w, qi));
+        }
+        mem = nary(ir, m, OpKind::Concat, &rows);
+        if hold { mux(ir, m, c, mem, q) } else { mem }
+    });
+    output(&mut ir, m, "q", q);
+    (ir, q, mem)
+}
+
+#[test]
+fn an_enable_that_the_rows_already_make_is_dropped() {
+    for hold in [false, true] {
+        for reset in [None, Some(ResetKind::Sync), Some(ResetKind::Async)] {
+            let (ir, q, mem) = enabled_rows(true, hold, reset);
+            let (out, counts, _) = take(&ir);
+            let s = shape(&out, q);
+            assert_eq!((s.d, s.en), (mem, None), "hold {hold} reset {reset:?}");
+            assert_eq!(s.reset.map(|r| r.0), reset);
+            assert_eq!(counts.folded, 1);
+            // A hold of the data is taken as the enable first, then dropped.
+            assert_eq!(counts.holds, u32::from(hold));
+            assert_eq!(exact_holds(&ir, &out).unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn an_enable_stays_where_the_rows_do_not_hold_or_a_reset_acts_under_it() {
+    // The rows write under `c2`: the enable `c` is needed.
+    let (ir, q, mem) = enabled_rows(false, false, None);
+    let (out, counts, _) = take(&ir);
+    let s = shape(&out, q);
+    assert_eq!((s.d, s.en.is_some()), (mem, true));
+    assert_eq!(counts.folded, 0);
+    // A reset under the enable acts only while the enable is 1: the enable stays.
+    let (ir, q, mem) = enabled_rows(true, false, Some(ResetKind::SyncEn));
+    let (out, counts, _) = take(&ir);
+    let s = shape(&out, q);
+    assert_eq!((s.d, s.en.is_some()), (mem, true));
+    assert_eq!(counts.folded, 0);
+}
+
+/// The pass that replaces the data of the register of [`rows`] by its inner value without a
+/// proof, so it drops the outer hold.
+struct DropHold(ValueId);
+
+impl Pass<WordSubject> for DropHold {
+    fn name(&self) -> &'static str {
+        "drop_hold"
+    }
+
+    fn run(&mut self, s: &mut WordSubject, _env: &mut Env) -> Result<(), Diagnostic> {
+        let m = s.ir.modules()[0];
+        let reg =
+            s.ir.ops_of(m)
+                .into_iter()
+                .find(|o| s.ir.op_kind(*o) == OpKind::Reg)
+                .unwrap();
+        let a = s.ir.op_args(reg);
+        s.ir.set_reg_controls(
+            reg,
+            self.0,
+            None,
+            Some(Reset {
+                kind: ResetKind::Async,
+                signal: a[2],
+                value: a[3],
+            }),
+        )
+    }
+}
+
+#[test]
+fn the_exact_check_finds_a_hold_removed_that_was_needed() {
+    let r = rows(false);
+    let mut s = subject(&r.ir);
+    DropHold(r.inner).run(&mut s, &mut env()).unwrap();
+    let err = exact_holds(&r.ir, &s.ir).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0117");
+    assert!(
+        err.message
+            .contains("module top: the redundant holds removed from register \"q[3:0]\"")
+            && err.message.contains("bits 0 to 1 with"),
+        "{}",
+        err.message
+    );
+    // The same removal where the rows hold is exact.
+    let r = rows(true);
+    let mut s = subject(&r.ir);
+    DropHold(r.inner).run(&mut s, &mut env()).unwrap();
+    assert_eq!(exact_holds(&r.ir, &s.ir).unwrap(), 0);
+    // The runner's check against the input finds the wrong one too.
+    let r = rows(false);
+    let mut s = subject(&r.ir);
+    let e = run_pass(&mut env(), &mut DropHold(r.inner), &mut s, &WordRefinement).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0002");
+}
+
+#[test]
+fn a_hold_whose_proof_does_not_finish_stays() {
+    let r = rows(true);
+    let budget = ProofBudget {
+        ops: 3,
+        ..ProofBudget::DEFAULT
+    };
+    let t = take_controls_with(&r.ir, budget, &Job::default()).unwrap();
+    assert_eq!(shape(&t.ir, r.q).d, r.d);
+    assert_eq!((t.counts.folded, t.counts.fold_unproven), (0, 1));
+    let [note] = t.notes.as_slice() else {
+        panic!("{:#?}", t.notes)
+    };
+    assert_eq!(note.code().as_str(), "SYN0118");
+    assert_eq!(note.severity(), Severity::Note);
+    assert!(
+        note.message
+            .contains("module top: register \"q[3:0]\" keeps a hold")
+            && note
+                .message
+                .ends_with("it reads more than 3 multiplexers and control ops"),
+        "{}",
+        note.message
+    );
+    let budget = ProofBudget {
+        enumerate: 0,
+        conflicts: 0,
+        ..ProofBudget::DEFAULT
+    };
+    let t = take_controls_with(&r.ir, budget, &Job::default()).unwrap();
+    assert_eq!(shape(&t.ir, r.q).d, r.d);
+    let [note] = t.notes.as_slice() else {
+        panic!("{:#?}", t.notes)
+    };
+    assert!(
+        note.message
+            .ends_with("its proof did not finish within 0 conflicts"),
+        "{}",
+        note.message
+    );
 }

@@ -46,6 +46,12 @@ pub const SYN0114: Code = Code::error("SYN0114");
 pub const SYN0115: Code = Code::note("SYN0115");
 /// The SAT model of the check of register controls is not a difference.
 pub const SYN0116: Code = Code::error("SYN0116");
+/// A hold removed from a register as redundant was not redundant.
+pub const SYN0117: Code = Code::error("SYN0117");
+/// A register keeps a hold: the proof that its data already holds did not finish.
+pub const SYN0118: Code = Code::note("SYN0118");
+/// The SAT model of the proof of a redundant hold is not a difference.
+pub const SYN0119: Code = Code::error("SYN0119");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -285,6 +291,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0116,
         summary: "the SAT model of the check of register controls is not a difference",
         explanation: "The exact check of the controls that `take_controls` took (see `SYN0114`) proves a register with more than 8 selects with the SAT solver, and turns a model of the solver back into select values that it walks through the register before and after. Here the walk chooses the same arm on both sides, so the clauses of the check do not describe the register as the walk reads it. The fault is in the check, not in the design or in the pass; the Word IR is left as it was. The message names the module and the register. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0117,
+        summary: "a hold removed from a register as redundant was not redundant",
+        explanation: "After it takes the controls, `take_controls` removes a hold of a register that its data already makes: a hold multiplexer on top of the data, or the enable, whose data is the register itself on every bit wherever the hold does not load. It then checks the register exactly against its operands before: the data is cut into runs of bits that no `concat` splits, each run is followed through `slice`, `concat` and the multiplexers of one-bit selects, and for every value of the atoms of the selects and controls the two sides must reach the same bits. The register here reaches other bits for the select values and the bits the message names, or its clock or reset changed. A check that does not finish is not this code but the note `SYN0118`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0118,
+        summary: "a register keeps a hold: the proof that its data already holds did not finish",
+        explanation: "`take_controls` removes a hold of a register (a hold multiplexer on top of its data, or its enable) only when it proves that the data is the register itself on every bit wherever the hold does not load (see `SYN0117`). The proof of one register is bounded like the check of the controls: at most 10000 multiplexers and control ops read and, for more than 8 atoms, at most 10000 conflicts of the SAT proof. The register here reached a bound, so it keeps the hold; the result is exact either way. The message names the module, the register, the number of atoms and the bound. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0119,
+        summary: "the SAT model of the proof of a redundant hold is not a difference",
+        explanation: "The proof that a hold of a register is redundant, and the check after its removal (see `SYN0117`), use the SAT solver above 8 atoms, and turn a model of the solver back into atom values that they walk through both sides. Here the walk reaches the same bits on both sides, so the clauses do not describe the register as the walk reads it. The fault is in the check, not in the design or in the pass; the Word IR is left as it was. The message names the module and the register. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,
