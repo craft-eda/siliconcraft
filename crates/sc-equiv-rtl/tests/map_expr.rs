@@ -1199,3 +1199,46 @@ fn assignment_patterns_of_unpacked_arrays_concatenate_their_elements() {
     expect(&h, "o_2d", ins, 0xA312);
     expect(&h, "o_rep", ins, 0xA3A3);
 }
+
+#[test]
+fn a_constant_default_narrower_than_its_member_is_extended() {
+    let h = run("expr_pattern_ext");
+    let ins: &[(&str, u128)] = &[("a", 0xA)];
+    // 'b0 into 72-bit elements: zero extension
+    expect(&h, "o_zero", ins, 0);
+    // -4'sd2 (4'b1110) is signed: sign extension to 16 bits
+    expect(&h, "o_neg", ins, 0xFFFE_FFFE);
+    // 4'hA is unsigned: zero extension
+    expect(&h, "o_unsigned", ins, 0x000A_000A);
+    // '1 fills every bit
+    expect(&h, "o_ones", ins, 0xFFFF_FFFF);
+}
+
+#[test]
+fn an_x_default_extends_with_x_and_a_variable_default_is_refused() {
+    let h = run("expr_pattern_ext");
+    let Op::Concat = op_of(&h, h.sig("o_x")) else {
+        panic!("two elements")
+    };
+    let args = h
+        .ctx_module
+        .nodes
+        .iter()
+        .find(|n| n.out == h.sig("o_x"))
+        .unwrap()
+        .args
+        .clone();
+    assert_eq!(args.len(), 2);
+    for a in args {
+        let Op::Const(c) = op_of(&h, a) else {
+            panic!("a constant element: {:?}", op_of(&h, a))
+        };
+        assert_eq!(
+            c.to_string(),
+            "48'bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        );
+    }
+    let d = h.err("o_nonconst");
+    assert!(is(d, &EQV0158), "{d:?}");
+    assert!(d[0].message.contains("no constant"), "{d:?}");
+}

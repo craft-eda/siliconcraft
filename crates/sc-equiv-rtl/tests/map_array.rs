@@ -695,3 +695,14 @@ fn computed_index_read_costs_one_select_per_row() {
     assert!(g16w <= g16 * 5, "{g16} gates at 8 bits, {g16w} at 32");
     assert_eq!(read_nodes("array_rscale_d16w32"), n16);
 }
+
+#[test]
+fn a_positional_pattern_orders_the_elements_by_declaration_for_both_ranges() {
+    let m = ok("array_pattern_order");
+    let ins = [("a", "0001"), ("b", "0010"), ("c", "0100"), ("d", "1000")];
+    // [0:3]: the first declared element is index 0; [3:0]: it is index 3
+    assert_eq!(out(&m, &ins, "asc0"), "0001");
+    assert_eq!(out(&m, &ins, "asc3"), "1000");
+    assert_eq!(out(&m, &ins, "desc3"), "0001");
+    assert_eq!(out(&m, &ins, "desc0"), "1000");
+}

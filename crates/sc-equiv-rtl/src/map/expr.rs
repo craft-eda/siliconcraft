@@ -1812,6 +1812,44 @@ fn simple_bit_vector(ctx: &ExprCtx<'_>, tid: NodeId) -> R<bool> {
     })
 }
 
+/// A constant default setter `d` narrower than the member it covers, extended to `width` bits
+/// (10.9.1 with 11.8.2): an unbased unsized literal (`'0`, `'1`, `'x`, `'z`) fills every bit with
+/// its value; a signed default is sign-extended; an integer literal whose leftmost bit is x or z
+/// is padded with it (5.7.1); any other default is zero-extended. The constant and the type are
+/// the ones slang wrote. A default that is no constant is `EQV0158`.
+fn extend_default(
+    ctx: &mut ExprCtx<'_>,
+    e: &Node,
+    d: &Node,
+    dsig: SigId,
+    dt: TypeInfo,
+    width: u32,
+) -> R<SigId> {
+    let narrower = || {
+        no_pattern(
+            e,
+            "the default setter is narrower than a member it covers and is no constant, so it \
+             would be extended",
+        )
+    };
+    let Some(value) = ctx.fold(dsig) else {
+        return Err(narrower());
+    };
+    let mut bits = value.bits().to_vec();
+    let Some(top) = bits.last().copied() else {
+        return Err(narrower());
+    };
+    let pad = if d.kind == "UnbasedUnsizedIntegerLiteral" {
+        bits[0]
+    } else if dt.signed || (d.kind == "IntegerLiteral" && matches!(top, Bit4::X | Bit4::Z)) {
+        top
+    } else {
+        Bit4::Zero
+    };
+    bits.resize(width as usize, pad);
+    ctx.constant(Bits4::new(bits))
+}
+
 /// The value of a member of type `tid` that no setter names, from the `default` setter `d`
 /// (10.9.1, 10.9.2): `d` itself if the member has the type of `d` or is a simple bit vector (cast
 /// to the member: equal width, or the low bits when `d` is wider); otherwise the default applies
@@ -1848,10 +1886,7 @@ fn default_member(
                 &[dsig],
                 mt.width,
             ),
-            std::cmp::Ordering::Less => Err(no_pattern(
-                e,
-                "the default setter is narrower than a member it covers and would be extended",
-            )),
+            std::cmp::Ordering::Less => extend_default(ctx, e, d, dsig, dt, mt.width),
         };
     }
     let Some(slots) = pattern_slots(ctx, tid, mt.width)? else {
