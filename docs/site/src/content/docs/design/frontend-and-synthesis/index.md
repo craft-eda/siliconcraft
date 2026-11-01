@@ -35,5 +35,6 @@ flowchart LR
 10. [Bit lowering](/design/frontend-and-synthesis/bit-lowering/): the lowering of the Word IR to the Bit IR, and its self-check.
 11. [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): jobs, the ABC worker, the check of its answers and the splice.
 12. [Unread registers](/design/frontend-and-synthesis/unread-registers/): the removal of registers that nothing reads, its self-check and how `synth.check` accounts for it.
+13. [Timing-driven synthesis](/design/frontend-and-synthesis/timing-driven/): slack and wire models, mapping with timing, sizing and buffering, logic and datapath by slack, their verification and extension points.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

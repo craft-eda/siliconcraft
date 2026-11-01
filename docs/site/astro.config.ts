@@ -84,6 +84,19 @@ export default defineConfig({
                 "design/frontend-and-synthesis/pinned-designs",
                 "design/frontend-and-synthesis/benchmark-corpus",
                 "design/frontend-and-synthesis/equivalence",
+                {
+                  label: "Timing-driven synthesis",
+                  collapsed: true,
+                  items: [
+                    "design/frontend-and-synthesis/timing-driven",
+                    "design/frontend-and-synthesis/timing-driven/slack-and-wire-models",
+                    "design/frontend-and-synthesis/timing-driven/mapping-with-timing",
+                    "design/frontend-and-synthesis/timing-driven/sizing-and-buffering",
+                    "design/frontend-and-synthesis/timing-driven/logic-and-datapath",
+                    "design/frontend-and-synthesis/timing-driven/verification",
+                    "design/frontend-and-synthesis/timing-driven/extension-points",
+                  ],
+                },
               ],
             },
             {

@@ -510,6 +510,242 @@ title = "Conversion of control dependence to data dependence"
 venue = "POPL"
 year = 1983
 
+# Timing-driven synthesis: mapping, buffering, sizing, wire models and open kits
+
+[kukimoto98]
+authors = ["Yuji Kukimoto", "Robert K. Brayton", "Prashant Sawkar"]
+title = "Delay-Optimal Technology Mapping by DAG Covering"
+venue = "Design Automation Conference (DAC 1998)"
+pages = "348-351"
+year = 1998
+doi = "10.1145/277044.277142"
+
+[mishchenko07b]
+authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert K. Brayton"]
+title = "Improvements to Technology Mapping for LUT-Based FPGAs"
+venue = "IEEE TCAD"
+volume = "26(2)"
+pages = "240-253"
+year = 2007
+doi = "10.1109/TCAD.2006.887925"
+
+[chen04]
+authors = ["D. Chen", "J. Cong"]
+title = "DAOmap: A Depth-Optimal Area Optimization Mapping Algorithm for FPGA Designs"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2004)"
+pages = "752-759"
+year = 2004
+doi = "10.1109/ICCAD.2004.1382677"
+
+[chaudhary95]
+authors = ["K. Chaudhary", "M. Pedram"]
+title = "Computing the Area versus Delay Trade-off Curves in Technology Mapping"
+venue = "IEEE TCAD"
+volume = "14(12)"
+pages = "1480-1489"
+year = 1995
+doi = "10.1109/43.476578"
+
+[otten98]
+authors = ["Ralph H. J. M. Otten", "Robert K. Brayton"]
+title = "Planning for Performance"
+venue = "Design Automation Conference (DAC 1998)"
+pages = "122-127"
+year = 1998
+doi = "10.1145/277044.277071"
+
+[kudva02]
+authors = ["Prabhakar Kudva", "Andrew Sullivan", "William Dougherty"]
+title = "Metrics for Structural Logic Synthesis"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2002)"
+pages = "551-556"
+year = 2002
+doi = "10.1145/774572.774653"
+
+[hu03]
+authors = ["Bo Hu", "Yosinori Watanabe", "Alex Kondratyev", "Malgorzata Marek-Sadowska"]
+title = "Gain-Based Technology Mapping for Discrete-Size Cell Libraries"
+venue = "Design Automation Conference (DAC 2003)"
+pages = "574-579"
+year = 2003
+doi = "10.1145/775832.775979"
+
+[karandikar07]
+authors = [
+  "Shrirang K. Karandikar",
+  "Charles J. Alpert",
+  "Mehmet C. Yildiz",
+  "Paul Villarrubia",
+  "Steve Quay",
+  "Tuhin Mahmud",
+]
+title = "Fast Electrical Correction Using Resizing and Buffering"
+venue = "Asia and South Pacific Design Automation Conference (ASP-DAC 2007)"
+pages = "553-558"
+year = 2007
+doi = "10.1109/ASPDAC.2007.358044"
+
+[rezvani03]
+authors = ["P. Rezvani", "M. Pedram"]
+title = "A Fanout Optimization Algorithm Based on the Effort Delay Model"
+venue = "IEEE TCAD"
+volume = "22(12)"
+pages = "1671-1678"
+year = 2003
+doi = "10.1109/TCAD.2003.819423"
+
+[singh90]
+authors = ["Kanwar Jit Singh", "Alberto Sangiovanni-Vincentelli"]
+title = "A Heuristic Algorithm for the Fanout Problem"
+venue = "Design Automation Conference (DAC 1990)"
+pages = "357-360"
+year = 1990
+doi = "10.1145/123186.123303"
+
+[fishburn85]
+authors = ["J. P. Fishburn", "A. E. Dunlop"]
+title = "TILOS: A Posynomial Programming Approach to Transistor Sizing"
+venue = "The Best of ICCAD"
+publisher = "Springer US"
+pages = "295-302"
+year = 2003
+doi = "10.1007/978-1-4615-0292-0_23"
+note = "Reprint of the ICCAD 1985 paper."
+
+[singh88]
+authors = ["K. J. Singh", "A. R. Wang", "R. K. Brayton", "A. Sangiovanni-Vincentelli"]
+title = "Timing Optimization of Combinational Logic"
+venue = "IEEE International Conference on Computer-Aided Design (ICCAD 1988)"
+pages = "282-285"
+year = 1988
+doi = "10.1109/ICCAD.1988.122511"
+
+[mishchenko11]
+authors = ["Alan Mishchenko", "Robert Brayton", "Stephen Jang", "Victor Kravets"]
+title = "Delay Optimization Using SOP Balancing"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2011)"
+pages = "375-382"
+year = 2011
+doi = "10.1109/ICCAD.2011.6105357"
+
+[zimmermann09]
+authors = ["Reto Zimmermann"]
+title = "Datapath Synthesis for Standard-Cell Design"
+venue = "IEEE Symposium on Computer Arithmetic (ARITH 2009)"
+pages = "207-211"
+year = 2009
+doi = "10.1109/ARITH.2009.28"
+
+[harris03]
+authors = ["D. Harris"]
+title = "A Taxonomy of Parallel Prefix Networks"
+venue = "Asilomar Conference on Signals, Systems and Computers 2003"
+pages = "2213-2217"
+year = 2003
+doi = "10.1109/ACSSC.2003.1292373"
+
+[gopalakrishnan02]
+authors = ["P. Gopalakrishnan", "A. Odabasioglu", "L. Pileggi", "S. Raje"]
+title = "An Analysis of the Wire-Load Model Uncertainty Problem"
+venue = "IEEE TCAD"
+volume = "21(1)"
+pages = "23-31"
+year = 2002
+doi = "10.1109/43.974134"
+
+[puri02]
+authors = ["Ruchir Puri", "David S. Kung", "Anthony D. Drumm"]
+title = "Fast and Accurate Wire Delay Estimation for Physical Synthesis of Large ASICs"
+venue = "ACM Great Lakes Symposium on VLSI (GLSVLSI 2002)"
+pages = "30-36"
+year = 2002
+doi = "10.1145/505306.505314"
+
+[alpert07]
+authors = [
+  "Charles J. Alpert",
+  "Shrirang K. Karandikar",
+  "Zhuo Li",
+  "Gi-Joon Nam",
+  "Stephen T. Quay",
+  "Haoxing Ren",
+  "C. N. Sze",
+  "Paul G. Villarrubia",
+  "Mehmet C. Yildiz",
+]
+title = "Techniques for Fast Physical Synthesis"
+venue = "Proceedings of the IEEE"
+volume = "95(3)"
+pages = "573-599"
+year = 2007
+doi = "10.1109/JPROC.2006.890096"
+
+[alpert08]
+authors = ["Charles J. Alpert", "Dinesh P. Mehta", "Sachin S. Sapatnekar"]
+title = "Handbook of Algorithms for Physical Design Automation"
+publisher = "Auerbach Publications"
+year = 2008
+doi = "10.1201/9781420013481"
+note = "Edited volume; the authors listed are the editors."
+
+[ajayi19]
+authors = [
+  "Tutu Ajayi",
+  "Vidya A. Chhabria",
+  "Mateus Fogaça",
+  "Soheil Hashemi",
+  "Abdelrahman Hosny",
+  "Andrew B. Kahng",
+  "Minsoo Kim",
+  "Jeongsup Lee",
+  "Uday Mallappa",
+  "Marina Neseem",
+  "Geraldo Pradipta",
+  "Sherief Reda",
+  "Mehdi Saligane",
+  "Sachin S. Sapatnekar",
+  "Carl Sechen",
+  "Mohamed Shalan",
+  "William Swartz",
+  "Lutong Wang",
+  "Zhehong Wang",
+  "Mingyu Woo",
+  "Bangqi Xu",
+]
+title = "Toward an Open-Source Digital Flow"
+venue = "Design Automation Conference (DAC 2019)"
+pages = "1-4"
+year = 2019
+doi = "10.1145/3316781.3326334"
+
+[asap7-16]
+authors = [
+  "Lawrence T. Clark",
+  "Vinay Vashishtha",
+  "Lucian Shifren",
+  "Aditya Gujja",
+  "Saurabh Sinha",
+  "Brian Cline",
+  "Chandarasekaran Ramamurthy",
+  "Greg Yeric",
+]
+title = "ASAP7: A 7-nm FinFET Predictive Process Design Kit"
+venue = "Microelectronics Journal"
+volume = "53"
+pages = "105-115"
+year = 2016
+doi = "10.1016/j.mejo.2016.04.006"
+
+[asap5-22]
+authors = ["Vinay Vashishtha", "Lawrence T. Clark"]
+title = "ASAP5: A Predictive PDK for the 5 nm Node"
+venue = "Microelectronics Journal"
+volume = "126"
+pages = "105481"
+year = 2022
+doi = "10.1016/j.mejo.2022.105481"
+note = "Article number 105481."
+
 # SRAM macros and generators
 
 [openram16]
