@@ -96,7 +96,16 @@ pub struct FrontendJob {
     pub x_rate_limit: (u64, u64),
     /// The seed of the random streams.
     pub seed: u64,
+    /// The most loop iterations one procedural block of the gold design unrolls; one more is
+    /// `EQV0127`.
+    pub unroll_cap: u32,
 }
+
+/// The phases of a run, in the order they begin. A run opens `read` first and then, as far as
+/// it gets, the others in this order: `miter` after both designs are mapped, `induct` for the
+/// lemmas, `cert` when they prove every bad, `bmc` for the counterexample search, `cover` for
+/// the cover traces.
+pub const PHASES: &[&str] = &["read", "miter", "induct", "cert", "bmc", "cover"];
 
 /// The inputs of one run in netlist mode: the gold RTL against a gate-level netlist.
 #[derive(Debug, Clone)]
@@ -153,6 +162,7 @@ struct Params<'a> {
     bmc_depth: u32,
     x_rate_limit: (u64, u64),
     seed: u64,
+    unroll_cap: u32,
 }
 
 impl<'a> Params<'a> {
@@ -171,6 +181,7 @@ impl<'a> Params<'a> {
             bmc_depth: j.bmc_depth,
             x_rate_limit: j.x_rate_limit,
             seed: j.seed,
+            unroll_cap: j.unroll_cap,
         }
     }
 
@@ -189,6 +200,7 @@ impl<'a> Params<'a> {
             bmc_depth: j.bmc_depth,
             x_rate_limit: j.x_rate_limit,
             seed: j.seed,
+            unroll_cap: sc_equiv_rtl::map::MapOptions::default().unroll_cap,
         }
     }
 }
@@ -220,7 +232,7 @@ pub fn run_frontend_with_rules(
     meter: &dyn Meter,
     rules: &Rules,
 ) -> Report {
-    run(&Params::frontend(job), runner, meter, *rules, None)
+    run(&Params::frontend(job), runner, meter, *rules, None, &|_| {})
 }
 
 /// Runs the netlist check with the exact rules.
@@ -238,7 +250,26 @@ pub fn run_netlist_with_rules(
     meter: &dyn Meter,
     rules: &Rules,
 ) -> Report {
-    run(&Params::netlist(job), runner, meter, *rules, None)
+    run(&Params::netlist(job), runner, meter, *rules, None, &|_| {})
+}
+
+/// [`run_frontend`] that calls `begin` with the name of each phase (one of [`PHASES`]) as it
+/// begins, in the thread of the caller. A phase ends when the next begins or the run returns.
+#[must_use]
+pub fn run_frontend_observed(
+    job: &FrontendJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    begin: &dyn Fn(&'static str),
+) -> Report {
+    run(
+        &Params::frontend(job),
+        runner,
+        meter,
+        Rules::exact(),
+        None,
+        begin,
+    )
 }
 
 /// [`run_frontend_with_rules`] where `corrupt` changes the text of every trace before the trace
@@ -252,7 +283,14 @@ pub fn run_frontend_corrupting_traces(
     rules: &Rules,
     corrupt: fn(String) -> String,
 ) -> Report {
-    run(&Params::frontend(job), runner, meter, *rules, Some(corrupt))
+    run(
+        &Params::frontend(job),
+        runner,
+        meter,
+        *rules,
+        Some(corrupt),
+        &|_| {},
+    )
 }
 
 /// [`run_netlist_with_rules`] where `corrupt` changes the text of every trace before the trace
@@ -266,7 +304,14 @@ pub fn run_netlist_corrupting_traces(
     rules: &Rules,
     corrupt: fn(String) -> String,
 ) -> Report {
-    run(&Params::netlist(job), runner, meter, *rules, Some(corrupt))
+    run(
+        &Params::netlist(job),
+        runner,
+        meter,
+        *rules,
+        Some(corrupt),
+        &|_| {},
+    )
 }
 
 /// The wall clock, for the search limits and `stats.json`. Times never reach `verdict.json`.
@@ -310,6 +355,7 @@ struct Ctx<'a> {
     layout: Layout,
     clock: Clock,
     corrupt: Option<fn(String) -> String>,
+    begin: &'a dyn Fn(&'static str),
 }
 
 impl Ctx<'_> {
@@ -345,6 +391,7 @@ fn run(
     meter: &dyn Meter,
     rules: Rules,
     corrupt: Option<fn(String) -> String>,
+    begin: &dyn Fn(&'static str),
 ) -> Report {
     let load_average = std::fs::read_to_string("/proc/loadavg")
         .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
@@ -357,6 +404,7 @@ fn run(
         layout: Layout::new(job.run_dir),
         clock: Clock::start(),
         corrupt,
+        begin,
     };
     // The files of an earlier run in this directory must not sit next to the new verdict.
     let _ = std::fs::remove_dir_all(cx.layout.root());
@@ -505,7 +553,10 @@ fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Mo
     let gold = match sc_equiv_rtl::json::read(job.ast_json) {
         Ok((ast, notes)) => {
             st.diags.extend(notes);
-            sc_equiv_rtl::map::map(&ast, job.top, cells, &cx.rules)
+            let opts = sc_equiv_rtl::map::MapOptions {
+                unroll_cap: job.unroll_cap,
+            };
+            sc_equiv_rtl::map::map_with(&ast, job.top, cells, &cx.rules, &opts)
                 .and_then(|m| verify(&m).map(|()| m))
         }
         Err(ds) => Err(ds),
@@ -772,12 +823,14 @@ fn is_defect(d: &Diagnostic) -> bool {
 
 fn execute(cx: &Ctx<'_>, st: &mut State) {
     let job = cx.p;
+    (cx.begin)("read");
     let t = cx.clock.ms();
     let Some((gold, imp)) = load(cx, st) else {
         return;
     };
     lap(cx, st, "read", t);
 
+    (cx.begin)("miter");
     let t = cx.clock.ms();
     let spec = MiterSpec {
         clock: job.clock.clone(),
@@ -848,6 +901,7 @@ fn lemma_candidates(job: &Params<'_>, m: &Miter) -> Vec<Candidate> {
 /// Steps 3 and 4: the lemmas, and if they prove every bad, the witness and the certificate.
 /// `true` only for an accepted certificate of the full model.
 fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
+    (cx.begin)("induct");
     let t = cx.clock.ms();
     let first = m.first.unwrap_or(Lit::FALSE);
     let cands = lemma_candidates(cx.p, m);
@@ -874,6 +928,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
         return (false, proves);
     }
 
+    (cx.begin)("cert");
     let t = cx.clock.ms();
     let w = match witness(&m.model, &ind.lemmas, &m.rails, first, &ind.proves) {
         Ok(w) => w,
@@ -924,6 +979,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
 /// Step 5: bounded search for the bads, all of which are unproved. Every trace is checked on
 /// `model.aig`. The flags say which bad has a confirmed counterexample.
 fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> Vec<bool> {
+    (cx.begin)("bmc");
     let t = cx.clock.ms();
     let n = m.model.bads().len();
     let mut found = vec![false; n];
@@ -960,6 +1016,7 @@ fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> V
 
 /// Step 6: a checked trace for each cover target, or a proof that it is unreachable.
 fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
+    (cx.begin)("cover");
     let t = cx.clock.ms();
     let n = m.cover.bads().len();
     let mut out = vec![CoverStatus::Open; n];

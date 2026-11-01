@@ -495,6 +495,16 @@ note = "rIC3 decides sequential equivalence of RTL against gates via `cargo xtas
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Frontend equivalence check, RTL against the frozen Word IR"
+need = "Independent formal check of the RTL frontend"
+reference = "none"
+status = "in-progress"
+issues = [564, 653]
+own = true
+note = "`sc equiv frontend` maps the RTL from slang's own AST and the frozen Word IR onto one model, searches with name pairs, simulation and induction, and calls a bit proved only when the pinned certificate checker accepts the certificate. One clock only; the command fails unless the verdict is equivalent. The acceptance run on the frontend corpus is not done"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Differential fuzzing of the synthesis flow"
 need = "Random-design regression"
 reference = "none"

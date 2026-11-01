@@ -65,6 +65,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         bmc_depth: 4,
         x_rate_limit: (1, 2),
         seed: 7,
+        unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
     }
 }
 

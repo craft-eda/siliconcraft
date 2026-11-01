@@ -238,7 +238,7 @@ fn finish(
 }
 
 /// Whether `name` is an identifier: `[A-Za-z_][A-Za-z0-9_$]*`.
-fn is_identifier(name: &str) -> bool {
+pub(crate) fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -551,26 +551,34 @@ mod tests {
         );
     }
 
-    /// Only `synth.check` names the extension in shipped code (`synth.elaborate` makes the golden
-    /// value with `.golden()`), and it only reads it: it never opens a transaction, sets an extension or makes a golden value.
+    /// Only `synth.check` and `equiv.frontend` name the extension in shipped code
+    /// (`synth.elaborate` makes the golden value with `.golden()`), and they only read it: they
+    /// never open a transaction, set an extension or make a golden value.
     #[test]
     fn only_check_reads_golden_and_never_writes_it() {
         assert_eq!(
             golden_users(&root(), &["WORD_GOLDEN"]),
-            ["crates/sc-app/src/synth/check.rs"]
+            [
+                "crates/sc-app/src/equiv/frontend.rs",
+                "crates/sc-app/src/synth/check.rs"
+            ]
         );
-        let text =
-            std::fs::read_to_string(root().join("crates/sc-app/src/synth/check.rs")).unwrap();
-        let code = without_test_items(&code_of(&text));
-        for banned in [
-            "set_extension",
-            ".begin()",
-            "commit(",
-            ".golden()",
-            "Role::Golden",
-            "Txn",
+        for file in [
+            "crates/sc-app/src/synth/check.rs",
+            "crates/sc-app/src/equiv/frontend.rs",
         ] {
-            assert!(!code.contains(banned), "synth.check uses {banned}");
+            let text = std::fs::read_to_string(root().join(file)).unwrap();
+            let code = without_test_items(&code_of(&text));
+            for banned in [
+                "set_extension",
+                ".begin()",
+                "commit(",
+                ".golden()",
+                "Role::Golden",
+                "Txn",
+            ] {
+                assert!(!code.contains(banned), "{file} uses {banned}");
+            }
         }
     }
 

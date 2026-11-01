@@ -1,21 +1,16 @@
 //! The equivalence commands and the implementations of the `sc-equiv` traits: the process
-//! `Runner` and the job `Meter`. The commands are not registered yet.
+//! `Runner` and the job `Meter`. `frontend.rs` is `equiv.frontend`; `knobs.rs` holds the knobs `equiv.*` that every equivalence command shares.
 
-#[allow(
-    dead_code,
-    reason = "used by the equivalence commands, which come later"
-)]
+pub mod frontend;
+pub mod knobs;
 pub mod meter;
-#[allow(
-    dead_code,
-    reason = "used by the equivalence commands, which come later"
-)]
 pub mod runner;
-#[allow(
-    dead_code,
-    reason = "used by the equivalence commands, which come later"
-)]
 pub mod slang;
 
 #[cfg(test)]
 mod cert_real;
+
+/// Adds the equivalence commands to `reg`.
+pub(crate) fn add_all(reg: &mut crate::registry::Registry) {
+    frontend::add(reg);
+}

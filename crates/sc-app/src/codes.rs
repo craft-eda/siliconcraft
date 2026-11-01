@@ -208,6 +208,15 @@ pub(crate) const TIE_CELL_FLAGGED: Code = Code::note("APP0905");
 /// The tie cell named by the `cell` parameter is excluded by `synth.dont_use`.
 pub(crate) const TIE_CELL_EXCLUDED: Code = Code::error("APP0906");
 
+/// `equiv.clock` has no value.
+pub(crate) const EQUIV_CLOCK_MISSING: Code = Code::error("APP1001");
+/// `equiv.clock` is neither `["none"]` nor a port and an edge.
+pub(crate) const EQUIV_CLOCK_BAD: Code = Code::error("APP1002");
+/// A knob of the equivalence commands has the value of its default.
+pub(crate) const EQUIV_KNOB_DEFAULT: Code = Code::note("APP1003");
+/// A file of an equivalence command cannot be written.
+pub(crate) const EQUIV_FILE: Code = Code::error("APP1004");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -689,6 +698,26 @@ pub const CODES: &[CodeInfo] = &[
         code: TIE_CELL_EXCLUDED,
         summary: "the tie.cell choice is excluded by synth.dont_use",
         explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that a pattern of the knob `synth.dont_use` matches. Both knobs are the user's own choice and they contradict each other, so neither wins. Remove the cell from one of them. The message names the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_CLOCK_MISSING,
+        summary: "equiv.clock has no value",
+        explanation: "An equivalence command needs the clock of the run and `equiv.clock` has no default. Give `[\"none\"]` for a design without a register, or the clock port of the top module and its edge, for example `[\"clk_i\", \"posedge\"]`. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_CLOCK_BAD,
+        summary: "equiv.clock is not none or a port and an edge",
+        explanation: "The knob `equiv.clock` is a list of one entry, `none`, or of two: a port name and `posedge` or `negedge`. The message names what is wrong. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_KNOB_DEFAULT,
+        summary: "an equivalence knob has the value of its default",
+        explanation: "A knob `equiv.*` has the value of its default, so the run uses it as stated in the message. The knobs cannot tell a value that was given from the default, so a value that was given and equals the default is noted too. Set the knob to choose another value. Severity: note.",
+    },
+    CodeInfo {
+        code: EQUIV_FILE,
+        summary: "a file of the equivalence command cannot be written",
+        explanation: "An equivalence command cannot create its output directory or write the Word IR text or the request bundle there. The message names the file and the cause. Severity: error.",
     },
 ];
 

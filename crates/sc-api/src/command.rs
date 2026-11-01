@@ -46,6 +46,10 @@ pub enum ExampleNeeds {
     /// The pinned slang worker (`SC_WORKERS`), which CI does not have. The recorded output
     /// is checked only where the worker is present.
     Worker,
+    /// The pinned slang worker and the pinned equivalence tools (`SC_WORKERS` and
+    /// `SC_EQUIV_TOOLS`), which CI does not have. The recorded output is checked only where
+    /// both are present.
+    EquivTools,
 }
 
 /// One runnable example of a command. The expected output is never written here: it is
@@ -85,6 +89,13 @@ impl Example {
     #[must_use]
     pub const fn with_worker(mut self) -> Self {
         self.needs = ExampleNeeds::Worker;
+        self
+    }
+
+    /// The same example, marked as needing the slang worker and the equivalence tools.
+    #[must_use]
+    pub const fn with_equiv_tools(mut self) -> Self {
+        self.needs = ExampleNeeds::EquivTools;
         self
     }
 }

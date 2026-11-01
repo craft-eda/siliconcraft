@@ -426,3 +426,40 @@ fn a_stopped_checker_is_undecided_not_an_internal_error() {
     assert_eq!(r.verdict.counts().internal_errors, 0);
     assert!(codes(&r).iter().any(|c| c == "EQV0010"), "{:?}", codes(&r));
 }
+
+#[test]
+fn unroll_cap_of_the_job_reaches_the_mapping() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = job(d.path(), "loop_cap", MUX);
+    j.unroll_cap = 5;
+    let r = run_frontend(&j, &no_runner(), &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Refused);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|x| x.code().as_str() == "EQV0127" && x.message.contains("cap of 5")),
+        "{:?}",
+        r.diagnostics
+    );
+}
+
+#[test]
+fn phases_begin_in_order() {
+    use std::cell::RefCell;
+    let d = tempfile::tempdir().unwrap();
+    let seen = RefCell::new(Vec::new());
+    let rn = runner(d.path(), "accept");
+    let r =
+        sc_equiv::run::run_frontend_observed(&job(d.path(), "run_mux", MUX), &rn, &meter(), &|p| {
+            seen.borrow_mut().push(p);
+        });
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    assert_eq!(
+        *seen.borrow(),
+        ["read", "miter", "induct", "cert", "cover"],
+        "an equivalent run opens no bmc phase"
+    );
+    for p in seen.borrow().iter() {
+        assert!(sc_equiv::run::PHASES.contains(p));
+    }
+}

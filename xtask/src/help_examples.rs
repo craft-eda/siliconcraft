@@ -279,6 +279,7 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
     let reg = Registry::standard(&build())
         .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let worker = std::env::var_os("SC_WORKERS").is_some();
+    let equiv_tools = worker && std::env::var_os("SC_EQUIV_TOOLS").is_some();
     let old = read_recorded(root)?;
     let work = examples::Work::new(root, "help-examples")?;
     let w = work.dir();
@@ -291,7 +292,12 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
         let meta = c.meta();
         for (n, e) in meta.examples.iter().enumerate() {
             let key = sc_app::help::example_key(meta.id, n);
-            if e.needs == ExampleNeeds::Worker && !worker {
+            let missing = match e.needs {
+                ExampleNeeds::Nothing => false,
+                ExampleNeeds::Worker => !worker,
+                ExampleNeeds::EquivTools => !equiv_tools,
+            };
+            if missing {
                 skipped.push(key.clone());
                 if let Some(v) = old.get(&key) {
                     new.insert(key, v.clone());
