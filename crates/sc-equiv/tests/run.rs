@@ -8,13 +8,16 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use common::{
-    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, UNRESET_READ, VAC, VALID_DATA, job, no_runner, runner,
+    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, UNRESET_READ, VAC, VALID_DATA, X_LOAD_5, job,
+    no_runner, runner,
 };
 use sc_equiv::aig::{Claim, TraceVerdict, check_trace, read_trace};
 use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0008, EQV0012};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{Report, run_frontend, run_frontend_corrupting_traces};
+use sc_equiv::run::{
+    Report, run_frontend, run_frontend_corrupting_traces, run_frontend_forcing_zeros,
+};
 use sc_equiv::testing::CountingMeter;
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
@@ -541,4 +544,97 @@ fn unreset_data_under_valid_bit_is_equivalent() {
             (BitStatus::Proved, CoverStatus::Covered)
         );
     }
+}
+
+fn count(r: &Report, name: &str) -> u64 {
+    r.stats
+        .counts
+        .iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no count {name}: {:?}", r.stats.counts))
+        .1
+}
+
+/// Every x latch of the model that starts at 0 (the gold side: names end in `.x`).
+fn x_latches(aig: &sc_equiv::aig::Aig) -> Vec<sc_equiv::aig::LatchId> {
+    (1..=aig.num_vars())
+        .filter_map(|v| match aig.node(v) {
+            Some(sc_equiv::aig::aig::Node::Latch(id)) => Some(id),
+            _ => None,
+        })
+        .filter(|id| {
+            let l = aig.latch(*id).unwrap();
+            l.name.rsplit('.').next() == Some("x") && l.init == sc_equiv::aig::Init::Zero
+        })
+        .collect()
+}
+
+/// Pruning: only free-start registers, so every x latch stays 0 and the search drops them all;
+/// the run is still proved and the witness carries the zero lemmas.
+#[test]
+fn free_start_registers_prune_every_x_latch() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_valid_data", VALID_DATA),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    // valid_q and the four bits of data_q.
+    assert_eq!(count(&r, "x-latches"), 5);
+    assert_eq!(count(&r, "zero-x-latches"), 5);
+    assert!(count(&r, "search-ands") < count(&r, "model-ands"));
+    assert!(count(&r, "search-latches") + 5 <= count(&r, "model-latches"));
+}
+
+/// Pruning: an x constant reaches the register, so its x latches are kept and the run proves
+/// the implementation that stores 5 where gold stores x (a don't care only while x is seen).
+#[test]
+fn an_x_constant_into_a_register_keeps_its_x_latches() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_x_load", X_LOAD_5),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(rn.calls().len(), 1);
+    assert_eq!(count(&r, "x-latches"), 4);
+    assert_eq!(count(&r, "zero-x-latches"), 0);
+}
+
+/// A wrong prune (the x latches fed by the x constant forced to 0) makes the search see a
+/// difference that the model does not have: the trace check refuses its trace (`EQV0007`) and
+/// nothing is proved.
+#[test]
+fn a_wrong_prune_is_caught_by_the_trace_check() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_frontend_forcing_zeros(
+        &clocked_case(d.path(), "run_x_load", X_LOAD_5),
+        &rn,
+        &meter(),
+        &sc_equiv::model::rules::Rules::exact(),
+        x_latches,
+    );
+    assert_ne!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(has(&r, &EQV0007), "{:?}", codes(&r));
+    assert_eq!(rn.calls().len(), 0);
 }

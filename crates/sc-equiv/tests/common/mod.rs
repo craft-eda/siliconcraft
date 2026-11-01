@@ -50,6 +50,20 @@ pub const VALID_DATA: &str = "sc.word 1\nmodule \"run_valid_data\" {\n  \
     %6 = const 0x1 : i1\n  %7 = reg \"valid_q\" %0, %6 en %2 rst async %4, %5 : i1\n  \
     %8 = reg \"data_q[3:0]\" %0, %3 en %2 : i4\n  %9 = const 0x0 : i4\n  \
     %10 = mux %7, %8, %9 : i4\n  output \"q_o\" %10\n}\n";
+/// `run_x_load` with 5 stored where gold stores x.
+pub const X_LOAD_5: &str = "sc.word 1\nmodule \"run_x_load\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"kill_i\" : i1\n  %4 = input \"d_i\" : i4\n  %5 = not %1 : i1\n  \
+    %6 = const 0x0 : i4\n  %7 = const 0x5 : i4\n  %8 = mux %3, %7, %4 : i4\n  \
+    %9 = or %3, %2 : i1\n  %10 = reg \"q_o[3:0]\" %0, %8 en %9 rst async %5, %6 : i4\n  \
+    output \"q_o\" %10\n}\n";
+/// `run_x_load` with 0 stored where gold stores x.
+pub const X_LOAD_0: &str = "sc.word 1\nmodule \"run_x_load\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"kill_i\" : i1\n  %4 = input \"d_i\" : i4\n  %5 = not %1 : i1\n  \
+    %6 = const 0x0 : i4\n  %8 = mux %3, %6, %4 : i4\n  \
+    %9 = or %3, %2 : i1\n  %10 = reg \"q_o[3:0]\" %0, %8 en %9 rst async %5, %6 : i4\n  \
+    output \"q_o\" %10\n}\n";
 pub const EMPTY: &str = "sc.word 1\nmodule \"read_empty\" {\n}\n";
 
 pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {

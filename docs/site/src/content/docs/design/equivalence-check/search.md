@@ -69,6 +69,36 @@ Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops
 - A node with x lanes is paired with one leader only (the lowest variable with the same masked values), and never with another node that has x lanes.
 - A latch of the name table pairs only by the exact declared bit name.
 
+## Zero latches and the search AIG
+
+The gold side is dual-rail: each register bit has a value latch and an x latch. An unreset register starts free with its x latch at 0, so most x latches are 0 in every reachable state, but the model carries their whole x logic. The search (simulation candidates, induction, bounded search for counterexamples and covers) runs on a smaller copy where those latches are the constant 0. `model.aig` is never changed and stays the model the certificate is checked against.
+
+The rule (`prune::zero_latches`) is a greatest fixed point over the latches that start at 0: assume all of them are 0, evaluate the AIG in three values (0, 1, unknown) with every input and every other latch unknown, drop each latch whose next state is not the constant 0, and repeat until none is dropped. The survivors are 0 in every reachable state: they are 0 at the start, and from any state where they are all 0 each next state is 0 whatever the inputs and the other latches. The evaluation is structural constant propagation, never simulation: sound and incomplete. A latch that starts at 1 (the x latch of a register with an x initial value) is never a candidate.
+
+Why the fixed point on the AIG and not a fan-in rule on the model (no x constant, x index, undriven net or x-init register in the transitive fan-in through registers): every x source the encoder emits is a node that is not the constant 0, so the fixed point needs no list of x sources and cannot miss a new one, and it also keeps the latches whose x source a constant masks. Its soundness rests on the AIG alone.
+
+`prune::Reduced` builds the search AIG: the zero latches replaced by 0, the gates rebuilt with structural hashing and constant folding, and only the sequential cone of the bads, the outputs and `first` kept. Every input is kept in order. It maps results back to the model:
+
+- a lemma goes back in model literals (the first model variable behind each search variable), and the witness guards it with the x rail that guarded it in the search (`Reduced::back_rails`);
+- the witness carries one more lemma per zero latch, `latch == 0` (`Reduced::zero_lemmas`), so certifaiger proves the fixed point again; a wrong prune is a rejected witness;
+- a trace keeps its input lines, and each kept latch starts at its model position; a zero latch starts at 0 and a latch outside the cone reaches no bad, so the replay on `model.aig` gives the same bads.
+
+A vacuous cover rests on induction over the search AIG of the cover model, which no certificate checks; the fixed point is part of that claim.
+
+Cost: the fixed point evaluates each node once and then changes a node at most once (only from a constant to unknown), over fanout lists, so it is `O(V)` time and memory; the rebuild is one pass with one hash lookup per gate and the cone one worklist pass. `stats.json` holds `model-ands`, `model-latches`, `x-latches`, `zero-latches`, `zero-x-latches`, `search-ands` and `search-latches`.
+
+Measurement on ibex-small (`ibex_top`, gold RTL against itself as the implementation, one reset step; the netlist miter of this netlist is refused with `EQV0325`, the clock gate instance of the netlist has no gold partner). Induction is the base case and one step round over the name pairs and register pairs, without simulation candidates, one thread.
+
+| | Model | Search AIG |
+|---|---|---|
+| ANDs | 857,906 | 404,647 |
+| Latches | 6,280 | 6,010 |
+| Zero latches | | 10 (of 2,093 gold x latches) |
+| Fixed point | | 0.16 s |
+| Induction, base and one round | 317 s | 243 s |
+
+The search AIG without any zero latch has the same size: on ibex the gain is the hashing, the folding and the cone, not the zero latches. 2,083 of the 2,093 x latches have a next state that is not 0 even when every x latch is assumed 0. Their x comes from `unique case` constructs without `default`, which give x when no item matches (rule on the semantics page): the condition is a function of the values, so constant propagation cannot show that it never holds.
+
 ## Induction and the witness
 
 `induct` runs a houdini loop [@houdini01] over three kinds of item, all in the guarded form `excuse | relation`: the candidate lemmas (register and internal-signal correspondences found by a fixed point [@vaneijk00]), the bad properties of the AIG as `!bad` (the outputs are not properties), and for each latch with a constant reset value the marker `first -> latch == reset value`, which makes a state with `first` set the reset state. A wrong lemma is dropped, never assumed.

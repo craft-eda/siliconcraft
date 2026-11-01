@@ -277,3 +277,126 @@ fn accepts_a_certificate_with_free_starts() {
         .count();
     assert_eq!(free, 10, "{text}");
 }
+
+/// `run_x_load` (a register that a kill input sets to x) against a Word IR text that stores
+/// `stored` (4 bits) where gold stores x.
+fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
+    use sc_equiv::budget::Budget;
+    use sc_equiv::model::ir::{Edge, Level};
+    use sc_equiv::model::seq::ClockSpec;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let word = dir.join("impl.wir");
+    std::fs::write(
+        &word,
+        format!(
+            "sc.word 1\nmodule \"run_x_load\" {{\n  %0 = input \"clk_i\" : i1\n  \
+             %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+             %3 = input \"kill_i\" : i1\n  %4 = input \"d_i\" : i4\n  %5 = not %1 : i1\n  \
+             %6 = const 0x0 : i4\n  %7 = const 0x{stored:x} : i4\n  %8 = mux %3, %7, %4 : i4\n  \
+             %9 = or %3, %2 : i1\n  \
+             %10 = reg \"q_o[3:0]\" %0, %8 en %9 rst async %5, %6 : i4\n  output \"q_o\" %10\n}}\n"
+        ),
+    )
+    .unwrap();
+    sc_equiv::run::FrontendJob {
+        ast_json: std::fs::read(root.join("sc-equiv-rtl/tests/ast/run_x_load.json")).unwrap(),
+        bundle_hash: "x-load".to_owned(),
+        word_text: word,
+        top: "run_x_load".to_owned(),
+        clock: ClockSpec::One {
+            port: "clk_i".to_owned(),
+            edge: Edge::Pos,
+        },
+        resets: vec![("rst_ni".to_owned(), Level::Low)],
+        reset_steps: 1,
+        liberty: vec![],
+        run_dir: dir.to_owned(),
+        budget: Budget {
+            time: Duration::from_secs(120),
+            memory_bytes: 4 << 30,
+            conflicts: None,
+            jobs: std::num::NonZeroUsize::MIN,
+        },
+        sim_rounds: 4,
+        bmc_depth: 4,
+        x_rate_limit: (1, 2),
+        seed: 7,
+        unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
+    }
+}
+
+/// The x latches of gold that start at 0 (names end in `.x`).
+fn gold_x_latches(aig: &sc_equiv::aig::Aig) -> Vec<sc_equiv::aig::LatchId> {
+    (1..=aig.num_vars())
+        .filter_map(|v| match aig.node(v) {
+            Some(sc_equiv::aig::aig::Node::Latch(id)) => Some(id),
+            _ => None,
+        })
+        .filter(|id| {
+            let l = aig.latch(*id).unwrap();
+            l.name.rsplit('.').next() == Some("x") && l.init == sc_equiv::aig::Init::Zero
+        })
+        .collect()
+}
+
+/// The pruned search keeps the x latches an x constant feeds; the witness of the proof (where
+/// gold stores x the implementation stores 5) is accepted.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn accepts_a_certificate_with_x_latches_kept() {
+    use sc_equiv::run::run_frontend;
+    use sc_equiv::verdict::RunStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_frontend(
+        &x_load_job(dir.path(), 5),
+        &runner(),
+        &super::meter::JobMeter::new(Job::default()),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let log = std::fs::read_to_string(dir.path().join("equiv/cert/checker.log")).unwrap();
+    assert!(log.starts_with("outcome: accepted\n"), "{log}");
+}
+
+/// A wrong prune (the x latches fed by the x constant forced to 0) lets the search prove an
+/// implementation that stores 0 where gold stores x with the lemma `x latch == 0`, which is
+/// false after a kill: certifaiger rejects the witness.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn rejects_the_witness_of_a_wrong_prune() {
+    use sc_equiv::run::run_frontend_forcing_zeros;
+    use sc_equiv::verdict::RunStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_frontend_forcing_zeros(
+        &x_load_job(dir.path(), 0),
+        &runner(),
+        &super::meter::JobMeter::new(Job::default()),
+        &sc_equiv::model::rules::Rules::exact(),
+        gold_x_latches,
+    );
+    assert_ne!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let rejected = r
+        .diagnostics
+        .iter()
+        .find(|d| d.code().as_str() == "EQV0006")
+        .unwrap_or_else(|| panic!("no rejection: {:?}", r.diagnostics));
+    assert!(
+        rejected.message.contains("Inductive"),
+        "{}",
+        rejected.message
+    );
+    let log = std::fs::read_to_string(dir.path().join("equiv/cert/checker.log")).unwrap();
+    assert!(log.starts_with("outcome: rejected"), "{log}");
+}

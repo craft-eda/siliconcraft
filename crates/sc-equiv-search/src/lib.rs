@@ -3,6 +3,7 @@
 pub mod bmc;
 pub mod induct;
 pub mod names;
+pub mod prune;
 pub mod regpair;
 pub mod sat;
 pub mod sim;

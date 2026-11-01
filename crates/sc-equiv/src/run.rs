@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_aig::aig::Node;
-use sc_equiv_aig::{Aig, Form, Lit, NameTable, Side, Trace, eval, write_trace};
+use sc_equiv_aig::{Aig, Form, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace};
 use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{Miter, MiterSpec, build};
@@ -50,6 +50,7 @@ use sc_equiv_search::SearchBudget;
 use sc_equiv_search::bmc::{BmcResult, covers};
 use sc_equiv_search::induct::induct;
 use sc_equiv_search::names::name_pairs;
+use sc_equiv_search::prune::{Reduced, zero_latches};
 use sc_equiv_search::regpair::seed_candidates;
 use sc_equiv_search::sim::{Candidate, candidates};
 use sc_equiv_search::witness::witness;
@@ -242,7 +243,15 @@ pub fn run_frontend_with_rules(
     meter: &dyn Meter,
     rules: &Rules,
 ) -> Report {
-    run(&Params::frontend(job), runner, meter, *rules, None, &|_| {})
+    run(
+        &Params::frontend(job),
+        runner,
+        meter,
+        *rules,
+        None,
+        &|_| {},
+        None,
+    )
 }
 
 /// Runs the netlist check with the exact rules.
@@ -260,7 +269,15 @@ pub fn run_netlist_with_rules(
     meter: &dyn Meter,
     rules: &Rules,
 ) -> Report {
-    run(&Params::netlist(job), runner, meter, *rules, None, &|_| {})
+    run(
+        &Params::netlist(job),
+        runner,
+        meter,
+        *rules,
+        None,
+        &|_| {},
+        None,
+    )
 }
 
 /// [`run_frontend`] that calls `begin` with the name of each phase (one of [`PHASES`]) as it
@@ -279,6 +296,7 @@ pub fn run_frontend_observed(
         Rules::exact(),
         None,
         begin,
+        None,
     )
 }
 
@@ -300,6 +318,7 @@ pub fn run_frontend_corrupting_traces(
         *rules,
         Some(corrupt),
         &|_| {},
+        None,
     )
 }
 
@@ -321,6 +340,33 @@ pub fn run_netlist_corrupting_traces(
         *rules,
         Some(corrupt),
         &|_| {},
+        None,
+    )
+}
+
+/// Latches a test takes as 0 in the search besides the ones the fixed point finds.
+type ForceZero = fn(&Aig) -> Vec<LatchId>;
+
+/// [`run_frontend_with_rules`] where the search also takes the latches `force` names as 0: a
+/// test of the checks behind the pruned search, which must catch a wrong prune (the trace check
+/// a wrong trace, the certificate check a wrong lemma).
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn run_frontend_forcing_zeros(
+    job: &FrontendJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    rules: &Rules,
+    force: ForceZero,
+) -> Report {
+    run(
+        &Params::frontend(job),
+        runner,
+        meter,
+        *rules,
+        None,
+        &|_| {},
+        Some(force),
     )
 }
 
@@ -366,6 +412,7 @@ struct Ctx<'a> {
     clock: Clock,
     corrupt: Option<fn(String) -> String>,
     begin: &'a dyn Fn(&'static str),
+    force_zero: Option<ForceZero>,
 }
 
 impl Ctx<'_> {
@@ -402,6 +449,7 @@ fn run(
     rules: Rules,
     corrupt: Option<fn(String) -> String>,
     begin: &dyn Fn(&'static str),
+    force_zero: Option<ForceZero>,
 ) -> Report {
     let load_average = std::fs::read_to_string("/proc/loadavg")
         .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
@@ -415,6 +463,7 @@ fn run(
         clock: Clock::start(),
         corrupt,
         begin,
+        force_zero,
     };
     // The files of an earlier run in this directory must not sit next to the new verdict.
     let _ = std::fs::remove_dir_all(cx.layout.root());
@@ -884,22 +933,54 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     st.bits = bits(&m, &rates, &different, &cover, &[proved]);
 }
 
+/// The search AIG of `aig` (the model, the cover model or a restriction of either): the latches
+/// that stay 0 replaced by 0 (`sc_equiv_search::prune`), plus those a test forces.
+fn reduce(cx: &Ctx<'_>, aig: &Aig, m: &Miter) -> Reduced {
+    let mut zeros = zero_latches(aig);
+    if let Some(force) = cx.force_zero {
+        zeros.extend(force(aig));
+        zeros.sort_unstable();
+        zeros.dedup();
+    }
+    Reduced::with_zeros(
+        aig,
+        &m.rails,
+        &m.names,
+        m.first.unwrap_or(Lit::FALSE),
+        &zeros,
+    )
+}
+
+/// Which variables are the x latch of a gold value latch. `O(V + rails)`.
+fn x_latches(aig: &Aig, rails: &RailMap) -> Vec<bool> {
+    let mut is_x = vec![false; aig.num_vars() as usize + 1];
+    for (v, x) in rails.iter() {
+        if matches!(aig.node(v.var()), Some(Node::Latch(_)))
+            && !x.is_negated()
+            && matches!(aig.node(x.var()), Some(Node::Latch(_)))
+        {
+            is_x[x.var() as usize] = true;
+        }
+    }
+    is_x
+}
+
 /// The candidate lemmas of the search, without repeats. In netlist mode they start with the
 /// exact name pairs and the register pairs by name (`seed_candidates`); in frontend mode they
 /// are the name pairs and the simulation candidates, sorted.
-fn lemma_candidates(job: &Params<'_>, m: &Miter) -> Vec<Candidate> {
+fn lemma_candidates(job: &Params<'_>, r: &Reduced) -> Vec<Candidate> {
     if matches!(job.imp, ImplSrc::Netlist(_)) {
         return seed_candidates(
-            &m.model,
-            &m.names,
-            &m.rails,
+            &r.aig,
+            &r.names,
+            &r.rails,
             (job.sim_rounds, SIM_STEPS, job.seed),
         );
     }
-    let mut c = name_pairs(&m.model, &m.names);
+    let mut c = name_pairs(&r.aig, &r.names);
     c.extend(candidates(
-        &m.model,
-        &m.rails,
+        &r.aig,
+        &r.rails,
         job.sim_rounds,
         SIM_STEPS,
         job.seed,
@@ -915,9 +996,30 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
     (cx.begin)("induct");
     let t = cx.clock.ms();
     let first = m.first.unwrap_or(Lit::FALSE);
-    let cands = lemma_candidates(cx.p, m);
+    let red = reduce(cx, &m.model, m);
+    let is_x = x_latches(&m.model, &m.rails);
+    let zero_x = red
+        .zeros()
+        .iter()
+        .filter_map(|id| m.model.latch(*id))
+        .filter(|l| is_x[l.var as usize])
+        .count();
+    for (name, n) in [
+        ("model-ands", m.model.num_ands()),
+        ("model-latches", m.model.latches().len()),
+        ("x-latches", is_x.iter().filter(|b| **b).count()),
+        ("zero-latches", red.zeros().len()),
+        ("zero-x-latches", zero_x),
+        ("search-ands", red.aig.num_ands()),
+        ("search-latches", red.aig.latches().len()),
+    ] {
+        st.counts.push((name.to_owned(), n as u64));
+    }
+    lap(cx, st, "prune", t);
+    let t = cx.clock.ms();
+    let cands = lemma_candidates(cx.p, &red);
     let n_cands = cands.len();
-    let ind = induct(&m.model, &m.rails, first, cands, &cx.search_budget());
+    let ind = induct(&red.aig, &red.rails, red.first, cands, &cx.search_budget());
     st.sat_calls += u64::from(ind.rounds);
     for (name, n) in [
         ("bads", m.model.bads().len()),
@@ -941,7 +1043,10 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
 
     (cx.begin)("cert");
     let t = cx.clock.ms();
-    let w = match witness(&m.model, &ind.lemmas, &m.rails, first, &ind.proves) {
+    // The lemmas in model literals, after the facts the search assumed: each zero latch is 0.
+    let mut lemmas = red.zero_lemmas();
+    lemmas.extend(ind.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
+    let w = match witness(&m.model, &lemmas, red.back_rails(), first, &ind.proves) {
         Ok(w) => w,
         Err(e) => {
             st.internal_errors += 1;
@@ -999,14 +1104,15 @@ fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> V
     let unproved: Vec<u32> = (0..u32::try_from(n).unwrap_or(u32::MAX))
         .filter(|k| proves.binary_search(k).is_err())
         .collect();
-    let sub = restrict_bads(&m.model, &unproved);
-    let results = covers(&sub, cx.p.bmc_depth, &cx.search_budget());
+    let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
+    let results = covers(&sub.aig, cx.p.bmc_depth, &cx.search_budget());
     st.sat_calls += 1;
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {
             continue;
         };
         if let BmcResult::Trace(trace) = r {
+            let trace = sub.trace_back(&trace);
             let claim = Claim::Bad(target);
             if confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target)).is_some() {
                 found[target as usize] = true;
@@ -1032,7 +1138,8 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     let n = m.cover.bads().len();
     let mut out = vec![CoverStatus::Open; n];
     let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
-    let results = covers(&m.cover, cx.p.bmc_depth, &cx.search_budget());
+    let red = reduce(cx, &m.cover, m);
+    let results = covers(&red.aig, cx.p.bmc_depth, &cx.search_budget());
     st.sat_calls += 1;
     let mut open = Vec::new();
     for (target, r) in results {
@@ -1041,7 +1148,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
                 cx,
                 st,
                 &bytes,
-                &trace,
+                &red.trace_back(&trace),
                 Claim::Cover(target),
                 &cx.layout.cover_trace(target),
             )
@@ -1057,13 +1164,12 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     if !open.is_empty() {
         // One induction over all open targets: a target that survives the fixed point is
         // proved by an inductive set of its own (the largest inductive set contains it).
-        let sub = restrict_bads(&m.cover, &open);
-        let first = m.first.unwrap_or(Lit::FALSE);
+        let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
         let ind = induct(
-            &sub,
-            &m.rails,
-            first,
-            lemma_candidates(cx.p, m),
+            &sub.aig,
+            &sub.rails,
+            sub.first,
+            lemma_candidates(cx.p, &sub),
             &cx.search_budget(),
         );
         st.sat_calls += u64::from(ind.rounds);
