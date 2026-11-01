@@ -1,6 +1,6 @@
 ---
 title: Design decisions
-description: How the tool is built, as ten groups of decision records.
+description: How the tool is built, as eleven groups of decision records.
 ---
 
 Each page under this section records one design decision as it stands now:
@@ -54,5 +54,6 @@ The groups follow the order in which their steps first appear in the flow. Platf
 6. [Timing](/design/timing/): the timing graph, constraints, wires, the incremental update and the correlation gate.
 7. [Floorplan](/design/floorplan/): the die, rows and I/O pins, and the power grid.
 8. [Placement](/design/placement/): the placement model, global placement, legalisation and detailed placement.
-9. [Routing](/design/routing/): global and detailed routing, pin access, repair and how they are verified.
-10. [Equivalence check](/design/equivalence-check/): the settings and rules that the independent sequential equivalence check follows.
+9. [Clock tree synthesis](/design/cts/): the clock graph, tree building, refinement, useful skew and what the timer must provide.
+10. [Routing](/design/routing/): global and detailed routing, pin access, repair and how they are verified.
+11. [Equivalence check](/design/equivalence-check/): the settings and rules that the independent sequential equivalence check follows.

@@ -162,6 +162,18 @@ export default defineConfig({
               ],
             },
             {
+              label: "Clock tree synthesis",
+              collapsed: true,
+              items: [
+                "design/cts",
+                "design/cts/tree-building",
+                "design/cts/refinement-and-useful-skew",
+                "design/cts/timer-requirements",
+                "design/cts/verification",
+                "design/cts/extension-points",
+              ],
+            },
+            {
               label: "Routing",
               collapsed: true,
               items: [

@@ -1,0 +1,116 @@
+---
+title: Clock tree synthesis
+description: Stages, crates, commands, the flow recipe and the decisions behind clock tree synthesis.
+---
+
+This group covers the clock tree synthesis (CTS) design: the stages, the crate, the commands, the decisions behind them and the interfaces that keep other published methods possible. Nothing of it is built yet. The pages state the design the code follows; the [capability matrix](/overview/capabilities/) holds the status of each part.
+
+CTS builds the clock network of a placed, legal design: buffers and wires from each clock source to every register clock pin, with low skew, short latency and clean slew. It has three jobs. As an estimator it gives pre-CTS timing, placement and synthesis per-sink clock latency in seconds. As a builder it commits a buffered, legal tree and records it. As a tuner it refines a tree, its own or one built elsewhere, against the real timer.
+
+## Stages
+
+| Stage | Delivers |
+|---|---|
+| C0 Timer readiness | Propagated clocks with clock slew, latency rules, the latency annotation table, clock-net wires from a stored topology, clock design-rule checks, incremental clock edits (the [timer requirements](/design/cts/timer-requirements/)) |
+| C1 Estimate | The clock graph, clock cell characterisation, clustering and DME in memory; `cts.estimate`, `cts.annotate` |
+| C2 Build | `cts.check`, `cts.build`, the `ctree` extension with its transaction hooks, `cts.adopt`, `cts.report`, `cts.remove` |
+| C3 Refine | `cts.refine`: buffer sizing, relocation, wire detour and delay buffers, accepted by the cost model, on built and adopted trees |
+| C4 Useful skew and hold | `cts.schedule` before the build, building and refining to its targets; hold repair and concurrent clock and data optimisation as `opt.*` steps |
+| C5 Gates and power | Clock gate cloning, merging and moving; activity-aware cost |
+| Later | Meshes and multisource trees, routing rules and shielding, multi-corner tree resynthesis |
+
+C0 is useful alone: a netlist whose tree another tool built can be read, adopted and timed in propagated mode. That run is also the first correlation of propagated timing with an external timer.
+
+```mermaid
+flowchart TD
+  sdc["Constraints and placement"] --> sch["cts.schedule: target latencies on ideal clocks"]
+  sch -->|"latency annotations"| chk["cts.check"]
+  sdc --> chk
+  chk --> bld["cts.build: cluster, merge, buffer, embed, legalise"]
+  ext["Tree built elsewhere"] --> adp["cts.adopt"]
+  bld -->|"ctree extension"| ref["cts.refine against the timer"]
+  adp -->|"ctree extension"| ref
+  ref --> crt["Clock-first routing: nets=clock"]
+  crt --> opt["opt.*: useful skew moves, hold repair"]
+  opt --> rest["Routing of the remaining nets"]
+```
+
+## Crates
+
+| Crate | Layer | Holds |
+|---|---|---|
+| `sc-cts` | L3 | The clock graph, characterisation, clustering, the tree builders, embedding, refinement passes and skew schedulers; depends on `sc-steiner` for Elmore on trees and on `rstar` for nearest-neighbour merging, not on `sc-timing` |
+
+`sc-cts` reaches the timer through a delay provider trait that `sc-app` implements, the same way placement and routing do. Unit tests of the builders run on Elmore delay alone. DME, clustering and the scheduling graph algorithms are our own code: no maintained Rust crate implements them. The LP scheduler uses `good_lp` with the pure-Rust `microlp` solver, the routing choice; an out-of-process solver can sit behind the same trait as a [worker process](/design/platform/worker-processes/).
+
+## Commands and facts
+
+| Command | Kind | Requires | Provides | Invalidates |
+|---|---|---|---|---|
+| `cts.check` | query | library, netlist, constraints, placed | | |
+| `cts.estimate` | query, cancellable | library, netlist, constraints, floorplan, placed | | |
+| `cts.annotate` | mutation | library, netlist, constraints, placed | latency annotations | |
+| `cts.schedule` | mutation, cancellable | library, netlist, constraints, placed | latency annotations (targets) | |
+| `cts.build` | mutation, cancellable | library, netlist, constraints, floorplan, legal | clock_tree | parasitics, global_routed, routed |
+| `cts.adopt` | mutation | library, netlist, constraints, placed | clock_tree | |
+| `cts.refine` | mutation, cancellable | clock_tree, legal | clock_tree kept | parasitics, global_routed, routed |
+| `cts.report` | query | clock_tree | | |
+| `cts.remove` | mutation | netlist | | clock_tree, parasitics, global_routed, routed |
+| `cts.group`, `cts.balance_point`, `cts.exclude`, `cts.read_constraints` | mutation | netlist, constraints | user data in `ctree.meta` | |
+| `timing.clock_latency`, `timing.clock_skew` | query | library, netlist, constraints | | |
+| `timing.drc` | query | library, netlist | | |
+
+- `cts.check` runs before the build and reports each finding as a coded diagnostic: the clock cell list is set and its cells exist and are usable; sinks that no clock reaches and sinks that conflicting clocks reach; slew, capacitance and fan-out limits present and reachable by the listed cells; the paths of generated clocks to their masters; timer errors on the clock network. `cts.build` runs the same checks and refuses on an error.
+- `cts.estimate` is a query: it builds the tree in memory and commits nothing. `cts.annotate` stores its per-sink latencies in the timer's latency annotation table, so pre-CTS timing sees them.
+- `cts.schedule` needs only constraints and a placement. It times with ideal clocks, computes target latencies and writes them into the same table. `cts.build` builds to them and `cts.refine` tunes to them.
+- `cts.adopt` derives the `ctree` record from a tree already in the netlist, for example one built by OpenROAD or read with the netlist. `cts.refine` and `cts.report` run on adopted trees.
+- Skew groups, balance points and exceptions are user data, set by the commands above or read from a constraints file. They are recorded in `ctree.meta` and enter the step hash.
+- Hold repair and concurrent clock and data optimisation are `opt.*` steps of optimisation that use CTS moves through the `ctree` hooks. They are not `cts.*` commands.
+- The fact `ClockTree` means the trees in `ctree` match the netlist and placement. `cts.build` and `cts.adopt` provide it; `cts.refine` and every transaction whose clock-cell edits the `ctree` hooks absorb keep it. `place.global`, `place.legalize scope = all` and `place.detailed` move sinks and invalidate it; `place.legalize scope = illegal` keeps it.
+- After `cts.build`, flows set `timing.clocks = propagated`.
+- A mutation commits once, so undo restores the old state; engines never commit per iteration.
+
+**The flow is a recipe.** CTS is a set of composable commands, not one command:
+
+```text
+cts.schedule        optional: useful-skew targets on ideal clocks
+cts.check
+cts.build           or cts.adopt for a tree built elsewhere
+cts.refine          target: zero skew, or the schedule
+route.global nets=clock
+route.detailed nets=clock
+opt.*               useful-skew moves, hold repair
+route.global, route.detailed   the remaining nets
+```
+
+## Pages, in reading order
+
+1. [Tree building](/design/cts/tree-building/): the clock graph, the `ctree` record, characterisation, the tree builders, embedding and determinism.
+2. [Refinement and useful skew](/design/cts/refinement-and-useful-skew/): the tuning passes, the cost model, the skew scheduler and clock gates.
+3. [Timer requirements](/design/cts/timer-requirements/): what the timer must do before CTS can be built or checked.
+4. [Verification](/design/cts/verification/): the external verdicts, the benchmarks, the gates per stage and the tests.
+5. [Extension points](/design/cts/extension-points/): the interfaces that keep other methods possible and the experiments that compare them.
+
+## Decisions
+
+Every decision below has its evidence and its revisit condition here or on the page named in the last column.
+
+| ID | Decision | Evidence | What would change it | Page |
+|---|---|---|---|---|
+| D1 | Stage order: timer readiness first, the estimate next, then the build | Every later gate is a timing number in propagated mode; the timer stage alone times trees built by other tools, which is also the baseline of the build gate | A stage proves useful without its predecessor | This page |
+| D2 | New L3 crate `sc-cts` without a dependency on `sc-timing`; a delay provider trait in `sc-app` | The same split as placement and routing; builder tests run on Elmore alone | A same-layer edge costs less than the trait | This page |
+| D3 | Buffered greedy DME with sink clustering and sink offsets is the default `TreeBuilder`; level-by-level electrically-limited clustering is a peer builder; the generalised H-tree and a multi-level top are options | DME gives exact zero skew under Elmore with minimum wire for its topology and carries gate and useful-skew offsets in one merge [@chao92; @boese92; @edahiro93; @tsay93]; the ISPD 2010 winner built on DME [@contango10]; level clustering and the H-tree are published for large uniform designs [@han20] | The DME against level-clustering experiment on sky130 and the ISPD CTS benchmarks favours level clustering | [Tree building](/design/cts/tree-building/) |
+| D4 | The clock cell list `cts.cells` is required; an empty list is an error | sky130 marks no cell for clock use; a fallback would put data-path buffers with unbalanced rise and fall into clock trees | A library marks clock cells, and that mark is read instead | [Tree building](/design/cts/tree-building/) |
+| D5 | The tree is stored as a checkpointed `ctree` extension, kept up to date by transaction hooks, and derivable from a netlist tree by `cts.adopt` | Removal, optimisation, routing guides and rules, the GUI and the timer's wire model all need roles and the planned topology; hooks let hold repair and optimisation edit the tree without losing it | Deriving the record on demand costs less than keeping it | [Tree building](/design/cts/tree-building/) |
+| D6 | Before routing, clock nets are timed on the planned topology from `ctree`, not on a fresh Steiner tree | A fresh tree disagrees with the embedding by construction, so our skew and the router's result would differ | Clock routing does not follow the planned topology | [Timer requirements](/design/cts/timer-requirements/) |
+| D7 | Zero skew within one group per clock is the default; a bounded skew per group is a knob | Zero skew is the published target of DME [@chao92]; bounded skew trades wire for skew [@huang95; @cong98] | A measured trade-off favours a bound | [Tree building](/design/cts/tree-building/) |
+| D8 | A generated clock's tree is built from its source pin and is not balanced against its master by default; the inter-clock latency is reported | Balancing is a skew-group option, not a rule | A design needs balanced generated clocks by default | [Tree building](/design/cts/tree-building/) |
+| D9 | Buffers and inverters already on clock nets are removed and rebuilt (`cts.existing = rebuild`); gates and user cells stay; `keep` keeps them | A clean rebuild is the only way to reach the builder's targets; `cts.adopt` covers trees that must stay | Netlists arrive mostly with good trees | [Tree building](/design/cts/tree-building/) |
+| D10 | The default skew scheduler is a graph algorithm (minimum mean cycle); an LP scheduler is an experimental implementation behind the same trait and the test oracle; scheduling runs before CTS on ideal clocks | Graph methods scale to large designs and are deterministic with no external solver [@albrecht99; @held03]; the LP is the exact formulation [@fishburn90]; scheduling before the build is the published order [@held03] | The LP scheduler wins on slack at an acceptable run time on the pinned designs | [Refinement and useful skew](/design/cts/refinement-and-useful-skew/) |
+| D11 | The verdict comes from external tools: OpenSTA in propagated mode on our SPEF, OpenROAD extraction, OpenROAD's CTS on the same placement as the baseline, and the equivalence gate on every CTS netlist | Our skew numbers are self-checks, as for equivalence and routing | A packaging problem blocks a tool | [Verification](/design/cts/verification/) |
+| D12 | The ISPD 2009 and 2010 benchmarks are used if an archived copy is found; without the evaluator, an `xtask` evaluator from the published definitions with ngspice is the verdict | The contest pages are offline; the definitions are published [@ispd09cts; @ispd10cts] | An archived evaluator turns up | [Verification](/design/cts/verification/) |
+| D13 | Memory and time figures are targets, not gates | They are sizes and estimates, not measurements of our code | A budget gate sets numbers from measurements | [Tree building](/design/cts/tree-building/) |
+| D14 | Parts with no published source take the nearest published method: tuning passes [@contango10; @lkm10], gated clock routing [@ohpedram01], activity-driven design [@farrahi01]; the combination of hold and power terms in the scheduler is our engineering on top of [@albrecht99] | Algorithms come from published sources only | A published method for the combination appears | [Refinement and useful skew](/design/cts/refinement-and-useful-skew/) |
+| D15 | Integrated clock gates are required; inferred gating checks on plain AND and OR gates are not built, and `set_clock_gating_check` stays an error | Synthesis maps behavioural gates to library gates; library gates carry their own checks | A pinned design needs gating checks on plain gates | [Timer requirements](/design/cts/timer-requirements/) |
+| D16 | Hold repair is an `opt.*` step on the optimisation buffering and sizing API, using CTS moves through the `ctree` hooks; CTS has no data-path buffer inserter | One buffering implementation; hooks keep the tree valid | The optimisation API cannot express a CTS move | [Refinement and useful skew](/design/cts/refinement-and-useful-skew/) |
+| D17 | With one scenario, CTS builds and checks in that scenario and records it in `ctree.meta`; with several, it builds in `cts.scenario` and refines on the worst over all | The timer has one scenario; all delays in the traits are per-scenario vectors, so more scenarios need no interface change | Several scenarios land and a multi-corner method [@roy14] is measured better | [Extension points](/design/cts/extension-points/) |

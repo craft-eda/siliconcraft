@@ -1391,3 +1391,294 @@ venue = "ICCAD 2002"
 pages = "59-66"
 year = 2002
 doi = "10.1109/ICCAD.2002.1167514"
+
+# Clock tree synthesis
+
+[elmore48]
+authors = ["W. C. Elmore"]
+title = "The Transient Response of Damped Linear Networks with Particular Regard to Wideband Amplifiers"
+venue = "Journal of Applied Physics"
+volume = "19(1)"
+pages = "55-63"
+year = 1948
+doi = "10.1063/1.1697872"
+
+[jsk90]
+authors = ["Michael A. B. Jackson", "Arvind Srinivasan", "E. S. Kuh"]
+title = "Clock Routing for High-Performance ICs"
+venue = "DAC 1990"
+pages = "573-579"
+year = 1990
+doi = "10.1145/123186.123406"
+
+[chao92]
+authors = ["Ting-Hai Chao", "Yu-Chin Hsu", "Jan-Ming Ho"]
+title = "Zero Skew Clock Net Routing"
+venue = "DAC 1992"
+pages = "518-523"
+year = 1992
+doi = "10.1109/DAC.1992.227749"
+
+[boese92]
+authors = ["Kenneth D. Boese", "Andrew B. Kahng"]
+title = "Zero-Skew Clock Routing Trees with Minimum Wirelength"
+venue = "Proc. 5th IEEE International ASIC Conference"
+pages = "17-21"
+year = 1992
+doi = "10.1109/ASIC.1992.270316"
+
+[tsay93]
+authors = ["Ren-Song Tsay"]
+title = "An Exact Zero-Skew Clock Routing Algorithm"
+venue = "IEEE TCAD"
+volume = "12(2)"
+pages = "242-249"
+year = 1993
+doi = "10.1109/43.205004"
+
+[edahiro93]
+authors = ["Masato Edahiro"]
+title = "A Clustering-Based Optimization Algorithm in Zero-Skew Routings"
+venue = "DAC 1993"
+pages = "612-616"
+year = 1993
+doi = "10.1145/157485.165066"
+
+[huang95]
+authors = ["Dennis J.-H. Huang", "Andrew B. Kahng", "Chung-Wen Albert Tsao"]
+title = "On the Bounded-Skew Clock and Steiner Routing Problems"
+venue = "DAC 1995"
+pages = "508-513"
+year = 1995
+doi = "10.1145/217474.217579"
+
+[cong98]
+authors = ["Jason Cong", "Andrew B. Kahng", "Cheng-Kok Koh", "Chung-Wen Albert Tsao"]
+title = "Bounded-Skew Clock and Steiner Routing"
+venue = "ACM TODAES"
+volume = "3(3)"
+pages = "341-388"
+year = 1998
+doi = "10.1145/293625.293628"
+
+[tsao02]
+authors = ["Chung-Wen Albert Tsao", "Cheng-Kok Koh"]
+title = "UST/DME: A Clock Tree Router for General Skew Constraints"
+venue = "ACM TODAES"
+volume = "7(3)"
+pages = "359-379"
+year = 2002
+doi = "10.1145/567270.567271"
+
+[chen96]
+title = "An Algorithm for Zero-Skew Clock Tree Routing with Buffer Insertion"
+venue = "Proc. European Design and Test Conference (ED&TC) 1996"
+pages = "230-236"
+year = 1996
+doi = "10.1109/EDTC.1996.494154"
+
+[tellez97]
+authors = ["Gustavo E. Tellez", "Majid Sarrafzadeh"]
+title = "Minimal Buffer Insertion in Clock Trees with Skew and Slew Rate Constraints"
+venue = "IEEE TCAD"
+volume = "16(4)"
+pages = "333-342"
+year = 1997
+doi = "10.1109/43.602470"
+
+[vanginneken90]
+authors = ["Lukas P. P. P. van Ginneken"]
+title = "Buffer Placement in Distributed RC-Tree Networks for Minimal Elmore Delay"
+venue = "ISCAS 1990"
+pages = "865-868"
+year = 1990
+doi = "10.1109/ISCAS.1990.112223"
+
+[shih10]
+authors = ["Xin-Wei Shih", "Chung-Chun Cheng", "Yuan-Kai Ho", "Yao-Wen Chang"]
+title = "Blockage-Avoiding Buffered Clock-Tree Synthesis for Clock Latency-Range and Skew Minimization"
+venue = "ASP-DAC 2010"
+pages = "395-400"
+year = 2010
+doi = "10.1109/ASPDAC.2010.5419850"
+
+[contango10]
+authors = ["Dongjin Lee", "Igor L. Markov"]
+title = "Contango: Integrated Optimization of SoC Clock Networks"
+venue = "DATE 2010"
+pages = "1468-1473"
+year = 2010
+doi = "10.1109/DATE.2010.5457043"
+
+[lkm10]
+authors = ["Dong-Jin Lee", "Myung-Chul Kim", "Igor L. Markov"]
+title = "Low-Power Clock Trees for CPUs"
+venue = "ICCAD 2010"
+pages = "444-451"
+year = 2010
+doi = "10.1109/ICCAD.2010.5653738"
+
+[han20]
+authors = ["Kwangsoo Han", "Andrew B. Kahng", "Jiajia Li"]
+title = "Optimal Generalized H-Tree Topology and Buffering for High-Performance and Low-Power Clock Distribution"
+venue = "IEEE TCAD"
+volume = "39(2)"
+pages = "478-491"
+year = 2020
+doi = "10.1109/TCAD.2018.2889756"
+
+[icts24]
+authors = ["Weiguo Li", "Zhipeng Huang", "Bei Yu", "Wenxing Zhu", "Xingquan Li"]
+title = "Toward Controllable Hierarchical Clock Tree Synthesis with Skew-Latency-Load Tree"
+venue = "DAC 2024"
+pages = "1-6"
+year = 2024
+doi = "10.1145/3649329.3658243"
+
+[restle01]
+authors = ["Phillip J. Restle", "et al."]
+title = "A Clock Distribution Network for Microprocessors"
+venue = "IEEE JSSC"
+volume = "36(5)"
+pages = "792-799"
+year = 2001
+doi = "10.1109/4.918917"
+
+[meshworks10]
+authors = ["Anand Rajaram", "David Z. Pan"]
+title = "MeshWorks: A Comprehensive Framework for Optimized Clock Mesh Network Synthesis"
+venue = "IEEE TCAD"
+volume = "29(12)"
+pages = "1945-1958"
+year = 2010
+doi = "10.1109/TCAD.2010.2061130"
+
+[rajaram04]
+authors = ["Anand Rajaram", "Jiang Hu", "Rabi Mahapatra"]
+title = "Reducing Clock Skew Variability via Cross Links"
+venue = "DAC 2004"
+pages = "18-23"
+year = 2004
+doi = "10.1145/996566.996574"
+
+[rajaram08]
+authors = ["Anand Rajaram", "David Z. Pan"]
+title = "Robust Chip-Level Clock Tree Synthesis for SOC Designs"
+venue = "DAC 2008"
+pages = "720-723"
+year = 2008
+doi = "10.1145/1391469.1391654"
+
+[ohpedram01]
+authors = ["Jaewon Oh", "Massoud Pedram"]
+title = "Gated Clock Routing for Low-Power Microprocessor Design"
+venue = "IEEE TCAD"
+volume = "20(6)"
+pages = "715-722"
+year = 2001
+doi = "10.1109/43.924825"
+
+[farrahi01]
+authors = [
+  "Amir H. Farrahi",
+  "Chunhong Chen",
+  "Ankur Srivastava",
+  "Gustavo Tellez",
+  "Majid Sarrafzadeh",
+]
+title = "Activity-Driven Clock Design"
+venue = "IEEE TCAD"
+volume = "20(6)"
+pages = "705-714"
+year = 2001
+doi = "10.1109/43.924824"
+
+[fishburn90]
+authors = ["John P. Fishburn"]
+title = "Clock Skew Optimization"
+venue = "IEEE Transactions on Computers"
+volume = "39(7)"
+pages = "945-951"
+year = 1990
+doi = "10.1109/12.55696"
+
+[deokar94]
+authors = ["Rahul B. Deokar", "Sachin S. Sapatnekar"]
+title = "A Graph-Theoretic Approach to Clock Skew Optimization"
+venue = "ISCAS 1994"
+volume = "1"
+pages = "407-410"
+year = 1994
+doi = "10.1109/ISCAS.1994.408825"
+
+[albrecht99]
+authors = ["Christoph Albrecht", "Bernhard Korte", "Juergen Schietke", "Jens Vygen"]
+title = "Cycle Time and Slack Optimization for VLSI-Chips"
+venue = "ICCAD 1999"
+pages = "232-238"
+year = 1999
+doi = "10.1109/ICCAD.1999.810654"
+
+[kourtev99]
+authors = ["Ivan S. Kourtev", "Eby G. Friedman"]
+title = "Clock Skew Scheduling for Improved Reliability via Quadratic Programming"
+venue = "ICCAD 1999"
+pages = "239-243"
+year = 1999
+doi = "10.1109/ICCAD.1999.810655"
+
+[held03]
+authors = ["Stephan Held", "Bernhard Korte", "Jens Massberg", "et al."]
+title = "Clock Scheduling and Clocktree Construction for High Performance ASICs"
+venue = "ICCAD 2003"
+pages = "232-239"
+year = 2003
+doi = "10.1109/ICCAD.2003.159695"
+
+[ewetz15]
+authors = ["Rickard Ewetz", "Shankarshana Janarthanan", "Cheng-Kok Koh"]
+title = "Fast Clock Skew Scheduling Based on Sparse-Graph Algorithms"
+venue = "ASP-DAC 2015"
+pages = "472-477"
+year = 2015
+doi = "10.1109/ASPDAC.2015.7059051"
+
+[ewetz17]
+authors = ["Rickard Ewetz", "Cheng-Kok Koh"]
+title = "Clock Tree Construction Based on Arrival Time Constraints"
+venue = "ISPD 2017"
+pages = "67-74"
+year = 2017
+doi = "10.1145/3036669.3036671"
+
+[roy14]
+authors = ["Subhendu Roy", "Pavlos M. Mattheakis", "Laurent Masse-Navette", "David Z. Pan"]
+title = "Clock Tree Resynthesis for Multi-Corner Multi-Mode Timing Closure"
+venue = "ISPD 2014"
+pages = "69-76"
+year = 2014
+doi = "10.1145/2560519.2560524"
+
+[uitimer14]
+authors = ["Tsung-Wei Huang", "Pei-Ci Wu", "Martin D. F. Wong"]
+title = "UI-Timer: An Ultra-Fast Clock Network Pessimism Removal Algorithm"
+venue = "ICCAD 2014"
+pages = "758-765"
+year = 2014
+doi = "10.1109/ICCAD.2014.7001436"
+
+[ispd09cts]
+authors = ["C. N. Sze", "Phillip Restle", "Gi-Joon Nam", "Charles Alpert"]
+title = "ISPD2009 Clock Network Synthesis Contest"
+venue = "ISPD 2009"
+pages = "149-150"
+year = 2009
+doi = "10.1145/1514932.1514965"
+
+[ispd10cts]
+authors = ["C. N. Sze"]
+title = "ISPD 2010 High Performance Clock Network Synthesis Contest"
+venue = "ISPD 2010"
+pages = "143"
+year = 2010
+doi = "10.1145/1735023.1735058"
