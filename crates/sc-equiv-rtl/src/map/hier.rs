@@ -58,7 +58,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0112, EQV0133, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145,
-    EQV0146,
+    EQV0146, EQV0190, EQV0191,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
 use crate::map::{MapOptions, array, cells, iface, init, proc_comb, proc_ff, subprog, tristate};
@@ -272,6 +272,8 @@ pub struct BodyMap<'a> {
     syms: BTreeMap<NodeId, Sym>,
     raw: Vec<(Raw, String)>,
     ports: Vec<PortRec>,
+    /// Variables with a non-constant initial value and their description, decided at the end.
+    deferred_inits: Vec<(NodeId, String)>,
 }
 
 impl<'a> BodyMap<'a> {
@@ -293,7 +295,62 @@ impl<'a> BodyMap<'a> {
             syms: BTreeMap::new(),
             raw: Vec::new(),
             ports: Vec::new(),
+            deferred_inits: Vec::new(),
         }
+    }
+
+    /// Records a variable whose initial value is not a constant: `EQV0190` or `EQV0191` once the
+    /// body is mapped ([`BodyMap::settle_deferred_inits`]).
+    pub(crate) fn defer_init(&mut self, symbol: NodeId, what: String) {
+        self.deferred_inits.push((symbol, what));
+    }
+
+    /// Drops the variables with a non-constant initial value that nothing reads (`EQV0190`) and
+    /// refuses the others (`EQV0191`). Cost: one pass over the nodes, registers, latches, clock
+    /// gates and instances of the module, `O(module size)`, and a set of the read signals.
+    fn settle_deferred_inits(&mut self) -> R<()> {
+        if self.deferred_inits.is_empty() {
+            return Ok(());
+        }
+        let m = &self.ctx.module;
+        let mut read: BTreeSet<SigId> = BTreeSet::new();
+        for n in &m.nodes {
+            read.extend(n.args.iter().copied());
+        }
+        for r in &m.regs {
+            read.extend([r.clk, r.d]);
+            read.extend(r.en);
+            read.extend(r.sync_rst.iter().map(|(s, _)| *s));
+            read.extend(r.async_rst.iter().map(|(s, _, _)| *s));
+        }
+        for l in &m.latches {
+            read.extend([l.en, l.d]);
+        }
+        for g in &m.clock_gates {
+            read.extend([g.clk, g.en, g.te]);
+        }
+        for i in &m.insts {
+            read.extend(i.conns.iter().filter(|c| c.dir == Dir::In).map(|c| c.sig));
+        }
+        read.extend(m.ports.iter().filter(|p| p.dir == Dir::Out).map(|p| p.sig));
+        for (id, what) in std::mem::take(&mut self.deferred_inits) {
+            let Some(sym) = self.syms.get(&id) else {
+                continue;
+            };
+            if read.contains(&sym.sig) {
+                return Err(one(Diagnostic::new(
+                    EQV0191,
+                    format!(
+                        "the variable {what} has an initial value that is not a constant and is read"
+                    ),
+                )));
+            }
+            self.ctx.notes.push(Diagnostic::new(
+                EQV0190,
+                format!("the unread variable {what} with a non-constant initial value is dropped"),
+            ));
+        }
+        Ok(())
     }
 
     /// The signal of a variable or net of this body.
@@ -1489,6 +1546,7 @@ fn map_body(
     for s in rest {
         bm.join(s)?;
     }
+    bm.settle_deferred_inits()?;
     // An output element port is a slice of the signal of its array.
     for p in &infos[me].ports {
         let Some(g) = p.group else { continue };

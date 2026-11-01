@@ -135,6 +135,11 @@ pub const EQV0182: Code = Code::error("EQV0182");
 /// A call inlines more subroutine bodies than the budget of one call.
 pub const EQV0183: Code = Code::error("EQV0183");
 
+/// An unread variable with a non-constant initial value is dropped.
+pub const EQV0190: Code = Code::note("EQV0190");
+/// A variable with a non-constant initial value is read.
+pub const EQV0191: Code = Code::error("EQV0191");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -716,5 +721,22 @@ pub const CODES: &[CodeInfo] = &[
                       theirs, inlines more than 65536 subroutine bodies, for example a \
                       recursion that branches twice at each level. Reduce the recursion \
                       or compute the value with a loop. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0190,
+        summary: "unread variable with a non-constant initial value dropped",
+        explanation: "A module-scope variable has an initial value that is not a constant \
+                      and nothing in the module reads the variable. The initial value is \
+                      evaluated once at time zero (IEEE 1800-2023 6.8) and no output depends \
+                      on it, so the mapping drops the variable. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0191,
+        summary: "variable with a non-constant initial value is read",
+        explanation: "A module-scope variable has an initial value that is not a constant \
+                      and the module reads the variable. The value at time zero depends on \
+                      the signals at that time, which hardware does not have. Give the \
+                      variable a constant initial value, or assign it with a continuous \
+                      assignment or a procedural block. Severity: error.",
     },
 ];

@@ -10,6 +10,9 @@
 //!   covers reads the same bit of the initialiser. Without an initialiser a four-state variable
 //!   reads x and a two-state variable 0 (Table 6-7). The join of the drivers in
 //!   [`crate::map::hier`] reads the value stored by [`map_variable_init`].
+//! - A variable with an initial value that is not a constant is dropped with the note `EQV0190`
+//!   when nothing in the module reads it, else refused (`EQV0191`); the reader scan is one pass
+//!   over the module after the body is mapped.
 //! - A net that nothing drives reads x, as an `Op::Undriven` (not z).
 //! - A static variable of a subroutine with an initialiser is `EQV0137`.
 //! - `initial` and `final` blocks are ignored with the note `EQV0128`, assertions with `EQV0129`,
@@ -580,15 +583,32 @@ fn fill_members(
 ///
 /// # Errors
 ///
-/// `EQV0101` for an initial value that is not a constant, `EQV0139` for a value of another width
-/// than the variable, and the errors of the expression rules.
+/// `EQV0139` for a value of another width
+/// than the variable, and the errors of the expression rules. An initial value that is not a
+/// constant is decided after the body is mapped (`EQV0190`, `EQV0191`).
 pub fn map_variable_init(bm: &mut BodyMap<'_>, id: NodeId, var: &Node) -> R<()> {
     let ast = bm.ctx.ast;
     let Some(width) = bm.variable_width(id) else {
         return Ok(());
     };
     let value = if let Some(init) = ast.child(var, "initializer").map_err(one)? {
-        constant_of(&mut bm.ctx, init, width, var)?
+        let sig = map_expr(&mut bm.ctx, init)?;
+        if bm.ctx.width(sig) != width {
+            return Err(one(Diagnostic::new(
+                EQV0139,
+                format!(
+                    "the initial value of `{}`{} has {} bits, its type has {width}",
+                    var.name,
+                    at(var),
+                    bm.ctx.width(sig)
+                ),
+            )));
+        }
+        let Some(v) = bm.ctx.fold(sig) else {
+            bm.defer_init(id, format!("`{}`{}", var.name, at(var)));
+            return Ok(());
+        };
+        v
     } else if has_member_defaults(&bm.ctx, var) {
         let ty = bm.ctx.resolved_type(var, "type")?;
         let st = ast.node(ty).map_err(one)?;

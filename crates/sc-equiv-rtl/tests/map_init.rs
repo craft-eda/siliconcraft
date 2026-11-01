@@ -16,7 +16,7 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{
     EQV0101, EQV0111, EQV0128, EQV0129, EQV0130, EQV0136, EQV0137, EQV0170, EQV0171, EQV0172,
-    EQV0173, EQV0174,
+    EQV0173, EQV0174, EQV0190, EQV0191,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::ExprCtx;
@@ -332,4 +332,22 @@ fn an_intra_assignment_event_control_is_eqv0174() {
 fn an_ignored_task_with_an_assignment_argument_is_eqv0171() {
     let d = map("init_display_assign").expect_err("refused");
     assert_eq!(*d[0].code(), EQV0171, "{}", d[0].message);
+}
+
+#[test]
+fn an_unread_variable_with_a_non_constant_initial_value_is_dropped_with_a_note() {
+    let (m, notes) = ok("init_nonconst_unread");
+    let n: Vec<_> = notes.iter().filter(|d| *d.code() == EQV0190).collect();
+    assert_eq!(n.len(), 1, "{notes:?}");
+    assert!(n[0].message.contains("unused"), "{n:?}");
+    // The output is ~a: no output depends on the dropped variable.
+    let y = port(top(&m), "y");
+    assert_eq!(top(&m).sigs[y.index()].width, 4);
+}
+
+#[test]
+fn a_read_variable_with_a_non_constant_initial_value_is_eqv0191() {
+    let d = map("init_nonconst_read").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0191, "{d:?}");
+    assert!(d[0].message.contains("`v`"), "{d:?}");
 }
