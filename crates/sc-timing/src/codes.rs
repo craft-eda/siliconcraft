@@ -117,6 +117,10 @@ pub const ARC_KIND_NOT_TIMED: Code = Code::note("TIM0304");
 pub const TRANSITION_MISSING: Code = Code::error("TIM0305");
 /// A table uses a variable that its table kind does not allow.
 pub const TABLE_VAR_NOT_ALLOWED: Code = Code::error("TIM0306");
+/// Gain mode chose its reference buffer by the smallest area.
+pub const GAIN_BUFFER_CHOSEN: Code = Code::note("TIM0307");
+/// Gain mode has no usable reference buffer.
+pub const GAIN_BUFFER: Code = Code::error("TIM0308");
 
 /// More than one candidate master clock reaches the source pins of a generated clock.
 pub const GEN_MASTER_UNCLEAR: Code = Code::error("TIM0270");
@@ -558,6 +562,23 @@ pub const CODES: &[CodeInfo] = &[
                       the output load, a constraint table the constrained and the related pin \
                       transition. The message names the cell, the arc, the table and the \
                       variable. Correct the template in the library. Severity: error.",
+    },
+    CodeInfo {
+        code: GAIN_BUFFER_CHOSEN,
+        summary: "gain mode chose its reference buffer",
+        explanation: "The delay mode `gain` puts an ideal tree of a reference buffer on every \
+                      net whose gain exceeds `timing.gain_target`. It takes the buffer of the \
+                      smallest area that is not marked dont_use, ties by name. The message names \
+                      the cell. Severity: note.",
+    },
+    CodeInfo {
+        code: GAIN_BUFFER,
+        summary: "no reference buffer for gain mode",
+        explanation: "The delay mode `gain` needs a reference buffer: a core cell with one \
+                      signal input, one output whose function is that input and a \
+                      positive-unate arc between them. The library set has no such cell that is \
+                      not marked dont_use, or a caller named a cell that does not exist or is no \
+                      buffer. Severity: error.",
     },
     CodeInfo {
         code: PIN_UNPLACED,
@@ -1052,12 +1073,12 @@ mod tests {
                 "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272", "TIM0273",
                 "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280",
                 "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
-                "TIM0306", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
-                "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
-                "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
-                "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
-                "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
-                "TIM0707"
+                "TIM0306", "TIM0307", "TIM0308", "TIM0401", "TIM0403", "TIM0404", "TIM0405",
+                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
+                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
+                "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0604",
+                "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704",
+                "TIM0705", "TIM0706", "TIM0707"
             ]
         );
     }

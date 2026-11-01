@@ -32,6 +32,7 @@ use crate::codes::{
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{ClockCx, Resolved, pin_recs, resolve};
+use crate::delay::gain::{gain_model, reference_buffer};
 use crate::delay::{ArcModel, DelayCalc, DelayMode, PackedLib, calc, out_of_range_note};
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
 use crate::incr::{IncrStats, Pending};
@@ -243,7 +244,8 @@ impl Timer {
     /// # Errors
     /// The first error of constraint resolution; `TIM0270` and `TIM0271` for a generated clock
     /// without one master that reaches its source; `TIM0277` and `TIM0278` for a clock that
-    /// cannot be used; `TIM0109` for a cell arc given as a line in gain; `TIM0404` and `TIM0401` for
+    /// cannot be used; `TIM0308` for gain mode without a reference buffer; `TIM0109` for a
+    /// cell arc given as a line in gain; `TIM0404` and `TIM0401` for
     /// `timing.wire = steiner` on a design that is not placed; the errors of the graph build
     /// and of the source.
     #[allow(clippy::too_many_lines, reason = "one step per table the passes read")]
@@ -257,9 +259,14 @@ impl Timer {
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         let mode = DelayMode::from_knob(&knobs.delay_calc)
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
-        let (lib, mut diags) = PackedLib::build(libs)?;
-        if mode == DelayMode::Estimate {
+        let (mut lib, mut diags) = PackedLib::build(libs)?;
+        if matches!(mode, DelayMode::Estimate | DelayMode::Gain) {
             diags.extend(lib.estimate_fallback_note());
+        }
+        if mode == DelayMode::Gain {
+            let (buffer, note) = reference_buffer(libs, "")?;
+            diags.extend(note);
+            lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
         }
         let input = src.input(&lib, job)?;
         let (graph, gd) = Graph::build_with(&input, &lib, job, src.names(), knobs.level_spare)?;
@@ -1125,6 +1132,14 @@ impl Timer {
             dbu_per_um: ctx.dbu_per_um,
             nets,
         }))
+    }
+
+    /// The net of the graph (an index of [`Graph::nets`]) that design net `net` joins in the
+    /// flat netlist, for a timer on the netlist of the database; `None` for another source, a
+    /// dead net or a net outside the hierarchy below the top.
+    #[must_use]
+    pub fn graph_net(&self, net: sc_core::id::NetId) -> Option<u32> {
+        self.src.as_netlist()?.flat_net_of(net)
     }
 
     /// The name of net `n`.

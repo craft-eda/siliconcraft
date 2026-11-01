@@ -1,0 +1,457 @@
+//! Gain mode: the fitted line of an arc at its actual stage gain, unclamped, with an ideal
+//! buffer tree on a net whose gain exceeds the target.
+//!
+//! Gain-based synthesis holds the stage gain at a target so that delay does not depend on load,
+//! and lets buffering and sizing realise it later (R. Otten, R. Brayton, "Planning for
+//! Performance", DAC 1998; B. Hu, Y. Watanabe, A. Kondratyev, M. Marek-Sadowska, "Gain-Based
+//! Technology Mapping for Discrete-Size Cell Libraries", DAC 2003). An arc whose gain
+//! `H = C_load / C_in` is at most the target `h` has the delay of its fitted plane at `H`,
+//! without the clamp of estimate mode: `p + g*H` at the input slew. Above the target the driver
+//! drives the root of an ideal buffer tree at gain `h`, and the tree adds
+//! `ceil(log_h(H)) - 1` stages of the reference buffer at gain `h`, each at the reference slew
+//! of its library; the output slew is the slew line of the reference buffer at `h`. With
+//! `C_in` the input capacitance of the tree root, which the driver loads at gain `h`, this is
+//! the `ceil(log_h(C / C_in))` stages of logical effort (I. Sutherland, B. Sproull, D. Harris,
+//! *Logical Effort*, Morgan Kaufmann, 1999). An arc without a fit reads its tables, as in
+//! estimate mode, and a fixed-delay library gives its delay.
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::LibCellId;
+use sc_db::LibSet;
+use sc_db::library::{ArcKind, FnVar, Function, Master, MasterClass, PinDirection, PinUse, Sense};
+
+use super::nldm::{delay_args, lookup_vars, table_arc};
+use super::packed::{ArcRec, PackedLib};
+use super::{ArcOut, DelayCalc};
+use crate::codes::{GAIN_BUFFER, GAIN_BUFFER_CHOSEN};
+use crate::types::Rf;
+
+/// The most buffer stages of a tree; a gain above `h^MAX_STAGES` gets this many.
+pub const MAX_STAGES: u32 = 64;
+
+/// One stage of the reference buffer at the target gain, for one output edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BufferStage {
+    /// The delay of the stage in ps: the buffer's fitted plane at the target gain and the
+    /// reference slew of its library.
+    pub delay_ps: f64,
+    /// The output slew of the stage in ps: the buffer's slew line at the target gain.
+    pub slew_ps: f64,
+}
+
+/// What gain mode needs besides the arc: the target gain and the reference buffer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GainModel {
+    /// The target stage gain `h`, above 1.
+    pub target: f64,
+    /// The name of the reference buffer, for messages.
+    pub buffer: String,
+    /// One stage of the reference buffer by output edge (`Rf` index).
+    pub stage: [BufferStage; 2],
+}
+
+impl GainModel {
+    /// The number of buffer stages of the ideal tree for gain `h_raw`: 0 at or below the
+    /// target, else `k - 1` for the smallest `k` with `target^k >= h_raw`, at most
+    /// [`MAX_STAGES`]. The powers are exact products, so a gain that is a power of the target
+    /// gives the whole number.
+    #[must_use]
+    pub fn buffer_stages(&self, h_raw: f64) -> u32 {
+        if h_raw.is_nan() || h_raw <= self.target {
+            return 0;
+        }
+        let mut k = 1u32;
+        let mut reach = self.target;
+        while reach < h_raw && k < MAX_STAGES + 1 {
+            reach *= self.target;
+            k += 1;
+        }
+        k - 1
+    }
+}
+
+/// Whether `m` is a buffer: one signal input, one output whose function is that input, a
+/// positive-unate combinational arc between them, no sequential part, a core cell.
+fn is_buffer(m: &Master) -> bool {
+    let signal = |d: PinDirection| {
+        m.pins
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.direction == d && matches!(p.use_, PinUse::Signal))
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
+    let (ins, outs) = (signal(PinDirection::Input), signal(PinDirection::Output));
+    let ([a], [y]) = (ins.as_slice(), outs.as_slice()) else {
+        return false;
+    };
+    let (Ok(a16), Ok(y16)) = (u16::try_from(*a), u16::try_from(*y)) else {
+        return false;
+    };
+    let follows = matches!(
+        &m.pins[*y].function,
+        Some(Function::TruthTable { vars, bits }) if vars.as_slice() == [FnVar::Pin(a16)] && bits & 0b11 == 0b10
+    );
+    follows
+        && m.seq.is_none()
+        && m.class == MasterClass::Core
+        && m.pins[*y].three_state.is_none()
+        && m.arcs.iter().any(|t| {
+            t.kind == ArcKind::Combinational
+                && t.sense == Sense::Positive
+                && t.from == a16
+                && t.to == y16
+        })
+}
+
+/// The reference buffer of gain mode: the cell named `name`, which must be a buffer, or with
+/// an empty name the buffer of the smallest area (a cell without an area after those with
+/// one), ties by name, skipping cells marked `dont_use`. The note `TIM0307` names the cell
+/// chosen by that rule. The timer passes an empty name.
+///
+/// # Errors
+/// `TIM0308` when the named cell does not exist or is no buffer, or when the library set has
+/// no buffer.
+pub fn reference_buffer(
+    libs: &LibSet,
+    name: &str,
+) -> Result<(LibCellId, Option<Diagnostic>), Diagnostic> {
+    if !name.is_empty() {
+        let id = libs.cell(name).ok_or_else(|| {
+            Diagnostic::new(
+                GAIN_BUFFER,
+                format!("the reference buffer `{name}` is no cell of the library set"),
+            )
+        })?;
+        if !is_buffer(libs.master(id)) {
+            return Err(Diagnostic::new(
+                GAIN_BUFFER,
+                format!("the reference buffer `{name}` is no buffer"),
+            ));
+        }
+        return Ok((id, None));
+    }
+    let mut best: Option<(LibCellId, f64, &str)> = None;
+    for i in 0..libs.cell_count() {
+        let id = LibCellId::new(i);
+        let m = libs.master(id);
+        if m.dont_use || !is_buffer(m) {
+            continue;
+        }
+        let area = m.area_um2.unwrap_or(f64::INFINITY);
+        let better = match best {
+            None => true,
+            Some((_, a, n)) => area
+                .total_cmp(&a)
+                .then_with(|| m.name.as_str().cmp(n))
+                .is_lt(),
+        };
+        if better {
+            best = Some((id, area, m.name.as_str()));
+        }
+    }
+    let (id, _, n) = best.ok_or_else(|| {
+        Diagnostic::new(
+            GAIN_BUFFER,
+            "gain mode needs a reference buffer and the library set has none",
+        )
+    })?;
+    let note = Diagnostic::new(
+        GAIN_BUFFER_CHOSEN,
+        format!("gain mode uses `{n}` as the reference buffer: the smallest buffer by area"),
+    );
+    Ok((id, Some(note)))
+}
+
+/// The gain model at target gain `target` with the reference buffer `buffer`: one stage of
+/// the buffer per output edge, at gain `target` and the reference slew of the buffer's library
+/// (0 when the library has none). A stage is the largest over the buffer's combinational
+/// arcs; an arc without a fit reads its tables at the load `target` times its input
+/// capacitance.
+#[must_use]
+pub fn gain_model(libs: &LibSet, packed: &PackedLib, target: f64, buffer: LibCellId) -> GainModel {
+    let (lib, _) = libs.lib_of(buffer);
+    let slew = libs.libs[lib]
+        .library
+        .ref_slew
+        .as_ref()
+        .map_or(0.0, |r| r.ps);
+    let mut stage = [BufferStage {
+        delay_ps: 0.0,
+        slew_ps: 0.0,
+    }; 2];
+    for a in packed
+        .arcs_of(buffer)
+        .iter()
+        .filter(|a| a.kind == ArcKind::Combinational)
+    {
+        for out in Rf::ALL {
+            let load = target * a.from_cap_ff;
+            // Below the target the gain mode is the unclamped fit, so a stage at the target
+            // itself has no tree.
+            let r = Gain.arc(packed, a, slew, load, out);
+            if let Some(r) = r {
+                let s = &mut stage[out.idx()];
+                s.delay_ps = s.delay_ps.max(r.delay);
+                s.slew_ps = s.slew_ps.max(r.slew);
+            }
+        }
+    }
+    GainModel {
+        target,
+        buffer: libs.master(buffer).name.clone(),
+        stage,
+    }
+}
+
+/// The delay calculator of gain mode. It reads [`PackedLib::gain`]; without one it is
+/// estimate mode without the clamp and without trees.
+#[derive(Clone, Copy, Debug)]
+pub struct Gain;
+
+impl DelayCalc for Gain {
+    fn arc(
+        &self,
+        lib: &PackedLib,
+        a: &ArcRec,
+        in_slew: f64,
+        load_ff: f64,
+        out: Rf,
+    ) -> Option<ArcOut> {
+        if a.unit_ps.is_some() {
+            return table_arc(lib, a, in_slew, load_ff, out);
+        }
+        let Some(f) = lib.fit_of(a) else {
+            return table_arc(lib, a, in_slew, load_ff, out);
+        };
+        let (fit, slew) = match out {
+            Rf::Rise => (f.rise.as_ref(), f.rise_slew.as_ref()),
+            Rf::Fall => (f.fall.as_ref(), f.fall_slew.as_ref()),
+        };
+        let fit = fit?;
+        let h_raw = if a.from_cap_ff > 0.0 {
+            load_ff / a.from_cap_ff
+        } else {
+            0.0
+        };
+        if let Some(g) = &lib.gain {
+            let n = g.buffer_stages(h_raw);
+            if n > 0 {
+                let stage = g.stage[out.idx()];
+                let r = ArcOut {
+                    delay: fit.delay_ps(g.target, in_slew) + f64::from(n) * stage.delay_ps,
+                    slew: stage.slew_ps,
+                    clamped: false,
+                };
+                super::note_negative(&r);
+                return Some(r);
+            }
+        }
+        let slew_ps = match slew {
+            Some(s) => s.slew_ps(h_raw),
+            None => lookup_vars(
+                a.slew[out.idx()].as_ref()?,
+                &lib.data,
+                delay_args(in_slew, load_ff),
+            ),
+        };
+        let r = ArcOut {
+            delay: fit.delay_ps(h_raw, in_slew),
+            slew: slew_ps,
+            clamped: false,
+        };
+        super::note_negative(&r);
+        Some(r)
+    }
+
+    fn check(
+        &self,
+        lib: &PackedLib,
+        a: &ArcRec,
+        data_slew: f64,
+        clk_slew: f64,
+        data: Rf,
+    ) -> Option<f64> {
+        super::nldm::check(lib, a, data_slew, clk_slew, data)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use sc_db::library::{FnVar, Function, MasterPin, PinDirection, Sense};
+
+    use super::super::testlib::{a_y, arc, constant, fit, fitted, master, nldm, one, pin};
+    use super::super::{DelayMode, calc};
+    use super::*;
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-12 * b.abs().max(1.0)
+    }
+
+    /// `INV` with the fit `d = 10 + 3h + 0.2s`, slew `7 + 2h`, gains 0.5 to 4.25, `C_in` 2 fF.
+    fn inv_lib() -> (LibSet, PackedLib) {
+        let m = master(
+            "INV",
+            a_y(2.0),
+            vec![arc(
+                Sense::Negative,
+                None,
+                nldm(constant(1.0), constant(1.0)),
+                Some(fitted(fit(10.0, 3.0, 0.2, 0.5, 4.25), 7.0, 2.0)),
+            )],
+        );
+        let set = one(vec![m]);
+        let (p, _) = PackedLib::build(&set).unwrap();
+        (set, p)
+    }
+
+    fn model(target: f64) -> GainModel {
+        let stage = BufferStage {
+            delay_ps: 30.0,
+            slew_ps: 9.0,
+        };
+        GainModel {
+            target,
+            buffer: "BUF".to_owned(),
+            stage: [stage; 2],
+        }
+    }
+
+    #[test]
+    fn stages_of_the_ideal_tree() {
+        let g = model(4.0);
+        // At or below the target: no tree. 16 = 4^2: driver plus one buffer stage.
+        for (h, n) in [
+            (0.0, 0),
+            (4.0, 0),
+            (4.000_001, 1),
+            (16.0, 1),
+            (16.000_001, 2),
+            (64.0, 2),
+        ] {
+            assert_eq!(g.buffer_stages(h), n, "gain {h}");
+        }
+        assert_eq!(g.buffer_stages(f64::NAN), 0);
+        assert_eq!(g.buffer_stages(f64::INFINITY), MAX_STAGES);
+    }
+
+    #[test]
+    fn gain_mode_is_the_unclamped_fit_plus_the_tree() {
+        let (set, mut p) = inv_lib();
+        let id = set.cell("INV").unwrap();
+        let a = p.arcs_of(id)[0].clone();
+        let g = calc(DelayMode::Gain);
+        // Without a model: the fit at the actual gain, never clamped. Load 100 fF over 2 fF is
+        // gain 50: d = 10 + 150 + 20 = 180, slew = 7 + 100 = 107.
+        let r = g.arc(&p, &a, 100.0, 100.0, Rf::Rise).unwrap();
+        assert!(
+            near(r.delay, 180.0) && near(r.slew, 107.0) && !r.clamped,
+            "{r:?}"
+        );
+        p.gain = Some(model(4.0));
+        // (load, delay, slew) by hand at input slew 100 (0.2 * 100 = 20):
+        // gain 2: 10 + 6 + 20 = 36, slew 11;
+        // gain 4, the target, no tree: 10 + 12 + 20 = 42, slew 15;
+        // gain 0, below the fit range, not clamped: 10 + 0 + 20 = 30, slew 7;
+        // gain 8: driver at 4 (42) and one stage (30) = 72, slew of the stage 9;
+        // gain 50: 4^3 >= 50, driver and two stages: 42 + 60 = 102, slew 9.
+        for (load, d, s) in [
+            (4.0, 36.0, 11.0),
+            (8.0, 42.0, 15.0),
+            (0.0, 30.0, 7.0),
+            (16.0, 72.0, 9.0),
+            (100.0, 102.0, 9.0),
+        ] {
+            for out in Rf::ALL {
+                let r = g.arc(&p, &a, 100.0, load, out).unwrap();
+                assert!(
+                    near(r.delay, d) && near(r.slew, s) && !r.clamped,
+                    "load {load}: {r:?}"
+                );
+            }
+        }
+        // Estimate mode clamps the same query: 10 + 12.75 + 20.
+        let r = calc(DelayMode::Estimate)
+            .arc(&p, &a, 100.0, 100.0, Rf::Rise)
+            .unwrap();
+        assert!(near(r.delay, 42.75) && r.clamped, "{r:?}");
+    }
+
+    fn with_fn(mut p: MasterPin, input: u16) -> MasterPin {
+        p.function = Some(Function::TruthTable {
+            vars: vec![FnVar::Pin(input)],
+            bits: 0b10,
+        });
+        p
+    }
+
+    /// A buffer `name` of `area` with the fit `d = p + g*h` at every slew, slew line `5 + h`,
+    /// `C_in` 1 fF.
+    fn buffer(name: &str, area: f64, p: f64, g: f64) -> Master {
+        let mut m = master(
+            name,
+            vec![
+                pin("A", PinDirection::Input, 1.0, None, None),
+                with_fn(pin("Y", PinDirection::Output, 0.0, None, None), 0),
+            ],
+            vec![arc(
+                Sense::Positive,
+                None,
+                nldm(constant(1.0), constant(1.0)),
+                Some(fitted(fit(p, g, 0.0, 0.5, 4.25), 5.0, 1.0)),
+            )],
+        );
+        m.area_um2 = Some(area);
+        m
+    }
+
+    #[test]
+    fn the_reference_buffer_is_the_smallest_usable_one_tim0307_tim0308() {
+        let mut du = buffer("BUF_DU", 0.5, 1.0, 1.0);
+        du.dont_use = true;
+        // An inverter: its function is not the input.
+        let mut inv = buffer("INV", 0.1, 1.0, 1.0);
+        inv.pins[1].function = Some(Function::TruthTable {
+            vars: vec![FnVar::Pin(0)],
+            bits: 0b01,
+        });
+        let set = one(vec![
+            buffer("BUF_DU", 0.5, 1.0, 1.0),
+            buffer("BUF_X1", 1.0, 20.0, 2.0),
+            buffer("BUF_X2", 2.0, 15.0, 1.0),
+            inv,
+        ]);
+        let set = {
+            // Mark BUF_DU dont_use in the set (masters are in name order).
+            let mut libs = set;
+            let lib = std::sync::Arc::make_mut(&mut libs.libs[0].library);
+            lib.masters[0] = du;
+            libs
+        };
+        let (id, note) = reference_buffer(&set, "").unwrap();
+        assert_eq!(set.master(id).name, "BUF_X1");
+        let note = note.unwrap();
+        assert_eq!(*note.code(), GAIN_BUFFER_CHOSEN);
+        assert!(note.message.contains("`BUF_X1`"), "{}", note.message);
+        // A named buffer wins without a note, dont_use or not.
+        let (named, none_note) = reference_buffer(&set, "BUF_DU").unwrap();
+        assert_eq!(set.master(named).name, "BUF_DU");
+        assert!(none_note.is_none());
+        for (name, text) in [("INV", "no buffer"), ("NOPE", "no cell")] {
+            let e = reference_buffer(&set, name).unwrap_err();
+            assert_eq!(*e.code(), GAIN_BUFFER);
+            assert!(e.message.contains(text), "{}", e.message);
+        }
+        let bare = one(vec![master("INV", a_y(1.0), vec![])]);
+        let e = reference_buffer(&bare, "").unwrap_err();
+        assert_eq!(*e.code(), GAIN_BUFFER);
+        // The stage of BUF_X1 at gain 4: 20 + 8 = 28 ps, slew 5 + 4 = 9 ps.
+        let (p, _) = PackedLib::build(&set).unwrap();
+        let g = gain_model(&set, &p, 4.0, set.cell("BUF_X1").unwrap());
+        for s in g.stage {
+            assert!(near(s.delay_ps, 28.0) && near(s.slew_ps, 9.0), "{s:?}");
+        }
+        assert_eq!(g.buffer, "BUF_X1");
+    }
+}
