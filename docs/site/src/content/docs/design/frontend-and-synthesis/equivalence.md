@@ -197,9 +197,9 @@ The steps that call the self-check, in `cargo xtask bench corpus synth --variant
 
 Merging by replacement alone leaves the sweep quadratic; the restart is what makes it linear on these jobs, whose single queries have small cones. Counterexample refinement saves a few percent of the calls (76750 to 74399 on `prim_fifo_sync`, 4774 to 4069 on `m22-j21`). The default is the bold row.
 
-Undecided outputs of the read-back checks, on the five PULP variants that stopped with `SYN0529` (`synth.map`) or `SYN0531` (`synth.check`) at 1000 conflicts a call. The conflicts that each output needs were measured by asking it again at 10000, 100000 and 1000000 conflicts in the same solver after the sweep (all answers unsatisfiable, so the outputs are equal):
+Outputs of the read-back checks that 1000 conflicts a call (`sat.inproc_conflicts`) and the plain sweep leave open, with the conflicts each needs (asked again at 10000, 100000 and 1000000 conflicts in the same solver after the sweep; every answer unsatisfiable):
 
-| Variant, step | Module | Undecided outputs | Conflicts needed | Cone of the netlist side |
+| Variant, step | Module | Open outputs | Conflicts needed | Cone of the netlist side |
 | --- | --- | ---: | ---: | --- |
 | `ibex.full`, check | `ibex_cs_registers`, `ibex_pmp` | 2 | 1178, 74154 | 1219 gates in the cone of `pmp_req_err_o[0][0]`, 1199 of them with no candidate partner |
 | `cvfpu.full`, map | `fpnew_sdotp_multi__1` | 1 | 2533 | 12 candidate pairs open in the cone |
@@ -207,19 +207,23 @@ Undecided outputs of the read-back checks, on the five PULP variants that stoppe
 | `ita.default`, map | `ita_controller` | 15 | more than 1000000 | 264 candidate pairs open after the sweep |
 | `pulp_c910.default`, map | `ct_ifu_lbuf` | at least 1 | more than 1000000 | 40 candidate pairs open |
 
-The first three need a little more than the budget, and escalation alone decides them. `ita_controller` and `ct_ifu_lbuf` do not yield to effort: rounds up to 64000 conflicts a call decided none of the 15 outputs of `ita_controller`. Their candidate pairs stay open because the first circuit holds equal nodes that the sweep never merged: of 785 pairs of `ita_controller` refuted against their representative, 483 were proved equal to a later member of the class, and the open pairs were single gates whose fanins were merged with another node of the same function than the one their partner reads. With the reduction of the first circuit, the member search and local matching, the sweep of `ita_controller` leaves no pair open (38278 nodes merged) and so does the sweep of `ct_ifu_lbuf` (3669 SAT calls instead of 50022).
+Escalation alone decides the first three. In `ita_controller` and `ct_ifu_lbuf` the open pairs come from equal nodes of the first circuit: of 785 pairs of `ita_controller` refuted against their representative, 483 are equal to a later member of the class, and the open pairs are single gates whose fanins are merged with another node of the same function than the one their partner reads. With the reduction, the member search and local matching, the sweeps of `ita_controller` and `ct_ifu_lbuf` leave no pair open.
 
-`cargo xtask bench corpus synth --variant <id>`, `--cpu-limit 1800`, CPU s of the steps (host load average 40 to 200, so the times are within about 30 %); before is the check with 1000 conflicts a call only:
+`cargo xtask bench corpus synth --variant <id>`, `--cpu-limit 1800`, the defaults (`sat.inproc_conflicts` 1000, `check.escalation_conflicts` 4194304, `check.local_match` on), CPU s of the steps, host load average 30 to 100 (the times are within about 30 %):
 
-| Variant | Before: result | Before: `map`, `check` CPU s | After: result | After: `map`, `check` CPU s | After: total CPU s |
-| --- | --- | ---: | --- | ---: | ---: |
-| `ibex.full` | `SYN0531` in `check` | 224, 120 | netlist | 338, 327 | 785 |
-| `cvfpu.full` | `SYN0529` in `map` | 579, - | netlist | 498, 118 | 869 |
-| `nvdla.top` | `SYN0529` in `map` | 671, - | CPU limit in `check` | 990, 374 | 1801 |
-| `ita.default` | `SYN0529` in `map` (`ita_controller`) | 189, - | CPU limit in `map` (`ita_dotp` undecided) | 1175, - | 1801 |
-| `pulp_c910.default` | `SYN0529` in `map` (`ct_ifu_lbuf`) | 830, - | CPU limit in `map` | 1132, - | 1801 |
+| Variant | Result | `map` | `check` | Total |
+| --- | --- | ---: | ---: | ---: |
+| `ibex.full` | netlist | 377 | 500 | 1007 |
+| `cvfpu.full` | netlist | 628 | 92 | 959 |
+| `nvdla.top` | CPU limit in `check` | 1203 | 174 | 1800 |
+| `ita.default` | CPU limit in `map` | 1058 | - | 1801 |
+| `pulp_c910.default` | `SYN0114` in `elaborate` | - | - | 11 |
 
-`ibex.full` and `cvfpu.full` now give netlists. `nvdla.top` passes `map` and stops at the CPU limit in `check`. `ita_controller` and `ct_ifu_lbuf` are decided, but `ita.default` then meets `ita_dotp`, a dot product whose sweep leaves hard pairs at every budget (`oup_o[21]` to `oup_o[25]` stay undecided after 2.5 million conflicts of the reduction, 2.5 million of the sweep and 4.2 million of the outputs), and `pulp_c910.default` reaches the CPU limit in `map`. The netlists of `ibex-small` and `cdc-fifo-gray` (`bench synth-area`) are byte-identical to those of the check before.
+- `nvdla.top`: `map` passes; `opt` (383 s) and `map` leave too little of the limit for `check`.
+- `ita.default`: `ita_controller` is decided; `ita_dotp`, a dot product, keeps `oup_o[21]` to `oup_o[25]` open with pairs that stay open at every budget, and `map` reaches the limit.
+- `pulp_c910.default`: stops before synthesis, in the elaboration of `ct_rtu_rob_rt`.
+
+The netlists of `ibex-small` and `cdc-fifo-gray` (`bench synth-area`) are byte-identical with and without these steps.
 
 No maintained crate does simulation and SAT sweeping over a graph with complemented edges and registers, cells and instances as cut points. An AND is encoded as 3 clauses and an XOR as 4, and the sweep follows SAT sweeping [@kuehlmann02] and the simulation classes of functionally reduced graphs [@mishchenko05], so `sc-check` is built on `sc-sat` directly.
 
