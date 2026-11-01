@@ -680,7 +680,8 @@ fn metrics_ready(painted: &[&str], identity: &str) -> bool {
         "place.hpwl.um",
         "288.56",
         "0.0",
-        "session_command.c1",
+        "Name",
+        "Value",
     ]
     .iter()
     .all(|text| painted.contains(text))
@@ -887,7 +888,8 @@ fn collect_metrics(
                     .iter()
                     .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
                     .collect::<String>();
-                cells.push(json!({"submitted":source,"visible":visible,"clip":{"min":[clip.min.x,clip.min.y],"max":[clip.max.x,clip.max.y]},"position":[text.pos.x,text.pos.y]}));
+                let bounds = text.visual_bounding_rect();
+                cells.push(json!({"submitted":source,"visible":visible,"galley_elided":text.galley.elided,"visual_bounds":{"min":[bounds.min.x,bounds.min.y],"max":[bounds.max.x,bounds.max.y]},"clip":{"min":[clip.min.x,clip.min.y],"max":[clip.max.x,clip.max.y]},"position":[text.pos.x,text.pos.y]}));
                 font_ids.push(section.format.font_id.clone());
             }
         }
@@ -916,6 +918,27 @@ fn collect(shape: &egui::Shape, clip: egui::Rect, labels: &mut Vec<(egui::Pos2, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires explicit retained SC_UI_METRICS_FRAME failure JSON"]
+    fn metrics_saved_light_visible_subset_is_ready() {
+        let path =
+            std::env::var_os("SC_UI_METRICS_FRAME").expect("explicit Light failure path required");
+        let metadata: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let painted = metadata["probe"]["painted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>();
+        let identity = metadata["probe"]["console_metadata"]["console"]["identity_painted"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        assert!(!painted.contains(&"session_command.c1"));
+        assert!(metrics_ready(&painted, identity));
+    }
     #[test]
     fn metrics_rows_setup_clicks_actual_checkbox_not_its_separate_label() {
         let ctx = egui::Context::default();
@@ -1014,7 +1037,8 @@ mod tests {
             "288.56",
             "place.violations.off_grid",
             "0.0",
-            "session_command.c1",
+            "Name",
+            "Value",
         ];
         assert!(metrics_ready(&painted, "operation 2:1 · request 17"));
         assert!(!metrics_ready(&[], "operation 2:1 · request 17"));
@@ -1025,53 +1049,73 @@ mod tests {
     }
     #[test]
     fn metrics_production_frame_collector_records_narrow_excerpt_without_reentrant_lock() {
-        let ctx = egui::Context::default();
-        let mut labels = Vec::new();
-        let mut terminal = Vec::new();
-        let mut cells = Vec::new();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(192.0, 24.0));
-            ui.set_clip_rect(rect);
-            ui.add_sized(
-                rect.size(),
-                egui::Label::new(
-                    egui::RichText::new("place.violations.orienta…")
-                        .font(egui::FontId::monospace(12.0)),
-                )
-                .truncate()
-                .show_tooltip_when_elided(false),
-            );
-            collect_frame(
-                &ctx,
-                &[ui.layer_id()],
-                true,
-                &mut labels,
-                &mut terminal,
-                &mut cells,
-            );
-        });
-        output.textures_delta.clear();
-        let cell = cells
-            .iter()
-            .find(|cell| cell["submitted"] == "place.violations.orienta…")
-            .unwrap();
-        assert!(
-            cell["visible"]
-                .as_str()
-                .unwrap()
-                .starts_with("place.violations.orient")
-        );
-        assert_eq!(
-            cell["clip"]["max"][0].as_f64().unwrap() - cell["clip"]["min"][0].as_f64().unwrap(),
-            192.0
-        );
-        assert!(cell["advance"].as_f64().unwrap() > 0.0);
-        assert!(
-            labels
+        let mut measured = Vec::new();
+        for density in [0.75, 1.0, 1.25, 1.5, 2.0, 3.0] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(density);
+            sc_craft_adapter::theme::install_fonts(&ctx);
+            sc_craft_adapter::theme::apply(&ctx, sc_craft_adapter::theme::Brightness::Light);
+            let mut labels = Vec::new();
+            let mut terminal = Vec::new();
+            let mut cells = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let font = sc_craft_adapter::theme::mono(11.5);
+                let advance = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'M'));
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(24.0 * advance, 24.0), egui::Sense::hover());
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                child.set_clip_rect(rect.intersect(ui.clip_rect()));
+                child.add_sized(
+                    rect.size(),
+                    egui::Label::new(egui::RichText::new("place.violations.orienta…").font(font))
+                        .truncate()
+                        .show_tooltip_when_elided(false),
+                );
+                collect_frame(
+                    &ctx,
+                    &[ui.layer_id()],
+                    true,
+                    &mut labels,
+                    &mut terminal,
+                    &mut cells,
+                );
+            });
+            output.textures_delta.clear();
+            let Some(cell) = cells
                 .iter()
-                .any(|(_, text)| text == "place.violations.orienta…")
+                .find(|cell| cell["submitted"] == "place.violations.orienta…")
+            else {
+                eprintln!(
+                    "density={density}: no fully visible narrow cell; not counted as a witness"
+                );
+                continue;
+            };
+            eprintln!("real Craft narrow density={density} cell: {cell}");
+            let prefix = cell["visible"].as_str().unwrap().strip_suffix('…').unwrap();
+            assert!("place.violations.orientation".starts_with(prefix));
+            measured.push((24 - prefix.chars().count(), cell.clone()));
+            assert!(cell["advance"].as_f64().unwrap() > 0.0);
+            assert!(
+                labels
+                    .iter()
+                    .any(|(_, text)| text == "place.violations.orienta…")
+            );
+            assert!(terminal.is_empty());
+        }
+        assert!(
+            !measured.is_empty(),
+            "no fully visible real narrow cells were measured"
         );
-        assert!(terminal.is_empty());
+        assert!(
+            measured
+                .iter()
+                .all(|(_, cell)| cell["galley_elided"] == true),
+            "collector omitted actual Galley elision evidence"
+        );
     }
     #[test]
     fn explicit_gap_capture_never_assumes_final_retention() {

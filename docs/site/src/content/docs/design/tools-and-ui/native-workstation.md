@@ -749,7 +749,11 @@ objects, 26 nets and eight metric rows with zero violations. It checks the
 visible table title, operation and request, outcome, retained and omitted
 counts, both short HPWL tokens and visible zero rows. Long names are checked as
 bounded excerpts at their actual cell widths; complete names are checked in the
-raw report. Complete Console galley source is labelled separately from fully
+raw report. Painted rows are scoped to the actual Name and Value columns and row
+bands below their headers. Only visible columns are required; Step, sequence and
+iteration remain exact raw-report checks when their cells are off-screen.
+Drawn elision uses the actual galley's truncation flag, source prefix and clip
+bounds. Complete Console galley source is labelled separately from fully
 visible text. The helper uses the real dock divider to provide vertical room,
 then hides Placement rows through its actual checkbox and waits for the fresh
 settled viewport before freezing the scenario's baseline. The recorded native
