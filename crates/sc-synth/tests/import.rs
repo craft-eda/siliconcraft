@@ -24,7 +24,7 @@ use sc_synth::codes::{
     CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
     SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529,
 };
-use sc_synth::{MapOpts, check_netlist, import, map_design};
+use sc_synth::{MapOpts, check_netlist, check_netlist_with, import, map_design};
 
 mod common;
 
@@ -1329,6 +1329,128 @@ fn an_output_the_solver_cannot_decide_is_syn0529() {
         "{}",
         errs[0].message
     );
+}
+
+/// `y = a ^ b ^ c`, and 600 outputs `o[k] = a & i[k]`: input `a` has more fanouts than local
+/// matching follows from a cut point (`sc_check::local::MAX_EDGES`).
+fn wide_fanout() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = input(&mut ir, m, "a", 0);
+    let b = input(&mut ir, m, "b", 0);
+    let c = input(&mut ir, m, "c", 0);
+    let i: Vec<Lit> = (0..600).map(|k| input(&mut ir, m, "i", k)).collect();
+    for (k, &i) in (0..).zip(&i) {
+        let o = ir.and(m, a, i, None).unwrap();
+        ir.add_output(m, "o", k, o).unwrap();
+    }
+    let ab = ir.xor(m, a, b, None).unwrap();
+    let y = ir.xor(m, ab, c, None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    ir
+}
+
+#[test]
+fn the_cover_hints_decide_what_the_budget_leaves_open() {
+    // No conflict is allowed, with the reduction, local matching and the member search of
+    // `synth.map`: local matching gives up on the fanouts of `a`, so the outputs stay open.
+    // With the literal table of the mapping as hints, each cell output is asked first against
+    // the literal it was written for, over cell inputs already merged, and proved by its
+    // truth table.
+    let ir = wide_fanout();
+    let mut db = new_db();
+    let mut t = db.begin();
+    let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    let tight = CheckOpts {
+        budget: Budget::conflicts(0),
+        members: sc_check::MEMBER_TRIES,
+        local: true,
+        ..opts()
+    };
+    let none = |_, _| {};
+    let errs = failed(
+        check_netlist_with(&ir, &snap.design, None, &tight, &Job::default(), &none),
+        "an undecided output passed without hints",
+    );
+    assert_eq!(*errs[0].code(), SYN0529, "{errs:?}");
+    check_netlist_with(
+        &ir,
+        &snap.design,
+        Some(&out.stats.lit_nets),
+        &tight,
+        &Job::default(),
+        &none,
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+#[test]
+fn a_wrong_cover_table_never_passes_a_wrong_netlist() {
+    // A rotated table (each net hinted with the literal of the next net) on the right
+    // netlist: the hints are refuted and the netlist is still proved equal. Then one gate
+    // gets another master: its own entry of the true table is now a wrong hint, and with
+    // either table the check still finds the difference (`CHK0001`).
+    let ir = counter();
+    let mut db = new_db();
+    let mut t = db.begin();
+    let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    let right = out.stats.lit_nets.clone();
+    let mut rotated = right.clone();
+    for m in &mut rotated.modules {
+        let lits: Vec<Lit> = m.nets.iter().map(|e| e.0).collect();
+        for (k, e) in m.nets.iter_mut().enumerate() {
+            e.0 = lits[(k + 1) % lits.len()];
+        }
+    }
+    let none = |_, _| {};
+    let snap = db.snapshot();
+    check_netlist_with(
+        &ir,
+        &snap.design,
+        Some(&rotated),
+        &opts(),
+        &Job::default(),
+        &none,
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let mut t = db.begin();
+    let d = t.design();
+    let target = (0..d.insts.len())
+        .find_map(|i| {
+            if !*d.insts.alive.get(i) {
+                return None;
+            }
+            let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+                return None;
+            };
+            let n = d.name(*d.insts.name.get(i));
+            (n.starts_with('g') && other(&libs().master(c).name).is_some())
+                .then(|| (sc_core::id::InstId::new(i), c))
+        })
+        .expect("a two-input gate");
+    let new = cell(other(&libs().master(target.1).name).unwrap());
+    t.set_master(target.0, MasterRef::LibCell(new)).unwrap();
+    let _ = t.commit("edit");
+    let snap = db.snapshot();
+    for table in [&right, &rotated] {
+        let errs = failed(
+            check_netlist_with(
+                &ir,
+                &snap.design,
+                Some(table),
+                &opts(),
+                &Job::default(),
+                &none,
+            ),
+            "a wrong netlist passed with hints",
+        );
+        assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
+    }
 }
 
 #[test]

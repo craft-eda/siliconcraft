@@ -263,3 +263,66 @@ fn find_in_first(
     }
     None
 }
+
+/// The most gates of the first circuit that [`table_equal`] follows from the hinted literal
+/// down to the cut. A cover cut of up to 6 leaves has a cone of a few dozen gates; the bound
+/// only limits the work of one call.
+pub const MAX_HINT_NODES: usize = 256;
+
+/// Whether node `n` of the second circuit equals literal `l` of the first, by their truth
+/// tables over the replaced points of the cone of `n` (the cut of [`local_match`]): `Some(true)`
+/// when the tables are equal, which proves `n` equal to `l` for every input because each cut
+/// point of the second circuit is proved equal to its point of the first; `Some(false)` when
+/// they differ, which proves nothing (the cut points can depend on each other); `None` when
+/// either cone does not close on at most [`MAX_LEAVES`] cut points within the bounds. `l`
+/// must not be replaced ([`Encoder::canon`] of its node is itself).
+#[must_use]
+pub fn table_equal((ira, irb): (&BitIr, &BitIr), enc: &Encoder, n: NodeId, l: Lit) -> Option<bool> {
+    let (leaves, want) = cut_table(irb, enc, n)?;
+    let have = first_table(ira, enc, &leaves, l)?;
+    Some(have == want)
+}
+
+/// The truth table of literal `l` of the first circuit over `leaves` (sorted nodes that are
+/// not replaced), following its cone through [`Encoder::canon`] down to the leaves, or `None`
+/// when the cone reads another point or has more than [`MAX_HINT_NODES`] gates.
+fn first_table(ira: &BitIr, enc: &Encoder, leaves: &[NodeId], l: Lit) -> Option<u64> {
+    let m = mask(leaves.len());
+    let mut tab: BTreeMap<NodeId, u64> =
+        leaves.iter().map(|&a| (a, leaf_table(leaves, a))).collect();
+    tab.insert(NodeId::new(0), 0);
+    let root = l.node();
+    let mut stack = vec![root];
+    let mut pushed = 0usize;
+    while let Some(&u) = stack.last() {
+        if tab.contains_key(&u) {
+            stack.pop();
+            continue;
+        }
+        if !is_gate(ira, u) {
+            return None;
+        }
+        let [x, y] = ira.fanins(u);
+        let (cx, cy) = (enc.canon(x.node()), enc.canon(y.node()));
+        if let (Some(&tx), Some(&ty)) = (tab.get(&cx.node()), tab.get(&cy.node())) {
+            let t = gate(
+                ira.node_kind(u),
+                edge(edge(tx, cx), x),
+                edge(edge(ty, cy), y),
+            );
+            tab.insert(u, t);
+            stack.pop();
+            continue;
+        }
+        for c in [cx.node(), cy.node()] {
+            if !tab.contains_key(&c) {
+                pushed += 1;
+                if pushed > MAX_HINT_NODES {
+                    return None;
+                }
+                stack.push(c);
+            }
+        }
+    }
+    Some(edge(*tab.get(&root)?, l) & m)
+}

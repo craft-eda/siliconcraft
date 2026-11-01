@@ -36,7 +36,9 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, BitPortDir, CellKind, DffSpec, Lit, NodeId, SetReset};
-use sc_check::{CHK0001, CHK0002, CHK0101, CheckOpts, Cut, CutPoint, SeqPin, check_comb, comb_cut};
+use sc_check::{
+    CHK0001, CHK0002, CHK0101, CheckOpts, Cut, CutPoint, Hint, SeqPin, check_comb_hinted, comb_cut,
+};
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Function, Master, PinDirection, PinUse, SeqKind};
@@ -51,6 +53,7 @@ use crate::codes::{
     SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533,
 };
 use crate::matchlib::{SeqCell, comb_function, comb_pins, q_pin_of};
+use crate::timing::LitNets;
 
 type Res<T> = Result<T, Diagnostic>;
 
@@ -373,7 +376,14 @@ struct Imp<'a> {
     built: BTreeMap<u32, BModuleId>,
     active: BTreeSet<u32>,
     holders: Vec<(NodeId, Lit)>,
+    /// With `Some`, the literal of each net of each module that is not inlined, by Bit IR
+    /// module and net ([`NetLits`]).
+    nets: Option<NetLits>,
 }
+
+/// The literal of each net that the import read, by Bit IR module and net. A literal of a
+/// placeholder is dead after the import.
+type NetLits = BTreeMap<u32, BTreeMap<u32, Lit>>;
 
 /// Builds the Bit IR of the design below `top`.
 ///
@@ -396,7 +406,9 @@ pub fn import(
     top: ModuleId,
     flatten: bool,
 ) -> Result<(BitIr, BModuleId), Vec<Diagnostic>> {
-    import_one(d, top, flatten, None).map_err(|e| vec![e])
+    import_one(d, top, flatten, None, false)
+        .map(|(ir, m, _)| (ir, m))
+        .map_err(|e| vec![e])
 }
 
 fn import_one(
@@ -404,7 +416,8 @@ fn import_one(
     top: ModuleId,
     flatten: bool,
     hints: Option<&Hints>,
-) -> Res<(BitIr, BModuleId)> {
+    keep_nets: bool,
+) -> Res<(BitIr, BModuleId, NetLits)> {
     let Some(libs) = d.libs.as_deref() else {
         return Err(Diagnostic::new(
             SYN0507,
@@ -425,10 +438,11 @@ fn import_one(
         built: BTreeMap::new(),
         active: BTreeSet::new(),
         holders: Vec::new(),
+        nets: keep_nets.then(BTreeMap::new),
     };
     let bm = imp.module(top)?;
     imp.ir.resolve_placeholders(&imp.holders)?;
-    Ok((imp.ir, bm))
+    Ok((imp.ir, bm, imp.nets.unwrap_or_default()))
 }
 
 impl Imp<'_> {
@@ -943,6 +957,9 @@ impl Imp<'_> {
             }
         }
         self.active.remove(&dm.raw());
+        if !inline && let Some(nets) = self.nets.as_mut() {
+            nets.insert(bm.raw(), std::mem::take(&mut sc.known));
+        }
         Ok(inlined)
     }
 
@@ -1481,22 +1498,31 @@ pub fn check_netlist(
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<(), Vec<Diagnostic>> {
-    check_netlist_with(gold, design, opts, job, &|_, _| {})
+    check_netlist_with(gold, design, None, opts, job, &|_, _| {})
 }
 
 /// [`check_netlist`] that calls `progress(modules compared, modules)` before the first module
 /// and after each one, in order. The result does not depend on `progress`.
+///
+/// With `cover`, the literal table of the mapping that wrote the netlist
+/// (`NetlistStats::lit_nets`), each net of the netlist that the table names is a hint to the
+/// check (`sc_check::check_comb_hinted`): the literal the import read for the net is asked
+/// first against the literal of `gold` that the mapper wrote the net for. The hints only
+/// choose what is asked first; every merge is still proved, so a wrong table costs time and
+/// never changes a verdict to `Equal`. Literals of nodes that `gold` does not have (logic the
+/// mapper added for registers) are left out.
 ///
 /// # Errors
 /// The errors of [`check_netlist`].
 pub fn check_netlist_with(
     gold: &BitIr,
     design: &Design,
+    cover: Option<&LitNets>,
     opts: &CheckOpts,
     job: &Job,
     progress: &dyn Fn(u64, u64),
 ) -> Result<(), Vec<Diagnostic>> {
-    compare_netlist(gold, design, opts, job, Pass::Map, progress).map(|_| ())
+    compare_netlist(gold, design, (opts, cover), job, Pass::Map, progress).map(|_| ())
 }
 
 /// The command that asks for the comparison. It names the pass in a message and decides what
@@ -1696,6 +1722,29 @@ struct Side<'a> {
     libs: &'a LibSet,
     opts: &'a CheckOpts,
     job: &'a Job,
+    /// The literal table of the mapping, for the hints.
+    cover: Option<&'a LitNets>,
+    /// The nodes of `gold` before the comparison changed its copy: a hint names one of them.
+    base: u32,
+    /// The literal of each net that the import read.
+    nets: &'a NetLits,
+}
+
+/// The hints of module `gm` of the Bit IR against module `im` of the import: for each net that
+/// the literal table of the mapping names for a node of the Bit IR before the comparison, its
+/// literal there and the literal that the import read for the net, in the order of the table.
+fn hints_of(ctx: &Side<'_>, gm: BModuleId, im: BModuleId) -> Vec<Hint> {
+    let (Some(mn), Some(known)) = (
+        ctx.cover.and_then(|c| c.module(gm)),
+        ctx.nets.get(&im.raw()),
+    ) else {
+        return Vec::new();
+    };
+    mn.nets
+        .iter()
+        .filter(|(l, _)| l.node().raw() < ctx.base)
+        .filter_map(|&(a, net)| known.get(&net.raw()).map(|&b| Hint { a, b }))
+        .collect()
 }
 
 /// Compares module `gm` of `gold` with its partner `im` in the netlist (none: `CHK0101`).
@@ -1735,11 +1784,12 @@ fn compare_module(
     })?;
     done.modules += 1;
     done.outputs += pairs.outputs.len() as u64;
-    let rep = check_comb(
+    let hints = hints_of(ctx, gm, im);
+    let rep = check_comb_hinted(
         (gold, gm),
         (imp, im),
         &pairs,
-        ctx.opts,
+        (ctx.opts, &hints),
         &mut BatSolver::new(),
         ctx.job,
     )
@@ -1762,7 +1812,7 @@ fn compare_module(
 pub(crate) fn compare_netlist(
     gold: &BitIr,
     design: &Design,
-    opts: &CheckOpts,
+    (opts, cover): (&CheckOpts, Option<&LitNets>),
     job: &Job,
     pass: Pass,
     progress: &dyn Fn(u64, u64),
@@ -1787,7 +1837,9 @@ pub(crate) fn compare_netlist(
         )]);
     };
     let hints = Hints::new(gold);
-    let (mut imp, imp_top) = import_one(design, top, false, Some(&hints)).map_err(|e| vec![e])?;
+    let (mut imp, imp_top, nets) =
+        import_one(design, top, false, Some(&hints), cover.is_some()).map_err(|e| vec![e])?;
+    let base = gold.node_count();
     let Some(libs) = design.libs.as_deref() else {
         return Err(vec![Diagnostic::new(
             SYN0507,
@@ -1845,6 +1897,9 @@ pub(crate) fn compare_netlist(
             libs,
             opts,
             job,
+            cover,
+            base,
+            nets: &nets,
         };
         match compare_module(
             &mut ctx,

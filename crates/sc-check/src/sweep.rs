@@ -48,7 +48,7 @@ use crate::cnf::{Encoder, Side};
 use crate::codes::{CHK0001, CHK0002, CHK0003};
 use crate::cut::{Cut, CutPoint, Pairs, SeqPin};
 use crate::index::LocalIndex;
-use crate::local::{Fanouts, local_match};
+use crate::local::{Fanouts, local_match, table_equal};
 use crate::patterns::{Patterns, patterns};
 use crate::sim::{Values, check_cut, simulate, simulate_in};
 
@@ -581,9 +581,57 @@ pub fn check_comb_stop(
     solver: &mut dyn SatSolver,
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
+    run(a, b, pairs, (opts, stop, &[]), solver, job)
+}
+
+/// A candidate pair that the caller knows of: literal `b` of the second circuit is expected to
+/// equal literal `a` of the first. A hint is only a question to ask first; the check merges
+/// the two only when it proves them equal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hint {
+    /// The literal of the first circuit.
+    pub a: Lit,
+    /// The literal of the second circuit.
+    pub b: Lit,
+}
+
+/// [`check_comb`] that asks the candidate pairs of `hints` first. In the sweep, a gate of the
+/// second circuit with hints is asked against each of its hinted literals, in the order of
+/// the list, before its class: a hint that simulation refutes is passed; one whose truth
+/// table over the merged points of its cone equals the table of the gate
+/// ([`crate::local::table_equal`]) is merged without SAT; otherwise the solver is asked
+/// within the budget of a call, and a proved pair is merged. A hint that is not proved
+/// leaves the gate to the class search. Every merge is proved, so a wrong hint costs only
+/// its query: the verdicts are those of [`check_comb`] up to the budget (a hint can decide
+/// an output that the budget leaves `Undecided` without it). A hint whose literals are not
+/// nodes of the two modules, or whose second literal is not a gate, is passed. The second
+/// check of [`CheckOpts::local`] does not use the hints.
+///
+/// # Errors
+/// As [`check_comb`].
+pub fn check_comb_hinted(
+    a: (&BitIr, BModuleId),
+    b: (&BitIr, BModuleId),
+    pairs: &Pairs,
+    (opts, hints): (&CheckOpts, &[Hint]),
+    solver: &mut dyn SatSolver,
+    job: &Job,
+) -> Result<CheckReport, Diagnostic> {
+    run(a, b, pairs, (opts, Stop::NEVER, hints), solver, job)
+}
+
+/// [`check_comb_stop`] with hints ([`check_comb_hinted`]).
+fn run(
+    a: (&BitIr, BModuleId),
+    b: (&BitIr, BModuleId),
+    pairs: &Pairs,
+    (opts, stop, hints): (&CheckOpts, Stop, &[Hint]),
+    solver: &mut dyn SatSolver,
+    job: &Job,
+) -> Result<CheckReport, Diagnostic> {
     // The escalation allowance of the module, shared by both checks.
     let mut left = opts.escalation;
-    let mut report = check_once(a, b, pairs, (opts, stop), &mut left, solver, job)?;
+    let mut report = check_once(a, b, pairs, (opts, stop, hints), &mut left, solver, job)?;
     if report.stopped || !opts.local || report.outputs.iter().all(|o| o.1 != OutStatus::Undecided) {
         return Ok(report);
     }
@@ -592,7 +640,7 @@ pub fn check_comb_stop(
         members: 1,
         ..*opts
     };
-    let again = check_once(a, b, pairs, (&plain, stop), &mut left, solver, job)?;
+    let again = check_once(a, b, pairs, (&plain, stop, &[]), &mut left, solver, job)?;
     take_second(&mut report, again);
     Ok(report)
 }
@@ -621,7 +669,7 @@ fn check_once(
     a: (&BitIr, BModuleId),
     b: (&BitIr, BModuleId),
     pairs: &Pairs,
-    (opts, stop): (&CheckOpts, Stop),
+    (opts, stop, hints): (&CheckOpts, Stop, &[Hint]),
     left: &mut u64,
     solver: &mut dyn SatSolver,
     job: &Job,
@@ -685,10 +733,13 @@ fn check_once(
     let sweep_span = tracing::info_span!(
         "check_sweep",
         sweep_nodes = tb.len(),
-        sat_calls = tracing::field::Empty
+        sat_calls = tracing::field::Empty,
+        hinted = tracing::field::Empty
     )
     .entered();
     let mut sat_calls = 0u32;
+    let mut hinted = 0u32;
+    let hint_table = HintTable::new(hints, &ix_a, &ix_b, irb);
     let mut cex: Vec<Vec<bool>> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     let mut merged = 0u32;
@@ -717,6 +768,25 @@ fn check_once(
                 classes.refine(&wa, &wb, &ta, &tb[k..]);
             }
             cex.clear();
+        }
+        if ix_b.get(n).is_some_and(|i| mark_b[i]) && !hint_table.rows.is_empty() {
+            let mut ask = Ask {
+                miter: &mut miter,
+                solver: &mut *solver,
+                sim: (&va, &vb, &pats),
+                pairs,
+                budget: opts.budget,
+                job,
+            };
+            let h = ask_hints(&mut ask, hint_table.of(n), n)?;
+            sat_calls += h.calls;
+            exhausted |= h.exhausted;
+            cex.extend(h.cex);
+            if h.merged {
+                merged += 1;
+                hinted += 1;
+                continue;
+            }
         }
         let (c, flip) = classes.of_b(n);
         if c == NONE {
@@ -770,6 +840,7 @@ fn check_once(
     }
 
     sweep_span.record("sat_calls", sat_calls);
+    sweep_span.record("hinted", hinted);
     drop(sweep_span);
     let out_span = tracing::info_span!(
         "check_outputs",
@@ -1142,6 +1213,13 @@ fn merge_local(
     let Some(l) = local_match(miter.irs, &miter.enc, fanouts, n) else {
         return false;
     };
+    merge_proved(miter, solver, n, l);
+    true
+}
+
+/// Replaces node `n` of the second circuit by `l` of the first, which a truth table proved
+/// equal to it, and ties the variable of `n` to it when a loaded cone reads it.
+fn merge_proved(miter: &mut Miter<'_>, solver: &mut dyn SatSolver, n: NodeId, l: Lit) {
     if let Some(y) = miter.enc.var(Side::B, n) {
         // Cones already loaded read the variable of `n`: tie it to its partner.
         let x = miter.lit(solver, Side::A, l);
@@ -1151,7 +1229,123 @@ fn merge_local(
     } else {
         miter.enc.replace(n, l);
     }
-    true
+}
+
+/// The hints of a check by node of the second circuit: per entry the local number of the
+/// node, and the literal of the first circuit that the node (not complemented) should equal,
+/// sorted by the node and in the order of the list for one node.
+struct HintTable {
+    ix_b: Arc<LocalIndex>,
+    rows: Vec<(usize, Lit)>,
+}
+
+impl HintTable {
+    /// The hints whose literals are nodes of the two modules and whose second literal is a
+    /// gate.
+    fn new(hints: &[Hint], ix_a: &LocalIndex, ix_b: &Arc<LocalIndex>, irb: &BitIr) -> HintTable {
+        let mut rows: Vec<(usize, Lit)> = hints
+            .iter()
+            .filter(|h| ix_a.get(h.a.node()).is_some())
+            .filter_map(|h| {
+                let k = ix_b.get(h.b.node())?;
+                is_gate(irb, h.b.node())
+                    .then_some((k, if h.b.is_compl() { h.a.not() } else { h.a }))
+            })
+            .collect();
+        // Stable: the hints of one node keep the order of the list.
+        rows.sort_by_key(|e| e.0);
+        HintTable {
+            ix_b: Arc::clone(ix_b),
+            rows,
+        }
+    }
+
+    /// The hinted literals of node `n` of the second circuit.
+    fn of(&self, n: NodeId) -> &[(usize, Lit)] {
+        let Some(k) = self.ix_b.get(n) else {
+            return &[];
+        };
+        let lo = self.rows.partition_point(|e| e.0 < k);
+        let hi = self.rows.partition_point(|e| e.0 <= k);
+        &self.rows[lo..hi]
+    }
+}
+
+/// What asking the hints of one node needs.
+struct Ask<'a, 'b> {
+    miter: &'a mut Miter<'b>,
+    solver: &'a mut dyn SatSolver,
+    sim: Sim<'a>,
+    pairs: &'a Pairs,
+    budget: Budget,
+    job: &'a Job,
+}
+
+/// What asking the hints of one node gave.
+#[derive(Default)]
+struct Asked {
+    /// Whether a hint was proved and the node merged.
+    merged: bool,
+    /// The solver calls.
+    calls: u32,
+    /// Whether a call used its budget without an answer.
+    exhausted: bool,
+    /// The counterexamples of the refuted hints.
+    cex: Vec<Vec<bool>>,
+}
+
+/// Asks the hinted literals of node `n` of the second circuit in turn until one is proved
+/// equal and merged: simulation first (a difference refutes the hint), then the truth tables
+/// over the merged points ([`table_equal`]; equal tables prove the pair, different ones
+/// leave it to the class search), then the solver within the budget of a call when no table
+/// is at hand.
+fn ask_hints(
+    ask: &mut Ask<'_, '_>,
+    hints: &[(usize, Lit)],
+    n: NodeId,
+) -> Result<Asked, Diagnostic> {
+    let mut out = Asked::default();
+    let (va, vb, pats) = ask.sim;
+    for &(_, l) in hints {
+        // The node of the first circuit that `l` stands for after the reduction.
+        let c = ask.miter.enc.canon(l.node());
+        let target = if l.is_compl() { c.not() } else { c };
+        if first_difference(va, vb, l, Lit::new(n, false), pats.words()).is_some() {
+            continue;
+        }
+        match table_equal(ask.miter.irs, &ask.miter.enc, n, target) {
+            Some(true) => {
+                merge_proved(ask.miter, ask.solver, n, target);
+                out.merged = true;
+                return Ok(out);
+            }
+            Some(false) => continue,
+            None => {}
+        }
+        ask.miter.restart_if_due(ask.solver);
+        let x = ask.miter.lit(ask.solver, Side::A, target);
+        let y = ask.miter.lit(ask.solver, Side::B, Lit::new(n, false));
+        if x != y {
+            out.calls += 1;
+            ask.miter.calls += 1;
+            match can_differ(ask.solver, x, y, ask.budget, ask.job)? {
+                SatResult::Unsat(_) => merge(ask.solver, x, y),
+                SatResult::Sat(model) => {
+                    out.cex.push(ask.miter.witness(ask.pairs, &model));
+                    continue;
+                }
+                SatResult::Exhausted => {
+                    out.exhausted = true;
+                    continue;
+                }
+            }
+        }
+        ask.miter.enc.replace(n, target);
+        ask.miter.enc.alias(n, x);
+        out.merged = true;
+        return Ok(out);
+    }
+    Ok(out)
 }
 
 /// Asks an open candidate pair again within `budget`, and merges it when it is proved.

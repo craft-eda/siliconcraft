@@ -75,6 +75,31 @@ fn design() -> BitIr {
     ir
 }
 
+/// [`design`] with an enable on the register: the check folds the enable into the data pin on
+/// both sides, and those multiplexers are not cells of the mapping, so no hint of the cover
+/// decides them.
+fn design_with_enable() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let en = ir.add_input(m, "en", 0).unwrap();
+    let and = ir.and(m, a, b, None).unwrap();
+    let xor = ir.xor(m, a, b, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: and,
+        en: Some(en),
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "q", None).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir.add_output(m, "o", 0, xor).unwrap();
+    ir
+}
+
 fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
@@ -149,7 +174,8 @@ fn maps_commits_and_undoes() {
 
 #[test]
 fn the_escalation_decides_what_the_first_budget_leaves_open() {
-    // A budget of 0 decides no output of the read-back check (local matching off); without
+    // A budget of 0 leaves the folded data pin of the register open in the read-back check
+    // (local matching off; the hints of the cover decide the cells, not the fold); without
     // escalation that is `SYN0529` and nothing is committed, with it the rounds decide every
     // output.
     let reg = registry();
@@ -161,7 +187,7 @@ fn the_escalation_decides_what_the_first_budget_leaves_open() {
             .knobs
             .insert("check.local_match".into(), KnobValue::Bool(false));
     };
-    let mut c = ctx(&reg, true, Some(design()));
+    let mut c = ctx(&reg, true, Some(design_with_enable()));
     budget(&mut c);
     c.env
         .knobs
@@ -177,13 +203,13 @@ fn the_escalation_decides_what_the_first_budget_leaves_open() {
     );
     assert_eq!(c.db.snapshot().epoch, before);
     assert_eq!(live_modules(&c), 0);
-    let mut c = ctx(&reg, true, Some(design()));
+    let mut c = ctx(&reg, true, Some(design_with_enable()));
     budget(&mut c);
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["modules"], 1);
     assert_eq!(live_modules(&c), 1);
     // Without escalation, local matching (on by default) decides every output alone.
-    let mut c = ctx(&reg, true, Some(design()));
+    let mut c = ctx(&reg, true, Some(design_with_enable()));
     c.env
         .knobs
         .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));

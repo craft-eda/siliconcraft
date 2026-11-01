@@ -83,7 +83,14 @@ pub fn check_golden_with(
             carriers: None,
         },
     )?;
-    let c = compare_netlist(&lowered.bit, design, opts, job, Pass::Check, progress)?;
+    let c = compare_netlist(
+        &lowered.bit,
+        design,
+        (opts, None),
+        job,
+        Pass::Check,
+        progress,
+    )?;
     Ok(Checked {
         modules: c.modules,
         registers: c.registers,

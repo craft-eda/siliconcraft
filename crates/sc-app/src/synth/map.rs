@@ -245,9 +245,16 @@ command = "synth.map"
                 drop(t);
                 return Err(e);
             }
-            if let Err(diags) = check_netlist_with(bit, t.design(), &opts, &ctx.env.job, &|d, n| {
-                ctx.env.live.progress(d, n);
-            }) {
+            if let Err(diags) = check_netlist_with(
+                bit,
+                t.design(),
+                Some(&mapped.stats.lit_nets),
+                &opts,
+                &ctx.env.job,
+                &|d, n| {
+                    ctx.env.live.progress(d, n);
+                },
+            ) {
                 drop(t);
                 // The notes of the mapping (`SYN0513`) are not lost with the netlist.
                 for note in mapped.notes {
