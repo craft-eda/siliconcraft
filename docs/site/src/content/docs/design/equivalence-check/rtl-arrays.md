@@ -19,9 +19,11 @@ description: How the equivalence check maps unpacked arrays, array ports, regist
 
 ## Cost
 
-`N` is the number of elements and `W` the width of one. A constant read is one slice. A read with a computed index is one dynamic slice of `O(N * W)` bits. A write with a computed index is one select for each element, `index == k ? new : old`, which is five nodes of at most `W` bits for each element and one concatenation: `O(N)` nodes and `O(N * W)` bits. It is never a select for each bit of the array, and the number of nodes does not depend on `W`. A packed array of rows costs the same. Naming the element ports and registers is `O(N)`.
+`N` is the number of elements and `W` the width of one. A constant read is one slice. A read with a computed index of rows wider than one bit is one select over the rows, `index == k ? row k : ...`, with all x (0 for a two-state array) for no match: four nodes for each row, so `O(N)` nodes and `O(N * W)` bits. Blasted with the four-state rules the gates are `O(N * W)`; a dynamic slice would be `O(N * W * W)`. An index with an x bit selects no row for sure, so the select ends in the value for no match and the read is x in every bit. The select also serves a packed array of rows. A write with a computed index is one select for each element, `index == k ? new : old`, which is five nodes of at most `W` bits for each element and one concatenation: `O(N)` nodes and `O(N * W)` bits. It is never a select for each bit of the array, and the number of nodes does not depend on `W`. A packed array of rows costs the same. Naming the element ports and registers is `O(N)`.
 
 Measured on `array_scale_d8`, `array_scale_d16` and `array_scale_d32` (a write through a computed index into an unpacked array and into a packed array of rows, with the initialising loops): 212, 412 and 812 nodes for 8, 16 and 32 rows. `tests/map_array.rs` requires a ratio between 1.7 and 2.3 for each doubling, at most 26 nodes per row, and no growth with the row width (16 rows of 8 bits and of 32 bits).
+
+Measured on `array_rscale_d8`, `d16` and `d32` (a read through a computed index of an unpacked array and of a packed array of rows of 8 bits): 69, 133 and 261 nodes, and 2160, 4592 and 9552 AND gates for 8, 16 and 32 rows; 16 rows of 32 bits are 17120 gates. `tests/map_array.rs` requires a ratio between 1.7 and 2.3 per doubling for nodes (2.5 for gates), at most 10 nodes per row, the same nodes for 8-bit and 32-bit rows, and at most 5 times the gates for 4 times the width.
 
 ## Fixtures
 

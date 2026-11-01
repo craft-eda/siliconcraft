@@ -37,8 +37,10 @@
 //! - `foreach` over an unpacked array is unrolled by the loop rules.
 //!
 //! Costs. `N` is the number of elements and `W` the width of one. A constant read is one slice,
-//! `O(W)` bits. A read through a computed index is one dynamic slice, `O(N * W)` bits and one
-//! node (a two-state array also copies the array, `O(N * W)`). A write through a computed index
+//! `O(W)` bits. A read through a computed index of rows wider than one bit is one select over
+//! the rows ([`select_read`]), `index == k ? row k : ...`: four nodes for each row, so `O(N)` nodes
+//! and `O(N * W)` bits, which blast to `O(N * W)` gates (a dynamic slice blasts to `O(N * W * W)`).
+//! An index with an x bit reads all x and one outside the array reads x (0 for a two-state array). A write through a computed index
 //! is one select for each element, `index == k ? new : old`: one constant, one comparison, two
 //! slices and one mux, five nodes of at most `W` bits for each element and one concatenation of
 //! the `N` results, so `O(N)` nodes and `O(N * W)` bits; there is no select for each bit of the
@@ -51,12 +53,13 @@
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::ir::{Bit4, Bits4, DeclName, NamePiece, Selector};
+use sc_equiv_model::ir::{Bit4, Bits4, DeclName, NamePiece, Op, SelectForm, Selector, SigId};
 
 use crate::ast::{Node, NodeId};
+use crate::codes::EQV0119;
 use crate::codes::{EQV0107, EQV0133};
 use crate::map::constant::{Target, parse_int};
-use crate::map::expr::{ExprCtx, TypeInfo, parse_range};
+use crate::map::expr::{ExprCtx, TypeInfo, index_const, parse_range};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -297,4 +300,93 @@ fn split_top(s: &str) -> Option<Vec<&str>> {
     }
     parts.push(&s[start..]);
     Some(parts)
+}
+
+/// The rows of an array or packed array of rows that a read selects from.
+#[derive(Clone, Copy, Debug)]
+pub struct Rows {
+    /// The declared left bound.
+    pub left: i64,
+    /// The declared right bound.
+    pub right: i64,
+    /// The width of one row, above 1.
+    pub elem: u32,
+    /// Whether the rows have x and z values.
+    pub four_state: bool,
+}
+
+/// A read of one row through an index that is not a constant: one select over the rows,
+/// `index == k ? row k : (rows after it)`, with the value of an index outside the array (x, 0 for
+/// two-state rows) at the end. An index with an x bit reads x in every bit (IEEE 1800-2023
+/// 11.5.1, p. 295). No separate guard is needed: with an x bit in the index no comparison is 1,
+/// so the select ends in the value for no match, all x, and the merge of any row with all x is x
+/// in every bit. A two-state array needs a provably defined index (`EQV0119`).
+///
+/// Cost: for `N` rows of `W` bits, four nodes for each row (a slice, a constant, a comparison and
+/// a mux): `O(N)` nodes, `O(N * W)` bits, which blast to `O(N * W + N * log
+/// N)` gates; the dynamic slice it replaces blasts to `O(W * N * W)` gates.
+///
+/// # Errors
+///
+/// `EQV0119` for an index that may be x on a two-state array, and the errors of the signal builders.
+pub fn select_read(
+    ctx: &mut ExprCtx<'_>,
+    at: &Node,
+    value: SigId,
+    rows: &Rows,
+    idx: SigId,
+    idx_signed: bool,
+) -> R<SigId> {
+    let defined = ctx.is_defined(idx);
+    if !rows.four_state && !defined {
+        return Err(vec![Diagnostic::new(
+            EQV0119,
+            format!(
+                "a two-state value is selected with an index that may be x at {}",
+                at.span.map_or_else(String::new, |s| format!(
+                    "line {} column {}",
+                    s.line, s.column
+                ))
+            ),
+        )]);
+    }
+    let fill = if rows.four_state { Bit4::X } else { Bit4::Zero };
+    let iw = ctx.width(idx);
+    let count = (i128::from(rows.left) - i128::from(rows.right)).unsigned_abs() + 1;
+    let mut out = ctx.constant(Bits4::repeat(fill, rows.elem))?;
+    // From the last row to the first, so that the first row is the outermost select.
+    for pos in (0..count).rev() {
+        let index = if rows.left >= rows.right {
+            i128::from(rows.right) + i128::try_from(pos).unwrap_or(0)
+        } else {
+            i128::from(rows.right) - i128::try_from(pos).unwrap_or(0)
+        };
+        let Some(bits) = index_const(index, iw, idx_signed) else {
+            continue;
+        };
+        let lo = u32::try_from(pos * u128::from(rows.elem)).map_err(|_| {
+            vec![Diagnostic::new(
+                crate::codes::EQV0135,
+                "an array is wider than the mapping builds",
+            )]
+        })?;
+        let row = ctx.emit(
+            Op::Slice {
+                lo,
+                width: rows.elem,
+            },
+            &[value],
+            rows.elem,
+        )?;
+        let key = ctx.constant(bits)?;
+        let hit = ctx.emit(Op::Eq, &[idx, key], 1)?;
+        out = ctx.emit(
+            Op::Mux {
+                form: SelectForm::Cond,
+            },
+            &[hit, row, out],
+            rows.elem,
+        )?;
+    }
+    Ok(out)
 }

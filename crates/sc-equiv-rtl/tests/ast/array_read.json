@@ -301,16 +301,45 @@
 "lifetime": "Static"
 },
 {
-"name": "mem",
-"kind": "Variable",
+"name": "full4",
+"kind": "Port",
 "source_file": "array_read.sv",
-"source_line": 13,
-"source_column": 15,
+"source_line": 12,
+"source_column": 24,
 "addr": 27,
 "type": {
 "name": "",
-"kind": "FixedSizeUnpackedArrayType",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"direction": "Out",
+"internalSymbol": "28 full4"
+},
+{
+"name": "full4",
+"kind": "Variable",
+"source_file": "array_read.sv",
+"source_line": 12,
+"source_column": 24,
 "addr": 28,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"lifetime": "Static"
+},
+{
+"name": "mem",
+"kind": "Variable",
+"source_file": "array_read.sv",
+"source_line": 14,
+"source_column": 15,
+"addr": 29,
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 30,
 "elementType": {
 "name": "",
 "kind": "PackedArrayType",
@@ -324,13 +353,13 @@
 "name": "tw",
 "kind": "Variable",
 "source_file": "array_read.sv",
-"source_line": 14,
+"source_line": 15,
 "source_column": 15,
-"addr": 29,
+"addr": 31,
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 30,
+"addr": 32,
 "elementType": {
 "name": "",
 "kind": "PackedArrayType",
@@ -339,85 +368,6 @@
 "range": "[0:2]"
 },
 "lifetime": "Static"
-},
-{
-"name": "",
-"kind": "ContinuousAssign",
-"source_file": "array_read.sv",
-"source_line": 15,
-"source_column": 10,
-"addr": 31,
-"assignment": {
-"source_file_start": "array_read.sv",
-"source_line_start": 15,
-"source_line_end": 15,
-"source_column_start": 10,
-"source_column_end": 20,
-"kind": "Assignment",
-"type": {
-"name": "",
-"kind": "PackedArrayType",
-"addr": 11
-},
-"left": {
-"source_file_start": "array_read.sv",
-"source_line_start": 15,
-"source_line_end": 15,
-"source_column_start": 10,
-"source_column_end": 16,
-"kind": "ElementSelect",
-"type": {
-"name": "",
-"kind": "PackedArrayType",
-"addr": 11
-},
-"value": {
-"source_file_start": "array_read.sv",
-"source_line_start": 15,
-"source_line_end": 15,
-"source_column_start": 10,
-"source_column_end": 13,
-"kind": "NamedValue",
-"type": {
-"name": "",
-"kind": "FixedSizeUnpackedArrayType",
-"addr": 28
-},
-"symbol": "27 mem"
-},
-"selector": {
-"source_file_start": "array_read.sv",
-"source_line_start": 15,
-"source_line_end": 15,
-"source_column_start": 14,
-"source_column_end": 15,
-"kind": "IntegerLiteral",
-"type": {
-"name": "int",
-"kind": "PredefinedIntegerType",
-"addr": 32,
-"isSigned": true
-},
-"value": "0",
-"constant": "0"
-}
-},
-"right": {
-"source_file_start": "array_read.sv",
-"source_line_start": 15,
-"source_line_end": 15,
-"source_column_start": 19,
-"source_column_end": 20,
-"kind": "NamedValue",
-"type": {
-"name": "",
-"kind": "PackedArrayType",
-"addr": 11
-},
-"symbol": "12 a"
-},
-"isNonBlocking": false
-}
 },
 {
 "name": "",
@@ -460,9 +410,9 @@
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 28
+"addr": 30
 },
-"symbol": "27 mem"
+"symbol": "29 mem"
 },
 "selector": {
 "source_file_start": "array_read.sv",
@@ -474,10 +424,11 @@
 "type": {
 "name": "int",
 "kind": "PredefinedIntegerType",
-"addr": 32
+"addr": 34,
+"isSigned": true
 },
-"value": "1",
-"constant": "1"
+"value": "0",
+"constant": "0"
 }
 },
 "right": {
@@ -492,7 +443,7 @@
 "kind": "PackedArrayType",
 "addr": 11
 },
-"symbol": "14 b"
+"symbol": "12 a"
 },
 "isNonBlocking": false
 }
@@ -503,7 +454,7 @@
 "source_file": "array_read.sv",
 "source_line": 17,
 "source_column": 10,
-"addr": 34,
+"addr": 35,
 "assignment": {
 "source_file_start": "array_read.sv",
 "source_line_start": 17,
@@ -538,9 +489,9 @@
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 28
+"addr": 30
 },
-"symbol": "27 mem"
+"symbol": "29 mem"
 },
 "selector": {
 "source_file_start": "array_read.sv",
@@ -552,7 +503,85 @@
 "type": {
 "name": "int",
 "kind": "PredefinedIntegerType",
-"addr": 32
+"addr": 34
+},
+"value": "1",
+"constant": "1"
+}
+},
+"right": {
+"source_file_start": "array_read.sv",
+"source_line_start": 17,
+"source_line_end": 17,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"symbol": "14 b"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "array_read.sv",
+"source_line": 18,
+"source_column": 10,
+"addr": 36,
+"assignment": {
+"source_file_start": "array_read.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 10,
+"source_column_end": 20,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"left": {
+"source_file_start": "array_read.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"value": {
+"source_file_start": "array_read.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 30
+},
+"symbol": "29 mem"
+},
+"selector": {
+"source_file_start": "array_read.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 34
 },
 "value": "2",
 "constant": "2"
@@ -560,8 +589,8 @@
 },
 "right": {
 "source_file_start": "array_read.sv",
-"source_line_start": 17,
-"source_line_end": 17,
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 19,
 "source_column_end": 20,
 "kind": "NamedValue",
@@ -579,13 +608,13 @@
 "name": "",
 "kind": "ContinuousAssign",
 "source_file": "array_read.sv",
-"source_line": 18,
+"source_line": 19,
 "source_column": 10,
-"addr": 35,
+"addr": 37,
 "assignment": {
 "source_file_start": "array_read.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_line_start": 19,
+"source_line_end": 19,
 "source_column_start": 10,
 "source_column_end": 19,
 "kind": "Assignment",
@@ -596,8 +625,8 @@
 },
 "left": {
 "source_file_start": "array_read.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_line_start": 19,
+"source_line_end": 19,
 "source_column_start": 10,
 "source_column_end": 15,
 "kind": "ElementSelect",
@@ -608,29 +637,29 @@
 },
 "value": {
 "source_file_start": "array_read.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_line_start": 19,
+"source_line_end": 19,
 "source_column_start": 10,
 "source_column_end": 12,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 30
+"addr": 32
 },
-"symbol": "29 tw"
+"symbol": "31 tw"
 },
 "selector": {
 "source_file_start": "array_read.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_line_start": 19,
+"source_line_end": 19,
 "source_column_start": 13,
 "source_column_end": 14,
 "kind": "IntegerLiteral",
 "type": {
 "name": "int",
 "kind": "PredefinedIntegerType",
-"addr": 32
+"addr": 34
 },
 "value": "0",
 "constant": "0"
@@ -638,8 +667,8 @@
 },
 "right": {
 "source_file_start": "array_read.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_line_start": 19,
+"source_line_end": 19,
 "source_column_start": 18,
 "source_column_end": 19,
 "kind": "Conversion",
@@ -651,8 +680,8 @@
 },
 "operand": {
 "source_file_start": "array_read.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_line_start": 19,
+"source_line_end": 19,
 "source_column_start": 18,
 "source_column_end": 19,
 "kind": "NamedValue",
@@ -671,13 +700,13 @@
 "name": "",
 "kind": "ContinuousAssign",
 "source_file": "array_read.sv",
-"source_line": 19,
+"source_line": 20,
 "source_column": 10,
-"addr": 36,
+"addr": 38,
 "assignment": {
 "source_file_start": "array_read.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_line_start": 20,
+"source_line_end": 20,
 "source_column_start": 10,
 "source_column_end": 19,
 "kind": "Assignment",
@@ -688,8 +717,8 @@
 },
 "left": {
 "source_file_start": "array_read.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_line_start": 20,
+"source_line_end": 20,
 "source_column_start": 10,
 "source_column_end": 15,
 "kind": "ElementSelect",
@@ -700,29 +729,29 @@
 },
 "value": {
 "source_file_start": "array_read.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_line_start": 20,
+"source_line_end": 20,
 "source_column_start": 10,
 "source_column_end": 12,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 30
+"addr": 32
 },
-"symbol": "29 tw"
+"symbol": "31 tw"
 },
 "selector": {
 "source_file_start": "array_read.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_line_start": 20,
+"source_line_end": 20,
 "source_column_start": 13,
 "source_column_end": 14,
 "kind": "IntegerLiteral",
 "type": {
 "name": "int",
 "kind": "PredefinedIntegerType",
-"addr": 32
+"addr": 34
 },
 "value": "1",
 "constant": "1"
@@ -730,8 +759,8 @@
 },
 "right": {
 "source_file_start": "array_read.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_line_start": 20,
+"source_line_end": 20,
 "source_column_start": 18,
 "source_column_end": 19,
 "kind": "Conversion",
@@ -743,8 +772,8 @@
 },
 "operand": {
 "source_file_start": "array_read.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_line_start": 20,
+"source_line_end": 20,
 "source_column_start": 18,
 "source_column_end": 19,
 "kind": "NamedValue",
@@ -763,13 +792,13 @@
 "name": "",
 "kind": "ContinuousAssign",
 "source_file": "array_read.sv",
-"source_line": 20,
+"source_line": 21,
 "source_column": 10,
-"addr": 37,
+"addr": 39,
 "assignment": {
 "source_file_start": "array_read.sv",
-"source_line_start": 20,
-"source_line_end": 20,
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 10,
 "source_column_end": 19,
 "kind": "Assignment",
@@ -780,8 +809,8 @@
 },
 "left": {
 "source_file_start": "array_read.sv",
-"source_line_start": 20,
-"source_line_end": 20,
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 10,
 "source_column_end": 15,
 "kind": "ElementSelect",
@@ -792,29 +821,29 @@
 },
 "value": {
 "source_file_start": "array_read.sv",
-"source_line_start": 20,
-"source_line_end": 20,
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 10,
 "source_column_end": 12,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 30
+"addr": 32
 },
-"symbol": "29 tw"
+"symbol": "31 tw"
 },
 "selector": {
 "source_file_start": "array_read.sv",
-"source_line_start": 20,
-"source_line_end": 20,
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 13,
 "source_column_end": 14,
 "kind": "IntegerLiteral",
 "type": {
 "name": "int",
 "kind": "PredefinedIntegerType",
-"addr": 32
+"addr": 34
 },
 "value": "2",
 "constant": "2"
@@ -822,8 +851,8 @@
 },
 "right": {
 "source_file_start": "array_read.sv",
-"source_line_start": 20,
-"source_line_end": 20,
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 18,
 "source_column_end": 19,
 "kind": "Conversion",
@@ -835,8 +864,8 @@
 },
 "operand": {
 "source_file_start": "array_read.sv",
-"source_line_start": 20,
-"source_line_end": 20,
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 18,
 "source_column_end": 19,
 "kind": "NamedValue",
@@ -852,16 +881,36 @@
 }
 },
 {
+"name": "full",
+"kind": "Variable",
+"source_file": "array_read.sv",
+"source_line": 22,
+"source_column": 15,
+"addr": 40,
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 41,
+"elementType": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"range": "[0:3]"
+},
+"lifetime": "Static"
+},
+{
 "name": "",
 "kind": "ContinuousAssign",
 "source_file": "array_read.sv",
-"source_line": 21,
+"source_line": 23,
 "source_column": 10,
-"addr": 38,
+"addr": 42,
 "assignment": {
 "source_file_start": "array_read.sv",
-"source_line_start": 21,
-"source_line_end": 21,
+"source_line_start": 23,
+"source_line_end": 23,
 "source_column_start": 10,
 "source_column_end": 21,
 "kind": "Assignment",
@@ -872,8 +921,397 @@
 },
 "left": {
 "source_file_start": "array_read.sv",
-"source_line_start": 21,
-"source_line_end": 21,
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"value": {
+"source_file_start": "array_read.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 41
+},
+"symbol": "40 full"
+},
+"selector": {
+"source_file_start": "array_read.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 34
+},
+"value": "0",
+"constant": "0"
+}
+},
+"right": {
+"source_file_start": "array_read.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"symbol": "12 a"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "array_read.sv",
+"source_line": 24,
+"source_column": 10,
+"addr": 43,
+"assignment": {
+"source_file_start": "array_read.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 10,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"left": {
+"source_file_start": "array_read.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"value": {
+"source_file_start": "array_read.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 41
+},
+"symbol": "40 full"
+},
+"selector": {
+"source_file_start": "array_read.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 34
+},
+"value": "1",
+"constant": "1"
+}
+},
+"right": {
+"source_file_start": "array_read.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"symbol": "14 b"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "array_read.sv",
+"source_line": 25,
+"source_column": 10,
+"addr": 44,
+"assignment": {
+"source_file_start": "array_read.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 10,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"left": {
+"source_file_start": "array_read.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"value": {
+"source_file_start": "array_read.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 41
+},
+"symbol": "40 full"
+},
+"selector": {
+"source_file_start": "array_read.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 34
+},
+"value": "2",
+"constant": "2"
+}
+},
+"right": {
+"source_file_start": "array_read.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"symbol": "16 c"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "array_read.sv",
+"source_line": 26,
+"source_column": 10,
+"addr": 45,
+"assignment": {
+"source_file_start": "array_read.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 10,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"left": {
+"source_file_start": "array_read.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"value": {
+"source_file_start": "array_read.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 41
+},
+"symbol": "40 full"
+},
+"selector": {
+"source_file_start": "array_read.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 34
+},
+"value": "3",
+"constant": "3"
+}
+},
+"right": {
+"source_file_start": "array_read.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"symbol": "12 a"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "array_read.sv",
+"source_line": 27,
+"source_column": 10,
+"addr": 46,
+"assignment": {
+"source_file_start": "array_read.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 10,
+"source_column_end": 25,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"left": {
+"source_file_start": "array_read.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"symbol": "28 full4"
+},
+"right": {
+"source_file_start": "array_read.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 18,
+"source_column_end": 25,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"value": {
+"source_file_start": "array_read.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 18,
+"source_column_end": 22,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "FixedSizeUnpackedArrayType",
+"addr": 41
+},
+"symbol": "40 full"
+},
+"selector": {
+"source_file_start": "array_read.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 23,
+"source_column_end": 24,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 i"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "array_read.sv",
+"source_line": 28,
+"source_column": 10,
+"addr": 47,
+"assignment": {
+"source_file_start": "array_read.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 10,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"left": {
+"source_file_start": "array_read.sv",
+"source_line_start": 28,
+"source_line_end": 28,
 "source_column_start": 10,
 "source_column_end": 12,
 "kind": "NamedValue",
@@ -886,8 +1324,8 @@
 },
 "right": {
 "source_file_start": "array_read.sv",
-"source_line_start": 21,
-"source_line_end": 21,
+"source_line_start": 28,
+"source_line_end": 28,
 "source_column_start": 15,
 "source_column_end": 21,
 "kind": "ElementSelect",
@@ -898,29 +1336,29 @@
 },
 "value": {
 "source_file_start": "array_read.sv",
-"source_line_start": 21,
-"source_line_end": 21,
+"source_line_start": 28,
+"source_line_end": 28,
 "source_column_start": 15,
 "source_column_end": 18,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 28
+"addr": 30
 },
-"symbol": "27 mem"
+"symbol": "29 mem"
 },
 "selector": {
 "source_file_start": "array_read.sv",
-"source_line_start": 21,
-"source_line_end": 21,
+"source_line_start": 28,
+"source_line_end": 28,
 "source_column_start": 19,
 "source_column_end": 20,
 "kind": "IntegerLiteral",
 "type": {
 "name": "int",
 "kind": "PredefinedIntegerType",
-"addr": 32
+"addr": 34
 },
 "value": "1",
 "constant": "1"
@@ -933,13 +1371,13 @@
 "name": "",
 "kind": "ContinuousAssign",
 "source_file": "array_read.sv",
-"source_line": 22,
+"source_line": 29,
 "source_column": 10,
-"addr": 39,
+"addr": 48,
 "assignment": {
 "source_file_start": "array_read.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_line_start": 29,
+"source_line_end": 29,
 "source_column_start": 10,
 "source_column_end": 22,
 "kind": "Assignment",
@@ -950,8 +1388,8 @@
 },
 "left": {
 "source_file_start": "array_read.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_line_start": 29,
+"source_line_end": 29,
 "source_column_start": 10,
 "source_column_end": 13,
 "kind": "NamedValue",
@@ -964,8 +1402,8 @@
 },
 "right": {
 "source_file_start": "array_read.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_line_start": 29,
+"source_line_end": 29,
 "source_column_start": 16,
 "source_column_end": 22,
 "kind": "ElementSelect",
@@ -976,22 +1414,22 @@
 },
 "value": {
 "source_file_start": "array_read.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_line_start": 29,
+"source_line_end": 29,
 "source_column_start": 16,
 "source_column_end": 19,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 28
+"addr": 30
 },
-"symbol": "27 mem"
+"symbol": "29 mem"
 },
 "selector": {
 "source_file_start": "array_read.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_line_start": 29,
+"source_line_end": 29,
 "source_column_start": 20,
 "source_column_end": 21,
 "kind": "NamedValue",
@@ -1010,13 +1448,13 @@
 "name": "",
 "kind": "ContinuousAssign",
 "source_file": "array_read.sv",
-"source_line": 23,
+"source_line": 30,
 "source_column": 10,
-"addr": 40,
+"addr": 49,
 "assignment": {
 "source_file_start": "array_read.sv",
-"source_line_start": 23,
-"source_line_end": 23,
+"source_line_start": 30,
+"source_line_end": 30,
 "source_column_start": 10,
 "source_column_end": 22,
 "kind": "Assignment",
@@ -1027,8 +1465,8 @@
 },
 "left": {
 "source_file_start": "array_read.sv",
-"source_line_start": 23,
-"source_line_end": 23,
+"source_line_start": 30,
+"source_line_end": 30,
 "source_column_start": 10,
 "source_column_end": 13,
 "kind": "NamedValue",
@@ -1041,8 +1479,8 @@
 },
 "right": {
 "source_file_start": "array_read.sv",
-"source_line_start": 23,
-"source_line_end": 23,
+"source_line_start": 30,
+"source_line_end": 30,
 "source_column_start": 16,
 "source_column_end": 22,
 "kind": "ElementSelect",
@@ -1053,29 +1491,29 @@
 },
 "value": {
 "source_file_start": "array_read.sv",
-"source_line_start": 23,
-"source_line_end": 23,
+"source_line_start": 30,
+"source_line_end": 30,
 "source_column_start": 16,
 "source_column_end": 19,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 28
+"addr": 30
 },
-"symbol": "27 mem"
+"symbol": "29 mem"
 },
 "selector": {
 "source_file_start": "array_read.sv",
-"source_line_start": 23,
-"source_line_end": 23,
+"source_line_start": 30,
+"source_line_end": 30,
 "source_column_start": 20,
 "source_column_end": 21,
 "kind": "IntegerLiteral",
 "type": {
 "name": "int",
 "kind": "PredefinedIntegerType",
-"addr": 32
+"addr": 34
 },
 "value": "3",
 "constant": "3"
@@ -1088,13 +1526,13 @@
 "name": "",
 "kind": "ContinuousAssign",
 "source_file": "array_read.sv",
-"source_line": 24,
+"source_line": 31,
 "source_column": 10,
-"addr": 41,
+"addr": 50,
 "assignment": {
 "source_file_start": "array_read.sv",
-"source_line_start": 24,
-"source_line_end": 24,
+"source_line_start": 31,
+"source_line_end": 31,
 "source_column_start": 10,
 "source_column_end": 21,
 "kind": "Assignment",
@@ -1105,8 +1543,8 @@
 },
 "left": {
 "source_file_start": "array_read.sv",
-"source_line_start": 24,
-"source_line_end": 24,
+"source_line_start": 31,
+"source_line_end": 31,
 "source_column_start": 10,
 "source_column_end": 13,
 "kind": "NamedValue",
@@ -1119,8 +1557,8 @@
 },
 "right": {
 "source_file_start": "array_read.sv",
-"source_line_start": 24,
-"source_line_end": 24,
+"source_line_start": 31,
+"source_line_end": 31,
 "source_column_start": 16,
 "source_column_end": 21,
 "kind": "ElementSelect",
@@ -1131,22 +1569,22 @@
 },
 "value": {
 "source_file_start": "array_read.sv",
-"source_line_start": 24,
-"source_line_end": 24,
+"source_line_start": 31,
+"source_line_end": 31,
 "source_column_start": 16,
 "source_column_end": 18,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
-"addr": 30
+"addr": 32
 },
-"symbol": "29 tw"
+"symbol": "31 tw"
 },
 "selector": {
 "source_file_start": "array_read.sv",
-"source_line_start": 24,
-"source_line_end": 24,
+"source_line_start": 31,
+"source_line_end": 31,
 "source_column_start": 19,
 "source_column_end": 20,
 "kind": "NamedValue",
@@ -1162,7 +1600,7 @@
 }
 }
 ],
-"definition": "42 array_read"
+"definition": "51 array_read"
 },
 "connections": [
 ]
@@ -1176,7 +1614,7 @@
 "source_file": "array_read.sv",
 "source_line": 3,
 "source_column": 8,
-"addr": 42,
+"addr": 51,
 "defaultNetType": "9 wire",
 "definitionKind": "Module",
 "defaultLifetime": "Static",

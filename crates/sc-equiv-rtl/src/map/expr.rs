@@ -1318,17 +1318,27 @@ fn element_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             total: vt.width,
             four_state: vt.four_state,
         };
-        dynamic_part(
-            ctx,
-            e,
-            &src,
-            idx,
-            sel_ty.signed,
-            !dim.descending(),
-            c,
-            dim.elem,
-            dim.elem,
-        )?
+        if dim.elem > 1 {
+            let rows = array::Rows {
+                left: dim.left,
+                right: dim.right,
+                elem: dim.elem,
+                four_state: vt.four_state,
+            };
+            array::select_read(ctx, e, v, &rows, idx, sel_ty.signed)?
+        } else {
+            dynamic_part(
+                ctx,
+                e,
+                &src,
+                idx,
+                sel_ty.signed,
+                !dim.descending(),
+                c,
+                dim.elem,
+                dim.elem,
+            )?
+        }
     };
     ctx.expect_width(e, out, ty.width, "the selected element")
 }
@@ -2402,7 +2412,7 @@ pub struct DynLv {
 }
 
 /// The constant of `width` bits for the index value `d`, if the index type can hold it.
-fn index_const(d: i128, width: u32, signed: bool) -> Option<Bits4> {
+pub(crate) fn index_const(d: i128, width: u32, signed: bool) -> Option<Bits4> {
     let fits = if signed {
         width >= 127 || (-(1i128 << (width - 1))..(1i128 << (width - 1))).contains(&d)
     } else {

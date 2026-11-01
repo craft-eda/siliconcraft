@@ -8,7 +8,8 @@ module array_read (
     output logic [7:0] k1,
     output logic [7:0] dyn,
     output logic [7:0] oob,
-    output bit   [7:0] two
+    output bit   [7:0] two,
+    output logic [7:0] full4
 );
   logic [7:0] mem[3];
   bit   [7:0] tw [3];
@@ -18,6 +19,12 @@ module array_read (
   assign tw[0] = a;
   assign tw[1] = b;
   assign tw[2] = c;
+  logic [7:0] full[4];
+  assign full[0] = a;
+  assign full[1] = b;
+  assign full[2] = c;
+  assign full[3] = a;
+  assign full4 = full[i];
   assign k1 = mem[1];
   assign dyn = mem[i];
   assign oob = mem[3];

@@ -243,6 +243,40 @@ fn element_names_by_declared_index() {
     assert_eq!(col(&got, "r"), [x, x, a, "00000000"]);
 }
 
+/// The lowest bit that the register `name` holds in the signal of its array: the register output
+/// is one argument of the concatenation that joins the array, and the bits after it are below.
+fn array_bit_of(m: &Model, name: &str) -> u32 {
+    let t = top(m);
+    let r = t
+        .regs
+        .iter()
+        .find(|r| r.name.to_string() == name)
+        .unwrap_or_else(|| panic!("no register {name}"));
+    let join = t
+        .nodes
+        .iter()
+        .find(|n| n.op == Op::Concat && n.args.contains(&r.q))
+        .unwrap_or_else(|| panic!("{name} joins no array"));
+    let at = join.args.iter().position(|a| *a == r.q).unwrap();
+    join.args[at + 1..]
+        .iter()
+        .map(|a| t.sigs[a.index()].width)
+        .sum()
+}
+
+#[test]
+fn named_register_holds_the_bits_of_its_element() {
+    let m = ok("array_names");
+    // The first declared element holds the most significant bits. mem[2:0]: element 2 is the
+    // top; m[1:0][0:2]: the six elements run m[1][0], m[1][1], m[1][2], m[0][0], m[0][1], m[0][2]
+    // from the top, so m[1][2] is the third and m[0][0] the fourth.
+    assert_eq!(array_bit_of(&m, "mem[2][7:0]"), 16);
+    assert_eq!(array_bit_of(&m, "mem[1][7:0]"), 8);
+    assert_eq!(array_bit_of(&m, "mem[0][7:0]"), 0);
+    assert_eq!(array_bit_of(&m, "m[1][2][7:0]"), 24);
+    assert_eq!(array_bit_of(&m, "m[0][0][7:0]"), 16);
+}
+
 // ---- reads ----
 
 fn rd(i: &str) -> Vec<(&str, &str)> {
@@ -275,6 +309,25 @@ fn x_index_read_is_x_11_5_1() {
     let m = ok("array_read");
     for i in ["x0", "0x", "xx"] {
         assert_eq!(out(&m, &rd(i), "dyn"), "xxxxxxxx", "{i}");
+    }
+}
+
+#[test]
+fn x_index_reads_x_even_when_all_rows_agree() {
+    // Every row of `full` is 0x55 and the index covers rows: a merge would give 0x55, 11.5.1
+    // gives x.
+    let m = ok("array_read");
+    let same = |i| {
+        vec![
+            ("i", i),
+            ("a", "01010101"),
+            ("b", "01010101"),
+            ("c", "01010101"),
+        ]
+    };
+    assert_eq!(out(&m, &same("10"), "full4"), "01010101");
+    for i in ["x0", "0x", "xx"] {
+        assert_eq!(out(&m, &same(i), "full4"), "xxxxxxxx", "{i}");
     }
 }
 
@@ -525,7 +578,6 @@ fn index_off_by_one_differs() {
     let got = run(&m, &ins);
     assert_eq!(got["same"], "00000010");
     assert_eq!(got["off"], "00000011");
-    assert_ne!(got["same"], got["off"]);
 }
 
 #[test]
@@ -542,7 +594,6 @@ fn range_reversed_differs() {
     // f[0:3] and r[3:0] with r = f: r[3] = f[0], so r[1] = f[2].
     assert_eq!(got["fwd"], "00000010");
     assert_eq!(got["rev"], "00000011");
-    assert_ne!(got["fwd"], got["rev"]);
 }
 
 #[test]
@@ -579,4 +630,68 @@ fn dynamic_write_costs_one_select_per_row() {
     // The nodes do not depend on the width of a row.
     let w32 = nodes("array_scale_d16w32");
     assert!(w32 <= n16 + 8, "{n16} nodes at 8 bits, {w32} at 32");
+}
+
+fn read_nodes(name: &str) -> usize {
+    top(&ok(name)).nodes.len()
+}
+
+/// The AND gates of the four-state blast of the top module.
+fn read_gates(name: &str) -> usize {
+    let m = ok(name);
+    let module = top(&m);
+    let mut aig = AigBuilder::new();
+    let mut inputs = BTreeMap::new();
+    for p in module.ports.iter().filter(|p| p.dir == Dir::In) {
+        let key = p.name.key();
+        let xl: Vec<XLit> = (0..module.sigs[p.sig.index()].width)
+            .map(|i| XLit {
+                v: aig.input(format!("{key}[{i}].v")),
+                x: aig.input(format!("{key}[{i}].x")),
+            })
+            .collect();
+        inputs.insert(p.sig, xl);
+    }
+    blast::comb(
+        module,
+        Encoding::Dual,
+        &Rules::exact(),
+        &mut aig,
+        &inputs,
+        false,
+    )
+    .unwrap();
+    aig.finish().unwrap().num_ands()
+}
+
+/// A read through a computed index of `N` rows is one select over the rows: `O(N)` nodes of the
+/// width of a row, `O(N * W)` gates, and no growth with the width beyond the width itself.
+#[test]
+fn computed_index_read_costs_one_select_per_row() {
+    let (n8, n16, n32) = (
+        read_nodes("array_rscale_d8"),
+        read_nodes("array_rscale_d16"),
+        read_nodes("array_rscale_d32"),
+    );
+    let (g8, g16, g32, g16w) = (
+        read_gates("array_rscale_d8"),
+        read_gates("array_rscale_d16"),
+        read_gates("array_rscale_d32"),
+        read_gates("array_rscale_d16w32"),
+    );
+    eprintln!(
+        "read nodes: N=8 {n8}, N=16 {n16}, N=32 {n32}; gates: {g8}, {g16}, {g32}; N=16 W=32 {g16w}"
+    );
+    for (small, big) in [(n8, n16), (n16, n32)] {
+        let ratio = big as f64 / small as f64;
+        assert!((1.7..=2.3).contains(&ratio), "nodes {small} -> {big}");
+    }
+    for (small, big) in [(g8, g16), (g16, g32)] {
+        let ratio = big as f64 / small as f64;
+        assert!((1.7..=2.5).contains(&ratio), "gates {small} -> {big}");
+    }
+    assert!(n32 <= 32 * 10, "{n32} nodes for 32 rows");
+    // Four times the width: about four times the gates, not sixteen.
+    assert!(g16w <= g16 * 5, "{g16} gates at 8 bits, {g16w} at 32");
+    assert_eq!(read_nodes("array_rscale_d16w32"), n16);
 }
