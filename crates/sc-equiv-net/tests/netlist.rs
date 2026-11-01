@@ -945,6 +945,31 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         model.modules.len()
     );
     assert!(cells > 1000 && ff > 100);
+    // The one-clock encoding accepts the model: every flop is one register on `clk_i`.
+    let rules = Rules::exact();
+    let spec = sc_equiv_model::seq::ClockSpec::One {
+        port: "clk_i".into(),
+        edge: sc_equiv_model::ir::Edge::Pos,
+    };
+    let nets = sc_equiv_model::seq::clock_nets_with(&model, &spec, &rules).unwrap();
+    let mut b = sc_equiv_model::aig::AigBuilder::new();
+    sc_equiv_model::seq::one_clock(
+        &model,
+        &nets,
+        sc_equiv_model::blast::Encoding::Two,
+        &rules,
+        &mut b,
+    )
+    .unwrap();
+    let aig = b.finish().unwrap();
+    // One latch for the stored bit of each flop.
+    assert_eq!(aig.latches().len() as u64, expanded_model.1);
+    eprintln!(
+        "one-clock encoding: {} latches, {} inputs, {} and gates",
+        aig.latches().len(),
+        aig.num_inputs(),
+        aig.num_ands()
+    );
 }
 
 #[test]
@@ -1034,18 +1059,7 @@ fn ibex_small_flops_are_named_after_their_nets() {
     };
     let nets = clock_nets_with(&m, &spec, &rules).unwrap();
     let mut b = AigBuilder::new();
-    let e = match one_clock_shared(&m, &nets, Encoding::Two, &rules, &mut b, &mut Shared::new()) {
-        Ok(e) => e,
-        Err(d) => {
-            // The encoding of the whole netlist is not complete yet (loop through the cells);
-            // the naming is checked on the small netlists above.
-            eprintln!(
-                "skipped: the encoding of ibex-small refuses: {}",
-                d[0].message
-            );
-            return;
-        }
-    };
+    let e = one_clock_shared(&m, &nets, Encoding::Two, &rules, &mut b, &mut Shared::new()).unwrap();
     let bits: Vec<_> = e.regs.iter().flatten().collect();
     let named: Vec<&str> = bits
         .iter()
@@ -1065,4 +1079,85 @@ fn ibex_small_flops_are_named_after_their_nets() {
     );
     assert_eq!(named.len(), bits.len());
     assert_eq!(distinct.len(), named.len());
+}
+
+/// Encodes `src` (top `t`, no clock) and returns the bits of output `port` (bit 0 first) at
+/// every assignment of the inputs (input bits in port order, bit 0 first; step `i` sets input
+/// bit `k` to bit `k` of `i`).
+fn encode_and_eval(src: &str, port: &str, inputs: u32) -> Vec<Vec<bool>> {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let m = map(src, "t").unwrap();
+    let rules = Rules::exact();
+    let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let enc = one_clock(
+        &m,
+        &nets,
+        sc_equiv_model::blast::Encoding::Two,
+        &rules,
+        &mut b,
+    )
+    .unwrap();
+    let aig = b.finish().unwrap();
+    let o = m.modules[m.top.index()]
+        .ports
+        .iter()
+        .find(|p| p.name.to_string() == port)
+        .unwrap()
+        .sig;
+    let steps: Vec<Vec<bool>> = (0..1u32 << inputs)
+        .map(|i| (0..inputs).map(|k| i >> k & 1 == 1).collect())
+        .collect();
+    let ev = eval(
+        &aig,
+        &Trace {
+            init: Vec::new(),
+            steps: steps.clone(),
+        },
+    );
+    (0..steps.len())
+        .map(|t| enc.sigs[&o].iter().map(|l| ev.value(t, l.v)).collect())
+        .collect()
+}
+
+/// A cell that reads one bit of a bus and drives another bit of it makes a cycle of words
+/// (bus, slice, cell, concatenation) but not of bits: the encoding orders the bits.
+#[test]
+fn bits_of_one_bus_that_feed_each_other_through_a_cell_encode() {
+    // The shape of ibex_core's `core_busy_o`: o[3] = !o[2], o[1] = o[3], o[0] = o[2].
+    let src = "module t (a, b, c, o); input a, b, c; output [3:0] o;
+      assign o[1] = o[3]; assign o[0] = o[2];
+      sky130_fd_sc_hd__clkinv_1 g2 (.A(o[2]), .Y(o[3]));
+      sky130_fd_sc_hd__or3_1 g3 (.A(a), .B(b), .C(c), .X(o[2]));
+      endmodule";
+    for (i, got) in encode_and_eval(src, "o[3:0]", 3).iter().enumerate() {
+        let x = i != 0;
+        assert_eq!(got, &[x, !x, x, !x], "o at inputs {i:03b}");
+    }
+    // The bit a cell reads sits inside a run of the bus copied from another bus: o[5] = !o[3]
+    // = !a[2] and o[0] = o[5].
+    let src = "module t (a, o); input [3:0] a; output [5:0] o;
+      assign o[4:1] = a;
+      sky130_fd_sc_hd__inv_1 g5 (.A(o[3]), .Y(o[5]));
+      sky130_fd_sc_hd__buf_1 g0 (.A(o[5]), .X(o[0]));
+      endmodule";
+    for (i, got) in encode_and_eval(src, "o[5:0]", 4).iter().enumerate() {
+        let a: Vec<bool> = (0..4).map(|k| i >> k & 1 == 1).collect();
+        let want = [!a[2], a[0], a[1], a[2], a[3], !a[2]];
+        assert_eq!(got, &want, "o at a = {i:04b}");
+    }
+    // Through a slice of a slice: the child reads bit 1 of the port that the parent binds to
+    // o[2:1], so o[3] = !o[2] = !a[1] and o[0] = o[3].
+    let src = "module c (i, y); input [1:0] i; output y;
+      sky130_fd_sc_hd__inv_1 g (.A(i[1]), .Y(y)); endmodule
+      module t (a, o); input [1:0] a; output [3:0] o;
+      assign o[2:1] = a;
+      c u (.i(o[2:1]), .y(o[3]));
+      sky130_fd_sc_hd__buf_1 g0 (.A(o[3]), .X(o[0]));
+      endmodule";
+    for (i, got) in encode_and_eval(src, "o[3:0]", 2).iter().enumerate() {
+        let a: Vec<bool> = (0..2).map(|k| i >> k & 1 == 1).collect();
+        assert_eq!(got, &[!a[1], a[0], a[1], !a[1]], "o at a = {i:02b}");
+    }
 }

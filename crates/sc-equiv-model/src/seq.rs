@@ -52,9 +52,13 @@
 //! Flattening, tracing and encoding are linear in the size of the flattened design (plus a
 //! logarithmic factor for the maps and one sort of the read table). The output of a register
 //! with an asynchronous reset is one merge node per register, so the nodes go through the
-//! blaster in one topological pass. Besides the cost of the blasters, the only other work is the
-//! diagnosis of a loop through an asynchronous reset. It runs only when that loop is found and
-//! is linear. No step is quadratic.
+//! blaster in one topological pass. Flattening joins instance ports, so a cell that reads one
+//! bit of a bus and drives another bit of it is a cycle of words but not of bits (the verifier
+//! checks such cycles at bit level); before the blaster, the slices that a word-level pass cannot
+//! order read the source bits of their range directly, which leaves the bits unchanged. Besides
+//! the cost of the blasters, the other work is that pass, the bits it follows (each once) and
+//! the diagnosis of a loop through an asynchronous reset, which runs only when that loop is found.
+//! All are linear. No step is quadratic.
 
 #![allow(
     clippy::trivially_copy_pass_by_ref,
@@ -1376,7 +1380,9 @@ fn encode(
     // Impl only: a library cell input (a pad) that a three-state net drives reads the value
     // `driven ? d : free`, see `pad_inputs`.
     let mut pads: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
-    let live: Vec<usize> = (0..fm.nodes.len())
+    // The flat node of each node of `sub`; `fold_wiring` appends nodes for the node they
+    // replace.
+    let mut live: Vec<usize> = (0..fm.nodes.len())
         .filter(|i| !gates.skip_node.get(*i).copied().unwrap_or(false))
         .collect();
     {
@@ -1385,6 +1391,8 @@ fn encode(
         sub.regs.clear();
         sub.latches.clear();
         sub.clock_gates.clear();
+        fold_wiring(&mut sub, &mut live, &values);
+        let live = &live;
         let (b, zmap) =
             blast::comb_with_z(&sub, enc, rules, aig, &values, &input_z).map_err(|e| {
                 let at = match &e {
@@ -1395,7 +1403,9 @@ fn encode(
                     Refusal::Internal { .. } => None,
                 };
                 let d = match &e {
-                    Refusal::Internal { stage: "comb", .. } => loop_diag(flat, &live, &values, &e),
+                    Refusal::Internal { stage: "comb", .. } => {
+                        loop_diag(flat, &sub, live, &values, &e)
+                    }
                     _ => refusal_diag(&e),
                 };
                 one(match at {
@@ -1709,29 +1719,240 @@ fn const_bits(
         .map_err(|e| one(refusal_diag(&e)))
 }
 
-/// Names the registers whose asynchronous reset is in a combinational loop: the nodes that the
-/// topological pass could not order, without the nodes that only read the loop. The verifier
-/// treats a register as a cut, so a loop through the reset of a register passes it.
+/// The signals a node reads: its operands, and the enable and data of a three-state driver.
+fn node_reads(n: &Node) -> Vec<SigId> {
+    let mut r = n.args.clone();
+    if let Op::Tristate { en, d } = n.op {
+        r.push(en);
+        r.push(d);
+    }
+    r
+}
+
+/// The nodes of `m` that a topological pass at word level cannot order (in a cycle or behind
+/// one). The signals of `known` and the signals no node drives are ready.
+fn word_stuck(m: &Module, known: &BTreeMap<SigId, Vec<XLit>>) -> Vec<usize> {
+    let mut def: HashMap<SigId, usize> = HashMap::new();
+    for (i, n) in m.nodes.iter().enumerate() {
+        def.insert(n.out, i);
+    }
+    let mut waiting = vec![0usize; m.nodes.len()];
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); m.nodes.len()];
+    let mut queue = Vec::new();
+    for (i, n) in m.nodes.iter().enumerate() {
+        for s in node_reads(n) {
+            if known.contains_key(&s) {
+                continue;
+            }
+            if let Some(&j) = def.get(&s) {
+                waiting[i] += 1;
+                users[j].push(i);
+            }
+        }
+        if waiting[i] == 0 {
+            queue.push(i);
+        }
+    }
+    let mut done = vec![false; m.nodes.len()];
+    while let Some(i) = queue.pop() {
+        done[i] = true;
+        for &u in &users[i] {
+            waiting[u] -= 1;
+            if waiting[u] == 0 {
+                queue.push(u);
+            }
+        }
+    }
+    (0..m.nodes.len()).filter(|i| !done[*i]).collect()
+}
+
+/// Bits of signals that no wiring node drives, as runs `(sig, lo, width)`, least significant
+/// first.
+#[derive(Default)]
+struct Runs(Vec<(SigId, u32, u32)>);
+
+impl Runs {
+    fn push(&mut self, sig: SigId, bit: u32) {
+        if let Some(r) = self.0.last_mut()
+            && r.0 == sig
+            && r.1 + r.2 == bit
+        {
+            r.2 += 1;
+            return;
+        }
+        self.0.push((sig, bit, 1));
+    }
+}
+
+/// The source of each bit of a signal that wiring (`Concat`, `Slice`) drives: the bit of a
+/// signal that no wiring node drives. Resolved one bit at a time and remembered, so each bit
+/// is followed once; a bit that wiring makes from itself has none.
+struct BitSources<'m> {
+    m: &'m Module,
+    def: HashMap<SigId, usize>,
+    /// The offset of each operand of a `Concat` node, least significant first.
+    offsets: HashMap<usize, Vec<u32>>,
+    /// `None` while the bit is on the walk and for a bit that wiring makes from itself.
+    memo: HashMap<(SigId, u32), Option<(SigId, u32)>>,
+}
+
+impl BitSources<'_> {
+    fn wiring(&self, s: SigId) -> Option<usize> {
+        self.def
+            .get(&s)
+            .copied()
+            .filter(|i| matches!(self.m.nodes[*i].op, Op::Concat | Op::Slice { .. }))
+    }
+
+    /// The bit that wiring node `i` copies to bit `b` of its output.
+    fn step(&mut self, i: usize, b: u32) -> Option<(SigId, u32)> {
+        let n = &self.m.nodes[i];
+        if let Op::Slice { lo, .. } = n.op {
+            return Some((n.args[0], lo + b));
+        }
+        let m = self.m;
+        let off = self.offsets.entry(i).or_insert_with(|| {
+            let mut at = 0;
+            n.args
+                .iter()
+                .rev()
+                .map(|a| {
+                    let o = at;
+                    at += m.sigs[a.index()].width;
+                    o
+                })
+                .collect()
+        });
+        let k = off.partition_point(|o| *o <= b).checked_sub(1)?;
+        let arg = n.args[n.args.len() - 1 - k];
+        let bit = b - off[k];
+        (bit < m.sigs[arg.index()].width).then_some((arg, bit))
+    }
+
+    fn source(&mut self, s: SigId, b: u32) -> Option<(SigId, u32)> {
+        let mut path: Vec<(SigId, u32)> = Vec::new();
+        let mut at = (s, b);
+        let found = loop {
+            let Some(i) = self.wiring(at.0) else {
+                break Some(at);
+            };
+            if let Some(r) = self.memo.get(&at) {
+                break *r;
+            }
+            self.memo.insert(at, None);
+            path.push(at);
+            match self.step(i, at.1) {
+                Some(next) => at = next,
+                None => break None,
+            }
+        };
+        for p in path {
+            self.memo.insert(p, found);
+        }
+        found
+    }
+}
+
+/// Makes the dependencies of the slices on a word-level cycle exact. A cell that reads one bit
+/// of a bus and drives another bit of it is a cycle of words (the bus, the slice, the cell, the
+/// concatenation that builds the bus) but not of bits; the verifier accepts it, as it checks
+/// such cycles at bit level. Every `Slice` that the word-level pass cannot order and that reads
+/// a wiring node is rewritten to read the source bits of its range directly: one `Slice`, or a
+/// `Concat` of new `Slice` nodes (appended, with the flat node of the slice in `origin`). The
+/// values are the same bits, so the encoding does not change; a cycle that remains is a loop
+/// of bits or passes an operator other than wiring, and the blaster refuses it. A slice with a
+/// bit that wiring makes from itself is left as it is.
+///
+/// Cost: one topological pass; when it leaves nodes, each bit of a wiring signal that a stuck
+/// slice reaches is followed once (a binary search in a `Concat`), and a slice costs its width.
+fn fold_wiring(sub: &mut Module, origin: &mut Vec<usize>, known: &BTreeMap<SigId, Vec<XLit>>) {
+    let stuck = word_stuck(sub, known);
+    if stuck.is_empty() {
+        return;
+    }
+    let mut src = BitSources {
+        m: sub,
+        def: sub
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.out, i))
+            .collect(),
+        offsets: HashMap::new(),
+        memo: HashMap::new(),
+    };
+    let mut rewrite: Vec<(usize, Runs)> = Vec::new();
+    'slices: for &k in &stuck {
+        let Op::Slice { lo, width } = sub.nodes[k].op else {
+            continue;
+        };
+        let a = sub.nodes[k].args[0];
+        if src.wiring(a).is_none() {
+            continue;
+        }
+        let mut r = Runs::default();
+        for b in lo..lo + width {
+            let Some((s, sb)) = src.source(a, b) else {
+                continue 'slices;
+            };
+            r.push(s, sb);
+        }
+        rewrite.push((k, r));
+    }
+    for (k, r) in rewrite {
+        if let [(s, lo, w)] = r.0[..] {
+            let n = &mut sub.nodes[k];
+            n.args = vec![s];
+            n.op = if lo == 0 && sub.sigs[s.index()].width == w {
+                Op::Concat
+            } else {
+                Op::Slice { lo, width: w }
+            };
+            continue;
+        }
+        let mut args = Vec::with_capacity(r.0.len());
+        for &(s, lo, w) in r.0.iter().rev() {
+            if lo == 0 && sub.sigs[s.index()].width == w {
+                args.push(s);
+                continue;
+            }
+            let out = SigId(u32::try_from(sub.sigs.len()).unwrap_or(u32::MAX));
+            sub.sigs.push(crate::ir::Sig {
+                width: w,
+                name: None,
+            });
+            sub.nodes.push(Node {
+                op: Op::Slice { lo, width: w },
+                args: vec![s],
+                out,
+            });
+            origin.push(origin[k]);
+            args.push(out);
+        }
+        let n = &mut sub.nodes[k];
+        n.op = Op::Concat;
+        n.args = args;
+    }
+}
+
+/// Names the registers whose asynchronous reset is in a combinational loop: the nodes of `sub`
+/// (the nodes given to the blaster; `origin` holds the flat node of each) that the topological
+/// pass could not order, without the nodes that only read the loop. The verifier treats a
+/// register as a cut, so a loop through the reset of a register passes it.
 fn loop_diag(
     flat: &Flat,
-    live: &[usize],
+    sub: &Module,
+    origin: &[usize],
     values: &BTreeMap<SigId, Vec<XLit>>,
     refusal: &Refusal,
 ) -> Diagnostic {
-    let fm = &flat.module;
+    let live: Vec<usize> = (0..sub.nodes.len()).collect();
+    let live = &live;
     let mut def: HashMap<SigId, usize> = HashMap::new();
     for &i in live {
-        def.insert(fm.nodes[i].out, i);
+        def.insert(sub.nodes[i].out, i);
     }
-    let reads = |i: usize| -> Vec<SigId> {
-        let n = &fm.nodes[i];
-        let mut r = n.args.clone();
-        if let Op::Tristate { en, d } = n.op {
-            r.push(en);
-            r.push(d);
-        }
-        r
-    };
+    let reads = |i: usize| node_reads(&sub.nodes[i]);
     let mut waiting: HashMap<usize, usize> = HashMap::new();
     let mut users: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut queue = Vec::new();
@@ -1792,8 +2013,9 @@ fn loop_diag(
             }
         }
     }
-    let regs: Vec<usize> = (0..fm.regs.len())
-        .filter(|r| flat.reg_mux[*r].is_some_and(|(n, _)| stuck.contains(&n)))
+    let stuck_flat: HashSet<usize> = stuck.iter().map(|i| origin[*i]).collect();
+    let regs: Vec<usize> = (0..flat.module.regs.len())
+        .filter(|r| flat.reg_mux[*r].is_some_and(|(n, _)| stuck_flat.contains(&n)))
         .collect();
     if regs.is_empty() {
         return Diagnostic::new(EQV0320, refusal.to_string());
