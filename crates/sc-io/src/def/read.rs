@@ -2133,6 +2133,7 @@ impl Reader<'_> {
             );
         }
         let mut def = Def::new(design, self.file);
+        def.bytes = self.sc.len() as u64;
         self.meet_orients();
         def.version.clone_from(&self.checked);
         def.divider = self

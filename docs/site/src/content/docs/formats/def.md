@@ -18,9 +18,10 @@ The wiring of `NETS` and `SPECIALNETS`, the `VIAS` section and `GCELLGRID` are r
 - Special wiring: paths with their width and `SHAPE`, `+ RECT`, `+ VIA` with points, and via arrays (`DO ... BY ... STEP`), which become one via each.
 - A via names a `VIAS` entry of the file, else a via of the library set.
 - `MASK`, `STYLE`, special `POLYGON` and special `SHIELD` are errors; `TAPER`, regular `SHIELD` and route properties are skipped with a note. A net with `NONDEFAULTRULE` and wiring is `DEF0138`, as its widths come from the rule.
-- In build mode a net that only `SPECIALNETS` declares and that has wiring becomes a net. In annotate mode the special wiring of a net the netlist lacks is skipped with `DEF0141`.
+- A path of zero length is `DEF0016`; a point after a via may repeat the via point to give an extension. The vias of a file, arrays expanded, are at most 16 per byte of the file, at least 65536 (`DEF0137`). A special `RECT` or `VIA` without a status is `ROUTED`, and a generated via without `ROWCOL`, `ORIGIN` or `OFFSET` takes one row and column and zero offsets, each with a `DEF0013` note. A `VIAS` name given twice or equal to a library via is `DEF0139`.
+- In build mode a net that only `SPECIALNETS` declares and that has wiring becomes a net. In annotate mode the wiring of a net the netlist lacks (an entry that annotate skips with `DEF0123`, such as a supply net) is skipped with `DEF0141`.
 
-The writer writes each route row as its own statement with its status: regular rows in `NETS`, special rows in a `SPECIALNETS` entry of the net. DEF 5.8 cannot give a regular wire a width other than the default of its layer (`DEF0217`); DEF 6.0 has no `NOSHIELD` (`DEF0218`).
+The writer writes each route row as its own statement with its status: regular rows in `NETS`, special rows in a `SPECIALNETS` entry of the net. DEF 5.8 cannot give a regular wire a width other than the default of its layer (`DEF0217`); DEF 6.0 has no `NOSHIELD` (`DEF0218`), and no version has a path of zero length (`DEF0219`) or a row on a net that is not live (`DEF0210`).
 
 ## Round trip
 

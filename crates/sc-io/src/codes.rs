@@ -111,6 +111,9 @@ pub const DEF0014: Code = Code::note("DEF0014");
 /// A DEF route path is neither horizontal nor vertical.
 pub const DEF0015: Code = Code::error("DEF0015");
 
+/// A DEF route path has zero length.
+pub const DEF0016: Code = Code::error("DEF0016");
+
 /// DEF wiring names a layer that the library set does not have.
 pub const DEF0134: Code = Code::error("DEF0134");
 
@@ -120,7 +123,7 @@ pub const DEF0135: Code = Code::error("DEF0135");
 /// A DEF via does not connect the layer of the path it sits on.
 pub const DEF0136: Code = Code::error("DEF0136");
 
-/// DEF wiring belongs to a net that the design does not have.
+/// The vias of DEF wiring are more than the file allows.
 pub const DEF0137: Code = Code::error("DEF0137");
 
 /// DEF wiring of a net with a non-default rule.
@@ -134,6 +137,9 @@ pub const DEF0140: Code = Code::error("DEF0140");
 
 /// The special wiring of a net that the netlist lacks is skipped.
 pub const DEF0141: Code = Code::note("DEF0141");
+
+/// The DEF writer cannot write a zero-length route path.
+pub const DEF0219: Code = Code::error("DEF0219");
 
 /// The DEF writer cannot write a wire width in DEF 5.8.
 pub const DEF0217: Code = Code::error("DEF0217");
@@ -784,6 +790,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A path of `NETS` or `SPECIALNETS` wiring goes from one point to the next along neither axis, such as a 45-degree special wire. The database holds horizontal and vertical paths only. The message gives the point. Severity: error.",
     },
     CodeInfo {
+        code: DEF0016,
+        summary: "DEF route path of zero length",
+        explanation: "A point of a path repeats the point just before it, so the wire between them has zero length, which the reference forbids (LEF/DEF 6.0, Defining Routing Points). A point after a via may repeat the via point to give an extension. The span is the point. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0101,
         summary: "DEF component master not in the library set",
         explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's \
@@ -977,11 +988,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A via in a path has neither its bottom nor its top layer on the current layer of the path, so the layer after it is not known. The message names the via and the layer. Severity: error.",
     },
     CodeInfo {
-        code: DEF0137,
-        summary: "DEF wiring of a net the design lacks",
-        explanation: "A `NETS` entry with wiring names a net that the design does not have. The message names the net. Severity: error.",
-    },
-    CodeInfo {
         code: DEF0138,
         summary: "DEF wiring of a net with a non-default rule",
         explanation: "A net with `NONDEFAULTRULE` has wiring. Its default wire width comes from the rule, which the reader does not read, so the widths would be wrong. The message names the net. Severity: error.",
@@ -989,12 +995,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0139,
         summary: "DEF via definition that cannot be stored",
-        explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice, or a value the database rejects. The message names the via. Severity: error.",
+        explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice or that a via of the library set has, or a value the database rejects. The message names the via. Severity: error.",
     },
     CodeInfo {
         code: DEF0140,
         summary: "DEF wiring the database rejects",
-        explanation: "A wire, rectangle, via or GCell grid line breaks a rule of the route tables, such as a path of width 0 or a coordinate that does not fit 32 bits after scaling. The message names the net and the rule. Severity: error.",
+        explanation: "A wire, rectangle, via or gcell grid line breaks a rule of the route tables, such as a path of width 0 or a coordinate that does not fit 32 bits after scaling. The message names the rule, and the net for wiring. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0137,
+        summary: "DEF wiring has more vias than the file allows",
+        explanation: "The vias of the wiring, `DO ... BY ...` arrays expanded, are more than 16 per byte of the file (at least 65536), so the design would grow without a bound set by the input. The message names the via that passes the limit. Severity: error.",
     },
     CodeInfo {
         code: DEF0201,
@@ -1060,7 +1071,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0141,
         summary: "special wiring of a net the netlist lacks skipped",
-        explanation: "In annotate mode the netlist has no net of a `SPECIALNETS` entry with wiring, such as a supply net that the netlist leaves out (its entry is skipped as `DEF0123` says), so the wiring has no net and is not loaded. In build mode such a net is made. One note, with a count. Severity: note.",
+        explanation: "In annotate mode the netlist has no net of a `SPECIALNETS` or `NETS` entry with wiring: an entry that annotate skips with `DEF0123`, such as a supply net or a net that ties pins to a constant. The wiring has no net and is not loaded. In build mode a special net is made. One note per section, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0217,
@@ -1070,7 +1081,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0218,
         summary: "route row DEF cannot carry",
-        explanation: "A route row has no form in the requested DEF: a `NOSHIELD` status in DEF 6.0, which removes it, or a virtual connection of special wiring, which DEF does not have. The message names the net. Severity: error.",
+        explanation: "A route row has no form in the requested DEF: a `NOSHIELD` status of regular wiring in DEF 6.0, which removes it, or a `NOSHIELD` status or a virtual connection of special wiring, which no version has. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0219,
+        summary: "zero-length route path cannot be written",
+        explanation: "A route path has the same two end points. DEF forbids a path of zero length (LEF/DEF 6.0, Defining Routing Points), so the writer stops instead of writing it. The message names the net. Severity: error.",
     },
     CodeInfo {
         code: DEF0211,
@@ -1761,6 +1777,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 193);
+        assert_eq!(CODES.len(), 195);
     }
 }

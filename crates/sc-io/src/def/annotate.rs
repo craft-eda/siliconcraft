@@ -937,6 +937,28 @@ mod tests {
         let total: u64 = n.iter().map(|x| x.payload["count"].as_u64().unwrap()).sum();
         // VDD, VSS and sp from PINS and the net VDD.
         assert_eq!(total, 4);
+        // The wiring of the skipped net VDD, regular and special, is skipped with a note
+        // each; the wiring of n2 is loaded.
+        let wired = src
+            .replacen(
+                " - VDD ( PIN VDD ) ;",
+                " - VDD ( PIN VDD ) + ROUTED M1 ( 0 0 ) ( 10 0 ) ;",
+                1,
+            )
+            .replacen(" - VDD ;", " - VDD + ROUTED M1 100 ( 0 0 ) ( 20 0 ) ;", 1)
+            .replacen(
+                " - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;",
+                " - n2 ( u1 Y ) ( u2 A ) ( PIN y ) + ROUTED M1 ( 0 0 ) ( 30 0 ) ;",
+                1,
+            );
+        let (db, _, diags) = annotate_ok(&wired);
+        let n = notes(&diags, &crate::codes::DEF0141);
+        let ctx: Vec<_> = n
+            .iter()
+            .map(|x| x.payload["context"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(ctx, ["NETS", "SPECIALNETS"], "{diags:#?}");
+        assert_eq!(db.snapshot().design.segs.len(), 1);
     }
 
     /// A netlist with the port `n1` on the net `n1` and nothing else.

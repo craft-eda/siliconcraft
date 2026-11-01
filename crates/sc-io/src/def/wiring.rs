@@ -2,7 +2,7 @@
 //! Regular Wiring Statement, Special Wiring Statement, Vias, gcell grid).
 
 use super::{Bad, Class, Cur, Flow, Reader, bad, group_span, short, split, unescape};
-use crate::codes::DEF0015;
+use crate::codes::{DEF0013, DEF0015, DEF0016};
 use crate::def::model::{
     DefTrackDir, DefVia, DefViaRule, GcellLine, Pt, SpecialNet, Wire, WireItem, WireStatus,
 };
@@ -68,6 +68,19 @@ impl Reader<'_> {
             let item = match w.as_slice() {
                 b"(" => {
                     let (at, ext, span) = Self::wire_point(c, last, true)?;
+                    let repeat = matches!(
+                        wires.last(),
+                        Some(Wire::Path { items, .. })
+                            if matches!(items.last(), Some(WireItem::Point { at: q, .. }) if *q == at)
+                    );
+                    if repeat {
+                        return Err(Bad {
+                            code: DEF0016,
+                            why: "a route path has zero length: the point repeats the one before"
+                                .into(),
+                            span,
+                        });
+                    }
                     if let Some(p) = last
                         && p.x != at.x
                         && p.y != at.y
@@ -361,8 +374,9 @@ impl Reader<'_> {
                 let a = c.point()?;
                 let b = c.point()?;
                 c.finish()?;
+                let status = self.default_status(once.take(), "RECT", layer.span);
                 wires.push(Wire::Rect {
-                    status: once.take().unwrap_or(WireStatus::Routed),
+                    status,
                     layer,
                     corners: (a, b),
                     shape: shape.take(),
@@ -386,8 +400,9 @@ impl Reader<'_> {
                 if at.is_empty() {
                     return Err(bad("`VIA` needs a point", name.span));
                 }
+                let status = self.default_status(once.take(), "VIA", name.span);
                 wires.push(Wire::Vias {
-                    status: once.take().unwrap_or(WireStatus::Routed),
+                    status,
                     name,
                     orient,
                     at,
@@ -591,6 +606,21 @@ fn skip_rest(c: &mut Cur<'_>) -> Bad {
 }
 
 impl Reader<'_> {
+    /// The status of a special `RECT` or `VIA`: the one given, else `ROUTED` with a note
+    /// (LEF/DEF 6.0, Special Wiring Statement: "If the route status is not specified, it is
+    /// considered as + ROUTED").
+    fn default_status(&mut self, given: Option<WireStatus>, kw: &str, span: Span) -> WireStatus {
+        given.unwrap_or_else(|| {
+            self.folds
+                .add(DEF0013, "SPECIALNETS wiring", kw, span, || {
+                    format!(
+                        "a special `{kw}` without a status is ROUTED (LEF/DEF 6.0, Special Wiring Statement)"
+                    )
+                });
+            WireStatus::Routed
+        })
+    }
+
     /// Reports the error of `r` unless it was reported already; true when `r` is `Ok`.
     pub(super) fn taken(&mut self, r: Result<(), Bad>) -> bool {
         match r {

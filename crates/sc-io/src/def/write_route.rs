@@ -13,7 +13,7 @@ use sc_core::names::NameLookup;
 use sc_db::{RouteKind, RouteStatus, SegForm, TrackDir, ViaRef};
 
 use super::{Pos, R, Writer, corner, escape, fail, orient, rect_text};
-use crate::codes::{DEF0206, DEF0210, DEF0217, DEF0218};
+use crate::codes::{DEF0206, DEF0210, DEF0217, DEF0218, DEF0219};
 
 /// The rows of each net: segments and vias, each in ID order.
 pub(super) struct NetRows {
@@ -39,25 +39,54 @@ fn point(p: Point, ext: Option<i32>) -> String {
 }
 
 impl Writer<'_> {
-    /// The live rows of each net, in ID order.
-    pub(super) fn net_rows(&self) -> NetRows {
+    /// The live rows of each net, in ID order. A live row on a net that is not live is
+    /// `DEF0210`.
+    pub(super) fn net_rows(&self) -> R<NetRows> {
         let d = self.d;
         let n = d.nets.len() as usize;
         let mut rows = NetRows {
             segs: vec![Vec::new(); n],
             vias: vec![Vec::new(); n],
         };
+        let live = |net: NetId| net.raw() < d.nets.len() && d.nets.is_alive(net);
         for i in (0..d.segs.len()).filter(|&i| *d.segs.alive.get(i)) {
-            if let Some(r) = rows.segs.get_mut(d.segs.net.get(i).index()) {
-                r.push(SegId::new(i));
+            let net = *d.segs.net.get(i);
+            if !live(net) {
+                return fail(
+                    DEF0210,
+                    format!(
+                        "route segment {i} is on net {}, which is not live",
+                        net.raw()
+                    ),
+                );
             }
+            rows.segs[net.index()].push(SegId::new(i));
         }
         for i in (0..d.vias.len()).filter(|&i| *d.vias.alive.get(i)) {
-            if let Some(r) = rows.vias.get_mut(d.vias.net.get(i).index()) {
-                r.push(ViaId::new(i));
+            let net = *d.vias.net.get(i);
+            if !live(net) {
+                return fail(
+                    DEF0210,
+                    format!("via {i} is on net {}, which is not live", net.raw()),
+                );
             }
+            rows.vias[net.index()].push(ViaId::new(i));
         }
-        rows
+        Ok(rows)
+    }
+
+    /// `DEF0219` for a path of zero length, which DEF forbids.
+    fn check_length(net: &str, r: &sc_db::Seg) -> R<()> {
+        if r.form == SegForm::Path && r.a == r.b {
+            return fail(
+                DEF0219,
+                format!(
+                    "net `{net}` has a path of zero length at ( {} {} ), which DEF forbids",
+                    r.a.x, r.a.y
+                ),
+            );
+        }
+        Ok(())
     }
 
     /// The name, bottom layer and top layer of a via definition.
@@ -102,6 +131,7 @@ impl Writer<'_> {
             if r.kind != RouteKind::Regular {
                 continue;
             }
+            Self::check_length(net, &r)?;
             if r.status == RouteStatus::NoShield && self.six {
                 return fail(
                     DEF0218,
@@ -198,6 +228,7 @@ impl Writer<'_> {
                 if r.kind != RouteKind::Special {
                     continue;
                 }
+                Self::check_length(net, &r)?;
                 if matches!(r.status, RouteStatus::NoShield) || r.form == SegForm::Virtual {
                     return fail(
                         DEF0218,

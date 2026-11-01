@@ -20,8 +20,11 @@ use crate::codes::{
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
 use crate::def::model::{DefOrient, DefTrackDir, Pt, Wire, WireItem, WireStatus};
 
-/// The most vias one `DO ... BY ...` array may make.
-const MAX_VIA_ARRAY: u64 = 1 << 16;
+/// The vias the wiring of a file may make in all, arrays expanded, per byte of the file.
+const VIAS_PER_BYTE: u64 = 16;
+
+/// The vias the wiring of a file may make in all, whatever its size.
+const MIN_VIA_BUDGET: u64 = 1 << 16;
 
 /// The via definition a via names, before the design definitions have IDs.
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +180,15 @@ impl Loader<'_> {
                 bad = true;
                 continue;
             }
+            if self.libs.vias().iter().any(|l| &l.name == name) {
+                self.err(
+                    DEF0139,
+                    span,
+                    format!("via `{name}` has the name of a via of the library set"),
+                );
+                bad = true;
+                continue;
+            }
             let entry = if let Some(r) = &v.rule {
                 let Some(ls) = &r.layers else { continue };
                 let mut ids = [LayerId::new(0); 3];
@@ -209,8 +221,26 @@ impl Loader<'_> {
                     );
                     (1, 1)
                 });
-                let origin = r.origin.unwrap_or(zero);
-                let offset = r.offset.unwrap_or((zero, zero));
+                let origin = r.origin.unwrap_or_else(|| {
+                    self.note(
+                        DEF0013,
+                        "VIAS",
+                        "ORIGIN",
+                        span,
+                        "a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias)",
+                    );
+                    zero
+                });
+                let offset = r.offset.unwrap_or_else(|| {
+                    self.note(
+                        DEF0013,
+                        "VIAS",
+                        "OFFSET",
+                        span,
+                        "a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias)",
+                    );
+                    (zero, zero)
+                });
                 let (enc_b, enc_t) = r.enclosure.unwrap_or((zero, zero));
                 let mut p = |v: Pt| self.route_pt(v, span);
                 let params = (|| -> Step<ViaParams> {
@@ -302,7 +332,8 @@ impl Loader<'_> {
     }
 
     /// Checks the routing of the file and computes its rows. `has_net` tells whether the
-    /// design will have a net.
+    /// design will have a net: in build mode every net with wiring is made, in annotate mode
+    /// the wiring of a net the netlist lacks is skipped.
     pub(super) fn check_routes(
         &mut self,
         has_net: &dyn Fn(&NetKey) -> bool,
@@ -326,26 +357,16 @@ impl Loader<'_> {
                 continue;
             }
             let k = key(&name.value);
-            if special && annotating && !has_net(&k) {
+            if annotating && !has_net(&k) {
+                // Annotate skipped the entry (DEF0123); its wiring has no net.
+                let section = if special { "SPECIALNETS" } else { "NETS" };
                 self.note(
                     DEF0141,
-                    "SPECIALNETS",
+                    section,
                     "wiring",
                     name.span,
-                    "the special wiring of a net that the netlist lacks is skipped",
+                    "the wiring of a net that the netlist lacks is skipped",
                 );
-                continue;
-            }
-            if !has_net(&k) {
-                self.err(
-                    DEF0137,
-                    name.span,
-                    format!(
-                        "net `{}` has wiring but is not in the design",
-                        name.value.name
-                    ),
-                );
-                bad = true;
                 continue;
             }
             if ndr {
@@ -366,8 +387,13 @@ impl Loader<'_> {
                 RouteKind::Regular
             };
             for w in wires {
+                let before = self.diags.len();
                 if self.plan_wire(&k, kind, w, &vias, &mut plan).is_err() {
                     bad = true;
+                    // The messages of the wiring name its net.
+                    for d in &mut self.diags[before..] {
+                        d.message = format!("net `{}`: {}", name.value.name, d.message);
+                    }
                 }
             }
         }
@@ -551,11 +577,21 @@ impl Loader<'_> {
                                 return Err(Bail);
                             };
                             let (nx, ny, sx, sy) = array.unwrap_or((1, 1, 0, 0));
-                            if u64::from(nx) * u64::from(ny) > MAX_VIA_ARRAY {
+                            let budget = self
+                                .def
+                                .bytes
+                                .saturating_mul(VIAS_PER_BYTE)
+                                .max(MIN_VIA_BUDGET);
+                            let total = (plan.vias.len() as u64)
+                                .saturating_add(u64::from(nx).saturating_mul(u64::from(ny)));
+                            if total > budget {
                                 return self.fail(
-                                    DEF0140,
+                                    DEF0137,
                                     name.span,
-                                    format!("a via array of more than {MAX_VIA_ARRAY} vias"),
+                                    format!(
+                                        "via `{}` makes the vias of the file more than {budget}, 16 per byte of the file",
+                                        name.value
+                                    ),
                                 );
                             }
                             let (sx, sy) = (
@@ -658,30 +694,30 @@ impl Loader<'_> {
             }
         }
         let nets = Self::net_ids(txn.design());
-        let mut segs: Vec<(NetId, &Seg, Span)> = plan
+        let mut segs: Vec<(NetId, &NetKey, &Seg, Span)> = plan
             .segs
             .iter()
-            .filter_map(|(k, s, sp)| nets.get(k).map(|n| (*n, s, *sp)))
+            .filter_map(|(k, s, sp)| nets.get(k).map(|n| (*n, k, s, *sp)))
             .collect();
-        segs.sort_by_key(|(n, _, _)| *n);
-        for (n, s, span) in segs {
+        segs.sort_by_key(|(n, _, _, _)| *n);
+        for (n, k, s, span) in segs {
             if let Err(e) = txn.add_seg(Seg { net: n, ..*s }) {
-                return self.fail(DEF0140, span, e.to_string());
+                return self.fail(DEF0140, span, format!("net `{}`: {e}", k.0));
             }
         }
-        let mut vias: Vec<(NetId, PlanVia, &Via, Span)> = plan
+        let mut vias: Vec<(NetId, &NetKey, PlanVia, &Via, Span)> = plan
             .vias
             .iter()
-            .filter_map(|(k, pv, v, sp)| nets.get(k).map(|n| (*n, *pv, v, *sp)))
+            .filter_map(|(k, pv, v, sp)| nets.get(k).map(|n| (*n, k, *pv, v, *sp)))
             .collect();
-        vias.sort_by_key(|(n, _, _, _)| *n);
-        for (n, pv, v, span) in vias {
+        vias.sort_by_key(|(n, _, _, _, _)| *n);
+        for (n, k, pv, v, span) in vias {
             let via = match pv {
                 PlanVia::Lib(i) => ViaRef::Lib(i),
                 PlanVia::Def(i) => ViaRef::Design(def_ids[i]),
             };
             if let Err(e) = txn.add_via(Via { net: n, via, ..*v }) {
-                return self.fail(DEF0140, span, e.to_string());
+                return self.fail(DEF0140, span, format!("net `{}`: {e}", k.0));
             }
         }
         for &(axis, start, count, step, span) in &plan.gcells {
@@ -745,8 +781,26 @@ mod tests {
             (
                 "SPECIALNETS 1 ;\n - n + ROUTED M1 0 ( 0 0 ) VIA12 DO 1000 BY 1000 STEP 1 1 ;\nEND SPECIALNETS\n"
                     .to_owned(),
-                "DEF0140",
-                "via array of more than 65536",
+                "DEF0137",
+                "net `n`: via `VIA12` makes the vias of the file more than 65536",
+            ),
+            (
+                "SPECIALNETS 1 ;\n - n + ROUTED M1 0 ( 0 0 ) VIA12 DO 200 BY 200 STEP 1 1 NEW M1 0 ( 0 0 ) VIA12 DO 200 BY 200 STEP 1 1 ;\nEND SPECIALNETS\n"
+                    .to_owned(),
+                "DEF0137",
+                "more than 65536",
+            ),
+            (
+                "VIAS 2 ;\n - v + RECT M1 ( 0 0 ) ( 1 1 ) + RECT V12 ( 0 0 ) ( 1 1 ) + RECT M2 ( 0 0 ) ( 1 1 ) ;\n - v + RECT M1 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n"
+                    .to_owned(),
+                "DEF0139",
+                "via `v` is defined twice",
+            ),
+            (
+                "VIAS 1 ;\n - VIA12 + RECT M1 ( 0 0 ) ( 1 1 ) + RECT V12 ( 0 0 ) ( 1 1 ) + RECT M2 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n"
+                    .to_owned(),
+                "DEF0139",
+                "via `VIA12` has the name of a via of the library set",
             ),
         ];
         for (rest, code, msg) in cases {
@@ -756,6 +810,48 @@ mod tests {
                 "{rest}: {got:?}"
             );
         }
+    }
+
+    /// The published defaults of a generated via and of a special shape without a status
+    /// give one note each.
+    #[test]
+    fn route_defaults_are_noted() {
+        let src = body(
+            "VIAS 1 ;\n - g + VIARULE r + CUTSIZE 10 10 + LAYERS M1 V12 M2 + CUTSPACING 10 10 + ENCLOSURE 0 0 0 0 ;\nEND VIAS\nSPECIALNETS 1 ;\n - s + RECT M1 ( 0 0 ) ( 10 10 ) + VIA g ( 5 5 ) ;\nEND SPECIALNETS\n",
+        );
+        let (def, mut diags) = read(src.as_bytes(), "t.def").unwrap();
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let (_, more) = load(&def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        diags.extend(more);
+        let mut got: Vec<String> = diags
+            .iter()
+            .filter(|d| d.code().as_str() == "DEF0013")
+            .map(|d| format!("{} {}", d.payload["context"], d.payload["construct"]))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "\"SPECIALNETS wiring\" \"RECT\"",
+                "\"SPECIALNETS wiring\" \"VIA\"",
+                "\"VIAS\" \"OFFSET\"",
+                "\"VIAS\" \"ORIGIN\"",
+                "\"VIAS\" \"ROWCOL\"",
+            ],
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn zero_length_path_is_def0016() {
+        let src = body("NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) ( 0 0 ) ;\nEND NETS\n");
+        let d = read(src.as_bytes(), "t.def").unwrap_err();
+        assert!(d.iter().any(|d| d.code().as_str() == "DEF0016"), "{d:?}");
+        // A point after a via may repeat it to give an extension.
+        let src =
+            body("NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) VIA12 ( 0 0 10 ) ( 0 50 ) ;\nEND NETS\n");
+        assert!(read(src.as_bytes(), "t.def").is_ok());
     }
 
     #[test]

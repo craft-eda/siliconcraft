@@ -276,8 +276,10 @@ struct Writer<'a> {
 /// cannot be written, `DEF0205` for a pin or port on a constant net, `DEF0206` for content
 /// DEF cannot express, `DEF0207` for a design without a top module or library set (an empty library set has 0
 /// database units per micron), `DEF0208`
-/// for two objects of one kind with one name, `DEF0209` for route segments or several I/O pins
-/// on a port and `DEF0210` for tables that disagree.
+/// for two objects of one kind with one name, `DEF0209` for several I/O pins on a port,
+/// `DEF0210` for tables that disagree, `DEF0217` for a regular wire whose width DEF 5.8
+/// cannot write, `DEF0218` for a route row with no form in the version and `DEF0219` for a
+/// path of zero length.
 pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
     if version == Version::V5_7 {
         return fail(
@@ -325,7 +327,7 @@ pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
         version.as_str(),
         rect_text(die),
     );
-    let rows = w.net_rows();
+    let rows = w.net_rows()?;
     let sections = [
         w.rows()?,
         w.tracks()?,
@@ -1557,6 +1559,33 @@ END DESIGN
         assert_eq!(error(&d, Version::V5_8).code(), DEF0217);
         let d = build(&rich_for(Version::V5_8));
         assert_eq!(error(&d, Version::V6_0).code(), DEF0218);
+        // A path of zero length, which the database holds, has no DEF form.
+        let mut db = build(RICH);
+        let mut t = db.begin();
+        let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
+        let n = NetId::new(0);
+        t.add_seg(sc_db::Seg::wire(n, m1, pt(5, 5), pt(5, 5), 140))
+            .unwrap();
+        let _ = t.commit("zero");
+        let e = error(&db, Version::V6_0);
+        assert_eq!(e.code(), crate::codes::DEF0219);
+        assert!(
+            e.message.contains("zero length at ( 5 5 )"),
+            "{}",
+            e.message
+        );
+        // A live row on a deleted net is a table that disagrees.
+        let mut db = build(RICH);
+        let mut t = db.begin();
+        let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
+        t.add_seg(sc_db::Seg::wire(n, m1, pt(5, 5), pt(5, 9), 140))
+            .unwrap();
+        let _ = t.commit("seg");
+        let mut d = design(&db);
+        d.nets.alive.set(n.raw(), false);
+        let e = write(&d, Version::V6_0).unwrap_err();
+        assert_eq!(e.code(), DEF0210);
+        assert!(e.message.contains("which is not live"), "{}", e.message);
     }
 
     #[test]

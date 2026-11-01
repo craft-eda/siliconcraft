@@ -441,6 +441,8 @@ pub struct Def {
     pub regions: Vec<Region>,
     /// `GROUPS`.
     pub groups: Vec<Group>,
+    /// The length of the file in bytes, which bounds what may be made from it.
+    pub bytes: u64,
 }
 
 impl Def {
@@ -465,6 +467,7 @@ impl Def {
             blockages: Vec::new(),
             regions: Vec::new(),
             groups: Vec::new(),
+            bytes: 0,
         }
     }
 }
