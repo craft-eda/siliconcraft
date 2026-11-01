@@ -1,6 +1,6 @@
 # FLUTE lookup tables
 
-`POWV9.dat` and `POST9.dat` are the FLUTE lookup tables of degree 4 to 9 (FLUTE 3.1 as received in FastRoute 4.1). They are copied byte for byte from OpenROAD `src/stt/src/flt/etc` at commit `6556255d82c707820dd400e9b8cf331b378b735e`. `crates/sc-timing/src/wire/steiner/lut.rs` embeds them with `include_bytes!`. `LICENSE` holds the OpenROAD and Iowa State University notices.
+`POWV9.dat` and `POST9.dat` are the FLUTE lookup tables of degree 4 to 9 (FLUTE 3.1 as received in FastRoute 4.1). They are copied byte for byte from OpenROAD `src/stt/src/flt/etc` at commit `6556255d82c707820dd400e9b8cf331b378b735e`. `crates/sc-steiner/src/lut.rs` embeds them with `include_bytes!`. `LICENSE` holds the OpenROAD and Iowa State University notices.
 
 | File | Size | sha256 |
 | --- | --- | --- |

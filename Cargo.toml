@@ -32,6 +32,7 @@ default-members = [
   "crates/sc-place",
   "crates/sc-sat",
   "crates/sc-slang",
+  "crates/sc-steiner",
   "crates/sc-synth",
   "crates/sc-timing",
   "crates/sc-word",

@@ -8,8 +8,7 @@ pub const INVARIANT: Code = Code::error("TIM0001");
 // the timer syncs with the change log and no read can see another generation.
 /// A pin of a net has no location under `timing.wire = steiner`.
 pub const PIN_UNPLACED: Code = Code::error("TIM0401");
-/// A FLUTE lookup table file is missing data or malformed.
-pub const LUT_DATA: Code = Code::error("TIM0402");
+// `TIM0402` (FLUTE lookup table data) is retired and never reused: it is `STN0001` of `sc-steiner`.
 /// A routing layer in use has no resistance, no capacitance or no direction.
 pub const LAYER_NO_RC: Code = Code::error("TIM0403");
 /// `timing.wire = steiner` was set and the design is not placed.
@@ -1018,15 +1017,6 @@ pub const CODES: &[CodeInfo] = &[
                       move cannot be shown. The message names the vertex. Commit the move and \
                       sync the timer, which runs a full update. Severity: error.",
     },
-    CodeInfo {
-        code: LUT_DATA,
-        summary: "FLUTE lookup table data missing or malformed",
-        explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
-                      section or holds a value the format does not allow. The message names the \
-                      file, the line and the byte offset of the first fault. The files come \
-                      from `crates/sc-timing/data/flute`; the test `embedded_tables_are_unchanged` \
-                      pins them, so report the message if that test passes. Severity: error.",
-    },
 ];
 
 #[cfg(test)]
@@ -1062,12 +1052,12 @@ mod tests {
                 "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272", "TIM0273",
                 "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279", "TIM0280",
                 "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303", "TIM0304", "TIM0305",
-                "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404", "TIM0405", "TIM0406",
-                "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503", "TIM0504",
-                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
-                "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
-                "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705",
-                "TIM0706", "TIM0707"
+                "TIM0306", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407",
+                "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505",
+                "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512",
+                "TIM0513", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
+                "TIM0607", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
+                "TIM0707"
             ]
         );
     }

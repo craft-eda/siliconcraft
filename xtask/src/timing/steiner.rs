@@ -25,8 +25,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use sc_core::geom::Point;
 use sc_kernel::Job;
+use sc_steiner::{Lut, SteinerKnobs, Tree, steiner, steiner_counted};
 use sc_timing::wire::elmore::{RcTree, elmore};
-use sc_timing::wire::steiner::{Lut, SteinerKnobs, Tree, steiner, steiner_counted};
 use sc_timing::wire::unit_rc::UnitRc;
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
 
@@ -134,7 +134,7 @@ fn setting(degree: usize, alpha: f64) -> SteinerKnobs {
     SteinerKnobs {
         pd_degree: degree,
         pd_alpha: alpha,
-        ..SteinerKnobs::from_knobs(&TimingKnobs::default())
+        ..sc_timing::wire::steiner_knobs(&TimingKnobs::default())
     }
 }
 

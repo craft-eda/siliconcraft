@@ -5,7 +5,7 @@
 //! trees of every net and prints, per degree bucket, work units and wirelength and path length
 //! against FLUTE, then the sweep of `alpha`. Run it with
 //!
-//! `nix develop .#bench -c cargo nextest run -p sc-timing --run-ignored only measure_pd_tradeoff --no-capture`
+//! `nix develop .#bench -c cargo nextest run -p sc-steiner --run-ignored only measure_pd_tradeoff --no-capture`
 //!
 //! The benchmarks ship no placement of the movable cells and no placer is on this branch, so
 //! the stand-in is: movable cells start at random positions of the core; 20 sweeps move each
@@ -31,7 +31,6 @@ use sc_io::bookshelf::model::{Fixed, PinDir};
 use sc_io::bookshelf::{Files, read};
 
 use super::{SteinerKnobs, Tree, steiner_counted};
-use crate::TimingKnobs;
 
 /// The benchmarks that the measurement reads.
 const DESIGNS: [&str; 8] = [
@@ -274,7 +273,7 @@ struct Acc {
 fn measure_pd_tradeoff() {
     let root = std::env::var("SC_ISPD2005").expect("SC_ISPD2005 (nix develop .#bench)");
     let lut = super::Lut::load().unwrap();
-    let base = SteinerKnobs::from_knobs(&TimingKnobs::default());
+    let base = SteinerKnobs::new(11, 0.45);
     let flute = SteinerKnobs {
         pd_degree: usize::MAX,
         ..base

@@ -42,6 +42,7 @@ sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-sat = { path = "../sc-sat" }
 sc-synth = { path = "../sc-synth" }
+sc-steiner = { path = "../sc-steiner" }
 sc-timing = { path = "../sc-timing" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }

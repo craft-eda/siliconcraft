@@ -27,13 +27,12 @@ use sc_core::geom::Point;
 use sc_db::library::PinDirection;
 use sc_db::{LibSet, LoadedLib};
 use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_steiner::{Lut, Tree, steiner};
 use sc_timing::delay::{DelayMode, PackedLib, calc};
 use sc_timing::wire::Fallback;
 use sc_timing::wire::ceff::ceff;
 use sc_timing::wire::elmore::{RcTree, pin_caps_ff};
 use sc_timing::wire::pi::pi_model;
-use sc_timing::wire::steiner::Lut;
-use sc_timing::wire::steiner::{SteinerKnobs, Tree, steiner};
 use sc_timing::wire::unit_rc::UnitRc;
 use sc_timing::{Rf, TimingKnobs};
 
@@ -103,7 +102,7 @@ fn measure_ceff_iterations() {
     let unit = UnitRc::from_layers(set.layers(), WIRE_LAYERS).unwrap();
     let dbu = f64::from(set.libs[0].library.dbu_per_micron);
     let lut = Lut::load().unwrap();
-    let knobs = SteinerKnobs::from_knobs(&TimingKnobs::default());
+    let knobs = sc_timing::wire::steiner_knobs(&TimingKnobs::default());
     let correlate = calc(DelayMode::Correlate);
 
     let names = |prefix: &str, sizes: &[&str]| -> Vec<String> {

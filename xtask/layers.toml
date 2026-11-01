@@ -18,6 +18,7 @@
 "sc-slang" = 2
 "sc-frontend" = 2
 "sc-libbuild" = 2
+"sc-steiner" = 2
 "sc-sat" = 3
 "sc-check" = 3
 "sc-synth" = 3
@@ -51,6 +52,7 @@
 "sc-frontend" = ["sc-kernel", "sc-slang", "sc-worker"]
 "sc-slang" = ["sc-worker"]
 "sc-libbuild" = ["sc-io"]
+"sc-steiner" = ["sc-io"]
 "sc-equiv" = [
   "sc-equiv-aig",
   "sc-equiv-cert",

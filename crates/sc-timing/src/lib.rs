@@ -4,7 +4,7 @@
 //! - `knobs`: [`TimingKnobs`].
 //! - `codes`: the `TIM` diagnostic codes.
 //! - `delay`: the packed library and the estimate and correlate delay modes.
-//! - `wire`: net wiring: Steiner trees (`wire::steiner`), the unit-RC model, Elmore delay, the pi model and the effective-capacitance driver model.
+//! - `wire`: net wiring: the unit-RC model, Elmore delay, the pi model and the effective-capacitance driver model.
 //! - `source`: the [`TimingSource`] contract and the netlist source.
 //! - `graph`: the levelised pin graph and the arrays of values.
 //! - `cons`: the stored constraints resolved against a source: clocks, I/O delays, loads and

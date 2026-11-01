@@ -1,5 +1,5 @@
-//! Steiner trees for net wiring: FLUTE for nets up to `timing.pd_degree` pins, Prim-Dijkstra
-//! above.
+//! Steiner trees of nets: FLUTE for nets up to `pd_degree` pins, Prim-Dijkstra above. Shared by
+//! the timer and routing.
 //!
 //! - `flute`: FLUTE08, a lookup-table rectilinear Steiner minimal tree, exact up to degree 9
 //!   and net breaking above (Chu and Wong, IEEE TCAD 27(1), 2008).
@@ -11,6 +11,7 @@
 //! The tree depends on the pins and not on their input order: pins are sorted by
 //! `(x, y, pin ID)` before the build, and the driver is the first pin of the input.
 
+pub mod codes;
 pub mod flute;
 pub mod lut;
 mod pd;
@@ -23,11 +24,11 @@ mod measure;
 #[cfg(test)]
 mod tests;
 
+pub use codes::CODES;
 pub use lut::Lut;
 
 use sc_core::geom::Point;
 
-use crate::knobs::TimingKnobs;
 use flute::Ctx;
 use raw::{BRIDGE, P, Raw, VIRT, id32};
 
@@ -62,9 +63,9 @@ impl Tree {
 /// The parameters of the tree builder.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SteinerKnobs {
-    /// Nets with more pins than this get a Prim-Dijkstra tree (`timing.pd_degree`).
+    /// Nets with more pins than this get a Prim-Dijkstra tree (`pd_degree` of the caller).
     pub pd_degree: usize,
-    /// The Prim-Dijkstra weight of the path length (`timing.pd_alpha`).
+    /// The Prim-Dijkstra weight of the path length (`pd_alpha` of the caller).
     pub pd_alpha: f64,
     /// The FLUTE accuracy `A`, the number of ways of breaking a net that are tried.
     pub accuracy: usize,
@@ -73,12 +74,13 @@ pub struct SteinerKnobs {
 }
 
 impl SteinerKnobs {
-    /// The parameters from the timing knobs. The accuracy is the default of FLUTE08.
+    /// The parameters for a degree limit and a Prim-Dijkstra weight. The accuracy and the
+    /// breaking range are the defaults of FLUTE08.
     #[must_use]
-    pub fn from_knobs(k: &TimingKnobs) -> Self {
+    pub fn new(pd_degree: usize, pd_alpha: f64) -> Self {
         Self {
-            pd_degree: usize::try_from(k.pd_degree).unwrap_or(usize::MAX),
-            pd_alpha: k.pd_alpha,
+            pd_degree,
+            pd_alpha,
             accuracy: flute::DEFAULT_ACCURACY,
             delta_den: flute::DEFAULT_DELTA_DEN,
         }

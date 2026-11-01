@@ -29,6 +29,7 @@ sc-io = { path = "../crates/sc-io" }
 sc-kernel = { path = "../crates/sc-kernel" }
 sc-libbuild = { path = "../crates/sc-libbuild" }
 sc-sat = { path = "../crates/sc-sat" }
+sc-steiner = { path = "../crates/sc-steiner" }
 sc-timing = { path = "../crates/sc-timing" }
 sc-word = { path = "../crates/sc-word", features = ["testing"] }
 sc-worker = { path = "../crates/sc-worker" }

@@ -4,7 +4,7 @@
 // each edge capacitance on both of its nodes and gives each edge one resistor; `records`
 // (sc-app, timing/write_spef.rs) writes one capacitor per RC node and one resistor per edge from
 // the parent. The tree is the one the builder gives for these pins: `root`
-// (sc-timing, wire/steiner/mod.rs) visits the children of a node in (x, y) order, so the edges
+// (sc-steiner, lib.rs) visits the children of a node in (x, y) order, so the edges
 // are (0,3), (3,2), (3,1). The text follows `write_spef_string`, `write_net` and `escape` (sc-io,
 // spef/write.rs). The unit RC is an example with exact binary fractions, so the numbers read
 // without rounding.

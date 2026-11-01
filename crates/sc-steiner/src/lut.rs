@@ -4,7 +4,7 @@
 //! `n!/4` groups of nets with the same relative pin positions, the potentially optimal
 //! wirelength vectors (POWVs) and one potentially optimal Steiner tree (POST) per POWV
 //! (FLUTE08 sections II to IV, preprint pp2-5). They come from `OpenROAD`
-//! (`src/stt/src/flt/etc`, BSD-3-Clause), are stored in `crates/sc-timing/data/flute` and are
+//! (`src/stt/src/flt/etc`, BSD-3-Clause), are stored in `crates/sc-steiner/data/flute` and are
 //! embedded with `include_bytes!`; see `THIRD_PARTY.md`.
 //!
 //! # File format
@@ -44,8 +44,8 @@ const POWV_NAME: &str = "POWV9.dat";
 /// The file name used in diagnostics for the Steiner trees.
 const POST_NAME: &str = "POST9.dat";
 
-static POWV: &[u8] = include_bytes!("../../../data/flute/POWV9.dat");
-static POST: &[u8] = include_bytes!("../../../data/flute/POST9.dat");
+static POWV: &[u8] = include_bytes!("../data/flute/POWV9.dat");
+static POST: &[u8] = include_bytes!("../data/flute/POST9.dat");
 
 /// `d!/4`, the number of stored groups of degree `d` (FLUTE08 Lemma 8, preprint p5).
 #[must_use]
@@ -109,7 +109,7 @@ impl Lut {
     ///
     /// # Errors
     ///
-    /// `TIM0402` if the embedded data is malformed.
+    /// `STN0001` if the embedded data is malformed.
     pub fn load() -> Result<&'static Lut, Diagnostic> {
         static CELL: OnceLock<Result<Lut, Diagnostic>> = OnceLock::new();
         CELL.get_or_init(|| Lut::parse(POWV, POST))
@@ -121,7 +121,7 @@ impl Lut {
     ///
     /// # Errors
     ///
-    /// `TIM0402` naming the file and line of the first fault. Nothing is allocated by a
+    /// `STN0001` naming the file and line of the first fault. Nothing is allocated by a
     /// count read from the data except the per-group tables, whose size is fixed by degree.
     pub fn parse(powv: &[u8], post: &[u8]) -> Result<Lut, Diagnostic> {
         let mut a = Reader::new(POWV_NAME, powv);
@@ -177,7 +177,7 @@ impl<'a> Reader<'a> {
         Self { name, data, pos: 0 }
     }
 
-    /// The `TIM0402` diagnostic at the current offset.
+    /// The `STN0001` diagnostic at the current offset.
     fn fault(&self, what: &str) -> Diagnostic {
         let at = self.pos.min(self.data.len());
         let line = self.data[..at].split(|&c| c == b'\n').count();

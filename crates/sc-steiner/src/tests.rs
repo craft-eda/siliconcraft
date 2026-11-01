@@ -15,14 +15,13 @@ use super::flute::{self, Ctx};
 use super::lut::Lut;
 use super::raw::{P, VIRT};
 use super::{SteinerKnobs, Tree, steiner, steiner_counted};
-use crate::TimingKnobs;
 
 fn lut() -> &'static Lut {
     Lut::load().expect("the embedded tables parse")
 }
 
 fn knobs() -> SteinerKnobs {
-    SteinerKnobs::from_knobs(&TimingKnobs::default())
+    SteinerKnobs::new(11, 0.45)
 }
 
 /// FLUTE for every degree.
@@ -562,7 +561,7 @@ const POST_D4_D5: &[u8] = b"d=4\nIXDUU\nHXDUU\nHITTU\nd=5\nJYhUgvf\n";
 
 fn parse_err(powv: &[u8], post: &[u8]) -> String {
     let e = Lut::parse(powv, post).expect_err("malformed tables");
-    assert_eq!(e.code().as_str(), "TIM0402");
+    assert_eq!(e.code().as_str(), "STN0001");
     e.message.clone()
 }
 
@@ -640,7 +639,7 @@ fn flute_ctx_counts_table_work() {
 }
 
 /// Prints the length of FLUTE against BI1S per degree for random nets: the measurement that
-/// sets `BI1S_BOUND`. Run with `cargo nextest run -p sc-timing --run-ignored only
+/// sets `BI1S_BOUND`. Run with `cargo nextest run -p sc-steiner --run-ignored only
 /// measure_flute_against_bi1s --no-capture`.
 #[test]
 #[ignore = "measurement"]

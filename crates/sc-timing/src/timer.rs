@@ -45,9 +45,9 @@ use crate::prop::{ArcDelay, Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, PinKind, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
-use crate::wire::steiner::{Lut, SteinerKnobs};
 use crate::wire::unit_rc::UnitRc;
 use crate::wire::{FallbackLog, require_placed};
+use sc_steiner::Lut;
 
 /// Values by tag: `[el][rf]` for each tag that reaches a vertex.
 pub type PerTag = Vec<(TagId, Arr)>;
@@ -437,7 +437,7 @@ impl Timer {
             let ctx = WireCtx {
                 unit,
                 dbu_per_um: f64::from(first.dbu_per_micron),
-                knobs: SteinerKnobs::from_knobs(knobs),
+                knobs: crate::wire::steiner_knobs(knobs),
             };
             wire_ctx = Some(ctx);
             Some(build(&WireIn {
@@ -1101,7 +1101,7 @@ impl Timer {
     /// (`timing.wire = none`).
     ///
     /// # Errors
-    /// `TIM0402` for FLUTE tables that cannot be read; `TIM0401` for a pin without a location.
+    /// `STN0001` for FLUTE tables that cannot be read; `TIM0401` for a pin without a location.
     pub fn net_parasitics(&self) -> Result<Option<Parasitics>, Diagnostic> {
         let Some(ctx) = self.wire_ctx else {
             return Ok(None);

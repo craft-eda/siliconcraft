@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Repository tooling, run as `cargo xtask <command>`. It is not a platform crate, and `layers.toml` here does not check its dependencies. It uses `sc-aiger`, `sc-alloc-probe`, `sc-api`, `sc-app`, `sc-cli`, `sc-core`, `sc-db`, `sc-io`, `sc-kernel`, `sc-libbuild` and `sc-timing` to generate docs, check registries and run the benchmarks.
+Repository tooling, run as `cargo xtask <command>`. It is not a platform crate, and `layers.toml` here does not check its dependencies. It uses `sc-aiger`, `sc-alloc-probe`, `sc-api`, `sc-app`, `sc-cli`, `sc-core`, `sc-db`, `sc-io`, `sc-kernel`, `sc-libbuild`, `sc-steiner` and `sc-timing` to generate docs, check registries and run the benchmarks.
 
 - `layers.toml` holds the layer of each platform crate. A new crate gets a layer and, if needed, a `same-layer` entry.
 - Gate: `nix develop -c cargo xtask ci` (affected mode); `--full` for workspace-wide changes.

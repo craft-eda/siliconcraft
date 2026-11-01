@@ -3751,6 +3751,7 @@ dependencies = [
  "sc-libbuild",
  "sc-place",
  "sc-sat",
+ "sc-steiner",
  "sc-synth",
  "sc-timing",
  "sc-word",
@@ -4080,6 +4081,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-steiner"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "proptest",
+ "sc-api",
+ "sc-core",
+ "sc-io",
+]
+
+[[package]]
 name = "sc-synth"
 version = "0.0.0"
 dependencies = [
@@ -4115,6 +4127,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-steiner",
  "tempfile",
 ]
 
@@ -5997,6 +6010,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-sat",
+ "sc-steiner",
  "sc-timing",
  "sc-word",
  "sc-worker",

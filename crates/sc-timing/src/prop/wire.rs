@@ -25,9 +25,9 @@ use crate::source::{Names, SrcPin, TimingSource};
 use crate::types::{El, Rf, VertexId};
 use crate::wire::elmore::{RcTree, elmore};
 use crate::wire::pi::{Pi, pi_model};
-use crate::wire::steiner::{Lut, SteinerKnobs, Tree, steiner};
 use crate::wire::unit_rc::UnitRc;
 use crate::wire::{Fallback, NetPin, located_pins};
+use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
 
 /// The wire model of one net.
 #[derive(Clone, Debug, PartialEq)]

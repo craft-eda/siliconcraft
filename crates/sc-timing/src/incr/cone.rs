@@ -68,7 +68,7 @@ use crate::source::{PinKind, SrcPin};
 use crate::timer::{Timer, invariant, net_load, sinks_load};
 use crate::types::{El, Rf, VertexId};
 use crate::wire::Fallback;
-use crate::wire::steiner::Lut;
+use sc_steiner::Lut;
 
 /// A change to the design that an optimiser asks the timer to judge before it commits it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

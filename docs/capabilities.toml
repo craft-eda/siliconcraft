@@ -1209,7 +1209,7 @@ need = "Placement-based parasitics"
 reference = "est"
 status = "done"
 issues = [7, 32]
-note = "Unit-RC on Steiner trees in sc-timing wire/"
+note = "Unit-RC in sc-timing wire/ on the Steiner trees of sc-steiner"
 
 [[capability]]
 area = "Extraction"

@@ -6,7 +6,7 @@
 use super::ceff::CeffOut;
 use super::elmore::RcTree;
 use super::pi::Pi;
-use super::steiner::Tree;
+use sc_steiner::Tree;
 
 /// What the wire model computed for one net. Edge indices are `[El]` and `[Rf]` as in
 /// [`crate::types`]. The RC tree and the pi model depend on the edge because pin capacitances

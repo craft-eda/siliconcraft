@@ -1,6 +1,6 @@
 //! Net wiring: the trees that the wire model measures and the models built on them.
 //!
-//! - `steiner`: Steiner trees (FLUTE and Prim-Dijkstra).
+//! - Steiner trees (FLUTE and Prim-Dijkstra) come from the crate `sc-steiner`.
 //! - `unit_rc`: the unit resistance and capacitance of the two routing directions.
 //! - `elmore`: the RC tree of a net and its Elmore delays.
 //! - `pi`: the pi model of the driving-point admittance of an RC tree.
@@ -15,7 +15,6 @@ pub mod ceff;
 pub mod elmore;
 pub mod pi;
 pub mod sink;
-pub mod steiner;
 pub mod unit_rc;
 
 use sc_api::diag::Diagnostic;
@@ -165,7 +164,16 @@ pub fn require_placed(placed: bool) -> Result<(), Diagnostic> {
     }
 }
 
-/// The located pins of net `net` for [`steiner::steiner`], the driver first.
+/// The tree builder parameters of the timing knobs.
+#[must_use]
+pub fn steiner_knobs(k: &crate::TimingKnobs) -> sc_steiner::SteinerKnobs {
+    sc_steiner::SteinerKnobs::new(
+        usize::try_from(k.pd_degree).unwrap_or(usize::MAX),
+        k.pd_alpha,
+    )
+}
+
+/// The located pins of net `net` for [`sc_steiner::steiner`], the driver first.
 ///
 /// # Errors
 /// `TIM0401` naming the first pin without a location.

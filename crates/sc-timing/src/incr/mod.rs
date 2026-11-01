@@ -52,7 +52,7 @@ use crate::prop::{Arr, VOut};
 use crate::source::{PinKind, SrcPin};
 use crate::timer::{Step, Timer, invariant, net_load};
 use crate::types::{El, Rf, TagId, VertexId};
-use crate::wire::steiner::Lut;
+use sc_steiner::Lut;
 
 pub mod cone;
 #[cfg(test)]
