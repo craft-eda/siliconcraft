@@ -266,3 +266,25 @@ fn liberty_library_has_fixed_sclib_bytes() {
         )
     );
 }
+
+/// A via of a cell LEF is read and not stored, with one note.
+#[test]
+fn cell_lef_vias_are_noted() {
+    let mut inputs = liberty_inputs();
+    let via = "VIA cv
+ LAYER met1 ;
+ RECT 0 0 1 1 ;
+END cv
+";
+    let text = format!("{via}{}", cell_lef("inv_a", &["A"], 0.92));
+    inputs.cell_lefs[0] = lib_file("inv_a.lef", text);
+    let b = build(&inputs, "t").unwrap();
+    let notes: Vec<_> = b
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "LB0069")
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", b.diags);
+    assert!(notes[0].message.contains("VIA of a cell LEF is not stored"));
+    assert_eq!(b.library.route.vias.len(), 0);
+}

@@ -532,6 +532,19 @@ impl Reader<'_> {
                 }
                 SpacingTable::Influence { rows }
             }
+            Some("ORTHOGONAL") => {
+                c.i += 1;
+                let mut rows = Vec::new();
+                while self.c_eat(c, "WITHIN") {
+                    let d = self.c_num(c)?;
+                    self.c_want(c, "SPACING")?;
+                    rows.push((d, self.c_num(c)?));
+                }
+                if rows.is_empty() {
+                    return Err(bad("`ORTHOGONAL` needs a `WITHIN` row", c.here()).into());
+                }
+                SpacingTable::Orthogonal { rows }
+            }
             _ => return Err(self.c_stray(c, "LAYER SPACINGTABLE", KW)),
         };
         if !c.done() {

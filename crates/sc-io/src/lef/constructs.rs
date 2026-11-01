@@ -36,7 +36,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "USELENGTHTHRESHOLD", "INFLUENCE", "LENGTHTHRESHOLD", "WITHIN", "PARALLELEDGE",
         "TWOEDGES", "PGONLY", "NOTCHLENGTH", "NOTCHSPACING", "ENDOFLINE", "ENDOFNOTCHWIDTH");
     Supported("LAYER SPACINGTABLE", "a kind or clause of a spacing table";
-        "PARALLELRUNLENGTH", "INFLUENCE", "TWOWIDTHS", "PRL");
+        "PARALLELRUNLENGTH", "INFLUENCE", "TWOWIDTHS", "PRL", "ORTHOGONAL");
     Supported("VIA", ""; "DEFAULT", "VIARULE", "CUTSIZE", "LAYERS", "CUTSPACING", "ENCLOSURE",
         "ROWCOL", "ORIGIN", "OFFSET", "PATTERN", "RESISTANCE", "LAYER", "RECT", "POLYGON");
     Error("VIA", "multi-patterning masks are not supported"; "RECT MASK", "POLYGON MASK");

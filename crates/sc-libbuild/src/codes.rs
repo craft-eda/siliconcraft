@@ -227,6 +227,15 @@ pub const LB0067: Code = Code::note("LB0067");
 /// A generated via has no exact rectangles: only its parameters are stored.
 pub const LB0068: Code = Code::note("LB0068");
 
+/// A via or via rule of a cell LEF is not stored.
+pub const LB0069: Code = Code::note("LB0069");
+
+/// Two vias of the technology LEF have one name.
+pub const LB0070: Code = Code::error("LB0070");
+
+/// The generated vias of the technology LEF make more cuts than the file allows.
+pub const LB0071: Code = Code::error("LB0071");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -764,10 +773,33 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: LB0068,
         summary: "generated via without rectangles",
-        explanation: "A generated via has a cut `PATTERN`, or a cut array whose width or height \
-                      is an odd number of DBU, so its centre is off the DBU grid. The library \
-                      keeps its parameters and no rectangles, and no resistance for a pattern. \
-                      One note per reason, with a count. Severity: note.",
+        explanation: "A generated via has a cut `PATTERN`, a cut array whose width or height \
+                      is an odd number of DBU, so its centre is off the DBU grid, or more than \
+                      65536 cuts. The library keeps its parameters and no rectangles, and no \
+                      resistance for a pattern. One note per reason, with a count. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LB0069,
+        summary: "via of a cell LEF not stored",
+        explanation: "A cell LEF has a `VIA` or a `VIARULE`. The library takes its vias and via \
+                      rules from the technology LEF only, so these are read and not stored. \
+                      One note per kind, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0070,
+        summary: "via name given twice",
+        explanation: "Two `VIA` statements of the technology LEF have one name; a via name must \
+                      mean one via (LEF/DEF 6.0 p88). The message names the via. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0071,
+        summary: "generated vias too large for the file",
+        explanation: "The generated vias of the technology LEF make more cuts in all than 16 per \
+                      byte of the file (at least 65536), so the library would grow without a \
+                      bound set by its input. The message names the via that passes the limit. \
+                      Severity: error.",
     },
 ];
 
@@ -784,9 +816,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0068 with no gap.
-        assert_eq!(CODES.len(), 68);
-        for n in 1..=68 {
+        // LB0001 to LB0071 with no gap.
+        assert_eq!(CODES.len(), 71);
+        for n in 1..=71 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

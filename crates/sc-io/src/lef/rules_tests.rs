@@ -322,11 +322,32 @@ fn bad_rules_and_vias_are_reported() {
 fn unknown_table_kind_is_an_unknown_construct() {
     let got = with(
         "  SPACINGTABLE INFLUENCE WIDTH 1 WITHIN 2 SPACING 3 ;",
-        "  SPACINGTABLE ORTHOGONAL WITHIN 1 SPACING 2 ;",
+        "  SPACINGTABLE SIDEWAYS WITHIN 1 SPACING 2 ;",
     );
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].0, "LEF0004");
-    assert!(got[0].1.contains("ORTHOGONAL"), "{got:?}");
+    assert!(got[0].1.contains("SIDEWAYS"), "{got:?}");
+}
+
+/// The cut layer table of LEF/DEF 6.0 p108.
+#[test]
+fn orthogonal_cut_spacing_table_is_read() {
+    let src = TECH.replacen(
+        "  RESISTANCE 4.5 ;
+",
+        "  RESISTANCE 4.5 ;
+  SPACINGTABLE ORTHOGONAL WITHIN 0.1 SPACING 0.2 WITHIN 0.3 SPACING 0.4 ;
+",
+        1,
+    );
+    let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(
+        lef.layers[1].rules.spacing_tables,
+        vec![SpacingTable::Orthogonal {
+            rows: vec![(0.1, 0.2), (0.3, 0.4)]
+        }]
+    );
 }
 
 #[test]

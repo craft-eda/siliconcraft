@@ -1312,7 +1312,9 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Lef> {
     {
         Err(diags)
     } else {
-        Ok((r.lef, diags))
+        let mut lef = r.lef;
+        lef.bytes = src.len() as u64;
+        Ok((lef, diags))
     }
 }
 

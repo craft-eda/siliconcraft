@@ -17,12 +17,18 @@ use sc_io::Span;
 use sc_io::lef::{Lef, Via, ViaGen};
 
 use crate::codes::{
-    LB0002, LB0007, LB0016, LB0020, LB0063, LB0064, LB0065, LB0066, LB0067, LB0068,
+    LB0002, LB0007, LB0016, LB0020, LB0063, LB0064, LB0065, LB0066, LB0067, LB0068, LB0070, LB0071,
 };
 use crate::ctx::Ctx;
 
 /// The most points of a via polygon.
 const MAX_POLYGON_POINTS: usize = 4096;
+
+/// The cuts that the generated vias of a file may make in all, per byte of the file.
+const CUTS_PER_BYTE: u64 = 16;
+
+/// The cuts that the generated vias of a file may make in all, whatever its size.
+const MIN_CUT_BUDGET: u64 = 1 << 16;
 
 /// Converts microns to DBU; `LB0002` or `LB0007` at `span` gives 0.
 fn conv(dbu: DbuPerMicron, v: f64, file: &str, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
@@ -52,6 +58,8 @@ struct Tech<'a> {
     dbu: DbuPerMicron,
     file: &'a str,
     layers: &'a [Layer],
+    /// The cuts that generated vias may still make.
+    cuts_left: std::cell::Cell<u64>,
 }
 
 impl Tech<'_> {
@@ -110,17 +118,32 @@ pub(crate) fn route(
     layers: &[Layer],
     ctx: &mut Ctx,
 ) -> RouteRules {
-    let t = Tech { dbu, file, layers };
+    let t = Tech {
+        dbu,
+        file,
+        layers,
+        cuts_left: std::cell::Cell::new(
+            tech.bytes.saturating_mul(CUTS_PER_BYTE).max(MIN_CUT_BUDGET),
+        ),
+    };
     let layer_rules = tech
         .layers
         .iter()
         .map(|l| layer_rules(&t, l, ctx))
         .collect();
-    let vias: Vec<ViaDef> = tech
-        .vias
-        .iter()
-        .filter_map(|v| via(&t, tech, v, ctx))
-        .collect();
+    let mut names = std::collections::BTreeSet::new();
+    let mut vias: Vec<ViaDef> = Vec::with_capacity(tech.vias.len());
+    for v in &tech.vias {
+        if !names.insert(v.name.as_str()) {
+            ctx.emit(
+                LB0070,
+                format!("via {} is defined twice", v.name),
+                Some(v.span.loc(file)),
+            );
+            continue;
+        }
+        vias.extend(via(&t, tech, v, ctx));
+    }
     let via_rules = tech
         .via_rules
         .iter()
@@ -361,6 +384,19 @@ fn generated(
         [0.0; 4]
     });
     let span = v.span;
+    let cuts = u64::from(rows) * u64::from(cols);
+    let left = t.cuts_left.get();
+    if cuts > left {
+        ctx.emit(
+            LB0071,
+            format!(
+                "{owner}: its {cuts} cuts pass the limit of the generated vias of the file ({left} left)"
+            ),
+            at,
+        );
+        return None;
+    }
+    t.cuts_left.set(left - cuts);
     let params = ViaParams {
         rule: g.rule.clone(),
         cut_size: t.pt(cut_size, span, &what, ctx),
@@ -713,6 +749,18 @@ END LIBRARY
                 "CUTSPACING 0.1005 0.1",
                 "LB0002",
                 "via made parameter",
+            ),
+            (
+                "END fixed\n",
+                "END fixed\nVIA fixed\n  LAYER m1 ; RECT 0 0 1 1 ;\nEND fixed\n",
+                "LB0070",
+                "via fixed is defined twice",
+            ),
+            (
+                "ROWCOL 1 2 ;",
+                "ROWCOL 1000 1000 ;",
+                "LB0071",
+                "via made: its 1000000 cuts",
             ),
         ];
         for (from, to, code, msg) in cases {

@@ -383,6 +383,12 @@ pub enum SpacingTable<L = Dbu> {
         /// The rows: width, distance and spacing.
         rows: Vec<(L, L, L)>,
     },
+    /// `ORTHOGONAL {WITHIN cutWithin SPACING orthoSpacing} ...` of a cut layer (LEF/DEF 6.0
+    /// p108).
+    Orthogonal {
+        /// The rows: distance and spacing.
+        rows: Vec<(L, L)>,
+    },
 }
 
 /// One row of a `TWOWIDTHS` table.
@@ -648,6 +654,9 @@ impl<A: Copy> SpacingTable<A> {
             Self::Influence { rows } => SpacingTable::Influence {
                 rows: rows.iter().map(|&(a, b, c)| (f(a), f(b), f(c))).collect(),
             },
+            Self::Orthogonal { rows } => SpacingTable::Orthogonal {
+                rows: rows.iter().map(|&(a, b)| (f(a), f(b))).collect(),
+            },
         }
     }
 }
@@ -672,6 +681,7 @@ impl SpacingTable {
                 !rows.is_empty() && rows.iter().all(|r| r.spacing.len() == rows.len())
             }
             Self::Influence { rows } => !rows.is_empty(),
+            Self::Orthogonal { rows } => !rows.is_empty(),
         }
     }
 }

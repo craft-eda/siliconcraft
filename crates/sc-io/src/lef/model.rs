@@ -50,6 +50,8 @@ pub struct Lef {
     pub vias: Vec<Via>,
     /// Via rules, in file order.
     pub via_rules: Vec<ViaRule>,
+    /// The length of the file in bytes, which bounds what may be made from it.
+    pub bytes: u64,
 }
 
 /// The `BUSBITCHARS` value when the statement is absent (LEF/DEF 5.7, p15).

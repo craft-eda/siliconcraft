@@ -317,6 +317,18 @@ fn import(
     let liberty = &*expanded;
     let (dbu, grid, layers, sites) = physical::tech(tech_lef, tech_path, ctx)?;
     let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
+    for (path, lef) in lefs {
+        for (n, kind) in [(lef.vias.len(), "VIA"), (lef.via_rules.len(), "VIARULE")] {
+            for _ in 0..n {
+                ctx.fold(
+                    crate::codes::LB0069,
+                    kind,
+                    &format!("a {kind} of a cell LEF is not stored; the library takes its vias from the technology LEF"),
+                    Some(sc_io::Span { start: 0, end: 0 }.loc(path)),
+                );
+            }
+        }
+    }
     let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
     merge::check((lib_path, liberty), lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
