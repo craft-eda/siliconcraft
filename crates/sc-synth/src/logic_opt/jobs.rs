@@ -13,6 +13,14 @@
 //! is spliced first, and the later splice of the other job redirects the new logic with the
 //! rest of the uses. Groups that read each other in a loop (a region that is entered and left
 //! twice) cannot be ordered, so they, and the groups that feed them, are one job without a tag.
+//!
+//! A job is then cut into its connected components: outputs whose cones (the gates between the
+//! outputs and the job inputs) share no gate are in different components, so cutting them
+//! apart loses no sharing. The components are packed back, largest first, into parts of at
+//! most [`JOB_TARGET`] gates (a component above the target is a part of its own), so that a
+//! job of many independent cones is many calls of the worker of a size it handles in linear
+//! time, and not a few huge ones, without thousands of tiny calls. The parts of a job are
+//! independent of each other and take the place of the job in the splice order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,6 +28,22 @@ use sc_bit::aiger::JobSpec;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_check::comb_cut;
 use sc_core::id::DpRegionId;
+
+/// The most gates that parts are packed to. A component above it is a part of its own.
+pub const JOB_TARGET: usize = 25_000;
+
+/// One job as made by [`job_parts`]: the job, the number of its part when its group was cut
+/// into several, and the gates it holds (including gates that no output reads).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The job.
+    pub spec: JobSpec,
+    /// The number of the part among the parts of its group, in the order of their first
+    /// output, or `None` when the group is one part.
+    pub part: Option<u32>,
+    /// The number of gates the part holds.
+    pub gates: usize,
+}
 
 /// The group of a gate: its region tag, or `None`.
 type Group = Option<u32>;
@@ -32,6 +56,16 @@ type Group = Option<u32>;
 /// literals of a job are the uncomplemented literals of their nodes, in node-ID order.
 #[must_use]
 pub fn jobs(ir: &BitIr, m: BModuleId, region_cuts: bool) -> Vec<JobSpec> {
+    job_parts(ir, m, region_cuts, JOB_TARGET)
+        .into_iter()
+        .map(|p| p.spec)
+        .collect()
+}
+
+/// [`jobs()`] with the parts of each job, packed to at most `target` gates. See the module
+/// documentation.
+#[must_use]
+pub fn job_parts(ir: &BitIr, m: BModuleId, region_cuts: bool, target: usize) -> Vec<Part> {
     let gates: Vec<NodeId> = ir
         .nodes_of(m)
         .into_iter()
@@ -93,19 +127,108 @@ pub fn jobs(ir: &BitIr, m: BModuleId, region_cuts: bool) -> Vec<JobSpec> {
             continue;
         }
         let outs: Vec<NodeId> = outputs[j].iter().map(|&n| NodeId::new(n)).collect();
-        let inputs = cone_inputs(ir, &outs, &job_of, j);
         let region = match groups.as_slice() {
             [Some(r)] => Some(DpRegionId::new(*r)),
             _ => None,
         };
-        out.push(JobSpec {
-            module: m,
-            region,
-            inputs: inputs.into_iter().map(|n| Lit::new(n, false)).collect(),
-            outputs: outs.into_iter().map(|n| Lit::new(n, false)).collect(),
-        });
+        let mut job_gates: Vec<u32> = groups
+            .iter()
+            .flat_map(|k| members[k].iter().map(|n| n.raw()))
+            .collect();
+        job_gates.sort_unstable();
+        let pieces = split(ir, &job_gates, &outs, target);
+        let several = pieces.len() > 1;
+        for (p, (outs, gates)) in pieces.into_iter().enumerate() {
+            let inputs = cone_inputs(ir, &outs, &job_of, j);
+            out.push(Part {
+                spec: JobSpec {
+                    module: m,
+                    region,
+                    inputs: inputs.into_iter().map(|n| Lit::new(n, false)).collect(),
+                    outputs: outs.into_iter().map(|n| Lit::new(n, false)).collect(),
+                },
+                part: several.then(|| u32::try_from(p).unwrap_or(u32::MAX)),
+                gates,
+            });
+        }
     }
     out
+}
+
+/// The root of `i` in the union-find `parent`, with path halving.
+fn find(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        let up = parent[parent[i]];
+        parent[i] = up;
+        i = up;
+    }
+    i
+}
+
+/// Cuts the outputs `outs` of a job with the sorted `gates` into parts: the connected
+/// components (outputs whose cones share a gate are one), packed best-fit, largest first, into
+/// parts of at most `target` gates. Returns the outputs (in node-ID order) and the gate count
+/// of each part, ordered by the first output. A job of at most `target` gates, or of one
+/// component, is one part.
+///
+/// The components come from a union-find over the gates of the job, so it costs the gates of
+/// the job and nothing of the design. A gate that no output reads can join two cones into one
+/// component; that only keeps them together.
+fn split(ir: &BitIr, gates: &[u32], outs: &[NodeId], target: usize) -> Vec<(Vec<NodeId>, usize)> {
+    let whole = || vec![(outs.to_vec(), gates.len())];
+    if gates.len() <= target || outs.len() < 2 {
+        return whole();
+    }
+    let mut parent: Vec<usize> = (0..gates.len()).collect();
+    for (i, &g) in gates.iter().enumerate() {
+        for f in ir.fanins(NodeId::new(g)) {
+            if let Ok(k) = gates.binary_search(&f.node().raw()) {
+                let a = find(&mut parent, i);
+                let b = find(&mut parent, k);
+                if a != b {
+                    // The smaller index is the root, so the roots do not depend on the order.
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+    }
+    let mut size: BTreeMap<usize, usize> = BTreeMap::new();
+    for i in 0..gates.len() {
+        *size.entry(find(&mut parent, i)).or_default() += 1;
+    }
+    let mut comps: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+    for &o in outs {
+        if let Ok(i) = gates.binary_search(&o.raw()) {
+            comps.entry(find(&mut parent, i)).or_default().push(o);
+        }
+    }
+    if comps.len() < 2 {
+        return whole();
+    }
+    // Largest first, ties by the first output: a total order.
+    let mut items: Vec<(usize, Vec<NodeId>)> =
+        comps.into_iter().map(|(r, o)| (size[&r], o)).collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0).then(a.1[0].raw().cmp(&b.1[0].raw())));
+    // Best fit: the part with the least room that still holds the component.
+    let mut bins: Vec<(Vec<NodeId>, usize)> = Vec::new();
+    let mut room: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (n, o) in items {
+        let fit = room.range((n, 0)..).next().copied();
+        if let Some((left, b)) = fit {
+            room.remove(&(left, b));
+            room.insert((left - n, b));
+            bins[b].0.extend(o);
+            bins[b].1 += n;
+        } else {
+            room.insert((target.saturating_sub(n), bins.len()));
+            bins.push((o, n));
+        }
+    }
+    for b in &mut bins {
+        b.0.sort_unstable_by_key(|n| n.raw());
+    }
+    bins.sort_by_key(|b| b.0[0].raw());
+    bins
 }
 
 /// The sources that the cone of `outputs` reads and that are not gates of job `j`, in node-ID

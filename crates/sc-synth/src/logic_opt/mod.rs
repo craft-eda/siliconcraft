@@ -31,7 +31,7 @@ use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
 pub use abc::{AbcExchange, AbcInput, RECIPE_A};
 pub use estimate::{Census, Prices, census};
-pub use jobs::jobs;
+pub use jobs::{JOB_TARGET, Part, job_parts, jobs};
 
 use crate::codes::{SYN0201, SYN0202, SYN0203, SYN0204, SYN0205};
 use crate::matchlib::MatchLib;
@@ -67,7 +67,8 @@ pub enum JobStatus {
 /// The report of one job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JobReport {
-    /// The name: `<module>/rest` or `<module>/dp<N>` for the region with that tag.
+    /// The name: `<module>/rest` or `<module>/dp<N>` for the region with that tag, with `.g<K>`
+    /// added for part `K` of a group that was cut into several parts.
     pub name: String,
     /// The module.
     pub module: BModuleId,
@@ -120,6 +121,17 @@ pub fn job_name(ir: &BitIr, spec: &JobSpec) -> String {
     }
 }
 
+/// The name of a part: [`job_name`], and `.g<N>` for part `N` of a group that was cut into
+/// several.
+#[must_use]
+pub fn part_name(ir: &BitIr, part: &Part) -> String {
+    let base = job_name(ir, &part.spec);
+    match part.part {
+        Some(p) => format!("{base}.g{p}"),
+        None => base,
+    }
+}
+
 /// What a job gave, before the splices.
 struct Outcome1 {
     report: JobReport,
@@ -139,7 +151,8 @@ fn n64(n: usize) -> u64 {
 ///
 /// # Errors
 /// - `SYN0301` when the library has no usable AND or XOR cell to price a job with;
-/// - `SYN0201` when the worker cannot run a job, the lowest job first;
+/// - `SYN0201` when the worker cannot run a job: the job with the lowest index among the
+///   failures of the first chunk (in run order, see below) that has one;
 /// - `KRN0003` or `KRN0002` from the job of `env`, and `WRK0001` or `WRK0003` when the worker
 ///   is not pinned or does not match its digest;
 /// - the errors of `export_job` and `splice_job` (`BIT0406`, `BIT0401`, ...), which a job
@@ -155,7 +168,7 @@ pub fn logic_opt(
 
 /// [`logic_opt`] that calls `progress(jobs run, jobs)` before the first job and after each
 /// chunk of jobs, from the calling thread. The jobs run in chunks of at least 32 (and one
-/// hundredth of all), each in parallel and in job order, so the result is the same as for
+/// hundredth of all), each in parallel, the largest jobs first (by gate count, then job index), so the result is the same as for
 /// [`logic_opt`] and does not depend on `progress`.
 ///
 /// # Errors
@@ -178,12 +191,13 @@ pub fn logic_opt_with(
         and_after = tracing::field::Empty,
     );
     let _top = top.enter();
-    let mut list: Vec<(String, JobSpec)> = Vec::new();
+    // The name, the job and the gates it holds, in splice order.
+    let mut list: Vec<(String, JobSpec, usize)> = Vec::new();
     {
         let _s = tracing::info_span!("cut_jobs").entered();
         for m in ir.modules() {
-            for spec in jobs(ir, m, opts.region_cuts) {
-                list.push((job_name(ir, &spec), spec));
+            for p in job_parts(ir, m, opts.region_cuts, JOB_TARGET) {
+                list.push((part_name(ir, &p), p.spec, p.gates));
             }
         }
     }
@@ -194,25 +208,46 @@ pub fn logic_opt_with(
         let parent = tracing::Span::current();
         let total = n64(list.len());
         let chunk = (list.len() / 100).max(32);
-        let mut results = Vec::with_capacity(list.len());
+        // The largest jobs start first, so that they do not start last and keep the pool
+        // waiting; the order depends on the jobs only. The results go back to job order.
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_by(|&a, &b| list[b].2.cmp(&list[a].2).then(a.cmp(&b)));
+        let mut got_all: Vec<(usize, Outcome1)> = Vec::with_capacity(list.len());
+        let mut done = 0;
         progress(0, total);
-        for (c, part) in list.chunks(chunk).enumerate() {
-            let base = c * chunk;
-            let mut got = try_map(part, |i, (name, spec)| {
-                run_job(shared, env, prices, opts, base + i, name, spec, &parent)
+        for part in order.chunks(chunk) {
+            let got = try_map(part, |_, &i| {
+                let (name, spec, _) = &list[i];
+                Ok(run_job(shared, env, prices, opts, i, name, spec, &parent))
             })
             .map_err(|d| vec![d])?;
-            results.append(&mut got);
-            progress(n64(results.len()), total);
+            // The job with the lowest index of the chunk that failed.
+            let mut first_err: Option<(usize, Diagnostic)> = None;
+            for (&i, r) in part.iter().zip(got) {
+                match r {
+                    Ok(o) => got_all.push((i, o)),
+                    Err(d) if first_err.as_ref().is_none_or(|(j, _)| i < *j) => {
+                        first_err = Some((i, d));
+                    }
+                    Err(_) => {}
+                }
+            }
+            if let Some((_, d)) = first_err {
+                return Err(vec![d]);
+            }
+            done += part.len();
+            progress(n64(done), total);
         }
-        results
+        // Every job index is in exactly one chunk, so this puts the results in job order.
+        got_all.sort_unstable_by_key(|(i, _)| *i);
+        got_all.into_iter().map(|(_, o)| o).collect::<Vec<_>>()
     };
     let mut report = OptReport::default();
     let splice_span = tracing::info_span!("splice_all", job_count = list.len()).entered();
     let mut work = shared.clone();
     // The budget is charged here, in job order, and not in the parallel jobs: the job that
     // runs out of budget is then the same at any thread count.
-    for ((_, spec), r) in list.iter().zip(results) {
+    for ((_, spec, _), r) in list.iter().zip(results) {
         env.job
             .charge(1 + n64(r.report.before.ands as usize) + n64(r.report.after.ands as usize))
             .map_err(|d| vec![d])?;

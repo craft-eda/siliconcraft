@@ -22,7 +22,9 @@ use sc_kernel::{Job, determinism_check};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
 use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A};
-use sc_synth::logic_opt::{JobStatus, LogicOptOpts, OptReport, census, job_name, jobs, logic_opt};
+use sc_synth::logic_opt::{
+    JobStatus, LogicOptOpts, OptReport, census, job_name, job_parts, jobs, logic_opt, part_name,
+};
 use sc_synth::{DontUse, MatchLib};
 use sc_worker::{Budgets, Exchange, Limits, Response, WorkerEnv, Workers};
 
@@ -387,6 +389,176 @@ fn a_module_without_logic_has_no_job() {
     let a = ir.add_input(m, "a", 0).unwrap();
     ir.add_output(m, "o", 0, a.not()).unwrap();
     assert_eq!(jobs(&ir, m, true).len(), 0);
+}
+
+// ---- components and parts ---------------------------------------------------------------------
+
+/// `k` cones of two gates each, `(a_i & b_i) & c_i`, on inputs of their own. Returns the root of
+/// each cone.
+fn cones(k: u32) -> (BitIr, BModuleId, Vec<Lit>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut roots = Vec::new();
+    for i in 0..k {
+        let a = ir.add_input(m, "a", i).unwrap();
+        let b = ir.add_input(m, "b", i).unwrap();
+        let c = ir.add_input(m, "c", i).unwrap();
+        let x = ir.and(m, a, b, None).unwrap();
+        let y = ir.and(m, x, c, None).unwrap();
+        ir.add_output(m, "o", i, y).unwrap();
+        roots.push(y);
+    }
+    (ir, m, roots)
+}
+
+#[test]
+fn disjoint_cones_are_split_into_parts() {
+    let (ir, m, roots) = cones(6);
+    // Target 2: one cone for each part.
+    let p = job_parts(&ir, m, true, 2);
+    assert_eq!(p.len(), 6);
+    for (i, part) in p.iter().enumerate() {
+        assert_eq!(part.part, Some(u32::try_from(i).unwrap()));
+        assert_eq!(part.gates, 2);
+        assert_eq!(nodes(&part.spec.outputs), nodes(&roots[i..=i]));
+        assert_eq!(part.spec.inputs.len(), 3);
+        export_job(&ir, &part.spec).unwrap();
+    }
+    assert_eq!(part_name(&ir, &p[3]), "top/rest.g3");
+    // Within the target the job is one part and keeps its name.
+    let one = job_parts(&ir, m, true, 12);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].part, None);
+    assert_eq!(part_name(&ir, &one[0]), "top/rest");
+    assert_eq!(jobs(&ir, m, true).len(), 1);
+}
+
+#[test]
+fn cones_that_share_a_gate_stay_together() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(|i| ir.add_input(m, "i", i).unwrap());
+    let x = ir.and(m, a, b, None).unwrap();
+    let y1 = ir.and(m, x, c, None).unwrap();
+    let y2 = ir.and(m, x, d, None).unwrap();
+    let z = ir.and(m, e, f, None).unwrap();
+    for (i, l) in [y1, y2, z].into_iter().enumerate() {
+        ir.add_output(m, "o", u32::try_from(i).unwrap(), l).unwrap();
+    }
+    let p = job_parts(&ir, m, true, 3);
+    assert_eq!(p.len(), 2);
+    assert_eq!(nodes(&p[0].spec.outputs), nodes(&[y1, y2]));
+    assert_eq!(p[0].gates, 3);
+    assert_eq!(nodes(&p[1].spec.outputs), nodes(&[z]));
+    assert_eq!(p[1].gates, 1);
+}
+
+#[test]
+fn small_components_are_packed_to_the_target() {
+    let (ir, m, roots) = cones(6);
+    let p = job_parts(&ir, m, true, 4);
+    assert_eq!(p.len(), 3);
+    for (i, part) in p.iter().enumerate() {
+        assert_eq!(part.gates, 4);
+        assert_eq!(nodes(&part.spec.outputs), nodes(&roots[2 * i..2 * i + 2]));
+        export_job(&ir, &part.spec).unwrap();
+    }
+    // A component above the target is a part of its own.
+    assert_eq!(job_parts(&ir, m, true, 1).len(), 6);
+}
+
+#[test]
+fn parts_are_packed_largest_first_in_a_fixed_order() {
+    // Cones of 3, 1, 6 and 5 gates, target 10: best fit puts the 3 into the part with the least
+    // room that holds it ([6, 3, 1]), where worst fit would put it with the 5.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut roots = Vec::new();
+    for (i, n) in [3u32, 1, 6, 5].into_iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        let mut x = ir.add_input(m, "s", i * 10).unwrap();
+        for k in 1..=n {
+            let y = ir.add_input(m, "s", i * 10 + k).unwrap();
+            x = ir.and(m, x, y, None).unwrap();
+        }
+        ir.add_output(m, "o", i, x).unwrap();
+        roots.push(x);
+    }
+    let p = job_parts(&ir, m, true, 10);
+    let got: Vec<(Vec<u32>, usize)> = p
+        .iter()
+        .map(|q| (nodes(&q.spec.outputs), q.gates))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (nodes(&[roots[0], roots[1], roots[2]]), 10),
+            (nodes(&[roots[3]]), 5)
+        ]
+    );
+    assert_eq!(job_parts(&ir.clone(), m, true, 10), p);
+}
+
+/// `k` outputs, each `(T & T') & shared` where `T` and `T'` are equal balanced trees of `n`
+/// gates over inputs of their own (so ABC removes `T'`) and `shared` is one input that all
+/// outputs read.
+fn doubled_trees(k: u32, n: u32) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let shared = ir.add_input(m, "shared", 0).unwrap();
+    for i in 0..k {
+        let leaves: Vec<Lit> = (0..=n)
+            .map(|j| ir.add_input(m, "s", i * (n + 1) + j).unwrap())
+            .collect();
+        let tree = |ir: &mut BitIr| {
+            let mut level = leaves.clone();
+            while level.len() > 1 {
+                level = level
+                    .chunks(2)
+                    .map(|c| match c {
+                        [x, y] => ir.and(m, *x, *y, None).unwrap(),
+                        [x] => *x,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+            }
+            level[0]
+        };
+        let t1 = tree(&mut ir);
+        let t2 = tree(&mut ir);
+        let both = ir.and(m, t1, t2, None).unwrap();
+        let root = ir.and(m, both, shared, None).unwrap();
+        ir.add_output(m, "o", i, root).unwrap();
+    }
+    (ir, m)
+}
+
+#[test]
+fn a_big_job_runs_as_parts_with_stable_names() {
+    // Two outputs of 6,500 + 6,500 + 2 gates: together above the target, so two parts. They
+    // share the input `shared`; ABC removes the second tree of each, so both are spliced.
+    let (ir0, m) = doubled_trees(2, 6_500);
+    let rig = Rig::new("strash");
+    let snap = determinism_check(|| {
+        let mut ir = ir0.clone();
+        let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+        let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+        let status = format!(
+            "{:?} removed {}",
+            r.jobs.iter().map(|j| j.status).collect::<Vec<_>>(),
+            r.splice.removed
+        );
+        Snap(ir, names, status)
+    });
+    assert_eq!(snap.1, ["top/rest.g0", "top/rest.g1"]);
+    assert!(
+        snap.2.starts_with("[Accepted, Accepted] removed "),
+        "{}",
+        snap.2
+    );
+    assert!(!snap.2.ends_with("removed 0"), "{}", snap.2);
+    assert!(gates(&snap.0, m) < gates(&ir0, m) / 2 + 10);
+    assert!(equal(&ir0, &snap.0, m));
 }
 
 // ---- the exchange and the estimate ------------------------------------------------------------

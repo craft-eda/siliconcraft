@@ -32,10 +32,11 @@ flowchart TD
 A job is the logic between literals of one module. `jobs(ir, module, region_cuts)` makes them.
 
 - **Cut points.** A gate is an `and` or `xor` node. Everything else is a cut point (`is_cut_point`): the constant, a module input, the output of a flop, latch or clock gate, a cell output (a fixed cell included) and an instance output. Cut points are never changed. A job reads them as inputs and drives the places that read the logic: output ports, the pins of flops, latches, clock gates, cells, instances and tri-state port nodes (`comb_cut`).
-- **Groups.** With `logic_opt.region_cuts` on (the default), the gates of each datapath region tag are a group, and the gates without a tag are one more group. With it off, all gates of the module are one group, and the nodes a splice builds carry no tag. A group is a job.
+- **Groups.** With `logic_opt.region_cuts` on (the default), the gates of each datapath region tag are a group, and the gates without a tag are one more group. With it off, all gates of the module are one group, and the nodes a splice builds carry no tag. A group is cut into parts (below); each part is a job.
 - **Inputs and outputs.** The inputs of a job are the sources that the cone of its outputs reads and that are not gates of the job: cut points and gates of other jobs, in node-ID order. The outputs are the gates that something outside the job reads: a gate of another job, or any non-gate user, in node-ID order. The constant is not an input. A job with no output is not made.
 - **Order.** A job comes before every job that it reads from. The splice of a job replaces the old nodes that nothing reads any more, so the input nodes of a later job must still be alive when it is spliced. A consumer is spliced first; the splice of its producer later redirects every use of the old output, the new logic of the consumer included. Of the jobs that are ready, the one with the smallest first gate goes first. Groups that read each other in a loop (a region that is left and entered again) cannot be ordered, so they, and the groups that feed them, are one job without a tag.
-- **Job names.** `<module>/dp<N>` for the region with tag `N`, and `<module>/rest` for the other job.
+- **Parts.** The outputs of a group fall into connected components: outputs whose cones (their gates down to the job inputs) share no gate are in different components, so cutting them apart loses no sharing. A union-find over the gates of the group finds them. The components are packed best fit, largest first, into parts of at most `JOB_TARGET` (25,000) gates; a component above the target is a part of its own, and a group within the target is one part. The order of the packing is by size, then by the first output, so it does not depend on hash order or threads. ABC takes more than linear time on a very large job and the self-check of a job runs on one thread, so many independent cones in one job (read ports, dividers, register file bits) cost far more than the same cones as several jobs, which also run in parallel. The parts of a group are independent, so they take the place of the group in the splice order.
+- **Job names.** `<module>/dp<N>` for the region with tag `N`, and `<module>/rest` for the other job. A group in several parts has `.g<K>` added, `K` counting from 0 in the order of the first output of each part (`top/rest.g3`).
 
 ## The answer is hostile input
 
@@ -50,7 +51,7 @@ A refused job keeps its logic and the run goes on with the other jobs. A worker 
 
 ## Determinism
 
-Jobs run in parallel (`sc_kernel::try_map`), each in a job directory of its own, and their results are used in job order: the diagnostics, the metrics and the splices. The patterns of the self-check come from the run seed and the job index. The splices go to a copy of the Bit IR, which replaces the original only when all of them succeeded. A test runs the pass at 1, 2 and 8 threads and gets the same Bit IR, names and counts.
+Jobs run in parallel (`sc_kernel::try_map`), largest first (by gate count, then job order) in chunks, so that the big jobs do not start last; each in a job directory of its own, and their results are used in job order: the diagnostics, the metrics and the splices. The patterns of the self-check come from the run seed and the job index. The splices go to a copy of the Bit IR, which replaces the original only when all of them succeeded. A test runs the pass at 1, 2 and 8 threads and gets the same Bit IR, names and counts.
 
 ## Evidence
 
