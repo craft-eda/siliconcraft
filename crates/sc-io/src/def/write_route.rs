@@ -1,0 +1,349 @@
+//! Writes the routing: `VIAS`, `GCELLGRID`, regular wiring in `NETS` and special wiring in
+//! `SPECIALNETS`.
+//!
+//! Every row is its own wiring statement with its status, so the reader makes the same rows in
+//! the same order within a net. A regular path writes `WIDTH` (DEF 6.0) only when its width is
+//! not the default width of its layer, and an extension only when the row has one.
+
+use std::fmt::Write as _;
+
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{NetId, SegId, ViaId};
+use sc_core::names::NameLookup;
+use sc_db::{RouteKind, RouteStatus, SegForm, TrackDir, ViaRef};
+
+use super::{Pos, R, Writer, corner, escape, fail, orient, rect_text};
+use crate::codes::{DEF0206, DEF0210, DEF0217, DEF0218};
+
+/// The rows of each net: segments and vias, each in ID order.
+pub(super) struct NetRows {
+    segs: Vec<Vec<SegId>>,
+    vias: Vec<Vec<ViaId>>,
+}
+
+fn status(s: RouteStatus) -> &'static str {
+    match s {
+        RouteStatus::Routed => "ROUTED",
+        RouteStatus::Fixed => "FIXED",
+        RouteStatus::Cover => "COVER",
+        RouteStatus::NoShield => "NOSHIELD",
+    }
+}
+
+/// A point with its extension: `( x y [ext] )`.
+fn point(p: Point, ext: Option<i32>) -> String {
+    match ext {
+        Some(e) => format!("( {} {} {e} )", p.x, p.y),
+        None => corner(p),
+    }
+}
+
+impl Writer<'_> {
+    /// The live rows of each net, in ID order.
+    pub(super) fn net_rows(&self) -> NetRows {
+        let d = self.d;
+        let n = d.nets.len() as usize;
+        let mut rows = NetRows {
+            segs: vec![Vec::new(); n],
+            vias: vec![Vec::new(); n],
+        };
+        for i in (0..d.segs.len()).filter(|&i| *d.segs.alive.get(i)) {
+            if let Some(r) = rows.segs.get_mut(d.segs.net.get(i).index()) {
+                r.push(SegId::new(i));
+            }
+        }
+        for i in (0..d.vias.len()).filter(|&i| *d.vias.alive.get(i)) {
+            if let Some(r) = rows.vias.get_mut(d.vias.net.get(i).index()) {
+                r.push(ViaId::new(i));
+            }
+        }
+        rows
+    }
+
+    /// The name, bottom layer and top layer of a via definition.
+    fn via_of(&self, v: ViaRef) -> R<(String, u32)> {
+        match v {
+            ViaRef::Lib(i) => match self.libs.vias().get(i as usize) {
+                Some(def) => Ok((escape(&def.name, "via", Pos::Wire)?, def.bottom.raw())),
+                None => fail(
+                    DEF0210,
+                    format!("library via {i} is not in the library set"),
+                ),
+            },
+            ViaRef::Design(id) => {
+                let t = &self.d.via_defs;
+                if id.raw() >= t.len() || !t.is_alive(id) {
+                    return fail(DEF0210, format!("via definition {} is not live", id.raw()));
+                }
+                let name = self.d.name(*t.name.get(id.raw()));
+                Ok((
+                    escape(name, "via", Pos::Wire)?,
+                    t.bottom.get(id.raw()).raw(),
+                ))
+            }
+        }
+    }
+
+    fn orient_suffix(o: Orient) -> String {
+        if o == Orient::N {
+            String::new()
+        } else {
+            format!(" {}", orient(o))
+        }
+    }
+
+    /// The regular wiring of net `n`: one `+ STATUS ...` statement per row.
+    pub(super) fn regular_wiring(&self, n: NetId, rows: &NetRows) -> R<String> {
+        let d = self.d;
+        let net = d.name(*d.nets.name.get(n.raw()));
+        let mut out = String::new();
+        for &s in &rows.segs[n.index()] {
+            let r = d.segs.row(s);
+            if r.kind != RouteKind::Regular {
+                continue;
+            }
+            if r.status == RouteStatus::NoShield && self.six {
+                return fail(
+                    DEF0218,
+                    format!("net `{net}` has NOSHIELD wiring, which DEF 6.0 removes"),
+                );
+            }
+            let layer = self.layer_name(r.layer.raw(), "a route segment", Pos::Wire)?;
+            let st = status(r.status);
+            match r.form {
+                SegForm::Path => {
+                    let default = self.libs.layers()[r.layer.index()].width;
+                    let width = if r.width == default {
+                        String::new()
+                    } else if self.six {
+                        format!(" WIDTH {}", r.width)
+                    } else {
+                        return fail(
+                            DEF0217,
+                            format!(
+                                "net `{net}` has a wire {} wide on a layer {default} wide, which DEF 5.8 cannot write",
+                                r.width
+                            ),
+                        );
+                    };
+                    let _ = write!(
+                        out,
+                        "\n   + {st} {layer} {}{width} {}",
+                        point(r.a, r.ext_a),
+                        point(r.b, r.ext_b)
+                    );
+                }
+                SegForm::Rect => {
+                    let _ = write!(
+                        out,
+                        "\n   + {st} {layer} {} RECT ( 0 0 {} {} )",
+                        corner(r.a),
+                        i64::from(r.b.x) - i64::from(r.a.x),
+                        i64::from(r.b.y) - i64::from(r.a.y)
+                    );
+                }
+                SegForm::Virtual => {
+                    let _ = write!(
+                        out,
+                        "\n   + {st} {layer} {} VIRTUAL {}",
+                        corner(r.a),
+                        corner(r.b)
+                    );
+                }
+            }
+        }
+        for &v in &rows.vias[n.index()] {
+            let r = d.vias.row(v);
+            if r.kind != RouteKind::Regular {
+                continue;
+            }
+            if r.status == RouteStatus::NoShield && self.six {
+                return fail(
+                    DEF0218,
+                    format!("net `{net}` has NOSHIELD wiring, which DEF 6.0 removes"),
+                );
+            }
+            let (name, bottom) = self.via_of(r.via)?;
+            let layer = self.layer_name(bottom, "a via", Pos::Wire)?;
+            let _ = write!(
+                out,
+                "\n   + {} {layer} {} {name}{}",
+                status(r.status),
+                corner(r.at),
+                Self::orient_suffix(r.orient)
+            );
+        }
+        Ok(out)
+    }
+
+    /// The `SPECIALNETS` entries: nets with special wiring, in net ID order.
+    pub(super) fn special_nets(&self, rows: &NetRows) -> R<Vec<String>> {
+        let d = self.d;
+        let mut out = Vec::new();
+        for n in (0..d.nets.len()).filter(|&n| d.nets.is_alive(NetId::new(n))) {
+            let id = NetId::new(n);
+            let special_seg = rows.segs[id.index()]
+                .iter()
+                .any(|&s| *d.segs.kind.get(s.raw()) == RouteKind::Special);
+            let special_via = rows.vias[id.index()]
+                .iter()
+                .any(|&v| *d.vias.kind.get(v.raw()) == RouteKind::Special);
+            if !special_seg && !special_via {
+                continue;
+            }
+            let net = d.name(*d.nets.name.get(n));
+            let mut line = format!(" - {}", self.net_name(id)?);
+            for &s in &rows.segs[id.index()] {
+                let r = d.segs.row(s);
+                if r.kind != RouteKind::Special {
+                    continue;
+                }
+                if matches!(r.status, RouteStatus::NoShield) || r.form == SegForm::Virtual {
+                    return fail(
+                        DEF0218,
+                        format!(
+                            "net `{net}` has special wiring with NOSHIELD or a virtual connection, which DEF does not have"
+                        ),
+                    );
+                }
+                let layer = self.layer_name(r.layer.raw(), "a route segment", Pos::Wire)?;
+                let shape = r
+                    .shape
+                    .keyword()
+                    .map_or(String::new(), |k| format!(" + SHAPE {k}"));
+                let st = status(r.status);
+                match r.form {
+                    SegForm::Path => {
+                        let _ = write!(
+                            line,
+                            "\n   + {st} {layer} {}{shape} {} {}",
+                            r.width,
+                            point(r.a, r.ext_a),
+                            point(r.b, r.ext_b)
+                        );
+                    }
+                    _ => {
+                        let _ = write!(
+                            line,
+                            "\n   + {st}{shape} + RECT {layer} {}",
+                            rect_text(sc_core::geom::Rect { lo: r.a, hi: r.b })
+                        );
+                    }
+                }
+            }
+            for &v in &rows.vias[id.index()] {
+                let r = d.vias.row(v);
+                if r.kind != RouteKind::Special {
+                    continue;
+                }
+                if r.status == RouteStatus::NoShield {
+                    return fail(
+                        DEF0218,
+                        format!(
+                            "net `{net}` has a special via with NOSHIELD, which DEF does not have"
+                        ),
+                    );
+                }
+                let (name, _) = self.via_of(r.via)?;
+                let shape = r
+                    .shape
+                    .keyword()
+                    .map_or(String::new(), |k| format!(" + SHAPE {k}"));
+                let _ = write!(
+                    line,
+                    "\n   + {}{shape} + VIA {name}{} {}",
+                    status(r.status),
+                    Self::orient_suffix(r.orient),
+                    corner(r.at)
+                );
+            }
+            line.push_str(" ;");
+            out.push(line);
+        }
+        Ok(out)
+    }
+
+    /// The `VIAS` entries: the live via definitions of the design.
+    #[allow(clippy::single_match_else, reason = "the two kinds of via")]
+    pub(super) fn vias(&self) -> R<Vec<String>> {
+        let d = self.d;
+        let t = &d.via_defs;
+        let mut out = Vec::new();
+        for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+            let def = t.row(sc_core::id::ViaDefId::new(i));
+            let mut line = format!(" - {}", escape(d.name(def.name), "via", Pos::Plain)?);
+            match def.params {
+                Some(p) => {
+                    let layers = [def.bottom, def.cut, def.top]
+                        .into_iter()
+                        .map(|l| self.layer_name(l.raw(), "a via definition", Pos::Plain))
+                        .collect::<R<Vec<_>>>()?;
+                    let _ = write!(
+                        line,
+                        "\n   + VIARULE {}\n   + CUTSIZE {} {}\n   + LAYERS {}\n   + CUTSPACING {} {}\n   + ENCLOSURE {} {} {} {}\n   + ROWCOL {} {}\n   + ORIGIN {} {}\n   + OFFSET {} {} {} {}",
+                        escape(d.name(p.rule), "via rule", Pos::Plain)?,
+                        p.cut_size.x,
+                        p.cut_size.y,
+                        layers.join(" "),
+                        p.cut_spacing.x,
+                        p.cut_spacing.y,
+                        p.enc_bottom.x,
+                        p.enc_bottom.y,
+                        p.enc_top.x,
+                        p.enc_top.y,
+                        p.rows,
+                        p.cols,
+                        p.origin.x,
+                        p.origin.y,
+                        p.offset_bottom.x,
+                        p.offset_bottom.y,
+                        p.offset_top.x,
+                        p.offset_top.y,
+                    );
+                    if let Some(pat) = p.pattern {
+                        let _ = write!(
+                            line,
+                            "\n   + PATTERN {}",
+                            escape(d.name(pat), "cut pattern", Pos::Plain)?
+                        );
+                    }
+                }
+                None => {
+                    if def.rects.is_empty() {
+                        return fail(
+                            DEF0206,
+                            format!("via `{}` has no rectangle", d.name(def.name)),
+                        );
+                    }
+                    for (l, r) in def.rects.iter() {
+                        let layer = self.layer_name(l.raw(), "a via definition", Pos::Plain)?;
+                        let _ = write!(line, "\n   + RECT {layer} {}", rect_text(*r));
+                    }
+                }
+            }
+            line.push_str(" ;");
+            out.push(line);
+        }
+        Ok(out)
+    }
+
+    /// The `GCELLGRID` statements.
+    pub(super) fn gcell_grid(&self) -> String {
+        let t = &self.d.gcell_grid;
+        let mut out = String::new();
+        for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
+            let axis = match t.axis.get(i) {
+                TrackDir::X => "X",
+                TrackDir::Y => "Y",
+            };
+            let _ = writeln!(
+                out,
+                "GCELLGRID {axis} {} DO {} STEP {} ;",
+                t.start.get(i),
+                t.count.get(i),
+                t.step.get(i)
+            );
+        }
+        out
+    }
+}

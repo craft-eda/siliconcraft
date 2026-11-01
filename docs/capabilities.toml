@@ -177,8 +177,9 @@ area = "Formats"
 name = "DEF routing shapes in and out"
 need = "Routed shapes exchange"
 reference = "odb defin/defout"
-status = "planned"
+status = "in-progress"
 issues = [149]
+note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design on hand-written files. The round trip of a routed OpenROAD design is not measured"
 
 [[capability]]
 area = "Formats"

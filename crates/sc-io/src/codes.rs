@@ -1050,7 +1050,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0209,
         summary: "content this writer does not write",
-        explanation: "The design has route segments, or a port with more than one I/O pin. The DEF writer writes neither. The message says which. Severity: error.",
+        explanation: "The design has a port with more than one I/O pin, which the DEF writer does not write. The message names the port. Severity: error.",
     },
     CodeInfo {
         code: DEF0210,
