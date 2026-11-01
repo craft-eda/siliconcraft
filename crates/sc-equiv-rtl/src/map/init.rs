@@ -13,8 +13,8 @@
 //! - A net that nothing drives reads x, as an `Op::Undriven` (not z).
 //! - A static variable of a subroutine with an initialiser is `EQV0137`.
 //! - `initial` and `final` blocks are ignored with the note `EQV0128`, assertions with `EQV0129`,
-//!   delays on continuous assignments with `EQV0130` (the delay node itself is never read; a delay
-//!   in front of a statement stays `EQV0101`). The body of an
+//!   delays (on continuous assignments, nets, in front of statements and inside assignments) with
+//!   `EQV0130`; an event control inside an assignment is `EQV0174`. The body of an
 //!   ignored block is not mapped, so nothing in it is ever refused.
 //! - A system task call in a statement position of mapped code is ignored with the note
 //!   `EQV0136`; its arguments are not mapped. A system function whose value is used is no task:
@@ -29,13 +29,19 @@ use sc_api::diag::Diagnostic;
 use crate::ast::{Ast, Node, NodeId, Value};
 use sc_equiv_model::ir::{Bit4, Bits4};
 
-use crate::codes::{EQV0101, EQV0104, EQV0128, EQV0129, EQV0130, EQV0136, EQV0137, EQV0139};
+use crate::codes::{
+    EQV0101, EQV0104, EQV0111, EQV0128, EQV0129, EQV0130, EQV0136, EQV0137, EQV0139, EQV0170,
+    EQV0171, EQV0173, EQV0174,
+};
 use crate::map::expr::{ExprCtx, map_expr};
 use crate::map::hier::BodyMap;
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
+    // Read for the static initialiser check; the rules of subroutines (`subprog`) own this kind.
     Supported("SymbolKind", "a function or task: a static variable with an initialiser is refused, 13.3, 13.4"; "Subroutine");
+    Ignored("TimingControlKind", "a delay; ignored, 9.4.1"; "Delay");
+    Ignored("ExpressionKind", "a string literal, read only to check the arguments of an ignored system task"; "StringLiteral");
     Ignored("StatementKind", "an immediate assertion, 16.3"; "ImmediateAssertion");
     Ignored("StatementKind", "a concurrent assertion, 16.5"; "ConcurrentAssertion");
 };
@@ -52,6 +58,95 @@ fn at(n: &Node) -> String {
     })
 }
 
+/// The system tasks the frontend ignores (display, file output, simulation and simulator
+/// control, severity output, assertion control, waveform dumping); a call of any other system
+/// task as a statement is refused (`EQV0170`).
+const IGNORED_TASKS: &[&str] = &[
+    "$finish",
+    "$stop",
+    "$exit",
+    "$display",
+    "$displayb",
+    "$displayh",
+    "$displayo",
+    "$write",
+    "$writeb",
+    "$writeh",
+    "$writeo",
+    "$strobe",
+    "$strobeb",
+    "$strobeh",
+    "$strobeo",
+    "$monitor",
+    "$monitorb",
+    "$monitorh",
+    "$monitoro",
+    "$monitoron",
+    "$monitoroff",
+    "$fdisplay",
+    "$fdisplayb",
+    "$fdisplayh",
+    "$fdisplayo",
+    "$fwrite",
+    "$fwriteb",
+    "$fwriteh",
+    "$fwriteo",
+    "$fstrobe",
+    "$fstrobeb",
+    "$fstrobeh",
+    "$fstrobeo",
+    "$fmonitor",
+    "$fmonitorb",
+    "$fmonitorh",
+    "$fmonitoro",
+    "$fclose",
+    "$fflush",
+    "$dumpfile",
+    "$dumpvars",
+    "$dumpoff",
+    "$dumpon",
+    "$dumpall",
+    "$dumplimit",
+    "$dumpflush",
+    "$dumpports",
+    "$dumpportsoff",
+    "$dumpportson",
+    "$dumpportsall",
+    "$dumpportslimit",
+    "$dumpportsflush",
+    "$printtimescale",
+    "$timeformat",
+    "$info",
+    "$warning",
+    "$error",
+    "$fatal",
+    "$assertcontrol",
+    "$asserton",
+    "$assertoff",
+    "$assertkill",
+    "$assertpasson",
+    "$assertpassoff",
+    "$assertfailon",
+    "$assertfailoff",
+    "$assertnonvacuouson",
+    "$assertvacuousoff",
+    "$input",
+    "$key",
+    "$nokey",
+    "$list",
+    "$log",
+    "$nolog",
+    "$scope",
+    "$showscopes",
+    "$showvars",
+    "$save",
+    "$restart",
+    "$incsave",
+    "$reset",
+    "$stacktrace",
+    "$sdf_annotate",
+];
+
 /// Whether `block` is an `initial` or a `final` block.
 #[must_use]
 pub fn is_ignored_block(block: &Node) -> bool {
@@ -59,11 +154,7 @@ pub fn is_ignored_block(block: &Node) -> bool {
 }
 
 /// Records the note that the block is ignored (`EQV0128`); the body is not read.
-///
-/// # Errors
-///
-/// None today; the result is for the caller's `?`.
-pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
+pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) {
     let which = match block.get("procedureKind") {
         Some(Value::Str(k)) if k == "Final" => "final",
         _ => "initial",
@@ -72,7 +163,6 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
         EQV0128,
         format!("an {which} block{} is ignored", at(block)),
     ));
-    Ok(())
 }
 
 /// Whether the body of the procedural block `block` is an assertion (a concurrent assertion or
@@ -101,27 +191,112 @@ pub fn is_assertion_block(ast: &Ast, block: &Node) -> R<bool> {
 ///
 /// # Errors
 ///
-/// None today; the result is for the caller's `?`.
+/// `EQV0173` for an action block with effects.
 pub fn map_assertion_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
-    note_assertion(&mut bm.ctx, block);
-    Ok(())
+    let ast = bm.ctx.ast;
+    let Some(body) = ast.child(block, "body").map_err(one)? else {
+        return Ok(());
+    };
+    note_assertion(&mut bm.ctx, body)
 }
 
-/// The note `EQV0129` for the assertion `n`.
-pub fn note_assertion(ctx: &mut ExprCtx<'_>, n: &Node) {
+/// The note `EQV0129` for the assertion `n`, after a check of its action blocks: they may hold
+/// only calls of ignored system tasks, since ignoring an assignment would leave its target
+/// undriven and a gold x would pass for any value. The walk is iterative, `O(statements)`.
+///
+/// # Errors
+///
+/// `EQV0173` for any other statement in an action block, `EQV0170` or `EQV0171` for a task call
+/// in it that is not ignorable.
+pub fn note_assertion(ctx: &mut ExprCtx<'_>, n: &Node) -> R<()> {
+    let ast = ctx.ast;
+    for key in ["ifTrue", "ifFalse"] {
+        let Some(root) = ast.child(n, key).map_err(one)? else {
+            continue;
+        };
+        let mut stack = vec![root];
+        while let Some(s) = stack.pop() {
+            match s.kind.as_str() {
+                "Empty" => {}
+                "List" => {
+                    if let Some(Value::List(items)) = s.get("list") {
+                        for it in items {
+                            if let Value::Node(id) = it {
+                                stack.push(ast.node(*id).map_err(one)?);
+                            }
+                        }
+                    }
+                }
+                "Block" => {
+                    if let Some(b) = ast.child(s, "body").map_err(one)? {
+                        stack.push(b);
+                    }
+                }
+                "ExpressionStatement" => {
+                    let Some(e) = ast.child(s, "expr").map_err(one)? else {
+                        continue;
+                    };
+                    if !is_system_task_call(e) {
+                        return Err(action_effect(s));
+                    }
+                    check_task(ast, e)?;
+                }
+                _ => return Err(action_effect(s)),
+            }
+        }
+    }
     ctx.notes.push(Diagnostic::new(
         EQV0129,
         format!("an assertion{} is ignored", at(n)),
     ));
+    Ok(())
+}
+
+fn action_effect(s: &Node) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0173,
+        format!(
+            "the action block of an assertion holds `{}`{}, which is not an ignored system task",
+            s.kind,
+            at(s)
+        ),
+    ))
 }
 
 /// The note `EQV0130` if `n` has a delay (`delay` member). The delay node is not read.
 pub fn note_delay(ctx: &mut ExprCtx<'_>, n: &Node) {
     if matches!(n.get("delay"), Some(Value::Node(_))) {
-        ctx.notes.push(Diagnostic::new(
-            EQV0130,
-            format!("a delay{} is ignored", at(n)),
-        ));
+        note_delay_at(ctx, n);
+    }
+}
+
+/// The note `EQV0130` for the delay at `n`.
+pub fn note_delay_at(ctx: &mut ExprCtx<'_>, n: &Node) {
+    ctx.notes.push(Diagnostic::new(
+        EQV0130,
+        format!("a delay{} is ignored", at(n)),
+    ));
+}
+
+/// The delay or event control inside the assignment `a` (`timingControl`): a delay is ignored
+/// with the note `EQV0130`; an event control is `EQV0174` (IEEE 1364.1-2002 ignores delays, not
+/// event controls).
+///
+/// # Errors
+///
+/// `EQV0174`, and `EQV0101` for a control of a kind the reader refuses.
+pub fn intra_assignment_timing(ctx: &mut ExprCtx<'_>, a: &Node) -> R<()> {
+    let Some(t) = ctx.ast.child(a, "timingControl").map_err(one)? else {
+        return Ok(());
+    };
+    if t.kind == "Delay" {
+        note_delay_at(ctx, t);
+        Ok(())
+    } else {
+        Err(one(Diagnostic::new(
+            EQV0174,
+            format!("an event control inside an assignment{}", at(a)),
+        )))
     }
 }
 
@@ -132,9 +307,74 @@ pub fn is_system_task_call(e: &Node) -> bool {
     e.kind == "Call" && matches!(e.get("subroutine"), Some(Value::Str(s)) if s.starts_with('$'))
 }
 
+/// Checks the system task call `e`: the task is ignorable and its arguments have no effect.
+fn check_task(ast: &Ast, e: &Node) -> R<()> {
+    let Some(Value::Str(name)) = e.get("subroutine") else {
+        return Err(one(Diagnostic::new(
+            EQV0170,
+            "a call that is no system task".to_owned(),
+        )));
+    };
+    if !IGNORED_TASKS.contains(&name.as_str()) {
+        return Err(one(Diagnostic::new(
+            EQV0170,
+            format!("the system task `{name}`{} is not ignored", at(e)),
+        )));
+    }
+    // The arguments are not mapped, so nothing in them may have an effect: an assignment, an
+    // increment or decrement, or a call of a user subroutine (a system function is pure here).
+    let effect = |n: &Node, why: &str| {
+        one(Diagnostic::new(
+            EQV0171,
+            format!("an argument of `{name}`{} holds {why}", at(n)),
+        ))
+    };
+    let mut stack: Vec<&Node> = Vec::new();
+    // The call node itself holds the arguments; its own `subroutine` is the task.
+    push_children(ast, e, &mut stack)?;
+    while let Some(n) = stack.pop() {
+        match n.kind.as_str() {
+            "Assignment" => return Err(effect(n, "an assignment")),
+            "UnaryOp" if crate::map::proc_loop::is_incdec(n) => {
+                return Err(effect(n, "an increment or decrement"));
+            }
+            "Call" if !is_system_task_call(n) => {
+                return Err(effect(n, "a call of a user subroutine"));
+            }
+            _ => {}
+        }
+        push_children(ast, n, &mut stack)?;
+    }
+    Ok(())
+}
+
+/// Pushes the nodes below `n`, leaving out types.
+fn push_children<'a>(ast: &'a Ast, n: &'a Node, stack: &mut Vec<&'a Node>) -> R<()> {
+    let mut values: Vec<&Value> = n
+        .fields
+        .iter()
+        .filter(|(k, _)| k != "type")
+        .map(|(_, v)| v)
+        .collect();
+    while let Some(v) = values.pop() {
+        match v {
+            Value::Node(id) => stack.push(ast.node(*id).map_err(one)?),
+            Value::List(items) => values.extend(items.iter()),
+            Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Records the note that the system task call `e` is ignored (`EQV0136`); its arguments are not
-/// read.
-pub fn note_system_task(ctx: &mut ExprCtx<'_>, e: &Node) {
+/// mapped.
+///
+/// # Errors
+///
+/// `EQV0170` for a task that is not ignored, `EQV0171` for an argument with an effect.
+pub fn note_system_task(ctx: &mut ExprCtx<'_>, e: &Node) -> R<()> {
+    check_task(ctx.ast, e)?;
     let name = match e.get("subroutine") {
         Some(Value::Str(s)) => s.as_str(),
         _ => "a system task",
@@ -143,6 +383,28 @@ pub fn note_system_task(ctx: &mut ExprCtx<'_>, e: &Node) {
         EQV0136,
         format!("the call of `{name}`{} is ignored", at(e)),
     ));
+    Ok(())
+}
+
+/// `EQV0111` for a port of an unpacked struct type: no rule names its bits yet.
+///
+/// # Errors
+///
+/// `EQV0111`.
+pub fn refuse_struct_port(ctx: &ExprCtx<'_>, port: &Node) -> R<()> {
+    let ty = ctx.resolved_type(port, "type")?;
+    if ctx.ast.node(ty).map_err(one)?.kind == "UnpackedStructType" {
+        return Err(one(Diagnostic::new(
+            EQV0111,
+            format!(
+                "type `a port of an unpacked struct type` cannot be represented in the \
+                 equivalence model: port `{}`{}",
+                port.name,
+                at(port)
+            ),
+        )));
+    }
+    Ok(())
 }
 
 /// `EQV0137` if the subroutine `sub` has a static variable with an initialiser, in its own scope

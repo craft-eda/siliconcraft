@@ -47,7 +47,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0111, EQV0113, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125,
-    EQV0135, EQV0139, EQV0140, EQV0157, EQV0158,
+    EQV0135, EQV0139, EQV0140, EQV0157, EQV0158, EQV0172,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -551,6 +551,7 @@ impl<'a> ExprCtx<'a> {
         let ast = self.ast;
         let mut width: u32 = 0;
         let mut four = false;
+        let mut two = false;
         if let Some(Value::List(items)) = n.get("members") {
             for it in items {
                 let Value::Node(id) = it else { continue };
@@ -560,6 +561,7 @@ impl<'a> ExprCtx<'a> {
                 }
                 let t = self.type_ref(f, "type", depth + 1)?;
                 four |= t.four_state;
+                two |= !t.four_state;
                 width = if union {
                     width.max(t.width)
                 } else {
@@ -572,6 +574,12 @@ impl<'a> ExprCtx<'a> {
         }
         if width == 0 {
             return Err(malformed(n, "members"));
+        }
+        if n.kind == "UnpackedStructType" && four && two {
+            return Err(one(Diagnostic::new(
+                EQV0172,
+                "an unpacked struct has two-state and four-state members".to_owned(),
+            )));
         }
         let signed = n.kind != "UnpackedStructType" && type_sign(n)?;
         Ok(TypeInfo::vector(width, signed, four))
@@ -2071,6 +2079,10 @@ impl ExprCtx<'_> {
         let ast = self.ast;
         let id = self.resolved_type(holder, "type")?;
         let t = ast.node(id).map_err(one)?;
+        if t.kind == "UnpackedStructType" {
+            // No rule names the bits of an unpacked struct held in a register.
+            return Err(not_representable("a register of an unpacked struct type"));
+        }
         if t.kind == "PackedStructType" {
             let Some(Value::List(items)) = t.get("members") else {
                 return Err(malformed(t, "members"));

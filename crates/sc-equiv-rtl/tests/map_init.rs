@@ -14,8 +14,13 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{Bit4, Bits4, Model, Module, Op, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0128, EQV0129, EQV0130, EQV0136, EQV0137};
+use sc_equiv_rtl::codes::{
+    EQV0101, EQV0111, EQV0128, EQV0129, EQV0130, EQV0136, EQV0137, EQV0170, EQV0171, EQV0172,
+    EQV0173, EQV0174,
+};
 use sc_equiv_rtl::json::read;
+use sc_equiv_rtl::map::expr::ExprCtx;
+use sc_equiv_rtl::map::init;
 use sc_equiv_rtl::map::{MapOptions, map_noted};
 
 type J = serde_json::Value;
@@ -129,20 +134,6 @@ fn register_initialiser_ignored_starts_x() {
 }
 
 #[test]
-fn initialiser_taken_for_register_differs() {
-    // The wrong rule would start the registers at their initialisers 5 and 6: this case gives
-    // the right ones, so a mapping that takes the initialiser differs from the expected one.
-    let (m, _) = ok("init_reg");
-    let t = top(&m);
-    let taken = [Bits4::from_u64(4, 5), Bits4::from_u64(4, 6)];
-    assert!(
-        t.regs
-            .iter()
-            .all(|r| r.init.as_ref().is_none_or(|i| !taken.contains(i)))
-    );
-}
-
-#[test]
 fn undriven_variable_reads_initialiser() {
     let (m, _) = ok("init_undriven");
     let t = top(&m);
@@ -227,8 +218,118 @@ fn system_function_with_a_used_value_is_refused() {
 
 #[test]
 fn automatic_variable_initialiser_is_not_eqv0137() {
-    // The function itself is not mapped yet, so the case is refused, but not as a static
-    // initialiser.
-    let d = map("init_auto").expect_err("refused");
-    assert_ne!(*d[0].code(), EQV0137, "{}", d[0].message);
+    // The function itself is not mapped yet; the static check alone passes the automatic one.
+    let (ast, _) = read(&bytes("init_auto")).unwrap();
+    let sub = ast.nodes().iter().find(|n| n.kind == "Subroutine").unwrap();
+    init::refuse_static_initialiser(&ast, sub)
+        .expect("an automatic variable is no static initialiser");
+    let (ast, _) = read(&bytes("init_static")).unwrap();
+    let sub = ast.nodes().iter().find(|n| n.kind == "Subroutine").unwrap();
+    let d = init::refuse_static_initialiser(&ast, sub).unwrap_err();
+    assert_eq!(*d[0].code(), EQV0137);
+}
+
+#[test]
+fn a_system_task_that_is_not_ignored_is_eqv0170() {
+    let d = map("init_cast").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0170, "{}", d[0].message);
+    assert!(d[0].message.contains("$cast"), "{}", d[0].message);
+}
+
+#[test]
+fn an_ignored_task_with_an_increment_argument_is_eqv0171() {
+    let d = map("init_display_effect").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0171, "{}", d[0].message);
+}
+
+#[test]
+fn an_ignored_task_with_a_user_call_argument_is_eqv0171() {
+    // The user function is not mapped yet, so the check runs on the call alone.
+    let (ast, _) = read(&bytes("init_display_call")).unwrap();
+    let call = ast
+        .nodes()
+        .iter()
+        .find(|n| {
+            n.kind == "Call"
+                && n.name.is_empty()
+                && n.get("subroutine")
+                    .is_some_and(|v| matches!(v, sc_equiv_rtl::ast::Value::Str(_)))
+        })
+        .unwrap();
+    let (m, _) = ok("init_display");
+    let mut ctx = ExprCtx::new(&ast, top(&m).clone());
+    let d = init::note_system_task(&mut ctx, call).unwrap_err();
+    assert_eq!(*d[0].code(), EQV0171, "{}", d[0].message);
+}
+
+#[test]
+fn display_still_maps_the_other_statements() {
+    let (m, notes) = ok("init_display");
+    assert_eq!(codes(&notes), ["EQV0136", "EQV0136"]);
+    let t = top(&m);
+    assert_eq!(t.regs.len(), 1);
+    // The combinational `y = d` is mapped: `y` is the input `d` itself.
+    assert_eq!(value(t, port(t, "y")), vec![None; 4]);
+}
+
+#[test]
+fn a_mixed_state_unpacked_struct_is_eqv0172() {
+    let d = map("init_struct_mixed").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0172, "{}", d[0].message);
+}
+
+#[test]
+fn an_unpacked_struct_port_is_eqv0111() {
+    let d = map("init_struct_port").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0111, "{}", d[0].message);
+}
+
+#[test]
+fn an_unpacked_struct_register_is_eqv0111() {
+    let d = map("init_struct_reg").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0111, "{}", d[0].message);
+}
+
+#[test]
+fn an_assertion_action_with_an_assignment_is_eqv0173() {
+    let d = map("init_assert_action").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0173, "{}", d[0].message);
+}
+
+#[test]
+fn an_assertion_action_with_ignored_tasks_is_noted() {
+    let (_, notes) = ok("init_assert_action_ok");
+    assert_eq!(codes(&notes), ["EQV0129"]);
+}
+
+#[test]
+fn a_statement_delay_is_ignored_with_eqv0130() {
+    let (m, notes) = ok("init_delay_stmt");
+    assert_eq!(codes(&notes), ["EQV0130"]);
+    assert_eq!(top(&m).regs.len(), 1);
+}
+
+#[test]
+fn an_intra_assignment_delay_is_ignored_with_eqv0130() {
+    let (m, notes) = ok("init_delay_intra");
+    assert_eq!(codes(&notes), ["EQV0130"]);
+    assert_eq!(top(&m).regs.len(), 1);
+}
+
+#[test]
+fn a_net_declaration_delay_is_ignored_with_eqv0130() {
+    let (_, notes) = ok("init_delay_net");
+    assert_eq!(codes(&notes), ["EQV0130"]);
+}
+
+#[test]
+fn an_intra_assignment_event_control_is_eqv0174() {
+    let d = map("init_event_intra").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0174, "{}", d[0].message);
+}
+
+#[test]
+fn an_ignored_task_with_an_assignment_argument_is_eqv0171() {
+    let d = map("init_display_assign").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0171, "{}", d[0].message);
 }

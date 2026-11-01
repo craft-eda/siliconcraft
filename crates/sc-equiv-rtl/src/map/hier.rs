@@ -963,6 +963,7 @@ fn declare_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
         _ => return Err(unsupported(m, "a port direction the mapping does not read")),
     };
     let symbol = link_of(ast, m, "internalSymbol")?;
+    init::refuse_struct_port(&bm.ctx, m)?;
     let width = bm.ctx.type_of(m)?.width;
     let name = bm.ctx.decl_name(m, &[name_piece(&m.name, Vec::new())])?;
     bm.ports.push(PortRec {
@@ -1003,6 +1004,9 @@ fn declare_signal(
     }
     let ty = bm.ctx.type_of(m)?;
     let width = ty.width;
+    if net {
+        init::note_delay(&mut bm.ctx, m);
+    }
     let sig = bm.ctx.new_sig(width)?;
     let mut full = path.to_vec();
     full.push(name_piece(&m.name, Vec::new()));
@@ -1369,7 +1373,7 @@ fn map_body(
                 // The bodies of initial and final blocks and the assertions are ignored, so
                 // they are never read.
                 if init::is_ignored_block(n) {
-                    init::map_block(bm, n)?;
+                    init::map_block(bm, n);
                     continue;
                 }
                 if init::is_assertion_block(ast, n)? {

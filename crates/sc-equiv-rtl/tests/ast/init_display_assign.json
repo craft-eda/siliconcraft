@@ -1,0 +1,231 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "init_display_assign",
+"kind": "Instance",
+"source_file": "init_display_assign.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "init_display_assign",
+"kind": "InstanceBody",
+"source_file": "init_display_assign.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "d",
+"kind": "Port",
+"source_file": "init_display_assign.sv",
+"source_line": 2,
+"source_column": 47,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "8 d"
+},
+{
+"name": "d",
+"kind": "Net",
+"source_file": "init_display_assign.sv",
+"source_line": 2,
+"source_column": 47,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "init_display_assign.sv",
+"source_line": 2,
+"source_column": 69,
+"addr": 10,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "11 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "init_display_assign.sv",
+"source_line": 2,
+"source_column": 69,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "init_display_assign.sv",
+"source_line": 3,
+"source_column": 3,
+"addr": 12,
+"procedureKind": "AlwaysComb",
+"body": {
+"source_file_start": "init_display_assign.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 5,
+"source_column_end": 29,
+"kind": "Block",
+"blockKind": "Sequential",
+"body": {
+"source_file_start": "init_display_assign.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 5,
+"source_column_end": 29,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "init_display_assign.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 5,
+"source_column_end": 28,
+"kind": "Call",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 13
+},
+"subroutine": "$display",
+"arguments": [
+{
+"source_file_start": "init_display_assign.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 14,
+"source_column_end": 18,
+"kind": "StringLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 14,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 15,
+"isSigned": false
+},
+"range": "[15:0]"
+},
+"literal": "%d"
+},
+{
+"source_file_start": "init_display_assign.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 21,
+"source_column_end": 26,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "init_display_assign.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 21,
+"source_column_end": 22,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "11 y"
+},
+"right": {
+"source_file_start": "init_display_assign.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 25,
+"source_column_end": 26,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 d"
+},
+"isNonBlocking": false
+}
+]
+}
+}
+}
+}
+],
+"definition": "16 init_display_assign"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "init_display_assign",
+"kind": "Definition",
+"source_file": "init_display_assign.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 16,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

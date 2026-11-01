@@ -116,6 +116,16 @@ pub const EQV0156: Code = Code::error("EQV0156");
 pub const EQV0157: Code = Code::error("EQV0157");
 /// An assignment pattern form the mapping does not read.
 pub const EQV0158: Code = Code::error("EQV0158");
+/// A system task call that the mapping neither ignores nor maps.
+pub const EQV0170: Code = Code::error("EQV0170");
+/// An argument of an ignored system task has a side effect.
+pub const EQV0171: Code = Code::error("EQV0171");
+/// An unpacked struct has two-state and four-state members.
+pub const EQV0172: Code = Code::error("EQV0172");
+/// The action block of an assertion holds more than ignored system tasks.
+pub const EQV0173: Code = Code::error("EQV0173");
+/// An event control inside an assignment.
+pub const EQV0174: Code = Code::error("EQV0174");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -616,5 +626,48 @@ pub const CODES: &[CodeInfo] = &[
                       to the members of any other packed struct or array member. Write \
                       the members out or give the default the member type. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0170,
+        summary: "system task that is not ignored",
+        explanation: "A procedural block calls a system task that is neither one of the \
+                      tasks the mapping ignores (display, write, strobe, monitor and the \
+                      file output forms, finish, stop, exit, info, warning, error, fatal, \
+                      assertion control, dumping and the simulator control tasks) nor a \
+                      function it maps. Such a task reads files, casts, formats into a \
+                      variable or writes its arguments, so ignoring it would drop an \
+                      effect on the signals. Remove the call. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0171,
+        summary: "side effect in the argument of an ignored system task",
+        explanation: "An argument of an ignored system task, such as $display, contains an \
+                      assignment, an increment or decrement, or a call of a user \
+                      subroutine. Ignoring the call would drop that effect. Move the \
+                      effect out of the call. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0172,
+        summary: "unpacked struct with two-state and four-state members",
+        explanation: "An unpacked struct has members of two-state and of four-state types. \
+                      The mapping holds a struct as one vector with one state kind, so it \
+                      cannot keep the two-state members free of x. Use members of one \
+                      state kind. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0173,
+        summary: "assertion action block with effects",
+        explanation: "The pass or fail branch of an assertion holds a statement other \
+                      than an ignored system task. The mapping ignores assertions, and \
+                      ignoring an assignment in an action block would leave its target \
+                      undriven. Move the statement out of the assertion. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0174,
+        summary: "event control inside an assignment",
+        explanation: "An assignment waits for an event inside the statement, as in \
+                      q = @(posedge c) d. IEEE 1364.1-2002 ignores delays but not event \
+                      controls, and the model has no step for the wait. Write the event \
+                      control in front of the block. Severity: error.",
     },
 ];

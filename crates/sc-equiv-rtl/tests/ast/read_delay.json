@@ -13,14 +13,14 @@
 "name": "read_delay",
 "kind": "Instance",
 "source_file": "read_delay.sv",
-"source_line": 2,
+"source_line": 3,
 "source_column": 8,
 "addr": 3,
 "body": {
 "name": "read_delay",
 "kind": "InstanceBody",
 "source_file": "read_delay.sv",
-"source_line": 2,
+"source_line": 3,
 "source_column": 8,
 "addr": 4,
 "members": [
@@ -28,8 +28,8 @@
 "name": "a",
 "kind": "Port",
 "source_file": "read_delay.sv",
-"source_line": 3,
-"source_column": 16,
+"source_line": 4,
+"source_column": 15,
 "addr": 5,
 "type": {
 "name": "logic",
@@ -42,77 +42,40 @@
 },
 {
 "name": "a",
-"kind": "Variable",
+"kind": "Net",
 "source_file": "read_delay.sv",
-"source_line": 3,
-"source_column": 16,
+"source_line": 4,
+"source_column": 15,
 "addr": 7,
 "type": {
 "name": "logic",
 "kind": "ScalarType",
 "addr": 6
 },
-"lifetime": "Static"
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
 },
 {
 "name": "",
-"kind": "ProceduralBlock",
+"kind": "ContinuousAssign",
 "source_file": "read_delay.sv",
-"source_line": 5,
-"source_column": 3,
-"addr": 8,
-"procedureKind": "Initial",
-"body": {
-"source_file_start": "read_delay.sv",
-"source_line_start": 6,
-"source_line_end": 6,
-"source_column_start": 5,
-"source_column_end": 17,
-"kind": "Block",
-"blockKind": "Sequential",
-"body": {
-"source_file_start": "read_delay.sv",
-"source_line_start": 6,
-"source_line_end": 6,
-"source_column_start": 5,
-"source_column_end": 17,
-"kind": "Timed",
-"timing": {
-"source_file_start": "read_delay.sv",
-"source_line_start": 6,
-"source_line_end": 6,
-"source_column_start": 5,
-"source_column_end": 7,
-"kind": "Delay",
-"expr": {
-"source_file_start": "read_delay.sv",
-"source_line_start": 6,
-"source_line_end": 6,
-"source_column_start": 6,
-"source_column_end": 7,
-"kind": "IntegerLiteral",
-"type": {
-"name": "int",
-"kind": "PredefinedIntegerType",
+"source_line": 6,
+"source_column": 21,
 "addr": 9,
-"isSigned": true
-},
-"value": "5"
-}
-},
-"stmt": {
+"assignment": {
 "source_file_start": "read_delay.sv",
 "source_line_start": 6,
 "source_line_end": 6,
-"source_column_start": 8,
-"source_column_end": 17,
-"kind": "ExpressionStatement",
-"expr": {
-"source_file_start": "read_delay.sv",
-"source_line_start": 6,
-"source_line_end": 6,
-"source_column_start": 8,
-"source_column_end": 16,
+"source_column_start": 21,
+"source_column_end": 29,
 "kind": "Assignment",
 "type": {
 "name": "logic",
@@ -123,8 +86,8 @@
 "source_file_start": "read_delay.sv",
 "source_line_start": 6,
 "source_line_end": 6,
-"source_column_start": 8,
-"source_column_end": 9,
+"source_column_start": 21,
+"source_column_end": 22,
 "kind": "NamedValue",
 "type": {
 "name": "logic",
@@ -137,8 +100,8 @@
 "source_file_start": "read_delay.sv",
 "source_line_start": 6,
 "source_line_end": 6,
-"source_column_start": 12,
-"source_column_end": 16,
+"source_column_start": 25,
+"source_column_end": 29,
 "kind": "Conversion",
 "conversionKind": "Implicit"       ,
 "type": {
@@ -150,8 +113,8 @@
 "source_file_start": "read_delay.sv",
 "source_line_start": 6,
 "source_line_end": 6,
-"source_column_start": 12,
-"source_column_end": 16,
+"source_column_start": 25,
+"source_column_end": 29,
 "kind": "IntegerLiteral",
 "type": {
 "name": "",
@@ -172,13 +135,61 @@
 "constant": "1'b1"
 },
 "isNonBlocking": false
-}
-}
+},
+"delay": {
+"source_file_start": "read_delay.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 20,
+"kind": "Delay3",
+"expr1": {
+"source_file_start": "read_delay.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 12,
+"source_column_end": 13,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 12,
+"isSigned": true
+},
+"value": "1"
+},
+"expr2": {
+"source_file_start": "read_delay.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 12
+},
+"value": "2"
+},
+"expr3": {
+"source_file_start": "read_delay.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 18,
+"source_column_end": 19,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 12
+},
+"value": "3"
 }
 }
 }
 ],
-"definition": "12 read_delay"
+"definition": "13 read_delay"
 },
 "connections": [
 ]
@@ -190,10 +201,10 @@
 "name": "read_delay",
 "kind": "Definition",
 "source_file": "read_delay.sv",
-"source_line": 2,
+"source_line": 3,
 "source_column": 8,
-"addr": 12,
-"defaultNetType": "13 wire",
+"addr": 13,
+"defaultNetType": "8 wire",
 "definitionKind": "Module",
 "defaultLifetime": "Static",
 "unconnectedDrive": "None",

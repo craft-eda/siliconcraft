@@ -112,14 +112,14 @@ fn structural_kinds_are_supported_and_the_rest_is_noted() {
     let text: Vec<&str> = notes.iter().map(|d| d.message.as_str()).collect();
     let block = text
         .iter()
-        .find(|m| m.contains("`TimingControlKind::Delay`"))
-        .expect("Delay is noted");
+        .find(|m| m.contains("`TimingControlKind::Delay3`"))
+        .expect("Delay3 is noted");
     assert!(
-        block.contains("read 1 time at read_delay.sv:6:5"),
+        block.contains("read 1 time at read_delay.sv:6:10"),
         "{block}"
     );
     assert!(text.iter().all(|m| !m.contains("`SymbolKind::Instance`")));
-    assert!(ast.nodes().iter().any(|n| n.kind == "Delay" && n.refused));
+    assert!(ast.nodes().iter().any(|n| n.kind == "Delay3" && n.refused));
     assert!(
         ast.nodes()
             .iter()

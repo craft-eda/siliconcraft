@@ -569,14 +569,15 @@ impl Lower<'_, '_> {
             "ExpressionStatement" => {
                 let e = child(ast, n, "expr")?;
                 if init::is_system_task_call(e) {
-                    init::note_system_task(self.ctx, e);
-                    return Ok(());
+                    return init::note_system_task(self.ctx, e);
                 }
                 self.expr_stmt(e)
             }
-            "ImmediateAssertion" | "ConcurrentAssertion" => {
-                init::note_assertion(self.ctx, n);
-                Ok(())
+            "ImmediateAssertion" | "ConcurrentAssertion" => init::note_assertion(self.ctx, n),
+            "Timed" if matches!(ast.child(n, "timing").map_err(one)?, Some(t) if t.kind == "Delay") =>
+            {
+                init::note_delay_at(self.ctx, n);
+                self.stmt(child(ast, n, "stmt")?)
             }
             "Conditional" => self.conditional(n),
             "Case" => self.case(n),
@@ -897,6 +898,7 @@ impl Lower<'_, '_> {
                 },
             ));
         }
+        init::intra_assignment_timing(self.ctx, a)?;
         let left = child(ast, a, "left")?;
         let right = child(ast, a, "right")?;
         // The index of the target is read like any expression: it sees the values of the
