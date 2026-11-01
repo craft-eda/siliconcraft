@@ -10,8 +10,10 @@
 //!   (`Task::Sink`).
 //! - `if` and `case` run each branch on a copy of the state and merge (see `state`). A constant
 //!   condition, or a case item that is constant against a constant selector, takes its branch
-//!   alone. `unique` and `unique0` merge with a `onehot_mux`, `priority` and plain selections
-//!   with a chain of `mux` in source order.
+//!   alone. `unique` and `unique0` merge with a `onehot_mux`. A plain or `priority` `case`
+//!   whose items are constants with no x or z bit, compared against one selector, drops the
+//!   labels that an earlier label already has and merges with a balanced tree of `mux`
+//!   (`Merge::Tree`); every other selection with a chain of `mux` in source order.
 //! - A loop unrolls: its condition must be a constant (`RTL0210`) once the constants of the
 //!   loop variables are propagated (`Cx::known`) unless a conjunct of it bounds the loop
 //!   (`loop_bound`), when the rest is a guard like a `break` at the top of the iteration, and
@@ -37,9 +39,9 @@ use super::Cx;
 use super::Reads;
 use super::expr::expr;
 use super::expr::support::{
-    KConst, LoopBound, case_hit, case_range_hit, compound, const_cone, const_of, const_slice,
-    const_value, covers_all, emit_op, expr_kids, expr_node, expr_span, four_state_sel, kval,
-    loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
+    CaseKey, KConst, LoopBound, case_hit, case_key, case_range_hit, compound, const_cone, const_of,
+    const_slice, const_value, covers_all, emit_op, expr_kids, expr_node, expr_span, four_state_sel,
+    kval, loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
     value_width, xz_const,
 };
 use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
@@ -52,7 +54,7 @@ use crate::codes::{
 };
 use crate::exchange::check::expr_ty;
 use crate::exchange::model::{
-    BinOp, Check, Expr, InsideItem, PortDir, Span, Stmt, Type, UnaryOp, VarKind,
+    BinOp, CaseItem, CaseKind, Check, Expr, InsideItem, PortDir, Span, Stmt, Type, UnaryOp, VarKind,
 };
 
 type R<T> = Result<T, Diagnostic>;
@@ -209,6 +211,36 @@ enum Task {
     LoopExit,
 }
 
+/// The keys of the labels of a plain or `priority` `case` whose labels are all constants with no
+/// x or z bit (one list per item, see [`case_key`]), so that two labels with different keys
+/// never match together; `None` for any other selection (`unique` and `unique0` keep their
+/// one-hot merge and every label).
+fn disjoint_keys(
+    cx: &Cx<'_>,
+    (kind, check): (CaseKind, Check),
+    sel: u32,
+    items: &[CaseItem],
+) -> R<Option<Vec<Vec<CaseKey>>>> {
+    if kind != CaseKind::Case
+        || matches!(check, Check::Unique | Check::Unique0)
+        || items.iter().any(|it| !it.ranges.is_empty())
+    {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        let mut keys = Vec::with_capacity(it.matches.len());
+        for m in &it.matches {
+            match case_key(cx, sel, *m)? {
+                Some(k) => keys.push(k),
+                None => return Ok(None),
+            }
+        }
+        out.push(keys);
+    }
+    Ok(Some(out))
+}
+
 /// One selection that runs: its entries with their match conditions and bodies.
 struct SelFrame {
     base: State,
@@ -217,9 +249,21 @@ struct SelFrame {
     entries: Vec<(Cond, Option<u32>)>,
     results: Vec<State>,
     next: usize,
-    /// Merge with a one-hot select; else a priority chain, the last entry being the else.
-    onehot: bool,
+    merge: Merge,
     span: Span,
+}
+
+/// How a selection merges the states of its entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Merge {
+    /// A priority chain of `mux` in entry order, the last entry being the else.
+    Chain,
+    /// A balanced tree of `mux`: a node takes its left half where any entry of that half
+    /// matches, else its right half, the last entry being the else. The left half holds the
+    /// earlier entries, so the first entry that matches wins, as in the chain.
+    Tree,
+    /// A `onehot_mux` over the matches.
+    OneHot,
 }
 
 #[derive(Clone, Debug)]
@@ -1837,7 +1881,7 @@ impl<'e> Exec<'e> {
                     Cond::Val(_) => {
                         self.start_selection(
                             vec![(c, Some(*then_)), (Cond::Always, *else_)],
-                            false,
+                            Merge::Chain,
                             *span,
                         );
                     }
@@ -1850,7 +1894,7 @@ impl<'e> Exec<'e> {
                 for r in roots {
                     hits.push(self.cond_of(cx, *r)?);
                 }
-                self.select(cx, hits, bodies, tail, check, &span, false)
+                self.select(cx, hits, bodies, tail, check, &span, (false, false))
             }
             Sink::Case(s) => self.sink_case(cx, s, roots),
             Sink::LoopCond => {
@@ -1951,12 +1995,21 @@ impl<'e> Exec<'e> {
         else {
             return Ok(());
         };
+        let keys = disjoint_keys(cx, (*kind, *check), *sel, items)?;
+        let mut seen: BTreeSet<&[u32]> = BTreeSet::new();
         let mut sel_value: Option<ValueId> = None;
         let mut hits: Vec<Cond> = Vec::with_capacity(items.len());
         let mut bodies: Vec<u32> = Vec::with_capacity(items.len());
-        for it in items {
+        for (i, it) in items.iter().enumerate() {
             let mut item_hit = Cond::Never;
-            for m in &it.matches {
+            for (j, m) in it.matches.iter().enumerate() {
+                // A constant that an earlier item has matches nothing here: the first item
+                // that matches wins (IEEE 1800-2023 12.5).
+                if let Some(Some(k)) = keys.as_ref().map(|ks| ks[i][j].as_deref())
+                    && !seen.insert(k)
+                {
+                    continue;
+                }
                 self.set_known(cx, &[*sel, *m])?;
                 let st = static_hit(cx, *kind, *sel, *m);
                 cx.known.clear();
@@ -2029,12 +2082,15 @@ impl<'e> Exec<'e> {
         if covered && four && default.is_none() {
             self.xz_cases.push(*span);
         }
-        self.select(cx, hits, bodies, *default, *check, span, covered && !four)
+        let flags = (covered && !four, keys.is_some());
+        self.select(cx, hits, bodies, *default, *check, span, flags)
     }
 
     /// Sets up the run of a selection with the conditions `hits` of its items: prunes what the
     /// constants decide, then runs the bodies and merges. `full` says that some item always
-    /// matches, so there is no path that matches none.
+    /// matches, so there is no path that matches none; `disjoint` that no two items can
+    /// match together (the labels are distinct constants), so a selection that is not
+    /// one-hot merges as a tree.
     #[allow(
         clippy::too_many_arguments,
         reason = "the parts of one selection statement, as the case and if chains give them"
@@ -2047,7 +2103,7 @@ impl<'e> Exec<'e> {
         default: Option<u32>,
         check: Check,
         span: &Span,
-        full: bool,
+        (full, disjoint): (bool, bool),
     ) -> R<()> {
         let onehot = matches!(check, Check::Unique | Check::Unique0);
         let mut kept: Vec<(Cond, u32)> = Vec::new();
@@ -2108,17 +2164,24 @@ impl<'e> Exec<'e> {
                 entries.push((Cond::Always, default));
             }
         }
-        self.start_selection(entries, onehot, *span);
+        let merge = if onehot {
+            Merge::OneHot
+        } else if disjoint {
+            Merge::Tree
+        } else {
+            Merge::Chain
+        };
+        self.start_selection(entries, merge, *span);
         Ok(())
     }
 
-    fn start_selection(&mut self, entries: Vec<(Cond, Option<u32>)>, onehot: bool, span: Span) {
+    fn start_selection(&mut self, entries: Vec<(Cond, Option<u32>)>, merge: Merge, span: Span) {
         self.sels.push(SelFrame {
             base: std::mem::replace(&mut self.st, State::new()),
             entries,
             results: Vec::new(),
             next: 0,
-            onehot,
+            merge,
             span,
         });
         self.tasks.push(Task::SelMerge);
@@ -2133,26 +2196,64 @@ impl<'e> Exec<'e> {
             base,
             entries,
             mut results,
-            onehot: one,
+            merge,
             span,
             ..
         } = f;
-        let merged = if one {
-            let mut hits = Vec::with_capacity(entries.len());
-            for (c, _) in &entries {
-                hits.push(c.value(cx, &span)?);
-            }
-            onehot(cx, &hits, &results, &span)?
+        if results.is_empty() {
+            self.st = base;
+            return Ok(());
+        }
+        // Below four entries a tree is no shallower than the chain.
+        let merge = if merge == Merge::Tree && entries.len() < 4 {
+            Merge::Chain
         } else {
-            let Some(mut acc) = results.pop() else {
-                self.st = base;
-                return Ok(());
-            };
-            while let Some(st) = results.pop() {
-                let c = entries[results.len()].0;
-                acc = merge2(cx, c, st, acc, &span)?;
+            merge
+        };
+        let merged = match merge {
+            Merge::OneHot => {
+                let mut hits = Vec::with_capacity(entries.len());
+                for (c, _) in &entries {
+                    hits.push(c.value(cx, &span)?);
+                }
+                onehot(cx, &hits, &results, &span)?
             }
-            acc
+            Merge::Chain => {
+                let mut acc = results.pop().unwrap_or_else(State::new);
+                while let Some(st) = results.pop() {
+                    let c = entries[results.len()].0;
+                    acc = merge2(cx, c, st, acc, &span)?;
+                }
+                acc
+            }
+            Merge::Tree => {
+                // Level by level, each pair of neighbours becomes one node: the left one
+                // where any of its entries matches, else the right one. An odd last one goes
+                // up alone, so the last entry stays the rightmost leaf, the else. Only the
+                // rightmost node is never a left one, so its match is not built.
+                let mut level: Vec<(Cond, State)> =
+                    entries.iter().map(|(c, _)| *c).zip(results).collect();
+                while level.len() > 1 {
+                    let n = level.len();
+                    let mut up = Vec::with_capacity(n.div_ceil(2));
+                    let mut it = level.into_iter().enumerate();
+                    while let Some((_, (ca, a))) = it.next() {
+                        match it.next() {
+                            Some((k, (cb, b))) => {
+                                let any = if k + 1 < n {
+                                    ca.or(cb, cx, &span)?
+                                } else {
+                                    Cond::Always
+                                };
+                                up.push((any, merge2(cx, ca, a, b, &span)?));
+                            }
+                            None => up.push((ca, a)),
+                        }
+                    }
+                    level = up;
+                }
+                level.pop().map_or_else(State::new, |(_, st)| st)
+            }
         };
         self.st = merged.rebase(base);
         Ok(())

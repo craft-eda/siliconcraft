@@ -609,6 +609,38 @@ fn case_equal(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<Option<bool
     Ok(Some(s.v == c.v && s.x == c.x && s.z == c.z))
 }
 
+/// The one selector value that a constant item of a plain `case` matches, as the words of a
+/// value of the selector's width; `None` for an item that matches no selector value.
+pub(crate) type CaseKey = Option<Vec<u32>>;
+
+/// The [`CaseKey`] of item `item` against selector `sel` of a plain `case`, or `None` when the
+/// item is not a constant or has an x or z bit (IEEE 1800-2023 12.5).
+///
+/// The item and the selector are compared in the width of the wider one, sign-extended only
+/// when both are signed, as [`case_hit`] compares them. An item matches the selector value
+/// that is its low bits when that value, extended back, gives the item again; else no value.
+/// Two items with different keys can never match the same selector value.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn case_key(cx: &Cx<'_>, sel: u32, item: u32) -> R<Option<CaseKey>> {
+    let c = match cval(cx, item)? {
+        Some(c) if c.has_xz() => return Ok(None),
+        Some(c) => c,
+        None => match kval(cx, item)? {
+            Some(k) => cval_of(&k),
+            None => return Ok(None),
+        },
+    };
+    let t = ty_of(cx, sel)?;
+    let w = t.width.max(c.width);
+    let sgn = t.signed && c.signed;
+    let full = c.resized(w, sgn, sgn);
+    let low = full.resized(t.width, false, sgn);
+    let back = low.resized(w, sgn, sgn);
+    Ok(Some((back.v == full.v).then_some(low.v)))
+}
+
 /// The widest selector whose values [`covers_all`] enumerates, in bits.
 const COVER_WIDTH: u32 = 16;
 /// The most selector values times item constants that [`covers_all`] compares.

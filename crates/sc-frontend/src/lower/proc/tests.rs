@@ -30,6 +30,7 @@ use crate::exchange::model::{
     Timing, UnaryOp, VarKind,
 };
 
+mod case_merge;
 mod reset;
 mod shared;
 
@@ -648,8 +649,9 @@ fn unique0_case_without_a_match_keeps_the_old_value() {
 
 #[test]
 fn priority_case_is_priority_mux() {
-    // priority case: a chain of mux in source order, no onehot_mux. The four items cover every
-    // value of the two-state selector, so the last item is the end of the chain: 3 muxes.
+    // priority case: first match wins, with mux and no onehot_mux. The four items cover every
+    // value of the two-state selector, so the last item is the else: 3 muxes (a tree of depth
+    // 2, the labels being distinct constants).
     let l = lowered(&four_way(CaseKind::Case, Check::Priority, true));
     assert_eq!(l.diags, Vec::new());
     assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
@@ -5762,7 +5764,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "52ed6afca886a26792c0b8b64c2eb23e5aa8b95c8f6e6e39bdef3e3050debb29";
+const DIGEST: &str = "ad2a2c561a70f8005945a957b0f69182b39e69ee1a88dce7e684d4e5fb319c8f";
 
 #[test]
 fn state_propagation_keeps_the_ir() {
