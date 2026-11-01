@@ -133,6 +133,18 @@ export default defineConfig({
               ],
             },
             {
+              label: "Routing",
+              collapsed: true,
+              items: [
+                "design/routing",
+                "design/routing/global-routing",
+                "design/routing/detailed-routing",
+                "design/routing/power-grid",
+                "design/routing/verification",
+                "design/routing/extension-points",
+              ],
+            },
+            {
               label: "Tools and UI",
               collapsed: true,
               items: [

@@ -832,3 +832,326 @@ title = "Signed-Digit Number Representations for Fast Parallel Arithmetic"
 venue = "IRE Transactions on Electronic Computers"
 pages = "389-400"
 year = 1961
+
+# Routing
+
+[pathfinder95]
+authors = ["Larry McMurchie", "Carl Ebeling"]
+title = "PathFinder: A Negotiation-Based Performance-Driven Router for FPGAs"
+venue = "Proc. 3rd ACM Int. Symposium on FPGAs (FPGA 1995)"
+pages = "111-117"
+year = 1995
+doi = "10.1145/201310.201328"
+
+[astar68]
+authors = ["Peter E. Hart", "Nils J. Nilsson", "Bertram Raphael"]
+title = "A Formal Basis for the Heuristic Determination of Minimum Cost Paths"
+venue = "IEEE Transactions on Systems Science and Cybernetics"
+volume = "4(2)"
+pages = "100-107"
+year = 1968
+doi = "10.1109/TSSC.1968.300136"
+
+[dial69]
+authors = ["Robert B. Dial"]
+title = "Algorithm 360: Shortest-Path Forest with Topological Ordering"
+venue = "Communications of the ACM"
+volume = "12(11)"
+pages = "632-633"
+year = 1969
+doi = "10.1145/363269.363610"
+
+[rstar90]
+authors = ["Norbert Beckmann", "Hans-Peter Kriegel", "Ralf Schneider", "Bernhard Seeger"]
+title = "The R*-tree: An Efficient and Robust Access Method for Points and Rectangles"
+venue = "Proc. ACM SIGMOD 1990"
+pages = "322-331"
+year = 1990
+doi = "10.1145/93597.98741"
+
+[rudy07]
+authors = ["Peter Spindler", "Frank M. Johannes"]
+title = "Fast and Accurate Routing Demand Estimation for Efficient Routability-driven Placement"
+venue = "DATE 2007"
+pages = "1-6"
+year = 2007
+doi = "10.1109/DATE.2007.364463"
+
+[glare12]
+authors = [
+  "Yaoguang Wei",
+  "Cliff Sze",
+  "Natarajan Viswanathan",
+  "Zhuo Li",
+  "Charles J. Alpert",
+  "Lakshmi Reddy",
+  "Andrew D. Huber",
+  "Gustavo E. Tellez",
+  "Douglas Keller",
+  "Sachin S. Sapatnekar",
+]
+title = "GLARE: Global and Local Wiring Aware Routability Evaluation"
+venue = "DAC 2012"
+pages = "768-773"
+year = 2012
+doi = "10.1145/2228360.2228499"
+
+[fastroute06]
+authors = ["Min Pan", "Chris Chu"]
+title = "FastRoute: A Step to Integrate Global Routing into Placement"
+venue = "ICCAD 2006"
+pages = "464-471"
+year = 2006
+doi = "10.1109/ICCAD.2006.320159"
+
+[fastroute4-09]
+authors = ["Yue Xu", "Yanheng Zhang", "Chris Chu"]
+title = "FastRoute 4.0: Global Router with Efficient Via Minimization"
+venue = "ASP-DAC 2009"
+pages = "576-581"
+year = 2009
+doi = "10.1109/ASPDAC.2009.4796542"
+
+[boxrouter2-07]
+authors = ["Minsik Cho", "Katrina Lu", "Kun Yuan", "David Z. Pan"]
+title = "BoxRouter 2.0: Architecture and Implementation of a Hybrid and Robust Global Router"
+venue = "ICCAD 2007"
+pages = "503-508"
+year = 2007
+doi = "10.1109/ICCAD.2007.4397314"
+
+[nthuroute2-08]
+authors = ["Yen-Jung Chang", "Yu-Ting Lee", "Ting-Chi Wang"]
+title = "NTHU-Route 2.0: A Fast and Stable Global Router"
+venue = "ICCAD 2008"
+pages = "338-343"
+year = 2008
+doi = "10.1109/ICCAD.2008.4681595"
+
+[nthuroute2-10]
+authors = ["Yen-Jung Chang", "Yu-Ting Lee", "Jhih-Rong Gao", "Pei-Ci Wu", "Ting-Chi Wang"]
+title = "NTHU-Route 2.0: A Robust Global Router for Modern Designs"
+venue = "IEEE TCAD"
+volume = "29(12)"
+pages = "1931-1944"
+year = 2010
+doi = "10.1109/TCAD.2010.2061590"
+
+[nctugr12]
+authors = ["Ke-Ren Dai", "Wen-Hao Liu", "Yih-Lang Li"]
+title = "NCTU-GR: Efficient Simulated Evolution-Based Rerouting and Congestion-Relaxed Layer Assignment on 3-D Global Routing"
+venue = "IEEE TVLSI"
+volume = "20(3)"
+pages = "459-472"
+year = 2012
+doi = "10.1109/TVLSI.2010.2102780"
+
+[nctugr2-13]
+authors = ["Wen-Hao Liu", "Wei-Chun Kao", "Yih-Lang Li", "Kai-Yuan Chao"]
+title = "NCTU-GR 2.0: Multithreaded Collision-Aware Global Routing With Bounded-Length Maze Routing"
+venue = "IEEE TCAD"
+volume = "32(5)"
+pages = "709-722"
+year = 2013
+doi = "10.1109/TCAD.2012.2235124"
+
+[fgr08]
+authors = ["Jarrod A. Roy", "Igor L. Markov"]
+title = "High-Performance Routing at the Nanometer Scale"
+venue = "IEEE TCAD"
+volume = "27(6)"
+pages = "1066-1077"
+year = 2008
+doi = "10.1109/TCAD.2008.923255"
+
+[maize08]
+authors = ["Michael D. Moffitt"]
+title = "MaizeRouter: Engineering an Effective Global Router"
+venue = "IEEE TCAD"
+volume = "27(11)"
+pages = "2017-2026"
+year = 2008
+doi = "10.1109/TCAD.2008.2006082"
+
+[cugr20]
+authors = ["Jinwei Liu", "Chak-Wa Pui", "Fangzhou Wang", "Evangeline F. Y. Young"]
+title = "CUGR: Detailed-Routability-Driven 3D Global Routing with Probabilistic Resource Model"
+venue = "DAC 2020"
+pages = "1-6"
+year = 2020
+doi = "10.1109/DAC18072.2020.9218646"
+
+[cola08]
+authors = ["Tsung-Hsien Lee", "Ting-Chi Wang"]
+title = "Congestion-Constrained Layer Assignment for Via Minimization in Global Routing"
+venue = "IEEE TCAD"
+volume = "27(9)"
+pages = "1643-1656"
+year = 2008
+doi = "10.1109/TCAD.2008.927733"
+
+[tila15]
+authors = ["Bei Yu", "Derong Liu", "Salim Chowdhury", "David Z. Pan"]
+title = "TILA: Timing-Driven Incremental Layer Assignment"
+venue = "ICCAD 2015"
+pages = "110-117"
+year = 2015
+doi = "10.1109/ICCAD.2015.7372557"
+
+[ho05xtalk]
+authors = ["Tsung-Yi Ho", "Yao-Wen Chang", "Sao-Jie Chen", "Der-Tsai Lee"]
+title = "Crosstalk- and Performance-Driven Multilevel Full-Chip Routing"
+venue = "IEEE TCAD"
+volume = "24(6)"
+pages = "869-878"
+year = 2005
+doi = "10.1109/TCAD.2005.847902"
+
+[fastgr22]
+authors = [
+  "Siting Liu",
+  "Peiyu Liao",
+  "Rui Zhang",
+  "Zhitang Chen",
+  "Wenlong Lv",
+  "Yibo Lin",
+  "Bei Yu",
+]
+title = "FastGR: Global Routing on CPU-GPU with Heterogeneous Task Graph Scheduler"
+venue = "DATE 2022"
+pages = "760-765"
+year = 2022
+doi = "10.23919/DATE54114.2022.9774606"
+
+[gamer21]
+authors = ["Shiju Lin", "Jinwei Liu", "Martin D. F. Wong"]
+title = "GAMER: GPU Accelerated Maze Routing"
+venue = "ICCAD 2021"
+pages = "1-8"
+year = 2021
+doi = "10.1109/ICCAD51958.2021.9643563"
+
+[ispd24gr]
+authors = ["Rongjian Liang", "Anthony Agnesina", "Wen-Hao Liu", "Haoxing Ren"]
+title = "GPU/ML-Enhanced Large Scale Global Routing Contest"
+venue = "ISPD 2024"
+pages = "269-274"
+year = 2024
+doi = "10.1145/3626184.3639693"
+
+[ispd25gr]
+authors = [
+  "Rongjian Liang",
+  "Anthony Agnesina",
+  "Wen-Hao Liu",
+  "Matt Liberty",
+  "Hsin-Tzu Chang",
+  "Haoxing Ren",
+]
+title = "Invited: ISPD 2025 Performance-Driven Large Scale Global Routing Contest"
+venue = "ISPD 2025"
+pages = "252-256"
+year = 2025
+doi = "10.1145/3698364.3715706"
+
+[ispd07gr]
+authors = ["Gi-Joon Nam", "Mehmet Yildiz", "David Z. Pan", "Patrick H. Madden"]
+title = "ISPD Placement Contest Updates and ISPD 2007 Global Routing Contest"
+venue = "ISPD 2007"
+pages = "167"
+year = 2007
+doi = "10.1145/1231996.1232029"
+
+[ispd08gr]
+authors = ["Gi-Joon Nam", "Cliff Sze", "Mehmet Yildiz"]
+title = "The ISPD Global Routing Benchmark Suite"
+venue = "ISPD 2008"
+pages = "156-159"
+year = 2008
+doi = "10.1145/1353629.1353663"
+
+[ispd18dr]
+authors = ["Stefanus Mantik", "Gracieli Posser", "Wing-Kai Chow", "Yixiao Ding", "Wen-Hao Liu"]
+title = "ISPD 2018 Initial Detailed Routing Contest and Benchmarks"
+venue = "ISPD 2018"
+pages = "140-143"
+year = 2018
+doi = "10.1145/3177540.3177562"
+
+[ispd19dr]
+authors = [
+  "Wen-Hao Liu",
+  "Stefanus Mantik",
+  "Wing-Kai Chow",
+  "Yixiao Ding",
+  "Amin Farshidi",
+  "Gracieli Posser",
+]
+title = "ISPD 2019 Initial Detailed Routing Contest and Benchmark with Advanced Routing Rules"
+venue = "ISPD 2019"
+pages = "147-151"
+year = 2019
+doi = "10.1145/3299902.3311067"
+
+[tritonroute21]
+authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
+title = "TritonRoute: The Open-Source Detailed Router"
+venue = "IEEE TCAD"
+volume = "40(3)"
+pages = "547-559"
+year = 2021
+doi = "10.1109/TCAD.2020.3003234"
+
+[pao20]
+authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
+title = "The Tao of PAO: Anatomy of a Pin Access Oracle for Detailed Routing"
+venue = "DAC 2020"
+pages = "1-6"
+year = 2020
+doi = "10.1109/DAC18072.2020.9218532"
+
+[drcu19]
+authors = [
+  "Gengjie Chen",
+  "Chak-Wa Pui",
+  "Haocheng Li",
+  "Jingsong Chen",
+  "Bentian Jiang",
+  "Evangeline F. Y. Young",
+]
+title = "Detailed Routing by Sparse Grid Graph and Minimum-Area-Captured Path Search"
+venue = "ASP-DAC 2019"
+pages = "754-760"
+year = 2019
+doi = "10.1145/3287624.3287678"
+
+[drcu20]
+authors = ["Gengjie Chen", "Chak-Wa Pui", "Haocheng Li", "Evangeline F. Y. Young"]
+title = "Dr. CU: Detailed Routing by Sparse Grid Graph and Minimum-Area-Captured Path Search"
+venue = "IEEE TCAD"
+volume = "39(9)"
+pages = "1902-1915"
+year = 2020
+doi = "10.1109/TCAD.2019.2927542"
+
+[drcu2-19]
+authors = [
+  "Haocheng Li",
+  "Gengjie Chen",
+  "Bentian Jiang",
+  "Jingsong Chen",
+  "Evangeline F. Y. Young",
+]
+title = "Dr. CU 2.0: A Scalable Detailed Routing Framework with Correct-by-Construction Design Rule Satisfaction"
+venue = "ICCAD 2019"
+pages = "1-7"
+year = 2019
+doi = "10.1109/ICCAD45719.2019.8942074"
+
+[ta02]
+authors = ["Shabbir Batterywala", "Narendra Shenoy", "William Nicholls", "Hai Zhou"]
+title = "Track Assignment: A Desirable Intermediate Step Between Global Routing and Detailed Routing"
+venue = "ICCAD 2002"
+pages = "59-66"
+year = 2002
+doi = "10.1109/ICCAD.2002.1167514"

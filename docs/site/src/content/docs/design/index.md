@@ -1,6 +1,6 @@
 ---
 title: Design decisions
-description: How the tool is built, as eight groups of decision records.
+description: How the tool is built, as nine groups of decision records.
 ---
 
 Each page under this section records one design decision as it stands now:
@@ -51,4 +51,5 @@ Solid arrows carry design data. Dotted arrows are the checkpoint that each step 
 5. [Library and delay](/design/library-and-delay/): the compiled library, library sets and the cell delay model.
 6. [Timing](/design/timing/): the timing graph, constraints, wires, the incremental update and the correlation gate.
 7. [Floorplan and placement](/design/floorplan-and-placement/): the die, global placement, legalisation and detailed placement.
-8. [Tools and UI](/design/tools-and-ui/): step contracts, flows, the run directory, the terminal UI.
+8. [Routing](/design/routing/): global and detailed routing, pin access, the power grid, repair and how they are verified.
+9. [Tools and UI](/design/tools-and-ui/): step contracts, flows, the run directory, the terminal UI.

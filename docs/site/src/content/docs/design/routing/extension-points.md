@@ -1,0 +1,44 @@
+---
+title: Routing extension points
+description: The interfaces that keep other published strategies possible, and the experiments that compare them.
+---
+
+## Decision
+
+No routing decision may make another published strategy hard to adopt or to compare by experiment. Each point below is an interface added from the start: its cost is small now and large later. The table is the record of what each interface keeps open, the experiment that compares the alternatives, and what would change the default. Nothing of the routing engine is built yet; the interfaces are the design the code follows, and no comparison has been run.
+
+```mermaid
+flowchart TD
+  grid["E1 Grid type"] --> gr["Global router"]
+  la["E2 LayerAssign"] --> gr
+  cost["E3 CostModel"] --> gr
+  sch["E9 Scheduler"] --> gr
+  api["E5 reroute API"] --> gr
+  gr --> gs["E6 GuideSource"]
+  gs --> dr["Detailed router"]
+  win["E4 Window list"] --> dr
+  sched["E8 Schedules"] --> dr
+  q["E7 Rule queries"] --> dr
+  pdn["E10 PDN split"]
+```
+
+## Table
+
+| ID | Interface | Keeps open | Comparison experiment | What would change the default |
+|---|---|---|---|---|
+| E1 | Grid type with per-axis coordinate arrays and `coarsen(factor)`; heuristic from prefix sums; one index type alias | Non-uniform and coarsened grids; estimate on a coarse grid; larger grids | Estimate accuracy and runtime against the coarsening factor, on ISPD 2018 and 2019 and the sky130 designs | A factor above 1 that keeps the rank correlation of the congestion map within the gate threshold at lower runtime |
+| E2 | `LayerAssign` stage trait (in-pass DP, post-pass on `groute`); criticality refresh | Timing-driven incremental layer assignment [@tila15]; 2D route plus layer assignment [@cola08] | 3D DP against 2D plus layer assignment; slack-driven post-pass on and off, on ISPD 2018 guides and sky130 timing | The post-pass improves slack at no cost in overflow or violations; or the 2D form gives equal guide quality at lower cost |
+| E3 | `CostModel` trait with integer lookup tables and `max_step` | PathFinder [@pathfinder95], NTHU-Route 2.0 [@nthuroute2-10] and CUGR [@cugr20] schedules; timing terms without clipping | Cost schedules compared on ISPD 2008 overflow and ISPD 2018 guide quality | A schedule that wins overflow and wirelength on the pinned designs |
+| E4 | Explicit window list plus conflict-graph colouring | Shifted grid [@tritonroute21], non-uniform, hotspot and final flat windows | Window strategies compared on ISPD 2018 and 2019 violations and runtime | A generator that reaches zero violations in fewer iterations at equal runtime |
+| E5 | `GlobalRouter::reroute(dirty, mode)` with `estimate` and `full`; optional RC statistics in `Estimate` | Full incremental global routing in the optimisation loop; calibrated wire tables for timing | Per-net `groute` RC against calibrated tables for timing correlation with post-route extraction | A calibrated table matching per-net RC within the timing gate at lower cost |
+| E6 | `GuideSource` with an optional stored override | User and hotspot guides | Guide patching variants [@cugr20] compared on detailed routing violations | A patching variant that lowers violations with no loss in wirelength |
+| E7 | `sc-drc` rule queries as well as checks | One rule implementation for the router and the checker | None; correctness | Not applicable |
+| E8 | Track assignment iterated with negotiation; rule weights and history decay as schedules | Fixed against ramped penalties [@ta02; @pathfinder95] | Schedules compared on violations | A ramped schedule that reaches zero violations in fewer iterations |
+| E9 | Global routing scheduler behind a trait, with the determinism contract on the trait (batches of disjoint boxes today [@nctugr2-13]) | Overlapping-partition parallelism | Batches against partitions on ISPD 2024 scale designs [@ispd24gr] | A partition scheme with the same bit-identical result and a faster runtime |
+| E10 | PDN patterns, strategies and execution kept apart | Rings, macro connections, IR-driven grids | Strap pitch against routability and IR drop | A pitch that lowers IR drop with no routability loss |
+
+## How the points are used
+
+- Each interface is an acceptance criterion of the work that builds the stage, not a separate task.
+- An experiment records its inputs (design, library, corner, knob values) and the key numbers on the page of the stage, as the placement sweeps do. When an alternative wins, the default changes and the page is rewritten in place.
+- The determinism contract holds for every implementation of a point: the same result at any thread count.
