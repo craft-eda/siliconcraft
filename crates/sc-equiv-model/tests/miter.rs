@@ -39,6 +39,7 @@ fn spec(clock: ClockSpec, resets: &[(&str, Level)]) -> MiterSpec {
     MiterSpec {
         clock,
         resets: resets.iter().map(|(n, l)| ((*n).to_owned(), *l)).collect(),
+        reset_steps: 1,
     }
 }
 

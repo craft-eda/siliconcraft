@@ -230,6 +230,7 @@ fn spec() -> MiterSpec {
             edge: Edge::Pos,
         },
         resets: vec![],
+        reset_steps: 1,
     }
 }
 

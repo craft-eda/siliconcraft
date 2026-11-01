@@ -84,7 +84,7 @@ impl Command<Ctx> for FrontendCmd {
         .with_description(
             "Checks that the RTL of the design and the frozen Word IR (`word.golden`, made by `synth.elaborate`) compute the same value at every output bit of the top module, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `synth.elaborate` sent for the frozen Word IR (kept in the design as `slang.bundle`, so the RTL is the one the Word IR came from), and the Word IR from its printed text; both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). This is a check of the frontend, not of a netlist.\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
-            The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. The other knobs `equiv.*` (`time_s`, `memory_mb`, `jobs`, `sim_rounds`, `seed`, `bmc_depth`, `x_rate_warn`, `unroll_cap`) have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
+            The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. The other knobs `equiv.*` (`time_s`, `memory_mb`, `jobs`, `sim_rounds`, `seed`, `bmc_depth`, `x_rate_warn`, `unroll_cap`, `reset_steps`) have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
             `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first. The phases are `read`, `miter`, `induct`, `cert`, `bmc` and `cover`, as far as the run gets.",
         )
         .with_examples(const { &[
@@ -244,6 +244,7 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
         x_rate_limit: set.x_rate_limit,
         seed: set.seed,
         unroll_cap: set.unroll_cap,
+        reset_steps: set.reset_steps,
     };
     check(ctx, p, &job, runner.as_ref())
 }

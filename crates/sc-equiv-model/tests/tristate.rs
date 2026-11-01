@@ -242,6 +242,7 @@ fn none() -> MiterSpec {
     MiterSpec {
         clock: ClockSpec::None,
         resets: vec![],
+        reset_steps: 1,
     }
 }
 

@@ -225,6 +225,7 @@ fn accepts_a_certificate_with_free_starts() {
             edge: Edge::Pos,
         },
         resets: vec![("rst_ni".to_owned(), Level::Low)],
+        reset_steps: 1,
         liberty: vec![],
         run_dir: dir.path().to_owned(),
         budget: Budget {

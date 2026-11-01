@@ -16,12 +16,13 @@ use sc_equiv_word::{read_text, to_model};
 
 /// Maps the text, encodes it and returns the value of port `q` in each step plus the number of
 /// AIG latches. `steps` holds the values of the inputs `en` and `d` (`en` is absent when the
-/// design has none, the clock is never an input). Free latches start at 0.
+/// design has none, the clock is never an input). Free latches start at `start`.
 fn run(
     text: &str,
     clock: &ClockSpec,
     enc: Encoding,
     steps: &[&[bool]],
+    start: bool,
 ) -> (Vec<Option<bool>>, usize) {
     let ir = read_text(text, "t.wir")
         .unwrap_or_else(|d| panic!("{d:#?}"))
@@ -45,7 +46,11 @@ fn run(
         init: aig
             .latches()
             .iter()
-            .map(|l| matches!(l.init, Init::One))
+            .map(|l| match l.init {
+                Init::Zero => false,
+                Init::One => true,
+                Init::Free => start,
+            })
             .collect(),
         steps: steps.iter().map(|s| s.to_vec()).collect(),
     };
@@ -78,15 +83,17 @@ fn impl_latch_and_form_is_recognised() {
         &[true, false],
         &[false, true],
     ];
-    let (two, n_two) = run(GATE, &pos(), Encoding::Two, &steps);
-    // Free initial value 0, then 1 (loaded), 1 (held), 0 (loaded).
-    assert_eq!(two, [Some(false), Some(true), Some(true), Some(false)]);
-    // The latch of the gate holds no state: only the register has AIG latches.
-    assert_eq!(n_two, 1);
-    let (dual, n_dual) = run(GATE, &pos(), Encoding::Dual, &steps);
-    assert_eq!(n_dual, 2);
-    // Gold has the free start (0 in this trace, x rail 0); the loads are definite.
-    assert_eq!(dual, [Some(false), Some(true), Some(true), Some(false)]);
+    for start in [false, true] {
+        let (two, n_two) = run(GATE, &pos(), Encoding::Two, &steps, start);
+        // The free start (the trace), then 1 (loaded), 1 (held), 0 (loaded).
+        assert_eq!(two, [Some(start), Some(true), Some(true), Some(false)]);
+        // The latch of the gate holds no state: only the register has AIG latches.
+        assert_eq!(n_two, 1);
+        let (dual, n_dual) = run(GATE, &pos(), Encoding::Dual, &steps, start);
+        assert_eq!(n_dual, 2);
+        // Gold has the free start too (x rail 0); the loads are definite.
+        assert_eq!(dual, [Some(start), Some(true), Some(true), Some(false)]);
+    }
 }
 
 #[test]
@@ -99,7 +106,7 @@ fn impl_negedge_register_is_a_falling_edge_register() {
         edge: Edge::Neg,
     };
     let steps: [&[bool]; 3] = [&[true], &[false], &[true]];
-    let (got, _) = run(text, &neg, Encoding::Two, &steps);
+    let (got, _) = run(text, &neg, Encoding::Two, &steps, false);
     assert_eq!(got, [Some(false), Some(true), Some(false)]);
     // On a positive edge run it is a register on the other edge.
     let ir = read_text(text, "t.wir").unwrap().0;

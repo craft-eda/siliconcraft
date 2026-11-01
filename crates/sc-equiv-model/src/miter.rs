@@ -3,19 +3,24 @@
 //! [`build`] encodes the gold model (dual rail) and the implementation (two-valued) into one
 //! AIG and returns two finished graphs of the same circuit: `model` (a bad per output bit that
 //! says gold is defined and impl differs) and `cover` (a bad per output bit that says gold is
-//! defined after step 0). Neither holds a constraint, a justice or a fairness item.
+//! defined after the reset phase). Neither holds a constraint, a justice or a fairness item.
 //!
-//! # Inputs and step 0
+//! # Inputs, step 0 and the reset phase
 //!
 //! The top input ports are paired by the key of the port name and the position of the
 //! value bit (bit 0 is the least significant); both sides read the same AIG input. The key of a
 //! port is its name without the selectors of the last piece (`DeclName::key`), so a gold port
 //! declared with a range (`q[7:0]`) pairs with an impl port `q`; the widths must be equal
 //! (`EQV0324`). The clock port is the step and
-//! is not an input. A reset port is forced to its active level in step 0 by the `first` latch
-//! (initial value 1, next state 0): the input the sides read is `first | in` (active high) or
-//! `!first & in` (active low), so the reset is active in step 0 and free after. Without a clock
-//! there is no latch and a reset is refused.
+//! is not an input. The `first` latch (initial value 1, next state 0) is 1 in step 0 only.
+//!
+//! The reset phase is the steps `0..N` with `N = MiterSpec::reset_steps`: `phase` is `first`
+//! or one of `N - 1` more latches that shift it on (initial value 0), so it is 1 exactly in
+//! those steps. A reset port is forced to its active level while the phase lasts: the input the
+//! sides read is `phase | in` (active high) or `!phase & in` (active low), so the reset is
+//! active in the phase and free after. An asynchronous reset therefore acts in step 0 already.
+//! The output bads are `!phase & ..` and the output cover targets `!phase & !first & ..`: the
+//! comparison starts after the phase. Without a clock there is no latch and a reset is refused.
 //!
 //! # Library cells
 //!
@@ -73,8 +78,12 @@ pub struct MiterSpec {
     /// The clock of the run, the same for both sides.
     pub clock: ClockSpec,
     /// The reset ports (by the text of the port name) and their active levels. Each is active in
-    /// step 0.
+    /// every step of the reset phase.
     pub resets: Vec<(String, Level)>,
+    /// The length of the reset phase in steps (rule "reset phase"): the resets are held active
+    /// and the output bads and cover targets are masked in steps `0..reset_steps`. With 0 there
+    /// is no phase and no reset is forced. Without a clock there are no steps and it is unused.
+    pub reset_steps: u32,
 }
 
 /// The output bit (or the cell input bit) behind a bad.
@@ -94,7 +103,8 @@ pub struct Miter {
     /// order, then one per bit of every library cell input pin.
     pub model: Aig,
     /// The same circuit; one bad per entry of `outputs`, in the same order, that says gold is
-    /// defined after step 0 (cell input bits included, so a cut point cannot hide a gold x).
+    /// defined after the reset phase, or after step 0 for a cell input bit (cell input bits are
+    /// included, so a cut point cannot hide a gold x).
     pub cover: Aig,
     /// The literal that is 1 in step 0 only; `None` without a clock.
     pub first: Option<Lit>,
@@ -500,6 +510,7 @@ pub fn build(
         b.set_next(id, Lit::FALSE);
         b.latch_lit(id)
     });
+    let phase = first.map(|f| reset_phase(&mut b, f, spec.reset_steps));
     let mut shared = Shared::new();
     let gtop = &gold.modules[gold.top.index()];
     let levels: BTreeMap<&str, Level> = spec.resets.iter().map(|(n, l)| (n.as_str(), *l)).collect();
@@ -511,9 +522,9 @@ pub fn build(
         for i in 0..w {
             let n = bit_name(&name, w, i);
             let raw = b.input(n);
-            let lit = match (first, level) {
-                (Some(f), Some(Level::High)) => !b.and(!f, !raw),
-                (Some(f), Some(Level::Low)) => b.and(!f, raw),
+            let lit = match (phase, level) {
+                (Some(p), Some(Level::High)) => !b.and(!p, !raw),
+                (Some(p), Some(Level::Low)) => b.and(!p, raw),
                 _ => raw,
             };
             shared.bind_top(&name, i, lit)?;
@@ -561,14 +572,22 @@ pub fn build(
             for (i, (gx, ix)) in gb.iter().zip(ib).enumerate() {
                 let label = bit_label(gold, gp, u32::try_from(i).unwrap_or(u32::MAX));
                 if gd.is_none() && id.is_none() {
-                    props.add(&mut g, first, *gx, *ix, &name, label);
+                    props.add(&mut g, first, phase, *gx, *ix, &name, label);
                 } else {
                     // Either side can leave the bit undriven: a bit that has no drive entry is
                     // driven (a plain net).
                     let driven = XLit::defined(Lit::TRUE);
                     let gdrive = gd.and_then(|d| d.get(i)).copied().unwrap_or(driven);
                     let idrive = id.and_then(|d| d.get(i)).copied().unwrap_or(driven);
-                    props.add_tristate(&mut g, first, (*gx, gdrive), (*ix, idrive), &name, label);
+                    props.add_tristate(
+                        &mut g,
+                        first,
+                        phase,
+                        (*gx, gdrive),
+                        (*ix, idrive),
+                        &name,
+                        label,
+                    );
                 }
             }
         }
@@ -600,6 +619,32 @@ pub fn build(
     })
 }
 
+/// `!marker & lit`, or `lit` without a marker.
+fn after(g: &mut G<'_>, marker: Option<Lit>, lit: Lit) -> Lit {
+    match marker {
+        Some(m) => g.and(!m, lit),
+        None => lit,
+    }
+}
+
+/// The literal that is 1 exactly in steps `0..steps` (rule "reset phase"): `first` and
+/// `steps - 1` more latches, each starting at 0 and taking the one before, joined by or. With 0
+/// steps it is constant 0.
+fn reset_phase(b: &mut AigBuilder, first: Lit, steps: u32) -> Lit {
+    if steps == 0 {
+        return Lit::FALSE;
+    }
+    let mut prev = first;
+    let mut phase = first;
+    for k in 1..steps {
+        let id = b.latch(format!("reset_phase{k}"), Init::Zero);
+        b.set_next(id, prev);
+        prev = b.latch_lit(id);
+        phase = !b.and(!phase, !prev);
+    }
+    phase
+}
+
 fn internal(e: &sc_equiv_aig::AigError) -> Vec<Diagnostic> {
     internal_msg(format!("the miter is not a valid graph: {e}"))
 }
@@ -623,10 +668,15 @@ impl Props {
     /// `port[i]` says gold drives a defined value and impl's differs. The targets of the cover
     /// model are the same conditions at a step after step 0 with the value or the enable
     /// replaced by its defined case: the drive is known, and the value is driven and defined.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the two step markers and the bit"
+    )]
     fn add_tristate(
         &mut self,
         g: &mut G<'_>,
         first: Option<Lit>,
+        phase: Option<Lit>,
         gold: (XLit, XLit),
         imp: (XLit, XLit),
         port: &str,
@@ -637,11 +687,10 @@ impl Props {
         let en_label = format!("{label}.en");
         let diff = g.xor(gd.v, id.v);
         let en_bad = g.and(!gd.x, diff);
+        let en_bad = after(g, phase, en_bad);
         self.model_bads.push((en_label.clone(), en_bad));
-        let known = match first {
-            Some(f) => g.and(!gd.x, !f),
-            None => !gd.x,
-        };
+        let known = after(g, first, !gd.x);
+        let known = after(g, phase, known);
         self.cover_bads.push((en_label.clone(), known));
         self.outputs.push(OutputBitRef {
             port: port.to_owned(),
@@ -653,13 +702,12 @@ impl Props {
             let t = g.and(gd.v, !gv.x);
             g.and(t, vdiff)
         };
+        let vbad = after(g, phase, vbad);
         self.model_bads.push((label.clone(), vbad));
         let defined = {
             let t = g.and(gd.v, !gv.x);
-            match first {
-                Some(f) => g.and(t, !f),
-                None => t,
-            }
+            let t = after(g, first, t);
+            after(g, phase, t)
         };
         self.cover_bads.push((label.clone(), defined));
         self.outputs.push(OutputBitRef {
@@ -668,21 +716,27 @@ impl Props {
         });
     }
 
-    /// Adds the bad `!gx & (gv != iv)` and the target `!gx & !first` of one bit.
+    /// Adds the bad `!phase & !gx & (gv != iv)` and the target `!phase & !first & !gx` of one
+    /// bit. A cell input bit passes `None` as `phase`: it is compared in every step.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the two step markers and the bit"
+    )]
     fn add(
         &mut self,
         g: &mut G<'_>,
         first: Option<Lit>,
+        phase: Option<Lit>,
         gold: XLit,
         imp: XLit,
         port: &str,
         label: String,
     ) {
-        self.model_bads.push((label.clone(), differs(g, gold, imp)));
-        let defined = match first {
-            Some(f) => g.and(!gold.x, !f),
-            None => !gold.x,
-        };
+        let bad = differs(g, gold, imp);
+        let bad = after(g, phase, bad);
+        self.model_bads.push((label.clone(), bad));
+        let defined = after(g, first, !gold.x);
+        let defined = after(g, phase, defined);
         self.cover_bads.push((label.clone(), defined));
         self.outputs.push(OutputBitRef {
             port: port.to_owned(),
@@ -728,7 +782,9 @@ fn cell_input_props(
         let w = u32::try_from(p.bits.len()).unwrap_or(u32::MAX);
         for (i, (a, c)) in p.bits.iter().zip(&q.bits).enumerate() {
             let bit = bit_name(&base, w, u32::try_from(i).unwrap_or(u32::MAX));
-            props.add(g, first, *a, *c, &base, bit);
+            // No reset phase mask: the shared cell outputs are sound only while the cell inputs
+            // agree in every step (see the module description).
+            props.add(g, first, None, *a, *c, &base, bit);
         }
     }
     if used != theirs.len() {

@@ -28,7 +28,7 @@ sc_api::knobs! {
         /// refuses `none` for a design that has a register, and a falling edge.
         clock: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The reset ports and their active levels, `high` or `low`. The reset ports are
-        /// active in the first step and free after it. The default is the empty table: the
+        /// active in the steps of the reset phase (`reset_steps`) and free after it. The default is the empty table: the
         /// design has no reset port.
         resets: BTreeMap<String, String> = BTreeMap::<String, String>::new(), one_of("high", "low"), proposed, experimental, semantic;
         /// The wall time of the run, in seconds. A search that is not finished then ends
@@ -51,6 +51,9 @@ sc_api::knobs! {
         /// The most loop iterations one procedural block of the RTL unrolls; one more is
         /// `EQV0127`.
         unroll_cap: i64 = 65_536, range(1, 4_294_967_295), proposed, experimental, semantic;
+        /// The steps of the reset phase: the resets are held active in them and the outputs
+        /// are compared after them. 0 forces no reset and compares from the first step.
+        reset_steps: i64 = 1, range(0, 100_000), proposed, experimental, semantic;
     }
 }
 
@@ -73,6 +76,8 @@ pub struct Settings {
     pub x_rate_limit: (u64, u64),
     /// The loop unroll cap.
     pub unroll_cap: u32,
+    /// The steps of the reset phase.
+    pub reset_steps: u32,
 }
 
 /// Reads the knobs `equiv.*` and checks them.
@@ -121,6 +126,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         bmc_depth: u32::try_from(k.bmc_depth).unwrap_or(u32::MAX),
         x_rate_limit: (num, X_RATE_DEN),
         unroll_cap: u32::try_from(k.unroll_cap).unwrap_or(u32::MAX),
+        reset_steps: u32::try_from(k.reset_steps).unwrap_or(u32::MAX),
     })
 }
 
@@ -252,6 +258,7 @@ mod tests {
         v.insert("equiv.sim_rounds".into(), KnobValue::Int(3));
         v.insert("equiv.bmc_depth".into(), KnobValue::Int(5));
         v.insert("equiv.unroll_cap".into(), KnobValue::Int(77));
+        v.insert("equiv.reset_steps".into(), KnobValue::Int(3));
         v.insert(
             "equiv.resets".into(),
             KnobValue::Map([("rst_ni".to_owned(), "low".to_owned())].into()),
@@ -263,8 +270,14 @@ mod tests {
         assert_eq!(s.x_rate_limit, (250_000, 1_000_000));
         assert_eq!(s.resets, vec![("rst_ni".to_owned(), Level::Low)]);
         assert_eq!(
-            (s.seed, s.sim_rounds, s.bmc_depth, s.unroll_cap),
-            (42, 3, 5, 77)
+            (
+                s.seed,
+                s.sim_rounds,
+                s.bmc_depth,
+                s.unroll_cap,
+                s.reset_steps
+            ),
+            (42, 3, 5, 77, 3)
         );
     }
 

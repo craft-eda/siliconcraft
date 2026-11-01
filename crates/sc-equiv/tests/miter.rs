@@ -14,11 +14,13 @@ use sc_equiv::model::ir::{
     Bit4, Bits4, CellTarget, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level, Model, Module,
     ModuleId, Node, Op, Port, Reg, RegName, Sig, SigId,
 };
-use sc_equiv::model::miter::{MiterSpec, build};
+use sc_equiv::model::miter::{Miter, MiterSpec, build};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::search::SearchBudget;
 use sc_equiv::search::bmc::{BmcResult, bmc, covers};
+use sc_equiv::search::induct::induct;
+use sc_equiv::search::names::name_pairs;
 
 const DEPTH: u32 = 4;
 
@@ -121,13 +123,41 @@ fn reg_top(async_rst: bool) -> Model {
 }
 
 fn miter(g: &Model, i: &Model, clock: ClockSpec, resets: &[(&str, Level)]) -> Aig {
+    miter_n(g, i, clock, resets, 1).model
+}
+
+/// The miter with a reset phase of `steps` steps.
+fn miter_n(g: &Model, i: &Model, clock: ClockSpec, resets: &[(&str, Level)], steps: u32) -> Miter {
     let spec = MiterSpec {
         clock,
         resets: resets.iter().map(|(n, l)| ((*n).to_owned(), *l)).collect(),
+        reset_steps: steps,
     };
-    build(g, i, &spec, &Rules::exact())
-        .unwrap_or_else(|d| panic!("{d:?}"))
-        .model
+    build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"))
+}
+
+/// The first trace of any bad of `aig` within `depth`, as (bad, number of steps).
+fn trace_within(aig: &Aig, depth: u32) -> Option<(usize, usize)> {
+    for t in 0..aig.bads().len() {
+        match bmc(aig, u32::try_from(t).unwrap(), depth, &budget()) {
+            BmcResult::Trace(tr) => {
+                tr.check_shape(aig).unwrap();
+                assert!(eval(aig, &tr).bad_at(t, tr.steps.len() - 1));
+                return Some((t, tr.steps.len()));
+            }
+            BmcResult::NoneUpTo(d) => assert_eq!(d, depth),
+            BmcResult::Stopped(s) => panic!("stopped: {s:?}"),
+        }
+    }
+    None
+}
+
+/// Whether induction with the name pairs proves every bad of the miter.
+fn proves_all(m: &Miter) -> bool {
+    let first = m.first.unwrap_or(sc_equiv::aig::Lit::FALSE);
+    let cands = name_pairs(&m.model, &m.names);
+    let r = induct(&m.model, &m.rails, first, cands, &budget());
+    r.proves.len() == m.model.bads().len()
 }
 
 /// The first trace of any bad of `aig` within `DEPTH`, with the bad it reaches, checked by
@@ -194,30 +224,27 @@ fn x_register_gold_matches_any_impl() {
     assert_eq!(find_trace(&m), None);
 }
 
-/// One unreset 2-bit register `q` that loads `d` and drives the output.
+/// One unreset 2-bit register `q` that loads `d` while `ld` and drives the output.
 fn unreset_top() -> Model {
     let mut b = B::new();
     let c = b.input("clk", 1);
+    let ld = b.input("ld", 1);
     let d = b.input("d", 2);
-    let (_, q) = b.reg(c, d, 2);
+    let (r, q) = b.reg(c, d, 2);
+    b.0.regs[r].en = Some(ld);
     b.output("q", q);
     b.model()
 }
 
 #[test]
 fn unreset_register_read_before_written_is_different() {
-    // Rule "free start": each side starts the register at its own arbitrary value, so the two
-    // starts can differ and the output shows it in step 0, before the first load.
+    // Rule "free start": each side starts the register at its own arbitrary value. Step 0 is
+    // the reset phase; without a load in step 0 the register still holds its start in step 1,
+    // where the outputs are compared and the starts can differ.
     let m = miter(&unreset_top(), &unreset_top(), clk(), &[]);
-    let bad = find_trace(&m).expect("the free starts differ in step 0");
-    let tr = match bmc(&m, u32::try_from(bad).unwrap(), DEPTH, &budget()) {
-        BmcResult::Trace(tr) => tr,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(tr.steps.len(), 1, "the difference is in step 0");
-    // The trace holds the two free starts, and they differ in the bit of the bad.
-    let ev = eval(&m, &tr);
-    assert!(ev.bad_at(bad, 0));
+    let (bad, steps) = trace_within(&m, DEPTH).expect("the free starts differ after the phase");
+    assert!(bad < 2);
+    assert_eq!(steps, 2, "the first step after the phase");
     let free = m
         .latches()
         .iter()
@@ -228,34 +255,91 @@ fn unreset_register_read_before_written_is_different() {
 
 #[test]
 fn async_made_sync_is_different() {
-    // Gold: asynchronous reset, so q shows the reset value in step 0 (the reset is forced
-    // active there). Impl: synchronous reset, so q is a free value in step 0.
+    // Gold: asynchronous reset, impl: synchronous reset, both loading 01. In the reset phase
+    // (step 0) the outputs are masked. After it the reset is free: a reset in step k shows 01
+    // at once in gold and only in step k + 1 in impl, so a bit of `q` differs after step 0.
     let m = miter(
         &reg_top(true),
         &reg_top(false),
         clk(),
         &[("rst", Level::High)],
     );
-    let bad = find_trace(&m).expect("the sides differ in step 0");
-    assert!(bad < 2);
-    // Controls: the same reset style on both sides is equivalent.
-    let same = miter(
-        &reg_top(true),
-        &reg_top(true),
-        clk(),
-        &[("rst", Level::High)],
-    );
-    assert_eq!(find_trace(&same), None);
-    // A synchronous reset acts at the edge of step 0: before it, each side shows its own free
-    // start, so even the same design differs in step 0 (rule "free start").
-    let same = miter(
+    let (bad, steps) = trace_within(&m, DEPTH).expect("the sides differ after the phase");
+    assert!(bad < 2, "a bit of q, not a cell input");
+    assert!(steps >= 2, "the difference is after the reset phase");
+    // Controls: the same reset style on both sides has no trace.
+    for asynchronous in [true, false] {
+        let same = miter(
+            &reg_top(asynchronous),
+            &reg_top(asynchronous),
+            clk(),
+            &[("rst", Level::High)],
+        );
+        assert_eq!(trace_within(&same, DEPTH), None, "{asynchronous}");
+    }
+}
+
+#[test]
+fn sync_reset_register_needs_the_reset_phase() {
+    // Rule "reset phase": with one step the synchronous reset loads at the edge of step 0 and
+    // the comparison starts at step 1, so the register against itself is equivalent (proved).
+    let m = miter_n(
         &reg_top(false),
         &reg_top(false),
         clk(),
         &[("rst", Level::High)],
+        1,
     );
-    let bad = find_trace(&same).expect("the free starts differ in step 0");
+    assert_eq!(trace_within(&m.model, DEPTH), None);
+    assert!(proves_all(&m));
+    // Without a phase step 0 is compared and the free starts differ there.
+    let m0 = miter_n(
+        &reg_top(false),
+        &reg_top(false),
+        clk(),
+        &[("rst", Level::High)],
+        0,
+    );
+    let (bad, steps) = trace_within(&m0.model, DEPTH).expect("the free starts differ");
     assert!(bad < 2);
+    assert_eq!(steps, 1);
+}
+
+/// A 2-bit register `q` with a synchronous reset from a 2-flop synchroniser of `rst_ni`
+/// (`s1 <= rst_ni`, `s2 <= s1`, none of them reset): `q` is 0 in the step after `s2` is 0.
+fn synchroniser_top() -> Model {
+    let mut b = B::new();
+    let c = b.input("clk", 1);
+    let rst_ni = b.input("rst_ni", 1);
+    let d = b.input("d", 2);
+    let (k1, s1) = b.reg(c, rst_ni, 1);
+    b.0.regs[k1].name = RegName::parse("s1").unwrap();
+    let (k2, s2) = b.reg(c, s1, 1);
+    b.0.regs[k2].name = RegName::parse("s2").unwrap();
+    let rst = b.sig(1);
+    b.0.nodes.push(Node {
+        op: Op::Not,
+        args: vec![s2],
+        out: rst,
+    });
+    let (r, q) = b.reg(c, d, 2);
+    b.0.regs[r].sync_rst = Some((rst, Bits4::from_u64(2, 0)));
+    b.output("q", q);
+    b.model()
+}
+
+#[test]
+fn reset_synchroniser_needs_three_phase_steps() {
+    // Held reset: s1 is 0 from step 1, s2 from step 2, q from step 3. Before, each side shows
+    // its own free starts, so a phase of 2 steps compares step 2 and finds a difference; a
+    // phase of 3 steps compares from step 3 and finds none.
+    let g = synchroniser_top();
+    let resets = [("rst_ni", Level::Low)];
+    let two = miter_n(&g, &g, clk(), &resets, 2);
+    let (_, steps) = trace_within(&two.model, 6).expect("step 2 differs");
+    assert_eq!(steps, 3);
+    let three = miter_n(&g, &g, clk(), &resets, 3);
+    assert_eq!(trace_within(&three.model, 6), None);
 }
 
 /// A top `a`, a cell `u0` (BUF) whose input `I` reads `fed(a)` and whose output `Z` feeds a
@@ -331,6 +415,7 @@ fn gold_x_cell_input_is_vacuous_in_the_cover() {
     let spec = MiterSpec {
         clock: ClockSpec::None,
         resets: vec![],
+        reset_steps: 1,
     };
     let mit = build(&g, &i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(find_trace(&mit.model), None);
@@ -397,4 +482,43 @@ fn cell_input_bad_has_no_step0_excuse() {
     }
     // The output bit never differs: the cell output is shared.
     assert_eq!(bmc(&m, 0, DEPTH, &budget()), BmcResult::NoneUpTo(DEPTH));
+}
+
+/// A 2-bit register `q` with a synchronous reset that acts only when `rst_ni` is low in two steps
+/// in a row (`s1 <= rst_ni`, not reset; reset is `!rst_ni & !s1`), and an enable `ld`.
+fn reset_filter_top() -> Model {
+    let mut b = B::new();
+    let c = b.input("clk", 1);
+    let rst_ni = b.input("rst_ni", 1);
+    let ld = b.input("ld", 1);
+    let d = b.input("d", 2);
+    let (k1, s1) = b.reg(c, rst_ni, 1);
+    b.0.regs[k1].name = RegName::parse("s1").unwrap();
+    let both = b.sig(1);
+    b.0.nodes.push(Node {
+        op: Op::Or,
+        args: vec![rst_ni, s1],
+        out: both,
+    });
+    let rst = b.sig(1);
+    b.0.nodes.push(Node {
+        op: Op::Not,
+        args: vec![both],
+        out: rst,
+    });
+    let (r, q) = b.reg(c, d, 2);
+    b.0.regs[r].en = Some(ld);
+    b.0.regs[r].sync_rst = Some((rst, Bits4::from_u64(2, 0)));
+    b.output("q", q);
+    b.model()
+}
+
+#[test]
+fn reset_is_held_in_every_phase_step() {
+    // Rule "reset phase": the reset is active in steps 0 and 1, so the filter sees it twice in
+    // a row and loads 0 at the edge of step 1; step 2 is compared and agrees. Held in step 0
+    // only, `q` could still hold its free start in step 2.
+    let g = reset_filter_top();
+    let m = miter_n(&g, &g, clk(), &[("rst_ni", Level::Low)], 2);
+    assert_eq!(trace_within(&m.model, 6), None);
 }

@@ -76,6 +76,7 @@ fn reached(g: &Model, i: &Model) -> Vec<String> {
             edge: Edge::Pos,
         },
         resets,
+        reset_steps: 1,
     };
     let m = build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
     let budget = SearchBudget {

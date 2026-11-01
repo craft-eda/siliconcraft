@@ -121,11 +121,12 @@ fn run(m: &Model, clock: &str, steps: &[&[(&str, &str)]]) -> Vec<BTreeMap<String
             v
         })
         .collect();
-    // A free latch (the free start of a register without a reset) starts at 0 in this trace.
+    // A free latch (the free start of a register without a reset) starts at 1 in this trace, so
+    // a bit that shows its start is told apart from a bit the design sets to 0.
     let init: Vec<bool> = aig
         .latches()
         .iter()
-        .map(|l| matches!(l.init, Init::One))
+        .map(|l| !matches!(l.init, Init::Zero))
         .collect();
     let trace = Trace {
         init,
@@ -185,8 +186,8 @@ fn nonblocking_swap() {
         ],
     );
     // Without a reset the registers start at a free value; after the load they swap on every edge.
-    assert_eq!(col(&got, "a"), ["0000", "0011", "0101", "0011"]);
-    assert_eq!(col(&got, "b"), ["0000", "0101", "0011", "0101"]);
+    assert_eq!(col(&got, "a"), ["1111", "0011", "0101", "0011"]);
+    assert_eq!(col(&got, "b"), ["1111", "0101", "0011", "0101"]);
 }
 
 #[test]
@@ -197,8 +198,8 @@ fn blocking_assignments_run_in_order() {
         "clk",
         &[&[("d", "0011")], &[("d", "0111")], &[("d", "0000")]],
     );
-    assert_eq!(col(&got, "s"), ["0000", "0101", "1001"]);
-    assert_eq!(col(&got, "p"), ["0000", "0011", "0111"]);
+    assert_eq!(col(&got, "s"), ["1111", "0101", "1001"]);
+    assert_eq!(col(&got, "p"), ["1111", "0011", "0111"]);
 }
 
 #[test]
@@ -210,7 +211,7 @@ fn blocking_temporary_index_of_a_nonblocking_write() {
         &[&[("ptr", "00"), ("d", "1010")], &[("ptr", "00")]],
     );
     // `idx = ptr + 1` is read at its new value by the index of `mem[idx*4+:4] <= d`.
-    assert_eq!(col(&got, "mem")[1], "0000000010100000");
+    assert_eq!(col(&got, "mem")[1], "1111111110101111");
 }
 
 #[test]
@@ -251,8 +252,8 @@ fn blocking_temporary_with_nonblocking_registers() {
         &[&[("d", "0011")], &[("d", "0111")], &[("d", "0000")]],
     );
     // `q` takes the temporary `d + 1`; `r` reads `q` as it was before the block.
-    assert_eq!(col(&got, "q"), ["0000", "0100", "1000"]);
-    assert_eq!(col(&got, "r"), ["0000", "0000", "0100"]);
+    assert_eq!(col(&got, "q"), ["1111", "0100", "1000"]);
+    assert_eq!(col(&got, "r"), ["1111", "1111", "0100"]);
 }
 
 // ---- asynchronous reset ----
@@ -285,7 +286,7 @@ fn async_reset_pattern_is_async_rst() {
     );
     assert_eq!(
         col(&got, "q_o"),
-        ["0000", "0101", "0101", "1001", "0010", "0010"]
+        ["1111", "0101", "0101", "1001", "0010", "0010"]
     );
 }
 
@@ -373,9 +374,9 @@ fn reset_branch_unassigned_bit_holds() {
     );
     assert_eq!(
         col(&got, "w_q"),
-        ["00000000", "10101011", "11110110", "11110110"]
+        ["11111111", "10101011", "11110110", "11110110"]
     );
-    assert_eq!(col(&got, "k_q"), ["0000", "1011", "0010", "0010"]);
+    assert_eq!(col(&got, "k_q"), ["1111", "1011", "0010", "0010"]);
 }
 
 #[test]
@@ -457,8 +458,8 @@ fn sync_reset_pattern() {
         ],
     );
     // The reset loads at the next step; `r` is assigned in the reset branch only when `mode`.
-    assert_eq!(col(&got, "q"), ["0000", "0111", "1010", "0111"]);
-    assert_eq!(col(&got, "r"), ["0000", "0010", "1010", "1010"]);
+    assert_eq!(col(&got, "q"), ["1111", "0111", "1010", "0111"]);
+    assert_eq!(col(&got, "r"), ["1111", "0010", "1010", "1010"]);
 }
 
 // ---- latches and the clock gate ----
@@ -485,7 +486,7 @@ fn prim_clock_gating_latch_is_accepted() {
         ],
     );
     // The enable of a step gates the edge of that step: step 1 and 3 are closed.
-    assert_eq!(col(&got, "q"), ["0000", "0101", "0101", "0011"]);
+    assert_eq!(col(&got, "q"), ["1111", "0101", "0101", "0011"]);
 }
 
 #[test]

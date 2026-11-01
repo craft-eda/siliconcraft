@@ -123,6 +123,7 @@ fn miter(g: &Model, i: &Model) -> Aig {
     let spec = MiterSpec {
         clock: ClockSpec::None,
         resets: vec![],
+        reset_steps: 1,
     };
     build(g, i, &spec, &Rules::exact())
         .unwrap_or_else(|d| panic!("{d:?}"))

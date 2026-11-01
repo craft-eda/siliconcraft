@@ -477,8 +477,8 @@ fn clocked_case(d: &Path, case: &str, text: &str) -> sc_equiv::run::FrontendJob 
 }
 
 /// Rule "free start": a register without a reset that the output reads before the first write
-/// starts at its own value on each side, so the same design is `different` in step 0. The
-/// trace holds the free starts and replays on the written model.
+/// starts at its own value on each side, so the same design is `different` in the first step
+/// after the reset phase. The trace holds the free starts and replays on the written model.
 #[test]
 fn unreset_register_read_before_written_is_different() {
     let d = tempfile::tempdir().unwrap();
@@ -505,16 +505,16 @@ fn unreset_register_read_before_written_is_different() {
         }
         found += 1;
         let t = std::fs::read_to_string(eq.join(format!("cex/b{i}.witness"))).unwrap();
-        // One step: the difference is the free starts, which the trace holds.
+        // Two steps: the reset phase, then the free starts that the trace holds.
         let tr = read_trace(&t).unwrap();
-        assert_eq!(tr.steps.len(), 1, "{t}");
+        assert_eq!(tr.steps.len(), 2, "{t}");
         let claim = Claim::Bad(u32::try_from(i).unwrap());
         assert_eq!(
             check_trace(&model, &t, claim).unwrap(),
-            TraceVerdict::Confirmed { step: 0 }
+            TraceVerdict::Confirmed { step: 1 }
         );
     }
-    assert_eq!(found, 4, "every bit can differ in step 0");
+    assert_eq!(found, 4, "every bit can differ");
 }
 
 /// Rule "free start": a data register without a reset that is written before a valid bit with

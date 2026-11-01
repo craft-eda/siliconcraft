@@ -13,14 +13,14 @@
 "name": "run_unreset_read",
 "kind": "Instance",
 "source_file": "run_unreset_read.sv",
-"source_line": 3,
+"source_line": 4,
 "source_column": 8,
 "addr": 3,
 "body": {
 "name": "run_unreset_read",
 "kind": "InstanceBody",
 "source_file": "run_unreset_read.sv",
-"source_line": 3,
+"source_line": 4,
 "source_column": 8,
 "addr": 4,
 "members": [
@@ -28,7 +28,7 @@
 "name": "clk_i",
 "kind": "Port",
 "source_file": "run_unreset_read.sv",
-"source_line": 4,
+"source_line": 5,
 "source_column": 24,
 "addr": 5,
 "type": {
@@ -44,7 +44,7 @@
 "name": "clk_i",
 "kind": "Net",
 "source_file": "run_unreset_read.sv",
-"source_line": 4,
+"source_line": 5,
 "source_column": 24,
 "addr": 7,
 "type": {
@@ -67,7 +67,7 @@
 "name": "rst_ni",
 "kind": "Port",
 "source_file": "run_unreset_read.sv",
-"source_line": 5,
+"source_line": 6,
 "source_column": 24,
 "addr": 9,
 "type": {
@@ -82,7 +82,7 @@
 "name": "rst_ni",
 "kind": "Net",
 "source_file": "run_unreset_read.sv",
-"source_line": 5,
+"source_line": 6,
 "source_column": 24,
 "addr": 10,
 "type": {
@@ -97,16 +97,49 @@
 }
 },
 {
-"name": "d_i",
+"name": "ld_i",
 "kind": "Port",
 "source_file": "run_unreset_read.sv",
-"source_line": 6,
+"source_line": 7,
 "source_column": 24,
 "addr": 11,
 "type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "12 ld_i"
+},
+{
+"name": "ld_i",
+"kind": "Net",
+"source_file": "run_unreset_read.sv",
+"source_line": 7,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "d_i",
+"kind": "Port",
+"source_file": "run_unreset_read.sv",
+"source_line": 8,
+"source_column": 24,
+"addr": 13,
+"type": {
 "name": "",
 "kind": "PackedArrayType",
-"addr": 12,
+"addr": 14,
 "isSigned": false,
 "elementType": {
 "name": "logic",
@@ -116,19 +149,19 @@
 "range": "[3:0]"
 },
 "direction": "In",
-"internalSymbol": "13 d_i"
+"internalSymbol": "15 d_i"
 },
 {
 "name": "d_i",
 "kind": "Net",
 "source_file": "run_unreset_read.sv",
-"source_line": 6,
+"source_line": 8,
 "source_column": 24,
-"addr": 13,
+"addr": 15,
 "type": {
 "name": "",
 "kind": "PackedArrayType",
-"addr": 12
+"addr": 14
 },
 "netType": {
 "name": "wire",
@@ -140,28 +173,28 @@
 "name": "q_o",
 "kind": "Port",
 "source_file": "run_unreset_read.sv",
-"source_line": 7,
+"source_line": 9,
 "source_column": 24,
-"addr": 14,
+"addr": 16,
 "type": {
 "name": "",
 "kind": "PackedArrayType",
-"addr": 12
+"addr": 14
 },
 "direction": "Out",
-"internalSymbol": "15 q_o"
+"internalSymbol": "17 q_o"
 },
 {
 "name": "q_o",
 "kind": "Variable",
 "source_file": "run_unreset_read.sv",
-"source_line": 7,
+"source_line": 9,
 "source_column": 24,
-"addr": 15,
+"addr": 17,
 "type": {
 "name": "",
 "kind": "PackedArrayType",
-"addr": 12
+"addr": 14
 },
 "lifetime": "Static"
 },
@@ -169,28 +202,28 @@
 "name": "",
 "kind": "ProceduralBlock",
 "source_file": "run_unreset_read.sv",
-"source_line": 9,
+"source_line": 11,
 "source_column": 3,
-"addr": 16,
+"addr": 18,
 "procedureKind": "AlwaysFF",
 "body": {
 "source_file_start": "run_unreset_read.sv",
-"source_line_start": 9,
-"source_line_end": 11,
+"source_line_start": 11,
+"source_line_end": 15,
 "source_column_start": 13,
 "source_column_end": 6,
 "kind": "Timed",
 "timing": {
 "source_file_start": "run_unreset_read.sv",
-"source_line_start": 9,
-"source_line_end": 9,
+"source_line_start": 11,
+"source_line_end": 11,
 "source_column_start": 15,
 "source_column_end": 28,
 "kind": "SignalEvent",
 "expr": {
 "source_file_start": "run_unreset_read.sv",
-"source_line_start": 9,
-"source_line_end": 9,
+"source_line_start": 11,
+"source_line_end": 11,
 "source_column_start": 23,
 "source_column_end": 28,
 "kind": "NamedValue",
@@ -205,58 +238,92 @@
 },
 "stmt": {
 "source_file_start": "run_unreset_read.sv",
-"source_line_start": 10,
-"source_line_end": 10,
+"source_line_start": 12,
+"source_line_end": 14,
 "source_column_start": 5,
-"source_column_end": 16,
+"source_column_end": 8,
 "kind": "Block",
 "blockKind": "Sequential",
 "body": {
 "source_file_start": "run_unreset_read.sv",
-"source_line_start": 10,
-"source_line_end": 10,
+"source_line_start": 12,
+"source_line_end": 14,
 "source_column_start": 5,
-"source_column_end": 16,
+"source_column_end": 8,
+"kind": "Conditional",
+"conditions": [
+{
+"expr": {
+"source_file_start": "run_unreset_read.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 9,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 ld_i"
+}
+}
+],
+"check": "None",
+"ifTrue": {
+"source_file_start": "run_unreset_read.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 7,
+"source_column_end": 18,
+"kind": "Block",
+"blockKind": "Sequential",
+"body": {
+"source_file_start": "run_unreset_read.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 7,
+"source_column_end": 18,
 "kind": "ExpressionStatement",
 "expr": {
 "source_file_start": "run_unreset_read.sv",
-"source_line_start": 10,
-"source_line_end": 10,
-"source_column_start": 5,
-"source_column_end": 15,
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 7,
+"source_column_end": 17,
 "kind": "Assignment",
 "type": {
 "name": "",
 "kind": "PackedArrayType",
-"addr": 12
+"addr": 14
 },
 "left": {
 "source_file_start": "run_unreset_read.sv",
-"source_line_start": 10,
-"source_line_end": 10,
-"source_column_start": 5,
-"source_column_end": 8,
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 7,
+"source_column_end": 10,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "PackedArrayType",
-"addr": 12
+"addr": 14
 },
-"symbol": "15 q_o"
+"symbol": "17 q_o"
 },
 "right": {
 "source_file_start": "run_unreset_read.sv",
-"source_line_start": 10,
-"source_line_end": 10,
-"source_column_start": 12,
-"source_column_end": 15,
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 14,
+"source_column_end": 17,
 "kind": "NamedValue",
 "type": {
 "name": "",
 "kind": "PackedArrayType",
-"addr": 12
+"addr": 14
 },
-"symbol": "13 d_i"
+"symbol": "15 d_i"
 },
 "isNonBlocking": true
 }
@@ -264,8 +331,10 @@
 }
 }
 }
+}
+}
 ],
-"definition": "17 run_unreset_read"
+"definition": "19 run_unreset_read"
 },
 "connections": [
 ]
@@ -277,9 +346,9 @@
 "name": "run_unreset_read",
 "kind": "Definition",
 "source_file": "run_unreset_read.sv",
-"source_line": 3,
+"source_line": 4,
 "source_column": 8,
-"addr": 17,
+"addr": 19,
 "defaultNetType": "8 wire",
 "definitionKind": "Module",
 "defaultLifetime": "Static",

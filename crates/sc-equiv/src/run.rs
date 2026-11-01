@@ -82,6 +82,8 @@ pub struct FrontendJob {
     pub clock: ClockSpec,
     /// The reset ports and their active levels.
     pub resets: Vec<(String, Level)>,
+    /// The length of the reset phase in steps (`equiv.reset_steps`, see `MiterSpec`).
+    pub reset_steps: u32,
     /// Liberty files, optional. Their cells go to both mappings.
     pub liberty: Vec<PathBuf>,
     /// The directory the files of the run are written below (`equiv/`).
@@ -122,6 +124,8 @@ pub struct NetlistJob {
     pub clock: ClockSpec,
     /// The reset ports and their active levels.
     pub resets: Vec<(String, Level)>,
+    /// The length of the reset phase in steps (`equiv.reset_steps`, see `MiterSpec`).
+    pub reset_steps: u32,
     /// Liberty files, at least one: the cells of the netlist are library cells.
     pub liberty: Vec<PathBuf>,
     /// The directory the files of the run are written below (`equiv/`).
@@ -158,6 +162,7 @@ struct Params<'a> {
     top: &'a str,
     clock: &'a ClockSpec,
     resets: &'a [(String, Level)],
+    reset_steps: u32,
     liberty: &'a [PathBuf],
     run_dir: &'a Path,
     budget: &'a Budget,
@@ -177,6 +182,7 @@ impl<'a> Params<'a> {
             top: &j.top,
             clock: &j.clock,
             resets: &j.resets,
+            reset_steps: j.reset_steps,
             liberty: &j.liberty,
             run_dir: &j.run_dir,
             budget: &j.budget,
@@ -196,6 +202,7 @@ impl<'a> Params<'a> {
             top: &j.top,
             clock: &j.clock,
             resets: &j.resets,
+            reset_steps: j.reset_steps,
             liberty: &j.liberty,
             run_dir: &j.run_dir,
             budget: &j.budget,
@@ -838,6 +845,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     let spec = MiterSpec {
         clock: job.clock.clone(),
         resets: job.resets.to_vec(),
+        reset_steps: job.reset_steps,
     };
     let m = match build(&gold, &imp, &spec, &cx.rules) {
         Ok(m) => m,

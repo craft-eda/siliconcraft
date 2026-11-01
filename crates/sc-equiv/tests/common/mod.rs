@@ -42,8 +42,8 @@ pub const FF_FLIPPED: &str = "sc.word 1\nmodule \"ff_async\" {\n  %0 = input \"c
     %4 = not %1 : i1\n  %5 = const 0x4 : i4\n  \
     %6 = reg \"q_o[3:0]\" %0, %3 en %2 rst async %4, %5 : i4\n  output \"q_o\" %6\n}\n";
 pub const UNRESET_READ: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
-    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"d_i\" : i4\n  \
-    %3 = reg \"q_o[3:0]\" %0, %2 : i4\n  output \"q_o\" %3\n}\n";
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = reg \"q_o[3:0]\" %0, %3 en %2 : i4\n  output \"q_o\" %4\n}\n";
 pub const VALID_DATA: &str = "sc.word 1\nmodule \"run_valid_data\" {\n  \
     %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
     %3 = input \"d_i\" : i4\n  %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  \
@@ -62,6 +62,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         top: gold.to_owned(),
         clock: ClockSpec::None,
         resets: vec![],
+        reset_steps: 1,
         liberty: vec![],
         run_dir: dir.to_owned(),
         budget: Budget {
@@ -146,6 +147,7 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         top: f.top,
         clock: f.clock,
         resets: f.resets,
+        reset_steps: f.reset_steps,
         liberty: vec![sky130_lib()],
         run_dir: f.run_dir,
         budget: f.budget,
