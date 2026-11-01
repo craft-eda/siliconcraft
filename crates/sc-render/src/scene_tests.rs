@@ -358,18 +358,16 @@ fn logical_segment_is_explicit_and_density_is_reported_unsupported() {
     );
     assert_eq!(scene.pick([50.0, 40.0], 1.0, &visible), None);
     assert_eq!(
-        scene
-            .pick_many(
-                Rect {
-                    x: 45.0,
-                    y: 20.0,
-                    width: 10.0,
-                    height: 10.0
-                },
-                &visible
-            )
-            .len(),
-        1
+        scene.pick_many(
+            Rect {
+                x: 45.0,
+                y: 20.0,
+                width: 10.0,
+                height: 10.0
+            },
+            &visible
+        ),
+        []
     );
     assert_eq!(
         scene.pick_many(
@@ -723,7 +721,7 @@ fn pin_categories_filter_overlapping_raw_zero_picking_and_paint() {
             scene.pick([10.0, 10.0], 0.0, &visible),
             expected.last().copied()
         );
-        assert_eq!(scene.pick_many(area, &visible), expected);
+        assert_eq!(scene.pick_many(area, &visible), []);
         let output = paint_fixture(&scene, 1.0, &visible);
         let fills = output
             .shapes
@@ -1496,10 +1494,10 @@ fn cell_pin_overlap_visibility_and_marquee_keep_physical_identities() {
         height: 2.0,
     };
     let mut visible = SceneVisibility::default();
-    assert_eq!(scene.pick_many(area, &visible), vec![cell, pin]);
+    assert_eq!(scene.pick_many(area, &visible), vec![cell]);
     visible.set(LayerKind::Instances, false);
     assert_eq!(scene.pick([17.0, 17.0], 0.0, &visible), Some(pin));
-    assert_eq!(scene.pick_many(area, &visible), vec![pin]);
+    assert_eq!(scene.pick_many(area, &visible), []);
     visible.set(LayerKind::Pins, false);
     assert_eq!(scene.pick([17.0, 17.0], 0.0, &visible), None);
     assert_eq!(scene.pick_many(area, &visible), []);
@@ -1681,5 +1679,193 @@ fn cell_pin_overlap_raw_canvas_click_prefers_cell() {
         );
         assert!(!response.clear_selection);
         assert_eq!(response.picked_many, None);
+    }
+}
+
+// Mixed physical geometry stays visible throughout these selection regressions.
+fn marquee_cells_fixture() -> Scene {
+    let typed = |kind, raw, layer, coordinates| TileRecord {
+        layer,
+        object: Some(ObjectId { kind, raw }),
+        coordinates,
+        value: RecordValue::Rectangle,
+    };
+    Scene::from_tile(
+        key(),
+        reply(tile(vec![
+            typed(ObjectKind::Row, 0, LayerKind::Rows, [0, 0, 100, 40]),
+            record(Some(0), [20, 10, 40, 30]),
+            record(Some(1), [60, 10, 80, 30]),
+            record(Some(0), [20, 10, 40, 30]),
+            typed(ObjectKind::Pin, 0, LayerKind::Pins, [25, 15, 55, 25]),
+            typed(
+                ObjectKind::Blockage,
+                0,
+                LayerKind::Blockages,
+                [25, 15, 55, 25],
+            ),
+            record(None, [25, 15, 55, 25]),
+        ])),
+    )
+    .unwrap()
+}
+
+#[test]
+fn cell_marquee_requires_visible_exact_instance_bodies() {
+    let scene = marquee_cells_fixture();
+    let cell = ObjectRef {
+        key: key(),
+        object: object(0),
+    };
+    let area = |x, width| Rect {
+        x,
+        y: 15.0,
+        width,
+        height: 10.0,
+    };
+    let mut visible = SceneVisibility::default();
+    assert_eq!(scene.pick_many(area(25.0, 10.0), &visible), vec![cell]);
+    assert_eq!(scene.pick_many(area(38.0, 4.0), &visible), vec![cell]);
+    assert_eq!(scene.pick_many(area(40.0, 5.0), &visible), []);
+    assert_eq!(scene.pick_many(area(45.0, 10.0), &visible), []);
+    visible.set(LayerKind::Instances, false);
+    assert_eq!(scene.pick_many(area(25.0, 10.0), &visible), []);
+    for (layer, value, kind) in [
+        (
+            LayerKind::Pins,
+            RecordValue::Rectangle,
+            ObjectKind::Instance,
+        ),
+        (
+            LayerKind::Instances,
+            RecordValue::Rectangle,
+            ObjectKind::Pin,
+        ),
+        (
+            LayerKind::LogicalConnections,
+            RecordValue::LogicalSegment,
+            ObjectKind::Instance,
+        ),
+    ] {
+        let mut candidate = record(Some(0), [20, 10, 40, 30]);
+        candidate.layer = layer;
+        candidate.value = value.clone();
+        candidate.object.as_mut().unwrap().kind = kind;
+        let scene = Scene::from_tile(key(), reply(tile(vec![candidate]))).unwrap();
+        let mut visible = SceneVisibility::default();
+        visible.set(LayerKind::LogicalConnections, true);
+        assert_eq!(
+            scene.pick_many(area(25.0, 10.0), &visible),
+            [],
+            "{layer:?} {value:?} {kind:?}"
+        );
+    }
+    // A non-rectangle Instances record cannot enter a valid Scene.
+    let mut invalid = record(Some(0), [20, 10, 40, 30]);
+    invalid.value = RecordValue::LogicalSegment;
+    assert_eq!(
+        Scene::from_tile(key(), reply(tile(vec![invalid]))).unwrap_err(),
+        crate::SceneError::InvalidRecord {
+            index: 0,
+            reason: crate::RecordError::LayerValueMismatch,
+        }
+    );
+}
+
+#[test]
+fn cell_marquee_actual_egui_excludes_rows_pins_blockages_and_overlay() {
+    use egui::{Event, Modifiers, PointerButton};
+    let scene = marquee_cells_fixture();
+    let cell = ObjectRef {
+        key: key(),
+        object: object(0),
+    };
+    let overlay = crate::InspectionOverlay::Endpoint {
+        object: ObjectRef {
+            key: key(),
+            object: ObjectId {
+                kind: ObjectKind::Pin,
+                raw: 9,
+            },
+        },
+        geometry: sc_view::response::EndpointGeometry::Available {
+            source: ObjectId {
+                kind: ObjectKind::Pin,
+                raw: 9,
+            },
+            bounds: [25, 15, 55, 25],
+            anchor: [25, 15],
+        },
+    };
+    for modifiers in [
+        Modifiers::NONE,
+        Modifiers::SHIFT,
+        Modifiers::CTRL,
+        Modifiers::COMMAND,
+    ] {
+        for (left, right, hidden, expected) in [
+            (25.0, 35.0, false, vec![cell]),
+            (38.0, 42.0, false, vec![cell]),
+            (45.0, 55.0, false, vec![]),
+            (5.0, 15.0, false, vec![]),
+            (25.0, 35.0, true, vec![]),
+        ] {
+            for reversed in [false, true] {
+                let ctx = egui::Context::default();
+                let mut viewport = Viewport::physical();
+                viewport.pan(egui::vec2(0.0, 300.0));
+                let mut visible = SceneVisibility::default();
+                visible.set(LayerKind::Instances, !hidden);
+                let mut frame = |events| {
+                    let mut response = None;
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(500.0, 400.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            response = Some(crate::draw_scene_with_overlay(
+                                ui,
+                                &scene,
+                                &mut viewport,
+                                &[cell],
+                                &visible,
+                                crate::CanvasTool::Select,
+                                Some(overlay),
+                            ));
+                        },
+                    );
+                    output.drop_without_applying_deltas();
+                    response.unwrap()
+                };
+                // Independent physical projection: scale 1, positive world Y up, pan Y 300.
+                let mut start = egui::pos2(left, 285.0);
+                let mut end = egui::pos2(right, 275.0);
+                if reversed {
+                    std::mem::swap(&mut start, &mut end);
+                }
+                let button = |pos, pressed| Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers,
+                };
+                frame(vec![]);
+                frame(vec![Event::PointerMoved(start), button(start, true)]);
+                frame(vec![Event::PointerMoved(end)]);
+                let result = frame(vec![button(end, false)]);
+                assert_eq!(
+                    result.picked_many,
+                    Some(expected.clone()),
+                    "left={left} right={right} hidden={hidden} reversed={reversed} modifiers={modifiers:?}"
+                );
+                assert_eq!(result.picked, None);
+                assert_eq!(result.clear_selection, expected.is_empty());
+            }
+        }
     }
 }

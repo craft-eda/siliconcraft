@@ -623,16 +623,20 @@ Instances allows direct cell-pin selection. Other physical winners, including
 I/O pins, logical connections and blockages, keep their order. Same-key inspection
 overlays retain their explicit priority. The preference requires at most one extra
 bounded record scan on a physical cell-pin hit, with no per-frame work or cache.
-Marquee selection follows physical paint order and returns each source object
-once. Selection includes the full key and
+Primary real-scene marquee selects only visible Instances-layer Rectangle
+records with exact Instance identity and positive-area overlap with the box.
+Partial overlap includes a cell; touching only an edge does not. It follows
+physical paint order and returns each cell once. Inspection overlays add no
+marquee targets. A box intersecting no visible cells clears selection.
+Rows remain visible and point-pickable. Selection includes the full key and
 raw database ID, including valid ID zero. Aggregate records have no selectable
 identity. Hidden layers cannot be picked. Logical connections and density start
 hidden; density has no supported visual encoding. Supplied placement rows and
 the other real layers start visible. The placement-row toggle removes rows from
 both painting and picking.
 The connected Layers panel exposes Port pins and Cell pins, both initially on.
-One record-aware predicate filters scene paint, selection outlines, point and
-marquee picking, and same-key inspection overlays. The Pins layer remains a
+One record-aware predicate filters scene paint, selection outlines, point
+picking and same-key inspection overlays. The Pins layer remains a
 master switch for API users and does not reset either category flag. Objectless
 Pins aggregates have no known category: they remain visible when either category
 is enabled and the master is on. Other accepted typed sources follow the same

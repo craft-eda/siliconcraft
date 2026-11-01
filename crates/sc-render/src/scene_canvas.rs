@@ -90,14 +90,7 @@ pub fn draw_scene_with_overlay(
             };
             match tool {
                 CanvasTool::Select => {
-                    let mut ids = scene.pick_many(area, visibility);
-                    if let Some(overlay) = overlay {
-                        for object in overlay.pick_many(area, visibility) {
-                            if !ids.contains(&object) {
-                                ids.push(object);
-                            }
-                        }
-                    }
+                    let ids = scene.pick_many(area, visibility);
                     result.clear_selection = ids.is_empty();
                     result.picked_many = Some(ids);
                 }

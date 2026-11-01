@@ -260,7 +260,7 @@ impl Scene {
             object,
         })
     }
-    /// Intersect visible records in paint order, returning each source identity once.
+    /// Intersect visible exact Instance bodies in paint order, once per source identity.
     #[must_use]
     pub fn pick_many(&self, area: Rect, visible: &SceneVisibility) -> Vec<ObjectRef> {
         if ![
@@ -282,19 +282,14 @@ impl Scene {
         self.paint_records()
             .filter_map(|record| {
                 let object = record.object?;
-                if !visible.show_source(record.layer, record.object)
-                    || matches!(
-                        record.value,
-                        RecordValue::Density(_) | RecordValue::Label(_)
-                    )
+                if record.layer != LayerKind::Instances
+                    || !matches!(record.value, RecordValue::Rectangle)
+                    || object.kind != ObjectKind::Instance
+                    || !visible.show_source(record.layer, record.object)
                 {
                     return None;
                 }
-                let intersects = if matches!(record.value, RecordValue::LogicalSegment) {
-                    segment_intersects(record.coordinates, area)
-                } else {
-                    record_bounds(record).intersects(area)
-                };
+                let intersects = record_bounds(record).intersects(area);
                 (intersects && seen.insert(object)).then_some(ObjectRef {
                     key: self.key(),
                     object,
