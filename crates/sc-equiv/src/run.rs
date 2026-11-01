@@ -1478,7 +1478,6 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
             return out;
         }
     };
-    st.counts.push((format!("ric3-{}", run.answer.as_str()), 1));
     st.counts.push((
         "ric3-ms".to_owned(),
         u64::try_from(run.wall.as_millis()).unwrap_or(u64::MAX),
@@ -1486,8 +1485,17 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
     if let Some(rss) = run.peak_rss_bytes {
         st.counts.push(("ric3-peak-rss-bytes".to_owned(), rss));
     }
+    let answer = match run.answer {
+        Ok(a) => a,
+        Err(d) => {
+            st.counts.push(("ric3-failed".to_owned(), 1));
+            st.diags.push(d);
+            return out;
+        }
+    };
+    st.counts.push((format!("ric3-{}", answer.as_str()), 1));
     let file = std::fs::read(cx.layout.witness());
-    match run.answer {
+    match answer {
         Answer::Unknown => {}
         Answer::Unsat => {
             let Ok(bytes) = file else {

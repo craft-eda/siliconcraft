@@ -49,10 +49,12 @@ impl Answer {
 }
 
 /// One run of rIC3.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ric3Run {
-    /// The answer.
-    pub answer: Answer,
+    /// The answer, or why there is none: `EQV0010` (stopped at a limit), `EQV0015`
+    /// (cancelled), `EQV0009` (an exit other than 0 or a signal), `EQV0014` (output that is not
+    /// one answer, or cut at its cap).
+    pub answer: Result<Answer, Diagnostic>,
     /// Wall time of the process.
     pub wall: Duration,
     /// Peak resident memory of the process tree, if known.
@@ -202,15 +204,11 @@ fn stop_text(why: StopReason, limits: &Limits) -> (String, sc_api::diag::Code) {
 
 /// Runs rIC3 on `model`, with its certificate or witness in `cert` and its log (standard error)
 /// in `log`. The file `cert` is removed first, so a file there after the run is the one of this
-/// run.
+/// run. The time and memory of the process are kept also when it gives no answer.
 ///
 /// # Errors
 ///
-/// - `EQV0010` when rIC3 was stopped at its time or memory limit.
-/// - `EQV0015` when it was stopped because the run was cancelled.
-/// - `EQV0009` for an exit status other than 0 or a signal.
-/// - `EQV0014` when standard output is not one answer or was cut at its cap.
-/// - `EQV0008` from the runner when the tool is unavailable.
+/// `EQV0008` from the runner when the tool is unavailable.
 pub fn run(
     runner: &dyn Runner,
     model: &Path,
@@ -236,30 +234,33 @@ pub fn run(
         stderr: Capture::File(log),
     };
     let res = runner.run(&inv, limits)?;
-    if let Some(why) = res.stopped {
+    let answer = if let Some(why) = res.stopped {
         let (what, code) = stop_text(why, limits);
-        return Err(Diagnostic::new(code, format!("rIC3 was stopped at {what}")));
-    }
-    if res.truncated {
-        return Err(Diagnostic::new(
+        Err(Diagnostic::new(code, format!("rIC3 was stopped at {what}")))
+    } else if res.truncated {
+        Err(Diagnostic::new(
             EQV0014,
             format!(
                 "the output of rIC3 is not recognised: standard output was cut at {STDOUT_CAP} bytes"
             ),
-        ));
-    }
-    match judge(res.exit, &res.stdout) {
-        Ok(answer) => Ok(Ric3Run {
-            answer,
-            wall: res.wall,
-            peak_rss_bytes: res.peak_rss_bytes,
-        }),
-        Err((true, why)) => Err(Diagnostic::new(EQV0009, why)),
-        Err((false, why)) => Err(Diagnostic::new(
-            EQV0014,
-            format!("the output of rIC3 is not recognised: {why}"),
-        )),
-    }
+        ))
+    } else {
+        judge(res.exit, &res.stdout).map_err(|(exit, why)| {
+            if exit {
+                Diagnostic::new(EQV0009, why)
+            } else {
+                Diagnostic::new(
+                    EQV0014,
+                    format!("the output of rIC3 is not recognised: {why}"),
+                )
+            }
+        })
+    };
+    Ok(Ric3Run {
+        answer,
+        wall: res.wall,
+        peak_rss_bytes: res.peak_rss_bytes,
+    })
 }
 
 #[cfg(test)]

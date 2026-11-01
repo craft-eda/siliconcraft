@@ -279,6 +279,9 @@ fn ric3_time_limit_is_undecided() {
     );
     assert_eq!(r.verdict.counts().internal_errors, 0);
     assert_eq!(count(&r, "ric3-failed"), Some(1));
+    // The time and memory of a stopped run are kept.
+    assert_eq!(count(&r, "ric3-ms"), Some(42));
+    assert_eq!(count(&r, "ric3-peak-rss-bytes"), Some(7 << 20));
     assert_eq!(tools(&rn), [Tool::Ric3]);
 }
 
