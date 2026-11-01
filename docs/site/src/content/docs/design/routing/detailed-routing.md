@@ -25,6 +25,8 @@ flowchart TD
 | Dr. CU and Dr. CU 2.0 [@drcu19; @drcu20; @drcu2-19] | Sparse grid graph (track crossings and access points only), minimum-area-captured path search, correct-by-construction rules | Strong on ISPD 2018 and 2019; the sparse graph keeps memory small |
 | Track assignment [@ta02] | Assign global segments to tracks per panel | A cheap good start |
 
+`route.detailed nets=clock` routes the clock nets alone, with their routing rules, before the data nets; a later call routes the rest around them. See [clock-first routing](/design/routing/global-routing/#clock-first-routing).
+
 ## Pin access
 
 Following PAO [@pao20]:

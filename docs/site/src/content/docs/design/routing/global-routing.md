@@ -130,6 +130,27 @@ The threshold and the guard have no published source and are measured. Revisit w
 
 Detailed routing reads route guides through a `GuideSource`. The default source derives them from `groute`: per net per layer, the GCell rectangles it uses, patched by CUGR's guide patching (pin regions, long single-layer runs, overflowed GCells get neighbours) [@cugr20]. An optional stored override table lets user or hotspot guides replace the derived ones for chosen nets. Derived guides are not stored. `io.write_guides` writes them in the ISPD 2018 guide format [@ispd18dr] so an external detailed router can use them.
 
+## Clock-first routing
+
+`route.global` and `route.detailed` accept a net subset, `nets`. With `nets=clock` they route only the clock nets that the `ctree` extension lists, with their routing rules, before any data net. The flow runs this between CTS refinement and data optimisation:
+
+```mermaid
+flowchart TD
+  cts["cts.build or cts.adopt, then cts.refine"] --> cg["route.global nets=clock"]
+  cg --> cd["route.detailed nets=clock"]
+  cd --> opt["opt.*: useful skew moves, hold repair"]
+  opt --> rg["route.global: the remaining nets"]
+  rg --> rd["route.detailed: the remaining nets"]
+```
+
+- **Guides.** A clock net follows the planned topology of its tree: the `ctree` embedding is its stored guide override, so the router follows the tree that CTS timed.
+- **Rules.** A clock net uses the routing rule that `ctree` stores per node or level (wider wires, more spacing, shielding when the rule asks for it). A rule the router does not honour is a warning that names the rule and the net, as for every rule.
+- **Fixed after routing.** Routed clock wires stay in the database. A later call without `nets` routes the remaining nets around them as obstacles and does not rip them up. A step that edits a clock net invalidates its wiring through the usual facts, and `route.eco` reroutes it.
+- **Timing.** Once clock nets are routed, `timing.wire = groute` or extraction replaces the planned topology for those nets.
+- **Facts.** A call with a subset does not provide `global_routed` or `routed`; those facts mean every net is routed. The subset call records which nets it routed, and the later full call completes the facts.
+
+**Decision: clock nets route first, by subset.** Evidence: clock skew depends on the wires the clock nets get; routing them first with their rules, before data nets compete for tracks, keeps the routed tree close to the planned one. A subset on the existing commands needs no new command. Revisit when: the post-route skew experiment with and without clock-first routing shows no gain.
+
 ## GPU
 
 The grid is a struct of arrays with integer costs. A later GPU backend of the pattern-routing kernel [@fastgr22; @ispd24gr] and of the maze [@gamer21] must be bit-identical to the CPU reference. The kernel trait exists from the first stage with the CPU backend only. Revisit when: the CPU gates pass.

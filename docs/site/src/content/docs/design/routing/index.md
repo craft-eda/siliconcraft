@@ -66,12 +66,13 @@ The power grid is a floorplan step; its commands are on the [power grid](/design
 - The facts `GlobalRouted` and `Routed` are new. Every command that moves or resizes a cell, or changes a net, invalidates both.
 - `route.detailed` without `global_routed` is a contract error. There is no implicit global route.
 - A routing layer in range with no tracks is a coded error at the start of the route commands, naming the layer. Zero capacity would otherwise route nothing there without a word.
+- `route.global` and `route.detailed` accept a net subset, `nets`. With `nets=clock` they route the clock nets of the `ctree` extension first, with their routing rules, between CTS refinement and data optimisation; a later call without `nets` routes the rest around them. A subset call does not provide `global_routed` or `routed`. See [clock-first routing](/design/routing/global-routing/#clock-first-routing).
 - `route.estimate` is a query. It returns the congestion map and metrics and changes nothing. A mutation commits once, so undo restores the old chunks; engines never commit per iteration.
 - `route.diodes` adds instances and connections and legalises them, so the equivalence and LVS gates run after it. It leaves the affected nets to `route.eco`.
 
 ## Pages, in reading order
 
-1. [Global routing](/design/routing/global-routing/): the grid, capacity, pattern routing, the maze, determinism, estimate mode and guides.
+1. [Global routing](/design/routing/global-routing/): the grid, capacity, pattern routing, the maze, determinism, estimate mode, guides and clock-first routing.
 2. [Detailed routing](/design/routing/detailed-routing/): pin access, track assignment, windows, the rule checker and repair.
 3. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
 4. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
@@ -112,6 +113,7 @@ Every decision below has its evidence and its revisit condition on the page name
 | The GCell size comes from the DEF grid, else is measured | No published default exists for our sky130 floorplans | The measurement on the pinned sky130 design | [Global routing](/design/routing/global-routing/) |
 | The power grid is a minimal generator with plan and execution apart | Rings, macros and IR-driven grids become new data, not new commands | A flow needs a pattern the executor cannot express | [Power grid](/design/floorplan/power-grid/) |
 | sky130 routes `met1` to `met5`; `li1` serves pin access | The cell pins sit on `li1`; `li1` routing stays a knob | Measurement shows gain from `li1` routing | [Detailed routing](/design/routing/detailed-routing/) |
+| Clock nets route first, by a net subset on `route.global` and `route.detailed` | Clock skew depends on the wires clock nets get; routing them first with their rules keeps the routed tree close to the planned one, with no new command | Post-route skew shows no gain from clock-first routing | [Global routing](/design/routing/global-routing/) |
 | The optimisation loop calls the router through an engine API and a trait | No command per loop iteration | The loop needs a different cut | [Global routing](/design/routing/global-routing/) |
 | GPU kernels wait until the CPU gates pass; the kernel trait exists from the first stage | The CPU result is the reference; integer costs make a GPU backend bit-identical | The CPU gates pass | [Global routing](/design/routing/global-routing/) |
 | Time and memory figures are targets, not gates | They are sizes and estimates, not measurements of our code | A budget gate sets numbers from measurements | [Verification](/design/routing/verification/) |

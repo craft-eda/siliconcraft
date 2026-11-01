@@ -20,6 +20,7 @@ flowchart TD
   sched["E8 Schedules"] --> dr
   q["E7 Rule queries"] --> dr
   pdn["E10 PDN split"]
+  sub["E11 Net subset"] --> gr
 ```
 
 ## Table
@@ -36,6 +37,7 @@ flowchart TD
 | E8 | Track assignment iterated with negotiation; rule weights and history decay as schedules | Fixed against ramped penalties [@ta02; @pathfinder95] | Schedules compared on violations | A ramped schedule that reaches zero violations in fewer iterations |
 | E9 | Global routing scheduler behind a trait, with the determinism contract on the trait (batches of disjoint boxes today [@nctugr2-13]) | Overlapping-partition parallelism | Batches against partitions on ISPD 2024 scale designs [@ispd24gr] | A partition scheme with the same bit-identical result and a faster runtime |
 | E10 | PDN patterns, strategies and execution kept apart | Rings, macro connections, IR-driven grids | Strap pitch against routability and IR drop | A pitch that lowers IR drop with no routability loss |
+| E11 | Net subset (`nets`) on `route.global` and `route.detailed`; clock nets read their guides and routing rules from `ctree` | Clock-first routing; other staged orders (critical nets first, buses) | Post-route clock skew with and without clock-first routing, on the sky130 designs | Clock-first routing gives no skew gain, or costs data-net routability |
 
 ## How the points are used
 
