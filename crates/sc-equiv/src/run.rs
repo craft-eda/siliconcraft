@@ -957,14 +957,17 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     spec.start_pairs = start_pairs(&m);
     st.counts
         .push(("start-pairs".to_owned(), spec.start_pairs.len() as u64));
+    // The miter without pairs stays for the gold start check of a trace (`claim_refuted`).
+    let mut unpaired = None;
     if !spec.start_pairs.is_empty() {
-        m = match build(&gold, &imp, &spec, &cx.rules) {
+        let paired = match build(&gold, &imp, &spec, &cx.rules) {
             Ok(m) => m,
             Err(ds) => {
                 refuse(st, ds);
                 return;
             }
         };
+        unpaired = Some(std::mem::replace(&mut m, paired));
     }
     lap(cx, st, "miter", t);
     model_counts(st, &m);
@@ -993,12 +996,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         let (accepted, lemmas) = prove(cx, st, &m);
         proved = accepted;
         if !proved {
-            let unpaired = MiterSpec {
-                start_pairs: Vec::new(),
-                ..spec.clone()
-            };
-            let models = (&gold, &imp, &unpaired);
-            different = counterexamples(cx, st, &m, &lemmas, models);
+            different = counterexamples(cx, st, &m, &lemmas, unpaired.as_ref().unwrap_or(&m));
         }
         cover = covered(cx, st, &m);
     }
@@ -1112,9 +1110,17 @@ fn x_latches(aig: &Aig, rails: &RailMap) -> Vec<bool> {
 
 /// The start pairs of rule "paired start": the register pairs by name of `m`
 /// (`regpair::register_pairs`, the polarity from the name table) whose latches are register
-/// bits of gold and impl. A gold bit in more than one pair keeps its first.
+/// bits of gold and impl with free starts in `m` (a register with an initial value, two-state
+/// or not, has no start to share). A gold bit in more than one pair keeps its first.
 fn start_pairs(m: &Miter) -> Vec<StartPair> {
     let pairs = register_pairs(&m.model, &m.names, &|id| Some(m.names.is_inverted(id)));
+    let free: std::collections::BTreeSet<u32> = m
+        .model
+        .latches()
+        .iter()
+        .filter(|l| l.init == Init::Free)
+        .map(|l| l.var)
+        .collect();
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for c in pairs.candidates {
@@ -1128,6 +1134,9 @@ fn start_pairs(m: &Miter) -> Vec<StartPair> {
         else {
             continue;
         };
+        if !free.contains(&g.var()) || !free.contains(&i.var()) {
+            continue;
+        }
         if seen.insert(gold) {
             out.push(StartPair {
                 gold,
@@ -1325,17 +1334,15 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
 }
 
 /// Step 5: bounded search for the bads, all of which are unproved. Every trace is checked on
-/// `model.aig`. The flags say which bad has a confirmed counterexample.
-/// The two models and the spec of the miter without start pairs, for the confirmation of a
-/// trace found with start pairs.
-type Unpaired<'a> = (&'a Model, &'a Model, &'a MiterSpec);
-
+/// `model.aig`, then by the gold start check of [`claim_refuted`] on `unpaired` (the miter
+/// without start pairs; `m` itself when it has none). The flags say which bad has a confirmed
+/// counterexample.
 fn counterexamples(
     cx: &Ctx<'_>,
     st: &mut State,
     m: &Miter,
     proves: &[u32],
-    unpaired: Unpaired<'_>,
+    unpaired: &Miter,
 ) -> Vec<bool> {
     (cx.begin)("bmc");
     let t = cx.clock.ms();
@@ -1349,7 +1356,6 @@ fn counterexamples(
     let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
     let budget = cx.search_budget(st, "bmc", BMC_SHARE);
     let results = covers(&sub.aig, cx.p.bmc_depth, &budget);
-    let m0: std::cell::OnceCell<Option<Miter>> = std::cell::OnceCell::new();
     st.sat_calls += 1;
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {
@@ -1359,7 +1365,7 @@ fn counterexamples(
             let trace = sub.trace_back(&trace);
             let claim = Claim::Bad(target);
             if confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target)).is_some()
-                && claim_refuted(cx, st, m, (&m0, unpaired), &trace, target, &budget)
+                && claim_refuted(cx, st, m, unpaired, &trace, target, &budget)
             {
                 found[target as usize] = true;
                 write_waveform(
@@ -1380,8 +1386,9 @@ fn counterexamples(
 /// Rule "paired start", the refutation of the claim: a trace fixes one gold start, so it
 /// counts as `different` only when no gold start matches. The check fixes
 /// the impl starts and the inputs of the trace, leaves every free gold start free, and asks
-/// whether some gold start keeps every compared bit equal (no bad of the miter without pairs)
-/// in every step of the trace. UNSAT confirms the difference; SAT refutes only the pairing
+/// whether some gold start keeps the bit of the trace equal (its bad of the miter without
+/// pairs is false) in every step of the trace. UNSAT confirms the difference of that bit, so
+/// it refutes the claim; a difference that needs two bits at once stays undecided; SAT refutes only the pairing
 /// (`EQV0016`) and the bit stays undecided; a check that cannot run or stops leaves it
 /// undecided. The result is written next to the trace. A miter without a free gold start
 /// needs no check.
@@ -1389,7 +1396,7 @@ fn claim_refuted(
     cx: &Ctx<'_>,
     st: &mut State,
     m: &Miter,
-    (m0, unpaired): (&std::cell::OnceCell<Option<Miter>>, Unpaired<'_>),
+    m0: &Miter,
     trace: &Trace,
     target: u32,
     budget: &SearchBudget,
@@ -1404,17 +1411,7 @@ fn claim_refuted(
     if !gold_free && m.start_inputs.is_empty() {
         return true;
     }
-    let m0 = if m.start_inputs.is_empty() {
-        m
-    } else {
-        let (gold, imp, spec) = unpaired;
-        let built = m0.get_or_init(|| build(gold, imp, spec, &cx.rules).ok());
-        let Some(built) = built.as_ref() else {
-            return false;
-        };
-        built
-    };
-    let Some(query) = gold_start_query(m, m0, trace) else {
+    let Some(query) = gold_start_query(m, m0, trace, target) else {
         return false;
     };
     let r = bmc(&query, 0, 0, budget);
@@ -1460,13 +1457,14 @@ fn claim_refuted(
 /// The combinational graph of the gold start check of [`claim_refuted`]: the miter without
 /// pairs `m0` unrolled over the steps of `trace` (a trace of the paired miter `m`), with the
 /// inputs and the impl starts of the trace as constants and a fresh input for each free gold
-/// start. Its one bad says that no bad of `m0` holds in any step. `None` when the inputs or the
-/// latches of the two miters do not line up.
+/// start and, in each step, for each gold free value (`Miter::gold_frees`). Its one bad says
+/// that bad `target` of `m0` holds in no step. `None` when the inputs or the latches of the two
+/// miters do not line up.
 #[allow(
     clippy::many_single_char_names,
     reason = "m, b, n, k, l, v: the miter, the builder and indices of one unrolling"
 )]
-fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace) -> Option<Aig> {
+fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option<Aig> {
     let start_vars: std::collections::BTreeSet<u32> =
         m.start_inputs.values().map(|l| l.var()).collect();
     // The inputs of `m` without the start inputs are the inputs of `m0`, in order.
@@ -1512,12 +1510,18 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace) -> Option<Aig> {
         };
         state.push(v);
     }
+    let gold_frees: std::collections::BTreeSet<u32> =
+        m0.gold_frees.iter().map(|l| l.var()).collect();
     let mut all_equal = Lit::TRUE;
     for step in &trace.steps {
         let mut map = vec![Lit::FALSE; n];
-        for (j, (_, var)) in m0.model.inputs().enumerate() {
+        for (j, (name, var)) in m0.model.inputs().enumerate() {
             let (k, _) = m_inputs[j];
-            map[var as usize] = konst(*step.get(k)?);
+            map[var as usize] = if gold_frees.contains(&var) {
+                b.input(format!("gold_{name}"))
+            } else {
+                konst(*step.get(k)?)
+            };
         }
         for (l, v) in m0.model.latches().iter().zip(&state) {
             map[l.var as usize] = *v;
@@ -1530,10 +1534,9 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace) -> Option<Aig> {
             let (x, y) = (get(&map, x), get(&map, y));
             map[var as usize] = b.and(x, y);
         }
-        for (_, bad) in m0.model.bads() {
-            let bad = get(&map, *bad);
-            all_equal = b.and(all_equal, !bad);
-        }
+        let (_, bad) = m0.model.bads().get(target as usize)?;
+        let bad = get(&map, *bad);
+        all_equal = b.and(all_equal, !bad);
         state = m0
             .model
             .latches()
@@ -1541,7 +1544,7 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace) -> Option<Aig> {
             .map(|l| get(&map, l.next))
             .collect();
     }
-    b.bad("all_equal", all_equal);
+    b.bad("equal", all_equal);
     b.finish().ok()
 }
 

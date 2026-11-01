@@ -61,6 +61,20 @@ pub const UNRESET_READ_WRONG: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n
     %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
     %3 = input \"d_i\" : i4\n  %4 = not %3 : i4\n  %5 = reg \"q_o[3:0]\" %0, %4 en %2 : i4\n  \
     output \"q_o\" %5\n}\n";
+/// The impl of `run_two_reads`: `a_o` reads `!r` until a load (out of reset) sets `v`, `b_o`
+/// reads `r`.
+/// Before a load each output alone matches some gold start of `r`, both together none.
+pub const TWO_READS: &str = "sc.word 1\nmodule \"run_two_reads\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i1\n  %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  \
+    %6 = const 0x1 : i1\n  %11 = and %2, %1 : i1\n  \
+    %7 = reg \"v\" %0, %6 en %11 rst async %4, %5 : i1\n  %8 = reg \"r\" %0, %3 en %11 : i1\n  %9 = not %8 : i1\n  %10 = mux %7, %8, %9 : i1\n  \
+    output \"a_o\" %10\n  output \"b_o\" %8\n}\n";
+/// The impl of `run_two_state`: the same register with a free start.
+pub const TWO_STATE: &str = "sc.word 1\nmodule \"run_two_state\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = reg \"q_o[3:0]\" %0, %3 en %2 : i4\n  \
+    output \"q_o\" %4\n}\n";
 pub const VALID_DATA: &str = "sc.word 1\nmodule \"run_valid_data\" {\n  \
     %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
     %3 = input \"d_i\" : i4\n  %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  \

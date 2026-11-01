@@ -68,6 +68,18 @@ fn gate_rtl() -> String {
     GATE.replace("module net_gate ", "module net_gate_rtl ")
 }
 
+/// `net_qn` with its flop read through the inverted output: the flop stores the complement of
+/// the next value and `Q_N` drives `q_o`, so the flop is named after `q_o`, inverted.
+const QN: &str = "module net_qn (clk_i, rst_ni, ld_i, d_i, q_o);
+  input clk_i, rst_ni, ld_i, d_i;
+  output q_o;
+  wire nx, dn;
+  sky130_fd_sc_hd__mux2_1 m0 (.A0(q_o), .A1(d_i), .S(ld_i), .X(nx));
+  sky130_fd_sc_hd__inv_1 i0 (.A(nx), .Y(dn));
+  sky130_fd_sc_hd__dfxbp_1 ff (.CLK(clk_i), .D(dn), .Q(), .Q_N(q_o));
+endmodule
+";
+
 fn clocked(d: &Path, gold: &str, text: &str) -> NetlistJob {
     let mut j = netlist_job(d, gold, text);
     j.clock = ClockSpec::One {
@@ -482,4 +494,25 @@ fn the_register_pairs_go_first() {
         assert!(at("live") > 1, "{stage}");
         assert_eq!(at("calls"), at("live"), "{stage}");
     }
+}
+
+/// Rule "paired start" with an inverted pair: the netlist flop of `q_o` is read through `Q_N`,
+/// so the gold register starts at the complement of the flop start and the run proves.
+#[test]
+fn inverted_flop_pair_proves() {
+    assert_equivalent("net_qn", QN, true);
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(
+        &clocked(d.path(), "net_qn", QN),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    assert!(
+        r.stats
+            .counts
+            .iter()
+            .any(|(n, v)| n == "start-pairs" && *v == 1),
+        "{:?}",
+        r.stats.counts
+    );
 }

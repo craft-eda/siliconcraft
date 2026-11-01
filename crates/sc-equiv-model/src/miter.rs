@@ -145,6 +145,10 @@ pub struct Miter {
     /// The shared start input of each paired impl bit (rule "paired start"); empty without
     /// start pairs.
     pub start_inputs: BTreeMap<RegBitRef, Lit>,
+    /// The free values that the blasters add on the gold side (`free<n>`, from an `Op::Free`
+    /// node). They stand for any value gold may take, so the gold start check of a trace leaves
+    /// them free. The RTL mapping makes no such node today.
+    pub gold_frees: Vec<Lit>,
 }
 
 fn diags_cap(mut v: Vec<Diagnostic>, code_more: &str) -> Vec<Diagnostic> {
@@ -568,8 +572,10 @@ pub fn build(
     if let Some(f) = pairs {
         shared.set_starts(f, gold_starts.clone());
     }
+    let gold_inputs = b.num_inputs();
     let ge = one_clock_shared(gold, &gn, Encoding::Dual, rules, &mut b, &mut shared)
         .map_err(tagged("gold"))?;
+    let gold_inputs = gold_inputs..b.num_inputs();
     check_starts_used(&shared, pairs, gold_starts.len(), "gold")?;
     if let Some(f) = pairs {
         shared.set_starts(f, imp_starts.clone());
@@ -666,6 +672,12 @@ pub fn build(
         cover.bad(n, l);
     }
     let model = b.finish().map_err(|e| internal(&e))?;
+    let gold_frees = model
+        .inputs()
+        .enumerate()
+        .filter(|(k, (name, _))| gold_inputs.contains(k) && name.starts_with("free"))
+        .map(|(_, (_, var))| Lit::new(var, false))
+        .collect();
     let cover = cover.finish().map_err(|e| internal(&e))?;
     Ok(Miter {
         model,
@@ -676,6 +688,7 @@ pub fn build(
         rails,
         reg_bits,
         start_inputs,
+        gold_frees,
     })
 }
 

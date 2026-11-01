@@ -8,8 +8,9 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use common::{
-    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, UNRESET_READ, UNRESET_READ_COMPLEMENT,
-    UNRESET_READ_UNPAIRED, UNRESET_READ_WRONG, VAC, VALID_DATA, X_LOAD_5, job, no_runner, runner,
+    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, TWO_READS, TWO_STATE, UNRESET_READ,
+    UNRESET_READ_COMPLEMENT, UNRESET_READ_UNPAIRED, UNRESET_READ_WRONG, VAC, VALID_DATA, X_LOAD_5,
+    job, no_runner, runner,
 };
 use sc_equiv::aig::{Claim, TraceVerdict, check_trace, read_trace};
 use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0008, EQV0012};
@@ -719,4 +720,66 @@ fn a_difference_for_every_gold_start_stays_different() {
     assert!(!r.diagnostics.iter().any(|x| x.code().as_str() == "EQV0016"));
     let confirm = std::fs::read_to_string(d.path().join("equiv/cex/b0.confirm")).unwrap();
     assert!(confirm.contains("the difference is confirmed"), "{confirm}");
+}
+
+/// A gold register with an initial value (a two-state register starts at 0) has no free start:
+/// the name pair is dropped, not refused. Gold starts at 0, impl at a free value, so the run is
+/// `different`.
+#[test]
+fn a_name_pair_without_a_free_start_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_two_state", TWO_STATE),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(!r.diagnostics.iter().any(|x| x.code().as_str() == "EQV0340"));
+    assert!(
+        r.stats
+            .counts
+            .iter()
+            .any(|(n, v)| n == "start-pairs" && *v == 0),
+        "{:?}",
+        r.stats.counts
+    );
+}
+
+/// The gold start check asks about the bit of the trace only: `a_o` alone matches gold when
+/// gold starts at the complement, `b_o` alone when it starts at the impl start, so no bit is
+/// `different`, although no gold start makes both equal at once.
+#[test]
+fn the_gold_start_check_is_per_bit() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_two_reads", TWO_READS),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Undecided,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(
+        r.verdict
+            .bits()
+            .iter()
+            .all(|b| b.status != BitStatus::Different),
+        "{:?}",
+        r.verdict.bits()
+    );
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|x| x.code().as_str() == "EQV0016" && x.message.starts_with("`a_o")),
+        "{:?}",
+        r.diagnostics
+    );
 }
