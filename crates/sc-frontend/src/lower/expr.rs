@@ -3169,10 +3169,11 @@ pub(crate) struct Level {
 
 /// Whether the computed element select `chain[k]` (`e`) is a row of a packed array that is
 /// written for each value of its index ([`Level`]) and not part of the window of [`compose`]: a
-/// select of one element that is not the top of the left side, so that something above it
-/// narrows the row, and with no constant select anywhere else in the chain that sticks out of
-/// its value, because the window clips that bit by bit (IEEE 1800-2023 11.5.1). A row costs its
-/// elements times the bits written, not the bits of the whole variable times them.
+/// select of one element, with something above it that narrows the row or, as the top of the
+/// left side, an element wider than a bit, and with no constant select anywhere else in the
+/// chain that sticks out of its value, because the window clips that bit by bit (IEEE 1800-2023
+/// 11.5.1). A row costs its elements times the bits written, not the bits of the whole variable
+/// times them; a single bit at the top costs the same either way and stays a computed offset.
 fn packed_row(cx: &Cx<'_>, chain: &[u32], k: usize, e: &Expr) -> R<bool> {
     let Expr::Index { .. } = e else {
         return Ok(false);
@@ -3180,7 +3181,7 @@ fn packed_row(cx: &Cx<'_>, chain: &[u32], k: usize, e: &Expr) -> R<bool> {
     let Some(s) = sel_of(cx, e)? else {
         return Ok(false);
     };
-    if s.arr.is_some() || s.n != 1 || k == 0 {
+    if s.arr.is_some() || s.n != 1 || (k == 0 && s.elem < 2) {
         return Ok(false);
     }
     for (j, a) in chain.iter().enumerate() {

@@ -1432,3 +1432,97 @@ fn rows_of_a_packed_array_under_other_selects_follow_the_standard() {
         }
     }
 }
+
+/// The cases of a computed element select of a packed array that is the whole left side, or
+/// under another such select (`c[k][ks]`). `m: logic [3:0][7:0]`, `n: logic [0:3][0:7]`,
+/// `r: logic [1:-2][7:0]`, `w: struct packed {a[3:0]; b[5:0]} [2:0]`,
+/// `c: logic [3:0][3:0][2:0]`, and `q: logic [3:0][7:0]` under a slice that sticks out.
+fn whole_rows() -> Vec<(&'static str, u32, Vec<Layer>)> {
+    use Ix::{K, Ks};
+    use Kind::{Idx, Slice};
+    let d4 = (3, 0);
+    vec![
+        ("m[k]", 32, vec![layer(Idx(K), d4, 8, 8)]),
+        ("m[ks]", 32, vec![layer(Idx(Ks), d4, 8, 8)]),
+        ("n[k]", 32, vec![layer(Idx(K), (0, 3), 8, 8)]),
+        ("n[ks]", 32, vec![layer(Idx(Ks), (0, 3), 8, 8)]),
+        ("r[ks]", 32, vec![layer(Idx(Ks), (1, -2), 8, 8)]),
+        ("w[k]", 30, vec![layer(Idx(K), (2, 0), 10, 10)]),
+        (
+            "c[k][ks]",
+            48,
+            vec![layer(Idx(K), d4, 12, 12), layer(Idx(Ks), d4, 3, 3)],
+        ),
+        (
+            "c[ks][k]",
+            48,
+            vec![layer(Idx(Ks), d4, 12, 12), layer(Idx(K), d4, 3, 3)],
+        ),
+        (
+            "q[4:2][k]",
+            32,
+            vec![layer(Slice(4, 2), d4, 8, 24), layer(Idx(K), (2, 0), 8, 8)],
+        ),
+    ]
+}
+
+#[test]
+fn a_computed_element_select_as_the_whole_left_side_follows_the_standard() {
+    // 7.4.5, 11.5.1: the write changes the element that the index names and nothing else; an
+    // index outside the dimension, also a negative one, writes nothing.
+    let mut rng = Rng(23);
+    for (name, base_w, layers) in &whole_rows() {
+        let read = lowered(&layered(*base_w, layers, false));
+        let wr = lowered(&layered(*base_w, layers, true));
+        let out_w = layers.last().unwrap().out as usize;
+        for k in 0..4i128 {
+            for ks in -4..4i128 {
+                for _ in 0..3 {
+                    let (x, d) = (rng.next(*base_w as usize), rng.next(out_w));
+                    let ins = [
+                        ("x", x),
+                        ("k", k as u128),
+                        ("ks", (ks as u128) & 7),
+                        ("d", d),
+                    ];
+                    let at = layered_positions(*base_w as usize, layers, (k, ks, 0));
+                    let ctx = format!("{name} k={k} ks={ks} x={x:#x} d={d:#x}");
+                    let want: Bits = at.iter().map(|p| p.map(|p| x >> p & 1 == 1)).collect();
+                    check(&run(&read, &ins), "y", &want, &ctx);
+                    let want = bits_of(written(x, &at, d), *base_w as usize);
+                    check(&run(&wr, &ins), "y", &want, &format!("write {ctx}"));
+                }
+            }
+        }
+    }
+}
+
+/// The number of ops of each kind in the top module of `l`.
+fn op_kinds(l: &Lowered) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for o in l.ir.ops_of(l.tops[0]) {
+        *out.entry(format!("{:?}", l.ir.op_kind(o))).or_insert(0) += 1;
+    }
+    out
+}
+
+#[test]
+fn a_computed_element_write_of_a_packed_array_costs_the_rows_times_the_bits() {
+    // `mem[ks] = d` with `logic [7:0][11:0] mem`: one compare of the position per row and one
+    // guarded write of the 12 bits per row, as for an unpacked array, not every bit of the
+    // value at every bit offset of the variable (8 x 12 x 12 muxes, 8 x 12 + 11 compares).
+    use Kind::Idx;
+    let (rows, w) = (8u32, 12u32);
+    let layers = vec![layer(Idx(Ix::Ks), (7, 0), w, w)];
+    let l = lowered(&layered(rows * w, &layers, true));
+    let kinds = op_kinds(&l);
+    let icmp = kinds.get("Icmp").copied().unwrap_or(0);
+    let mux = kinds.get("Mux").copied().unwrap_or(0);
+    let total: usize = kinds.values().sum();
+    assert_eq!(icmp, rows as usize, "one compare per row: {kinds:?}");
+    assert_eq!(mux, rows as usize, "one mux per row: {kinds:?}");
+    assert!(
+        total <= 8 * (rows * w) as usize,
+        "{total} ops above the order of rows x bits: {kinds:?}"
+    );
+}
