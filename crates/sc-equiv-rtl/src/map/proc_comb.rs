@@ -797,6 +797,7 @@ impl Lower<'_, '_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm for each statement kind")]
     fn stmt_inner(&mut self, n: &Node) -> R<()> {
         let ast = self.ctx.ast;
         match n.kind.as_str() {

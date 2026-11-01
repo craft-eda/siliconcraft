@@ -38,10 +38,7 @@ use crate::map::hier::BodyMap;
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
-    // Read for the static initialiser check; the rules of subroutines (`subprog`) own this kind.
-    Supported("SymbolKind", "a function or task: a static variable with an initialiser is refused, 13.3, 13.4"; "Subroutine");
     Ignored("TimingControlKind", "a delay; ignored, 9.4.1"; "Delay");
-    Ignored("ExpressionKind", "a string literal, read only to check the arguments of an ignored system task"; "StringLiteral");
     Ignored("StatementKind", "an immediate assertion, 16.3"; "ImmediateAssertion");
     Ignored("StatementKind", "a concurrent assertion, 16.5"; "ConcurrentAssertion");
 };
