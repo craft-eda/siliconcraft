@@ -244,6 +244,20 @@ struct Sym {
     init: Option<Bits4>,
 }
 
+impl Sym {
+    /// Whether the drivers cover every bit.
+    fn covered(&self) -> bool {
+        let mut next = 0u32;
+        for (lo, p) in &self.pieces {
+            if *lo > next {
+                return false;
+            }
+            next = next.max(lo + p.width);
+        }
+        next >= self.width && !self.pieces.is_empty()
+    }
+}
+
 /// An item of the declaration walk, mapped once all bodies are declared.
 #[derive(Clone, Copy, Debug)]
 enum Raw {
@@ -306,9 +320,11 @@ impl<'a> BodyMap<'a> {
     }
 
     /// Drops the variables with a non-constant initial value that nothing reads (`EQV0190`) and
-    /// refuses the others (`EQV0191`). Cost: one pass over the nodes, registers, latches, clock
+    /// refuses the others (`EQV0191`). A variable whose drivers cover every bit ignores the
+    /// initial value (the register rule) and gets neither; a partly driven one is decided as an
+    /// undriven one. Cost: one pass over the nodes, registers, latches, clock
     /// gates and instances of the module, `O(module size)`, and a set of the read signals.
-    fn settle_deferred_inits(&mut self) -> R<()> {
+    fn settle_deferred_inits(&mut self, ports: &[PortRec]) -> R<()> {
         if self.deferred_inits.is_empty() {
             return Ok(());
         }
@@ -332,11 +348,20 @@ impl<'a> BodyMap<'a> {
         for i in &m.insts {
             read.extend(i.conns.iter().filter(|c| c.dir == Dir::In).map(|c| c.sig));
         }
-        read.extend(m.ports.iter().filter(|p| p.dir == Dir::Out).map(|p| p.sig));
+        // The ports are not in the module yet: an output port reads its internal symbol.
+        for p in ports.iter().filter(|p| p.dir == Dir::Out) {
+            if let Some(sym) = self.syms.get(&p.symbol) {
+                read.insert(sym.sig);
+            }
+        }
         for (id, what) in std::mem::take(&mut self.deferred_inits) {
             let Some(sym) = self.syms.get(&id) else {
                 continue;
             };
+            if sym.covered() {
+                // Every bit has a driver: the initial value is never read, as for a register.
+                continue;
+            }
             if read.contains(&sym.sig) {
                 return Err(one(Diagnostic::new(
                     EQV0191,
@@ -1546,7 +1571,7 @@ fn map_body(
     for s in rest {
         bm.join(s)?;
     }
-    bm.settle_deferred_inits()?;
+    bm.settle_deferred_inits(&infos[me].ports)?;
     // An output element port is a slice of the signal of its array.
     for p in &infos[me].ports {
         let Some(g) = p.group else { continue };

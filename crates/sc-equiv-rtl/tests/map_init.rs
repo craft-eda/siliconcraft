@@ -351,3 +351,88 @@ fn a_read_variable_with_a_non_constant_initial_value_is_eqv0191() {
     assert_eq!(*d[0].code(), EQV0191, "{d:?}");
     assert!(d[0].message.contains("`v`"), "{d:?}");
 }
+
+/// The JSON pointer of the variable `name`.
+fn variable_path(v: &J, name: &str, at: String) -> Option<String> {
+    match v {
+        J::Object(o) => {
+            if o.get("kind") == Some(&J::from("Variable")) && o.get("name") == Some(&J::from(name))
+            {
+                return Some(at);
+            }
+            o.iter()
+                .find_map(|(k, x)| variable_path(x, name, format!("{at}/{k}")))
+        }
+        J::Array(a) => a
+            .iter()
+            .enumerate()
+            .find_map(|(i, x)| variable_path(x, name, format!("{at}/{i}"))),
+        _ => None,
+    }
+}
+
+/// Moves the initialiser of the variable `from` to the variable `to`.
+fn move_initialiser(v: &mut J, from: &str, to: &str) {
+    let (f, t) = (
+        variable_path(v, from, String::new()).unwrap(),
+        variable_path(v, to, String::new()).unwrap(),
+    );
+    let init = v
+        .pointer_mut(&f)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("initializer")
+        .unwrap();
+    v.pointer_mut(&t)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("initializer".into(), init);
+}
+
+#[test]
+fn a_variable_read_only_by_an_output_port_is_eqv0191() {
+    let mut v: J = serde_json::from_slice(&bytes("init_nonconst_rd_port")).unwrap();
+    move_initialiser(&mut v, "unused", "y");
+    let (ast, _) = read(&serde_json::to_vec(&v).unwrap()).unwrap();
+    let d = map_noted(
+        &ast,
+        "init_nonconst_rd_port",
+        None,
+        &Rules::exact(),
+        &MapOptions::default(),
+    )
+    .expect_err("the output reads the initial value");
+    assert_eq!(*d[0].code(), EQV0191, "{d:?}");
+    assert!(d[0].message.contains("`y`"), "{d:?}");
+}
+
+#[test]
+fn a_variable_read_by_a_register_or_instance_input_is_eqv0191() {
+    for case in [
+        "init_nonconst_rd_reg",
+        "init_nonconst_rd_en",
+        "init_nonconst_rd_inst",
+    ] {
+        let d = map(case).expect_err(case);
+        assert_eq!(*d[0].code(), EQV0191, "{case}: {d:?}");
+    }
+}
+
+#[test]
+fn a_driven_register_ignores_a_non_constant_initial_value() {
+    let (_, notes) = ok("init_nonconst_driven");
+    assert!(
+        notes
+            .iter()
+            .all(|d| *d.code() != EQV0190 && *d.code() != EQV0191),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_partly_driven_variable_is_decided_as_an_undriven_one() {
+    let d = map("init_nonconst_partial").expect_err("refused");
+    assert_eq!(*d[0].code(), EQV0191, "{d:?}");
+}

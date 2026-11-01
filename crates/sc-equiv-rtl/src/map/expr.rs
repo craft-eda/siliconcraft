@@ -1814,9 +1814,12 @@ fn simple_bit_vector(ctx: &ExprCtx<'_>, tid: NodeId) -> R<bool> {
 
 /// A constant default setter `d` narrower than the member it covers, extended to `width` bits
 /// (10.9.1 with 11.8.2): an unbased unsized literal (`'0`, `'1`, `'x`, `'z`) fills every bit with
-/// its value; a signed default is sign-extended; any other default is zero-extended (11.8.2). An integer
-/// literal whose leftmost bit is x or z is `EQV0158`, as is a default that is no constant. The
-/// constant and the type are the ones slang wrote.
+/// its value; a signed default is sign-extended; any other default is zero-extended (11.8.2).
+/// Only a context-independent primary is extended (an integer literal, an unbased unsized
+/// literal, a named value, a conversion): the default is evaluated in the context of each
+/// element (11.6.1), so `~4'd0` is `16'hFFFF` there, not the extension of `4'hF`. Any other
+/// default, an integer literal whose leftmost bit is x or z, and a default that is no constant are
+/// `EQV0158`. The constant and the type are the ones slang wrote.
 fn extend_default(
     ctx: &mut ExprCtx<'_>,
     e: &Node,
@@ -1832,6 +1835,16 @@ fn extend_default(
              would be extended",
         )
     };
+    if !matches!(
+        d.kind.as_str(),
+        "IntegerLiteral" | "UnbasedUnsizedIntegerLiteral" | "NamedValue" | "Conversion"
+    ) {
+        return Err(no_pattern(
+            e,
+            "the default setter is narrower than a member it covers and depends on the width of \
+             its context, so it would be extended",
+        ));
+    }
     let Some(value) = ctx.fold(dsig) else {
         return Err(narrower());
     };

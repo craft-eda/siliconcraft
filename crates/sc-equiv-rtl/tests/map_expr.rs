@@ -1224,3 +1224,17 @@ fn an_x_literal_default_that_needs_extension_and_a_variable_default_are_eqv0158(
     assert!(is(d, &EQV0158), "{d:?}");
     assert!(d[0].message.contains("no constant"), "{d:?}");
 }
+
+#[test]
+fn a_default_that_depends_on_its_context_width_is_not_extended() {
+    let h = run("expr_pattern_ext");
+    // evaluated in the context of a 16-bit element these are not the extension of the 4-bit value
+    for out in ["o_not", "o_negu", "o_sum", "o_ssum"] {
+        let d = h.err(out);
+        assert!(is(d, &EQV0158), "{out}: {d:?}");
+        assert!(
+            d[0].message.contains("width of its context"),
+            "{out}: {d:?}"
+        );
+    }
+}
