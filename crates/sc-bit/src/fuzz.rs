@@ -239,3 +239,25 @@ pub fn text(data: &[u8]) {
         }
     }
 }
+
+/// `ir` with node `n` moved to module `m` in the node table, rebuilt from its tables as the
+/// checkpoint loader rebuilds a value. It makes values that the builders refuse (a gate that
+/// reads a node of another module), for the tests of the checks that must refuse them.
+///
+/// # Panics
+/// Panics when `n` is not a node of `ir`.
+#[must_use]
+pub fn with_node_module(ir: &BitIr, n: crate::NodeId, m: crate::BModuleId) -> BitIr {
+    let mut nodes = ir.nodes.clone();
+    nodes.module.set(n.raw(), m.raw());
+    BitIr::from_tables(
+        ir.modules.clone(),
+        nodes,
+        ir.ports.clone(),
+        ir.seqs.clone(),
+        ir.cells.clone(),
+        ir.insts.clone(),
+        ir.tris.clone(),
+        ir.strings.clone(),
+    )
+}

@@ -72,8 +72,8 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A cut or a pattern set given to a check does not describe the module: a \
                       node that is a source of the logic (an input, a register output, a cell or \
                       instance output) is missing from the cut inputs or listed twice, a cut \
-                      literal is outside the circuit, or the patterns have a different number \
-                      of rows than the cut has inputs. The message names the node or the \
+                      literal is outside the circuit or in another module, or the patterns have \
+                      a different number of rows than the cut has inputs. The message names the node or the \
                       counts. Severity: error.",
     },
     CodeInfo {

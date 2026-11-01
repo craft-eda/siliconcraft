@@ -17,4 +17,5 @@ tracing = "0.1.44"
 
 [dev-dependencies]
 sc-alloc-probe = { path = "../sc-alloc-probe" }
+sc-bit = { path = "../sc-bit", features = ["testing"] }
 sc-core = { path = "../sc-core" }

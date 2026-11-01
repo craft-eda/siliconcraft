@@ -10,7 +10,7 @@
 
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::{
-    CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CheckOpts, CutPoint,
+    CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CHK0106, CheckOpts, CutPoint,
     MEMBER_TRIES, OutStatus, Pairs, Patterns, SeqPin, check_comb, comb_cut, id_key, pair, simulate,
 };
 use sc_core::id::LibCellId;
@@ -1557,4 +1557,60 @@ fn both_checks_share_one_escalation_allowance() {
         r.outputs.iter().any(|x| x.1 == OutStatus::Undecided),
         "{r:?}"
     );
+}
+
+#[test]
+fn a_cut_literal_of_another_module_is_chk0103() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let g = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "y", 0, g).unwrap();
+    let other = ir.add_module("other");
+    let x = ir.add_input(other, "x", 0).unwrap();
+    let mut cut = comb_cut(&ir, m);
+    let pats = Patterns::from_bits(&[true, false]);
+    assert!(simulate(&ir, m, &cut, &pats).is_ok());
+    cut.outputs.push((cut.outputs[0].0, x));
+    let err = simulate(&ir, m, &cut, &pats).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0103.as_str());
+    assert!(
+        err.message.contains(&format!(
+            "a cut output uses {}, which is in another module",
+            x.node()
+        )),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn a_gate_that_reads_another_module_is_chk0106() {
+    // The builders refuse such a gate, so the value is rebuilt from tables in which the gate
+    // has moved to the module `other`, as a damaged checkpoint would load.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let g = ir.and(m, a, b, None).unwrap();
+    let other = ir.add_module("other");
+    let moved = sc_bit::fuzz::with_node_module(&ir, g.node(), other);
+    assert_eq!(moved.nodes_of(other), vec![g.node()]);
+    let cut = comb_cut(&moved, other);
+    assert!(cut.inputs.is_empty() && cut.outputs.is_empty());
+    let err = simulate(&moved, other, &cut, &Patterns::from_bits(&[])).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0106.as_str());
+    assert!(
+        err.message.contains(&format!(
+            "{} uses {}, which is in another module",
+            g.node(),
+            a.node()
+        )),
+        "{}",
+        err.message
+    );
+    // The same module in its own place simulates.
+    let cut = comb_cut(&ir, m);
+    assert!(simulate(&ir, m, &cut, &Patterns::from_bits(&[true, true])).is_ok());
 }
