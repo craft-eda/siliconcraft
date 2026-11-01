@@ -5,7 +5,8 @@
 //! `map::map` runs on the top module. The command prints the first refusal of the mapping
 //! (it stops at the first) and the table of the constructs the reader refuses or drops across the
 //! whole file: code, kind, count, first location, by descending count. It is a measurement: the
-//! exit is 0 whatever the mapping says.
+//! exit is 0 whatever the mapping says. `--save-ast <path>` also writes the AST JSON, the gold
+//! input of a netlist run (`SC_IBEX_AST` of the smoke test `equiv::ibex_smoke` in `sc-app`).
 
 use std::path::Path;
 
@@ -112,7 +113,12 @@ fn top_of(case: &str) -> String {
 }
 
 /// Runs the survey and prints it.
-pub fn run(root: &Path, case: &str, json_out: Option<&Path>) -> Result<()> {
+pub fn run(
+    root: &Path,
+    case: &str,
+    json_out: Option<&Path>,
+    save_ast: Option<&Path>,
+) -> Result<()> {
     let inputs = equiv_inputs(root, Some(case))?;
     let input = inputs
         .first()
@@ -125,6 +131,9 @@ pub fn run(root: &Path, case: &str, json_out: Option<&Path>) -> Result<()> {
             run.exit,
             run.stderr.trim()
         );
+    }
+    if let Some(p) = save_ast {
+        std::fs::write(p, &run.json).with_context(|| format!("writing {}", p.display()))?;
     }
     let top = top_of(case);
     let s = survey_json(&run.json, &top)?;

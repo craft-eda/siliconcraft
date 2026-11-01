@@ -239,6 +239,7 @@ fn accepts_a_certificate_with_free_starts() {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
+        sim_scope: sc_equiv::search::sim::SimScope::Nodes,
     };
     let r = run_frontend(
         &job,
@@ -323,6 +324,7 @@ fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
+        sim_scope: sc_equiv::search::sim::SimScope::Nodes,
     }
 }
 

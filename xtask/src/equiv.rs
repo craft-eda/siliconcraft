@@ -86,6 +86,9 @@ pub enum Action {
         /// Also write the table as JSON.
         #[arg(long)]
         json: Option<std::path::PathBuf>,
+        /// Also write the AST JSON of the worker to this file (the gold input of a netlist run).
+        #[arg(long)]
+        save_ast: Option<std::path::PathBuf>,
     },
     /// Runs the worker under the measuring harness in a fresh process (used by `measure`).
     #[command(hide = true)]
@@ -112,7 +115,11 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::Check => record::check(root),
         Action::Measure { design } => measure::run(root, design.as_deref()),
         Action::Control { case, keep } => control::run(root, case.as_deref(), keep.as_deref()),
-        Action::Survey { case, json } => survey::run(root, case, json.as_deref()),
+        Action::Survey {
+            case,
+            json,
+            save_ast,
+        } => survey::run(root, case, json.as_deref(), save_ast.as_deref()),
         Action::MeasureWorker { dir } => measure::measure_worker(dir),
         Action::MeasureReader { file } => measure::measure_reader(file),
         Action::WitnessFixtures => crate::cmd::run_with(

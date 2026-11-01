@@ -16,8 +16,10 @@
 //! - An integrated clock gate of the library (`clock_gating_integrated_cell`) is split by
 //!   [`CellLib::split_gate`], the function the Word IR side calls too: the clock, enable, test
 //!   enable and gated clock pins become a [`ClockGate`] (a missing test pin is the constant 0)
-//!   and every other pin stays on a cell instance of the same name, so the miter pairs the gate
-//!   with the one on the other side and compares its enable and test enable as inputs of a cell.
+//!   and every other pin stays on a cell instance of the same name only when one of them is
+//!   neither the enable nor the test enable
+//!   ([`sc_equiv_model::cells::GateSplit::keeps_instance`]); otherwise the gate node is
+//!   the whole cell and the miter compares its enable through the registers it clocks.
 //!
 //! Cost: one library lookup, one expression mapping per connected input and one lvalue per
 //! connected output; `O(pins)` per instance.
@@ -210,11 +212,13 @@ pub fn map_cell_inst(
             te,
             gclk: g.gclk,
         });
-        bm.ctx.module.insts.push(Inst {
-            name: name.to_owned(),
-            target,
-            conns: g.rest,
-        });
+        if g.keeps_instance() {
+            bm.ctx.module.insts.push(Inst {
+                name: name.to_owned(),
+                target,
+                conns: g.rest,
+            });
+        }
         return Ok(());
     }
     bm.ctx.module.insts.push(Inst {

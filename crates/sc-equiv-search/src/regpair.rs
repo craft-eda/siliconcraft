@@ -1,8 +1,9 @@
 //! Candidate pairs between gold register bits and netlist flops, by name.
 //!
-//! The name of a netlist flop is the declared name of the net bit that its output drives (the
-//! model reads it from the netlist, see `flop_net_names` in `sc-equiv-model`), such as
-//! `u0.q[3]`; the synthesis of the Yosys flow names the flop itself `<register>_reg[<bit>]` (a
+//! The name of a netlist flop is its instance path when the instance has the form
+//! `<register>_reg[<bit>]`, else the declared name of the net bit that its output drives (the
+//! model reads both from the netlist, see `flop_net_names` in `sc-equiv-model`), such as
+//! `u0.q[3]`; synthesis names the flop itself `<register>_reg[<bit>]` (a
 //! scalar `<register>_reg`, an array element `m_reg[e][i]`), the rule `bench sec` reads in
 //! `xtask/src/sec/model.rs` (`flop_bits`, `register_wires`). Both are read: the name as it
 //! stands is tried first, then without `_reg`, then, for the clash name `foo__reg` of a
@@ -20,7 +21,7 @@ use std::collections::HashMap;
 
 use sc_equiv_aig::{Aig, LatchId, NameTable, RailMap, Side};
 
-use crate::sim::{Candidate, candidates};
+use crate::sim::{Candidate, SimScope, candidates_in};
 
 /// How many names each rule used or refused.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -190,6 +191,26 @@ pub fn register_pairs(
     }
 }
 
+/// The candidate lemma set of [`seed_candidates`] and where it came from.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct Seeds {
+    /// The candidates, without repeats, in the order of [`seed_candidates`].
+    pub candidates: Vec<Candidate>,
+    /// The exact name pairs, before repeats are dropped.
+    pub names: usize,
+    /// The register pairs by name, before repeats are dropped.
+    pub registers: usize,
+    /// The simulation candidates, before repeats are dropped.
+    pub sim: usize,
+    /// The counts of the register pairing.
+    pub reg_stats: RegPairStats,
+    /// How many of `candidates` come first from the name and register pairs; the simulation
+    /// candidates follow.
+    pub paired: usize,
+    /// The simulation candidates without repeats among themselves (a repeat of a pair stays).
+    pub simulated: Vec<Candidate>,
+}
+
 /// The candidate lemma set that `induct` starts from: the exact name pairs, the register
 /// pairs by name (the polarity from the name table), then the simulation candidates. Duplicates are dropped
 /// (the first occurrence stays), so the order is deterministic. `sim` is the rounds, steps and
@@ -201,13 +222,42 @@ pub fn seed_candidates(
     rails: &RailMap,
     sim: (u32, u32, u64),
 ) -> Vec<Candidate> {
+    seeds(aig, names, rails, sim, SimScope::Nodes).candidates
+}
+
+/// [`seed_candidates`] with the size of each source, the simulation candidates for the nodes of
+/// `scope`.
+#[must_use]
+pub fn seeds(
+    aig: &Aig,
+    names: &NameTable,
+    rails: &RailMap,
+    sim: (u32, u32, u64),
+    scope: SimScope,
+) -> Seeds {
+    let by_name = crate::names::name_pairs(aig, names);
+    let regs = register_pairs(aig, names, &|id| Some(names.is_inverted(id)));
+    let simulated = candidates_in(aig, rails, sim.0, sim.1, sim.2, scope);
+    let (n_names, n_regs, n_sim) = (by_name.len(), regs.candidates.len(), simulated.len());
     let mut seen = std::collections::HashSet::new();
-    crate::names::name_pairs(aig, names)
+    let mut candidates: Vec<Candidate> = by_name
         .into_iter()
-        .chain(register_pairs(aig, names, &|id| Some(names.is_inverted(id))).candidates)
-        .chain(candidates(aig, rails, sim.0, sim.1, sim.2))
+        .chain(regs.candidates)
         .filter(|c| seen.insert(*c))
-        .collect()
+        .collect();
+    let paired = candidates.len();
+    let mut own = std::collections::HashSet::new();
+    let simulated: Vec<Candidate> = simulated.into_iter().filter(|c| own.insert(*c)).collect();
+    candidates.extend(simulated.iter().copied().filter(|c| seen.insert(*c)));
+    Seeds {
+        candidates,
+        names: n_names,
+        registers: n_regs,
+        sim: n_sim,
+        reg_stats: regs.stats,
+        paired,
+        simulated,
+    }
 }
 
 #[cfg(test)]
@@ -538,5 +588,11 @@ mod tests {
         assert_eq!(c, vec![eq(&d, 2, 3), inv(&d, 0, 1)]);
         let again = seed_candidates(&d.aig, &t2, &RailMap::new(), (0, 0, 1));
         assert_eq!(c, again);
+        // The counts are those of each source before repeats are dropped.
+        let s = seeds(&d.aig, &t2, &RailMap::new(), (0, 0, 1), SimScope::Nodes);
+        assert_eq!(s.candidates, c);
+        assert_eq!((s.names, s.registers, s.sim), (1, 2, 0));
+        assert_eq!(s.reg_stats.paired, 2);
+        assert_eq!(s.paired, 2);
     }
 }

@@ -245,6 +245,8 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
         seed: set.seed,
         unroll_cap: set.unroll_cap,
         reset_steps: set.reset_steps,
+        // Every gate, the candidates the frontend check has always used.
+        sim_scope: sc_equiv::search::sim::SimScope::Nodes,
     };
     check(ctx, p, &job, runner.as_ref())
 }

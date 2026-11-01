@@ -165,8 +165,8 @@ fn cells_flop_and_clock_gate_are_mapped() {
         ])
     );
     let t = &m.modules[0];
-    // Five plain instances and the cell instance that a gate keeps (its enable pin).
-    assert_eq!(t.insts.len(), 6);
+    // Five plain instances; the gate keeps no cell instance (no output pin is left).
+    assert_eq!(t.insts.len(), 5);
     assert_eq!(t.clock_gates.len(), 1);
     let by_name: HashMap<&str, _> = t.insts.iter().map(|i| (i.name.as_str(), i)).collect();
     let InstTarget::Module(id) = by_name["u_ff"].target else {
@@ -183,12 +183,8 @@ fn cells_flop_and_clock_gate_are_mapped() {
     assert_eq!(dirs["Q"], Dir::Out);
     assert_eq!(dirs["D"], Dir::In);
     assert_eq!(dirs["CLK"], Dir::In);
-    // The gate cell has no function: a black box that keeps GATE only; the clock and the
-    // gated clock are in the node.
-    let icg = &by_name["u_icg"];
-    assert!(matches!(icg.target, InstTarget::Cell(_)));
-    assert_eq!(icg.conns.len(), 1);
-    assert_eq!(icg.conns[0].port, "GATE");
+    // The gate cell is the gate node only: the clock, the enable and the gated clock.
+    assert!(!by_name.contains_key("u_icg"));
     // Ports in header order with scalar names.
     let names: Vec<String> = t.ports.iter().map(|p| p.name.to_string()).collect();
     assert_eq!(names, ["clk", "rst_n", "en", "a", "b", "y", "q", "gclk"]);
@@ -267,10 +263,8 @@ fn a_clock_gate_with_a_test_enable_binds_it_to_te() {
         (g.clk, g.en, g.te, g.gclk),
         (port("clk"), port("en"), port("tst"), port("g"))
     );
-    // The enable and the test enable stay on the cell instance, so the miter compares them.
-    let mut pins: Vec<&str> = t.insts[0].conns.iter().map(|c| c.port.as_str()).collect();
-    pins.sort_unstable();
-    assert_eq!(pins, ["GATE", "SCE"]);
+    // Both are inputs of the gate node; no output pin is left, so no cell instance stays.
+    assert!(t.insts.is_empty(), "{:?}", t.insts);
 }
 
 #[test]
@@ -1208,4 +1202,28 @@ fn a_reset_loop_through_a_bus_is_still_a_reset_loop() {
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code().as_str(), "EQV0322", "{d:?}");
     assert!(d[0].message.contains("instance `r`"), "{}", d[0].message);
+}
+
+#[test]
+fn a_flop_instance_named_after_its_register_names_the_flop() {
+    // Synthesis names a flop `<register>_reg[<bit>]` and may name its output net after the port
+    // it drives. The instance name wins, and it names the stored value, so a flop read only
+    // through `Q_N` is not inverted. A flop without the `_reg` form keeps its net name.
+    let names = flop_names(
+        "module sub (clk, d, rd_o, n_o); input clk, d; output [1:0] rd_o; output n_o;
+           sky130_fd_sc_hd__dfxtp_1 \\rdata_q_reg[1] (.CLK(clk), .D(d), .Q(rd_o[1]));
+           sky130_fd_sc_hd__dfxbp_1 st_reg (.CLK(clk), .D(d), .Q_N(n_o));
+           sky130_fd_sc_hd__dfxtp_1 f0 (.CLK(clk), .D(d), .Q(rd_o[0])); endmodule
+         module t (clk, d, o, n); input clk, d; output [1:0] o; output n;
+           sub u0 (.clk(clk), .d(d), .rd_o(o), .n_o(n)); endmodule",
+    );
+    let got: Vec<(Option<&str>, bool)> = names.iter().map(|(n, i)| (n.as_deref(), *i)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some("u0.rdata_q_reg[1]"), false),
+            (Some("u0.st_reg"), false),
+            (Some("u0.rd_o[0]"), false),
+        ]
+    );
 }

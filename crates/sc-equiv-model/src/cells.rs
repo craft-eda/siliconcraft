@@ -164,9 +164,12 @@ impl CellLib {
     /// Splits the connections of an instance of the clock gate cell `cell` into the gate and
     /// the rest. `conns` are the pins that the instance binds. The gate holds the signals of
     /// the clock, enable, test enable (`None` when the cell has no test pin) and gated clock
-    /// pins; `rest` holds every other connection, which stays a connection of the cell
-    /// instance (the enable and the test enable among them, so the miter compares them). The
-    /// clock and the gated clock are not kept: the gate node carries them.
+    /// pins; `rest` holds every other connection (the enable and the test enable among them).
+    /// The clock and the gated clock are not kept: the gate node carries them. The cell
+    /// instance stays when `rest` holds any pin besides the enable and the test enable
+    /// ([`GateSplit::keeps_instance`]): a gate with only those is modelled whole by the gate
+    /// node, its enable reaches the registers it clocks, and the miter compares it through
+    /// them.
     ///
     /// # Errors
     ///
@@ -196,17 +199,21 @@ impl CellLib {
         let gclk = need("gated clock", &g.out, Dir::Out)?;
         let te = g.test.as_deref().and_then(|t| find(t, Dir::In));
         let gone = [(g.clock.as_str(), Dir::In), (g.out.as_str(), Dir::Out)];
-        let rest = conns
+        let rest: Vec<Conn> = conns
             .iter()
             .filter(|c| !gone.iter().any(|(p, d)| *p == c.port && *d == c.dir))
             .cloned()
             .collect();
+        let gate_input =
+            |c: &Conn| c.dir == Dir::In && (c.port == g.enable || g.test.as_ref() == Some(&c.port));
+        let other_pins = rest.iter().any(|c| !gate_input(c));
         Ok(GateSplit {
             clk,
             en,
             te,
             gclk,
             rest,
+            other_pins,
         })
     }
 }
@@ -223,8 +230,22 @@ pub struct GateSplit {
     pub te: Option<SigId>,
     /// The signal that the gated clock pin drives.
     pub gclk: SigId,
-    /// The other connections, which stay on the cell instance.
+    /// The other connections, which stay on the cell instance if it is kept.
     pub rest: Vec<Conn>,
+    /// Whether `rest` holds a pin besides the enable and the test enable.
+    other_pins: bool,
+}
+
+impl GateSplit {
+    /// Whether the cell instance of the other pins stays: when it holds any pin besides the
+    /// enable and the test enable, so the miter pairs it with the other side and compares
+    /// that pin. With only those two the instance holds nothing the gate node does not model,
+    /// and it is dropped on every side alike, so a library gate pairs with an RTL gate (a
+    /// latch and an `and`) as well as with the same cell.
+    #[must_use]
+    pub fn keeps_instance(&self) -> bool {
+        self.other_pins
+    }
 }
 
 impl std::fmt::Display for Dir {

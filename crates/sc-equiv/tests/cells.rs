@@ -1,5 +1,7 @@
 //! Library clock gates through the Word IR on both sides, with the bounded search: the enable
-//! and the test enable of a gate are checked, not assumed.
+//! and the test enable of a gate are checked through the registers it clocks, not assumed. A
+//! gate cell has no output pin besides the gated clock, so no cell instance stays and no pin
+//! of it is a bad.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -101,13 +103,12 @@ fn same_gate_is_equivalent() {
 
 #[test]
 fn te_ignored_differs() {
-    // Impl ties the test enable to 0: the register could still agree (the enable is the same),
-    // but the pin differs from gold's, so the gate input bad fires on the test pin.
+    // Impl ties the test enable to 0: with the enable 0 and the test enable 1 gold clocks the
+    // register and impl does not, so `q` differs. No pin of the gate is a bad.
     let g = side("%2", "%1");
     let i = side("%6", "%1");
     let r = reached(&g, &i);
-    assert!(r.iter().any(|n| n.starts_with("inst:g0.TE")), "{r:?}");
-    assert!(!r.iter().any(|n| n.starts_with("inst:g0.EN")), "{r:?}");
+    assert_eq!(r, vec!["q".to_owned()]);
 }
 
 #[test]
@@ -115,8 +116,52 @@ fn enable_changed_differs() {
     let g = side("%2", "%1");
     let i = side("%2", "%7");
     let r = reached(&g, &i);
-    assert!(r.iter().any(|n| n.starts_with("inst:g0.EN")), "{r:?}");
-    assert!(r.contains(&"q".to_owned()), "{r:?}");
+    assert_eq!(r, vec!["q".to_owned()]);
+}
+
+/// A gate cell `ICGX` with a further input `X` that is neither the enable nor the test
+/// enable, and a top that wires `x` (a signal of the text) to it; the register behind the gate
+/// does not depend on `X` and has the asynchronous reset `rst`.
+fn side_x(x: &str) -> Model {
+    let pin = |n: &str, d: Dir| (n.to_owned(), d);
+    let lib = CellLib::from_cells(vec![CellInfo {
+        name: "ICGX".to_owned(),
+        pins: vec![
+            pin("CLK", Dir::In),
+            pin("EN", Dir::In),
+            pin("X", Dir::In),
+            pin("GCLK", Dir::Out),
+        ],
+        clock_gate: Some(GatePins {
+            clock: "CLK".to_owned(),
+            enable: "EN".to_owned(),
+            test: None,
+            out: "GCLK".to_owned(),
+        }),
+    }]);
+    let text = format!(
+        "sc.word 1\nlibrary \"ICGX\" {{\n  %0 = input \"CLK\" : i1\n  %1 = input \"EN\" : i1\n  \
+         %2 = input \"X\" : i1\n  %3 = output \"GCLK\" %0 : i1\n}}\n\
+         module \"top\" {{\n  %0 = input \"clk\" : i1\n  %1 = input \"en\" : i1\n  \
+         %2 = input \"a\" : i1\n  %3 = input \"d\" : i1\n  %8 = input \"rst\" : i1\n  \
+         %6 = const 0x0 : i1\n  %7 = not %2 : i1\n  \
+         %4 = inst \"ICGX\" \"g0\" (%0, %1, {x}) : i1\n  \
+         %5 = reg \"q\" %4, %3 rst async %8, %6 : i1\n  output \"q\" %5\n}}\n"
+    );
+    let ir = read_text(&text, "t.wir").unwrap().0;
+    to_model_with(&ir, "top", &lib)
+        .unwrap_or_else(|d| panic!("{d:?}"))
+        .model()
+        .clone()
+}
+
+#[test]
+fn a_further_gate_pin_wired_differently_differs() {
+    // The gate keeps its cell instance for `X`, so the pin is compared: `!a` against `a`.
+    assert_eq!(reached(&side_x("%2"), &side_x("%2")), Vec::<String>::new());
+    let r = reached(&side_x("%2"), &side_x("%7"));
+    assert!(r.iter().any(|n| n.starts_with("inst:g0.X")), "{r:?}");
+    assert!(!r.contains(&"q".to_owned()), "{r:?}");
 }
 
 // ---- gold from RTL, impl from the Word IR, the sky130 clock gate ----
@@ -186,10 +231,52 @@ mod rtl_gold {
         assert_eq!(r, Vec::<String>::new());
     }
 
+    /// `cells_gate_reg.sv` from the RTL mapper, and the same design in the Word IR with `en`
+    /// on the `GATE` pin.
+    fn gold_reg(lib: &CellLib) -> Model {
+        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../sc-equiv-rtl/tests/ast/cells_gate_reg.json");
+        let (ast, _) = sc_equiv::rtl::json::read(&std::fs::read(p).unwrap()).unwrap();
+        sc_equiv::rtl::map::map(&ast, "cells_gate_reg", Some(lib), &Rules::exact())
+            .unwrap_or_else(|d| panic!("{d:?}"))
+    }
+
+    fn imp_reg(lib: &CellLib, en: &str) -> Model {
+        let text = format!(
+            "sc.word 1\nlibrary \"sky130_fd_sc_hd__dlclkp_1\" {{\n  %0 = input \"CLK\" : i1\n  \
+             %1 = input \"GATE\" : i1\n  %2 = output \"GCLK\" %0 : i1\n}}\n\
+             module \"top\" {{\n  %0 = input \"clk\" : i1\n  %8 = input \"rst\" : i1\n  \
+             %1 = input \"en\" : i1\n  %2 = input \"d\" : i1\n  %6 = const 0x0 : i1\n  \
+             %7 = not %1 : i1\n  \
+             %4 = inst \"sky130_fd_sc_hd__dlclkp_1\" \"g0\" (%0, {en}) : i1\n  \
+             %5 = reg \"q\" %4, %2 rst async %8, %6 : i1\n  output \"q\" %5\n}}\n"
+        );
+        let ir = read_text(&text, "t.wir").unwrap().0;
+        to_model_with(&ir, "top", lib)
+            .unwrap_or_else(|d| panic!("{d:?}"))
+            .model()
+            .clone()
+    }
+
+    /// The RTL mapper's gate path: the gate clocks `q`, so the right enable passes and the
+    /// inverted one makes `q` differ; no pin of the gate is a bad.
     #[test]
-    fn sky130_gate_changed_enable_differs() {
+    fn sky130_gate_rtl_clocking_a_register_compares_the_enable() {
+        let lib = sky130();
+        assert_eq!(
+            reached(&gold_reg(&lib), &imp_reg(&lib, "%1")),
+            Vec::<String>::new()
+        );
+        let r = reached(&gold_reg(&lib), &imp_reg(&lib, "%7"));
+        assert_eq!(r, vec!["q".to_owned()]);
+    }
+
+    /// The gated clock of `cells_gate.sv` clocks nothing, so the enable reaches no output
+    /// and a changed enable is no difference; the gate leaves no cell pin to compare.
+    #[test]
+    fn sky130_gate_that_clocks_nothing_is_not_compared() {
         let lib = sky130();
         let r = reached(&gold(&lib), &imp(&lib, "%7"));
-        assert!(r.iter().any(|n| n.starts_with("inst:g0.GATE")), "{r:?}");
+        assert_eq!(r, Vec::<String>::new());
     }
 }

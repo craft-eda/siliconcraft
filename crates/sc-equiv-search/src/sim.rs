@@ -195,25 +195,86 @@ pub(crate) fn sample(aig: &Aig, rounds: u32, steps: u32, seed: u64, mut sink: im
     }
 }
 
+/// Which nodes the simulation candidates relate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SimScope {
+    /// Latches only: a latch equal to, opposite to another latch, or constant.
+    Latches,
+    /// Latches and the AND gates in the transitive fan-in of a latch next state or a bad: the
+    /// signal correspondence of van Eijk \[@vaneijk00\] and of `scorr` \[@mishchenko08\],
+    /// where the internal equivalences carry the induction of the register ones.
+    #[default]
+    Cones,
+    /// Latches and every AND gate.
+    Nodes,
+}
+
+/// The variables in the transitive fan-in of the latch next states and the bads, by variable.
+/// The gates come after their inputs in variable order, so one backward pass marks them.
+/// `O(size)`.
+fn cone_marks(aig: &Aig) -> Vec<bool> {
+    let n = aig.num_vars() as usize + 1;
+    let mut mark = vec![false; n];
+    for l in aig.latches() {
+        mark[l.next.var() as usize] = true;
+    }
+    for (_, b) in aig.bads() {
+        mark[b.var() as usize] = true;
+    }
+    for v in (1..n).rev() {
+        if mark[v]
+            && let Some(Node::And(a, b)) = aig.node(v as u32)
+        {
+            mark[a.var() as usize] = true;
+            mark[b.var() as usize] = true;
+        }
+    }
+    mark
+}
+
+/// [`candidates`] for the nodes of `scope` only.
+#[must_use]
+pub fn candidates_in(
+    aig: &Aig,
+    rails: &RailMap,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+    scope: SimScope,
+) -> Vec<Candidate> {
+    search(aig, rails, rounds, steps, seed, scope)
+}
+
 /// Candidate lemmas from `rounds` runs of `steps` steps each (64 lanes per step), for the
-/// latches and gates of `aig`. A gold value literal with an x rail in `rails` is compared only
+/// latches and gates of `aig` ([`SimScope::Nodes`]). A gold value literal with an x rail in `rails` is compared only
 /// where its x literal is 0. Deterministic in `seed`; empty when `rounds` is 0 or `steps` is
 /// less than 2.
 ///
 /// Each class of nodes with equal signatures gives one pair per member with the class leader
 /// (the lowest variable): linear, never all pairs.
 #[must_use]
-#[allow(
-    clippy::too_many_lines,
-    clippy::needless_range_loop,
-    reason = "passes over the same per-variable tables"
-)]
 pub fn candidates(
     aig: &Aig,
     rails: &RailMap,
     rounds: u32,
     steps: u32,
     seed: u64,
+) -> Vec<Candidate> {
+    search(aig, rails, rounds, steps, seed, SimScope::Nodes)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    clippy::needless_range_loop,
+    reason = "passes over the same per-variable tables"
+)]
+fn search(
+    aig: &Aig,
+    rails: &RailMap,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+    scope: SimScope,
 ) -> Vec<Candidate> {
     if rounds == 0 || steps < 2 {
         return Vec::new();
@@ -222,7 +283,20 @@ pub fn candidates(
     let x_of: Vec<Option<Lit>> = (0..n)
         .map(|v| rails.get(Lit::new(v as u32, false)))
         .collect();
-    let in_scope = |v: usize| matches!(aig.node(v as u32), Some(Node::Latch(_) | Node::And(..)));
+    let cone = if scope == SimScope::Cones {
+        cone_marks(aig)
+    } else {
+        Vec::new()
+    };
+    let in_scope = |v: usize| match aig.node(v as u32) {
+        Some(Node::Latch(_)) => true,
+        Some(Node::And(..)) => match scope {
+            SimScope::Latches => false,
+            SimScope::Cones => cone[v],
+            SimScope::Nodes => true,
+        },
+        _ => false,
+    };
 
     // Pass 1: signatures of the nodes without x lanes.
     let mut hash = vec![0u64; n];
@@ -447,6 +521,79 @@ mod tests {
         // The bits of one counter are not equal to each other.
         assert!(!has(&c, qa[0], qa[1]));
         assert!(!has(&c, qa[1], qa[2]));
+    }
+
+    #[test]
+    fn the_latch_scope_relates_latches_only() {
+        let mut b = Aig::builder();
+        let en = b.input("en");
+        let qa = counter(&mut b, en, "a", false);
+        let qb = counter(&mut b, en, "b", true);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let is_latch = |l: Lit| matches!(aig.node(l.var()), Some(Node::Latch(_)));
+        let lits = |c: &Candidate| match *c {
+            Candidate::Equal(a, b) | Candidate::Inverse(a, b) => vec![a, b],
+            Candidate::Const(a, _) => vec![a],
+        };
+        let all = candidates_in(&aig, &RailMap::new(), 2, 8, 5, SimScope::Nodes);
+        let latches = candidates_in(&aig, &RailMap::new(), 2, 8, 5, SimScope::Latches);
+        assert_eq!(all, candidates(&aig, &RailMap::new(), 2, 8, 5));
+        // The counters have equal gates too, which only the node scope relates.
+        assert!(
+            all.iter().any(|c| !lits(c).into_iter().all(is_latch)),
+            "{all:?}"
+        );
+        assert!(
+            latches.iter().all(|c| lits(c).into_iter().all(is_latch)),
+            "{latches:?}"
+        );
+        for i in 0..3 {
+            assert!(has(&latches, qa[i], qb[i]), "bit {i}: {latches:?}");
+        }
+        assert_eq!(
+            latches,
+            all.iter()
+                .copied()
+                .filter(|c| lits(c).into_iter().all(is_latch))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_cone_scope_leaves_out_gates_no_next_state_or_bad_reads() {
+        // `i & j` built twice (`i & !(i & !j)` is the second) feeds the next state of two
+        // latches; `i & !j` built twice (`i & !(i & j)`) feeds nothing. The cone scope relates
+        // the first pair, not the second.
+        let mut b = Aig::builder();
+        let (i, j) = (b.input("i"), b.input("j"));
+        let g1 = b.and(i, j);
+        let d1 = b.and(i, !j);
+        let g2 = b.and(i, !d1);
+        let d2 = b.and(i, !g1);
+        let la = b.latch("a", Init::Zero);
+        let lb = b.latch("b", Init::Zero);
+        b.set_next(la, g1);
+        b.set_next(lb, g2);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let lits = |c: &Candidate| match *c {
+            Candidate::Equal(a, b) | Candidate::Inverse(a, b) => vec![a.var(), b.var()],
+            Candidate::Const(a, _) => vec![a.var()],
+        };
+        let touches = |cs: &[Candidate], v: u32| cs.iter().any(|c| lits(c).contains(&v));
+        let all = candidates_in(&aig, &RailMap::new(), 2, 8, 5, SimScope::Nodes);
+        let cones = candidates_in(&aig, &RailMap::new(), 2, 8, 5, SimScope::Cones);
+        assert!(touches(&all, d2.var()), "{all:?}");
+        assert!(!touches(&cones, d2.var()), "{cones:?}");
+        assert!(
+            cones
+                .iter()
+                .any(|c| lits(c) == [g1.var(), g2.var()] || lits(c) == [g2.var(), g1.var()]),
+            "{cones:?}"
+        );
+        let marks = cone_marks(&aig);
+        assert!(marks[g1.var() as usize] && marks[g2.var() as usize]);
+        // `d1` is read by `g2`, so it is in a cone; `d2` is read by nothing.
+        assert!(marks[d1.var() as usize] && !marks[d2.var() as usize]);
     }
 
     #[test]

@@ -32,8 +32,8 @@
 //!   (`EQV0336` to `EQV0338`) stops the run, reported once for the cell. A cell without a
 //!   function is an `InstTarget::Cell` black box with the pin directions of the Liberty
 //!   library; pins the netlist leaves unconnected are not bound. An integrated clock gate
-//!   cell becomes a `ClockGate` and a cell instance of the other pins
-//!   ([`CellLib::split_gate`]).
+//!   cell becomes a `ClockGate`, and a cell instance of the other pins only when one of them is
+//!   neither the enable nor the test enable ([`CellLib::split_gate`], `GateSplit::keeps_instance`).
 //!
 //! # Cost
 //!
@@ -1176,11 +1176,13 @@ impl<'a> Cx<'_, 'a, '_> {
                         te,
                         gclk: g.gclk,
                     });
-                    self.insts.push(Inst {
-                        name,
-                        target: entry.target.clone(),
-                        conns: g.rest,
-                    });
+                    if g.keeps_instance() {
+                        self.insts.push(Inst {
+                            name,
+                            target: entry.target.clone(),
+                            conns: g.rest,
+                        });
+                    }
                 }
                 Err(why) => self.err(EQV0412, format!("{what}: {why}")),
             }

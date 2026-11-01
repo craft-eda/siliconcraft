@@ -116,13 +116,9 @@ fn word_clock_gate_cell_becomes_enable() {
     assert_eq!((g.clk, g.en, g.te), (port("clk"), port("en"), port("te")));
     // The register is clocked by the gated clock.
     assert_eq!(t.regs[0].clk, g.gclk);
-    // The instance keeps its name and the enable pins; the clock and the output are the gate's.
-    assert_eq!(t.insts.len(), 1);
-    assert_eq!(t.insts[0].name, "g0");
-    assert_eq!(
-        dirs(t),
-        vec![("EN".to_owned(), Dir::In), ("TE".to_owned(), Dir::In)]
-    );
+    // No output pin is left besides the gated clock, so no cell instance stays: the gate node
+    // is the whole cell.
+    assert!(t.insts.is_empty(), "{:?}", t.insts);
 }
 
 #[test]
@@ -142,7 +138,7 @@ fn word_clock_gate_without_test_pin_ties_te_to_zero() {
         matches!(&konst.op, sc_equiv_model::ir::Op::Const(b) if b.bits().iter().all(|x| *x == sc_equiv_model::ir::Bit4::Zero)),
         "{konst:?}"
     );
-    assert_eq!(dirs(t), vec![("GATE".to_owned(), Dir::In)]);
+    assert!(t.insts.is_empty(), "{:?}", t.insts);
 }
 
 #[test]

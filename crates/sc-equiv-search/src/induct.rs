@@ -17,6 +17,12 @@
 //!   state a real step. If one of them fails (`first` is not a reset marker), nothing is
 //!   proved.
 //!
+//! Each step round also simulates 64 states around frame 0 of the solver model (the model's
+//! own and 63 with random inputs, half of them with a few latches flipped); a state in which
+//! every live item holds is a counterexample to induction too, so every live item that one of
+//! its successors violates is dropped (`lanes_drop`). The fixed point is the same; the
+//! rounds are fewer.
+//!
 //! Base case: every item holds in the reset state (frame 0 from the reset values; a free
 //! latch is free). Step case: all surviving items at frame 0 (from free latches) imply each
 //! item at frame 1. The reset step is excused by `first`, so a lemma that is false only
@@ -28,7 +34,8 @@
 //! because a round that finds a model drops every item the model violates, at least one. A
 //! round costs one solver call, `O(n)` to pass one assumption per item, `O(V)` to copy the
 //! model out of the solver and `O(n)` to evaluate the items on it, plus the scan of the
-//! assumptions for the unsatisfiable core. The worst case (one drop per round) is
+//! assumptions for the unsatisfiable core, plus two passes over the AIG and the items for the
+//! lanes. The worst case (one drop per round) is
 //! `O(n * (n + V))` besides the solver; there is no all-pairs comparison and no
 //! re-encoding. Proofs are read off the surviving items: `O(n)`.
 //!
@@ -48,6 +55,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit as SLit, Model, SatResult, SatSolver};
@@ -67,8 +75,58 @@ pub struct Induction {
     pub proves: Vec<u32>,
     /// The number of step-case solver calls.
     pub rounds: u32,
+    /// The items dropped by the solver models and by the lanes around them.
+    pub drops: Drops,
     /// Why the loop stopped without a fixed point, if it did.
     pub stopped: Option<SearchStop>,
+    /// One entry per step round, in order.
+    pub log: Vec<RoundLog>,
+}
+
+/// The items a search dropped, by what refuted them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Drops {
+    /// Violated by a solver model.
+    pub by_model: u64,
+    /// Violated by a successor of a lane around a model (`lanes_drop`).
+    pub by_lanes: u64,
+}
+
+/// What one step round did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RoundLog {
+    /// The live items at the start of the round.
+    pub live: u64,
+    /// The solver calls of the round.
+    pub calls: u64,
+    /// The calls that gave a counterexample.
+    pub sat: u64,
+    /// The calls that ran out of their conflict budget; each drops its item.
+    pub exhausted: u64,
+    /// The items the round dropped.
+    pub dropped: u64,
+    /// The conflicts of the round's calls.
+    pub conflicts: u64,
+    /// The wall time of the round in milliseconds (a measurement, not part of the result).
+    pub ms: u64,
+}
+
+/// How the step case looks for a counterexample to induction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StepCheck {
+    /// One call per round for a violation of any live item, under the conflict budget of the
+    /// search; a call that runs out stops the search.
+    Any,
+    /// One call per live item per round, each with this conflict budget, on one solver with
+    /// the live items assumed at frame 0, as the signal correspondence of `scorr`
+    /// \[@mishchenko08\]. A call that runs out drops its item: dropping only weakens the set,
+    /// and the round that drops nothing has checked every survivor against the final set.
+    Each {
+        /// The conflicts of one call.
+        conflicts: u64,
+        /// Whether each counterexample also drops what its lanes refute (`lanes_drop`).
+        lanes: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +332,30 @@ impl Run {
     }
 }
 
+impl Run {
+    /// A call with the conflict budget of `check`: the search's for [`StepCheck::Any`], where
+    /// running out stops the search; the call's own for [`StepCheck::Each`], where running out
+    /// is the answer [`SatResult::Exhausted`].
+    fn solve_within(
+        &self,
+        s: &mut BatSolver,
+        assume: &[SLit],
+        check: StepCheck,
+    ) -> Result<SatResult, SearchStop> {
+        let StepCheck::Each { conflicts, .. } = check else {
+            return self.solve(s, assume);
+        };
+        if self.timed_out.load(Ordering::SeqCst) || self.start.elapsed() >= self.budget.time {
+            return Err(SearchStop::Time);
+        }
+        match s.solve(assume, Budget::conflicts(conflicts), &self.job) {
+            Ok(r) => Ok(r),
+            Err(_) if self.timed_out.load(Ordering::SeqCst) => Err(SearchStop::Time),
+            Err(_) => Err(SearchStop::Cancelled),
+        }
+    }
+}
+
 impl Drop for Run {
     fn drop(&mut self) {
         drop(self.stop.take());
@@ -298,14 +380,93 @@ pub fn induct(
     candidates: Vec<Candidate>,
     budget: &SearchBudget,
 ) -> Induction {
+    induct_with(aig, rails, first, candidates, budget, StepCheck::Any)
+}
+
+/// The two loops of [`induct_staged`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Staged {
+    /// The loop over the paired candidates alone, when there were two loops.
+    pub paired: Option<Induction>,
+    /// The loop whose lemmas and proofs count.
+    pub last: Induction,
+}
+
+/// [`induct_with`] in two loops: the pairs of names and registers alone to their fixed point
+/// first, then their lemmas with the simulation candidates (repeats of a lemma dropped). A
+/// simulation candidate equal to a pair that the first loop dropped joins the second loop
+/// again, because a pair may be inductive only together with simulation candidates; if the
+/// first loop stops on its budget, every pair joins the second. The second loop takes the time
+/// left of `budget`. One loop when either list is empty.
+#[must_use]
+pub fn induct_staged(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    paired: Vec<Candidate>,
+    simulated: Vec<Candidate>,
+    budget: &SearchBudget,
+    check: StepCheck,
+) -> Staged {
+    let merge = |mut seeds: Vec<Candidate>, more: Vec<Candidate>| {
+        let mut seen: std::collections::HashSet<Candidate> = seeds.iter().copied().collect();
+        seeds.extend(more.into_iter().filter(|c| seen.insert(*c)));
+        seeds
+    };
+    if paired.is_empty() || simulated.is_empty() {
+        let all = merge(paired, simulated);
+        return Staged {
+            paired: None,
+            last: induct_with(aig, rails, first, all, budget, check),
+        };
+    }
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wall time only splits the budget; the certificate decides"
+    )]
+    let started = Instant::now();
+    let one = induct_with(aig, rails, first, paired.clone(), budget, check);
+    let seeds = if one.stopped.is_some() {
+        paired
+    } else {
+        one.lemmas.clone()
+    };
+    let rest = SearchBudget {
+        time: budget.time.saturating_sub(started.elapsed()),
+        ..*budget
+    };
+    let last = induct_with(aig, rails, first, merge(seeds, simulated), &rest, check);
+    Staged {
+        paired: Some(one),
+        last,
+    }
+}
+
+/// [`induct`] with the step case of `check`. With [`StepCheck::Each`] the result is an
+/// inductive subset, not always the largest: an item whose call runs out is dropped.
+#[must_use]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the public interface takes the candidate list by value"
+)]
+pub fn induct_with(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    candidates: Vec<Candidate>,
+    budget: &SearchBudget,
+    check: StepCheck,
+) -> Induction {
     let run = Run::new(*budget);
     let mut out = Induction {
         lemmas: Vec::new(),
         proves: Vec::new(),
         rounds: 0,
+        drops: Drops::default(),
         stopped: None,
+        log: Vec::new(),
     };
-    match fixed_point(aig, rails, first, &candidates, &run, &mut out.rounds) {
+    match fixed_point(aig, rails, first, &candidates, &run, check, &mut out) {
         Ok((lemmas, proves)) => {
             out.lemmas = lemmas.into_iter().map(|i| candidates[i]).collect();
             out.proves = proves;
@@ -315,13 +476,18 @@ pub fn induct(
     out
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the base case, the step encoding and the loop share their tables"
+)]
 fn fixed_point(
     aig: &Aig,
     rails: &RailMap,
     first: Lit,
     cands: &[Candidate],
     run: &Run,
-    rounds: &mut u32,
+    check: StepCheck,
+    out: &mut Induction,
 ) -> Result<(Vec<usize>, Vec<u32>), SearchStop> {
     let items = items(aig, rails, first, cands);
     let n = items.len();
@@ -332,8 +498,9 @@ fn fixed_point(
     for (i, item) in items.iter().enumerate() {
         let enc = encode(&mut base, 0, item);
         let v = enc.violation(base.solver_mut());
-        if let SatResult::Sat(_) = run.solve(base.solver_mut(), &[v])? {
-            alive[i] = false;
+        match run.solve_within(base.solver_mut(), &[v], check)? {
+            SatResult::Unsat(_) => {}
+            SatResult::Sat(_) | SatResult::Exhausted => alive[i] = false,
         }
     }
 
@@ -355,38 +522,103 @@ fn fixed_point(
         next.push(e1);
         ws.push(w);
     }
+    // The state and inputs of frame 0, read from each model for the lane simulation.
+    let latch0: Vec<SLit> = aig
+        .latches()
+        .iter()
+        .map(|l| step.lit(0, Lit::new(l.var, false)))
+        .collect();
+    let input0: Vec<SLit> = aig
+        .inputs()
+        .map(|(_, v)| step.lit(0, Lit::new(v, false)))
+        .collect();
     let any = SLit::pos(step.solver_mut().new_var());
     let mut clause = vec![!any];
     clause.extend(&ws);
     step.solver_mut().add_clause(&clause);
 
-    let assumptions = |alive: &[bool]| -> Vec<SLit> {
-        acts.iter()
-            .zip(alive)
-            .map(|(&a, &live)| if live { a } else { !a })
-            .collect()
+    let mut assume: Vec<SLit> = acts
+        .iter()
+        .zip(&alive)
+        .map(|(&a, &live)| if live { a } else { !a })
+        .collect();
+    let lanes = Lanes {
+        on: !matches!(check, StepCheck::Each { lanes: false, .. }),
+        aig,
+        items: &items,
+        latch0: &latch0,
+        input0: &input0,
     };
     while alive.iter().any(|&a| a) {
-        if *rounds >= run.budget.rounds {
+        if out.rounds >= run.budget.rounds {
             return Err(SearchStop::Rounds);
         }
-        *rounds += 1;
-        let mut assume = assumptions(&alive);
-        assume.push(any);
-        let SatResult::Sat(model) = run.solve(step.solver_mut(), &assume)? else {
-            break;
+        out.rounds += 1;
+        let round = u64::from(out.rounds);
+        let started = run.start.elapsed();
+        let conflicts0 = step.solver_mut().stats().conflicts;
+        let mut log = RoundLog {
+            live: alive.iter().filter(|&&a| a).count() as u64,
+            ..RoundLog::default()
         };
-        let mut dropped = false;
-        for (live, enc) in alive.iter_mut().zip(&next) {
-            if *live && enc.violated(&model) {
-                *live = false;
-                dropped = true;
+        match check {
+            StepCheck::Any => {
+                assume.push(any);
+                let res = run.solve(step.solver_mut(), &assume);
+                assume.pop();
+                log.calls = 1;
+                let SatResult::Sat(model) = res? else {
+                    out.log.push(log);
+                    break;
+                };
+                log.sat = 1;
+                let d = lanes.refute(&model, &next, &mut alive, &mut assume, &acts, round, out);
+                assert!(
+                    d > 0,
+                    "the model satisfies some w, which implies a violated live item"
+                );
+                log.dropped = d;
+            }
+            StepCheck::Each { .. } => {
+                for i in 0..n {
+                    if !alive[i] {
+                        continue;
+                    }
+                    assume.push(ws[i]);
+                    let res = run.solve_within(step.solver_mut(), &assume, check);
+                    assume.pop();
+                    log.calls += 1;
+                    match res? {
+                        SatResult::Unsat(_) => {}
+                        SatResult::Sat(model) => {
+                            log.sat += 1;
+                            log.dropped += lanes.refute(
+                                &model,
+                                &next,
+                                &mut alive,
+                                &mut assume,
+                                &acts,
+                                round,
+                                out,
+                            );
+                        }
+                        SatResult::Exhausted => {
+                            log.exhausted += 1;
+                            log.dropped += 1;
+                            alive[i] = false;
+                            assume[i] = !acts[i];
+                        }
+                    }
+                }
             }
         }
-        assert!(
-            dropped,
-            "the model satisfies some w, which implies a violated live item"
-        );
+        log.conflicts = step.solver_mut().stats().conflicts - conflicts0;
+        log.ms = u64::try_from(run.start.elapsed().saturating_sub(started).as_millis())
+            .unwrap_or(u64::MAX);
+        out.log.push(log);
+        if log.dropped == 0 {
+            break;
+        }
     }
 
     let pinned_fail = items
@@ -417,6 +649,141 @@ fn fixed_point(
     Ok((lemmas, proves))
 }
 
+/// What a counterexample to induction needs to drop the items it refutes.
+struct Lanes<'a> {
+    /// Whether the lanes run at all; off, only the model refutes.
+    on: bool,
+    aig: &'a Aig,
+    items: &'a [Item],
+    latch0: &'a [SLit],
+    input0: &'a [SLit],
+}
+
+impl Lanes<'_> {
+    /// Drops every live item that `model` violates at frame 1, and every live item that the
+    /// lanes around it refute (`lanes_drop`); keeps `assume` in step. Returns the number
+    /// dropped.
+    #[allow(clippy::too_many_arguments, reason = "the loop state")]
+    fn refute(
+        &self,
+        model: &Model,
+        next: &[Enc],
+        alive: &mut [bool],
+        assume: &mut [SLit],
+        acts: &[SLit],
+        round: u64,
+        out: &mut Induction,
+    ) -> u64 {
+        let before: Vec<bool> = alive.to_vec();
+        let mut by_model = 0u64;
+        for (live, enc) in alive.iter_mut().zip(next) {
+            if *live && enc.violated(model) {
+                *live = false;
+                by_model += 1;
+            }
+        }
+        out.drops.by_model += by_model;
+        let state: Vec<bool> = self.latch0.iter().map(|&l| model.lit_value(l)).collect();
+        let frame0_in: Vec<bool> = self.input0.iter().map(|&l| model.lit_value(l)).collect();
+        let by_lanes = if self.on {
+            lanes_drop(self.aig, self.items, alive, &state, &frame0_in, round)
+        } else {
+            0
+        };
+        out.drops.by_lanes += by_lanes;
+        for (k, (&was, &now)) in before.iter().zip(alive.iter()).enumerate() {
+            if was && !now {
+                assume[k] = !acts[k];
+            }
+        }
+        by_model + by_lanes
+    }
+}
+
+/// The value words of all variables in one step, 64 lanes: `inputs` and `state` per input and
+/// latch. `O(size)`.
+fn eval_words(aig: &Aig, inputs: &[u64], state: &[u64]) -> Vec<u64> {
+    let n = aig.num_vars() as usize + 1;
+    let mut vals = vec![0u64; n];
+    for v in 1..n {
+        vals[v] = match aig.node(u32::try_from(v).unwrap_or(u32::MAX)) {
+            Some(Node::Input(i)) => inputs.get(i).copied().unwrap_or(0),
+            Some(Node::Latch(id)) => state.get(id.index()).copied().unwrap_or(0),
+            Some(Node::And(a, b)) => word(&vals, a) & word(&vals, b),
+            None => 0,
+        };
+    }
+    vals
+}
+
+fn word(vals: &[u64], l: Lit) -> u64 {
+    vals[l.var() as usize] ^ if l.is_negated() { !0 } else { 0 }
+}
+
+/// The lanes in which `item` holds.
+fn holds(item: &Item, vals: &[u64]) -> u64 {
+    let excused = item.excuse.iter().fold(0, |acc, &e| acc | word(vals, e));
+    let rel = match item.rel {
+        Rel::Equal(a, b) => !(word(vals, a) ^ word(vals, b)),
+        Rel::Inverse(a, b) => word(vals, a) ^ word(vals, b),
+        Rel::Holds(a) => word(vals, a),
+    };
+    excused | rel
+}
+
+/// Simulates 64 states around the frame 0 of a solver model (`state`, `inputs`): lane 0 is the
+/// model's state and inputs, the other lanes take random inputs and, in half of them, a few
+/// latches flipped. A lane counts only if every live item holds in it at frame 0, which makes
+/// its successor a counterexample to induction like the model's; every live item that a
+/// successor (frame 1, random inputs) violates is dropped. This is the rule of the solver round
+/// applied to more states, so the fixed point does not change; it only takes fewer rounds.
+/// Returns the number dropped. Two passes over the AIG and two over the items.
+fn lanes_drop(
+    aig: &Aig,
+    items: &[Item],
+    alive: &mut [bool],
+    state: &[bool],
+    inputs: &[bool],
+    round: u64,
+) -> u64 {
+    let ni = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+    let nl = u32::try_from(state.len()).unwrap_or(u32::MAX);
+    let seed =
+        sc_kernel::Rng::new(round, "equiv-search.induct", sc_kernel::TaskKey(round)).next_u64();
+    let r = sc_check::patterns::patterns(seed, ni.saturating_mul(2).saturating_add(nl), 6);
+    let in0: Vec<u64> = (0..ni)
+        .map(|i| (r.row(i)[0] & !1) | u64::from(inputs[i as usize]))
+        .collect();
+    let st0: Vec<u64> = (0..nl)
+        .map(|k| {
+            let w = r.row(2 * ni + k);
+            let flip = w.iter().fold(!0u64, |a, &x| a & x) & 0xFFFF_FFFF_0000_0000;
+            (if state[k as usize] { !0 } else { 0 }) ^ flip
+        })
+        .collect();
+    let v0 = eval_words(aig, &in0, &st0);
+    let mut valid = !0u64;
+    for (item, &live) in items.iter().zip(alive.iter()) {
+        if live {
+            valid &= holds(item, &v0);
+        }
+    }
+    if valid == 0 {
+        return 0;
+    }
+    let st1: Vec<u64> = aig.latches().iter().map(|l| word(&v0, l.next)).collect();
+    let in1: Vec<u64> = (0..ni).map(|i| r.row(ni + i)[0]).collect();
+    let v1 = eval_words(aig, &in1, &st1);
+    let mut dropped = 0;
+    for (item, live) in items.iter().zip(alive.iter_mut()) {
+        if *live && !holds(item, &v1) & valid != 0 {
+            *live = false;
+            dropped += 1;
+        }
+    }
+    dropped
+}
+
 #[cfg(test)]
 #[allow(
     clippy::many_single_char_names,
@@ -439,6 +806,57 @@ mod tests {
             time: Duration::from_secs(60),
             rounds: 1000,
         }
+    }
+
+    /// Latches `a` (next `b`), `b` (holds) and `c` (next an input), all starting at 0, and the
+    /// candidates that each is 0.
+    fn lanes_design() -> (Aig, Vec<Candidate>) {
+        let mut b = Aig::builder();
+        let i = b.input("i");
+        let a = b.latch("a", Init::Zero);
+        let bb = b.latch("b", Init::Zero);
+        let c = b.latch("c", Init::Zero);
+        let (la, lb, lc) = (b.latch_lit(a), b.latch_lit(bb), b.latch_lit(c));
+        b.set_next(a, lb);
+        b.set_next(bb, lb);
+        b.set_next(c, i);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let cands = vec![
+            Candidate::Const(la, false),
+            Candidate::Const(lb, false),
+            Candidate::Const(lc, false),
+        ];
+        (aig, cands)
+    }
+
+    #[test]
+    fn the_lanes_drop_only_what_a_successor_of_a_valid_state_violates() {
+        let (aig, cands) = lanes_design();
+        let its = items(&aig, &RailMap::new(), Lit::FALSE, &cands);
+        let cand = |k: usize| its.iter().position(|it| it.kind == Kind::Cand(k)).unwrap();
+        // From a = b = c = 0 a successor sets c (random input) and nothing else.
+        let mut alive = vec![true; its.len()];
+        let n = lanes_drop(&aig, &its, &mut alive, &[false, false, false], &[false], 1);
+        assert_eq!(n, 1);
+        assert_eq!(
+            (alive[cand(0)], alive[cand(1)], alive[cand(2)]),
+            (true, true, false)
+        );
+        // From b = 1 the successor sets a, but the state violates `b == 0`, a live item, so
+        // it is no counterexample to induction and nothing is dropped.
+        let mut alive = vec![true; its.len()];
+        let n = lanes_drop(&aig, &its, &mut alive, &[false, true, false], &[false], 1);
+        assert_eq!(n, 0);
+        assert!(alive.iter().all(|&a| a));
+    }
+
+    #[test]
+    fn the_lanes_keep_the_fixed_point() {
+        let (aig, cands) = lanes_design();
+        let r = induct(&aig, &RailMap::new(), Lit::FALSE, cands.clone(), &budget());
+        assert_eq!(r.stopped, None);
+        assert_eq!(r.lemmas, cands[..2].to_vec());
+        assert_eq!(r.drops.by_model + r.drops.by_lanes, 1);
     }
 
     fn wit(aig: &Aig, r: &Induction, rails: &RailMap, first: Lit) -> Aig {
@@ -984,5 +1402,181 @@ mod tests {
         };
         let r = induct(&d.aig, &RailMap::new(), d.first, c, &conf);
         assert_eq!(r.stopped, Some(SearchStop::Conflicts));
+    }
+
+    const EACH: StepCheck = StepCheck::Each {
+        conflicts: 10_000,
+        lanes: true,
+    };
+
+    #[test]
+    fn each_check_reaches_the_same_fixed_point() {
+        let d = two_counters(false, false);
+        let mut c = good(&d);
+        c.push(Candidate::Equal(d.lits[0], d.lits[3]));
+        c.push(Candidate::Const(d.lits[0], false));
+        c.push(Candidate::Inverse(d.lits[1], d.lits[3]));
+        let any = induct(&d.aig, &RailMap::new(), d.first, c.clone(), &budget());
+        let each = induct_with(&d.aig, &RailMap::new(), d.first, c, &budget(), EACH);
+        assert_eq!((&each.lemmas, &each.proves), (&any.lemmas, &any.proves));
+        assert_eq!(each.lemmas, good(&d));
+        assert!(is_inductive(&wit(&d.aig, &each, &RailMap::new(), d.first)));
+        // One call per live item in every round; the last round drops nothing.
+        for r in &each.log {
+            assert!(r.calls >= 1 && r.calls <= r.live, "{r:?}");
+        }
+        assert_eq!(each.log.last().map(|r| r.dropped), Some(0));
+    }
+
+    #[test]
+    fn each_check_drops_what_a_later_drop_breaks() {
+        // u' = w, w' = i, both 0 at reset. `u == 0` comes first and passes while `w == 0` is
+        // still assumed; `w == 0` then goes in the same round. With the lanes off, only the
+        // next round, without `w == 0`, can drop `u == 0`; a loop that ended after the round
+        // with drops would keep it.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let i = b.input("i");
+        let u = b.latch("u", Init::Zero);
+        let w = b.latch("w", Init::Zero);
+        let (ul, wl) = (b.latch_lit(u), b.latch_lit(w));
+        b.set_next(u, wl);
+        b.set_next(w, i);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let c = vec![Candidate::Const(ul, false), Candidate::Const(wl, false)];
+        let no_lanes = StepCheck::Each {
+            conflicts: 10_000,
+            lanes: false,
+        };
+        let r = induct_with(&aig, &RailMap::new(), first, c, &budget(), no_lanes);
+        assert_eq!(r.lemmas, Vec::new());
+        assert_eq!(r.stopped, None);
+        assert!(r.log.len() >= 3, "{:?} {:?}", r.log, r.drops);
+        assert_eq!(r.drops.by_lanes, 0);
+        assert!(is_inductive(&wit(&aig, &r, &RailMap::new(), first)));
+    }
+
+    #[test]
+    fn each_check_drops_an_item_whose_call_runs_out() {
+        // a * b == b * a on held 8-bit registers: true and inductive, but no call settles a
+        // multiplier miter in one conflict, so the items go and the rest is still inductive.
+        const N: usize = 8;
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let mut reg = |name: &str| -> Vec<Lit> {
+            (0..N)
+                .map(|i| {
+                    let id = b.latch(format!("{name}{i}"), Init::Zero);
+                    let l = b.latch_lit(id);
+                    b.set_next(id, l);
+                    l
+                })
+                .collect()
+        };
+        let (x, y) = (reg("a"), reg("b"));
+        let p = multiply(&mut b, &x, &y);
+        let q = multiply(&mut b, &y, &x);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let c: Vec<Candidate> = (N..2 * N).map(|k| Candidate::Equal(p[k], q[k])).collect();
+        let tight = induct_with(
+            &aig,
+            &RailMap::new(),
+            first,
+            c.clone(),
+            &budget(),
+            StepCheck::Each {
+                conflicts: 1,
+                lanes: true,
+            },
+        );
+        assert_eq!(tight.stopped, None);
+        assert!(
+            tight.log.iter().map(|r| r.exhausted).sum::<u64>() > 0,
+            "{:?}",
+            tight.log
+        );
+        assert!(tight.lemmas.len() < c.len());
+        assert!(is_inductive(&wit(&aig, &tight, &RailMap::new(), first)));
+    }
+
+    /// Gold `a` and impl `c` (`a' = a ^ p`, `c' = c ^ r`) with the bad `j & (a != c)`, and `p`,
+    /// `r` that both load the input `i`. `a == c` is inductive only together with `p == r`.
+    fn staged_design() -> (Aig, Lit, Candidate, Candidate) {
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let i = b.input("i");
+        let ids: Vec<_> = ["a", "c", "p", "r"]
+            .iter()
+            .map(|n| b.latch(*n, Init::Zero))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        let na = xor1(&mut b, l[0], l[2]);
+        let nc = xor1(&mut b, l[1], l[3]);
+        b.set_next(ids[0], na);
+        b.set_next(ids[1], nc);
+        b.set_next(ids[2], i);
+        b.set_next(ids[3], i);
+        // The bad reads `a != c` only under an input, so it does not imply `a == c` itself.
+        let j = b.input("j");
+        let ne = xor1(&mut b, l[0], l[1]);
+        let bad = b.and(ne, j);
+        b.bad("a != c", bad);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        (
+            aig,
+            first,
+            Candidate::Equal(l[0], l[1]),
+            Candidate::Equal(l[2], l[3]),
+        )
+    }
+
+    #[test]
+    fn a_pair_dropped_alone_joins_the_second_loop_from_the_simulation() {
+        let (aig, first, ac, pr) = staged_design();
+        let r = induct_staged(
+            &aig,
+            &RailMap::new(),
+            first,
+            vec![ac],
+            vec![pr, ac],
+            &budget(),
+            EACH,
+        );
+        let one = r.paired.expect("two loops");
+        assert_eq!(one.lemmas, Vec::new(), "a == c alone is not inductive");
+        assert_eq!(r.last.stopped, None);
+        assert_eq!(r.last.proves, vec![0]);
+        assert!(r.last.lemmas.contains(&ac) && r.last.lemmas.contains(&pr));
+    }
+
+    #[test]
+    fn the_pairs_join_the_second_loop_when_the_first_stops() {
+        // One round: the first loop drops `a == c` and stops before it can end; the second
+        // loop needs one round that drops nothing.
+        let (aig, first, ac, pr) = staged_design();
+        let one_round = SearchBudget {
+            rounds: 1,
+            ..budget()
+        };
+        let r = induct_staged(
+            &aig,
+            &RailMap::new(),
+            first,
+            vec![ac],
+            vec![pr],
+            &one_round,
+            EACH,
+        );
+        assert_eq!(r.paired.map(|o| o.stopped), Some(Some(SearchStop::Rounds)));
+        assert_eq!(r.last.stopped, None);
+        assert_eq!(r.last.proves, vec![0]);
     }
 }

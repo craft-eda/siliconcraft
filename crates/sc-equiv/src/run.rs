@@ -26,7 +26,9 @@
 //! of the AIG to the unproved bads and one to the uncovered targets (`O(size)` each, not one per
 //! target, because the targets share an unrolling); sorting and de-duplicating the candidate
 //! lemmas, `O(n log n)`. The search crates are single threaded and deterministic, so the
-//! verdict does not depend on `Budget::jobs`; wall time only decides where a search stops.
+//! verdict does not depend on `Budget::jobs`; wall time only decides where a search stops. The
+//! induction of the proof takes at most `INDUCT_SHARE` (three fifths) of the time left and each
+//! bounded search at most `BMC_SHARE` (half), so the later searches always get time.
 //!
 //! # Determinism
 //!
@@ -48,11 +50,11 @@ use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
 use sc_equiv_search::SearchBudget;
 use sc_equiv_search::bmc::{BmcResult, covers};
-use sc_equiv_search::induct::induct;
+use sc_equiv_search::induct::{Induction, StepCheck, induct_staged, induct_with};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
-use sc_equiv_search::regpair::seed_candidates;
-use sc_equiv_search::sim::{Candidate, candidates};
+use sc_equiv_search::regpair::seeds;
+use sc_equiv_search::sim::{Candidate, SimScope, candidates_in};
 use sc_equiv_search::witness::witness;
 use sc_equiv_search::xrate::x_rate;
 
@@ -67,6 +69,22 @@ use crate::verdict::{
 
 /// The steps of each simulation round (candidate lemmas and the x rate).
 const SIM_STEPS: u32 = 16;
+
+/// The share of the time left that the induction of the proof may take: the bounded search for
+/// counterexamples and the covers keep the rest.
+const INDUCT_SHARE: (u32, u32) = (3, 5);
+
+/// The share of the time left that each bounded search may take (counterexamples, then the
+/// cover traces); the induction on the cover model takes what is left at its start.
+const BMC_SHARE: (u32, u32) = (1, 2);
+
+/// The whole time left.
+const ALL: (u32, u32) = (1, 1);
+
+/// The conflicts of one step call of the induction (`StepCheck::Each`) when the budget of the
+/// run sets none: a call that needs more drops its item, as the conflict limit of the
+/// signal correspondence in \[@mishchenko08\] does.
+const STEP_CONFLICTS: u64 = 1000;
 
 /// The inputs of one run in frontend mode.
 #[derive(Debug, Clone)]
@@ -102,6 +120,8 @@ pub struct FrontendJob {
     /// The most loop iterations one procedural block of the gold design unrolls; one more is
     /// `EQV0127`.
     pub unroll_cap: u32,
+    /// The nodes the simulation candidates relate: latches only (the default), or gates too.
+    pub sim_scope: SimScope,
 }
 
 /// The phases of a run, in the order they begin. A run opens `read` first and then, as far as
@@ -144,6 +164,8 @@ pub struct NetlistJob {
     /// The most loop iterations one procedural block of the gold design unrolls; one more is
     /// `EQV0127`.
     pub unroll_cap: u32,
+    /// The nodes the simulation candidates relate: latches only (the default), or gates too.
+    pub sim_scope: SimScope,
 }
 
 /// The implementation input of a run.
@@ -172,6 +194,7 @@ struct Params<'a> {
     x_rate_limit: (u64, u64),
     seed: u64,
     unroll_cap: u32,
+    sim_scope: SimScope,
 }
 
 impl<'a> Params<'a> {
@@ -192,6 +215,7 @@ impl<'a> Params<'a> {
             x_rate_limit: j.x_rate_limit,
             seed: j.seed,
             unroll_cap: j.unroll_cap,
+            sim_scope: j.sim_scope,
         }
     }
 
@@ -212,6 +236,7 @@ impl<'a> Params<'a> {
             x_rate_limit: j.x_rate_limit,
             seed: j.seed,
             unroll_cap: j.unroll_cap,
+            sim_scope: j.sim_scope,
         }
     }
 }
@@ -416,6 +441,15 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// The step check of the inductions: one call per item with the conflicts of the budget,
+    /// or [`STEP_CONFLICTS`].
+    fn step_check(&self) -> StepCheck {
+        StepCheck::Each {
+            conflicts: self.p.budget.conflicts.unwrap_or(STEP_CONFLICTS),
+            lanes: true,
+        }
+    }
+
     /// The time left of the run.
     fn remaining(&self) -> Duration {
         self.p
@@ -424,10 +458,18 @@ impl Ctx<'_> {
             .saturating_sub(Duration::from_millis(self.clock.ms()))
     }
 
-    fn search_budget(&self) -> SearchBudget {
+    /// The search budget of a phase: the share `num / den` of the time left, so a search that
+    /// runs out of time leaves time for the phases after it ([`INDUCT_SHARE`], [`BMC_SHARE`]).
+    /// The time is recorded in the counts as `budget-<phase>-ms`.
+    fn search_budget(&self, st: &mut State, phase: &str, (num, den): (u32, u32)) -> SearchBudget {
+        let time = (self.remaining() / den.max(1)).saturating_mul(num);
+        st.counts.push((
+            format!("budget-{phase}-ms"),
+            u64::try_from(time.as_millis()).unwrap_or(u64::MAX),
+        ));
         SearchBudget {
             conflicts: self.p.budget.conflicts,
-            time: self.remaining(),
+            time,
             rounds: u32::MAX,
         }
     }
@@ -675,7 +717,10 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
             };
             let src = read_input(st, path)?;
             st.input_hashes.push(("netlist".to_owned(), hash(&src)));
+            let t = cx.clock.ms();
             let gold = load_gold(cx, st, Some(&cells))?;
+            lap(cx, st, "gold", t);
+            let t = cx.clock.ms();
             let imp = match sc_io::verilog::read(&src, &file_name(path)) {
                 Ok((nl, notes)) => {
                     st.diags.extend(notes);
@@ -684,6 +729,7 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
                 }
                 Err(ds) => Err(ds),
             };
+            lap(cx, st, "impl", t);
             match imp {
                 Ok(m) => Some((gold, m)),
                 Err(ds) => {
@@ -904,11 +950,13 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         }
     };
     lap(cx, st, "miter", t);
+    model_counts(st, &m);
     // No output bit: nothing to prove. The verdict is `Refused` with `EQV0012`.
     if m.outputs.is_empty() {
         return;
     }
     let size = u64::try_from(m.model.num_ands() + m.model.latches().len() + 1).unwrap_or(u64::MAX);
+    let t = cx.clock.ms();
     if !put_model(st, "model.aig", &cx.layout.model(), &m.model)
         || !put_model(st, "cover.aig", &cx.layout.cover(), &m.cover)
     {
@@ -919,7 +967,10 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     let mut proved = false;
     let mut different: Vec<bool> = vec![false; n];
     let mut cover: Vec<CoverStatus> = vec![CoverStatus::Open; n];
+    lap(cx, st, "write", t);
+    let t = cx.clock.ms();
     let rates = x_rate(&m.cover, job.sim_rounds, SIM_STEPS, job.seed);
+    lap(cx, st, "x-rate", t);
 
     if spend(cx, st, size) {
         let (accepted, lemmas) = prove(cx, st, &m);
@@ -931,6 +982,78 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     }
     st.accepted = proved;
     st.bits = bits(&m, &rates, &different, &cover, &[proved]);
+}
+
+/// Records the loops of a staged induction in the counts and times and returns the last one,
+/// with the rounds and drops of both.
+fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Induction {
+    let mut ind = staged.last;
+    if let Some(one) = &staged.paired {
+        round_counts(st, "paired", one);
+        st.sat_calls += calls(one);
+        st.counts
+            .push(("lemmas-paired".to_owned(), one.lemmas.len() as u64));
+        st.counts
+            .push(("rounds-paired".to_owned(), u64::from(one.rounds)));
+        let ms: u64 = one.log.iter().map(|r| r.ms).sum();
+        st.times.push(("induct-paired".to_owned(), ms));
+    }
+    round_counts(st, "all", &ind);
+    st.sat_calls += calls(&ind);
+    if let Some(one) = &staged.paired {
+        ind.rounds += one.rounds;
+        ind.drops.by_model += one.drops.by_model;
+        ind.drops.by_lanes += one.drops.by_lanes;
+    }
+    ind
+}
+
+/// The step calls of an induction.
+fn calls(ind: &Induction) -> u64 {
+    ind.log.iter().map(|r| r.calls).sum()
+}
+
+/// The rounds of an induction in the counts: `induct-<stage>-<k>-<field>` for round `k` from 1
+/// (live items, calls, counterexamples, calls out of conflicts, drops, conflicts, ms).
+fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
+    for (k, r) in ind.log.iter().enumerate() {
+        for (field, v) in [
+            ("live", r.live),
+            ("calls", r.calls),
+            ("sat", r.sat),
+            ("exhausted", r.exhausted),
+            ("dropped", r.dropped),
+            ("conflicts", r.conflicts),
+            ("ms", r.ms),
+        ] {
+            st.counts
+                .push((format!("induct-{stage}-{}-{field}", k + 1), v));
+        }
+    }
+}
+
+/// The sizes of the miter: inputs, latches (all, and the declared register bits of each side),
+/// AND gates, bads and cover targets.
+fn model_counts(st: &mut State, m: &Miter) {
+    let (mut gold, mut imp) = (0usize, 0usize);
+    for (_, side, _) in m.names.iter() {
+        if side == Side::Gold {
+            gold += 1;
+        } else {
+            imp += 1;
+        }
+    }
+    for (name, n) in [
+        ("inputs", m.model.inputs().count()),
+        ("latches", m.model.latches().len()),
+        ("gold-register-bits", gold),
+        ("impl-register-bits", imp),
+        ("ands", m.model.num_ands()),
+        ("bads", m.model.bads().len()),
+        ("cover-targets", m.cover.bads().len()),
+    ] {
+        st.counts.push((name.to_owned(), n as u64));
+    }
 }
 
 /// The search AIG of `aig` (the model, the cover model or a restriction of either): the latches
@@ -965,37 +1088,8 @@ fn x_latches(aig: &Aig, rails: &RailMap) -> Vec<bool> {
     is_x
 }
 
-/// The candidate lemmas of the search, without repeats. In netlist mode they start with the
-/// exact name pairs and the register pairs by name (`seed_candidates`); in frontend mode they
-/// are the name pairs and the simulation candidates, sorted.
-fn lemma_candidates(job: &Params<'_>, r: &Reduced) -> Vec<Candidate> {
-    if matches!(job.imp, ImplSrc::Netlist(_)) {
-        return seed_candidates(
-            &r.aig,
-            &r.names,
-            &r.rails,
-            (job.sim_rounds, SIM_STEPS, job.seed),
-        );
-    }
-    let mut c = name_pairs(&r.aig, &r.names);
-    c.extend(candidates(
-        &r.aig,
-        &r.rails,
-        job.sim_rounds,
-        SIM_STEPS,
-        job.seed,
-    ));
-    c.sort_unstable();
-    c.dedup();
-    c
-}
-
-/// Steps 3 and 4: the lemmas, and if they prove every bad, the witness and the certificate.
-/// `true` only for an accepted certificate of the full model.
-fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
-    (cx.begin)("induct");
-    let t = cx.clock.ms();
-    let first = m.first.unwrap_or(Lit::FALSE);
+/// The search AIG of the model, with its sizes in the counts.
+fn search_model(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Reduced {
     let red = reduce(cx, &m.model, m);
     let is_x = x_latches(&m.model, &m.rails);
     let zero_x = red
@@ -1015,18 +1109,105 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
     ] {
         st.counts.push((name.to_owned(), n as u64));
     }
+    red
+}
+
+/// The candidate lemmas of the search on the search AIG `r`, without repeats, how many of them
+/// come first from the name and register pairs, and the simulation candidates for the second
+/// loop of the proof (in netlist mode; empty in frontend mode). In netlist mode the list starts
+/// with the exact name pairs and the register pairs by name (`seeds`); in frontend mode it is
+/// the name pairs and the simulation candidates, sorted. The size of each source goes to the
+/// counts of `st` when there is one.
+fn lemma_candidates(
+    job: &Params<'_>,
+    mut st: Option<&mut State>,
+    r: &Reduced,
+) -> (Vec<Candidate>, usize, Vec<Candidate>) {
+    if matches!(job.imp, ImplSrc::Netlist(_)) {
+        let s = seeds(
+            &r.aig,
+            &r.names,
+            &r.rails,
+            (job.sim_rounds, SIM_STEPS, job.seed),
+            job.sim_scope,
+        );
+        for (name, n) in [
+            ("candidates-names", s.names),
+            ("candidates-registers", s.registers),
+            ("candidates-sim", s.sim),
+            ("register-pairs", s.reg_stats.paired),
+            ("register-unmatched-gold", s.reg_stats.unmatched_gold),
+            ("register-unmatched-impl", s.reg_stats.unmatched_impl),
+            ("register-ambiguous-names", s.reg_stats.ambiguous_names),
+        ] {
+            if let Some(st) = st.as_deref_mut() {
+                st.counts.push((name.to_owned(), n as u64));
+            }
+        }
+        return (s.candidates, s.paired, s.simulated);
+    }
+    let mut c = name_pairs(&r.aig, &r.names);
+    let sim = candidates_in(
+        &r.aig,
+        &r.rails,
+        job.sim_rounds,
+        SIM_STEPS,
+        job.seed,
+        job.sim_scope,
+    );
+    if let Some(st) = st {
+        st.counts
+            .push(("candidates-names".to_owned(), c.len() as u64));
+        st.counts
+            .push(("candidates-sim".to_owned(), sim.len() as u64));
+    }
+    c.extend(sim);
+    c.sort_unstable();
+    c.dedup();
+    let n = c.len();
+    (c, n, Vec::new())
+}
+
+/// Steps 3 and 4: the lemmas, and if they prove every bad, the witness and the certificate.
+/// `true` only for an accepted certificate of the full model.
+fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
+    (cx.begin)("induct");
+    let t = cx.clock.ms();
+    let first = m.first.unwrap_or(Lit::FALSE);
+    let red = search_model(cx, st, m);
     lap(cx, st, "prune", t);
     let t = cx.clock.ms();
-    let cands = lemma_candidates(cx.p, &red);
-    let n_cands = cands.len();
-    let ind = induct(&red.aig, &red.rails, red.first, cands, &cx.search_budget());
-    st.sat_calls += u64::from(ind.rounds);
+    let (mut paired, n_paired, simulated) = lemma_candidates(cx.p, Some(st), &red);
+    paired.truncate(n_paired);
+    lap(cx, st, "candidates", t);
+    let t = cx.clock.ms();
+    let n_cands = paired.len() + simulated.len();
+    let budget = cx.search_budget(st, "induct", INDUCT_SHARE);
+    // The name and register pairs go to a fixed point on their own first, then their lemmas
+    // with the simulation candidates (`induct_staged`). Both loops share the budget.
+    let staged = induct_staged(
+        &red.aig,
+        &red.rails,
+        red.first,
+        paired,
+        simulated,
+        &budget,
+        cx.step_check(),
+    );
+    let ind = staged_counts(st, staged);
     for (name, n) in [
-        ("bads", m.model.bads().len()),
         ("candidates", n_cands),
         ("lemmas", ind.lemmas.len()),
         ("proved-bads", ind.proves.len()),
         ("rounds", ind.rounds as usize),
+        (
+            "drops-sat",
+            usize::try_from(ind.drops.by_model).unwrap_or(usize::MAX),
+        ),
+        (
+            "drops-lanes",
+            usize::try_from(ind.drops.by_lanes).unwrap_or(usize::MAX),
+        ),
     ] {
         st.counts.push((name.to_owned(), n as u64));
     }
@@ -1105,7 +1286,8 @@ fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> V
         .filter(|k| proves.binary_search(k).is_err())
         .collect();
     let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
-    let results = covers(&sub.aig, cx.p.bmc_depth, &cx.search_budget());
+    let budget = cx.search_budget(st, "bmc", BMC_SHARE);
+    let results = covers(&sub.aig, cx.p.bmc_depth, &budget);
     st.sat_calls += 1;
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {
@@ -1139,7 +1321,8 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     let mut out = vec![CoverStatus::Open; n];
     let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
     let red = reduce(cx, &m.cover, m);
-    let results = covers(&red.aig, cx.p.bmc_depth, &cx.search_budget());
+    let budget = cx.search_budget(st, "cover-bmc", BMC_SHARE);
+    let results = covers(&red.aig, cx.p.bmc_depth, &budget);
     st.sat_calls += 1;
     let mut open = Vec::new();
     for (target, r) in results {
@@ -1165,14 +1348,17 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         // One induction over all open targets: a target that survives the fixed point is
         // proved by an inductive set of its own (the largest inductive set contains it).
         let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
-        let ind = induct(
+        let (cands, _, _) = lemma_candidates(cx.p, None, &sub);
+        let budget = cx.search_budget(st, "cover-induct", ALL);
+        let ind = induct_with(
             &sub.aig,
             &sub.rails,
             sub.first,
-            lemma_candidates(cx.p, &sub),
-            &cx.search_budget(),
+            cands,
+            &budget,
+            cx.step_check(),
         );
-        st.sat_calls += u64::from(ind.rounds);
+        st.sat_calls += calls(&ind);
         if ind.stopped.is_none() {
             for k in ind.proves {
                 if let Some(&target) = open.get(k as usize) {

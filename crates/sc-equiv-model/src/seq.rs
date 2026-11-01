@@ -1601,10 +1601,13 @@ fn encode(
     })
 }
 
-/// The names of the nets that library flops drive. A register of a module that holds nothing
-/// else (one register, no instance, no latch) is a flop cell: its own name is the state
-/// variable of the library (`IQ`), which says nothing about the design. The name of the register
-/// bit is then the declared name of the net bit that its output reaches through plain copies
+/// The names of library flops. A register of a module that holds nothing else (one register,
+/// no instance, no latch) is a flop cell: its own name is the state variable of the library
+/// (`IQ`), which says nothing about the design. When the flop instance has the name that
+/// synthesis gives a register bit, `<register>_reg` with its indices ([`reg_instance_name`]),
+/// that instance path is the name, not inverted: it names the stored value, and a netlist may
+/// name the output net after the port it drives instead. Otherwise the name of the register
+/// bit is the declared name of the net bit that its output reaches through plain copies
 /// and inverters (at most three steps), and whether that route inverts. The nearest name wins; a register that reaches no named net, or two different names at the
 /// same distance, has no entry. One sort of the named net bits and at
 /// most three passes over the nodes, each looking up only the signals reached so far.
@@ -1621,6 +1624,10 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
             || !module.latches.is_empty()
             || flat.width(r.q) != 1
         {
+            continue;
+        }
+        if let Some(name) = reg_instance_name(&flat.paths[path as usize]) {
+            out[i] = Some((name, false));
             continue;
         }
         let sig = flat.reg_mux[i].map_or(r.q, |(n, _)| fm.nodes[n].out);
@@ -1688,6 +1695,9 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
     // it further out (a port of the instance, a bus); the signal itself beats a bus that is
     // built from it. Names of the same distance must agree.
     for (i, f) in found.into_iter().enumerate() {
+        if out[i].is_some() {
+            continue;
+        }
         let Some(best) = f.iter().map(|x| x.0).min() else {
             continue;
         };
@@ -1699,6 +1709,24 @@ fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
         }
     }
     out
+}
+
+/// The instance path `path` (pieces joined by `/`, ending in `/`) with dots, when the last piece
+/// has the form `<register>_reg` followed by indices only (`rdata_q_reg[0]`, `m_reg[2][7]`, an
+/// escaped `\x_reg`); `None` for any other name.
+fn reg_instance_name(path: &str) -> Option<String> {
+    let p = path.trim_end_matches('/');
+    let last = p.rsplit('/').next()?;
+    let last = last.strip_prefix('\\').unwrap_or(last);
+    let (stem, rest) = last.split_once('[').map_or((last, ""), |(a, b)| (a, b));
+    let indices_only = rest.is_empty()
+        || format!("[{rest}").split_inclusive(']').all(|s| {
+            s.starts_with('[')
+                && s.ends_with(']')
+                && s[1..s.len() - 1].bytes().all(|b| b.is_ascii_digit())
+                && s.len() > 2
+        });
+    (stem.ends_with("_reg") && stem.len() > 4 && indices_only).then(|| p.replace('/', "."))
 }
 
 fn bit0(values: &BTreeMap<SigId, Vec<XLit>>, s: SigId) -> Result<XLit, Vec<Diagnostic>> {
@@ -2136,6 +2164,29 @@ mod name_tests {
     #[test]
     fn two_nets_at_the_same_distance_give_no_name() {
         assert_eq!(names(&["a", "b"]), vec![None]);
+    }
+
+    #[test]
+    fn the_reg_form_of_a_flop_instance_is_read() {
+        let n = |p: &str| reg_instance_name(p);
+        assert_eq!(
+            n("a/b/rdata_q_reg[0]/"),
+            Some("a.b.rdata_q_reg[0]".to_owned())
+        );
+        assert_eq!(n("m_reg[2][7]/"), Some("m_reg[2][7]".to_owned()));
+        assert_eq!(n("st_reg/"), Some("st_reg".to_owned()));
+        assert_eq!(n("u/\\x_reg/"), Some("u.\\x_reg".to_owned()));
+        for other in [
+            "f0/",
+            "a/_reg/",
+            "q_reg_x/",
+            "q_reg[a]/",
+            "q_reg[]/",
+            "q_reg[1]x/",
+            "reg/",
+        ] {
+            assert_eq!(n(other), None, "{other}");
+        }
     }
 
     #[test]

@@ -90,6 +90,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
+        sim_scope: sc_equiv::search::sim::SimScope::Latches,
     }
 }
 
@@ -170,5 +171,6 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         x_rate_limit: f.x_rate_limit,
         seed: f.seed,
         unroll_cap: f.unroll_cap,
+        sim_scope: f.sim_scope,
     }
 }

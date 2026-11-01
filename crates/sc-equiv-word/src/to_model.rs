@@ -72,9 +72,10 @@ pub fn to_model(ir: &WordIr, top: &str) -> Result<Verified, Vec<Diagnostic>> {
 
 /// As [`to_model`], with the cells of a Liberty library. An instance of a library module whose
 /// cell is an integrated clock gate of `lib` becomes a model clock gate (`clk & latch(en | te)`,
-/// `te` = 0 for a cell without a test pin); its other pins, the enable and the test enable
-/// among them, stay on a cell instance of the same name, so the miter pairs it by name and
-/// compares them. Every other library instance is a cell as in [`to_model`]; the pin directions
+/// `te` = 0 for a cell without a test pin); its other pins stay on a cell instance of the same
+/// name only when one of them is neither the enable nor the test enable
+/// (`GateSplit::keeps_instance`), which the miter then
+/// pairs by name. Every other library instance is a cell as in [`to_model`]; the pin directions
 /// come from the ports of the library module in the text.
 ///
 /// Cost: one lookup in `lib` per instance of a library module, `O(log cells)`, and a copy of
@@ -638,11 +639,13 @@ impl Cx<'_> {
                         te,
                         gclk: g.gclk,
                     });
-                    self.insts.push(Inst {
-                        name,
-                        target,
-                        conns: g.rest,
-                    });
+                    if g.keeps_instance() {
+                        self.insts.push(Inst {
+                            name,
+                            target,
+                            conns: g.rest,
+                        });
+                    }
                 }
                 Err(why) => self.errs.push(Diagnostic::new(
                     EQV0214,

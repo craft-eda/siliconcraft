@@ -16,6 +16,6 @@ Layer 3, see `xtask/layers.toml`. The run API of formal equivalence: inputs, ver
 - `nix develop -c cargo nextest run -p sc-equiv`
 - Tests that need both `sc-equiv-model` and `sc-equiv-search` live in `tests/` of this crate, never in `sc-equiv-model`.
 - `tests/run.rs`, `tests/mutation_run.rs`: the run end to end on recorded ASTs (`sc-equiv-rtl/tests/ast/run_*.json`) with a fake certifaiger.
-- `tests/net_run.rs`: the netlist run on recorded gold ASTs (`net_*`, recorded with `cargo xtask equiv record --case net_comb` and the others in `nix develop .#synth`) and hand-written Sky130 netlists (needs `SC_SKY130_HD`). `ibex_small_smoke` runs when `SC_IBEX_AST` (the AST JSON of `ibex_top`) and `SC_IBEX_NETLIST` are set, with `SC_IBEX_SECS` as the budget, and prints its figures.
+- `tests/net_run.rs`: the netlist run on recorded gold ASTs (`net_*`, recorded with `cargo xtask equiv record --case net_comb` and the others in `nix develop .#synth`) and hand-written Sky130 netlists (needs `SC_SKY130_HD`). The smoke run on ibex-small with the real certifaiger is `ibex_smoke` in `sc-app` (it needs `ProcessRunner`).
 - Feature `testing` holds `FakeRunner` (answers from a table, panics on a call not in it), `CountingMeter` and the other fakes and `fuzz_one` entry points for other tests.
 - Design pages: `design/equivalence-check/index.md`.

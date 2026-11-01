@@ -1,7 +1,5 @@
 //! The netlist run end to end: recorded gold ASTs (`net_*`), hand-written netlists of Sky130
-//! cells (needs `SC_SKY130_HD`, set by `nix develop`) and a fake certifaiger. The last test is
-//! the smoke run on ibex-small, which needs the files named by `SC_IBEX_AST` and
-//! `SC_IBEX_NETLIST` and is skipped without them.
+//! cells (needs `SC_SKY130_HD`, set by `nix develop`) and a fake certifaiger.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 mod common;
@@ -65,6 +63,11 @@ const GATE: &str = "module net_gate (clk_i, rst_ni, en_i, d_i, q_o);
 endmodule
 ";
 
+/// The library clock gate of [`GATE`] against the RTL gate of `net_gate_rtl` (latch and and).
+fn gate_rtl() -> String {
+    GATE.replace("module net_gate ", "module net_gate_rtl ")
+}
+
 fn clocked(d: &Path, gold: &str, text: &str) -> NetlistJob {
     let mut j = netlist_job(d, gold, text);
     j.clock = ClockSpec::One {
@@ -126,6 +129,32 @@ fn async_reset_flop_on_dfrtp_equivalent() {
 #[test]
 fn clock_gated_register_equivalent() {
     assert_equivalent("net_gate", GATE, true);
+}
+
+/// The cell gate is a `ClockGate` node and its instance has no pin left, so gold needs no
+/// instance of that name: the enables are compared through the clocked registers.
+#[test]
+fn library_clock_gate_against_rtl_gate_equivalent() {
+    assert_equivalent("net_gate_rtl", &gate_rtl(), true);
+}
+
+/// The gate of the netlist reads `d_i` instead of `en_i`: the register differs from gold.
+#[test]
+fn library_clock_gate_on_the_wrong_enable_is_different() {
+    let d = tempfile::tempdir().unwrap();
+    let text = gate_rtl().replace(".GATE(en_i)", ".GATE(d_i)");
+    let r = run_netlist(
+        &clocked(d.path(), "net_gate_rtl", &text),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(r.verdict.counts().internal_errors, 0);
 }
 
 #[test]
@@ -339,61 +368,40 @@ fn verdict_bytes_equal_at_1_and_16_jobs() {
     assert_eq!(bytes(1), bytes(16));
 }
 
-/// The smoke run on ibex-small: reports, proves nothing. Needs `SC_IBEX_AST` (the slang AST
-/// JSON of `ibex_top`) and `SC_IBEX_NETLIST`; `SC_IBEX_SECS` is the time budget (default 600).
 #[test]
-fn ibex_small_smoke() {
-    let (Ok(ast), Ok(netlist)) = (
-        std::env::var("SC_IBEX_AST"),
-        std::env::var("SC_IBEX_NETLIST"),
-    ) else {
-        eprintln!("ibex_small_smoke: SC_IBEX_AST and SC_IBEX_NETLIST are not set, skipped");
-        return;
-    };
-    let secs: u64 = std::env::var("SC_IBEX_SECS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(600);
+fn stats_hold_the_model_sizes_and_the_candidate_sources() {
     let d = tempfile::tempdir().unwrap();
-    let mut j = netlist_job(d.path(), "net_comb", "");
-    j.ast_json = std::fs::read(ast).unwrap();
-    j.netlist = netlist.into();
-    j.top = "ibex_top".to_owned();
-    j.clock = ClockSpec::One {
-        port: "clk_i".to_owned(),
-        edge: Edge::Pos,
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(&clocked(d.path(), "net_ff", FF), &rn, &meter());
+    let count = |name: &str| {
+        r.stats.counts.iter().find(|(n, _)| n == name).map_or_else(
+            || panic!("no count {name}: {:?}", r.stats.counts),
+            |(_, v)| *v,
+        )
     };
-    j.resets = vec![("rst_ni".to_owned(), Level::Low)];
-    j.budget.time = std::time::Duration::from_secs(secs);
-    j.budget.memory_bytes = 64 << 30;
-    j.bmc_depth = 8;
-    let r = run_netlist(&j, &no_runner(), &meter());
-    let c = r.verdict.counts();
-    eprintln!(
-        "ibex-small: status {} outputs {} proved {} different {} vacuous {} undecided {} internal {}",
-        r.verdict.status().as_str(),
-        c.outputs,
-        c.proved,
-        c.different,
-        c.vacuous,
-        c.undecided,
-        c.internal_errors
+    // One register bit on each side, paired by name (`q_o` and the flop on the net `q_o`).
+    assert_eq!(count("gold-register-bits"), 1);
+    assert_eq!(count("impl-register-bits"), 1);
+    assert_eq!(count("register-pairs"), 1);
+    assert_eq!(count("bads"), 1);
+    assert_eq!(count("cover-targets"), 1);
+    assert!(count("ands") > 0 && count("inputs") >= 2);
+    assert!(
+        count("candidates")
+            <= count("candidates-names") + count("candidates-registers") + count("candidates-sim")
     );
-    eprintln!(
-        "times {:?} rss {:?} sat {}",
-        r.stats.times, r.stats.peak_rss_bytes, r.stats.sat_calls
-    );
-    for dg in r
-        .diagnostics
-        .iter()
-        .filter(|d| !d.code().as_str().starts_with("LIB"))
-        .take(20)
-    {
-        eprintln!("{}: {}", dg.code().as_str(), dg.message);
+    let phases: Vec<&str> = r.stats.times.iter().map(|(n, _)| n.as_str()).collect();
+    for p in [
+        "gold",
+        "impl",
+        "read",
+        "miter",
+        "candidates",
+        "induct",
+        "total",
+    ] {
+        assert!(phases.contains(&p), "{p}: {phases:?}");
     }
-    eprintln!("counts {:?}", r.stats.counts);
-    eprintln!("load {}", r.stats.load_average);
-    let _ = EQV0007;
 }
 
 #[test]
@@ -409,4 +417,69 @@ fn unroll_cap_of_the_netlist_job_reaches_the_mapping() {
         "{:?}",
         r.diagnostics
     );
+}
+
+/// The induction of the proof gets at most three fifths of the time left and each bounded
+/// search at most half, so a search that runs out leaves time for the covers.
+#[test]
+fn the_searches_share_the_time_left() {
+    let d = tempfile::tempdir().unwrap();
+    // A mutant: the lemmas cannot prove the bad, so the bounded search runs too.
+    let mut j = netlist_job(d.path(), "net_comb", &comb_mutant());
+    j.budget.time = std::time::Duration::from_secs(100);
+    let r = run_netlist(&j, &no_runner(), &meter());
+    let count = |name: &str| {
+        r.stats.counts.iter().find(|(n, _)| n == name).map_or_else(
+            || panic!("no count {name}: {:?}", r.stats.counts),
+            |(_, v)| *v,
+        )
+    };
+    let (induct, bmc, cover) = (
+        count("budget-induct-ms"),
+        count("budget-bmc-ms"),
+        count("budget-cover-bmc-ms"),
+    );
+    // Each budget is a share of the time left at its start, which is at most the 100 s of the
+    // run: bounds that hold however long the run took.
+    assert!(induct <= 60_000, "{induct}");
+    assert!(bmc <= 50_000, "{bmc}");
+    assert!(cover > 0 && cover <= 50_000, "{cover}");
+}
+
+/// The register pairs reach a fixed point on their own before the simulation candidates join
+/// them; the run still proves the design.
+#[test]
+fn the_register_pairs_go_first() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(&clocked(d.path(), "net_ff", FF), &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let count = |name: &str| {
+        r.stats
+            .counts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+    };
+    assert!(count("candidates-sim").unwrap() > 0, "{:?}", r.stats.counts);
+    assert_eq!(count("lemmas-paired"), Some(1), "{:?}", r.stats.counts);
+    assert!(count("rounds-paired").is_some());
+    assert!(r.stats.times.iter().any(|(n, _)| n == "induct-paired"));
+    // The step case checks every live item with its own call: the last round of each loop
+    // drops nothing and calls once per live item.
+    for stage in ["paired", "all"] {
+        let last = (1..=10_000)
+            .take_while(|k| count(&format!("induct-{stage}-{k}-calls")).is_some())
+            .last()
+            .unwrap_or_else(|| panic!("{stage}: {:?}", r.stats.counts));
+        let at = |f: &str| count(&format!("induct-{stage}-{last}-{f}")).unwrap();
+        assert_eq!(at("dropped"), 0, "{stage}");
+        assert!(at("live") > 1, "{stage}");
+        assert_eq!(at("calls"), at("live"), "{stage}");
+    }
 }

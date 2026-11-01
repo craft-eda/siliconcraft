@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::cells::{CellInfo, CellLib, GatePins};
-use sc_equiv_model::ir::{Bit4, Dir, InstTarget, Model, Op};
+use sc_equiv_model::ir::{Bit4, Dir, Model, Op};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{EQV0115, EQV0116, EQV0148, EQV0149, EQV0150};
@@ -103,15 +103,16 @@ fn rtl_clock_gate_cell_becomes_enable() {
         Op::Const(b) => assert_eq!(b.bits(), &[Bit4::Zero]),
         other => panic!("{other:?}"),
     }
-    // The instance keeps its name and the enable pin; the clock and gated clock pins are the
-    // gate's.
-    assert_eq!(t.insts.len(), 1);
-    let i = &t.insts[0];
-    assert_eq!(i.name, "g0");
-    assert!(matches!(&i.target, InstTarget::Cell(c) if &*c.name == "sky130_fd_sc_hd__dlclkp_1"));
-    let pins: Vec<(&str, Dir)> = i.conns.iter().map(|c| (c.port.as_str(), c.dir)).collect();
-    assert_eq!(pins, [("GATE", Dir::In)]);
-    assert_eq!(i.conns[0].sig, g.en);
+    // The enable is the gate's; the cell has no output pin besides the gated clock, so no
+    // cell instance stays.
+    let en = t
+        .ports
+        .iter()
+        .find(|p| p.name.to_string() == "en")
+        .unwrap()
+        .sig;
+    assert_eq!(g.en, en);
+    assert!(t.insts.is_empty(), "{:?}", t.insts);
 }
 
 #[test]

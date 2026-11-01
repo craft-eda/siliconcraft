@@ -14,3 +14,5 @@ mod cert_real;
 pub(crate) fn add_all(reg: &mut crate::registry::Registry) {
     frontend::add(reg);
 }
+#[cfg(test)]
+mod ibex_smoke;
