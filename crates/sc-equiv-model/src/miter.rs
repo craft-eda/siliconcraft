@@ -60,7 +60,7 @@ use crate::blast::logic::G;
 use crate::blast::{Encoding, XLit};
 use crate::codes::{
     EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
-    EQV0335,
+    EQV0335, EQV0339, EQV0340,
 };
 use crate::ir::{Dir, Level, Model, Port};
 use crate::rules::Rules;
@@ -84,6 +84,32 @@ pub struct MiterSpec {
     /// and the output bads and cover targets are masked in steps `0..reset_steps`. With 0 there
     /// is no phase and no reset is forced. Without a clock there are no steps and it is unused.
     pub reset_steps: u32,
+    /// The paired starts (rule "paired start"): each gold bit starts at the start of its impl
+    /// bit. A gold bit is in at most one pair (`EQV0339`); both registers must have free starts
+    /// (`EQV0340`). Without a clock there are no starts and they are unused.
+    pub start_pairs: Vec<StartPair>,
+}
+
+/// One bit of a register of the flattened design of one side: the register in the order of
+/// the flattened design and the bit (0 is the least significant).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct RegBitRef {
+    /// The register.
+    pub reg: u32,
+    /// The bit.
+    pub bit: u32,
+}
+
+/// A gold register bit that starts at the start of an impl register bit, or at its complement.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StartPair {
+    /// The gold bit.
+    pub gold: RegBitRef,
+    /// The impl bit.
+    pub imp: RegBitRef,
+    /// The gold bit starts at the complement of the impl start (the flop is read through an
+    /// inverted output).
+    pub inverted: bool,
 }
 
 /// The output bit (or the cell input bit) behind a bad.
@@ -114,6 +140,8 @@ pub struct Miter {
     pub names: NameTable,
     /// The x literal of each gold value literal.
     pub rails: RailMap,
+    /// The register bit behind each value latch (by its positive literal), by side.
+    pub reg_bits: BTreeMap<Lit, (Side, RegBitRef)>,
 }
 
 fn diags_cap(mut v: Vec<Diagnostic>, code_more: &str) -> Vec<Diagnostic> {
@@ -532,10 +560,32 @@ pub fn build(
     }
 
     let tagged = |side: &'static str| move |d: Vec<Diagnostic>| tag(side, d).collect::<Vec<_>>();
+    let (gold_starts, imp_starts) = start_maps(&spec.start_pairs)?;
+    let pairs = first.filter(|_| !spec.start_pairs.is_empty());
+    if let Some(f) = pairs {
+        shared.set_starts(f, gold_starts.clone());
+    }
     let ge = one_clock_shared(gold, &gn, Encoding::Dual, rules, &mut b, &mut shared)
         .map_err(tagged("gold"))?;
+    check_starts_used(&shared, pairs, gold_starts.len(), "gold")?;
+    if let Some(f) = pairs {
+        shared.set_starts(f, imp_starts.clone());
+    }
     let ie = one_clock_shared(imp, &inn, Encoding::Two, rules, &mut b, &mut shared)
         .map_err(tagged("impl"))?;
+    check_starts_used(&shared, pairs, imp_starts.len(), "impl")?;
+    let mut reg_bits = BTreeMap::new();
+    for (side, e) in [(Side::Gold, &ge), (Side::Impl, &ie)] {
+        for (ri, bits) in e.regs.iter().enumerate() {
+            for (k, bit) in bits.iter().enumerate() {
+                let r = RegBitRef {
+                    reg: u32::try_from(ri).unwrap_or(u32::MAX),
+                    bit: u32::try_from(k).unwrap_or(u32::MAX),
+                };
+                reg_bits.insert(b.latch_lit(bit.value), (side, r));
+            }
+        }
+    }
 
     let mut names = NameTable::new();
     for (side, e) in [(Side::Gold, &ge), (Side::Impl, &ie)] {
@@ -616,6 +666,7 @@ pub fn build(
         outputs,
         names,
         rails,
+        reg_bits,
     })
 }
 
@@ -643,6 +694,57 @@ fn reset_phase(b: &mut AigBuilder, first: Lit, steps: u32) -> Lit {
         phase = !b.and(!phase, !prev);
     }
     phase
+}
+
+/// The paired bits of each side: gold (register, bit) to the impl bit and the polarity, and
+/// each impl bit to itself. `EQV0339` for a gold bit in two pairs.
+#[allow(clippy::type_complexity, reason = "two maps of the same shape")]
+fn start_maps(
+    pairs: &[StartPair],
+) -> Result<
+    (
+        BTreeMap<(u32, u32), ((u32, u32), bool)>,
+        BTreeMap<(u32, u32), ((u32, u32), bool)>,
+    ),
+    Vec<Diagnostic>,
+> {
+    let mut gold = BTreeMap::new();
+    let mut imp = BTreeMap::new();
+    for p in pairs {
+        let g = (p.gold.reg, p.gold.bit);
+        let i = (p.imp.reg, p.imp.bit);
+        if gold.insert(g, (i, p.inverted)).is_some() {
+            return Err(vec![Diagnostic::new(
+                EQV0339,
+                format!(
+                    "gold register {} bit {} is in more than one start pair",
+                    g.0, g.1
+                ),
+            )]);
+        }
+        imp.insert(i, (i, false));
+    }
+    Ok((gold, imp))
+}
+
+/// `EQV0340` when the encoding of a side met fewer paired bits than it was given: a pair names
+/// a bit the design does not have.
+fn check_starts_used(
+    shared: &Shared,
+    pairs: Option<Lit>,
+    want: usize,
+    side: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    if pairs.is_none() || shared.starts_used() == want {
+        return Ok(());
+    }
+    Err(vec![Diagnostic::new(
+        EQV0340,
+        format!(
+            "{side}: {} of the {want} paired register bits are not in the design",
+            want - shared.starts_used().min(want)
+        ),
+    )])
 }
 
 fn internal(e: &sc_equiv_aig::AigError) -> Vec<Diagnostic> {

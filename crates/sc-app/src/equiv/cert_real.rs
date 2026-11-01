@@ -190,36 +190,23 @@ fn pin_check_covers_the_check_script() {
     );
 }
 
-/// Rule "free start": the run on a design whose data register has no reset writes a model with
-/// uninitialised latches on both sides and a witness that keeps them; the pinned certifaiger
-/// accepts the certificate.
-#[test]
-#[ignore = "needs the pinned tools of nix develop .#synth"]
-fn accepts_a_certificate_with_free_starts() {
+/// Runs the frontend check of the recorded case `case` against the Word IR `word` with the
+/// pinned tools and returns the report and the run directory.
+fn run_case(case: &str, word: &str) -> (sc_equiv::run::Report, tempfile::TempDir) {
     use sc_equiv::budget::Budget;
     use sc_equiv::model::ir::{Edge, Level};
     use sc_equiv::model::seq::ClockSpec;
     use sc_equiv::run::{FrontendJob, run_frontend};
-    use sc_equiv::verdict::RunStatus;
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let dir = tempfile::tempdir().unwrap();
-    let word = dir.path().join("impl.wir");
-    std::fs::write(
-        &word,
-        "sc.word 1\nmodule \"run_valid_data\" {\n  %0 = input \"clk_i\" : i1\n  \
-         %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
-         %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  %6 = const 0x1 : i1\n  \
-         %7 = reg \"valid_q\" %0, %6 en %2 rst async %4, %5 : i1\n  \
-         %8 = reg \"data_q[3:0]\" %0, %3 en %2 : i4\n  %9 = const 0x0 : i4\n  \
-         %10 = mux %7, %8, %9 : i4\n  output \"q_o\" %10\n}\n",
-    )
-    .unwrap();
+    let word_text = dir.path().join("impl.wir");
+    std::fs::write(&word_text, word).unwrap();
     let job = FrontendJob {
-        ast_json: std::fs::read(root.join("sc-equiv-rtl/tests/ast/run_valid_data.json")).unwrap(),
-        bundle_hash: "free-start".to_owned(),
-        word_text: word,
-        top: "run_valid_data".to_owned(),
+        ast_json: std::fs::read(root.join(format!("sc-equiv-rtl/tests/ast/{case}.json"))).unwrap(),
+        bundle_hash: case.to_owned(),
+        word_text,
+        top: case.to_owned(),
         clock: ClockSpec::One {
             port: "clk_i".to_owned(),
             edge: Edge::Pos,
@@ -246,18 +233,13 @@ fn accepts_a_certificate_with_free_starts() {
         &runner(),
         &super::meter::JobMeter::new(Job::default()),
     );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    let log = std::fs::read_to_string(dir.path().join("equiv/cert/checker.log")).unwrap();
-    assert!(log.starts_with("outcome: accepted\n"), "{log}");
-    // The model has uninitialised latches (AIGER 1.9: the reset literal is the latch itself):
-    // on each side the four value latches of `data_q` and the one of `valid_q`, whose value
-    // before the first reset is free too.
-    let model = std::fs::read(dir.path().join("equiv/cert/model.aig")).unwrap();
+    (r, dir)
+}
+
+/// The number of uninitialised latches (AIGER 1.9: the reset literal is the latch itself) of
+/// the written model of the run in `dir`.
+fn free_latches(dir: &Path) -> usize {
+    let model = std::fs::read(dir.join("equiv/cert/model.aig")).unwrap();
     let text = String::from_utf8_lossy(&model);
     let mut lines = text.lines();
     let header: Vec<u32> = lines
@@ -268,15 +250,64 @@ fn accepts_a_certificate_with_free_starts() {
         .map(|n| n.parse().unwrap())
         .collect();
     let (inputs, latches) = (header[1], header[2]);
-    let free = lines
+    lines
         .take(latches as usize)
         .enumerate()
         .filter(|(k, l)| {
             let own = 2 * (inputs + 1 + u32::try_from(*k).unwrap());
             l.split(' ').nth(1) == Some(own.to_string().as_str())
         })
-        .count();
-    assert_eq!(free, 10, "{text}");
+        .count()
+}
+
+/// Rule "free start": the run on a design whose data register has no reset writes a model with
+/// uninitialised latches on both sides and a witness that keeps them; the pinned certifaiger
+/// accepts the certificate.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn accepts_a_certificate_with_free_starts() {
+    let (r, dir) = run_case(
+        "run_valid_data",
+        "sc.word 1\nmodule \"run_valid_data\" {\n  %0 = input \"clk_i\" : i1\n  \
+         %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+         %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  %6 = const 0x1 : i1\n  \
+         %7 = reg \"valid_q\" %0, %6 en %2 rst async %4, %5 : i1\n  \
+         %8 = reg \"data_q[3:0]\" %0, %3 en %2 : i4\n  %9 = const 0x0 : i4\n  \
+         %10 = mux %7, %8, %9 : i4\n  output \"q_o\" %10\n}\n",
+    );
+    assert_eq!(
+        r.verdict.status(),
+        sc_equiv::verdict::RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let log = std::fs::read_to_string(dir.path().join("equiv/cert/checker.log")).unwrap();
+    assert!(log.starts_with("outcome: accepted\n"), "{log}");
+    // On each side the four value latches of `data_q` and the one of `valid_q`, whose value
+    // before the first reset is free too.
+    assert_eq!(free_latches(dir.path()), 10);
+}
+
+/// Rule "paired start": a register read before its first load, paired by name, reads the
+/// shared start input in step 0; the pinned certifaiger accepts the certificate.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn accepts_a_certificate_with_paired_starts() {
+    let (r, dir) = run_case(
+        "run_unreset_read",
+        "sc.word 1\nmodule \"run_unreset_read\" {\n  %0 = input \"clk_i\" : i1\n  \
+         %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+         %4 = reg \"q_o[3:0]\" %0, %3 en %2 : i4\n  output \"q_o\" %4\n}\n",
+    );
+    assert_eq!(
+        r.verdict.status(),
+        sc_equiv::verdict::RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let log = std::fs::read_to_string(dir.path().join("equiv/cert/checker.log")).unwrap();
+    assert!(log.starts_with("outcome: accepted\n"), "{log}");
+    assert_eq!(free_latches(dir.path()), 8);
 }
 
 /// `run_x_load` (a register that a kill input sets to x) against a Word IR text that stores

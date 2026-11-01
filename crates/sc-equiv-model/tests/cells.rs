@@ -231,6 +231,7 @@ fn spec() -> MiterSpec {
         },
         resets: vec![],
         reset_steps: 1,
+        start_pairs: vec![],
     }
 }
 

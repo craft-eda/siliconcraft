@@ -8,8 +8,8 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use common::{
-    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, UNRESET_READ, VAC, VALID_DATA, X_LOAD_5, job,
-    no_runner, runner,
+    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, UNRESET_READ, UNRESET_READ_UNPAIRED, VAC, VALID_DATA,
+    X_LOAD_5, job, no_runner, runner,
 };
 use sc_equiv::aig::{Claim, TraceVerdict, check_trace, read_trace};
 use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0008, EQV0012};
@@ -480,14 +480,15 @@ fn clocked_case(d: &Path, case: &str, text: &str) -> sc_equiv::run::FrontendJob 
 }
 
 /// Rule "free start": a register without a reset that the output reads before the first write
-/// starts at its own value on each side, so the same design is `different` in the first step
-/// after the reset phase. The trace holds the free starts and replays on the written model.
+/// starts at its own value on each side. When no impl register pairs with it by name it is
+/// `different` in the first step after the reset phase. The trace holds the free starts and
+/// replays on the written model.
 #[test]
-fn unreset_register_read_before_written_is_different() {
+fn unpaired_unreset_register_read_before_written_is_different() {
     let d = tempfile::tempdir().unwrap();
     let rn = no_runner();
     let r = run_frontend(
-        &clocked_case(d.path(), "run_unreset_read", UNRESET_READ),
+        &clocked_case(d.path(), "run_unreset_read", UNRESET_READ_UNPAIRED),
         &rn,
         &meter(),
     );
@@ -623,4 +624,31 @@ fn a_wrong_prune_is_caught_by_the_trace_check() {
     );
     assert!(has(&r, &EQV0007), "{:?}", codes(&r));
     assert_eq!(rn.calls().len(), 0);
+}
+
+/// Rule "paired start": the same register pairs with the gold register by name, so the gold
+/// start is the impl start and the run proves `equivalent`.
+#[test]
+fn paired_unreset_register_is_equivalent() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_unreset_read", UNRESET_READ),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(
+        r.stats
+            .counts
+            .iter()
+            .any(|(n, v)| n == "start-pairs" && *v == 4),
+        "{:?}",
+        r.stats.counts
+    );
 }

@@ -79,7 +79,7 @@ use crate::aig::{AigBuilder, Init, LatchId, Lit};
 use crate::blast::logic::{self, G};
 use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
 use crate::clock_gate::{self, Gates, NetSrc};
-use crate::codes::{EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322};
+use crate::codes::{EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322, EQV0340};
 use crate::ir::{
     Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
 };
@@ -1117,6 +1117,22 @@ pub fn one_clock_shared(
 pub struct Shared {
     top: BTreeMap<(String, u32), Lit>,
     cells: BTreeMap<(Vec<String>, String, u32), Lit>,
+    starts: Starts,
+}
+
+/// The paired starts of a miter (rule "paired start"): a register bit of this side that is
+/// paired reads the shared start input in step 0 instead of its latch.
+#[derive(Clone, Default, Debug)]
+struct Starts {
+    /// The literal that is 1 in step 0 only; `None` without paired starts.
+    first: Option<Lit>,
+    /// The paired bits of the side being encoded: (register, bit) to the impl bit that keys the
+    /// shared input, and whether the start is the complement.
+    side: BTreeMap<(u32, u32), ((u32, u32), bool)>,
+    /// The shared start input of each paired impl bit.
+    inputs: BTreeMap<(u32, u32), Lit>,
+    /// The paired bits of `side` that the encoding met.
+    used: usize,
 }
 
 impl Shared {
@@ -1124,6 +1140,21 @@ impl Shared {
     #[must_use]
     pub fn new() -> Shared {
         Shared::default()
+    }
+
+    /// Sets the paired starts of the side encoded next: each entry maps a (register, bit) of
+    /// this side (registers in the order of the flattened design) to the impl bit whose start
+    /// it shares and whether it takes the complement. `first` is 1 in step 0 only.
+    pub fn set_starts(&mut self, first: Lit, side: BTreeMap<(u32, u32), ((u32, u32), bool)>) {
+        self.starts.first = Some(first);
+        self.starts.side = side;
+        self.starts.used = 0;
+    }
+
+    /// How many paired bits of the side set by [`Shared::set_starts`] the last encoding met.
+    #[must_use]
+    pub fn starts_used(&self) -> usize {
+        self.starts.used
     }
 
     /// Binds bit `bit` of the top input `port` to `lit`.
@@ -1255,6 +1286,51 @@ impl ClockNets {
     }
 }
 
+/// Rule "paired start": a paired bit of register `ri` reads `first ? start : latch`, where
+/// `start` is the shared input of its impl bit (complemented when the pair says so). Its latch
+/// keeps its own start, which no step reads. A paired register must have a free start
+/// (`EQV0340`).
+fn pair_starts(
+    sh: &mut Shared,
+    aig: &mut AigBuilder,
+    flat: &Flat,
+    ri: usize,
+    r: &crate::ir::Reg,
+    label: &str,
+    st: &mut State,
+) -> Result<(), Vec<Diagnostic>> {
+    let Some(first) = sh.starts.first else {
+        return Ok(());
+    };
+    let reg = u32::try_from(ri).unwrap_or(u32::MAX);
+    for (k, bit) in st.stored.iter_mut().enumerate() {
+        let kb = u32::try_from(k).unwrap_or(u32::MAX);
+        let Some(&(key, inverted)) = sh.starts.side.get(&(reg, kb)) else {
+            continue;
+        };
+        if r.init.is_some() {
+            return Err(one(Diagnostic::new(
+                EQV0340,
+                format!(
+                    "{}: bit {k} is in a start pair, but the register has an initial value",
+                    flat.reg_label(ri)
+                ),
+            )));
+        }
+        sh.starts.used += 1;
+        let start = *sh
+            .starts
+            .inputs
+            .entry(key)
+            .or_insert_with(|| aig.input(format!("start.{label}[{k}]")));
+        let start = if inverted { !start } else { start };
+        let a = aig.and(first, start);
+        let b = aig.and(!first, bit.v);
+        bit.v = !aig.and(!a, !b);
+    }
+    Ok(())
+}
+
 fn take_top(
     shared: &mut Option<&mut Shared>,
     aig: &mut AigBuilder,
@@ -1364,6 +1440,9 @@ fn encode(
             flat.width(r.q),
             r.init.as_ref(),
         ));
+        if let Some(sh) = shared.as_deref_mut() {
+            pair_starts(sh, aig, flat, i, r, &label, &mut states[i])?;
+        }
         values.insert(r.q, states[i].stored.clone());
         stored.insert(r.q);
     }

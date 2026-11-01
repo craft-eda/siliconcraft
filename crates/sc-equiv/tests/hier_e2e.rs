@@ -124,6 +124,7 @@ fn miter(g: &Model, i: &Model) -> Aig {
         clock: ClockSpec::None,
         resets: vec![],
         reset_steps: 1,
+        start_pairs: vec![],
     };
     build(g, i, &spec, &Rules::exact())
         .unwrap_or_else(|d| panic!("{d:?}"))

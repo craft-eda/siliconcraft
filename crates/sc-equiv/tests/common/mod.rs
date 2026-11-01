@@ -44,6 +44,11 @@ pub const FF_FLIPPED: &str = "sc.word 1\nmodule \"ff_async\" {\n  %0 = input \"c
 pub const UNRESET_READ: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
     %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
     %3 = input \"d_i\" : i4\n  %4 = reg \"q_o[3:0]\" %0, %3 en %2 : i4\n  output \"q_o\" %4\n}\n";
+/// `UNRESET_READ` with a register name that pairs with no gold register.
+pub const UNRESET_READ_UNPAIRED: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = reg \"other_q[3:0]\" %0, %3 en %2 : i4\n  \
+    output \"q_o\" %4\n}\n";
 pub const VALID_DATA: &str = "sc.word 1\nmodule \"run_valid_data\" {\n  \
     %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
     %3 = input \"d_i\" : i4\n  %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  \

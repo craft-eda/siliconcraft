@@ -44,7 +44,7 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Form, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace};
 use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::ir::{Level, Model};
-use sc_equiv_model::miter::{Miter, MiterSpec, build};
+use sc_equiv_model::miter::{Miter, MiterSpec, StartPair, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
@@ -53,7 +53,7 @@ use sc_equiv_search::bmc::{BmcResult, covers};
 use sc_equiv_search::induct::{Induction, StepCheck, induct_staged, induct_with};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
-use sc_equiv_search::regpair::seeds;
+use sc_equiv_search::regpair::{register_pairs, seeds};
 use sc_equiv_search::sim::{Candidate, SimScope, candidates_in};
 use sc_equiv_search::witness::witness;
 use sc_equiv_search::xrate::x_rate;
@@ -937,18 +937,33 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
 
     (cx.begin)("miter");
     let t = cx.clock.ms();
-    let spec = MiterSpec {
+    let mut spec = MiterSpec {
         clock: job.clock.clone(),
         resets: job.resets.to_vec(),
         reset_steps: job.reset_steps,
+        start_pairs: vec![],
     };
-    let m = match build(&gold, &imp, &spec, &cx.rules) {
+    let mut m = match build(&gold, &imp, &spec, &cx.rules) {
         Ok(m) => m,
         Err(ds) => {
             refuse(st, ds);
             return;
         }
     };
+    // Rule "paired start": the register pairs by name of the first miter pick the gold starts;
+    // the miter is built again with them.
+    spec.start_pairs = start_pairs(&m);
+    st.counts
+        .push(("start-pairs".to_owned(), spec.start_pairs.len() as u64));
+    if !spec.start_pairs.is_empty() {
+        m = match build(&gold, &imp, &spec, &cx.rules) {
+            Ok(m) => m,
+            Err(ds) => {
+                refuse(st, ds);
+                return;
+            }
+        };
+    }
     lap(cx, st, "miter", t);
     model_counts(st, &m);
     // No output bit: nothing to prove. The verdict is `Refused` with `EQV0012`.
@@ -1086,6 +1101,35 @@ fn x_latches(aig: &Aig, rails: &RailMap) -> Vec<bool> {
         }
     }
     is_x
+}
+
+/// The start pairs of rule "paired start": the register pairs by name of `m`
+/// (`regpair::register_pairs`, the polarity from the name table) whose latches are register
+/// bits of gold and impl. A gold bit in more than one pair keeps its first.
+fn start_pairs(m: &Miter) -> Vec<StartPair> {
+    let pairs = register_pairs(&m.model, &m.names, &|id| Some(m.names.is_inverted(id)));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for c in pairs.candidates {
+        let (g, i, inverted) = match c {
+            Candidate::Equal(g, i) => (g, i, false),
+            Candidate::Inverse(g, i) => (g, i, true),
+            Candidate::Const(..) => continue,
+        };
+        let (Some(&(Side::Gold, gold)), Some(&(Side::Impl, imp))) =
+            (m.reg_bits.get(&g), m.reg_bits.get(&i))
+        else {
+            continue;
+        };
+        if seen.insert(gold) {
+            out.push(StartPair {
+                gold,
+                imp,
+                inverted,
+            });
+        }
+    }
+    out
 }
 
 /// The search AIG of the model, with its sizes in the counts.

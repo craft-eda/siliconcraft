@@ -14,7 +14,7 @@ use sc_equiv::model::ir::{
     Bit4, Bits4, CellTarget, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level, Model, Module,
     ModuleId, Node, Op, Port, Reg, RegName, Sig, SigId,
 };
-use sc_equiv::model::miter::{Miter, MiterSpec, build};
+use sc_equiv::model::miter::{Miter, MiterSpec, RegBitRef, StartPair, build};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::search::SearchBudget;
@@ -132,6 +132,7 @@ fn miter_n(g: &Model, i: &Model, clock: ClockSpec, resets: &[(&str, Level)], ste
         clock,
         resets: resets.iter().map(|(n, l)| ((*n).to_owned(), *l)).collect(),
         reset_steps: steps,
+        start_pairs: vec![],
     };
     build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"))
 }
@@ -416,6 +417,7 @@ fn gold_x_cell_input_is_vacuous_in_the_cover() {
         clock: ClockSpec::None,
         resets: vec![],
         reset_steps: 1,
+        start_pairs: vec![],
     };
     let mit = build(&g, &i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(find_trace(&mit.model), None);
@@ -646,4 +648,117 @@ fn a_counterexample_behind_restricted_bads_keeps_the_start_of_cut_latches() {
     let k = m.outputs.iter().position(|o| o.port == "y0").unwrap();
     let sub = only_bad(&m.model, k);
     assert!(search_trace_replays(&sub, &m, 0));
+}
+
+/// The miter of `g` against `i` with a reset phase of one step and the start pairs `pairs`
+/// (gold bit, impl bit, inverted) of register 0 on each side.
+fn miter_pairs(
+    g: &Model,
+    i: &Model,
+    pairs: &[(u32, u32, bool)],
+) -> Result<Miter, Vec<sc_api::diag::Diagnostic>> {
+    let bit = |b: u32| RegBitRef { reg: 0, bit: b };
+    let spec = MiterSpec {
+        clock: clk(),
+        resets: vec![],
+        reset_steps: 1,
+        start_pairs: pairs
+            .iter()
+            .map(|&(gb, ib, inverted)| StartPair {
+                gold: bit(gb),
+                imp: bit(ib),
+                inverted,
+            })
+            .collect(),
+    };
+    build(g, i, &spec, &Rules::exact())
+}
+
+#[test]
+fn paired_starts_make_an_unreset_register_equivalent() {
+    // Rule "paired start": each gold bit starts at the start of its impl bit, so the register
+    // that is read before its first load agrees in every step. Without the pairs it differs
+    // (`unreset_register_read_before_written_is_different`).
+    let m = miter_pairs(
+        &unreset_top(),
+        &unreset_top(),
+        &[(0, 0, false), (1, 1, false)],
+    )
+    .unwrap();
+    assert_eq!(trace_within(&m.model, DEPTH), None);
+    assert!(proves_all(&m));
+    // The value latches stay free; the shared starts are inputs read in step 0.
+    let free = m
+        .model
+        .latches()
+        .iter()
+        .filter(|l| l.init == sc_equiv::aig::Init::Free)
+        .count();
+    assert_eq!(free, 4);
+}
+
+#[test]
+fn a_wrong_pair_is_different_never_equivalent() {
+    // Crossed bits, a wrong polarity, and a pair for one bit only: each leaves a gold start
+    // that can differ from the impl start of the same bit.
+    for pairs in [
+        &[(0, 1, false), (1, 0, false)][..],
+        &[(0, 0, true), (1, 1, false)][..],
+        &[(0, 0, false)][..],
+    ] {
+        let m = miter_pairs(&unreset_top(), &unreset_top(), pairs).unwrap();
+        assert!(trace_within(&m.model, DEPTH).is_some(), "{pairs:?}");
+        assert!(!proves_all(&m), "{pairs:?}");
+    }
+    // Two gold bits may share one impl bit: the miter is built (and differs in bit 1).
+    let m = miter_pairs(
+        &unreset_top(),
+        &unreset_top(),
+        &[(0, 0, false), (1, 0, false)],
+    )
+    .unwrap();
+    assert!(trace_within(&m.model, DEPTH).is_some());
+}
+
+#[test]
+fn a_gold_bit_in_two_pairs_is_refused() {
+    let e = miter_pairs(
+        &unreset_top(),
+        &unreset_top(),
+        &[(0, 0, false), (0, 1, false)],
+    )
+    .map(|_| ())
+    .unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code().as_str(), "EQV0339");
+    assert_eq!(
+        e[0].message,
+        "gold register 0 bit 0 is in more than one start pair"
+    );
+}
+
+#[test]
+fn a_pair_without_a_free_start_is_refused() {
+    // A register with an initial value.
+    let mut g = unreset_top();
+    g.modules[0].regs[0].init = Some(Bits4::from_u64(2, 0));
+    let e = miter_pairs(&g, &unreset_top(), &[(0, 0, false)])
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(e[0].code().as_str(), "EQV0340");
+    assert!(
+        e[0].message
+            .contains("bit 0 is in a start pair, but the register has an initial value"),
+        "{}",
+        e[0].message
+    );
+    // A bit the design does not have.
+    let e = miter_pairs(&unreset_top(), &unreset_top(), &[(5, 0, false)])
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(e[0].code().as_str(), "EQV0340");
+    assert_eq!(
+        e[0].message,
+        "gold: 1 of the 1 paired register bits are not in the design"
+    );
 }

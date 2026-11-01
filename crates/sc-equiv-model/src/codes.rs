@@ -101,6 +101,10 @@ pub const EQV0336: Code = Code::error("EQV0336");
 pub const EQV0337: Code = Code::error("EQV0337");
 /// A flip-flop of a library cell has both clear and preset.
 pub const EQV0338: Code = Code::error("EQV0338");
+/// A gold register bit is in more than one start pair.
+pub const EQV0339: Code = Code::error("EQV0339");
+/// A start pair names a register bit without a free start.
+pub const EQV0340: Code = Code::error("EQV0340");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -483,5 +487,23 @@ pub const CODES: &[CodeInfo] = &[
                       that arrives while a clock gate is closed. The message names the cell. \
                       Leave the cell out of the netlist, or wait for a register with both \
                       controls. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0339,
+        summary: "gold register bit paired twice",
+        explanation: "A gold register bit is in more than one start pair of the miter. A gold \
+                      bit starts at the start of one impl bit (rule \"paired start\"); two \
+                      impl bits would tie their starts together, which the claim does not \
+                      allow. The message names the bit. Two gold bits may share one impl bit. \
+                      This is a bug of the caller that made the pairs. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0340,
+        summary: "start pair on a register without a free start",
+        explanation: "A start pair names a bit of a register that has an initial value (a \
+                      two-state register starts at 0), or a bit that the design does not \
+                      have. Only a free start can be shared. The message names the register \
+                      and the bit. This is a bug of the caller that made the pairs. \
+                      Severity: error.",
     },
 ];
