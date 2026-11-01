@@ -21,7 +21,8 @@
 
 use std::collections::HashMap;
 
-use sc_equiv_aig::{Aig, LatchId, NameTable, RailMap, Side};
+use sc_equiv_aig::aig::Node;
+use sc_equiv_aig::{Aig, LatchId, Lit, NameTable, RailMap, Side};
 
 use crate::sim::{Candidate, SimScope, candidates_in};
 
@@ -218,17 +219,23 @@ pub struct Seeds {
     pub registers: usize,
     /// The simulation candidates, before repeats are dropped.
     pub sim: usize,
+    /// The candidates `gx == 0` for the x latch `gx` of each paired gold bit.
+    pub x_zeros: usize,
+    /// The simulation candidates that relate two register bits.
+    pub reg_classes: usize,
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
-    /// How many of `candidates` come first from the name and register pairs; the simulation
-    /// candidates follow.
+    /// How many of `candidates` come first: the name and register pairs, the x latches of the
+    /// paired gold bits at 0 and the simulation classes of two register bits. The other
+    /// simulation candidates follow.
     pub paired: usize,
     /// The simulation candidates without repeats among themselves (a repeat of a pair stays).
     pub simulated: Vec<Candidate>,
 }
 
 /// The candidate lemma set that `induct` starts from: the exact name pairs, the register
-/// pairs by name (the polarity from the name table), then the simulation candidates. Duplicates are dropped
+/// pairs by name (the polarity from the name table), the x latch of each paired gold bit at 0,
+/// the simulation classes of two register bits, then the other simulation candidates. Duplicates are dropped
 /// (the first occurrence stays), so the order is deterministic. `sim` is the rounds, steps and
 /// seed of the simulation candidates.
 #[must_use]
@@ -255,10 +262,45 @@ pub fn seeds(
     let regs = register_pairs(aig, names, &|id| Some(names.is_inverted(id)));
     let simulated = candidates_in(aig, rails, sim.0, sim.1, sim.2, scope);
     let (n_names, n_regs, n_sim) = (by_name.len(), regs.candidates.len(), simulated.len());
+    // A pair `gx | g == i` says nothing where the x latch `gx` of its gold bit is 1, so each
+    // paired gold bit with an x latch also gets `gx == 0`; with both, the pair holds as
+    // `g == i`.
+    let x_zeros: Vec<Candidate> = regs
+        .candidates
+        .iter()
+        .filter_map(|c| match *c {
+            Candidate::Equal(g, _) | Candidate::Inverse(g, _) => {
+                rails.get(Lit::new(g.var(), false))
+            }
+            Candidate::Const(..) => None,
+        })
+        .filter(|x| !x.is_negated() && matches!(aig.node(x.var()), Some(Node::Latch(_))))
+        .map(|x| Candidate::Const(x, false))
+        .collect();
+    // The simulation classes of two register bits (gold with gold, such as the replicated
+    // `instr_rdata_id_o` and `instr_rdata_alu_id_o` of ibex, impl with impl, or across):
+    // a pair may be inductive only together with them.
+    let regs_of: std::collections::HashSet<u32> = names
+        .iter()
+        .filter_map(|(id, _, _)| aig.latch(id).map(|l| l.var))
+        .collect();
+    let reg_classes: Vec<Candidate> = simulated
+        .iter()
+        .copied()
+        .filter(|c| match *c {
+            Candidate::Equal(a, b) | Candidate::Inverse(a, b) => {
+                regs_of.contains(&a.var()) && regs_of.contains(&b.var())
+            }
+            Candidate::Const(..) => false,
+        })
+        .collect();
+    let (n_x_zeros, n_reg_classes) = (x_zeros.len(), reg_classes.len());
     let mut seen = std::collections::HashSet::new();
     let mut candidates: Vec<Candidate> = by_name
         .into_iter()
         .chain(regs.candidates)
+        .chain(x_zeros)
+        .chain(reg_classes)
         .filter(|c| seen.insert(*c))
         .collect();
     let paired = candidates.len();
@@ -270,6 +312,8 @@ pub fn seeds(
         names: n_names,
         registers: n_regs,
         sim: n_sim,
+        x_zeros: n_x_zeros,
+        reg_classes: n_reg_classes,
         reg_stats: regs.stats,
         paired,
         simulated,
@@ -500,6 +544,54 @@ mod tests {
         );
         let r = register_pairs(&d.aig, &t, &plain);
         assert_eq!(r.candidates, vec![eq(&d, 0, 2), eq(&d, 1, 3)]);
+    }
+
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "a small test design")]
+    fn the_pair_stage_gets_x_zeros_and_register_classes() {
+        // Gold `q` (x latch `q.x`), impl `q_reg`, and two gold copies `a`, `b` of an input
+        // that no flop pairs with. The pairs come with `q.x == 0` and `a == b`; the simulation
+        // constants of other latches stay with the other simulation candidates.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, sc_equiv_aig::Lit::FALSE);
+        let i = b.input("i");
+        let ids: Vec<LatchId> = ["q", "q.x", "q_reg", "a", "b", "k"]
+            .iter()
+            .map(|n| b.latch(*n, Init::Zero))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        for k in [0, 1, 2, 5] {
+            b.set_next(ids[k], l[k]);
+        }
+        b.set_next(ids[3], i);
+        b.set_next(ids[4], i);
+        b.bad("never", sc_equiv_aig::Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut t = NameTable::new();
+        for (k, side, n) in [
+            (0, G, "q"),
+            (2, I, "q_reg"),
+            (3, G, "a"),
+            (4, G, "b"),
+            (5, I, "k"),
+        ] {
+            t.insert(ids[k], side, n);
+        }
+        let mut rails = RailMap::new();
+        rails.insert(l[0], l[1]);
+        let s = seeds(&aig, &t, &rails, (4, 8, 1), SimScope::Latches);
+        assert_eq!((s.x_zeros, s.reg_classes), (1, 1));
+        assert_eq!(
+            s.candidates[..s.paired].to_vec(),
+            vec![
+                Candidate::Equal(l[0], l[2]),
+                Candidate::Const(l[1], false),
+                Candidate::Equal(l[3], l[4]),
+            ]
+        );
+        assert!(s.simulated.contains(&Candidate::Const(l[5], false)));
+        assert!(!s.candidates[..s.paired].contains(&Candidate::Const(l[5], false)));
     }
 
     #[test]

@@ -1197,6 +1197,8 @@ fn lemma_candidates(
             ("candidates-names", s.names),
             ("candidates-registers", s.registers),
             ("candidates-sim", s.sim),
+            ("candidates-x-zero", s.x_zeros),
+            ("candidates-register-classes", s.reg_classes),
             ("register-pairs", s.reg_stats.paired),
             ("register-unmatched-gold", s.reg_stats.unmatched_gold),
             ("register-unmatched-impl", s.reg_stats.unmatched_impl),
