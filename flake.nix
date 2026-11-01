@@ -65,6 +65,7 @@
           slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
           certifaiger = self.packages.${pkgs.stdenv.hostPlatform.system}.certifaiger;
           lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
+          ric3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
         };
         # The manifest of the pinned workers: the slang worker and `yosys-abc` of the Yosys pin.
         sc-workers = pkgs.callPackage ./nix/sc-workers.nix {

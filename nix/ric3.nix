@@ -1,12 +1,10 @@
-# rIC3, the model checker that decides the sign-off equivalence of the pinned designs.
-# Version 1.5.2, commit 4d638992d8b58f5ac0295e41c690878bd9326571 of gipsyh/rIC3. The source
-# comes with its dependency crates as git submodules (`deps/`). It is run as a separate
-# process by `cargo xtask bench sec`, never linked into the tool, so the licence mismatch
-# in the repository (BSD-3-Clause file, GPL-3.0 in Cargo.toml) does not reach our code.
-#
-# rIC3 and its dependencies use unstable compiler features (`#![feature]`) and do not build
-# with a stable compiler on their own, so the build sets RUSTC_BOOTSTRAP=1, as the survey
-# build did (design page `equivalence`).
+# rIC3, the model checker that decides the sign-off equivalence of the pinned designs and an
+# untrusted proof engine of the equivalence check (`equiv.engine`, tool `ric3` of the manifest
+# `equiv-tools.json`). Version 1.5.2, commit 4d638992d8b58f5ac0295e41c690878bd9326571 of
+# gipsyh/rIC3. The source comes with its dependency crates as git submodules (`deps/`). It is
+# run as a separate process, never linked into the tool, so it does not enter the dependency
+# graph of our crates; its licence is taken as BSD-3-Clause, the LICENSE file of the
+# repository (its Cargo.toml says GPL-3.0). It builds with the stable compiler of nixpkgs.
 {
   lib,
   rustPlatform,
@@ -34,8 +32,6 @@ rustPlatform.buildRustPackage {
   };
 
   cargoHash = "sha256-J7ooScg3ivd/H7IDRq7Cn0ugf7y0vY3Pmo6YEqcNDiU=";
-
-  RUSTC_BOOTSTRAP = "1";
 
   nativeBuildInputs = [
     cmake

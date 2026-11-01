@@ -7,7 +7,7 @@ description: The external checker that decides sequential equivalence of a netli
 
 Sign-off is sequential equivalence from reset (SEC) of a gate netlist against its RTL, decided by an independent external tool. Our own checks inside the synthesis passes are self-checks and never the verdict.
 
-- **Checker: rIC3** [@ric3-cav25], version 1.5.2, commit `4d638992d8b58f5ac0295e41c690878bd9326571` [@ric3-repo], built by `nix/ric3.nix` (`.#ric3`, `SC_RIC3`, only in `nix develop .#ref`). It is a hardware model checker with a portfolio of IC3 [@ic3-vmcai11], k-induction and bounded model checking engines on its own SAT solver and on CaDiCaL and Kissat. It contains no ABC. Its `check <model> portfolio` command checks every property of the model when no `--prop` is given, and prints `UNSAT` when all hold and `SAT` with a witness (`--cex`) when one fails [@ric3-repo]. The crates it uses need unstable compiler features, so the build sets `RUSTC_BOOTSTRAP=1`.
+- **Checker: rIC3** [@ric3-cav25], version 1.5.2, commit `4d638992d8b58f5ac0295e41c690878bd9326571` [@ric3-repo], built by `nix/ric3.nix` (`.#ric3`, `SC_RIC3`, only in `nix develop .#ref`). It is a hardware model checker with a portfolio of IC3 [@ic3-vmcai11], k-induction and bounded model checking engines on its own SAT solver and on CaDiCaL and Kissat. It contains no ABC. Its `check <model> portfolio` command checks every property of the model when no `--prop` is given, and prints `UNSAT` when all hold and `SAT` with a witness (`--cex`) when one fails [@ric3-repo]. It builds with the stable compiler of nixpkgs.
 - **Model builder: Yosys 0.70**, driven by `cargo xtask bench sec` with the scripts `bench/reference/sec-gold-mid.ys` and `sec-gold.ys` (the RTL up to the clocking block, then the x-propagated RTL), `sec-gate-flat.ys` and `sec-gate.ys` (the flat netlist, then the clocked one) and `sec-top.ys`. The two scripts of one side run one after the other and the two sides at the same time. The last script ends with the model preparation that SymbiYosys 0.70 runs for `mode prove`, `multiclock on` and `make_model aig` (Yosys `aigmap`, copied from its log) [@sby-docs], so the AIGER model is the one the survey checked. SymbiYosys itself is not needed. ABC is not in the path of the model.
 - **Two deciding checkers** (owner ruling). rIC3 decides the sequential questions: the whole-model run, the base case of the decomposition and the per-output runs. ABC decides the combinational checks of the decomposition below (`strash; sat` on a miter with no latch, the `yosys-abc` that sits next to Yosys): once the registers are assumed equal, an output or a pair is a combinational equivalence question. Both are external processes whose answer is the verdict; this crate only builds the models. ABC `pdr` stays a cross-check column at most, because ABC also runs in the reference script and in our flow [@abc-cav10]. kepler-formal stays a column that decides nothing.
 - **Unreset flops follow the refinement rule of `sc_word::refines` and of `bench sec`** (owner ruling): in these checks every gold flop and latch without reset starts at x, an x bit of gold is a don't-care, and the gate must match gold wherever gold is defined. Gate flops and latches without reset start at a free value. The equivalence checker has its own rule, the free start of [Semantics](/design/equivalence-check/semantics/).
@@ -252,13 +252,12 @@ rIC3 1.5.2 limits that the command handles:
 
 - It reports only the first failing property, so a list of every failing output needs one run per output on a model with that property only (the portfolio ignores `--prop`); its multi-property engines print one result (`multi-prop`) or stop with an internal error on Ibex (`polynexus`).
 - With `--cex` the portfolio can hang on a proof (see Checker runs above).
-- The crates.io release does not build with a stable compiler (it uses unstable features); the nix build sets `RUSTC_BOOTSTRAP=1`.
 - Its `LICENSE` file is BSD-3-Clause and its `Cargo.toml` says GPL-3.0. Neither matters for a tool that only runs as a process.
 
 ## Revisit when
 
 - Yosys reads the Liberty `statetable` of a clock gate, or the PDK primitive, so that the hand-written model can go;
-- rIC3 reports every property in one run, or builds with a stable compiler;
+- rIC3 reports every property in one run;
 - a design needs memories or other cells that `read_liberty` or the AIGER path do not support;
 - a design needs the x rule for inputs, or a reset sequence of several cycles;
 - the self-check of a job is slow because the cones of single queries are large (each restart loads them again): then restricting the decisions to the cone of the query [@mishchenko06c, section 3.3] or windowing is the next step.
