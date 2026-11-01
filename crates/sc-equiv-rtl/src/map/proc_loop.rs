@@ -126,7 +126,7 @@ impl Lower<'_, '_> {
 
     /// Lowers the loop statement `n`.
     pub(super) fn loop_stmt(&mut self, n: &Node) -> R<()> {
-        let outer = self.loop_frames.replace(self.frames.len());
+        let outer = self.loop_frames.replace(self.cdepth());
         let r = match n.kind.as_str() {
             "ForLoop" => self.for_loop(n),
             "WhileLoop" => self.while_loop(n, false),
@@ -315,7 +315,7 @@ impl Lower<'_, '_> {
             // The two's complement of `k` in the width of the loop variable.
             let bits = Bits4::from_u64(ty.width, k.cast_unsigned());
             self.ctx.consts.insert(var, bits);
-            self.known_depth.insert(var, self.frames.len());
+            self.known_depth.insert(var, self.cdepth());
             let r = self.foreach_dims(n, rest, body);
             match r {
                 Ok(true) => {
@@ -345,7 +345,7 @@ impl Lower<'_, '_> {
         let Some(base) = self.loop_frames else {
             return Err(unsupported(n, "a jump outside a loop"));
         };
-        if self.frames.len() > base {
+        if self.cdepth() > base {
             return Err(one(Diagnostic::new(
                 EQV0153,
                 format!(
@@ -486,7 +486,7 @@ impl Lower<'_, '_> {
             }
             if let Some(v) = self.ctx.fold(st.cur) {
                 self.ctx.consts.insert(sym, v);
-                self.known_depth.insert(sym, self.frames.len());
+                self.known_depth.insert(sym, self.cdepth());
                 added.push(sym);
             }
         }
@@ -505,7 +505,7 @@ impl Lower<'_, '_> {
     /// current value is then replaced by that constant, so the cone stays one operator deep.
     pub(super) fn refresh_known(&mut self, sym: NodeId) {
         let depth = self.known_depth.get(&sym).copied().unwrap_or(0);
-        let folded = if self.frames.len() <= depth
+        let folded = if self.cdepth() <= depth
             && !(self.mode == Assign::Mixed && self.nonblocking.contains(&sym))
         {
             self.env

@@ -130,6 +130,10 @@ pub const EQV0174: Code = Code::error("EQV0174");
 pub const EQV0180: Code = Code::error("EQV0180");
 /// Calls nest deeper than the mapping follows.
 pub const EQV0181: Code = Code::error("EQV0181");
+/// Statements follow a return under a condition that may be x.
+pub const EQV0182: Code = Code::error("EQV0182");
+/// A call inlines more subroutine bodies than the budget of one call.
+pub const EQV0183: Code = Code::error("EQV0183");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -681,18 +685,36 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0180,
         summary: "recursive call that no constant bounds",
         explanation: "A function or task calls itself, directly or through other \
-                      subroutines, and the recursion does not end at the call depth the \
-                      mapping inlines (32 nested calls). The mapping inlines each call, \
-                      so a recursion ends only where the arguments of the calls are \
-                      constants that decide the condition guarding the recursive call. \
-                      Pass a constant bound, or unroll the recursion by hand. \
-                      Severity: error.",
+                      subroutines, and the recursion is deeper than 32 nested calls. The \
+                      mapping inlines each call, so a recursion ends only where the \
+                      arguments of the calls are constants that decide the condition \
+                      guarding the recursive call. Pass a constant bound, or unroll the \
+                      recursion by hand. Severity: error.",
     },
     CodeInfo {
         code: EQV0181,
         summary: "calls nest deeper than the mapping follows",
         explanation: "A chain of calls of different functions and tasks is nested deeper \
-                      than the 32 levels the mapping inlines on a stack of 2 MiB. Flatten \
-                      the chain. Severity: error.",
+                      than the 32 levels the mapping inlines. Flatten the chain. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0182,
+        summary: "statement after a return under a condition that may be x",
+        explanation: "A statement of a function or task follows a `return` that sits under \
+                      a condition the mapping cannot show to be free of x, in a form where \
+                      the rest of the body cannot be lowered inside the arm that goes on \
+                      (a return in a `case`, in several arms that go on, or in a nested \
+                      block that goes on only partly). The value for an x condition would \
+                      be wrong. Write the return as an `if` whose other arm goes on, or \
+                      make the condition a defined value. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0183,
+        summary: "call inlines too many subroutine bodies",
+        explanation: "One call of a function or task, with the calls in its body and in \
+                      theirs, inlines more than 65536 subroutine bodies, for example a \
+                      recursion that branches twice at each level. Reduce the recursion \
+                      or compute the value with a loop. Severity: error.",
     },
 ];

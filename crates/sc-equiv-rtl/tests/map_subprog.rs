@@ -21,7 +21,7 @@ use sc_equiv_model::ir::{Dir, Edge, Model, Module, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0124, EQV0157, EQV0180};
+use sc_equiv_rtl::codes::{EQV0101, EQV0124, EQV0157, EQV0180, EQV0182, EQV0183};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::subprog::SUPPORTED;
 
@@ -255,10 +255,10 @@ fn nested_call_arguments_are_inlined_inside_out() {
 
 #[test]
 fn return_under_a_condition_that_may_be_x() {
-    // `pick` returns early under p > q; with an x operand the comparison is x and so is the
-    // result (the value for an x condition is x).
+    // `pick` returns p under p > q and q otherwise. With an x operand the comparison is x and
+    // the result merges the two paths: the bits p and q agree on stay known.
     let m = ok("subprog_func");
-    assert_eq!(out(&m, &[("a", "010x"), ("b", "0100")], "w"), "xxxx");
+    assert_eq!(out(&m, &[("a", "010x"), ("b", "0100")], "w"), "010x");
 }
 
 #[test]
@@ -305,9 +305,10 @@ fn automatic_local_per_call() {
 }
 
 #[test]
-fn static_variable_shared_by_calls() {
-    // Two calls of a static function in one block: each writes its variables before it reads
-    // them, so the second call does not see the first.
+fn static_variables_written_before_read_inline_fresh() {
+    // The frontend rule, which is the narrower form of 13.3.1: a static function whose
+    // variables are written before they are read is the same as an automatic one. Two calls in
+    // one block: the second does not see the first.
     let m = ok("subprog_static");
     for a in 0..16u32 {
         let ain = bin(a, 4);
@@ -318,7 +319,7 @@ fn static_variable_shared_by_calls() {
 }
 
 #[test]
-fn static_variable_per_context() {
+fn static_function_in_three_contexts() {
     // The same static function from an always_comb (p), a continuous assignment (r) and an
     // always_ff (q).
     let m = ok("subprog_static");
@@ -330,7 +331,8 @@ fn static_variable_per_context() {
 }
 
 #[test]
-fn static_variable_in_ff_is_register() {
+fn static_call_in_ff_leaves_q_the_only_register() {
+    // The static variable of the call is a temporary of the block; q is the register.
     let m = ok("subprog_static");
     assert_eq!(top(&m).regs.len(), 1, "q is the only register");
     // q <= inc(q): reset, then it counts.
@@ -393,6 +395,38 @@ fn return_inside_a_loop_under_a_dynamic_condition() {
             "first_set {val:x}"
         );
     }
+}
+
+#[test]
+fn return_in_a_loop_under_an_x_condition_merges_the_paths() {
+    // v[2] is x: the first set bit is 2 or 3, 0010 or 0011.
+    let m = ok("subprog_pkg");
+    assert_eq!(out(&m, &[("v", "00001x00")], "f"), "001x");
+    // No bit set: 15.
+    assert_eq!(out(&m, &[("v", "00000000")], "f"), "1111");
+}
+
+#[test]
+fn return_in_a_nested_block_with_defined_conditions() {
+    let m = ok("subprog_nested_ret");
+    assert_eq!(
+        out(&m, &[("a", "1"), ("b", "1"), ("x", "0101")], "y"),
+        "0001"
+    );
+    assert_eq!(
+        out(&m, &[("a", "1"), ("b", "0"), ("x", "0101")], "y"),
+        "0101"
+    );
+    assert_eq!(
+        out(&m, &[("a", "0"), ("b", "1"), ("x", "0101")], "y"),
+        "0101"
+    );
+}
+
+#[test]
+fn return_in_a_nested_block_under_an_x_able_condition_is_eqv0182() {
+    let d = err("subprog_nested_ret_x");
+    assert_eq!(d[0].code(), EQV0182, "{}", msgs(&d));
 }
 
 #[test]
@@ -553,4 +587,45 @@ fn recursion_deeper_than_the_cap_is_eqv0180() {
     let d = err("subprog_toodeep");
     assert_eq!(d[0].code(), EQV0180, "{}", msgs(&d));
     assert!(d[0].message.contains("33 calls deep"), "{}", msgs(&d));
+}
+
+#[test]
+fn non_constant_inside_member_that_may_be_x_is_refused() {
+    let d = err("subprog_inside_x");
+    assert_eq!(d[0].code(), EQV0101, "{}", msgs(&d));
+    assert!(d[0].message.contains("inside"), "{}", msgs(&d));
+}
+
+#[test]
+fn static_result_not_assigned_on_every_path_is_eqv0124() {
+    let d = err("subprog_static_result");
+    assert_eq!(d[0].code(), EQV0124, "{}", msgs(&d));
+    assert!(d[0].message.contains("g"), "{}", msgs(&d));
+}
+
+#[test]
+fn recursive_call_of_a_static_function_is_eqv0124() {
+    let d = err("subprog_static_recur");
+    assert_eq!(d[0].code(), EQV0124, "{}", msgs(&d));
+    assert!(d[0].message.contains("recursively"), "{}", msgs(&d));
+}
+
+#[test]
+fn task_output_in_a_clocked_block_is_a_blocking_write() {
+    let m = ok("subprog_ff_task");
+    assert!(!top(&m).regs.is_empty());
+    let steps: Vec<&[(&str, &str)]> = vec![
+        &[("rst", "1"), ("x", "0011")],
+        &[("rst", "0"), ("x", "0011")],
+        &[("rst", "0"), ("x", "0101")],
+    ];
+    let got = run_clk(&m, "clk", &steps);
+    let q = col(&got, "q");
+    assert_eq!(q[2], "0110", "{q:?}");
+}
+
+#[test]
+fn a_call_that_inlines_too_many_bodies_is_eqv0183() {
+    let d = err("subprog_fib");
+    assert_eq!(d[0].code(), EQV0183, "{}", msgs(&d));
 }

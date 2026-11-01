@@ -42,7 +42,7 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{Bit4, Bits4, SigId};
 
 use crate::ast::{Ast, Node, NodeId, Value};
-use crate::codes::{EQV0124, EQV0180, EQV0181};
+use crate::codes::{EQV0124, EQV0180, EQV0181, EQV0183};
 use crate::map::expr::{ExprCtx, list_of, map_expr};
 use crate::map::hier::BodyMap;
 use crate::map::proc_comb::{Lowered, child, invariant, lower_body, malformed, one, unsupported};
@@ -185,6 +185,24 @@ fn is_static(n: &Node) -> bool {
     matches!(n.get("lifetime"), Some(Value::Str(l)) if l == "Static")
 }
 
+/// Whether the subroutine is static by default (13.3.1). Its result variable is then static
+/// although slang writes it as automatic.
+fn static_default(sub: &Node) -> bool {
+    matches!(sub.get("defaultLifetime"), Some(Value::Str(l)) if l == "Static")
+}
+
+/// The static variables of a call: those declared static, and the result of a static function.
+fn statics_of(c: &Callee<'_>) -> BTreeSet<NodeId> {
+    c.locals
+        .iter()
+        .filter(|(id, n)| is_static(n) || (static_default(c.sub) && Some(*id) == c.ret_var))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// The most subroutine bodies one outermost call inlines, the calls in the bodies included.
+pub const MAX_INLINED: u32 = 65_536;
+
 /// The expression nodes of a call that the caller reads: the actual of an `input` and `inout`
 /// argument, and the index expressions of the actual of an `output` argument. Used to bind the
 /// current values of the variables the caller's block has written.
@@ -239,6 +257,30 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
     let Some(c) = callee(ast, call)? else {
         return Err(unsupported(call, "a call of a system subroutine"));
     };
+    if ctx.calls.contains(&c.id) && (static_default(c.sub) || !statics_of(&c).is_empty()) {
+        return Err(one(Diagnostic::new(
+            EQV0124,
+            format!(
+                "`{}` is called recursively and has static variables, which the calls would \
+                 share",
+                c.sub.name
+            ),
+        )));
+    }
+    if ctx.calls.is_empty() {
+        ctx.inlined = 0;
+    }
+    ctx.inlined += 1;
+    if ctx.inlined > MAX_INLINED {
+        return Err(one(Diagnostic::new(
+            EQV0183,
+            format!(
+                "the call of `{}` at line {} inlines more than {MAX_INLINED} subroutine bodies",
+                c.sub.name,
+                call.span.map_or(0, |s| s.line)
+            ),
+        )));
+    }
     if ctx.calls.len() >= MAX_CALL_DEPTH {
         let recursive = ctx.calls.contains(&c.id);
         return Err(one(Diagnostic::new(
@@ -332,12 +374,7 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
         Some(e) => Err(e),
         None => {
             ctx.calls.push(c.id);
-            let statics: BTreeSet<NodeId> = c
-                .locals
-                .iter()
-                .filter(|(_, n)| is_static(n))
-                .map(|(id, _)| *id)
-                .collect();
+            let statics = statics_of(&c);
             let r = lower_body(ctx, c.body, c.id, c.ret_var, &inputs, &statics)
                 .and_then(|lowered| finish_call(ctx, &c, &lowered));
             ctx.calls.pop();
@@ -395,12 +432,7 @@ fn finish_call(
             )));
         }
     }
-    let statics: BTreeSet<NodeId> = c
-        .locals
-        .iter()
-        .filter(|(_, n)| is_static(n))
-        .map(|(id, _)| *id)
-        .collect();
+    let statics = statics_of(c);
     for (sym, _, _) in &lowered.early {
         if statics.contains(sym) {
             let name = ctx.ast.node(*sym).map_err(one)?.name.clone();

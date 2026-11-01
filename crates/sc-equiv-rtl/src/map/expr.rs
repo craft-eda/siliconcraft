@@ -281,6 +281,8 @@ pub struct ExprCtx<'a> {
     pub unroll_cap: u32,
     /// The subroutines whose calls are being inlined, outermost first.
     pub calls: Vec<NodeId>,
+    /// The subroutine bodies inlined by the outermost call that is open.
+    pub inlined: u32,
     /// For each signal, the index in `module.nodes` of the node [`ExprCtx::emit`] made for it
     /// (`u32::MAX`: none), for [`ExprCtx::fold`].
     producer: Vec<u32>,
@@ -309,6 +311,7 @@ impl<'a> ExprCtx<'a> {
             consts: BTreeMap::new(),
             unroll_cap: crate::map::proc_loop::UNROLL_CAP,
             calls: Vec::new(),
+            inlined: 0,
             producer: vec![u32::MAX; module_sigs],
             notes: Vec::new(),
         }
@@ -1656,6 +1659,15 @@ fn inside(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             let s = map_expr(ctx, item)?;
             if ctx.width(s) != ctx.width(l) {
                 return Err(invariant(item, "the member and the operand differ in size"));
+            }
+            // The standard compares with `==?`, where x and z bits of the member are
+            // wildcards (11.4.13). Wildcards are constant per member, so a member that may
+            // carry an x is refused.
+            if ctx.type_of(item)?.four_state && !ctx.is_defined(s) {
+                return Err(unsupported(
+                    item,
+                    "a member of `inside` that is not a constant and may be x (its x and z bits would be wildcards)",
+                ));
             }
             ctx.emit(Op::Eq, &[l, s], 1)?
         };

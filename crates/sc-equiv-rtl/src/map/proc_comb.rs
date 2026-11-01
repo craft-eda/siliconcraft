@@ -59,7 +59,7 @@ use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
-    EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0151, EQV0152, EQV0156,
+    EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0151, EQV0152, EQV0156, EQV0182,
 };
 use crate::map::constant::truth;
 use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
@@ -272,6 +272,9 @@ fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) 
         known_depth: BTreeMap::new(),
         violation: HashMap::new(),
         sub: None,
+        pend: Vec::new(),
+        open_conts: 0,
+        last_returned: false,
     };
     for s in stmts {
         l.stmt(s)?;
@@ -315,6 +318,9 @@ pub(super) fn lower_body(
         loop_frames: None,
         known_depth: BTreeMap::new(),
         violation: HashMap::new(),
+        pend: Vec::new(),
+        open_conts: 0,
+        last_returned: false,
         sub: Some(SubState {
             key,
             ret_var,
@@ -343,6 +349,7 @@ pub(super) fn lower_body(
         }
     }
     l.stmt(body)?;
+    l.resolve_pending(0)?;
     // A read of a static variable before its write is state, not a read before the write of
     // this call: the caller reports it.
     let (static_reads, rest): (Vec<_>, Vec<_>) =
@@ -532,6 +539,32 @@ pub(super) struct Lower<'c, 'a> {
     pub(super) known_depth: BTreeMap<NodeId, usize>,
     /// Set when the statements are the body of a subroutine.
     pub(super) sub: Option<SubState>,
+    /// Constructs with an arm that returned, whose other arm goes on in an open frame.
+    pend: Vec<Pending>,
+    /// The number of open frames that are continuations (not conditions).
+    open_conts: usize,
+    /// Whether the last branch lowered ended with a `return` on its whole path.
+    last_returned: bool,
+}
+
+/// Which slot of a construct falls through to the statements after it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fall {
+    Arm(usize),
+    Tail,
+}
+
+/// An `if` chain with arms that return and one that does not: the statements after it are
+/// lowered in a frame that continues the arm that falls through; when the enclosing scope ends,
+/// the frame joins with the arms that returned (the rest of the body is lowered inside the arm,
+/// so the join is the one the standard describes, also for an x condition).
+struct Pending {
+    arms: Vec<(SigId, Branch)>,
+    tail: Option<Branch>,
+    fall: Fall,
+    form: SelectForm,
+    /// The index in `frames` of the continuation frame.
+    frame: usize,
 }
 
 /// The state of the lowering of a subroutine body.
@@ -640,6 +673,17 @@ impl Lower<'_, '_> {
         let ret_defined = sub.ret_defined;
         let done = self.env[&key].cur;
         let sel = self.ctx.emit(Op::LogNot, &[done], 1)?;
+        if !self.ctx.is_defined(sel) {
+            return Err(one(Diagnostic::new(
+                EQV0182,
+                format!(
+                    "the statement at line {} follows a return under a condition that may be x \
+                     in a form the mapping cannot lower exactly",
+                    n.span.map_or(0, |s| s.line)
+                ),
+            )));
+        }
+        let depth = self.frames.len();
         self.frames.push(BTreeMap::new());
         self.put(
             key,
@@ -650,7 +694,10 @@ impl Lower<'_, '_> {
                 def: vec![true],
             },
         );
-        let r = self.stmt_inner(n);
+        let mut r = self.stmt_inner(n);
+        if r.is_ok() {
+            r = self.resolve_pending(depth + 1);
+        }
         let branch = self.pop_frame();
         r?;
         for (sym, st) in branch {
@@ -728,16 +775,6 @@ impl Lower<'_, '_> {
         let inl = r?;
         if inl.outs.is_empty() {
             return Ok(());
-        }
-        if self.mode == Assign::NonBlocking {
-            return Err(one(Diagnostic::new(
-                EQV0124,
-                format!(
-                    "the call at line {} copies out arguments inside a block of nonblocking \
-                     assignments",
-                    e.span.map_or(0, |s| s.line)
-                ),
-            )));
         }
         let actuals = crate::map::expr::list_of(ast, e, "arguments")?;
         for (i, value) in inl.outs {
@@ -1166,14 +1203,66 @@ impl Lower<'_, '_> {
 
     /// Lowers `stmt` as a branch: what it changes, and the state before it restored.
     pub(super) fn branch(&mut self, stmt: Option<&Node>) -> R<Branch> {
+        let depth = self.frames.len();
         self.frames.push(BTreeMap::new());
-        let r = match stmt {
+        let mut r = match stmt {
             Some(s) => self.stmt(s),
             None => Ok(()),
         };
+        if r.is_ok() {
+            r = self.resolve_pending(depth + 1);
+        }
+        self.last_returned = r.is_ok() && self.returned();
         let b = self.pop_frame();
         r?;
         Ok(b)
+    }
+
+    /// The number of open conditions: frames that are not continuations.
+    pub(super) fn cdepth(&self) -> usize {
+        self.frames.len() - self.open_conts
+    }
+
+    /// Joins the continuation frames at `min_frame` and above, innermost first.
+    fn resolve_pending(&mut self, min_frame: usize) -> R<()> {
+        while self.pend.last().is_some_and(|p| p.frame >= min_frame) {
+            let Some(p) = self.pend.pop() else { break };
+            self.open_conts -= 1;
+            if self.frames.len() != p.frame + 1 {
+                return Err(one(Diagnostic::new(
+                    EQV0139,
+                    "a continuation frame is not the innermost frame",
+                )));
+            }
+            let cont = self.pop_frame();
+            let mut syms: BTreeSet<NodeId> = cont.keys().copied().collect();
+            for (_, b) in &p.arms {
+                syms.extend(b.keys().copied());
+            }
+            if let Some(t) = &p.tail {
+                syms.extend(t.keys().copied());
+            }
+            for sym in syms {
+                let base = self.base_state(sym)?;
+                let pick = |b: &Branch| b.get(&sym).cloned().unwrap_or_else(|| base.clone());
+                let fall_state = pick(&cont);
+                let mut acc = match (&p.tail, p.fall) {
+                    (_, Fall::Tail) => fall_state.clone(),
+                    (Some(t), _) => pick(t),
+                    (None, _) => base.clone(),
+                };
+                for (k, (sel, b)) in p.arms.iter().enumerate().rev() {
+                    let s = if p.fall == Fall::Arm(k) {
+                        fall_state.clone()
+                    } else {
+                        pick(b)
+                    };
+                    acc = self.mux_state(p.form, *sel, &s, &acc)?;
+                }
+                self.put(sym, acc);
+            }
+        }
+        Ok(())
     }
 
     // ---- assignments ----
@@ -1468,6 +1557,7 @@ impl Lower<'_, '_> {
 
     // ---- if ----
 
+    #[allow(clippy::too_many_lines, reason = "one pass: arms, continuation, join")]
     fn conditional(&mut self, n: &Node) -> R<()> {
         let ast = self.ctx.ast;
         let check = Check::of(n)?;
@@ -1517,13 +1607,16 @@ impl Lower<'_, '_> {
             };
         }
         let mut branches = Vec::new();
+        let mut rets = Vec::new();
         for (_, body) in &live {
             branches.push(self.branch(Some(body))?);
+            rets.push(self.last_returned);
         }
         let tail_branch = match tail {
             Some(t) => Some(self.branch(Some(t))?),
             None => None,
         };
+        let tail_ret = tail.map(|_| self.last_returned);
         let form = check.form(SelectForm::If);
         let syms: BTreeSet<NodeId> = branches
             .iter()
@@ -1532,6 +1625,39 @@ impl Lower<'_, '_> {
             .collect();
         if may_x {
             self.refuse_two_state(&syms, n, "condition")?;
+        }
+        // A subroutine: when some arms return and exactly one goes on, the statements after
+        // the construct belong to that arm.
+        if self.sub.is_some() && check == Check::None {
+            let tail_falls = tail_branch.is_none() || tail_ret == Some(false);
+            let fall_arms: Vec<usize> = (0..live.len()).filter(|k| !rets[*k]).collect();
+            let any_ret = rets.iter().any(|r| *r) || tail_ret == Some(true);
+            if any_ret && fall_arms.len() + usize::from(tail_falls) == 1 {
+                let fall = if tail_falls {
+                    Fall::Tail
+                } else {
+                    Fall::Arm(fall_arms[0])
+                };
+                let fall_branch: Branch = match fall {
+                    Fall::Tail => tail_branch.clone().unwrap_or_default(),
+                    Fall::Arm(k) => branches[k].clone(),
+                };
+                let arms: Vec<(SigId, Branch)> =
+                    live.iter().map(|(s, _)| *s).zip(branches).collect();
+                self.frames.push(BTreeMap::new());
+                for (sym, st) in fall_branch {
+                    self.put(sym, st);
+                }
+                self.open_conts += 1;
+                self.pend.push(Pending {
+                    arms,
+                    tail: tail_branch,
+                    fall,
+                    form: SelectForm::If,
+                    frame: self.frames.len() - 1,
+                });
+                return Ok(());
+            }
         }
         // Several conditions true is a violation of `unique` (without `else`).
         let multi = if check == Check::Unique && tail_branch.is_none() && live.len() > 1 {
