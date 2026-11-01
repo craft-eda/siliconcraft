@@ -37,7 +37,9 @@
 //! assumptions for the unsatisfiable core, plus two passes over the AIG and the items for the
 //! lanes. The worst case (one drop per round) is
 //! `O(n * (n + V))` besides the solver; there is no all-pairs comparison and no
-//! re-encoding. Proofs are read off the surviving items: `O(n)`.
+//! re-encoding. With [`StepCheck::Each`] a round encodes the step case again (linear in the
+//! cones of the live items) and makes one call with one assumption per live item, so a call
+//! does not pay `O(n)` for the hypotheses. Proofs are read off the surviving items: `O(n)`.
 //!
 //! What bounds a run: [`SearchBudget::rounds`] the step rounds, [`SearchBudget::conflicts`]
 //! every solver call, and [`SearchBudget::time`] the whole run: a watchdog thread cancels the
@@ -107,6 +109,8 @@ pub struct RoundLog {
     pub dropped: u64,
     /// The conflicts of the round's calls.
     pub conflicts: u64,
+    /// The assumption literals of the round's calls, summed over the calls.
+    pub assumed: u64,
     /// The wall time of the round in milliseconds (a measurement, not part of the result).
     pub ms: u64,
 }
@@ -117,10 +121,12 @@ pub enum StepCheck {
     /// One call per round for a violation of any live item, under the conflict budget of the
     /// search; a call that runs out stops the search.
     Any,
-    /// One call per live item per round, each with this conflict budget, on one solver with
-    /// the live items assumed at frame 0, as the signal correspondence of `scorr`
-    /// \[@mishchenko08\]. A call that runs out drops its item: dropping only weakens the set,
-    /// and the round that drops nothing has checked every survivor against the final set.
+    /// One call per live item per round, each with this conflict budget and one assumption
+    /// (the item's violation at frame 1), on a solver of the round in which the items live at
+    /// the start of the round hold at frame 0 as clauses, as the signal correspondence of
+    /// `scorr` \[@mishchenko08\]. A drop takes effect in the next round's solver; a call that
+    /// runs out drops its item. Dropping only weakens the set, and the round that drops nothing
+    /// has checked every survivor against the final set.
     Each {
         /// The conflicts of one call.
         conflicts: u64,
@@ -504,50 +510,12 @@ fn fixed_point(
         }
     }
 
-    // Step case: hypotheses at frame 0, a violation of some live item at frame 1.
-    let mut step = Cnf::new(aig, false, BatSolver::new());
-    let mut acts = Vec::with_capacity(n);
-    let mut next = Vec::with_capacity(n);
-    let mut ws = Vec::with_capacity(n);
-    for item in &items {
-        let e0 = encode(&mut step, 0, item);
-        let act = e0.hypothesis(step.solver_mut());
-        let e1 = encode(&mut step, 1, item);
-        let v = e1.violation(step.solver_mut());
-        let s = step.solver_mut();
-        let w = SLit::pos(s.new_var());
-        s.add_clause(&[!w, v]);
-        s.add_clause(&[!w, act]);
-        acts.push(act);
-        next.push(e1);
-        ws.push(w);
-    }
-    // The state and inputs of frame 0, read from each model for the lane simulation.
-    let latch0: Vec<SLit> = aig
-        .latches()
-        .iter()
-        .map(|l| step.lit(0, Lit::new(l.var, false)))
-        .collect();
-    let input0: Vec<SLit> = aig
-        .inputs()
-        .map(|(_, v)| step.lit(0, Lit::new(v, false)))
-        .collect();
-    let any = SLit::pos(step.solver_mut().new_var());
-    let mut clause = vec![!any];
-    clause.extend(&ws);
-    step.solver_mut().add_clause(&clause);
-
-    let mut assume: Vec<SLit> = acts
-        .iter()
-        .zip(&alive)
-        .map(|(&a, &live)| if live { a } else { !a })
-        .collect();
-    let lanes = Lanes {
-        on: !matches!(check, StepCheck::Each { lanes: false, .. }),
-        aig,
-        items: &items,
-        latch0: &latch0,
-        input0: &input0,
+    // Step case: hypotheses at frame 0, a violation of a live item at frame 1.
+    let lanes_on = !matches!(check, StepCheck::Each { lanes: false, .. });
+    // `StepCheck::Any`: one solver, the hypotheses switched by assumptions.
+    let mut held = match check {
+        StepCheck::Any => Some(StepEnc::new(aig, &items, &alive, false)),
+        StepCheck::Each { .. } => None,
     };
     while alive.iter().any(|&a| a) {
         if out.rounds >= run.budget.rounds {
@@ -556,65 +524,99 @@ fn fixed_point(
         out.rounds += 1;
         let round = u64::from(out.rounds);
         let started = run.start.elapsed();
-        let conflicts0 = step.solver_mut().stats().conflicts;
         let mut log = RoundLog {
             live: alive.iter().filter(|&&a| a).count() as u64,
             ..RoundLog::default()
         };
-        match check {
+        // `StepCheck::Each`: a solver of its own per round, with the items live at the start
+        // of the round asserted at frame 0 (as `scorr` does per refinement round): no
+        // assumption per hypothesis in each call.
+        let mut fresh = match check {
+            StepCheck::Any => None,
+            StepCheck::Each { .. } => Some(StepEnc::new(aig, &items, &alive, true)),
+        };
+        let Some(enc) = held.as_mut().or(fresh.as_mut()) else {
+            break;
+        };
+        let StepEnc {
+            cnf,
+            acts,
+            next,
+            ws,
+            latch0,
+            input0,
+            any,
+        } = enc;
+        let conflicts0 = cnf.solver_mut().stats().conflicts;
+        let lanes = Lanes {
+            on: lanes_on,
+            aig,
+            items: &items,
+            latch0,
+            input0,
+        };
+        let result = match check {
             StepCheck::Any => {
-                assume.push(any);
-                let res = run.solve(step.solver_mut(), &assume);
-                assume.pop();
+                let mut assume: Vec<SLit> = acts
+                    .iter()
+                    .zip(&alive)
+                    .map(|(&a, &live)| if live { a } else { !a })
+                    .collect();
+                assume.push(*any);
+                let res = run.solve(cnf.solver_mut(), &assume);
                 log.calls = 1;
-                let SatResult::Sat(model) = res? else {
-                    out.log.push(log);
-                    break;
-                };
-                log.sat = 1;
-                let d = lanes.refute(&model, &next, &mut alive, &mut assume, &acts, round, out);
-                assert!(
-                    d > 0,
-                    "the model satisfies some w, which implies a violated live item"
-                );
-                log.dropped = d;
+                log.assumed = assume.len() as u64;
+                match res {
+                    Ok(SatResult::Sat(model)) => {
+                        log.sat = 1;
+                        let d = lanes.refute(&model, next, &mut alive, round, out);
+                        assert!(
+                            d > 0,
+                            "the model satisfies some w, which implies a violated live item"
+                        );
+                        log.dropped = d;
+                        Ok(())
+                    }
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e),
+                }
             }
             StepCheck::Each { .. } => {
+                let mut result = Ok(());
                 for i in 0..n {
                     if !alive[i] {
                         continue;
                     }
-                    assume.push(ws[i]);
-                    let res = run.solve_within(step.solver_mut(), &assume, check);
-                    assume.pop();
+                    let Some(w) = ws[i] else {
+                        continue;
+                    };
+                    let res = run.solve_within(cnf.solver_mut(), &[w], check);
                     log.calls += 1;
-                    match res? {
-                        SatResult::Unsat(_) => {}
-                        SatResult::Sat(model) => {
+                    log.assumed += 1;
+                    match res {
+                        Ok(SatResult::Unsat(_)) => {}
+                        Ok(SatResult::Sat(model)) => {
                             log.sat += 1;
-                            log.dropped += lanes.refute(
-                                &model,
-                                &next,
-                                &mut alive,
-                                &mut assume,
-                                &acts,
-                                round,
-                                out,
-                            );
+                            log.dropped += lanes.refute(&model, next, &mut alive, round, out);
                         }
-                        SatResult::Exhausted => {
+                        Ok(SatResult::Exhausted) => {
                             log.exhausted += 1;
                             log.dropped += 1;
                             alive[i] = false;
-                            assume[i] = !acts[i];
+                        }
+                        Err(e) => {
+                            result = Err(e);
+                            break;
                         }
                     }
                 }
+                result
             }
-        }
-        log.conflicts = step.solver_mut().stats().conflicts - conflicts0;
+        };
+        log.conflicts = cnf.solver_mut().stats().conflicts - conflicts0;
         log.ms = u64::try_from(run.start.elapsed().saturating_sub(started).as_millis())
             .unwrap_or(u64::MAX);
+        result?;
         out.log.push(log);
         if log.dropped == 0 {
             break;
@@ -649,6 +651,81 @@ fn fixed_point(
     Ok((lemmas, proves))
 }
 
+/// The step case of the items in one solver: each item at frame 0 as a hypothesis and at
+/// frame 1 as a violation.
+struct StepEnc<'a> {
+    cnf: Cnf<'a, BatSolver>,
+    /// Per item, the literal that switches its hypothesis on (empty when `fixed`).
+    acts: Vec<SLit>,
+    /// Per item, its literals at frame 1 (`None`: an item outside `alive` when `fixed`).
+    next: Vec<Option<Enc>>,
+    /// Per item, a literal that implies its violation at frame 1 (and its hypothesis).
+    ws: Vec<Option<SLit>>,
+    /// The state and inputs of frame 0, read from each model for the lane simulation.
+    latch0: Vec<SLit>,
+    input0: Vec<SLit>,
+    /// A literal that implies the violation of some item.
+    any: SLit,
+}
+
+impl<'a> StepEnc<'a> {
+    /// The step case of `items`. With `fixed`, the hypotheses of the `alive` items are
+    /// clauses of the solver (no item outside `alive` gets one, and no item can be switched
+    /// off); without, every item's hypothesis is switched by its `acts` literal. Linear in the
+    /// cones of the items.
+    fn new(aig: &'a Aig, items: &[Item], alive: &[bool], fixed: bool) -> StepEnc<'a> {
+        let n = items.len();
+        let mut cnf = Cnf::new(aig, false, BatSolver::new());
+        let mut acts = Vec::with_capacity(n);
+        let mut next = Vec::with_capacity(n);
+        let mut ws = Vec::with_capacity(n);
+        for (item, &live) in items.iter().zip(alive) {
+            if fixed && !live {
+                next.push(None);
+                ws.push(None);
+                continue;
+            }
+            let e0 = encode(&mut cnf, 0, item);
+            let act = e0.hypothesis(cnf.solver_mut());
+            let e1 = encode(&mut cnf, 1, item);
+            let v = e1.violation(cnf.solver_mut());
+            let s = cnf.solver_mut();
+            let w = SLit::pos(s.new_var());
+            s.add_clause(&[!w, v]);
+            if fixed {
+                s.add_clause(&[act]);
+            } else {
+                s.add_clause(&[!w, act]);
+                acts.push(act);
+            }
+            next.push(Some(e1));
+            ws.push(Some(w));
+        }
+        let latch0 = aig
+            .latches()
+            .iter()
+            .map(|l| cnf.lit(0, Lit::new(l.var, false)))
+            .collect();
+        let input0 = aig
+            .inputs()
+            .map(|(_, v)| cnf.lit(0, Lit::new(v, false)))
+            .collect();
+        let any = SLit::pos(cnf.solver_mut().new_var());
+        let mut clause = vec![!any];
+        clause.extend(ws.iter().flatten());
+        cnf.solver_mut().add_clause(&clause);
+        StepEnc {
+            cnf,
+            acts,
+            next,
+            ws,
+            latch0,
+            input0,
+            any,
+        }
+    }
+}
+
 /// What a counterexample to induction needs to drop the items it refutes.
 struct Lanes<'a> {
     /// Whether the lanes run at all; off, only the model refutes.
@@ -661,23 +738,18 @@ struct Lanes<'a> {
 
 impl Lanes<'_> {
     /// Drops every live item that `model` violates at frame 1, and every live item that the
-    /// lanes around it refute (`lanes_drop`); keeps `assume` in step. Returns the number
-    /// dropped.
-    #[allow(clippy::too_many_arguments, reason = "the loop state")]
+    /// lanes around it refute (`lanes_drop`). Returns the number dropped.
     fn refute(
         &self,
         model: &Model,
-        next: &[Enc],
+        next: &[Option<Enc>],
         alive: &mut [bool],
-        assume: &mut [SLit],
-        acts: &[SLit],
         round: u64,
         out: &mut Induction,
     ) -> u64 {
-        let before: Vec<bool> = alive.to_vec();
         let mut by_model = 0u64;
         for (live, enc) in alive.iter_mut().zip(next) {
-            if *live && enc.violated(model) {
+            if *live && enc.as_ref().is_some_and(|e| e.violated(model)) {
                 *live = false;
                 by_model += 1;
             }
@@ -691,11 +763,6 @@ impl Lanes<'_> {
             0
         };
         out.drops.by_lanes += by_lanes;
-        for (k, (&was, &now)) in before.iter().zip(alive.iter()).enumerate() {
-            if was && !now {
-                assume[k] = !acts[k];
-            }
-        }
         by_model + by_lanes
     }
 }
@@ -1426,6 +1493,22 @@ mod tests {
             assert!(r.calls >= 1 && r.calls <= r.live, "{r:?}");
         }
         assert_eq!(each.log.last().map(|r| r.dropped), Some(0));
+    }
+
+    #[test]
+    fn each_check_assumes_one_literal_per_call() {
+        // The hypotheses of a round are clauses of its solver, not assumptions: a call costs
+        // the same whatever the number of live items.
+        let d = two_counters(false, false);
+        let mut c = good(&d);
+        c.push(Candidate::Equal(d.lits[0], d.lits[3]));
+        c.push(Candidate::Const(d.lits[0], false));
+        let each = induct_with(&d.aig, &RailMap::new(), d.first, c, &budget(), EACH);
+        assert!(each.log.len() >= 2, "{:?}", each.log);
+        for r in &each.log {
+            assert_eq!(r.assumed, r.calls, "{r:?}");
+        }
+        assert!(is_inductive(&wit(&d.aig, &each, &RailMap::new(), d.first)));
     }
 
     #[test]

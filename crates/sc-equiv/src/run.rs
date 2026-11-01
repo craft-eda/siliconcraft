@@ -1034,7 +1034,8 @@ fn calls(ind: &Induction) -> u64 {
 }
 
 /// The rounds of an induction in the counts: `induct-<stage>-<k>-<field>` for round `k` from 1
-/// (live items, calls, counterexamples, calls out of conflicts, drops, conflicts, ms).
+/// (live items, calls, counterexamples, calls out of conflicts, drops, conflicts, assumption
+/// literals, ms).
 fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
     for (k, r) in ind.log.iter().enumerate() {
         for (field, v) in [
@@ -1044,6 +1045,7 @@ fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
             ("exhausted", r.exhausted),
             ("dropped", r.dropped),
             ("conflicts", r.conflicts),
+            ("assumed", r.assumed),
             ("ms", r.ms),
         ] {
             st.counts
