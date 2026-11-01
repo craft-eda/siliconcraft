@@ -1,4 +1,4 @@
-//! One round of [`StepCheck::Each`](super::StepCheck::Each) on a reduced model (untrusted).
+//! One round of [`StepCheck::Each`] on a reduced model (untrusted).
 //!
 //! The round's model is a structurally hashed AIG of the two frames of the step, built only
 //! for the cones of the items, in three moves:
