@@ -1,0 +1,542 @@
+//! Candidate pairs between gold register bits and netlist flops, by name.
+//!
+//! The name of a netlist flop is the declared name of the net bit that its output drives (the
+//! model reads it from the netlist, see `flop_net_names` in `sc-equiv-model`), such as
+//! `u0.q[3]`; the synthesis of the Yosys flow names the flop itself `<register>_reg[<bit>]` (a
+//! scalar `<register>_reg`, an array element `m_reg[e][i]`), the rule `bench sec` reads in
+//! `xtask/src/sec/model.rs` (`flop_bits`, `register_wires`). Both are read: the name as it
+//! stands is tried first, then without `_reg`, then, for the clash name `foo__reg` of a
+//! register `foo_`, without the `_` too. Gold names are the declared bit names of the mapping
+//! (`u0.q[3]`, `rf[5][7]`, `st.f[2]`); a struct field is a dotted piece like an instance, so
+//! both sides compare the whole dotted path with the indices after it. Backslash quotes are
+//! removed on both sides, so `a\.b` and `a.b` read the same.
+//!
+//! The name is a hint and the pair a candidate lemma: a wrong pair is dropped by simulation or
+//! by induction, a missing pair costs a lemma, and neither changes a verdict. A name that more
+//! than one bit claims on either side gives no pair, never a guess. One hash lookup per entry:
+//! `O(bits)` expected, no pass over pairs of names.
+
+use std::collections::HashMap;
+
+use sc_equiv_aig::{Aig, LatchId, NameTable, RailMap, Side};
+
+use crate::sim::{Candidate, candidates};
+
+/// How many names each rule used or refused.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct RegPairStats {
+    /// Gold entries of the table.
+    pub gold_bits: usize,
+    /// Gold entries that are not a bit name (a range selector, no identifier).
+    pub gold_unreadable: usize,
+    /// Impl entries of the table.
+    pub impl_bits: usize,
+    /// Impl entries that are not a name with integer bit indices.
+    pub impl_unreadable: usize,
+    /// Bit pairs produced (one per name; with unknown polarity two candidates each).
+    pub paired: usize,
+    /// Readable gold bits that no readable flop name matches.
+    pub unmatched_gold: usize,
+    /// Readable flops that no gold bit matches.
+    pub unmatched_impl: usize,
+    /// Names that match on both sides but more than one bit claims on a side.
+    pub ambiguous_names: usize,
+    /// Gold bits that sit under an ambiguous name.
+    pub ambiguous_gold: usize,
+    /// Flops that sit under an ambiguous name.
+    pub ambiguous_impl: usize,
+}
+
+/// The candidates of the rule and their counts.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct RegPairs {
+    /// `Equal` or `Inverse` of (gold latch, impl latch), in the order of the gold latches.
+    pub candidates: Vec<Candidate>,
+    /// The counts.
+    pub stats: RegPairStats,
+}
+
+/// A bit name split into the dotted path with the register stem, and the bit indices.
+type Key = (String, Vec<i64>);
+
+/// Removes the backslash quotes: `a\[3\]` and `a[3]` read the same on both sides.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.next() {
+                Some(n) => out.push(n),
+                None => out.push(c),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The stem and the trailing indices of a name; `None` when a trailing selector is not one
+/// integer index or no identifier is left.
+fn split(name: &str) -> Option<Key> {
+    let mut rest = unescape(name);
+    let mut idx = Vec::new();
+    while rest.ends_with(']') {
+        let open = rest.rfind('[')?;
+        let i: i64 = rest[open + 1..rest.len() - 1].parse().ok()?;
+        idx.push(i);
+        rest.truncate(open);
+    }
+    idx.reverse();
+    if rest.is_empty() || rest.ends_with('.') {
+        return None;
+    }
+    Some((rest, idx))
+}
+
+/// The keys a flop name may stand for, in the order they are tried: the name itself, without
+/// `_reg`, and without `_reg` and one more `_` (the clash name).
+fn flop_keys((stem, idx): &Key) -> impl Iterator<Item = Key> + '_ {
+    let reg = stem
+        .strip_suffix("_reg")
+        .filter(|r| !r.is_empty() && !r.ends_with('.'));
+    let clash = reg
+        .and_then(|r| r.strip_suffix('_'))
+        .filter(|r| !r.is_empty() && !r.ends_with('.'));
+    [Some(stem.as_str()), reg, clash]
+        .into_iter()
+        .flatten()
+        .map(|s| (s.to_owned(), idx.clone()))
+}
+
+/// The pairs of gold register bits and netlist flops by name.
+///
+/// `inverted` says, for an impl latch, whether it stores the complement of the register bit
+/// (`Some(true)`: a flop that holds the inverted value), the plain value (`Some(false)`), or
+/// is not known (`None`: both `Equal` and `Inverse` are proposed and simulation keeps the
+/// true one). The order is the creation order of the gold latches, `Equal` before `Inverse`.
+#[must_use]
+pub fn register_pairs(
+    aig: &Aig,
+    names: &NameTable,
+    inverted: &dyn Fn(LatchId) -> Option<bool>,
+) -> RegPairs {
+    let mut stats = RegPairStats::default();
+    // key -> (count, first gold latch)
+    let mut gold: HashMap<Key, (u32, LatchId)> = HashMap::new();
+    for (id, side, name) in names.iter() {
+        if side != Side::Gold {
+            continue;
+        }
+        stats.gold_bits += 1;
+        match split(name) {
+            Some(k) => gold.entry(k).or_insert((0, id)).0 += 1,
+            None => stats.gold_unreadable += 1,
+        }
+    }
+    // gold key -> (count, first impl latch); each flop resolves to one gold key or none.
+    let mut flops: HashMap<Key, (u32, LatchId)> = HashMap::new();
+    for (id, side, name) in names.iter() {
+        if side != Side::Impl {
+            continue;
+        }
+        stats.impl_bits += 1;
+        let Some(split_name) = split(name) else {
+            stats.impl_unreadable += 1;
+            continue;
+        };
+        let Some(key) = flop_keys(&split_name).find(|k| gold.contains_key(k)) else {
+            stats.unmatched_impl += 1;
+            continue;
+        };
+        flops.entry(key).or_insert((0, id)).0 += 1;
+    }
+    let mut out = Vec::new();
+    let lit = |id: LatchId| aig.latch_lit(id);
+    for (id, side, name) in names.iter() {
+        if side != Side::Gold {
+            continue;
+        }
+        let Some(key) = split(name) else { continue };
+        let (gn, first) = gold[&key];
+        let Some(&(inn, impl_id)) = flops.get(&key) else {
+            stats.unmatched_gold += 1;
+            continue;
+        };
+        if gn != 1 || inn != 1 {
+            stats.ambiguous_gold += 1;
+            if first == id {
+                stats.ambiguous_names += 1;
+                stats.ambiguous_impl += inn as usize;
+            }
+            continue;
+        }
+        let (Some(g), Some(i)) = (lit(id), lit(impl_id)) else {
+            continue;
+        };
+        stats.paired += 1;
+        match inverted(impl_id) {
+            Some(false) => out.push(Candidate::Equal(g, i)),
+            Some(true) => out.push(Candidate::Inverse(g, i)),
+            None => {
+                out.push(Candidate::Equal(g, i));
+                out.push(Candidate::Inverse(g, i));
+            }
+        }
+    }
+    RegPairs {
+        candidates: out,
+        stats,
+    }
+}
+
+/// The candidate lemma set that `induct` starts from: the exact name pairs, the register
+/// pairs by name (the polarity from the name table), then the simulation candidates. Duplicates are dropped
+/// (the first occurrence stays), so the order is deterministic. `sim` is the rounds, steps and
+/// seed of the simulation candidates.
+#[must_use]
+pub fn seed_candidates(
+    aig: &Aig,
+    names: &NameTable,
+    rails: &RailMap,
+    sim: (u32, u32, u64),
+) -> Vec<Candidate> {
+    let mut seen = std::collections::HashSet::new();
+    crate::names::name_pairs(aig, names)
+        .into_iter()
+        .chain(register_pairs(aig, names, &|id| Some(names.is_inverted(id))).candidates)
+        .chain(candidates(aig, rails, sim.0, sim.1, sim.2))
+        .filter(|c| seen.insert(*c))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SearchBudget;
+    use crate::induct::induct;
+    use sc_equiv_aig::Init;
+    use std::time::Duration;
+
+    struct D {
+        aig: Aig,
+        ids: Vec<LatchId>,
+        first: sc_equiv_aig::Lit,
+    }
+
+    /// `n` latches that hold their reset value (latch `i` starts at `init[i]`), and `first`.
+    fn design(init: &[bool]) -> D {
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, sc_equiv_aig::Lit::FALSE);
+        let first = b.latch_lit(f);
+        let ids: Vec<_> = init
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| b.latch(format!("l{i}"), if v { Init::One } else { Init::Zero }))
+            .collect();
+        for &id in &ids {
+            let l = b.latch_lit(id);
+            b.set_next(id, l);
+        }
+        b.bad("never", sc_equiv_aig::Lit::FALSE);
+        D {
+            aig: b.finish().unwrap_or_else(|e| panic!("{e}")),
+            ids,
+            first,
+        }
+    }
+
+    fn table(d: &D, entries: &[(usize, Side, &str)]) -> NameTable {
+        let mut t = NameTable::new();
+        for &(i, s, n) in entries {
+            t.insert(d.ids[i], s, n);
+        }
+        t
+    }
+
+    fn eq(d: &D, g: usize, i: usize) -> Candidate {
+        let l = |k: usize| d.aig.latch_lit(d.ids[k]).unwrap_or_else(|| panic!("latch"));
+        Candidate::Equal(l(g), l(i))
+    }
+
+    fn inv(d: &D, g: usize, i: usize) -> Candidate {
+        let l = |k: usize| d.aig.latch_lit(d.ids[k]).unwrap_or_else(|| panic!("latch"));
+        Candidate::Inverse(l(g), l(i))
+    }
+
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the type of the polarity argument"
+    )]
+    fn plain(_: LatchId) -> Option<bool> {
+        Some(false)
+    }
+
+    use Side::{Gold as G, Impl as I};
+
+    #[test]
+    fn pairs_through_hierarchy() {
+        let d = design(&[false; 5]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "u0.q[3]"),
+                (1, I, "u0.q_reg[3]"),
+                (2, G, "u0.u1.q[0]"),
+                (3, I, "u1.u1.q_reg[0]"),
+                (4, I, "u0.u1.q_reg[0]"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1), eq(&d, 2, 4)]);
+        assert_eq!(r.stats.paired, 2);
+        assert_eq!(r.stats.unmatched_impl, 1);
+    }
+
+    #[test]
+    fn scalar_and_vector_do_not_mix() {
+        let d = design(&[false; 6]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "en"),
+                (1, I, "en_reg"),
+                (2, G, "v[0]"),
+                (3, I, "v_reg"),
+                (4, G, "w"),
+                (5, I, "w_reg[0]"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
+        assert_eq!(r.stats.unmatched_gold, 2);
+        assert_eq!(r.stats.unmatched_impl, 2);
+    }
+
+    #[test]
+    fn array_elements_pair_by_both_indices() {
+        let d = design(&[false; 6]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "rf[2][5]"),
+                (1, I, "rf_reg[2][5]"),
+                (2, G, "rf[5][2]"),
+                (3, I, "rf_reg[2][5]"),
+                (4, G, "m[1]"),
+                (5, I, "m_reg[0][1]"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        // rf[2][5] has two flops of one name: ambiguous. m[1] is a vector bit, not an element.
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!(r.stats.ambiguous_names, 1);
+
+        let t = table(
+            &d,
+            &[
+                (0, G, "rf[2][5]"),
+                (1, I, "rf_reg[2][5]"),
+                (2, G, "rf[5][2]"),
+                (3, I, "rf_reg[5][2]"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1), eq(&d, 2, 3)]);
+    }
+
+    #[test]
+    fn struct_fields_are_dotted_pieces() {
+        let d = design(&[false; 3]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "u0.st.f[2]"),
+                (1, I, "u0.st.f_reg[2]"),
+                (2, I, "u0.st_f_reg[2]"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
+        assert_eq!(r.stats.unmatched_impl, 1);
+    }
+
+    #[test]
+    fn renamed_flop_gets_no_pair_and_stays_sound() {
+        // Gold `q` starts at 0, the flop `q_r0` at 1 (a different function): no pair, and the
+        // wrongly named `q_reg` flop's pair is dropped by induction.
+        let d = design(&[false, true, true]);
+        let t = table(&d, &[(0, G, "q[0]"), (1, I, "q_r0[0]")]);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!(r.stats.unmatched_impl, 1);
+        assert_eq!(r.stats.unmatched_gold, 1);
+        let t = table(&d, &[(0, G, "q[0]"), (2, I, "q_reg[0]")]);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 2)]);
+        let b = SearchBudget {
+            conflicts: None,
+            time: Duration::from_secs(10),
+            rounds: 50,
+        };
+        let out = induct(&d.aig, &RailMap::new(), d.first, r.candidates, &b);
+        assert_eq!(out.lemmas, Vec::new());
+    }
+
+    #[test]
+    fn inverted_flop_carries_polarity() {
+        let d = design(&[false, true]);
+        let t = table(&d, &[(0, G, "q"), (1, I, "q_reg")]);
+        let r = register_pairs(&d.aig, &t, &|_| Some(true));
+        assert_eq!(r.candidates, vec![inv(&d, 0, 1)]);
+        let r = register_pairs(&d.aig, &t, &|_| Some(false));
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
+        // Unknown polarity: both are proposed and induction keeps the true one.
+        let r = register_pairs(&d.aig, &t, &|_| None);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1), inv(&d, 0, 1)]);
+        assert_eq!(r.stats.paired, 1);
+        let b = SearchBudget {
+            conflicts: None,
+            time: Duration::from_secs(10),
+            rounds: 50,
+        };
+        let out = induct(&d.aig, &RailMap::new(), d.first, r.candidates, &b);
+        assert_eq!(out.lemmas, vec![inv(&d, 0, 1)]);
+    }
+
+    #[test]
+    fn ambiguous_names_give_no_pair() {
+        let d = design(&[false; 7]);
+        // Two flops claim `foo`: `foo_reg` and `foo__reg` (the clash name) with no gold `foo_`.
+        let t = table(&d, &[(0, G, "foo"), (1, I, "foo_reg"), (2, I, "foo__reg")]);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!(r.stats.ambiguous_names, 1);
+        assert_eq!(r.stats.ambiguous_impl, 2);
+        // Two gold bits of one name.
+        let t = table(&d, &[(0, G, "bar"), (1, G, "bar"), (2, I, "bar_reg")]);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!(r.stats.ambiguous_gold, 2);
+        assert_eq!(r.stats.ambiguous_impl, 1);
+        // With both `foo` and `foo_` in gold, each flop takes its own register.
+        let t = table(
+            &d,
+            &[
+                (0, G, "foo"),
+                (1, G, "foo_"),
+                (2, I, "foo_reg"),
+                (3, I, "foo__reg"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 2), eq(&d, 1, 3)]);
+    }
+
+    #[test]
+    fn clash_name_falls_back_without_underscore() {
+        let d = design(&[false; 2]);
+        let t = table(&d, &[(0, G, "u0.foo[1]"), (1, I, "u0.foo__reg[1]")]);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
+    }
+
+    #[test]
+    fn escaped_netlist_names_read_like_plain_ones() {
+        let d = design(&[false; 2]);
+        let t = table(&d, &[(0, G, "u0.q[3]"), (1, I, "u0.q_reg\\[3\\]")]);
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
+    }
+
+    #[test]
+    fn unreadable_names_are_counted() {
+        let d = design(&[false; 5]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "q[7:0]"),
+                (1, G, "u0."),
+                (2, I, "_reg[1]"),
+                (3, I, "q_reg[x]"),
+                (4, I, "clkgate"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, Vec::new());
+        assert_eq!(r.stats.gold_unreadable, 2);
+        assert_eq!(r.stats.impl_unreadable, 1);
+        assert_eq!(r.stats.unmatched_impl, 2);
+    }
+
+    #[test]
+    fn net_names_pair_as_they_stand_and_through_escapes() {
+        let d = design(&[false; 4]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "u_core.csr.mtvec[8]"),
+                (1, I, "u_core\\.csr\\.mtvec[8]"),
+                (2, G, "u_core.fetch_q[2]"),
+                (3, I, "u_core.fetch_q[2]"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1), eq(&d, 2, 3)]);
+    }
+
+    #[test]
+    fn counts_add_up() {
+        let d = design(&[false; 8]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "a[0]"),
+                (1, G, "a[1]"),
+                (2, G, "b"),
+                (3, G, "b"),
+                (4, G, "only"),
+                (5, I, "a_reg[0]"),
+                (6, I, "b_reg"),
+                (7, I, "z_reg"),
+            ],
+        );
+        let s = register_pairs(&d.aig, &t, &plain).stats;
+        assert_eq!(
+            s.gold_bits - s.gold_unreadable,
+            s.paired + s.ambiguous_gold + s.unmatched_gold
+        );
+        assert_eq!(
+            s.impl_bits - s.impl_unreadable,
+            s.paired + s.ambiguous_impl + s.unmatched_impl
+        );
+        assert_eq!(
+            (
+                s.paired,
+                s.ambiguous_gold,
+                s.unmatched_gold,
+                s.unmatched_impl
+            ),
+            (1, 2, 2, 1)
+        );
+    }
+
+    #[test]
+    fn seed_candidates_merge_without_duplicates() {
+        let d = design(&[false; 4]);
+        let t = table(
+            &d,
+            &[(0, G, "q"), (1, I, "q_reg"), (2, G, "same"), (3, I, "same")],
+        );
+        let c = seed_candidates(&d.aig, &t, &RailMap::new(), (0, 0, 1));
+        assert_eq!(c, vec![eq(&d, 2, 3), eq(&d, 0, 1)]);
+        // The polarity comes from the name table.
+        let mut t2 = t.clone();
+        t2.mark_inverted(d.ids[1]);
+        let c = seed_candidates(&d.aig, &t2, &RailMap::new(), (0, 0, 1));
+        assert_eq!(c, vec![eq(&d, 2, 3), inv(&d, 0, 1)]);
+        let again = seed_candidates(&d.aig, &t2, &RailMap::new(), (0, 0, 1));
+        assert_eq!(c, again);
+    }
+}

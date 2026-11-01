@@ -963,7 +963,18 @@ impl<'a> Cx<'_, 'a, '_> {
                 return Some(self.net_sig(n));
             }
         }
-        let pin = self.new_sig(w, None);
+        // A pin of one bit that drives one net bit carries the declared name of that bit: the
+        // net has no signal of its own (its bit is an alias of the pin), and the name is what
+        // pairs a flop with the register of the other design.
+        let name = match parts.as_slice() {
+            [P::Net(n, off)] => {
+                let net = &self.local.nets[*n];
+                let idx = i32::try_from(net.index(*off)).unwrap_or(0);
+                Some(decl_name(net.name, (!net.scalar).then_some((idx, idx))))
+            }
+            _ => None,
+        };
+        let pin = self.new_sig(w, name);
         let mut ok = true;
         for (i, p) in parts.iter().enumerate() {
             let P::Net(n, off) = *p else { continue };

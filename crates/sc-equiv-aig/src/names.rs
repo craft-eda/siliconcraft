@@ -4,7 +4,7 @@
 //! holds the x rail of each gold value literal. Both are plain tables: a wrong entry costs the
 //! search a lemma and never a proof, because the certificate is checked on the AIG alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::aig::{LatchId, Lit};
 
@@ -22,6 +22,9 @@ pub enum Side {
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct NameTable {
     names: BTreeMap<LatchId, (Side, String)>,
+    /// Latches whose name is the name of the complement of the stored value (a flop that is
+    /// read through its inverted output).
+    inverted: BTreeSet<LatchId>,
 }
 
 impl NameTable {
@@ -56,6 +59,17 @@ impl NameTable {
     #[must_use]
     pub fn len(&self) -> usize {
         self.names.len()
+    }
+
+    /// Says that the name of `latch` is the name of the complement of its stored value.
+    pub fn mark_inverted(&mut self, latch: LatchId) {
+        self.inverted.insert(latch);
+    }
+
+    /// Whether the name of `latch` is the name of the complement of its stored value.
+    #[must_use]
+    pub fn is_inverted(&self, latch: LatchId) -> bool {
+        self.inverted.contains(&latch)
     }
 
     /// Whether no latch is named.

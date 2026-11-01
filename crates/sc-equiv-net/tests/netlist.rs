@@ -643,6 +643,65 @@ fn two_drivers_of_one_net_bit_are_refused() {
     .unwrap();
 }
 
+/// The names of the flops of `src` that `one_clock_shared` reports, with the polarity.
+fn flop_names(src: &str) -> Vec<(Option<String>, bool)> {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::ir::Edge;
+    use sc_equiv_model::seq::{ClockSpec, Shared, clock_nets_with, one_clock_shared};
+    let m = map(src, "t").unwrap();
+    let rules = Rules::exact();
+    let spec = ClockSpec::One {
+        port: "clk".to_owned(),
+        edge: Edge::Pos,
+    };
+    let nets = clock_nets_with(&m, &spec, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let e = one_clock_shared(&m, &nets, Encoding::Two, &rules, &mut b, &mut Shared::new()).unwrap();
+    e.regs
+        .iter()
+        .flatten()
+        .map(|r| (r.name.clone(), r.inverted))
+        .collect()
+}
+
+#[test]
+fn flops_are_named_after_the_net_bit_they_drive() {
+    let names = flop_names(
+        "module t (clk, rst_n, d, o); input clk, rst_n, d; output [1:0] o;
+           wire [3:0] q; wire s;
+           sky130_fd_sc_hd__dfrtp_1 f0 (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(q[2]));
+           sky130_fd_sc_hd__dfxbp_1 f1 (.CLK(clk), .D(d), .Q_N(q[1]));
+           sky130_fd_sc_hd__dfrtp_1 f2 (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(s));
+           sky130_fd_sc_hd__dfrtp_1 f3 (.CLK(clk), .D(d), .RESET_B(rst_n));
+           assign o = {q[2], q[1]}; endmodule",
+    );
+    let got: Vec<(Option<&str>, bool)> = names.iter().map(|(n, i)| (n.as_deref(), *i)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some("q[2]"), false),
+            (Some("q[1]"), true),
+            (Some("s"), false),
+            (Some("f3.IQ"), false),
+        ]
+    );
+}
+
+#[test]
+fn flop_names_carry_the_instance_path() {
+    let names = flop_names(
+        "module sub (clk, d, o); input clk, d; output o; wire [1:0] r;
+           sky130_fd_sc_hd__dfxtp_1 f (.CLK(clk), .D(d), .Q(r[1]));
+           assign o = r[1]; endmodule
+         module t (clk, d, o); input clk, d; output [1:0] o;
+           sub u0 (.clk(clk), .d(d), .o(o[0]));
+           sub u1 (.clk(clk), .d(d), .o(o[1])); endmodule",
+    );
+    let got: Vec<&str> = names.iter().filter_map(|(n, _)| n.as_deref()).collect();
+    assert_eq!(got, vec!["u0.r[1]", "u1.r[1]"]);
+}
+
 // ---- the ibex-small netlist ----
 
 fn ibex_netlist() -> Option<String> {
@@ -952,4 +1011,58 @@ fn every_x_literal_is_its_own_free_value() {
     let m = map(src, "t").unwrap();
     let c = &m.modules[0].insts;
     assert_eq!(c[0].conns[0].sig, c[1].conns[0].sig);
+}
+
+#[test]
+fn ibex_small_flops_are_named_after_their_nets() {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::ir::Edge;
+    use sc_equiv_model::seq::{ClockSpec, Shared, clock_nets_with, one_clock_shared};
+    let Some(path) = ibex_netlist() else {
+        eprintln!("skipped: no ibex-small netlist");
+        return;
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let (nl, _) = sc_io::verilog::read(&bytes, &path).unwrap();
+    let l = lib();
+    let rules = Rules::exact();
+    let m = map_netlist_with(&nl, "ibex_top", &l.cells, &l.deps, &rules).unwrap();
+    let spec = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    let nets = clock_nets_with(&m, &spec, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let e = match one_clock_shared(&m, &nets, Encoding::Two, &rules, &mut b, &mut Shared::new()) {
+        Ok(e) => e,
+        Err(d) => {
+            // The encoding of the whole netlist is not complete yet (loop through the cells);
+            // the naming is checked on the small netlists above.
+            eprintln!(
+                "skipped: the encoding of ibex-small refuses: {}",
+                d[0].message
+            );
+            return;
+        }
+    };
+    let bits: Vec<_> = e.regs.iter().flatten().collect();
+    let named: Vec<&str> = bits
+        .iter()
+        .filter_map(|r| r.name.as_deref())
+        .filter(|n| n.rsplit_once('.').is_none_or(|(_, last)| last != "IQ"))
+        .collect();
+    let distinct: HashSet<&str> = named.iter().copied().collect();
+    let inverted = bits.iter().filter(|r| r.inverted).count();
+    let reg_suffix = named.iter().filter(|n| n.contains("_reg")).count();
+    eprintln!(
+        "flop bits {}, named after a net {}, distinct {}, inverted {}, with _reg {}",
+        bits.len(),
+        named.len(),
+        distinct.len(),
+        inverted,
+        reg_suffix
+    );
+    assert_eq!(named.len(), bits.len());
+    assert_eq!(distinct.len(), named.len());
 }

@@ -531,6 +531,9 @@ pub fn build(
         for bit in e.regs.iter().flatten() {
             if let Some(n) = &bit.name {
                 names.insert(bit.value, side, n.clone());
+                if bit.inverted {
+                    names.mark_inverted(bit.value);
+                }
             }
         }
     }

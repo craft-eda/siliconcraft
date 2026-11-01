@@ -37,6 +37,20 @@ A hash collision gives a false candidate that SAT refutes. A missed pair is a lo
 
 A gold latch and an impl latch with the same absolute declared bit name are paired, by one hash lookup per table entry. The match is exact: `q[7:0]` and `q[3:0]` never pair, and a name that occurs more than once on a side gives no pair.
 
+## Register name pairs
+
+`register_pairs` (module `regpair`) pairs a gold register bit with a netlist flop by name. The pair is a candidate lemma, `Equal` or `Inverse`; induction keeps it only if it holds.
+
+Where the netlist name comes from. A library flop is a functional module whose register is the Liberty state variable (`IQ`), and the instances of the synthesised netlist have anonymous names (`_23823_`). The name of a flop bit is therefore the declared name of the net bit its output drives: the mapper gives the signal of a one-bit output pin the declared name of the net bit it connects (`u0.q[3]`), and the encoding follows the register output through plain copies and inverters (at most three steps) to that signal. The route says whether the flop is read through an inverted output (`Q_N`); the name table marks such a latch and the pair is `Inverse`. A flop that reaches no named net, or two different names, keeps its state variable name and pairs with nothing.
+
+The rule. Both sides drop backslash quotes and split the trailing integer indices off the name; the rest is the stem, with the whole dotted path (instances, generate scopes and struct fields are all dotted pieces). A gold bit and a flop pair when the stem and the index list are equal. A flop name is tried as it stands, then without `_reg`, then, for the clash name `foo__reg` of a register `foo_`, without the `_` too (the convention of `bench sec`, `xtask/src/sec/model.rs`). A scalar has no index, a vector bit one, an unpacked array element two (`rf[5][7]`), so `m[1]` never pairs with `m_reg[0][1]`. A name that more than one bit holds on either side, or that two flop names reach, gives no pair. A range selector or a missing identifier is unreadable and counted. One hash lookup per entry; no loop over pairs of names.
+
+`RegPairStats` counts `paired`, `unmatched_gold`, `unmatched_impl`, `ambiguous_*` and the unreadable names; the counts add up (`readable gold = paired + ambiguous_gold + unmatched_gold`, likewise for flops).
+
+`seed_candidates` is the set that `induct` starts from: the exact name pairs, then the register pairs, then the simulation candidates, without duplicates, in that order. The caller of the netlist run passes it to `induct`.
+
+Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops_are_named_after_their_nets`): the netlist has 1951 flops (1668 `dfrtp`, 10 `dfstp`, 273 `edfxtp`), all with an anonymous instance name (`_23823_`) and a named Q net. All 1951 Q nets are well formed (1920 indexed bits, 31 scalars) and all are distinct, so none is ambiguous; none ends in `_reg`, so on this netlist the pairs come from the net names (the `_reg` form is kept for netlists whose flops carry the register name). No flop is read through an inverted output (no `Q_N` pin is connected). These counts are read from the netlist text; the encoding of the whole netlist is refused today (`EQV0320`, 119 nodes in a combinational loop), so the model-side naming has not run on it, and the gold register mapping of ibex does not exist yet, so the number of pairs is not measured. The test skips with that message and asserts the counts once the encoding passes.
+
 ## Cost
 
 | Step | Time | Memory |
@@ -46,6 +60,7 @@ A gold latch and an impl latch with the same absolute declared bit name are pair
 | Masked pass | one extra simulation per x rail, at most 16 rails | two words per leader |
 | Tseitin | linear in the cone | one literal per variable and frame |
 | Name pairs | linear in the table | one map entry per name |
+| Register pairs | linear in the table; the net names of flops: one sort of the named net bits and at most three passes over the nodes | one map entry per name |
 
 ## Limits
 

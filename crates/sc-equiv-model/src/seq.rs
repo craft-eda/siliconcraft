@@ -149,6 +149,19 @@ pub(crate) struct Flat {
     /// For a register with an asynchronous reset: the node that merges the reset value with the
     /// stored value into the output of the register, and the signal of the reset value.
     pub reg_mux: Vec<Option<(usize, SigId)>>,
+    /// The module of each path, parallel to `paths`.
+    pub path_mod: Vec<ModuleId>,
+    /// The named net bits that a one-bit signal drives, see [`NameSrc`].
+    pub net_bits: Vec<(SigId, u32, NameSrc)>,
+}
+
+/// Where the declared name of a net bit sits in the module of a path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NameSrc {
+    /// The one-bit signal of that number is named.
+    Sig(u32),
+    /// The operand `arg` of the concatenation node of that number drives a named signal.
+    Concat { node: u32, arg: u32 },
 }
 
 impl Flat {
@@ -267,6 +280,47 @@ impl Flattener<'_> {
             .copied()
     }
 
+    /// Records the one-bit signals that carry a declared net name in module `module`: a named
+    /// one-bit signal, and an operand of a concatenation that drives a named signal. The ports
+    /// of a module other than the top are left out: the name of the port of a library cell is
+    /// not the name of a net.
+    fn net_bits_of(&mut self, module: &crate::ir::Module, path: u32, base: u32) {
+        let skip: HashSet<u32> = if path == 0 {
+            HashSet::new()
+        } else {
+            module.ports.iter().map(|p| p.sig.0).collect()
+        };
+        let width = |s: SigId| module.sigs[s.index()].width;
+        for (i, sg) in module.sigs.iter().enumerate() {
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
+            if sg.width == 1 && sg.name.is_some() && !skip.contains(&i) {
+                self.flat
+                    .net_bits
+                    .push((SigId(i + base), path, NameSrc::Sig(i)));
+            }
+        }
+        for (k, n) in module.nodes.iter().enumerate() {
+            if n.op != Op::Concat
+                || skip.contains(&n.out.0)
+                || module.sigs[n.out.index()].name.is_none()
+            {
+                continue;
+            }
+            for (j, a) in n.args.iter().enumerate() {
+                if width(*a) == 1 {
+                    self.flat.net_bits.push((
+                        SigId(a.0 + base),
+                        path,
+                        NameSrc::Concat {
+                            node: u32::try_from(k).unwrap_or(u32::MAX),
+                            arg: u32::try_from(j).unwrap_or(u32::MAX),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
     fn expand(&mut self, mid: ModuleId, base: u32, path: u32) -> Result<(), Vec<Diagnostic>> {
         let m = self.m;
         let module = &m.modules[mid.index()];
@@ -275,6 +329,7 @@ impl Flattener<'_> {
             path,
             index: u32::try_from(k).unwrap_or(u32::MAX),
         };
+        self.net_bits_of(module, path, base);
         for (k, n) in module.nodes.iter().enumerate() {
             let mut n = n.clone();
             map_node(&mut n, &sh);
@@ -312,6 +367,7 @@ impl Flattener<'_> {
                     let mut names = self.flat.path_names[path as usize].clone();
                     names.push(inst.name.clone());
                     self.flat.path_names.push(names);
+                    self.flat.path_mod.push(*c);
                     self.expand(*c, cbase, cpath)?;
                     for conn in &inst.conns {
                         let Some(ps) = self.port_sig(*c, &conn.port) else {
@@ -430,6 +486,8 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             cell_in_kind: Vec::new(),
             cell_out_kind: Vec::new(),
             reg_mux: Vec::new(),
+            path_mod: vec![m.top],
+            net_bits: Vec::new(),
         },
         ports: vec![None; m.modules.len()],
     };
@@ -465,6 +523,9 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
     }
     for c in flat.cell_in.iter_mut().chain(flat.cell_out.iter_mut()) {
         c.3 = f(c.3);
+    }
+    for b in &mut flat.net_bits {
+        b.0 = f(b.0);
     }
     let top = &m.modules[m.top.index()];
     flat.top_map = (0..top.sigs.len()).map(|i| SigId(rep[i])).collect();
@@ -1108,6 +1169,9 @@ pub struct RegBit {
     /// The absolute declared name, such as `u0.q[7]`, without the name of the top module; `None`
     /// when the register has no declared name.
     pub name: Option<String>,
+    /// Whether `name` names the complement of the stored value: the flop is read through an
+    /// inverted output.
+    pub inverted: bool,
     /// The latch of the value.
     pub value: LatchId,
     /// The latch of the x rail (dual encoding).
@@ -1474,6 +1538,7 @@ fn encode(
             });
         }
     }
+    let nets = flop_net_names(m, flat);
     let regs = fm
         .regs
         .iter()
@@ -1485,14 +1550,25 @@ fn encode(
                 .ids
                 .iter()
                 .enumerate()
-                .map(|(k, (v, x))| RegBit {
-                    name: r
-                        .name
-                        .try_bit(k as u64)
-                        .filter(|_| named)
-                        .map(|b| format!("{prefix}{b}")),
-                    value: *v,
-                    x: *x,
+                .map(|(k, (v, x))| {
+                    if let Some((n, inverted)) = &nets[ri] {
+                        return RegBit {
+                            name: Some(n.clone()),
+                            inverted: *inverted,
+                            value: *v,
+                            x: *x,
+                        };
+                    }
+                    RegBit {
+                        name: r
+                            .name
+                            .try_bit(k as u64)
+                            .filter(|_| named)
+                            .map(|b| format!("{prefix}{b}")),
+                        inverted: false,
+                        value: *v,
+                        x: *x,
+                    }
                 })
                 .collect()
         })
@@ -1509,6 +1585,106 @@ fn encode(
         regs,
         all,
     })
+}
+
+/// The names of the nets that library flops drive. A register of a module that holds nothing
+/// else (one register, no instance, no latch) is a flop cell: its own name is the state
+/// variable of the library (`IQ`), which says nothing about the design. The name of the register
+/// bit is then the declared name of the net bit that its output reaches through plain copies
+/// and inverters (at most three steps), and whether that route inverts. The nearest name wins; a register that reaches no named net, or two different names at the
+/// same distance, has no entry. One sort of the named net bits and at
+/// most three passes over the nodes, each looking up only the signals reached so far.
+fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
+    let fm = &flat.module;
+    let mut out: Vec<Option<(String, bool)>> = vec![None; fm.regs.len()];
+    let mut frontier: HashMap<SigId, Vec<(usize, bool)>> = HashMap::new();
+    for (i, r) in fm.regs.iter().enumerate() {
+        let path = flat.reg_org[i].path;
+        let module = &m.modules[flat.path_mod[path as usize].index()];
+        if path == 0
+            || module.regs.len() != 1
+            || !module.insts.is_empty()
+            || !module.latches.is_empty()
+            || flat.width(r.q) != 1
+        {
+            continue;
+        }
+        let sig = flat.reg_mux[i].map_or(r.q, |(n, _)| fm.nodes[n].out);
+        frontier.entry(sig).or_default().push((i, false));
+    }
+    if frontier.is_empty() {
+        return out;
+    }
+    let mut bits: Vec<(SigId, u32, NameSrc)> = flat.net_bits.clone();
+    bits.sort_by_key(|b| b.0);
+    let mut found: Vec<Vec<(u8, String, bool)>> = vec![Vec::new(); fm.regs.len()];
+    for round in 0..4u8 {
+        for (sig, regs) in &frontier {
+            let lo = bits.partition_point(|b| b.0 < *sig);
+            for &(_, path, src) in bits[lo..].iter().take_while(|b| b.0 == *sig) {
+                let module = &m.modules[flat.path_mod[path as usize].index()];
+                let (rank, name, offset) = match src {
+                    NameSrc::Sig(s) => (round * 2, module.sigs[s as usize].name.as_ref(), 0),
+                    NameSrc::Concat { node, arg } => {
+                        let n = &module.nodes[node as usize];
+                        let below: u32 = n.args[arg as usize + 1..]
+                            .iter()
+                            .map(|a| module.sigs[a.index()].width)
+                            .sum();
+                        (
+                            round * 2 + 1,
+                            module.sigs[n.out.index()].name.as_ref(),
+                            below,
+                        )
+                    }
+                };
+                let Some(bit) = name.and_then(|n| n.try_bit(u64::from(offset))) else {
+                    continue;
+                };
+                let text = format!("{}{bit}", flat.paths[path as usize].replace('/', "."));
+                for &(r, inv) in regs {
+                    found[r].push((rank, text.clone(), inv));
+                }
+            }
+        }
+        if round == 3 {
+            break;
+        }
+        let mut next: HashMap<SigId, Vec<(usize, bool)>> = HashMap::new();
+        for n in &fm.nodes {
+            let flip = match n.op {
+                Op::Concat | Op::Slice { lo: 0, width: 1 } => false,
+                Op::Not => true,
+                _ => continue,
+            };
+            if n.args.len() != 1 || flat.width(n.out) != 1 {
+                continue;
+            }
+            if let Some(list) = frontier.get(&n.args[0]) {
+                let e = next.entry(n.out).or_default();
+                e.extend(list.iter().map(|&(r, inv)| (r, inv ^ flip)));
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    // The nearest name wins: the net bit that the output connects to beats the nets that copy
+    // it further out (a port of the instance, a bus); the signal itself beats a bus that is
+    // built from it. Names of the same distance must agree.
+    for (i, f) in found.into_iter().enumerate() {
+        let Some(best) = f.iter().map(|x| x.0).min() else {
+            continue;
+        };
+        let mut it = f.into_iter().filter(|x| x.0 == best);
+        if let Some((_, first, inv)) = it.next()
+            && it.all(|(_, n, v)| n == first && v == inv)
+        {
+            out[i] = Some((first, inv));
+        }
+    }
+    out
 }
 
 fn bit0(values: &BTreeMap<SigId, Vec<XLit>>, s: SigId) -> Result<XLit, Vec<Diagnostic>> {
