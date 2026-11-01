@@ -965,7 +965,6 @@ pub fn model_check(env: &Env) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn the_testbench_summary_is_read() {
@@ -988,8 +987,7 @@ mod tests {
     #[test]
     fn variants_rename_and_change_the_model_once() {
         let m = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../bench/reference/models/sky130_fd_sc_hd__dlclkp_1.v"),
+            crate::xtask_dir().join("../bench/reference/models/sky130_fd_sc_hd__dlclkp_1.v"),
         )
         .unwrap();
         let base = variant(&m, "icg_a", None).unwrap();

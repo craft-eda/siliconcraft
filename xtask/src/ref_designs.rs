@@ -1269,7 +1269,7 @@ mod tests {
     }
 
     fn workspace() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+        crate::xtask_dir().join("..")
     }
 
     #[test]

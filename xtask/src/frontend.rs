@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     fn kinds_inc_is_current() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = crate::xtask_dir().join("..");
         let tsv = std::fs::read_to_string(root.join(WORKER_DIR).join("kinds.tsv")).unwrap();
         let inc = std::fs::read_to_string(root.join(WORKER_DIR).join("src/kinds.inc")).unwrap();
         assert_eq!(

@@ -1152,7 +1152,7 @@ mod tests {
     use crate::timing::trace::generate;
 
     fn root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+        crate::xtask_dir().to_path_buf().join("..")
     }
 
     #[test]

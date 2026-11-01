@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn checked_in_table_parses() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = crate::xtask_dir().parent().unwrap();
         let r = load_reference(root)
             .unwrap()
             .expect("the table is checked in");
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn finds_files_from_aux() {
-        let tiny = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let tiny = crate::xtask_dir()
             .parent()
             .unwrap()
             .join("crates/sc-io/testdata/bookshelf/tiny");

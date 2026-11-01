@@ -931,7 +931,7 @@ mod tests {
 
     #[test]
     fn limits_file_is_read() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = crate::xtask_dir().join("..");
         let text = std::fs::read_to_string(root.join(LIMITS)).unwrap();
         let f: LimitsFile = toml::from_str(&text).unwrap();
         let names: Vec<&str> = f.design.iter().map(|d| d.name.as_str()).collect();

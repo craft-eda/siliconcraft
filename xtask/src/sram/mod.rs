@@ -271,7 +271,8 @@ mod tests {
     use super::*;
 
     fn root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        crate::xtask_dir()
+            .to_path_buf()
             .parent()
             .map(Path::to_path_buf)
             .unwrap()

@@ -1888,7 +1888,7 @@ mod tests {
             .collect();
         texts.push(("index".into(), coverage_index().unwrap()));
         texts.push(("codes".into(), codes_page()));
-        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/site/src/content/docs");
+        let docs = crate::xtask_dir().join("../docs/site/src/content/docs");
         for dir in ["design", "overview", "contributing"] {
             let mut todo = vec![docs.join(dir)];
             while let Some(d) = todo.pop() {
@@ -1931,7 +1931,7 @@ mod tests {
     /// docs that names `design/<page>` without the group points at nothing.
     #[test]
     fn no_file_names_a_design_page_without_its_group() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = crate::xtask_dir().join("..");
         let mut slugs = Vec::new();
         // `design/<group>/<page>.<ext>` with the extension the file does not have.
         let mut wrong_ext = Vec::new();

@@ -545,9 +545,7 @@ mod tests {
 
     #[test]
     fn the_checked_in_manifest_parses() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(MANIFEST);
+        let path = crate::xtask_dir().join("..").join(MANIFEST);
         let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(m.variant.iter().any(|v| v.id == "ibex.minimal"));
     }

@@ -46,7 +46,8 @@ mod trailers;
 #[global_allocator]
 static ALLOC: sc_alloc_probe::Live = sc_alloc_probe::Live::new();
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
@@ -207,7 +208,11 @@ enum Command {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    if matches!(cli.command, Command::Ci { .. }) {
+        println!("workspace root: {}", workspace_root_path().display());
+    }
+    match cli.command {
         Command::Ci { full, base, .. } => ci::run(&if full {
             ci::Mode::Full
         } else {
@@ -299,16 +304,79 @@ fn main() -> Result<()> {
     }
 }
 
-/// The workspace root: the parent of the xtask crate.
+/// The workspace root, found at run time. A compile-time path would be wrong when a cached build
+/// (sccache) was compiled in another checkout.
 fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+    workspace_root_path().to_path_buf()
+}
+
+/// The workspace root as a borrowed path, looked up once from the current directory.
+fn workspace_root_path() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let found = std::env::current_dir()
+            .map_err(anyhow::Error::from)
+            .and_then(|cwd| find_workspace_root(&cwd));
+        match found {
+            Ok(root) => root,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                std::process::exit(1);
+            }
+        }
+    })
+}
+
+/// The directory of the xtask crate, below the run-time workspace root.
+#[cfg(test)]
+fn xtask_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| workspace_root_path().join("xtask"))
+}
+
+/// Walks up from `start` to the first `Cargo.toml` with a `[workspace]` table.
+fn find_workspace_root(start: &Path) -> Result<PathBuf> {
+    for dir in start.ancestors() {
+        let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        if text
+            .parse::<toml::Table>()
+            .is_ok_and(|t| t.contains_key("workspace"))
+        {
+            return Ok(dir.to_path_buf());
+        }
+    }
+    anyhow::bail!(
+        "no Cargo.toml with a [workspace] table in {} or its parents; run cargo xtask inside the siliconcraft checkout",
+        start.display()
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_is_found_from_a_nested_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        let member = root.join("a");
+        let nested = member.join("b/c");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(member.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+        assert_eq!(find_workspace_root(&nested).unwrap(), root);
+        assert_eq!(find_workspace_root(&root).unwrap(), root);
+    }
+
+    #[test]
+    fn root_of_this_checkout_is_the_parent_of_the_working_directory() {
+        // Tests run in the xtask crate directory, one level below the workspace.
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(workspace_root_path(), cwd.parent().unwrap());
+        assert_eq!(xtask_dir(), cwd);
+    }
 
     #[test]
     fn cache_modes_conflict() {

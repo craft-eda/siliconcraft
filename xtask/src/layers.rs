@@ -835,7 +835,7 @@ mod tests {
     /// The table of `layers.toml`: the tests below seed their failures on it, so a change of
     /// the table that lets a forbidden edge pass fails them.
     fn real() -> Table {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("layers.toml");
+        let path = crate::xtask_dir().join("layers.toml");
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
         table(&text)
     }
@@ -3164,7 +3164,7 @@ mod tests {
     }
 
     fn read_repo(rel: &str) -> String {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel);
+        let path = crate::xtask_dir().join("..").join(rel);
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
@@ -3249,7 +3249,7 @@ mod tests {
 
     #[test]
     fn workspace_passes() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = crate::xtask_dir().join("..");
         check(&root).unwrap_or_else(|e| panic!("{e}"));
     }
 }

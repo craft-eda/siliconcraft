@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn real_tables_match() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = crate::xtask_dir().join("..");
         check(&root).unwrap();
     }
 }

@@ -864,7 +864,7 @@ mod tests {
 
     #[test]
     fn the_flow_names_its_steps() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = crate::xtask_dir().parent().unwrap();
         assert_eq!(
             steps(root).unwrap(),
             ["read", "global", "legalize", "detailed", "check", "write"]

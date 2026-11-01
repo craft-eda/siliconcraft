@@ -2259,7 +2259,7 @@ mod tests {
 
     #[test]
     fn verdict_modules_do_not_reach_our_synthesis() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = crate::xtask_dir().join("src");
         let bad = closure_violations(&src, "sec");
         assert!(
             bad.is_empty(),

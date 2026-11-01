@@ -153,7 +153,7 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> Vec<u8> {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let p = crate::xtask_dir()
             .join("../crates/sc-equiv-rtl/tests/ast")
             .join(format!("{name}.json"));
         std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))

@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn every_code_constant_is_registered_exactly_once() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let root = crate::xtask_dir().join("../crates");
         let mut consts = Vec::new();
         for krate in registered() {
             constants(&root.join(krate.krate).join("src"), &mut consts);
@@ -397,7 +397,7 @@ mod tests {
     /// literal of a registered code with another severity. This finds those.
     #[test]
     fn every_code_literal_has_the_registered_severity() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let root = crate::xtask_dir().join("../crates");
         let mut registry = BTreeMap::new();
         let mut files = Vec::new();
         for krate in registered() {
@@ -463,7 +463,7 @@ mod tests {
     /// its code has. Only the severity policy may use it.
     #[test]
     fn only_the_policy_changes_a_severity() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let root = crate::xtask_dir().join("../crates");
         let mut files = Vec::new();
         for krate in registered() {
             rust_files(&root.join(krate.krate).join("src"), &mut files);

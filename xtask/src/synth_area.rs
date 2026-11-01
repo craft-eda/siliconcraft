@@ -638,7 +638,7 @@ mod tests {
     use crate::sec::Outcome;
 
     fn root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+        crate::xtask_dir().join("..")
     }
 
     #[test]

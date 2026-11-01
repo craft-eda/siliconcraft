@@ -1756,7 +1756,7 @@ mod tests {
     use super::*;
 
     fn bench_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/frontend")
+        crate::xtask_dir().join("../bench/frontend")
     }
 
     #[test]
@@ -2074,7 +2074,7 @@ mod pinned_tests {
     use crate::ref_synth::{CONFIG, Config};
 
     fn workspace() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+        crate::xtask_dir().join("..")
     }
 
     fn manifest(root: &Path, file: &str) -> Manifest {

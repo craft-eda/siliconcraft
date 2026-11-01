@@ -1079,8 +1079,7 @@ mod tests {
 
     #[test]
     fn the_recorded_sweeps_parse_and_name_their_failure_classes() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../bench/results/corpus/pulp/sc-synth-sky130");
+        let dir = crate::xtask_dir().join("../bench/results/corpus/pulp/sc-synth-sky130");
         let mut n = 0;
         for e in std::fs::read_dir(&dir).unwrap().flatten() {
             let text = std::fs::read_to_string(e.path()).unwrap();
