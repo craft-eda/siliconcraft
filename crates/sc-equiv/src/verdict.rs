@@ -491,6 +491,9 @@ pub struct Stats {
     pub peak_rss_bytes: Option<u64>,
     /// SAT calls of the search.
     pub sat_calls: u64,
+    /// Named sizes of the search (bads, candidate lemmas, kept lemmas, rounds), in the order
+    /// they were measured.
+    pub counts: Vec<(String, u64)>,
     /// The load average text of the host at the start of the run.
     pub load_average: String,
 }
@@ -504,8 +507,14 @@ impl Stats {
             .iter()
             .map(|(name, ms)| json!({"name": name, "ms": ms}))
             .collect();
+        let counts: Vec<Value> = self
+            .counts
+            .iter()
+            .map(|(name, n)| json!({"name": name, "n": n}))
+            .collect();
         let value = json!({
             "times": times,
+            "counts": counts,
             "peak_rss_bytes": self.peak_rss_bytes,
             "sat_calls": self.sat_calls,
             "load_average": self.load_average,
@@ -904,11 +913,12 @@ mod tests {
             times: vec![("elaborate".into(), 12)],
             peak_rss_bytes: None,
             sat_calls: 3,
+            counts: vec![("lemmas".into(), 7)],
             load_average: "0.50 0.40 0.30".into(),
         };
         assert_eq!(
             s.to_json(),
-            r#"{"load_average":"0.50 0.40 0.30","peak_rss_bytes":null,"sat_calls":3,"times":[{"ms":12,"name":"elaborate"}]}"#
+            r#"{"counts":[{"n":7,"name":"lemmas"}],"load_average":"0.50 0.40 0.30","peak_rss_bytes":null,"sat_calls":3,"times":[{"ms":12,"name":"elaborate"}]}"#
         );
     }
 }

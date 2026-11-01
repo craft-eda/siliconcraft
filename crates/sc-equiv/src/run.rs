@@ -1,8 +1,13 @@
-//! The run API: inputs, steps and outputs of one equivalence run in frontend mode.
+//! The run API: inputs, steps and outputs of one equivalence run in frontend mode or netlist
+//! mode.
 //!
 //! [`run_frontend`] reads the recorded slang AST of the gold design and the Word IR text of the
 //! implementation, maps both onto the model, builds the miter and the cover model and searches:
-//! name pairs and simulation give candidate lemmas, induction keeps the inductive ones. Only
+//! name pairs and simulation give candidate lemmas, induction keeps the inductive ones.
+//! [`run_netlist`] takes the same gold design and a gate-level Verilog netlist as the
+//! implementation, read by `sc_io::verilog::read` and mapped with the cells and the
+//! combinational dependencies of the Liberty files (which are required); its candidate lemmas
+//! add the register pairs by name (`seed_candidates`). Every other step is shared. Only
 //! when the lemmas prove every bad does the run write the witness and ask the pinned
 //! certifaiger; only an accepted certificate for the full `model.aig` proves a bit. Otherwise
 //! bounded model checking looks for a counterexample for the bads that are not proved, and every
@@ -45,6 +50,7 @@ use sc_equiv_search::SearchBudget;
 use sc_equiv_search::bmc::{BmcResult, covers};
 use sc_equiv_search::induct::induct;
 use sc_equiv_search::names::name_pairs;
+use sc_equiv_search::regpair::seed_candidates;
 use sc_equiv_search::sim::{Candidate, candidates};
 use sc_equiv_search::witness::witness;
 use sc_equiv_search::xrate::x_rate;
@@ -92,6 +98,101 @@ pub struct FrontendJob {
     pub seed: u64,
 }
 
+/// The inputs of one run in netlist mode: the gold RTL against a gate-level netlist.
+#[derive(Debug, Clone)]
+pub struct NetlistJob {
+    /// The slang AST JSON of the gold design (the `--ast-json` output of the worker).
+    pub ast_json: Vec<u8>,
+    /// The hash of the recorded bundle the AST was made from, kept in `verdict.json`.
+    pub bundle_hash: String,
+    /// The gate-level Verilog netlist of the implementation.
+    pub netlist: PathBuf,
+    /// The top module, in both designs.
+    pub top: String,
+    /// The clock of the run.
+    pub clock: ClockSpec,
+    /// The reset ports and their active levels.
+    pub resets: Vec<(String, Level)>,
+    /// Liberty files, at least one: the cells of the netlist are library cells.
+    pub liberty: Vec<PathBuf>,
+    /// The directory the files of the run are written below (`equiv/`).
+    pub run_dir: PathBuf,
+    /// The budget of the run.
+    pub budget: Budget,
+    /// The simulation rounds of the candidate lemmas and of the x rate.
+    pub sim_rounds: u32,
+    /// The bounded search depth for counterexamples and cover traces.
+    pub bmc_depth: u32,
+    /// The x rate above which a bit gets a hint, as numerator and denominator.
+    pub x_rate_limit: (u64, u64),
+    /// The seed of the random streams.
+    pub seed: u64,
+}
+
+/// The implementation input of a run.
+#[derive(Clone, Copy)]
+enum ImplSrc<'a> {
+    /// A Word IR text.
+    Word(&'a Path),
+    /// A gate-level netlist.
+    Netlist(&'a Path),
+}
+
+/// The fields the two kinds of job share, borrowed.
+struct Params<'a> {
+    ast_json: &'a [u8],
+    bundle_hash: &'a str,
+    imp: ImplSrc<'a>,
+    top: &'a str,
+    clock: &'a ClockSpec,
+    resets: &'a [(String, Level)],
+    liberty: &'a [PathBuf],
+    run_dir: &'a Path,
+    budget: &'a Budget,
+    sim_rounds: u32,
+    bmc_depth: u32,
+    x_rate_limit: (u64, u64),
+    seed: u64,
+}
+
+impl<'a> Params<'a> {
+    fn frontend(j: &'a FrontendJob) -> Self {
+        Self {
+            ast_json: &j.ast_json,
+            bundle_hash: &j.bundle_hash,
+            imp: ImplSrc::Word(&j.word_text),
+            top: &j.top,
+            clock: &j.clock,
+            resets: &j.resets,
+            liberty: &j.liberty,
+            run_dir: &j.run_dir,
+            budget: &j.budget,
+            sim_rounds: j.sim_rounds,
+            bmc_depth: j.bmc_depth,
+            x_rate_limit: j.x_rate_limit,
+            seed: j.seed,
+        }
+    }
+
+    fn netlist(j: &'a NetlistJob) -> Self {
+        Self {
+            ast_json: &j.ast_json,
+            bundle_hash: &j.bundle_hash,
+            imp: ImplSrc::Netlist(&j.netlist),
+            top: &j.top,
+            clock: &j.clock,
+            resets: &j.resets,
+            liberty: &j.liberty,
+            run_dir: &j.run_dir,
+            budget: &j.budget,
+            sim_rounds: j.sim_rounds,
+            bmc_depth: j.bmc_depth,
+            x_rate_limit: j.x_rate_limit,
+            seed: j.seed,
+        }
+    }
+}
+
 /// The result of a run.
 #[derive(Debug, Clone)]
 pub struct Report {
@@ -119,7 +220,25 @@ pub fn run_frontend_with_rules(
     meter: &dyn Meter,
     rules: &Rules,
 ) -> Report {
-    run(job, runner, meter, *rules, None)
+    run(&Params::frontend(job), runner, meter, *rules, None)
+}
+
+/// Runs the netlist check with the exact rules.
+#[must_use]
+pub fn run_netlist(job: &NetlistJob, runner: &dyn Runner, meter: &dyn Meter) -> Report {
+    run_netlist_with_rules(job, runner, meter, &Rules::exact())
+}
+
+/// [`run_netlist`] with a given rule set. Only a test with the `mutation-controls` feature of
+/// `sc-equiv-model` can build rules other than the exact ones.
+#[must_use]
+pub fn run_netlist_with_rules(
+    job: &NetlistJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    rules: &Rules,
+) -> Report {
+    run(&Params::netlist(job), runner, meter, *rules, None)
 }
 
 /// [`run_frontend_with_rules`] where `corrupt` changes the text of every trace before the trace
@@ -133,7 +252,21 @@ pub fn run_frontend_corrupting_traces(
     rules: &Rules,
     corrupt: fn(String) -> String,
 ) -> Report {
-    run(job, runner, meter, *rules, Some(corrupt))
+    run(&Params::frontend(job), runner, meter, *rules, Some(corrupt))
+}
+
+/// [`run_netlist_with_rules`] where `corrupt` changes the text of every trace before the trace
+/// check reads it (see [`run_frontend_corrupting_traces`]).
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn run_netlist_corrupting_traces(
+    job: &NetlistJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    rules: &Rules,
+    corrupt: fn(String) -> String,
+) -> Report {
+    run(&Params::netlist(job), runner, meter, *rules, Some(corrupt))
 }
 
 /// The wall clock, for the search limits and `stats.json`. Times never reach `verdict.json`.
@@ -165,11 +298,12 @@ struct State {
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
     times: Vec<(String, u64)>,
+    counts: Vec<(String, u64)>,
     sat_calls: u64,
 }
 
 struct Ctx<'a> {
-    job: &'a FrontendJob,
+    p: &'a Params<'a>,
     runner: &'a dyn Runner,
     meter: &'a dyn Meter,
     rules: Rules,
@@ -181,7 +315,7 @@ struct Ctx<'a> {
 impl Ctx<'_> {
     /// The time left of the run.
     fn remaining(&self) -> Duration {
-        self.job
+        self.p
             .budget
             .time
             .saturating_sub(Duration::from_millis(self.clock.ms()))
@@ -189,7 +323,7 @@ impl Ctx<'_> {
 
     fn search_budget(&self) -> SearchBudget {
         SearchBudget {
-            conflicts: self.job.budget.conflicts,
+            conflicts: self.p.budget.conflicts,
             time: self.remaining(),
             rounds: u32::MAX,
         }
@@ -206,7 +340,7 @@ fn file_name(p: &Path) -> String {
 }
 
 fn run(
-    job: &FrontendJob,
+    job: &Params<'_>,
     runner: &dyn Runner,
     meter: &dyn Meter,
     rules: Rules,
@@ -216,11 +350,11 @@ fn run(
         .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
     let cx = Ctx {
-        job,
+        p: job,
         runner,
         meter,
         rules,
-        layout: Layout::new(&job.run_dir),
+        layout: Layout::new(job.run_dir),
         clock: Clock::start(),
         corrupt,
     };
@@ -252,6 +386,7 @@ fn run(
         times: st.times,
         peak_rss_bytes: peak_rss(),
         sat_calls: st.sat_calls,
+        counts: st.counts,
         load_average,
     };
     for (path, bytes) in [
@@ -326,10 +461,14 @@ fn read_input(st: &mut State, path: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// The Liberty cells of the job, or `None` without a Liberty file.
-fn liberty(job: &FrontendJob, st: &mut State) -> Result<Option<CellLib>, ()> {
+/// The Liberty library of the job (the files merged) and its cells, or `None` without a Liberty
+/// file.
+fn liberty(
+    files: &[PathBuf],
+    st: &mut State,
+) -> Result<Option<(CellLib, sc_io::liberty::Library)>, ()> {
     let mut merged: Option<sc_io::liberty::Library> = None;
-    for path in &job.liberty {
+    for path in files {
         let bytes = read_input(st, path).ok_or(())?;
         st.input_hashes
             .push((format!("liberty:{}", file_name(path)), hash(&bytes)));
@@ -352,7 +491,7 @@ fn liberty(job: &FrontendJob, st: &mut State) -> Result<Option<CellLib>, ()> {
         return Ok(None);
     };
     match from_liberty(&lib) {
-        Ok(cells) => Ok(Some(cells)),
+        Ok(cells) => Ok(Some((cells, lib))),
         Err(ds) => {
             refuse(st, ds);
             Err(())
@@ -360,51 +499,88 @@ fn liberty(job: &FrontendJob, st: &mut State) -> Result<Option<CellLib>, ()> {
     }
 }
 
-/// Reads and maps both designs. `None` after a refusal (already recorded).
-fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
-    let job = cx.job;
-    st.input_hashes
-        .push(("ast".to_owned(), hash(&job.ast_json)));
-    st.input_hashes
-        .push(("bundle".to_owned(), job.bundle_hash.clone()));
-    let cells = liberty(job, st).ok()?;
-    let word = read_input(st, &job.word_text)?;
-    st.input_hashes.push(("word".to_owned(), hash(&word)));
-
-    let gold = match sc_equiv_rtl::json::read(&job.ast_json) {
+/// Reads the gold design from the AST and maps it. `None` after a refusal (recorded).
+fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>) -> Option<Model> {
+    let job = cx.p;
+    let gold = match sc_equiv_rtl::json::read(job.ast_json) {
         Ok((ast, notes)) => {
             st.diags.extend(notes);
-            sc_equiv_rtl::map::map(&ast, &job.top, cells.as_ref(), &cx.rules)
+            sc_equiv_rtl::map::map(&ast, job.top, cells, &cx.rules)
                 .and_then(|m| verify(&m).map(|()| m))
         }
         Err(ds) => Err(ds),
     };
-    let gold = match gold {
-        Ok(m) => m,
-        Err(ds) => {
-            refuse(st, ds);
-            return None;
-        }
-    };
-
-    let text = String::from_utf8_lossy(&word);
-    let lib = cells.unwrap_or_default();
-    let imp = match sc_equiv_word::read_text(&text, &file_name(&job.word_text)) {
-        Ok((ir, notes)) => {
-            st.diags.extend(notes);
-            sc_equiv_word::to_model_with(&ir, &job.top, &lib).map(|v| {
-                let (m, notes) = v.into_parts();
-                st.diags.extend(notes);
-                m
-            })
-        }
-        Err(ds) => Err(ds),
-    };
-    match imp {
-        Ok(m) => Some((gold, m)),
+    match gold {
+        Ok(m) => Some(m),
         Err(ds) => {
             refuse(st, ds);
             None
+        }
+    }
+}
+
+/// Reads and maps both designs. `None` after a refusal (already recorded).
+fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
+    let job = cx.p;
+    st.input_hashes.push(("ast".to_owned(), hash(job.ast_json)));
+    st.input_hashes
+        .push(("bundle".to_owned(), job.bundle_hash.to_owned()));
+    let libs = liberty(job.liberty, st).ok()?;
+    match job.imp {
+        ImplSrc::Word(path) => {
+            let word = read_input(st, path)?;
+            st.input_hashes.push(("word".to_owned(), hash(&word)));
+            let gold = load_gold(cx, st, libs.as_ref().map(|l| &l.0))?;
+            let text = String::from_utf8_lossy(&word);
+            let lib = libs.map(|l| l.0).unwrap_or_default();
+            let imp = match sc_equiv_word::read_text(&text, &file_name(path)) {
+                Ok((ir, notes)) => {
+                    st.diags.extend(notes);
+                    sc_equiv_word::to_model_with(&ir, job.top, &lib).map(|v| {
+                        let (m, notes) = v.into_parts();
+                        st.diags.extend(notes);
+                        m
+                    })
+                }
+                Err(ds) => Err(ds),
+            };
+            match imp {
+                Ok(m) => Some((gold, m)),
+                Err(ds) => {
+                    refuse(st, ds);
+                    None
+                }
+            }
+        }
+        ImplSrc::Netlist(path) => {
+            let Some((cells, lib)) = libs else {
+                refuse(
+                    st,
+                    vec![Diagnostic::new(
+                        EQV0005,
+                        "the netlist run needs a Liberty file for the cells of the netlist",
+                    )],
+                );
+                return None;
+            };
+            let src = read_input(st, path)?;
+            st.input_hashes.push(("netlist".to_owned(), hash(&src)));
+            let gold = load_gold(cx, st, Some(&cells))?;
+            let imp = match sc_io::verilog::read(&src, &file_name(path)) {
+                Ok((nl, notes)) => {
+                    st.diags.extend(notes);
+                    let deps = sc_equiv_net::CellDeps::from_liberty(&lib);
+                    sc_equiv_net::map_netlist_with(&nl, job.top, &cells, &deps, &cx.rules)
+                }
+                Err(ds) => Err(ds),
+            };
+            match imp {
+                Ok(m) => Some((gold, m)),
+                Err(ds) => {
+                    refuse(st, ds);
+                    None
+                }
+            }
         }
     }
 }
@@ -595,7 +771,7 @@ fn is_defect(d: &Diagnostic) -> bool {
 }
 
 fn execute(cx: &Ctx<'_>, st: &mut State) {
-    let job = cx.job;
+    let job = cx.p;
     let t = cx.clock.ms();
     let Some((gold, imp)) = load(cx, st) else {
         return;
@@ -605,7 +781,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     let t = cx.clock.ms();
     let spec = MiterSpec {
         clock: job.clock.clone(),
-        resets: job.resets.clone(),
+        resets: job.resets.to_vec(),
     };
     let m = match build(&gold, &imp, &spec, &cx.rules) {
         Ok(m) => m,
@@ -644,8 +820,18 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     st.bits = bits(&m, &rates, &different, &cover, &[proved]);
 }
 
-/// The candidate lemmas of the search, sorted and without repeats.
-fn lemma_candidates(job: &FrontendJob, m: &Miter) -> Vec<Candidate> {
+/// The candidate lemmas of the search, without repeats. In netlist mode they start with the
+/// exact name pairs and the register pairs by name (`seed_candidates`); in frontend mode they
+/// are the name pairs and the simulation candidates, sorted.
+fn lemma_candidates(job: &Params<'_>, m: &Miter) -> Vec<Candidate> {
+    if matches!(job.imp, ImplSrc::Netlist(_)) {
+        return seed_candidates(
+            &m.model,
+            &m.names,
+            &m.rails,
+            (job.sim_rounds, SIM_STEPS, job.seed),
+        );
+    }
     let mut c = name_pairs(&m.model, &m.names);
     c.extend(candidates(
         &m.model,
@@ -664,9 +850,19 @@ fn lemma_candidates(job: &FrontendJob, m: &Miter) -> Vec<Candidate> {
 fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
     let t = cx.clock.ms();
     let first = m.first.unwrap_or(Lit::FALSE);
-    let cands = lemma_candidates(cx.job, m);
+    let cands = lemma_candidates(cx.p, m);
+    let n_cands = cands.len();
     let ind = induct(&m.model, &m.rails, first, cands, &cx.search_budget());
     st.sat_calls += u64::from(ind.rounds);
+    for (name, n) in [
+        ("bads", m.model.bads().len()),
+        ("candidates", n_cands),
+        ("lemmas", ind.lemmas.len()),
+        ("proved-bads", ind.proves.len()),
+        ("rounds", ind.rounds as usize),
+    ] {
+        st.counts.push((name.to_owned(), n as u64));
+    }
     lap(cx, st, "induct", t);
     let bads = m.model.bads().len();
     let proves = if ind.stopped.is_some() {
@@ -703,7 +899,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
     st.tools.push(tool);
     let limits = Limits {
         time: cx.remaining(),
-        memory_bytes: cx.job.budget.memory_bytes,
+        memory_bytes: cx.p.budget.memory_bytes,
     };
     let res = check(
         cx.runner,
@@ -737,7 +933,7 @@ fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> V
         .filter(|k| proves.binary_search(k).is_err())
         .collect();
     let sub = restrict_bads(&m.model, &unproved);
-    let results = covers(&sub, cx.job.bmc_depth, &cx.search_budget());
+    let results = covers(&sub, cx.p.bmc_depth, &cx.search_budget());
     st.sat_calls += 1;
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {
@@ -768,7 +964,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     let n = m.cover.bads().len();
     let mut out = vec![CoverStatus::Open; n];
     let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
-    let results = covers(&m.cover, cx.job.bmc_depth, &cx.search_budget());
+    let results = covers(&m.cover, cx.p.bmc_depth, &cx.search_budget());
     st.sat_calls += 1;
     let mut open = Vec::new();
     for (target, r) in results {
@@ -799,7 +995,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
             &sub,
             &m.rails,
             first,
-            lemma_candidates(cx.job, m),
+            lemma_candidates(cx.p, m),
             &cx.search_budget(),
         );
         st.sat_calls += u64::from(ind.rounds);

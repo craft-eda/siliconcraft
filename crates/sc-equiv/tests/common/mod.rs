@@ -117,3 +117,31 @@ pub fn runner_with(dir: &Path, result: ProcessResult) -> FakeRunner {
 pub fn no_runner() -> FakeRunner {
     FakeRunner::new()
 }
+
+/// The Sky130 Liberty file (needs `SC_SKY130_HD`, which `nix develop` sets).
+pub fn sky130_lib() -> PathBuf {
+    let dir = std::env::var("SC_SKY130_HD").expect("SC_SKY130_HD (run inside nix develop)");
+    PathBuf::from(dir).join("sky130_fd_sc_hd__tt_025C_1v80.lib")
+}
+
+/// A netlist job for the recorded gold `gold` (its name is the top) and the netlist `text`.
+pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::NetlistJob {
+    let file = dir.join("impl.v");
+    std::fs::write(&file, text).unwrap();
+    let f = job(dir, gold, "");
+    sc_equiv::run::NetlistJob {
+        ast_json: f.ast_json,
+        bundle_hash: f.bundle_hash,
+        netlist: file,
+        top: f.top,
+        clock: f.clock,
+        resets: f.resets,
+        liberty: vec![sky130_lib()],
+        run_dir: f.run_dir,
+        budget: f.budget,
+        sim_rounds: f.sim_rounds,
+        bmc_depth: f.bmc_depth,
+        x_rate_limit: f.x_rate_limit,
+        seed: f.seed,
+    }
+}

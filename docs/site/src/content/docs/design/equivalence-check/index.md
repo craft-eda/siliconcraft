@@ -145,6 +145,10 @@ The cost is linear in both models plus one pairing map per table (ports, pins, r
 
 The status is `equivalent` only if an accepted certificate covers the full model and every cover target has a replayed trace. The searches are single threaded, so the job count does not change the result; wall time only decides where a search stops. A certificate check that fails for a reason of the tool (not found, stopped, cancelled) leaves the bits undecided; a rejection, an unrecognised output or an exit the script does not document is an internal error. Clocked procedural blocks of gold are not mapped yet, so a run with a clock needs a gold design without them.
 
+## The run in netlist mode
+
+`sc_equiv::run::run_netlist` takes a `NetlistJob`: the fields of a `FrontendJob`, with the path of a gate-level Verilog netlist instead of the Word IR text, and at least one Liberty file (a run without one is `EQV0005`). Gold is mapped as in frontend mode, with the cells of the Liberty library. The netlist is read with `sc_io::verilog::read` and mapped by `sc-equiv-net` with the cells and the combinational dependencies of the library; a refusal of the reader or of the mapping is `EQV0005` with its reasons. Everything after the mapping is the same code as in frontend mode (miter, cover model, induction, witness, certificate, bounded model checking, trace replay, verdict, output files), with two differences: the input hashes hold `netlist` instead of `word`, and the candidate lemmas are `seed_candidates` of `sc-equiv-search` (exact name pairs, then register pairs by name, then simulation candidates, duplicates dropped in that order). `equiv/stats.json` also holds `counts`: the bads, the candidate lemmas, the kept lemmas, the bads the lemmas prove and the induction rounds.
+
 ## Pages, in reading order
 
 1. [Slang settings](/design/equivalence-check/slang-settings/): the settings the frontend gives slang, and the driver flag for each, so that the check elaborates the same design.
