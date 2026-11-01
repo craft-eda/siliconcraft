@@ -468,3 +468,16 @@ fn an_unconnected_input_is_undriven() {
     let n = t.nodes.iter().find(|n| n.out == en.sig).unwrap();
     assert_eq!(n.op, Op::Undriven);
 }
+
+#[test]
+fn enum_type_declared_in_body_maps_with_its_values() {
+    let m = ok("hier_enum_decl");
+    let p = port(top(&m), "y");
+    assert_eq!(top(&m).sigs[p.sig.index()].width, 1);
+    // The enum type, its values and the alias are declaration-only members of the body.
+    let (ast, _) = read(&bytes("hier_enum_decl")).unwrap();
+    assert!(
+        ast.nodes().iter().any(|n| n.kind == "EnumType"),
+        "the fixture declares an enum type in the body"
+    );
+}
