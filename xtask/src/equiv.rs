@@ -18,6 +18,7 @@ mod control;
 mod kinds;
 mod measure;
 pub(crate) mod record;
+mod survey;
 
 use std::path::Path;
 
@@ -74,6 +75,18 @@ pub enum Action {
         #[arg(long)]
         keep: Option<std::path::PathBuf>,
     },
+    /// Map a corpus case with the gold RTL mapping and print the first refusal of `map::map` and
+    /// the table of the constructs the reader refuses across the file (code, kind, count, first
+    /// location, by count). A measurement: the exit is 0 whatever the mapping says. Needs
+    /// `nix develop .#synth`.
+    Survey {
+        /// The corpus case, such as `ibex-small`.
+        #[arg(long)]
+        case: String,
+        /// Also write the table as JSON.
+        #[arg(long)]
+        json: Option<std::path::PathBuf>,
+    },
     /// Runs the worker under the measuring harness in a fresh process (used by `measure`).
     #[command(hide = true)]
     MeasureWorker {
@@ -99,6 +112,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::Check => record::check(root),
         Action::Measure { design } => measure::run(root, design.as_deref()),
         Action::Control { case, keep } => control::run(root, case.as_deref(), keep.as_deref()),
+        Action::Survey { case, json } => survey::run(root, case, json.as_deref()),
         Action::MeasureWorker { dir } => measure::measure_worker(dir),
         Action::MeasureReader { file } => measure::measure_reader(file),
         Action::WitnessFixtures => crate::cmd::run_with(
