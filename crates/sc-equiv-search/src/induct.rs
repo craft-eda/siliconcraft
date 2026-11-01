@@ -81,7 +81,7 @@ pub struct Induction {
     pub drops: Drops,
     /// Why the loop stopped without a fixed point, if it did.
     pub stopped: Option<SearchStop>,
-    /// One entry per step round, in order.
+    /// One entry per step round, in order, the last one also when the budget cut it short.
     pub log: Vec<RoundLog>,
 }
 
@@ -616,8 +616,9 @@ fn fixed_point(
         log.conflicts = cnf.solver_mut().stats().conflicts - conflicts0;
         log.ms = u64::try_from(run.start.elapsed().saturating_sub(started).as_millis())
             .unwrap_or(u64::MAX);
-        result?;
+        // A round cut short by the budget is logged too, so the stats show where it stopped.
         out.log.push(log);
+        result?;
         if log.dropped == 0 {
             break;
         }
@@ -1431,6 +1432,9 @@ mod tests {
         assert_eq!(r.stopped, Some(SearchStop::Time));
         assert_eq!((r.lemmas, r.proves), (Vec::new(), Vec::new()));
         assert!(took < Duration::from_secs(20), "{took:?}");
+        // The round the deadline cut short is in the log, with its call.
+        assert_eq!(r.log.len(), 1, "{:?}", r.log);
+        assert_eq!(r.log[0].calls, 1);
     }
 
     #[test]
