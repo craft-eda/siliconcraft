@@ -7,7 +7,9 @@
 //! scalar `<register>_reg`, an array element `m_reg[e][i]`), the rule `bench sec` reads in
 //! `xtask/src/sec/model.rs` (`flop_bits`, `register_wires`). Both are read: the name as it
 //! stands is tried first, then without `_reg`, then, for the clash name `foo__reg` of a
-//! register `foo_`, without the `_` too. Gold names are the declared bit names of the mapping
+//! register `foo_`, without the `_` too. A scalar flop name that matches no gold bit pairs with
+//! `<name>[0]` when that is the only gold bit of `<name>` (a register one bit wide, declared as
+//! a vector, which synthesis names as a scalar). Gold names are the declared bit names of the mapping
 //! (`u0.q[3]`, `rf[5][7]`, `st.f[2]`); a struct field is a dotted piece like an instance, so
 //! both sides compare the whole dotted path with the indices after it. Backslash quotes are
 //! removed on both sides, so `a\.b` and `a.b` read the same.
@@ -135,6 +137,11 @@ pub fn register_pairs(
             None => stats.gold_unreadable += 1,
         }
     }
+    // stem -> the number of gold bit keys under it.
+    let mut stem_bits: HashMap<&str, usize> = HashMap::new();
+    for (stem, _) in gold.keys() {
+        *stem_bits.entry(stem.as_str()).or_default() += 1;
+    }
     // gold key -> (count, first impl latch); each flop resolves to one gold key or none.
     let mut flops: HashMap<Key, (u32, LatchId)> = HashMap::new();
     for (id, side, name) in names.iter() {
@@ -146,7 +153,16 @@ pub fn register_pairs(
             stats.impl_unreadable += 1;
             continue;
         };
-        let Some(key) = flop_keys(&split_name).find(|k| gold.contains_key(k)) else {
+        let found = flop_keys(&split_name)
+            .find(|k| gold.contains_key(k))
+            .or_else(|| {
+                // A scalar flop of a register that is one bit wide: the gold name is `name[0]`.
+                flop_keys(&split_name)
+                    .filter(|(_, idx)| idx.is_empty())
+                    .map(|(stem, _)| (stem, vec![0]))
+                    .find(|k| gold.contains_key(k) && stem_bits.get(k.0.as_str()) == Some(&1))
+            });
+        let Some(key) = found else {
             stats.unmatched_impl += 1;
             continue;
         };
@@ -346,7 +362,8 @@ mod tests {
 
     #[test]
     fn scalar_and_vector_do_not_mix() {
-        let d = design(&[false; 6]);
+        // `v` is two bits wide, so the scalar `v_reg` is neither bit.
+        let d = design(&[false; 7]);
         let t = table(
             &d,
             &[
@@ -356,11 +373,12 @@ mod tests {
                 (3, I, "v_reg"),
                 (4, G, "w"),
                 (5, I, "w_reg[0]"),
+                (6, G, "v[1]"),
             ],
         );
         let r = register_pairs(&d.aig, &t, &plain);
         assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
-        assert_eq!(r.stats.unmatched_gold, 2);
+        assert_eq!(r.stats.unmatched_gold, 3);
         assert_eq!(r.stats.unmatched_impl, 2);
     }
 
@@ -482,6 +500,26 @@ mod tests {
         );
         let r = register_pairs(&d.aig, &t, &plain);
         assert_eq!(r.candidates, vec![eq(&d, 0, 2), eq(&d, 1, 3)]);
+    }
+
+    #[test]
+    fn one_bit_vector_pairs_with_a_scalar_flop() {
+        // `st[0]` is the only bit of `st`: the scalar flop `st_reg` is that bit. `w` has two
+        // bits, so the scalar `w_reg` names neither.
+        let d = design(&[false; 5]);
+        let t = table(
+            &d,
+            &[
+                (0, G, "u0.st[0]"),
+                (1, I, "u0.st_reg"),
+                (2, G, "u0.w[0]"),
+                (3, G, "u0.w[1]"),
+                (4, I, "u0.w_reg"),
+            ],
+        );
+        let r = register_pairs(&d.aig, &t, &plain);
+        assert_eq!(r.candidates, vec![eq(&d, 0, 1)]);
+        assert_eq!((r.stats.unmatched_gold, r.stats.unmatched_impl), (2, 1));
     }
 
     #[test]
