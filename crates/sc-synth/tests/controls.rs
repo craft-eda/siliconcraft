@@ -1382,6 +1382,81 @@ fn a_hold_whose_rows_write_under_another_guard_stays() {
     assert_eq!((t.counts.folded, t.counts.fold_unproven), (0, 0));
 }
 
+/// Where the rows of a register `q[3:0]` hold `q` when the load `c` is 0.
+#[derive(Clone, Copy, Debug)]
+enum Misplaced {
+    /// Row 1 holds `q[1:0]` and row 0 holds `q[3:2]`.
+    Swapped,
+    /// Row 0 holds `q[2:1]`.
+    Shifted,
+    /// Both rows hold `q[1:0]`.
+    Twice,
+}
+
+/// A register `q[3:0]` with the data `mux(c, concat(row1, row0), concat(q[3:2], q[1:0]))`, each
+/// row `mux(c, mux(wp == i, x, s_i), s_i)` with `s_i` the slice of `q` that `how` names.
+fn misplaced_rows(how: Misplaced) -> (WordIr, ValueId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (c, wp, x) = (
+        input(&mut ir, m, "c", 1),
+        input(&mut ir, m, "wp", 1),
+        input(&mut ir, m, "x", 2),
+    );
+    // The low bit of the slice that row 0 and row 1 hold.
+    let lows = match how {
+        Misplaced::Swapped => [2, 0],
+        Misplaced::Shifted => [1, 2],
+        Misplaced::Twice => [0, 0],
+    };
+    let q = fed_reg(&mut ir, m, "q[3:0]", clk, 4, None, None, |ir, q| {
+        let mut rows = Vec::new();
+        for i in (0..2u32).rev() {
+            let s = slice(ir, m, q, lows[i as usize], 2);
+            let k = konst(ir, m, 1, u64::from(i));
+            let e = icmp_eq(ir, m, wp, k);
+            let w = mux(ir, m, e, x, s);
+            rows.push(mux(ir, m, c, w, s));
+        }
+        let mem = nary(ir, m, OpKind::Concat, &rows);
+        let held = [slice(ir, m, q, 2, 2), slice(ir, m, q, 0, 2)];
+        let q_cat = nary(ir, m, OpKind::Concat, &held);
+        mux(ir, m, c, mem, q_cat)
+    });
+    output(&mut ir, m, "q", q);
+    (ir, q)
+}
+
+#[test]
+fn a_hold_whose_rows_hold_other_bits_of_the_register_stays() {
+    // With the load `c` 0 the rows give bits of `q` at other positions than their own, so
+    // the hold is needed: the proof must compare the bit positions of `q`, not only the value.
+    for how in [Misplaced::Swapped, Misplaced::Shifted, Misplaced::Twice] {
+        let (ir, q) = misplaced_rows(how);
+        for enumerate in [ProofBudget::DEFAULT.enumerate, 0] {
+            let budget = ProofBudget {
+                enumerate,
+                ..ProofBudget::DEFAULT
+            };
+            let t = take_controls_with(&ir, budget, &Job::default()).unwrap();
+            assert_eq!(
+                (t.counts.folded, t.counts.fold_unproven),
+                (0, 0),
+                "{how:?} enumerate {enumerate}"
+            );
+            // The hold multiplexer stays the data of the register.
+            let op = ir.value_op(q);
+            assert_eq!(
+                t.ir.op_args(op),
+                ir.op_args(op),
+                "{how:?} enumerate {enumerate}"
+            );
+            assert_eq!(exact_holds(&ir, &t.ir).unwrap(), 0, "{how:?}");
+        }
+    }
+}
+
 /// A register `q[3:0]` with the enable `c` (taken from a hold of the data when `hold`) whose
 /// data is the rows of [`rows`] without the clear, written under `c` (`implied`) or `c2`.
 fn enabled_rows(implied: bool, hold: bool, reset: Option<ResetKind>) -> (WordIr, ValueId, ValueId) {
