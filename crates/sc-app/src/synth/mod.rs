@@ -1,4 +1,4 @@
-//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.map` and `synth.insert_ties`.
+//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
 
 use crate::registry::Registry;
 
@@ -7,6 +7,7 @@ mod elaborate;
 mod logic_opt;
 mod lower;
 mod map;
+pub mod provider;
 mod remove_unread;
 mod rtl;
 mod tie;

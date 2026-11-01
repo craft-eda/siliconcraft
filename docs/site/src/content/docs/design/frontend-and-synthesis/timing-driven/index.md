@@ -3,7 +3,7 @@ title: Timing-driven synthesis
 description: How slack, wire models, delay-aware mapping, buffering and sizing, logic moves and datapath choice enter synthesis.
 ---
 
-This section covers timing-driven synthesis: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other published methods possible. None of it is built yet. Synthesis maps for area only today; the pages state the design the code follows, and the [capability matrix](/overview/capabilities/) holds the status of each part.
+This section covers timing-driven synthesis: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other published methods possible. Synthesis maps for area only today. The timing provider of stage S0 is built (see [Slack and wire models](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/)); no command reads it yet. For the rest the pages state the design the code follows, and the [capability matrix](/overview/capabilities/) holds the status of each part.
 
 Timing enters synthesis in five places. The timer gives synthesis boundary times and slack. A wire model makes that slack reflect wires. The mapper chooses covers by arrival and recovers area under required times. A buffering and sizing step makes the timing of a mapped netlist meaningful. Logic optimisation and datapath choice act where slack is negative, as moves the timer judges.
 

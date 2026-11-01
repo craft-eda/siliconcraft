@@ -3,7 +3,7 @@ title: Slack and wire models
 description: The timing provider of synthesis, its delay modes, the wire model interface, the trial placement, calibrated tables and the correlation gate.
 ---
 
-Not built yet. This page states the design the code follows.
+The provider, its interface, the delay modes `nldm` and `gain` and the wire model `none` are built; the section "The provider as built" describes them. The mode `nldm_drc`, the other wire models, the trial placement and the correlation gate are the design the code follows.
 
 ## Decision
 
@@ -43,6 +43,37 @@ The wire model is an argument of the provider, behind the trait `WireModel`. Syn
 
 The `route` model is an implementation of the same trait that waits for `route.estimate`. Statistical lengths from Rent's rule stay a candidate behind the same trait.
 
+## The provider as built
+
+The trait `sc_synth::TimingProvider` has `bounds(module)`, `slack(module, literals)`, `region_bounds(region)`, `refresh(db, table)`, `notes()`, the delay mode, the wire model and `scenarios()`. Every time is a vector over the scenarios, laid out scenario by scenario after each cut point; there is one scenario. `sc_app::NetlistTiming` implements it on the netlist timer: one timer build and one full update, then every value is read from that state.
+
+**Literal table.** `map_design` returns, with the netlist, the net of each literal and the gate of each cover root, per module (`LitNets`, in `NetlistStats::lit_nets`). The provider takes the table as an argument; it is not stored in the design. A literal the table lacks has slack NaN; a module or net of the table that the timed netlist lacks is `SYN0704`.
+
+**Cut points.** The inputs of a module are the literals of its nets that no gate of the module drives (ports, register, latch, instance and cell outputs); the arrival is the arrival at the driver pin of the flat net. The outputs are the roots of gates of the module whose nets have a sink that is not a gate input of the module: the input pins of its other cells, and, when the net leaves the module through an output port or an instance of another module, every sink of the flat net outside the module. A flat net has one driver, so these walks cost the design once over all modules. Pins of the ideal clock network carry no data: they give no arrival and are no sinks of a cut point. Values come in literal order.
+
+**Scalars.** The arrival of a pin is the latest late arrival over its tags and both edges; the required time the earliest late required time over the tags that have one and both edges, so a false path does not count. A cut point where tags of different exception states have different required times is counted in the note `SYN0701`, once per module. The slack of a literal is the timer's setup slack at the driver pin of its net, the worse edge; for a cover root that is the output pin of its gate.
+
+**Regions.** The inputs of a datapath region are the input pins of its instances whose net is driven from outside the region; the outputs are the output pins of its instances with a sink outside it. The region gives the arrival at each input, the required time at each output and the worst slack over its outputs.
+
+**Delay modes.** `nldm` builds the timer with `timing.delay_calc = correlate`. `gain` builds it in the timer's gain mode at the target gain `timing.gain_target` (default 4), with the smallest buffer as the reference buffer (see [Delay calculation](/design/library-and-delay/delay-calculation/)); the timer does not read `synth.dont_use`, only the Liberty flag. The ideal tree of a net whose gain `H` exceeds the target `h` is the driver at gain `h` plus `ceil(log_h(H)) - 1` buffer stages at gain `h`: the formula above with `C_in` the input capacitance of the tree root, which the driver loads at gain `h`. `nldm_drc` is `SYN0702`: this build has no design-rule buffering. The other knobs of the timer are the caller's, except `timing.wire`, which is `none`: the wire model of the provider sets the wires.
+
+**Wire model.** `WireModel` answers per net, from its sink count and pin capacitance, with a lumped wire or none. `NoWire` (`none`) gives none. The provider asks the model about every net and refuses a model that gives a wire (`SYN0703`), so only `none` runs.
+
+**Knobs.** `synth.provider.delay` and `synth.provider.wire` (`ProviderKnobs`) are defined and registered by the first command that reads them; the target gain is the timer knob `timing.gain_target`.
+
+**Tests.** A hand-made netlist with a library whose delays are linear in load gives every arrival, required time and slack by hand, per literal and per region, in `nldm` and `gain`; a multicycle path from one of two launches keeps the tighter required time with `SYN0701`; a second module below the top gives the cut points across module ports; the error codes; `refresh`; the same bits at 1, 8 and 16 threads (`crates/sc-app/src/synth/provider_tests.rs`). The gain mode of the timer has its own hand cases (`sc-timing`, `delay/gain.rs`).
+
+**Hierarchy.** The timer needs one instance per module (`TIM0101`). The mapped netlist keeps the modules of the Bit IR, and a module instantiated several times stays shared, so `design.uniquify` runs before the provider; the table then names the module that the first instance keeps, and the copies have no entry.
+
+**Run time.** `ibex-small` with sky130 hd, mapped by `map_design` from the step before `synth.map` of the synthesis flow and uniquified: 16363 cells, 29 modules (8 copies), 25049 literals with nets, no datapath region. Release build, default thread count, load average 76 (`crates/sc-app/tests/provider_measure.rs`):
+
+| Delay mode | Timer build and full update alone | Provider build (timer, indexes, wire check) | `bounds`, all modules | `slack`, all literals |
+|---|---|---|---|---|
+| `nldm` | 0.709 s | 0.382 s | 0.010 s | 0.007 s |
+| `gain` | 0.395 s | 0.171 s | 0.006 s | 0.002 s |
+
+The provider is within one full timer update; the reads cost a few milliseconds. The values are bit for bit the same at one thread and at the default thread count.
+
 ## Trial placement
 
 1. `floorplan.init` from a utilisation (`synth.wire.utilisation`), aspect ratio 1 and a margin from knobs.
@@ -71,7 +102,7 @@ For each technology, each wire model and each delay mode: the rank correlation (
 
 ## Evidence
 
-- The timer already gives arrival and required times per vertex, slack per pin, an incremental update and a what-if for moves; the provider adds no timing code.
+- The timer already gives arrival and required times per vertex, slack per pin, an incremental update and a what-if for moves; the provider adds no timing code besides the gain mode of the timer.
 - The timer's steiner wire model and `sc-steiner` exist and are checked against OpenSTA on placed designs (see [Timing correlation](/design/timing/timing-correlation/) and [Steiner trees](/design/timing/steiner-trees/)).
 - On ibex-small with sky130 hd, the area-only netlist has no buffers. In NLDM mode its worst slack is -13.98 ns with slews up to 8.8 ns; in the fitted-plane mode it is +5.0 ns with clamped gains; the reference netlist, which is buffered and resized, has -0.19 ns in OpenSTA. Unbuffered fanout, not logic depth, decides the NLDM numbers.
 - Wire-load models: [@gopalakrishnan02] analyses why statistical fanout-to-length tables cannot predict a placed net; [@puri02] fits wire delay from placement instead.

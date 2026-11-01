@@ -400,6 +400,15 @@ note = "`synth.map`: priority cuts, an area-flow pass and two exact-area passes 
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Timing for synthesis: boundary times and slack of a mapped netlist"
+need = "Arrival and required times at the cut points of each module, slack per cover root and per datapath region, from the real timer, in a delay mode that ignores unbuffered fanout and with a wire model"
+reference = "ABC with a timing-driven mapper; OpenROAD repair_timing estimates"
+status = "in-progress"
+issues = [117, 738, 336]
+note = "`TimingProvider` (sc-synth) on the netlist timer (sc-app `NetlistTiming`): boundary times per module, slack per literal, region times, delay modes `nldm` and `gain` (the timer's gain mode with an ideal buffer tree); `nldm_drc` refuses to run without design-rule buffering; the wire model `none` only. The literal table comes back from `map_design` in memory; no command reads the provider yet."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Sequential mapping onto library flops"
 need = "Match register cones to flop variants; match register cells by canonical Boolean form and absorb enable, set and reset logic into them"
 reference = "Yosys dfflibmap"

@@ -36,3 +36,4 @@ pub mod trace;
 
 pub use buildid::BuildId;
 pub use registry::Registry;
+pub use synth::provider::{NetlistTiming, ProviderOpts};

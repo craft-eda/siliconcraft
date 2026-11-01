@@ -41,7 +41,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
 | Datapath region | A group of Word IR ops, and the Bit IR nodes and netlist instances made from them, kept identifiable so it can be re-lowered. | `db::DpRegionTable` |
 | Datapath region tag | The region ID on a Word IR op, Bit IR node or netlist instance. Only a dissolve or a merge of the region removes or changes it, and each gives a note. | `db::InstTable::dp_region` |
-| Delay mode | How cell delays are computed: `estimate` (the fitted plane, clamped to the fit range) or `correlate` (the NLDM tables, extrapolated linearly). Knob `timing.delay_calc`. | `sc_timing::delay::DelayMode` |
+| Delay mode | How cell delays are computed: `estimate` (the fitted plane, clamped to the fit range), `correlate` (the NLDM tables, extrapolated linearly) or `gain` (the fitted plane at the actual gain, with an ideal buffer tree above the target gain). Knob `timing.delay_calc`. The timing provider of synthesis has its own modes `nldm`, `gain` and `nldm_drc` (`sc_synth::DelayMode`). | `sc_timing::delay::DelayMode` |
 | Design fact | A named property of a design that a step can rely on, such as `netlist`, `word`, `placed` or `legal`. Recorded in each checkpoint. | `api::Fact` |
 | Determinism opt-out | A semantic knob that lets one kernel give up the determinism guarantee. `--hermetic` rejects it. | `api::knob::KnobClass` |
 | Deterministic sink | An output with no wall-clock time, progress or host data: `events.jsonl`, `metrics.parquet` and `report/`. | |
@@ -83,6 +83,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
 | Lib build | The step that compiles Liberty and LEF into a compiled library. | `sc-libbuild` |
 | Library set | The compiled libraries a design uses for one corner: the corner name and the libraries in order, each named by its body digest. | `db::LibSet` |
+| Literal table | The net of each Bit IR literal and the gate of each cover root, per module, that `map_design` returns with the netlist it writes. The timing provider names cut points by these literals. | `sc_synth::LitNets` |
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
 | Logic optimisation job | The logic between the cut points of one module or datapath region, exported as an AIGER file, optimised by a worker and spliced back when the answer is proved equal and smaller. | `sc_synth::logic_opt::jobs` |
 | Machine class | A set of machines that run with the same identity tuple. | |
@@ -141,6 +142,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Timer | The owner of a timing graph, its resolved constraints and the values of one scenario. A full update runs the forward pass (arrival and slew) and the backward pass (required time); a sync with the database marks a dirty frontier instead, and reads propagate from it; reads give slack, arrival, required time and slew. | `sc_timing::Timer` |
 | Timing exception | A constraint that changes the check of some paths: a false path (no check), a maximum delay (the setup edge is the launch edge plus a value) or a multicycle path (the check edge moves by whole periods). The paths are named by `-from`, `-through` and `-to` lists. | `sc_timing::cons::Exception` |
 | Timing graph | The graph the timer propagates over: pins are vertices, cell, net and check arcs are edges, and vertices are numbered by level. | `sc_timing::Graph` |
+| Timing provider | What synthesis reads timing through: boundary times per module, slack per literal and per datapath region of a mapped netlist, under a delay mode and a wire model. Implemented on the netlist timer by `sc_app::NetlistTiming`. | `sc_synth::TimingProvider` |
 | Timing source | What the timer reads a design through: flat pins, nets and cells in its own ID order, name lookup for constraints and pin locations. The netlist in the database is one; a test source is another. | `sc_timing::TimingSource` |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |

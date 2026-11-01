@@ -5,7 +5,7 @@ description: The interfaces that keep other published methods possible, and the 
 
 ## Decision
 
-No decision of timing-driven synthesis may make another published method hard to adopt or to compare by experiment. Each point below is an interface added from the start. The table records what each interface keeps open, the experiment that compares the alternatives, and what would change the default. Nothing is built yet; the interfaces are the design the code follows, and no comparison has been run.
+No decision of timing-driven synthesis may make another published method hard to adopt or to compare by experiment. Each point below is an interface added from the start. The table records what each interface keeps open, the experiment that compares the alternatives, and what would change the default. E2 (`TimingProvider`, with scalar boundary times as E4's default) and E11 (`WireModel`, with `none`) exist in `sc-synth`; the other interfaces are the design the code follows, and no comparison has been run.
 
 ```mermaid
 flowchart TD
