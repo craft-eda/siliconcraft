@@ -4,21 +4,28 @@
     reason = "literals and nodes read best as a, b, n, x, y"
 )]
 
+use std::sync::Arc;
+
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 
-use crate::codes::{CHK0102, CHK0103, CHK0105};
+use crate::codes::{CHK0102, CHK0103, CHK0105, CHK0106};
 use crate::cut::Cut;
+use crate::index::LocalIndex;
 use crate::patterns::Patterns;
 
 const ABSENT: u32 = u32::MAX;
 
 /// The value of every live node of a module under a set of patterns.
+///
+/// The rows are held by the local index of the module ([`LocalIndex`]), so the memory
+/// follows the module and not the design; a node is still asked for by its ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
     words: u32,
-    /// Per node number: the row start in `data`, or `ABSENT`.
-    slot: Vec<u32>,
+    /// The nodes simulated: node 0 and the live nodes of the module.
+    index: Arc<LocalIndex>,
+    /// Row `k` (local number `k`) is `data[k * words..(k + 1) * words]`.
     data: Vec<u64>,
 }
 
@@ -32,8 +39,9 @@ impl Values {
     /// The row of a node, or `None` for a node that was not simulated.
     #[must_use]
     pub fn node(&self, n: NodeId) -> Option<&[u64]> {
-        let s = *self.slot.get(n.raw() as usize)?;
-        (s != ABSENT).then(|| &self.data[s as usize..s as usize + self.words as usize])
+        let k = self.index.get(n)?;
+        let w = self.words as usize;
+        self.data.get(k * w..(k + 1) * w)
     }
 
     /// Word `w` of the value of `l`, complement applied. `None` for a node that was not
@@ -51,27 +59,28 @@ impl Values {
     }
 }
 
-/// The live nodes of module `m` in an order where every fanin comes before its node.
+/// The live nodes of the module of the local index `ix` in an order where every fanin comes
+/// before its node. The marks are sized by the module.
 ///
 /// # Errors
-/// `CHK0102` for a loop, `CHK0105` for a fanin that is deleted.
-pub(crate) fn topo(ir: &BitIr, m: BModuleId) -> Result<Vec<NodeId>, Diagnostic> {
-    let nodes = ir.nodes_of(m);
-    // 0 unseen, 1 on the stack, 2 done.
-    let mut state = vec![0u8; ir.node_count() as usize];
-    let mut order = Vec::with_capacity(nodes.len());
-    for &root in &nodes {
-        if state[root.raw() as usize] != 0 {
+/// `CHK0102` for a loop, `CHK0105` for a fanin that is deleted, `CHK0106` for a fanin in
+/// another module.
+pub(crate) fn topo_in(ir: &BitIr, ix: &LocalIndex) -> Result<Vec<NodeId>, Diagnostic> {
+    // 0 unseen, 1 on the stack, 2 done; by local number.
+    let mut state = vec![0u8; ix.len()];
+    let mut order = Vec::with_capacity(ix.len().saturating_sub(1));
+    for k in 1..ix.len() {
+        if state[k] != 0 {
             continue;
         }
-        let mut stack = vec![(root, 0usize)];
-        state[root.raw() as usize] = 1;
-        while let Some(&(n, next)) = stack.last() {
+        let mut stack = vec![(ix.node(k), k, 0usize)];
+        state[k] = 1;
+        while let Some(&(n, kn, next)) = stack.last() {
             let gate = matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor);
             if gate && next < 2 {
                 let child = ir.fanins(n)[next].node();
                 if let Some(top) = stack.last_mut() {
-                    top.1 += 1;
+                    top.2 += 1;
                 }
                 if child.raw() == 0 {
                     continue;
@@ -82,10 +91,16 @@ pub(crate) fn topo(ir: &BitIr, m: BModuleId) -> Result<Vec<NodeId>, Diagnostic> 
                         format!("{n} uses the deleted node {child}"),
                     ));
                 }
-                match state[child.raw() as usize] {
+                let Some(kc) = ix.get(child) else {
+                    return Err(Diagnostic::new(
+                        CHK0106,
+                        format!("{n} uses {child}, which is in another module"),
+                    ));
+                };
+                match state[kc] {
                     0 => {
-                        state[child.raw() as usize] = 1;
-                        stack.push((child, 0));
+                        state[kc] = 1;
+                        stack.push((child, kc, 0));
                     }
                     1 => {
                         return Err(Diagnostic::new(
@@ -96,7 +111,7 @@ pub(crate) fn topo(ir: &BitIr, m: BModuleId) -> Result<Vec<NodeId>, Diagnostic> 
                     _ => {}
                 }
             } else {
-                state[n.raw() as usize] = 2;
+                state[kn] = 2;
                 order.push(n);
                 stack.pop();
             }
@@ -112,14 +127,31 @@ pub(crate) fn topo(ir: &BitIr, m: BModuleId) -> Result<Vec<NodeId>, Diagnostic> 
 /// # Errors
 /// `CHK0103` when the patterns have a different number of rows than the cut has inputs, when
 /// a source node of the module is missing from the cut inputs or listed twice, or when a cut
-/// literal is outside the circuit; `CHK0105` when a cut literal or a gate uses a deleted
-/// node; `CHK0102` for a combinational loop.
+/// literal is outside the circuit or in another module; `CHK0105` when a cut literal or a
+/// gate uses a deleted node; `CHK0102` for a combinational loop; `CHK0106` for a gate that
+/// reads a node of another module.
 pub fn simulate(
     ir: &BitIr,
     m: BModuleId,
     cut: &Cut,
     pats: &Patterns,
 ) -> Result<Values, Diagnostic> {
+    let ix = Arc::new(LocalIndex::new(ir, m));
+    let order = check_cut(ir, &ix, cut, pats)?;
+    simulate_in(ir, &ix, &order, cut, pats)
+}
+
+/// The checks of [`simulate`] on the cut and the patterns, then the topological order of the
+/// module of `ix`.
+///
+/// # Errors
+/// As [`simulate`].
+pub(crate) fn check_cut(
+    ir: &BitIr,
+    ix: &LocalIndex,
+    cut: &Cut,
+    pats: &Patterns,
+) -> Result<Vec<NodeId>, Diagnostic> {
     if pats.inputs() as usize != cut.inputs.len() {
         return Err(Diagnostic::new(
             CHK0103,
@@ -148,51 +180,73 @@ pub fn simulate(
                 format!("a {what} uses the deleted node {}", l.node()),
             ));
         }
-    }
-    let mut input_of = vec![ABSENT; ir.node_count() as usize];
-    for (i, (_, l)) in cut.inputs.iter().enumerate() {
-        let slot = input_of.get_mut(l.node().raw() as usize).ok_or_else(|| {
-            Diagnostic::new(CHK0103, format!("cut input {i} is outside the circuit"))
-        })?;
-        if *slot != ABSENT {
+        if ix.get(l.node()).is_none() {
             return Err(Diagnostic::new(
                 CHK0103,
-                format!("{} is listed twice in the cut inputs", l.node()),
+                format!("a {what} uses {}, which is in another module", l.node()),
             ));
         }
-        *slot = u32::try_from(i).unwrap_or(ABSENT);
     }
-    let order = topo(ir, m)?;
+    let mut seen = vec![false; ix.len()];
+    for (_, l) in &cut.inputs {
+        if let Some(k) = ix.get(l.node()) {
+            if seen[k] {
+                return Err(Diagnostic::new(
+                    CHK0103,
+                    format!("{} is listed twice in the cut inputs", l.node()),
+                ));
+            }
+            seen[k] = true;
+        }
+    }
+    topo_in(ir, ix)
+}
+
+/// [`simulate`] after [`check_cut`] accepted `cut` and `pats` and gave `order`, over the
+/// local index `ix` of the module.
+///
+/// # Errors
+/// `CHK0103` for a source node that is not a cut input.
+pub(crate) fn simulate_in(
+    ir: &BitIr,
+    ix: &Arc<LocalIndex>,
+    order: &[NodeId],
+    cut: &Cut,
+    pats: &Patterns,
+) -> Result<Values, Diagnostic> {
+    let mut input_of = vec![ABSENT; ix.len()];
+    for (i, (_, l)) in cut.inputs.iter().enumerate() {
+        if let Some(k) = ix.get(l.node()) {
+            input_of[k] = u32::try_from(i).unwrap_or(ABSENT);
+        }
+    }
     let words = pats.words();
     let w = words as usize;
-    let mut slot = vec![ABSENT; ir.node_count() as usize];
-    let mut data: Vec<u64> = vec![0; w];
-    slot[0] = 0;
-    for n in order {
-        let start = data.len();
-        slot[n.raw() as usize] = u32::try_from(start).map_err(|_| {
-            Diagnostic::new(CHK0103, "the simulation has more values than it can index")
-        })?;
+    let size = ix.len().checked_mul(w).ok_or_else(|| {
+        Diagnostic::new(CHK0103, "the simulation has more values than it can index")
+    })?;
+    // Row 0 is node 0, the constant: all zeros.
+    let mut data: Vec<u64> = vec![0; size];
+    for &n in order {
+        let Some(k) = ix.get(n) else { continue };
         match ir.node_kind(n) {
             NodeKind::And | NodeKind::Xor => {
                 let is_and = ir.node_kind(n) == NodeKind::And;
                 let [a, b] = ir.fanins(n);
-                for k in 0..w {
-                    let get = |l: Lit| {
-                        let v = data[slot[l.node().raw() as usize] as usize + k];
-                        if l.is_compl() { !v } else { v }
-                    };
-                    let v = if is_and {
-                        get(a) & get(b)
-                    } else {
-                        get(a) ^ get(b)
-                    };
-                    data.push(v);
+                // `topo_in` checked that every fanin is in the index.
+                let (Some(ka), Some(kb)) = (ix.get(a.node()), ix.get(b.node())) else {
+                    continue;
+                };
+                let fa = if a.is_compl() { u64::MAX } else { 0 };
+                let fb = if b.is_compl() { u64::MAX } else { 0 };
+                for j in 0..w {
+                    let (x, y) = (data[ka * w + j] ^ fa, data[kb * w + j] ^ fb);
+                    data[k * w + j] = if is_and { x & y } else { x ^ y };
                 }
             }
-            NodeKind::Const0 => data.extend(std::iter::repeat_n(0, w)),
+            NodeKind::Const0 => {}
             _ => {
-                let i = input_of[n.raw() as usize];
+                let i = input_of[k];
                 if i == ABSENT {
                     return Err(Diagnostic::new(
                         CHK0103,
@@ -200,9 +254,15 @@ pub fn simulate(
                     ));
                 }
                 let flip = cut.inputs[i as usize].1.is_compl();
-                data.extend(pats.row(i).iter().map(|&v| if flip { !v } else { v }));
+                for (j, &v) in pats.row(i).iter().take(w).enumerate() {
+                    data[k * w + j] = if flip { !v } else { v };
+                }
             }
         }
     }
-    Ok(Values { words, slot, data })
+    Ok(Values {
+        words,
+        index: Arc::clone(ix),
+        data,
+    })
 }

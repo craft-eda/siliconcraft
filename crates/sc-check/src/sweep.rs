@@ -37,6 +37,8 @@
     reason = "literals and nodes read best as a, b, n, x, y"
 )]
 
+use std::sync::Arc;
+
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_kernel::Job;
@@ -45,9 +47,10 @@ use sc_sat::{Budget, SatResult, SatSolver};
 use crate::cnf::{Encoder, Side};
 use crate::codes::{CHK0001, CHK0002, CHK0003};
 use crate::cut::{Cut, CutPoint, Pairs, SeqPin};
+use crate::index::LocalIndex;
 use crate::local::{Fanouts, local_match};
 use crate::patterns::{Patterns, patterns};
-use crate::sim::{Values, simulate, topo};
+use crate::sim::{Values, check_cut, simulate, simulate_in};
 
 /// The settings of one check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,16 +159,26 @@ fn is_gate(ir: &BitIr, n: NodeId) -> bool {
     matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor)
 }
 
-/// Marks the nodes in the cones of `roots`, by node number.
-fn cone(ir: &BitIr, order: &[NodeId], roots: impl Iterator<Item = Lit>) -> Vec<bool> {
-    let mut mark = vec![false; ir.node_count() as usize];
+/// Marks the nodes in the cones of `roots`, by local number in `ix`, the index of the module
+/// that `order` orders.
+fn cone(
+    ir: &BitIr,
+    ix: &LocalIndex,
+    order: &[NodeId],
+    roots: impl Iterator<Item = Lit>,
+) -> Vec<bool> {
+    let mut mark = vec![false; ix.len()];
     for r in roots {
-        mark[r.node().raw() as usize] = true;
+        if let Some(k) = ix.get(r.node()) {
+            mark[k] = true;
+        }
     }
     for &n in order.iter().rev() {
-        if mark[n.raw() as usize] && is_gate(ir, n) {
+        if ix.get(n).is_some_and(|k| mark[k]) && is_gate(ir, n) {
             for f in ir.fanins(n) {
-                mark[f.node().raw() as usize] = true;
+                if let Some(k) = ix.get(f.node()) {
+                    mark[k] = true;
+                }
             }
         }
     }
@@ -302,11 +315,13 @@ impl Miter<'_> {
     }
 }
 
-/// The candidate classes: per node of each circuit its class (or [`NONE`]) and whether it is
-/// in it complemented, and per class its members of the first circuit in topological order,
-/// each complemented by its flip. The first member is the representative (the constant for
-/// class 0).
+/// The candidate classes: per node of each circuit (by local number in the index of its
+/// side) its class (or [`NONE`]) and whether it is in it complemented, and per class its
+/// members of the first circuit in topological order, each complemented by its flip. The
+/// first member is the representative (the constant for class 0).
 struct Classes {
+    ix_a: Arc<LocalIndex>,
+    ix_b: Arc<LocalIndex>,
     class_a: Vec<u32>,
     flip_a: Vec<bool>,
     class_b: Vec<u32>,
@@ -319,14 +334,16 @@ impl Classes {
     /// every gate of the second circuit in a cone whose values a node of the first (or the
     /// constant) has.
     fn new(
-        (va, ta, mark_a): (&Values, &[NodeId], &[bool]),
-        (vb, tb, mark_b): (&Values, &[NodeId], &[bool]),
+        (ix_a, va, ta, mark_a): (&Arc<LocalIndex>, &Values, &[NodeId], &[bool]),
+        (ix_b, vb, tb, mark_b): (&Arc<LocalIndex>, &Values, &[NodeId], &[bool]),
         irb: &BitIr,
         words: u32,
     ) -> Classes {
         let mut ids: std::collections::BTreeMap<Vec<u64>, u32> = std::collections::BTreeMap::new();
         ids.insert(vec![0; words as usize], 0);
         let mut c = Classes {
+            ix_a: Arc::clone(ix_a),
+            ix_b: Arc::clone(ix_b),
             class_a: vec![NONE; mark_a.len()],
             flip_a: vec![false; mark_a.len()],
             class_b: vec![NONE; mark_b.len()],
@@ -334,9 +351,9 @@ impl Classes {
             members: vec![vec![Lit::FALSE]],
         };
         for &n in ta {
-            if !mark_a[n.raw() as usize] {
+            let Some(i) = ix_a.get(n).filter(|&i| mark_a[i]) else {
                 continue;
-            }
+            };
             if let Some((key, flip)) = signature(va, n) {
                 let next = u32::try_from(c.members.len()).unwrap_or(NONE);
                 let id = *ids.entry(key).or_insert(next);
@@ -344,29 +361,44 @@ impl Classes {
                     c.members.push(Vec::new());
                 }
                 c.members[id as usize].push(Lit::new(n, flip));
-                c.class_a[n.raw() as usize] = id;
-                c.flip_a[n.raw() as usize] = flip;
+                c.class_a[i] = id;
+                c.flip_a[i] = flip;
             }
         }
         for &n in tb {
-            if !mark_b[n.raw() as usize] || !is_gate(irb, n) {
+            let Some(i) = ix_b.get(n).filter(|&i| mark_b[i]) else {
+                continue;
+            };
+            if !is_gate(irb, n) {
                 continue;
             }
             if let Some((key, flip)) = signature(vb, n)
                 && let Some(&id) = ids.get(&key)
             {
-                c.class_b[n.raw() as usize] = id;
-                c.flip_b[n.raw() as usize] = flip;
+                c.class_b[i] = id;
+                c.flip_b[i] = flip;
             }
         }
         c
+    }
+
+    /// The local number of node `n` of the first circuit.
+    fn a(&self, n: NodeId) -> Option<usize> {
+        self.ix_a.get(n)
+    }
+
+    /// The class of node `n` of the second circuit and whether it is in it complemented.
+    fn of_b(&self, n: NodeId) -> (u32, bool) {
+        self.ix_b
+            .get(n)
+            .map_or((NONE, false), |i| (self.class_b[i], self.flip_b[i]))
     }
 
     /// Per class, whether a node of the second circuit in `tb` is in it.
     fn met(&self, tb: &[NodeId]) -> Vec<bool> {
         let mut met = vec![false; self.members.len()];
         for &n in tb {
-            let c = self.class_b[n.raw() as usize];
+            let (c, _) = self.of_b(n);
             if c != NONE {
                 met[c as usize] = true;
             }
@@ -382,7 +414,7 @@ impl Classes {
         ids.insert((0, 0), 0);
         let mut members = vec![vec![Lit::FALSE]];
         for &n in ta {
-            let i = n.raw() as usize;
+            let Some(i) = self.a(n) else { continue };
             if self.class_a[i] == NONE {
                 continue;
             }
@@ -400,7 +432,7 @@ impl Classes {
             self.class_a[i] = id;
         }
         for &n in rest {
-            let i = n.raw() as usize;
+            let Some(i) = self.ix_b.get(n) else { continue };
             if self.class_b[i] == NONE {
                 continue;
             }
@@ -562,18 +594,32 @@ fn check_once(
     let n_in = u32::try_from(pairs.inputs.len()).unwrap_or(u32::MAX);
     let pats: Patterns = patterns(opts.seed, n_in, opts.sim_words.max(1));
     let sim_span = tracing::info_span!("check_simulate", words = pats.words()).entered();
-    let va = simulate(ira, ma, &cut_a, &pats)?;
-    let vb = simulate(irb, mb, &cut_b, &pats)?;
-    let (ta, tb) = (topo(ira, ma)?, topo(irb, mb)?);
+    // Every table of the check is indexed by the local index of its module, so the check
+    // costs time and memory by the two modules, not by the designs.
+    let (ix_a, ix_b) = (
+        Arc::new(LocalIndex::new(ira, ma)),
+        Arc::new(LocalIndex::new(irb, mb)),
+    );
+    let ta = check_cut(ira, &ix_a, &cut_a, &pats)?;
+    let va = simulate_in(ira, &ix_a, &ta, &cut_a, &pats)?;
+    let tb = check_cut(irb, &ix_b, &cut_b, &pats)?;
+    let vb = simulate_in(irb, &ix_b, &tb, &cut_b, &pats)?;
     drop(sim_span);
-    let mark_a = cone(ira, &ta, cut_a.outputs.iter().map(|o| o.1));
-    let mark_b = cone(irb, &tb, cut_b.outputs.iter().map(|o| o.1));
+    let mark_a = cone(ira, &ix_a, &ta, cut_a.outputs.iter().map(|o| o.1));
+    let mark_b = cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1));
+    // One more word of patterns on both modules, for the refinement of the classes.
+    let resim = |word: &Patterns| -> Result<(Values, Values), Diagnostic> {
+        Ok((
+            simulate_in(ira, &ix_a, &ta, &cut_a, word)?,
+            simulate_in(irb, &ix_b, &tb, &cut_b, word)?,
+        ))
+    };
 
     // The check restarts the solver when it has grown, so it starts from no clauses too.
     solver.reset();
     let mut miter = Miter {
         irs: (ira, irb),
-        enc: Encoder::new(ira.node_count(), irb.node_count()),
+        enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
         calls: 0,
     };
     for p in &pairs.inputs {
@@ -585,7 +631,12 @@ fn check_once(
     }
     let mut exhausted = false;
 
-    let mut classes = Classes::new((&va, &ta, &mark_a), (&vb, &tb, &mark_b), irb, pats.words());
+    let mut classes = Classes::new(
+        (&ix_a, &va, &ta, &mark_a),
+        (&ix_b, &vb, &tb, &mark_b),
+        irb,
+        pats.words(),
+    );
     // Sweep the second circuit in topological order against the classes.
     let sweep_span = tracing::info_span!(
         "check_sweep",
@@ -601,8 +652,9 @@ fn check_once(
         merged += reduce_first(
             &mut miter,
             solver,
-            (ira, ma, &cut_a, &ta, &mark_a),
-            (irb, mb, &cut_b, &tb),
+            (ira, &ta, &mark_a),
+            &tb,
+            &resim,
             &mut classes,
             pairs,
             opts,
@@ -617,17 +669,15 @@ fn check_once(
     for (k, &n) in tb.iter().enumerate() {
         if cex.len() >= CEX_BATCH {
             if let Some(word) = cex_patterns(&cex, pairs.inputs.len()) {
-                let wa = simulate(ira, ma, &cut_a, &word)?;
-                let wb = simulate(irb, mb, &cut_b, &word)?;
+                let (wa, wb) = resim(&word)?;
                 classes.refine(&wa, &wb, &ta, &tb[k..]);
             }
             cex.clear();
         }
-        let c = classes.class_b[n.raw() as usize];
+        let (c, flip) = classes.of_b(n);
         if c == NONE {
             continue;
         }
-        let flip = classes.flip_b[n.raw() as usize];
         if opts.local && merge_local(&mut miter, solver, &fanouts, n) {
             merged += 1;
             continue;
@@ -709,7 +759,7 @@ fn check_once(
         &mut miter,
         solver,
         (pairs, &mut outputs, &fire),
-        (irb, &tb, &mut open, &mut merged, &fanouts),
+        (irb, &ix_b, &tb, &mut open, &mut merged, &fanouts),
         sim,
         (opts, left),
         job,
@@ -723,6 +773,9 @@ fn check_once(
         merged,
     })
 }
+
+/// Simulates both modules of a check on one set of patterns.
+type Resim<'a> = dyn Fn(&Patterns) -> Result<(Values, Values), Diagnostic> + 'a;
 
 /// The values of both circuits on the patterns, and the patterns.
 type Sim<'a> = (&'a Values, &'a Values, &'a Patterns);
@@ -820,7 +873,14 @@ fn escalate(
     miter: &mut Miter<'_>,
     solver: &mut dyn SatSolver,
     (pairs, outputs, fire): (&Pairs, &mut [(CutPoint, OutStatus)], &[bool]),
-    (irb, tb, open, merged, fanouts): (&BitIr, &[NodeId], &mut Vec<Open>, &mut u32, &Fanouts),
+    (irb, ix_b, tb, open, merged, fanouts): (
+        &BitIr,
+        &LocalIndex,
+        &[NodeId],
+        &mut Vec<Open>,
+        &mut u32,
+        &Fanouts,
+    ),
     sim: Sim<'_>,
     (opts, left): (&CheckOpts, &mut u64),
     job: &Job,
@@ -861,6 +921,7 @@ fn escalate(
         // order, for the next round.
         let mark = cone(
             irb,
+            ix_b,
             tb,
             pairs
                 .outputs
@@ -876,7 +937,7 @@ fn escalate(
             if miter.enc.replaced(o.n) {
                 continue;
             }
-            if !mark[o.n.raw() as usize] {
+            if !ix_b.get(o.n).is_some_and(|k| mark[k]) {
                 kept.push(o);
                 continue;
             }
@@ -924,8 +985,9 @@ fn escalate(
 fn reduce_first(
     miter: &mut Miter<'_>,
     solver: &mut dyn SatSolver,
-    (ira, ma, cut_a, ta, mark_a): (&BitIr, BModuleId, &Cut, &[NodeId], &[bool]),
-    (irb, mb, cut_b, tb): (&BitIr, BModuleId, &Cut, &[NodeId]),
+    (ira, ta, mark_a): (&BitIr, &[NodeId], &[bool]),
+    tb: &[NodeId],
+    resim: &Resim<'_>,
     classes: &mut Classes,
     pairs: &Pairs,
     opts: &CheckOpts,
@@ -937,15 +999,16 @@ fn reduce_first(
     for &x in ta {
         if cex.len() >= CEX_BATCH {
             if let Some(word) = cex_patterns(&cex, pairs.inputs.len()) {
-                let wa = simulate(ira, ma, cut_a, &word)?;
-                let wb = simulate(irb, mb, cut_b, &word)?;
+                let (wa, wb) = resim(&word)?;
                 classes.refine(&wa, &wb, ta, tb);
                 met = classes.met(tb);
             }
             cex.clear();
         }
-        let i = x.raw() as usize;
-        if !mark_a[i] || !is_gate(ira, x) {
+        let Some(i) = classes.a(x).filter(|&i| mark_a[i]) else {
+            continue;
+        };
+        if !is_gate(ira, x) {
             continue;
         }
         let c = classes.class_a[i];

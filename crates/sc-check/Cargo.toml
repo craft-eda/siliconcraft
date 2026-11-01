@@ -16,4 +16,5 @@ sc-sat = { path = "../sc-sat" }
 tracing = "0.1.44"
 
 [dev-dependencies]
+sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-core = { path = "../sc-core" }

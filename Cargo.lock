@@ -3786,6 +3786,7 @@ dependencies = [
 name = "sc-check"
 version = "0.0.0"
 dependencies = [
+ "sc-alloc-probe",
  "sc-api",
  "sc-bit",
  "sc-core",

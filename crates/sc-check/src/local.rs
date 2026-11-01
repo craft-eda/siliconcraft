@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_bit::{BitIr, Lit, NodeId, NodeKind};
 
-use crate::cnf::Encoder;
+use crate::cnf::{Encoder, Side};
 
 /// The most cut points of a local match: a truth table of 64 rows.
 pub const MAX_LEAVES: usize = 6;
@@ -36,20 +36,24 @@ pub const MAX_NODES: usize = 32;
 /// The most fanout edges of the first circuit that a local match follows from the cut up.
 pub const MAX_EDGES: usize = 512;
 
-/// The fanouts of the gates of the first circuit, by node number.
+/// The fanouts of the gates of the first circuit, by the local number of the node in the
+/// index of the first side of the encoder ([`Encoder::local_index`]), so sized by the module.
 pub struct Fanouts(Vec<Vec<NodeId>>);
 
 impl Fanouts {
-    /// The fanouts of the AND and XOR gates of `ir` in `order` that `mark` holds, by the
-    /// node that each fanin stands for ([`Encoder::canon`]): a node replaced by an earlier
-    /// one lends its fanouts to it.
+    /// The fanouts of the AND and XOR gates of `ir` in `order` that `mark` holds (by local
+    /// number of the first side), by the node that each fanin stands for
+    /// ([`Encoder::canon`]): a node replaced by an earlier one lends its fanouts to it.
     #[must_use]
     pub fn new(ir: &BitIr, order: &[NodeId], mark: &[bool], enc: &Encoder) -> Fanouts {
-        let mut f = vec![Vec::new(); ir.node_count() as usize];
+        let ix = enc.local_index(Side::A);
+        let mut f = vec![Vec::new(); ix.len()];
         for &n in order {
-            if mark[n.raw() as usize] && is_gate(ir, n) {
+            if ix.get(n).is_some_and(|k| mark[k]) && is_gate(ir, n) {
                 for x in ir.fanins(n) {
-                    f[enc.canon(x.node()).node().raw() as usize].push(n);
+                    if let Some(k) = ix.get(enc.canon(x.node()).node()) {
+                        f[k].push(n);
+                    }
                 }
             }
         }
@@ -215,7 +219,14 @@ fn find_in_first(
     while head < queue.len() {
         let u = queue[head];
         head += 1;
-        for &g in &fanouts.0[u.raw() as usize] {
+        let Some(out) = enc
+            .local_index(Side::A)
+            .get(u)
+            .and_then(|k| fanouts.0.get(k))
+        else {
+            continue;
+        };
+        for &g in out {
             edges += 1;
             if edges > MAX_EDGES {
                 return None;

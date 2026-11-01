@@ -12,8 +12,12 @@
     reason = "literals and nodes read best as a, b, n, x, y"
 )]
 
+use std::sync::Arc;
+
 use sc_bit::{BitIr, Lit, NodeId, NodeKind};
 use sc_sat::SatSolver;
+
+use crate::index::LocalIndex;
 
 /// One of the two circuits of a comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,98 +29,134 @@ pub enum Side {
 }
 
 /// The encoding of two circuits in one solver.
+///
+/// Every table is indexed by the local index of the module of its side ([`LocalIndex`]),
+/// so it is sized by the two modules and not by the designs.
 #[derive(Clone, Debug)]
 pub struct Encoder {
+    ix_a: Arc<LocalIndex>,
+    ix_b: Arc<LocalIndex>,
     var_a: Vec<Option<sc_sat::Lit>>,
     var_b: Vec<Option<sc_sat::Lit>>,
     used_a: Vec<u32>,
     used_b: Vec<u32>,
-    /// Per node of the second circuit: the literal of the first circuit it is equal to.
+    /// Per node of the second circuit (by local number): the literal of the first circuit it is equal to.
     subst: Vec<Option<Lit>>,
-    /// Per node of the first circuit: an earlier literal of the first circuit it is proved
+    /// Per node of the first circuit (by local number): an earlier literal of the first circuit it is proved
     /// equal to, which is not replaced itself.
     subst_a: Vec<Option<Lit>>,
     konst: Option<sc_sat::Lit>,
 }
 
 impl Encoder {
-    /// An encoder for circuits of `nodes_a` and `nodes_b` node numbers that has encoded
-    /// nothing.
+    /// An encoder for the modules of the local indices `a` and `b` that has encoded
+    /// nothing. Every node it is asked about must be in the index of its side.
     #[must_use]
-    pub fn new(nodes_a: u32, nodes_b: u32) -> Encoder {
+    pub fn new(a: Arc<LocalIndex>, b: Arc<LocalIndex>) -> Encoder {
+        let (na, nb) = (a.len(), b.len());
         Encoder {
-            var_a: vec![None; nodes_a as usize],
-            var_b: vec![None; nodes_b as usize],
+            ix_a: a,
+            ix_b: b,
+            var_a: vec![None; na],
+            var_b: vec![None; nb],
             used_a: Vec::new(),
             used_b: Vec::new(),
-            subst: vec![None; nodes_b as usize],
-            subst_a: vec![None; nodes_a as usize],
+            subst: vec![None; nb],
+            subst_a: vec![None; na],
             konst: None,
+        }
+    }
+
+    /// The local index of the module of `side`.
+    #[must_use]
+    pub fn local_index(&self, side: Side) -> &LocalIndex {
+        match side {
+            Side::A => &self.ix_a,
+            Side::B => &self.ix_b,
+        }
+    }
+
+    /// The local number of node `n` of `side`.
+    ///
+    /// # Panics
+    /// Panics when `n` is not in the module of `side`.
+    fn at(&self, side: Side, n: NodeId) -> usize {
+        match self.local_index(side).get(n) {
+            Some(k) => k,
+            None => panic!("{n} is not in the module of side {side:?}"),
         }
     }
 
     /// Makes node `b` of the second circuit equal to `a` of the first. Call it for an input
     /// before its node is encoded; for a gate, after the solver proved the two equal.
     pub fn replace(&mut self, b: NodeId, a: Lit) {
-        self.subst[b.raw() as usize] = Some(a);
+        let k = self.at(Side::B, b);
+        self.subst[k] = Some(a);
     }
 
     /// Makes node `a` of the first circuit equal to `to`, an earlier literal of the first
     /// circuit that is not replaced itself, after the solver proved the two equal. Cones
     /// encoded later read `to` in place of `a`.
     pub fn replace_a(&mut self, a: NodeId, to: Lit) {
-        debug_assert!(self.subst_a[to.node().raw() as usize].is_none());
-        self.subst_a[a.raw() as usize] = Some(to);
+        debug_assert!(self.subst_a[self.at(Side::A, to.node())].is_none());
+        let k = self.at(Side::A, a);
+        self.subst_a[k] = Some(to);
     }
 
     /// The literal that node `a` of the first circuit stands for: the literal it is replaced
     /// by, or the node itself.
     #[must_use]
     pub fn canon(&self, a: NodeId) -> Lit {
-        self.subst_a[a.raw() as usize].unwrap_or(Lit::new(a, false))
+        self.subst_a[self.at(Side::A, a)].unwrap_or(Lit::new(a, false))
     }
 
     /// Whether node `b` of the second circuit is replaced by a literal of the first.
     #[must_use]
     pub fn replaced(&self, b: NodeId) -> bool {
-        self.subst[b.raw() as usize].is_some()
+        self.subst[self.at(Side::B, b)].is_some()
     }
 
     /// The literal of the first circuit that node `b` of the second circuit is replaced by.
     #[must_use]
     pub fn replacement(&self, b: NodeId) -> Option<Lit> {
-        self.subst[b.raw() as usize]
+        self.subst[self.at(Side::B, b)]
     }
 
     /// Drops every variable, for a solver that was reset. The replacements stay.
     pub fn forget(&mut self) {
-        for n in self.used_a.drain(..) {
-            self.var_a[n as usize] = None;
+        for k in self.used_a.drain(..) {
+            self.var_a[k as usize] = None;
         }
-        for n in self.used_b.drain(..) {
-            self.var_b[n as usize] = None;
+        for k in self.used_b.drain(..) {
+            self.var_b[k as usize] = None;
         }
         self.konst = None;
     }
 
     /// The solver variable of node `n` of `side`, if it is encoded.
+    ///
+    /// # Panics
+    /// Panics when `n` is not in the module of `side`.
     #[must_use]
     pub fn var(&self, side: Side, n: NodeId) -> Option<sc_sat::Lit> {
+        let k = self.at(side, n);
         match side {
-            Side::A => self.var_a[n.raw() as usize],
-            Side::B => self.var_b[n.raw() as usize],
+            Side::A => self.var_a[k],
+            Side::B => self.var_b[k],
         }
     }
 
     fn set(&mut self, side: Side, n: NodeId, v: sc_sat::Lit) {
+        let k = self.at(side, n);
+        let k32 = u32::try_from(k).unwrap_or(u32::MAX);
         match side {
             Side::A => {
-                self.var_a[n.raw() as usize] = Some(v);
-                self.used_a.push(n.raw());
+                self.var_a[k] = Some(v);
+                self.used_a.push(k32);
             }
             Side::B => {
-                self.var_b[n.raw() as usize] = Some(v);
-                self.used_b.push(n.raw());
+                self.var_b[k] = Some(v);
+                self.used_b.push(k32);
             }
         }
     }
@@ -125,21 +165,17 @@ impl Encoder {
     /// just proved equal to `v`: later cones read `v` instead of the node's own variable.
     /// The node must be encoded, so [`Encoder::forget`] already drops it.
     pub fn alias(&mut self, n: NodeId, v: sc_sat::Lit) {
-        debug_assert!(
-            self.var_b[n.raw() as usize].is_some(),
-            "alias of a node not encoded"
-        );
-        self.var_b[n.raw() as usize] = Some(v);
+        let k = self.at(Side::B, n);
+        debug_assert!(self.var_b[k].is_some(), "alias of a node not encoded");
+        self.var_b[k] = Some(v);
     }
 
     /// Points node `a` of the first circuit at the solver literal `v`, for a node that was
     /// just proved equal to `v` and replaced ([`Encoder::replace_a`]).
     pub fn alias_a(&mut self, a: NodeId, v: sc_sat::Lit) {
-        debug_assert!(
-            self.var_a[a.raw() as usize].is_some(),
-            "alias of a node not encoded"
-        );
-        self.var_a[a.raw() as usize] = Some(v);
+        let k = self.at(Side::A, a);
+        debug_assert!(self.var_a[k].is_some(), "alias of a node not encoded");
+        self.var_a[k] = Some(v);
     }
 
     /// The solver literal of `l` of `side`, encoding its cone first. The constant node is a
@@ -172,8 +208,8 @@ impl Encoder {
                 continue;
             }
             let r = match sd {
-                Side::B => self.subst[n.raw() as usize],
-                Side::A => self.subst_a[n.raw() as usize],
+                Side::B => self.subst[self.at(Side::B, n)],
+                Side::A => self.subst_a[self.at(Side::A, n)],
             };
             if let Some(r) = r {
                 if let Some(v) = self.var(Side::A, r.node()) {

@@ -18,6 +18,8 @@ pub const CHK0103: Code = Code::error("CHK0103");
 pub const CHK0104: Code = Code::error("CHK0104");
 /// A cut literal or a fanin uses a deleted node.
 pub const CHK0105: Code = Code::error("CHK0105");
+/// A gate reads a node of another module.
+pub const CHK0106: Code = Code::error("CHK0106");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -88,5 +90,13 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A cut input or output, or the fanin of a live gate, is a node that has been \
                       deleted, so its value is not defined. The message names the node. The \
                       pass that left the reference is a bug. Severity: error.",
+    },
+    CodeInfo {
+        code: CHK0106,
+        summary: "fanin in another module",
+        explanation: "A live gate of the checked module reads a node of another module. A \
+                      check works on one module at a time, so that node has no value in it. The \
+                      Bit IR keeps every use inside its module, so the pass that made the gate is \
+                      a bug. The message names the gate and the node. Severity: error.",
     },
 ];
