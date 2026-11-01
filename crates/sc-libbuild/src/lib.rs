@@ -14,6 +14,7 @@ pub mod fuzz;
 mod knobs;
 mod merge;
 mod physical;
+mod route;
 mod synthetic;
 mod units;
 

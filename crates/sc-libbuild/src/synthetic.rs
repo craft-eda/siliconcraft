@@ -333,6 +333,7 @@ pub fn build_synthetic(
     }
     let (families, footprints, _skipped) = family::assign(&mut masters);
     let library = Library {
+        route: sc_db::library::RouteRules::default(),
         name: src.name.clone(),
         dbu_per_micron: knobs.scale,
         manufacturing_grid: 1,

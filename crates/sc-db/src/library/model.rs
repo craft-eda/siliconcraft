@@ -41,6 +41,9 @@ pub struct Library {
     /// The time and capacitance units of the Liberty source, in ps and fF. `None` for a
     /// library without a Liberty source.
     pub source_units: Option<SourceUnits>,
+    /// Vias, via rules and the routing rules of each layer, from the technology LEF. Empty
+    /// for a library without one.
+    pub route: super::route::RouteRules,
 }
 
 /// The Liberty thresholds of a library, in percent of the supply swing, and the slew derate.

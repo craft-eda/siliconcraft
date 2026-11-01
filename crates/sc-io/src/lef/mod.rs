@@ -11,7 +11,7 @@ pub use crate::codes::{
 pub use constructs::CONSTRUCTS;
 pub use model::{
     ABSTRACT_PROPERTY, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Layer, Lef, Macro, Pin, Shape,
-    Site, Stmts,
+    Site, Stmts, Via, ViaGen, ViaLayer, ViaRule, ViaRuleLayer,
 };
 pub use read::read;
 

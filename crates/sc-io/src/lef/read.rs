@@ -13,10 +13,14 @@ use crate::codes::{
 };
 use crate::coverage::{Folds, Support, Tally};
 use crate::lef::constructs;
-use crate::lef::model::{Layer, Lef, Macro, Pin, Shape, Site, Stmts};
+use crate::lef::model::{Layer, Lef, Macro, Pin, Shape, Site, Stmts, Via, ViaRule};
 use crate::lef::scan::{Kind, Scanner, Tok};
 use crate::lefdef::Version;
 use crate::{ReadResult, Span, Spanned, check_len, num};
+use sc_db::library::LayerRules;
+
+#[path = "rules.rs"]
+mod rules;
 
 /// The longest construct name kept in a folded warning.
 const MAX_NAME: usize = 64;
@@ -79,6 +83,8 @@ enum Frame {
     Pin(Pin),
     Port { layer: Option<String>, start: usize },
     Obs { layer: Option<String>, start: usize },
+    Via(Via),
+    ViaRule(ViaRule),
 }
 
 impl Frame {
@@ -92,6 +98,9 @@ impl Frame {
             Frame::Pin(_) => "PIN",
             Frame::Port { .. } => "PORT",
             Frame::Obs { .. } => "OBS",
+            Frame::Via(_) => "VIA",
+            Frame::ViaRule(r) if r.generate => "VIARULE GENERATE",
+            Frame::ViaRule(_) => "VIARULE",
         }
     }
 
@@ -102,6 +111,8 @@ impl Frame {
             Frame::Layer(l) => l.span.start as usize,
             Frame::Macro(m) => m.span.start as usize,
             Frame::Pin(p) => p.span.start as usize,
+            Frame::Via(v) => v.span.start as usize,
+            Frame::ViaRule(r) => r.span.start as usize,
         }
     }
 }
@@ -360,10 +371,16 @@ impl<'a> Reader<'a> {
         if opens(ctx, kw) {
             return self.open(ctx, kw, k);
         }
+        // The wire clauses of a via rule without `GENERATE` belong to its last `LAYER`.
+        let ctx = if ctx == "VIARULE" && matches!(kw, "DIRECTION" | "WIDTH") {
+            "VIARULE LAYER"
+        } else {
+            ctx
+        };
         match constructs::find(ctx, kw) {
             Some(row) => match row.support {
                 Support::Supported => {
-                    let semi = self.collect(k, ctx)?;
+                    let semi = self.collect(k, ctx, !rules::rule_stmt(ctx, kw))?;
                     self.stmt(ctx, kw, Span::from_range(k.start, semi.end));
                     Ok(())
                 }
@@ -450,13 +467,14 @@ impl<'a> Reader<'a> {
         )
     }
 
-    /// Reads the tokens of a statement up to `;` into `self.args`; returns the `;`.
-    fn collect(&mut self, k: Tok, ctx: &str) -> Result<Tok, Halt> {
+    /// Reads the tokens of a statement up to `;` into `self.args`; returns the `;`. `strict` is
+    /// false for a statement whose clauses may be table words.
+    fn collect(&mut self, k: Tok, ctx: &str, strict: bool) -> Result<Tok, Halt> {
         self.args.clear();
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
-                Some(t) if self.starts_item(ctx, true, t) => return Err(self.missing_semi(k, t)),
+                Some(t) if self.starts_item(ctx, strict, t) => return Err(self.missing_semi(k, t)),
                 Some(t) => self.args.push(t),
                 None => return Err(self.unclosed(k)),
             }
@@ -499,6 +517,17 @@ impl<'a> Reader<'a> {
         String::from_utf8_lossy(b).into_owned()
     }
 
+    /// Consumes the next token when it is the word `w`; true when it did.
+    fn eat_word(&mut self, w: &[u8]) -> Result<bool, Halt> {
+        let hit = self
+            .peek()?
+            .is_some_and(|t| t.kind == Kind::Word && self.sc.bytes(t) == w);
+        if hit {
+            self.next()?;
+        }
+        Ok(hit)
+    }
+
     /// The name token after a block keyword.
     fn header_name(&mut self, k: Tok) -> Result<Tok, Halt> {
         match self.next()? {
@@ -510,6 +539,7 @@ impl<'a> Reader<'a> {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per block kind")]
     fn open(&mut self, ctx: &'static str, kw: &str, k: Tok) -> Flow {
         if let Some(row) = constructs::find(ctx, kw).filter(|c| c.support == Support::Ignored) {
             self.tally.ignored(LEF0003, ctx, kw, k.span(), row.note);
@@ -548,6 +578,7 @@ impl<'a> Reader<'a> {
                     cpersqdist: None,
                     edge_capacitance: None,
                     cut_resistance: None,
+                    rules: LayerRules::default(),
                     span,
                     stmts: Stmts::default(),
                 })
@@ -582,6 +613,35 @@ impl<'a> Reader<'a> {
                 })
             }
             "PORT" => Frame::Port { layer: None, start },
+            "VIA" => {
+                let t = self.header_name(k)?;
+                let name = self.name_of(t);
+                let default = self.eat_word(b"DEFAULT")?;
+                Frame::Via(Via {
+                    name,
+                    default,
+                    resistance: None,
+                    layers: Vec::new(),
+                    generated: None,
+                    span,
+                    stmts: Stmts::default(),
+                })
+            }
+            "VIARULE" => {
+                let t = self.header_name(k)?;
+                let name = self.name_of(t);
+                let generate = self.eat_word(b"GENERATE")?;
+                let default = generate && self.eat_word(b"DEFAULT")?;
+                Frame::ViaRule(ViaRule {
+                    name,
+                    generate,
+                    default,
+                    layers: Vec::new(),
+                    vias: Vec::new(),
+                    span,
+                    stmts: Stmts::default(),
+                })
+            }
             _ => Frame::Obs { layer: None, start },
         };
         self.stack.push(frame);
@@ -685,6 +745,8 @@ impl<'a> Reader<'a> {
             Some(Frame::Layer(l)) => l.name.as_bytes().to_vec(),
             Some(Frame::Macro(m)) => m.name.as_bytes().to_vec(),
             Some(Frame::Pin(p)) => p.name.as_bytes().to_vec(),
+            Some(Frame::Via(v)) => v.name.as_bytes().to_vec(),
+            Some(Frame::ViaRule(r)) => r.name.as_bytes().to_vec(),
         };
         match self.next()? {
             Some(t) if t.kind != Kind::Semi && self.sc.bytes(t) == expected.as_slice() => {
@@ -735,6 +797,16 @@ impl<'a> Reader<'a> {
                 if let Some(Frame::Macro(m)) = self.stack.last_mut() {
                     m.pins.push(p);
                 }
+            }
+            Frame::Via(mut v) => {
+                v.span.end = end;
+                self.close_via(&v);
+                self.lef.vias.push(v);
+            }
+            Frame::ViaRule(mut r) => {
+                r.span.end = end;
+                self.close_via_rule(&r);
+                self.lef.via_rules.push(r);
             }
         }
     }
@@ -903,6 +975,10 @@ impl<'a> Reader<'a> {
             ("MACRO", _) => self.macro_stmt(kw, args, span)?,
             ("PIN", _) => self.pin_stmt(kw, args, span)?,
             ("PORT" | "OBS", _) => self.shape_stmt(ctx, kw, args, span)?,
+            ("VIA", _) => self.via_stmt(kw, args, span)?,
+            ("VIARULE" | "VIARULE GENERATE" | "VIARULE LAYER", _) => {
+                self.via_rule_stmt(kw, args, span)?;
+            }
             _ => {}
         }
         Ok(())
@@ -952,6 +1028,9 @@ impl<'a> Reader<'a> {
             l.stmts.record(kw, span);
         }
         let is_cut = matches!(self.stack.last(), Some(Frame::Layer(l)) if l.kind == "CUT");
+        if rules::RULES.contains(&kw) {
+            return self.layer_rule(kw, is_cut, args, span);
+        }
         let set = match kw {
             "TYPE" => Set::Kind(self.text(*Self::one(args, span)?)?.to_owned()),
             "DIRECTION" => Set::Direction(self.text(*Self::one(args, span)?)?.to_owned()),
@@ -1437,7 +1516,6 @@ END LIBRARY
         let src = "\
 LAYER met1
   TYPE ROUTING ;
-  ENCLOSURE BELOW WIDTH 0.1 0.2 ;
   ACCURRENTDENSITY RMS
     FREQUENCY 1 2
     WIDTH 0.1 0.2
@@ -1451,6 +1529,7 @@ END met1
 ";
         let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(lef.layers.len(), 1);
+        assert_eq!(lef.layers[0].rules.spacing_tables.len(), 1);
         assert!(diags.iter().all(|d| d.code() == LEF0003), "{diags:?}");
     }
 
@@ -1543,7 +1622,9 @@ END m
             .map(|d| (d.code().as_str(), d.message.clone()))
             .collect();
         got.sort();
-        assert_eq!(got.len(), 3, "{got:?}");
+        // The layer `SPACING` is a rule now; the top-level `SPACING` block is still noted.
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(lef.layers[0].rules.spacing[0].min, 0.14);
         assert!(got.iter().all(|(c, _)| *c == "LEF0003"));
         assert!(diags.iter().all(|d| d.severity() == Severity::Note));
     }
@@ -1570,7 +1651,9 @@ END s
 ";
         let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(lef.sites.len(), 1);
-        assert_eq!(diags.len(), 3);
+        // The via is read now; the rule and the extension are noted.
+        assert_eq!(lef.vias.len(), 1);
+        assert_eq!(diags.len(), 2, "{diags:?}");
     }
 
     #[test]
@@ -2148,7 +2231,6 @@ END m
         for want in [
             ("top", "PROPERTYDEFINITIONS"),
             ("SITE", "PROPERTY"),
-            ("LAYER", "MANUFACTURINGGRID"),
             ("LAYER", "PROPERTY"),
             ("PORT LAYER", "PROPERTY"),
             ("PORT", "VIA"),
@@ -2319,9 +2401,9 @@ END m
         );
         assert!(d.iter().all(|d| d.code() != LEF0008), "{d:#?}");
         let (_, d) = read(format!("{body}VERSION 6.0 ;\n").as_bytes(), "t.lef").unwrap();
-        assert_eq!(codes(&d), vec!["LEF0003"]);
+        assert_eq!(codes(&d), Vec::<&str>::new());
         let (_, d) = read(format!("{body}VERSION 5.5 ;\n").as_bytes(), "t.lef").unwrap();
-        assert_eq!(codes(&d), vec!["LEF0009", "LEF0003"]);
+        assert_eq!(codes(&d), vec!["LEF0009"]);
         assert_eq!(d[0].payload["count"], 1);
     }
 
@@ -2357,6 +2439,62 @@ END m
         assert_eq!(li1.edge_capacitance, Some(40.697e-6));
         assert_eq!(li1.pitch, Some((0.46, 0.34)));
         assert_eq!(lef.macros.len(), 0);
+        // The routing data: 25 fixed vias and 25 generate rules, each with three layers.
+        assert_eq!(lef.vias.len(), 25);
+        assert_eq!(lef.via_rules.len(), 25);
+        assert!(lef.vias.iter().all(|v| v.default && v.layers.len() == 3));
+        assert!(
+            lef.via_rules
+                .iter()
+                .all(|r| r.generate && r.layers.len() == 3)
+        );
+        let v = &lef.vias[0];
+        assert_eq!(v.name, "L1M1_PR");
+        assert_eq!(v.layers[2].name, "met1");
+        assert_eq!(v.layers[2].rects, vec![[-0.145, -0.115, 0.145, 0.115]]);
+        let r = &lef.via_rules[0];
+        assert_eq!(r.layers[1].enclosure, Some((0.06, 0.03)));
+        assert_eq!(r.layers[2].spacing, Some((0.36, 0.36)));
+        let met1 = &lef.layers.iter().find(|l| l.name == "met1").unwrap().rules;
+        assert_eq!(met1.area_um2, Some(0.083));
+        assert_eq!(met1.min_enclosed_area[0].area_um2, 0.14);
+        assert_eq!(met1.max_density_pct, Some(70.0));
+        assert_eq!(met1.density_window, Some((700.0, 700.0)));
+        assert_eq!(met1.density_step, Some(70.0));
+        assert_eq!(
+            met1.spacing_tables,
+            vec![sc_db::library::SpacingTable::ParallelRunLength {
+                lengths: vec![0.0],
+                widths: vec![0.0, 3.0],
+                spacing: vec![0.14, 0.28],
+            }]
+        );
+        let mcon = &lef.layers.iter().find(|l| l.name == "mcon").unwrap().rules;
+        assert_eq!(mcon.spacing[0].min, 0.19);
+        assert_eq!(mcon.enclosure.len(), 2);
+        assert_eq!(mcon.enclosure[1].overhang2, 0.06);
+        // Nothing of the routing data is dropped: the notes left are antenna, current
+        // density, thickness, property and the top-level settings.
+        let ignored = constructs_of(&diags, &LEF0003);
+        for (ctx, name) in &ignored {
+            assert!(
+                !matches!(
+                    ctx.as_str(),
+                    "VIA" | "VIARULE" | "VIARULE GENERATE" | "LAYER SPACING"
+                ) && !matches!(
+                    name.as_str(),
+                    "SPACING"
+                        | "SPACINGTABLE"
+                        | "AREA"
+                        | "ENCLOSURE"
+                        | "MINENCLOSEDAREA"
+                        | "MAXIMUMDENSITY"
+                        | "DENSITYCHECKWINDOW"
+                        | "DENSITYCHECKSTEP"
+                ),
+                "{ctx} {name}"
+            );
+        }
     }
 
     #[test]

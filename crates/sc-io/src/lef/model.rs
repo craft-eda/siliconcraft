@@ -1,5 +1,7 @@
 //! The LEF model. Lengths are microns, as written in the file.
 
+use sc_db::library::LayerRules;
+
 use crate::{Span, Spanned};
 
 /// The spans of the statements of one block, by keyword (`PITCH`, `SIZE`, ...).
@@ -44,6 +46,10 @@ pub struct Lef {
     pub layers: Vec<Layer>,
     /// Cell masters.
     pub macros: Vec<Macro>,
+    /// Vias, in file order.
+    pub vias: Vec<Via>,
+    /// Via rules, in file order.
+    pub via_rules: Vec<ViaRule>,
 }
 
 /// The `BUSBITCHARS` value when the statement is absent (LEF/DEF 5.7, p15).
@@ -110,6 +116,8 @@ pub struct Layer {
     pub edge_capacitance: Option<f64>,
     /// Plain `RESISTANCE` on a `CUT` layer.
     pub cut_resistance: Option<f64>,
+    /// The routing rules, in microns, with layers by name.
+    pub rules: LayerRules<f64, String>,
     /// From the `LAYER` keyword to the end of `END <name>`.
     pub span: Span,
     /// The statements of the block, by keyword.
@@ -190,5 +198,100 @@ pub struct Shape {
     /// `[x1, y1, x2, y2]` as written.
     pub rect: [f64; 4],
     /// The `RECT` statement.
+    pub span: Span,
+}
+
+/// A via (LEF/DEF 6.0 p88, Via).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Via {
+    /// The via name.
+    pub name: String,
+    /// `DEFAULT` after the name.
+    pub default: bool,
+    /// `RESISTANCE`: the resistance of the whole via in ohms.
+    pub resistance: Option<f64>,
+    /// The `LAYER` blocks of a fixed via, in file order.
+    pub layers: Vec<ViaLayer>,
+    /// The parameters of a generated via (`VIARULE`).
+    pub generated: Option<ViaGen>,
+    /// From the `VIA` keyword to the end of `END <name>`.
+    pub span: Span,
+    /// The statements of the block, by keyword.
+    pub stmts: Stmts,
+}
+
+/// The shapes of a fixed via on one layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViaLayer {
+    /// The layer name.
+    pub name: String,
+    /// `RECT` shapes: `[x1, y1, x2, y2]` as written.
+    pub rects: Vec<[f64; 4]>,
+    /// `POLYGON` shapes: the points as written.
+    pub polygons: Vec<Vec<(f64, f64)>>,
+    /// The `LAYER` statement.
+    pub span: Span,
+}
+
+/// The parameters of a generated via, as written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViaGen {
+    /// `VIARULE viaRuleName`.
+    pub rule: String,
+    /// `CUTSIZE xSize ySize`.
+    pub cut_size: Option<(f64, f64)>,
+    /// `LAYERS botMetalLayer cutLayer topMetalLayer`.
+    pub layers: Option<[String; 3]>,
+    /// `CUTSPACING xCutSpacing yCutSpacing`.
+    pub cut_spacing: Option<(f64, f64)>,
+    /// `ENCLOSURE xBotEnc yBotEnc xTopEnc yTopEnc`.
+    pub enclosure: Option<[f64; 4]>,
+    /// `ROWCOL numCutRows numCutCols`.
+    pub rowcol: Option<(u32, u32)>,
+    /// `ORIGIN xOffset yOffset`.
+    pub origin: Option<(f64, f64)>,
+    /// `OFFSET xBotOffset yBotOffset xTopOffset yTopOffset`.
+    pub offset: Option<[f64; 4]>,
+    /// `PATTERN cutPattern`.
+    pub pattern: Option<String>,
+}
+
+/// A via rule (LEF/DEF 6.0 p99, Via Rule; p101, Via Rule Generate).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViaRule {
+    /// The rule name.
+    pub name: String,
+    /// `GENERATE`.
+    pub generate: bool,
+    /// `DEFAULT` after `GENERATE`.
+    pub default: bool,
+    /// The `LAYER` statements and what follows each, in file order.
+    pub layers: Vec<ViaRuleLayer>,
+    /// The `VIA` statements of a rule without `GENERATE`: name and span.
+    pub vias: Vec<(String, Span)>,
+    /// From the `VIARULE` keyword to the end of `END <name>`.
+    pub span: Span,
+    /// The statements of the block, by keyword.
+    pub stmts: Stmts,
+}
+
+/// One layer of a via rule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViaRuleLayer {
+    /// The layer name.
+    pub name: String,
+    /// `DIRECTION`.
+    pub direction: Option<String>,
+    /// `WIDTH minWidth TO maxWidth`.
+    pub width: Option<(f64, f64)>,
+    /// `ENCLOSURE overhang1 overhang2`.
+    pub enclosure: Option<(f64, f64)>,
+    /// `RECT pt pt`.
+    pub rect: Option<[f64; 4]>,
+    /// `SPACING xSpacing BY ySpacing`.
+    pub spacing: Option<(f64, f64)>,
+    /// `RESISTANCE resistancePerCut` in ohms.
+    pub resistance: Option<f64>,
+    /// The `LAYER` statement.
     pub span: Span,
 }

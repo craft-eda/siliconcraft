@@ -3,6 +3,7 @@
 pub mod format;
 pub mod intern;
 pub mod model;
+pub mod route;
 
 pub use format::{
     FORMAT_VERSION, HEADER_FIELDS, LibraryError, MAGIC, Meta, decode, encode, input_hash,
@@ -15,4 +16,9 @@ pub use model::{
     MasterBus, MasterClass, MasterPin, Nldm, PinDirection, PinThresholds, PinUse, RefSlew,
     RefSlewSource, Sense, SeqKind, Sequential, Shape, Site, SiteClass, SlewFit, SourceUnits,
     SpecialRole, Symmetry, Table, TableVar, Thresholds, TimingArc,
+};
+pub use route::{
+    CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,
+    MinStepKind, ParallelEdge, RangeThen, RouteRules, Spacing, SpacingRule, SpacingTable,
+    TwoWidthsRow, ViaDef, ViaParams, ViaRule, ViaRuleLayer,
 };

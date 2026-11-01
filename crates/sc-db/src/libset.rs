@@ -402,6 +402,7 @@ pub(crate) mod testlib {
             .map(|i| sc_core::id::LibCellId::new(u32::try_from(i).unwrap()))
             .collect();
         Library {
+            route: crate::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,
             manufacturing_grid: 5,

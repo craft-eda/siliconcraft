@@ -81,26 +81,100 @@ fn sky130_diagnostics() {
         ("LB0008", Warning, 1),
         ("LB0012", Note, 1),
         ("LB0019", Warning, 1),
-        ("LB0020", Note, 1),
+        ("LB0020", Note, 2),
         ("LB0028", Note, 1),
         ("LB0033", Note, 1),
         ("LB0034", Warning, 1),
         ("LB0035", Note, 2),
         ("LB0043", Note, 1),
-        ("LEF0003", Note, 26),
+        ("LEF0003", Note, 16),
         ("LIB0005", Note, 59),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
     assert_eq!(summary(&built().diags), expected);
-    // Folding across files keeps the total: 3669 occurrences (2160 per-file notes) in 26 notes.
+    // Folding across files keeps the total: 3578 occurrences in 16 notes.
     let total: u64 = built()
         .diags
         .iter()
         .filter(|d| d.code().as_str() == "LEF0003")
         .map(|d| d.payload["count"].as_u64().unwrap())
         .sum();
-    assert_eq!(total, 3669);
+    assert_eq!(total, 3578);
+}
+
+/// The R0 routing data: the 25 vias and 25 generate rules of the tech LEF, their resistance
+/// and the layer rules, in DBU.
+#[test]
+fn sky130_vias_and_rules() {
+    use sc_core::geom::Rect;
+    use sc_db::library::{EnclosureSide, SpacingRule, SpacingTable};
+    let lib = &built().library;
+    let r = &lib.route;
+    assert_eq!(r.vias.len(), 25);
+    assert_eq!(r.via_rules.len(), 25);
+    assert_eq!(r.layers.len(), lib.layers.len());
+    let layer = |n: &str| {
+        let i = lib.layers.iter().position(|l| l.name == n).unwrap();
+        sc_core::id::LayerId::new(u32::try_from(i).unwrap())
+    };
+    let v = &r.vias[0];
+    assert_eq!(v.name, "L1M1_PR");
+    assert!(v.default);
+    assert_eq!(
+        (v.bottom, v.cut, v.top),
+        (layer("li1"), layer("mcon"), layer("met1"))
+    );
+    let met1 = v.shapes.iter().find(|s| s.layer == layer("met1")).unwrap();
+    assert_eq!(
+        met1.rect,
+        Rect::new(Point { x: -145, y: -115 }, Point { x: 145, y: 115 })
+    );
+    // One mcon cut of 9.3 ohm.
+    assert_eq!(v.r_kohm, Some(9.3 / 1000.0));
+    let m4m5 = r.vias.iter().find(|v| v.name == "M4M5_PR").unwrap();
+    assert_eq!(m4m5.r_kohm, Some(0.38 / 1000.0));
+    // Every via has one cut and a resistance.
+    for v in &r.vias {
+        assert_eq!(
+            v.shapes.iter().filter(|s| s.layer == v.cut).count(),
+            1,
+            "{}",
+            v.name
+        );
+        assert!(v.r_kohm.is_some(), "{}", v.name);
+    }
+    let g = &r.via_rules[0];
+    assert!(g.generate && !g.default);
+    assert_eq!(g.layers[1].enclosure, Some((60, 30)));
+    assert_eq!(g.layers[2].spacing, Some(Point { x: 360, y: 360 }));
+    assert_eq!(
+        g.layers[2].rect,
+        Some(Rect::new(Point { x: -85, y: -85 }, Point { x: 85, y: 85 }))
+    );
+    let m1 = &r.layers[layer("met1").index()];
+    assert_eq!(
+        m1.spacing_tables,
+        vec![SpacingTable::ParallelRunLength {
+            lengths: vec![0],
+            widths: vec![0, 3000],
+            spacing: vec![140, 280],
+        }]
+    );
+    assert_eq!(m1.area_um2, Some(0.083));
+    assert_eq!(m1.min_enclosed_area[0].area_um2, 0.14);
+    assert_eq!(m1.max_density_pct, Some(70.0));
+    assert_eq!(m1.density_window, Some((700_000, 700_000)));
+    assert_eq!(m1.density_step, Some(70_000));
+    let via = &r.layers[layer("via").index()];
+    assert_eq!(via.spacing[0].min, 170);
+    assert!(matches!(via.spacing[0].rule, SpacingRule::Cut { .. }));
+    assert_eq!(via.enclosure.len(), 2);
+    assert_eq!(via.enclosure[0].side, Some(EnclosureSide::Below));
+    assert_eq!(
+        (via.enclosure[0].overhang1, via.enclosure[0].overhang2),
+        (55, 85)
+    );
 }
 
 #[test]
@@ -302,7 +376,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "f4bc6c1bb0f1ea4ac719437889cde41a49e7a6c3a7ba3211760118f44f2a7ee9";
+const SKY130_BODY_DIGEST: &str = "0d16a1e4642e74dc4fe44214e6194ffbb351207f65d140f8f26d71d46d9ddedf";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

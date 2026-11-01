@@ -7,6 +7,19 @@ description: The LEF reader.
 
 `lib.build` reads one technology LEF and the cell LEFs of the library. Their physical data goes into the compiled library (`.sclib`). Nothing writes LEF. See [sc-libbuild](/crates/sc-libbuild/).
 
+## Routing data
+
+The technology LEF also gives the routing data of the library (`Library.route`), in DBU with layers by ID:
+
+- **Vias** (`VIA`) [@lefdef60, p. 88]. A fixed via keeps its rectangles; a rectilinear `POLYGON` is stored as the rectangles that cover it exactly, any other polygon is `LB0066`. A generated via (`VIARULE` with `CUTSIZE`, `LAYERS` and the rest) keeps its parameters and the rectangles they give: the cut array centred on the origin, then `ORIGIN` and `OFFSET`. Missing `ROWCOL`, `ORIGIN` and `OFFSET` take the published defaults (`LB0020`). A `PATTERN` or a cut array of odd width or height gives no rectangles (`LB0068`). The layers of a via must be one cut layer between two routing or masterslice layers (`LB0064`).
+- **Via resistance**: the via `RESISTANCE`, else the cut layer resistance per cut divided by the number of cuts (`LB0020`). A generated via takes the cut resistance of its rule, else of its cut layer; its own `RESISTANCE` is ignored as the reference says (`LB0067`).
+- **Via rules** (`VIARULE`, with or without `GENERATE`) [@lefdef60, pp. 99 to 101]: the layers with direction, width range, enclosure, cut rectangle, cut spacing and resistance, and the listed vias.
+- **Layer rules**: `SPACING` with every clause of the routing and cut layer forms, including the 5.8 length threshold forms [@lefdef58, p. 318], `SPACINGTABLE` (`PARALLELRUNLENGTH`, `TWOWIDTHS`, `INFLUENCE`), `AREA`, `MINWIDTH`, `MAXWIDTH`, `MINSTEP`, `MINENCLOSEDAREA`, cut `ENCLOSURE`, the layer `MANUFACTURINGGRID` and the density rules. Another spacing table form, such as the cut layer `ORTHOGONAL` table, is an unknown construct (`LEF0004`) and its statement is dropped.
+
+The router does not honour every rule; the rules stay data in the library. Antenna rules, `MINIMUMCUT`, `MINSIZE`, `PROTRUSIONWIDTH`, `ARRAYSPACING`, `PREFERENCLOSURE`, `WIREEXTENSION`, non-default rules, the diagonal rules and the current density rules are ignored with a note. A via mask (`RECT MASK`, `POLYGON MASK` in a via) is an error.
+
+On the sky130 technology LEF the build stores 25 fixed vias, 25 generate rules and the rules of each layer, with no unknown construct.
+
 ## Round trip
 
 None: there is no writer. The cell LEF files are taken in the order of the blake3 of their bytes, so the order on the command line changes nothing.
@@ -27,8 +40,8 @@ How the reader handles them:
 
 - A construct that the declared version does not define gives a folded warning, `LEF0007`, and is read or skipped as the construct table says. A file without `VERSION` (`LEF0008`) or with another version, such as 5.5 (`LEF0009`), is read without these checks, with one note when it uses such constructs.
 - `SPACING` and `DESIGNRULEWIDTH` on a pin port layer are an error (`LEF0002`) unless the file declares 6.0, where they are skipped with a note (`LEF0010`).
-- None of the 6.0 additions is a value the compiled library holds, so the reader skips each with a note: properties and their types, the layer grid, `OBSSPACING` and the obstruction kinds, which only routing and extraction use. A shape with `REAL`, `ABSTRACT` or `NOROUTE` keeps its rectangle.
-- The 6.0 reference leaves out three 5.8 constructs without a What's New entry: `LENGTHTHRESHOLD` and `USELENGTHTHRESHOLD` in a routing layer `SPACING` [@lefdef58, p. 318] and the message facility (`&CREATEFILE` and the others) [@lefdef58, p. 529]. The reader ignores the first two with the layer rule and rejects the message facility.
+- The layer `MANUFACTURINGGRID` is a layer rule of the library. The other 6.0 additions are not values the compiled library holds, so the reader skips each with a note: properties and their types, `OBSSPACING` and the obstruction kinds. A shape with `REAL`, `ABSTRACT` or `NOROUTE` keeps its rectangle.
+- The 6.0 reference leaves out three 5.8 constructs without a What's New entry: `LENGTHTHRESHOLD` and `USELENGTHTHRESHOLD` in a routing layer `SPACING` [@lefdef58, p. 318] and the message facility (`&CREATEFILE` and the others) [@lefdef58, p. 529]. The reader reads the first two into the layer rule and rejects the message facility.
 
 The inventory (`crates/sc-io/data/lef-inventory.tsv`) cites a page of the 6.0 reference for each construct it has, the 5.8 reference otherwise, and the What's New page of each addition and removal. A test checks each citation against the local copies of the documents. Tests read a hand-written LEF 6.0 library (`crates/sc-io/testdata/lef/lef60.lef`) with notes only, and the same file declared as 5.8 with a `LEF0007` warning for each 6.0 construct, including those inside the via statements and the property definitions that the reader skips. No LEF file of the sky130 libraries or the OpenROAD sources in the development shell declares 6.0; the sky130 cell files declare 5.5.
 

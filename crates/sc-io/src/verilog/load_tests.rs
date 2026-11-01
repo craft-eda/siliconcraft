@@ -78,6 +78,7 @@ pub(crate) fn libset() -> LibSet {
         })
         .collect();
     let lib = Library {
+        route: sc_db::library::RouteRules::default(),
         name: "t".to_owned(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
