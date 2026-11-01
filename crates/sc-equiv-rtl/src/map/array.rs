@@ -147,6 +147,31 @@ fn shape(ctx: &mut ExprCtx<'_>, holder: &Node, key: &str) -> R<Option<Shape>> {
     Ok(Some(Shape { dims, last, leaf }))
 }
 
+/// The outermost dimension of the unpacked array type `t`: the number of elements and the
+/// resolved type of one element. The first element holds the most significant bits, the layout
+/// of [`elements`]. `None` if `t` is no unpacked array type.
+///
+/// # Errors
+///
+/// `EQV0104` for a type without its range, and the errors of the type reading.
+pub(crate) fn outer_level(ctx: &ExprCtx<'_>, t: &Node) -> R<Option<(u64, NodeId)>> {
+    if t.kind != "FixedSizeUnpackedArrayType" {
+        return Ok(None);
+    }
+    let range = match t.get("range") {
+        Some(crate::ast::Value::Str(s)) => parse_range(s),
+        _ => None,
+    };
+    let Some(range) = range else {
+        return Err(vec![Diagnostic::new(
+            crate::codes::EQV0104,
+            "an unpacked array type lacks its range",
+        )]);
+    };
+    let elem = ctx.resolved_type(t, "elementType")?;
+    Ok(Some((Shape::count(range), elem)))
+}
+
 /// One element of an unpacked array, for the names of ports and registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Element {

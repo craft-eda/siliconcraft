@@ -1183,3 +1183,19 @@ fn a_default_applies_to_the_members_of_a_member_that_is_not_a_simple_bit_vector(
     // over logic [1:0][1:0][3:0]: each 4-bit element is the low 4 bits of v
     expect(&h, "o_arr", INS, 0x5555);
 }
+
+#[test]
+fn assignment_patterns_of_unpacked_arrays_concatenate_their_elements() {
+    let h = run("expr_pattern_array");
+    let ins: &[(&str, u128)] = &[("v", 0xA5), ("a", 0xA), ("b", 0x3), ("c", 0x1), ("d", 0x2)];
+    // the first declared element is in the top bits, for both range directions
+    expect(&h, "o_asc", ins, 0xA312);
+    expect(&h, "o_desc", ins, 0xA312);
+    // '{default: v}: each 8-bit element is v
+    expect(&h, "o_def", ins, 0xA5_A5A5);
+    expect(&h, "o_zero", ins, 0);
+    // each element is an up_t whose members are the low 4 bits of v
+    expect(&h, "o_st", ins, 0x5555);
+    expect(&h, "o_2d", ins, 0xA312);
+    expect(&h, "o_rep", ins, 0xA3A3);
+}

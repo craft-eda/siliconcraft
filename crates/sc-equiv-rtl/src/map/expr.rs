@@ -67,7 +67,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("ExpressionKind", "part select, 11.5.1"; "RangeSelect");
     Supported("ExpressionKind", "member of a packed struct or union"; "MemberAccess");
     Supported("ExpressionKind", "$countones, $onehot, $onehot0, $signed, $unsigned"; "Call");
-    Supported("ExpressionKind", "assignment pattern of a packed struct or packed array, 10.9; a constant pattern by its value"; "SimpleAssignmentPattern", "StructuredAssignmentPattern", "ReplicatedAssignmentPattern");
+    Supported("ExpressionKind", "assignment pattern of a packed struct, a packed array or an unpacked array, 10.9; a constant pattern by its value"; "SimpleAssignmentPattern", "StructuredAssignmentPattern", "ReplicatedAssignmentPattern");
     Supported("ExpressionKind", "size, sign and state conversion, 11.8.2, 11.8.3, 6.24.1"; "Conversion");
     Supported("UnaryOperator", "identity"; "Plus");
     Supported("UnaryOperator", "negation"; "Minus");
@@ -1724,7 +1724,7 @@ fn no_pattern(e: &Node, why: &str) -> Vec<Diagnostic> {
 /// struct member only) and the resolved type.
 type Slot = (u32, bool, Option<NodeId>, NodeId);
 
-/// The members of the packed struct or packed array type `tid` of `width` bits, most significant
+/// The members of the packed struct, packed array or unpacked array type `tid` of `width` bits, most significant
 /// first; `None` for any other type.
 fn pattern_slots(ctx: &mut ExprCtx<'_>, tid: NodeId, width: u32) -> R<Option<Vec<Slot>>> {
     let ast = ctx.ast;
@@ -1773,6 +1773,19 @@ fn pattern_slots(ctx: &mut ExprCtx<'_>, tid: NodeId, width: u32) -> R<Option<Vec
             };
             let count = (i128::from(l) - i128::from(r)).unsigned_abs() + 1;
             if count.checked_mul(u128::from(elem.width)) != Some(u128::from(width)) {
+                return Err(invariant(tnode, "the elements do not tile the array"));
+            }
+            for _ in 0..count {
+                slots.push((elem.width, elem.four_state, None, etid));
+            }
+        }
+        "FixedSizeUnpackedArrayType" => {
+            // The outermost dimension, laid out as in `array::elements`.
+            let Some((count, etid)) = crate::map::array::outer_level(ctx, tnode)? else {
+                return Ok(None);
+            };
+            let elem = ctx.type_node(etid, 0)?;
+            if count.checked_mul(u64::from(elem.width)) != Some(u64::from(width)) {
                 return Err(invariant(tnode, "the elements do not tile the array"));
             }
             for _ in 0..count {
@@ -1858,7 +1871,7 @@ fn default_member(
     ctx.expect_width(e, out, mt.width, "the member")
 }
 
-/// An assignment pattern of a packed struct or a packed array (IEEE 1800-2023 10.9.1, 10.9.2).
+/// An assignment pattern of a packed struct, a packed array or an unpacked array (IEEE 1800-2023 10.9.1, 10.9.2).
 /// A pattern slang folded to a constant is that constant. Any other is the concatenation of its
 /// members, the first member in the most significant bits (7.2.1, 7.4.1): a member from the
 /// pattern, or from the `default` setter ([`default_member`]).
@@ -1878,7 +1891,7 @@ fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let Some(slots) = pattern_slots(ctx, tid, ty.width)? else {
         return Err(no_pattern(
             e,
-            "the target is not a packed struct or a packed array",
+            "the target is not a packed struct, a packed array or an unpacked array",
         ));
     };
     let mut setters: Vec<Option<&Node>> = vec![None; slots.len()];
