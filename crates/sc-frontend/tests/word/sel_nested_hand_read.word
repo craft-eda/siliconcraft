@@ -16,17 +16,8 @@ module "sel_nested_hand_read" {
   %13 = dontcare : i1 loc "sel_nested_hand_read.sv" 442..452
   %14 = dontcare : i1 loc "sel_nested_hand_read.sv" 442..452
   %15 = concat %13, %12, %14 : i4 loc "sel_nested_hand_read.sv" 442..452
-  %16 = zext %2 : i3 loc "sel_nested_hand_read.sv" 442..452
-  %17 = const 0x1 : i3 loc "sel_nested_hand_read.sv" 442..452
-  %18 = icmp sle %16, %17 : i1 loc "sel_nested_hand_read.sv" 442..452
-  %19 = zext %2 : i6 loc "sel_nested_hand_read.sv" 442..452
-  %20 = const 0x1 : i6 loc "sel_nested_hand_read.sv" 442..452
-  %21 = add %19, %20 : i6 loc "sel_nested_hand_read.sv" 442..452
-  %22 = slice %21, 0 : i3 loc "sel_nested_hand_read.sv" 442..452
-  %23 = zext %22 : i4 loc "sel_nested_hand_read.sv" 442..452
-  %24 = shru %15, %23 : i4 loc "sel_nested_hand_read.sv" 442..452
-  %25 = slice %24, 0 : i2 loc "sel_nested_hand_read.sv" 442..452
-  %26 = dontcare : i2 loc "sel_nested_hand_read.sv" 442..452
-  %27 = mux %18, %25, %26 : i2 loc "sel_nested_hand_read.sv" 442..452
-  output "y" %27 loc "sel_nested_hand_read.sv" 424..425
+  %16 = slice %15, 1 : i2 loc "sel_nested_hand_read.sv" 442..452
+  %17 = slice %15, 2 : i2 loc "sel_nested_hand_read.sv" 442..452
+  %18 = mux %2, %17, %16 : i2 loc "sel_nested_hand_read.sv" 442..452
+  output "y" %18 loc "sel_nested_hand_read.sv" 424..425
 }

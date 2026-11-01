@@ -37,6 +37,7 @@ use sc_word::{Bits, OpKind, OpSpec, ValueId};
 
 use super::Cx;
 use super::Reads;
+use super::expr::affine::affine;
 use super::expr::expr;
 use super::expr::support::{
     CaseKey, KConst, LoopBound, case_hit, case_key, case_range_hit, compound, const_cone, const_of,
@@ -82,6 +83,96 @@ fn const_window(
         j1 = j1.min(i128::from(e.len) - d);
     }
     Some((sx(raw, ow), (j0, j1)))
+}
+
+/// An offset that a write at a computed offset can reach: `p = c * x + d` for the bits `bits`
+/// of the value `x` below the affine form of the offset ([`affine`]).
+struct Row {
+    p: i128,
+    x: ValueId,
+    bits: u128,
+}
+
+/// The offsets in `[a, b]` that the signed offset `offset` can reach, by its affine form
+/// `c * x + d`, ascending in `x`; `None` when the form does not narrow the `n_pos` offsets of
+/// `[a, b]` (then every offset is a candidate, compared on `offset` itself).
+fn reachable(cx: &Cx<'_>, offset: ValueId, (a, b): (i128, i128), n_pos: u32) -> Option<Vec<Row>> {
+    let f = affine(cx, offset, true);
+    if f.c == 0 {
+        return None;
+    }
+    let (xl, xh) = f.x_range(cx)?;
+    // `c * x + d` in `[a, b]`, with `x` in `[xl, xh]`.
+    let ceil = |n: i128, m: i128| -> i128 { -((-n).div_euclid(m)) };
+    let (lo, hi) = if f.c > 0 {
+        (
+            ceil(a.checked_sub(f.d)?, f.c),
+            b.checked_sub(f.d)?.div_euclid(f.c),
+        )
+    } else {
+        let m = f.c.checked_neg()?;
+        (
+            ceil(f.d.checked_sub(b)?, m),
+            f.d.checked_sub(a)?.div_euclid(m),
+        )
+    };
+    let (lo, hi) = (lo.max(xl), hi.min(xh));
+    let count = if hi >= lo { hi - lo + 1 } else { 0 };
+    if count >= i128::from(n_pos) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(usize::try_from(count).ok()?);
+    for xv in lo..=hi {
+        out.push(Row {
+            p: f.c * xv + f.d,
+            x: f.x,
+            bits: f.x_bits(cx, xv),
+        });
+    }
+    Some(out)
+}
+
+/// Where the offset is each of the `n_pos` candidates from `first_p` up: for the `rows` that
+/// [`reachable`] found, a compare of the value below the affine form of the offset, and no
+/// compare for the others, which it cannot reach; without rows, a compare of the offset (of
+/// `ow` bits) with every candidate.
+fn candidates(
+    cx: &mut Cx<'_>,
+    (offset, ow): (ValueId, u32),
+    rows: Option<&[Row]>,
+    (first_p, n_pos): (i128, u32),
+    span: &Span,
+) -> R<Vec<Option<ValueId>>> {
+    let mut eq: Vec<Option<ValueId>> = vec![None; n_pos as usize];
+    let icmp = |cx: &mut Cx<'_>, a: ValueId, b: ValueId| {
+        emit_op(
+            cx,
+            OpSpec::Icmp {
+                pred: sc_word::Pred::Eq,
+                a,
+                b,
+            },
+            span,
+        )
+    };
+    if let Some(rows) = rows {
+        for r in rows {
+            let xw = value_width(cx, r.x);
+            let c = const_value(cx, xw, r.bits, span)?;
+            let hit = icmp(cx, r.x, c)?;
+            let k = usize::try_from(r.p - first_p).unwrap_or(usize::MAX);
+            if let Some(e) = eq.get_mut(k) {
+                *e = Some(hit);
+            }
+        }
+    } else {
+        for (k, e) in eq.iter_mut().enumerate() {
+            let p = first_p + i128::try_from(k).unwrap_or(0);
+            let c = const_value(cx, ow, p.cast_unsigned(), span)?;
+            *e = Some(icmp(cx, offset, c)?);
+        }
+    }
+    Ok(eq)
 }
 
 /// For each bit `j` of a window of `width` bits, the paths where it is inside every value of
@@ -1376,7 +1467,18 @@ impl<'e> Exec<'e> {
         span: &Span,
     ) -> R<()> {
         let total = rhi - rlo;
-        let ops = u64::from(total) * u64::from(width);
+        // The offsets that put a bit of the window into the region run from `lo + 1 - width`
+        // to `hi - 1`; the offset is a signed number.
+        let ow = value_width(cx, offset);
+        let first_p = i128::from(rlo) + 1 - i128::from(width);
+        let n_pos = total + width - 1;
+        let rows = reachable(cx, offset, (first_p, i128::from(rhi) - 1), n_pos);
+        let cands_per_bit = rows.as_ref().map_or(u64::from(width), |r| {
+            u64::try_from(r.len())
+                .unwrap_or(u64::MAX)
+                .min(u64::from(width))
+        });
+        let ops = u64::from(total) * cands_per_bit;
         if ops > MAX_DYNAMIC_OPS {
             return Err(error(
                 cx,
@@ -1388,24 +1490,18 @@ impl<'e> Exec<'e> {
                 ),
             ));
         }
-        // The offsets that put a bit of the window into the region run from `lo + 1 - width`
-        // to `hi - 1`; the offset is a signed number.
-        let ow = value_width(cx, offset);
-        let first_p = i128::from(rlo) + 1 - i128::from(width);
-        let n_pos = total + width - 1;
-        let mut eq: Vec<ValueId> = Vec::with_capacity(n_pos as usize);
-        for k in 0..n_pos {
-            let p = first_p + i128::from(k);
-            let c = const_value(cx, ow, p.cast_unsigned(), span)?;
-            eq.push(emit_op(
+        let eq = candidates(cx, (offset, ow), rows.as_deref(), (first_p, n_pos), span)?;
+        if let Some(rows) = &rows
+            && extents.is_empty()
+        {
+            return self.write_rows(
                 cx,
-                OpSpec::Icmp {
-                    pred: sc_word::Pred::Eq,
-                    a: offset,
-                    b: c,
-                },
+                (var, (rlo, rhi)),
+                (rows, &eq, first_p, width),
+                value,
+                (nonblocking, extra),
                 span,
-            )?);
+            );
         }
         let mut vbit: Vec<ValueId> = Vec::with_capacity(width as usize);
         for j in 0..width {
@@ -1415,28 +1511,34 @@ impl<'e> Exec<'e> {
         let inside = window_inside(cx, extents, width, span)?;
         let mut per_bit: Vec<(ValueId, Cond)> = Vec::with_capacity(total as usize);
         for b in 0..total {
-            // Bit `j` of the value goes to bit `b` when the offset is `b - j`.
-            let cands: Vec<u32> = (0..width).map(|j| b + width - 1 - j).collect();
-            let at = |k: u32| (k as usize, (b + width - 1 - k) as usize);
-            let (_, j0) = at(cands[cands.len() - 1]);
-            let mut val = vbit[j0];
-            for k in cands.iter().rev().skip(1) {
-                let (ki, ji) = at(*k);
+            // Bit `j` of the value goes to bit `b` when the offset is `b - j`; an offset that
+            // cannot be reached is no candidate.
+            let cands: Vec<(u32, ValueId)> = (0..width)
+                .map(|j| b + width - 1 - j)
+                .filter_map(|k| eq[k as usize].map(|e| (k, e)))
+                .collect();
+            let at = |k: u32| (b + width - 1 - k) as usize;
+            let Some(&(k0, _)) = cands.last() else {
+                per_bit.push((vbit[0], Cond::Never));
+                continue;
+            };
+            let mut val = vbit[at(k0)];
+            for (k, e) in cands.iter().rev().skip(1) {
                 val = emit_op(
                     cx,
                     OpSpec::Mux {
-                        sel: eq[ki],
-                        t: vbit[ji],
+                        sel: *e,
+                        t: vbit[at(*k)],
                         f: val,
                     },
                     span,
                 )?;
             }
             let hit = if inside.is_empty() {
-                if let [one] = cands.as_slice() {
-                    Cond::Val(eq[*one as usize])
+                if let [(_, one)] = cands.as_slice() {
+                    Cond::Val(*one)
                 } else {
-                    let terms: Vec<ValueId> = cands.iter().map(|k| eq[*k as usize]).collect();
+                    let terms: Vec<ValueId> = cands.iter().map(|(_, e)| *e).collect();
                     Cond::Val(emit_op(
                         cx,
                         OpSpec::Nary {
@@ -1450,9 +1552,8 @@ impl<'e> Exec<'e> {
                 // The offset is one of the candidates, and bit `j` counts only where it is
                 // inside; the candidates are exclusive, so the terms are `or`ed.
                 let mut hit = Cond::Never;
-                for k in &cands {
-                    let (ki, ji) = at(*k);
-                    let term = Cond::Val(eq[ki]).and(inside[ji], cx, span)?;
+                for (k, e) in &cands {
+                    let term = Cond::Val(*e).and(inside[at(*k)], cx, span)?;
                     hit = hit.or(term, cx, span)?;
                 }
                 hit
@@ -1466,6 +1567,52 @@ impl<'e> Exec<'e> {
             &mut self.st.cur
         };
         write_bits(cx, map, var, rlo, &per_bit, guard, span)?;
+        if !nonblocking {
+            self.st.ctl.remove(var);
+        }
+        Ok(())
+    }
+
+    /// A write of `width` bits at a computed offset whose values are known ([`reachable`]):
+    /// for each offset `p` that it can reach, the bits of the window at `p` that are inside the
+    /// region take the value on the paths where the offset is `p`. The offsets are exclusive,
+    /// so overlapping windows (a stride below the width) still write each bit from the one
+    /// offset that holds. An offset that puts no bit inside the region is no row ([`reachable`]
+    /// leaves it out): the write does nothing there (IEEE 1800-2023 11.5.1).
+    #[allow(clippy::too_many_arguments, reason = "a write has these parts")]
+    fn write_rows(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (var, (rlo, rhi)): (u32, (u32, u32)),
+        (rows, eq, first_p, width): (&[Row], &[Option<ValueId>], i128, u32),
+        value: ValueId,
+        (nonblocking, extra): (bool, Cond),
+        span: &Span,
+    ) -> R<()> {
+        let base = self.st.live.and(extra, cx, span)?;
+        for r in rows {
+            let k = usize::try_from(r.p - first_p).unwrap_or(usize::MAX);
+            let Some(Some(hit)) = eq.get(k) else {
+                continue;
+            };
+            let lo = r.p.max(i128::from(rlo));
+            // `reachable` keeps only offsets in `[rlo + 1 - width, rhi - 1]`, so the window
+            // has at least one bit inside the region.
+            let hi = (r.p + i128::from(width)).min(i128::from(rhi));
+            let skip = u32::try_from(lo - r.p).unwrap_or(0);
+            let (lo, hi) = (
+                u32::try_from(lo).unwrap_or(0),
+                u32::try_from(hi).unwrap_or(0),
+            );
+            let sub = slice_value(cx, value, skip, hi - lo, span)?;
+            let guard = base.and(Cond::Val(*hit), cx, span)?;
+            let map = if nonblocking {
+                &mut self.st.nba
+            } else {
+                &mut self.st.cur
+            };
+            write_map(cx, map, var, (lo, hi), sub, guard, span)?;
+        }
         if !nonblocking {
             self.st.ctl.remove(var);
         }

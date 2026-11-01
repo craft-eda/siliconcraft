@@ -35,6 +35,7 @@ use crate::exchange::model::{
 
 type R<T> = Result<T, Diagnostic>;
 
+pub(crate) mod affine;
 pub(crate) mod support;
 
 /// A packed type.
@@ -1498,6 +1499,11 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     );
     let n1 = i128::from(s.n) - 1;
     let (lo_w, hi_w) = (lo_b - n1 - s.delta, hi_b - s.delta);
+    if s.elem == 1
+        && let Some(v) = start_tree(cx, s, (st, st_ty.signed), padded, (lo_w, hi_w), (n_w, t))?
+    {
+        return Ok(v);
+    }
     let need = 128 - lo_w.unsigned_abs().max(hi_w.unsigned_abs()).leading_zeros() + 2;
     let wc = (ws + 1).max(need);
     let s_ext = resize_at(cx, st, wc, st_ty.signed, span)?;
@@ -1568,6 +1574,89 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     let picked = slice(cx, shifted, 0, n_w, span)?;
     let out_of_window = unknown(cx, t, n_w, span)?;
     mux(cx, inwin, picked, out_of_window, span)
+}
+
+/// The most bits of the value below the affine form of a start that [`start_tree`] selects on.
+const TREE_BITS: u32 = 16;
+
+/// A select of single bits with a computed start `st` as a balanced `mux` tree on the bits of
+/// the value `x` below the affine form `c * x + d` of the start ([`affine::affine`]): one leaf
+/// per value of `x`, the bits of the padded base at that start when the start is in the window
+/// `[lo_w, hi_w]` of valid starts, else the out-of-range value. `None` when `x` is wider than
+/// [`TREE_BITS`] or the tree (leaves times bits) costs no less than the shift (bits of the
+/// padded value times the bits of the amount); the select is then a shift.
+///
+/// `v[8*i +: 8]` of a 256-bit `v` with a 5-bit `i` is 31 muxes of 8 bits, not a shift of 263
+/// bits by 9.
+///
+/// # Errors
+/// `RTL0116` for a start whose bits are outside the padded value, which the window excludes.
+fn start_tree(
+    cx: &mut Cx<'_>,
+    s: &Sel<'_>,
+    (st, signed): (ValueId, bool),
+    padded: ValueId,
+    (lo_w, hi_w): (i128, i128),
+    (n_w, t): (u32, Ty),
+) -> R<Option<ValueId>> {
+    let span = s.span;
+    let f = affine::affine(cx, st, signed);
+    let xw = width(cx, f.x);
+    if f.c == 0 || xw > TREE_BITS {
+        return Ok(None);
+    }
+    let pw = width(cx, padded);
+    let aw = bit_len(u64::from(pw)).max(1);
+    let leaves = 1u64 << xw;
+    if leaves * u64::from(n_w) >= u64::from(pw) * u64::from(aw) {
+        return Ok(None);
+    }
+    let n1 = i128::from(s.n) - 1;
+    let right = i128::from(s.right);
+    // The out-of-range value, made once and only when a leaf needs it.
+    let mut out: Option<ValueId> = None;
+    let mut level = Vec::with_capacity(usize::try_from(leaves).unwrap_or(0));
+    for u in 0..leaves {
+        let xv = f.x_of_bits(cx, u128::from(u));
+        let sv = f.c.checked_mul(xv).and_then(|m| m.checked_add(f.d));
+        let leaf = match sv {
+            Some(sv) if (lo_w..=hi_w).contains(&sv) => {
+                // The bit offset of the first selected bit in the padded value, as the shift
+                // amount of the shift form.
+                let off = if s.left >= s.right {
+                    sv + s.delta - right + n1
+                } else {
+                    right - s.delta - sv
+                };
+                let off = u32::try_from(off)
+                    .ok()
+                    .filter(|o| u64::from(*o) + u64::from(n_w) <= u64::from(pw))
+                    .ok_or_else(|| range_err(cx, span))?;
+                slice(cx, padded, off, n_w, span)?
+            }
+            _ => match out {
+                Some(v) => v,
+                None => *out.insert(unknown(cx, t, n_w, span)?),
+            },
+        };
+        level.push(leaf);
+    }
+    let mut b = 0;
+    while level.len() > 1 {
+        let bit = slice(cx, f.x, b, 1, span)?;
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        for pair in level.chunks(2) {
+            next.push(match pair {
+                [lo, hi] if lo == hi => *lo,
+                [lo, hi] => mux(cx, bit, *hi, *lo, span)?,
+                [only] => *only,
+                _ => return Err(range_err(cx, span)),
+            });
+        }
+        level = next;
+        b += 1;
+    }
+    Ok(Some(level[0]))
 }
 
 pub(super) fn and_all(cx: &mut Cx<'_>, conds: &[ValueId], span: &Span) -> R<ValueId> {

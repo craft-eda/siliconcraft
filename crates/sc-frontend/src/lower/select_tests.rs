@@ -1526,3 +1526,440 @@ fn a_computed_element_write_of_a_packed_array_costs_the_rows_times_the_bits() {
         "{total} ops above the order of rows x bits: {kinds:?}"
     );
 }
+
+// ----- starts that are affine in a value -----
+
+/// How the start is made from `i`.
+#[derive(Clone, Copy)]
+enum StartOp {
+    /// `c*i + d`.
+    Lin,
+    /// `{hi, i, lo}` with the constants `hi` and `lo` of the given widths (a width 0 leaves the
+    /// constant out); `sw` is the width of the whole.
+    Cat { hi: (u32, u128), lo: (u32, u128) },
+    /// `(i << c) + d`.
+    Shl,
+    /// `-i + d`.
+    Neg,
+    /// `i[n-1:0] * c + d`: the low `n` bits of `i`, an unsigned value.
+    Low(u32),
+}
+
+/// `v[s +: k]` (`up`) or `v[s -: k]` of single bits, `v` with the dimension `dim`, `i` of `iw`
+/// bits (signed when `isg`) and the start `s` (`op`) computed in `sw` bits (signed when `ss`),
+/// as slang gives it: `i` converted to the type of the start, then the ops in that type, which
+/// wrap.
+#[derive(Clone, Copy)]
+struct Aff {
+    name: &'static str,
+    op: StartOp,
+    dim: (i32, i32),
+    iw: u32,
+    isg: bool,
+    sw: u32,
+    ss: bool,
+    c: i128,
+    d: i128,
+    k: u32,
+    up: bool,
+}
+
+impl Aff {
+    fn width(&self) -> u32 {
+        self.dim.0.abs_diff(self.dim.1) + 1
+    }
+
+    /// The start for the bits `iv` of `i`, from the words of the standard: `i` extended by its
+    /// own sign (a part select of it is unsigned), the arithmetic in `sw` bits, read signed when
+    /// the start is.
+    fn start(&self, iv: u128) -> i128 {
+        let x = if self.isg {
+            sx(iv, self.iw)
+        } else {
+            iv as i128
+        };
+        let v = match self.op {
+            StartOp::Lin => self.c.wrapping_mul(x).wrapping_add(self.d),
+            StartOp::Cat { hi, lo } => ((hi.1 << (self.iw + lo.0)) | (iv << lo.0) | lo.1) as i128,
+            StartOp::Shl => (x << self.c).wrapping_add(self.d),
+            StartOp::Neg => x.wrapping_neg().wrapping_add(self.d),
+            StartOp::Low(n) => self
+                .c
+                .wrapping_mul((iv & mask(n as usize)) as i128)
+                .wrapping_add(self.d),
+        };
+        let raw = v as u128 & mask(self.sw as usize);
+        if self.ss {
+            sx(raw, self.sw)
+        } else {
+            raw as i128
+        }
+    }
+}
+
+/// `v` of `w` bits as a signed number.
+fn sx(v: u128, w: u32) -> i128 {
+    if v >> (w - 1) & 1 == 1 {
+        (v | !mask(w as usize)) as i128
+    } else {
+        v as i128
+    }
+}
+
+/// The bits of `v` in hex, two's complement in `w` bits.
+fn hex(v: i128, w: u32) -> String {
+    format!("{:x}", v as u128 & mask(w as usize))
+}
+
+fn affine_ex(a: &Aff, write: bool) -> Exchange {
+    use crate::exchange::model::{BinOp, ConvKind};
+    let mut b = ExBuilder::new();
+    let tv = b.bits(a.width(), false, true);
+    let tk = b.bits(a.k, false, true);
+    let ti = b.bits(a.iw, a.isg, false);
+    let ts = b.bits(a.sw, a.ss, false);
+    let (thi, tlo) = match a.op {
+        StartOp::Cat { hi, lo } => (
+            b.bits(hi.0.max(1), false, false),
+            b.bits(lo.0.max(1), false, false),
+        ),
+        _ => (ts, ts),
+    };
+    let tlow = match a.op {
+        StartOp::Low(n) => b.bits(n, false, false),
+        _ => ts,
+    };
+    let mut m = b.module("t");
+    let x = m.input("x", tv);
+    let i = m.input("i", ti);
+    let d = m.input("d", tk);
+    let y = m.output("y", if write { tv } else { tk });
+    let make = |m: &mut ModBuilder<'_>, base: u32| {
+        let mut ri = m.refv(i);
+        if let StartOp::Low(n) = a.op {
+            ri = m.expr(Expr::Range {
+                base: ri,
+                msb: i64::from(n) - 1,
+                lsb: 0,
+                left: a.iw as i32 - 1,
+                right: 0,
+                elem: 1,
+                ty: tlow,
+                span: span(),
+            });
+        }
+        // A conversion that keeps the width is `keep` in the exchange.
+        let from_w = match a.op {
+            StartOp::Low(n) => n,
+            _ => a.iw,
+        };
+        let conv = |m: &mut ModBuilder<'_>, e: u32| {
+            m.expr(Expr::Conv {
+                kind: if from_w == a.sw {
+                    ConvKind::Keep
+                } else {
+                    ConvKind::Resize
+                },
+                a: e,
+                ty: ts,
+                span: span(),
+            })
+        };
+        let kc = m.konst(ts, &hex(a.c, a.sw));
+        let kd = m.konst(ts, &hex(a.d, a.sw));
+        let start = match a.op {
+            StartOp::Cat { hi, lo } => {
+                let mut items = Vec::new();
+                if hi.0 > 0 {
+                    items.push(m.konst(thi, &format!("{:x}", hi.1)));
+                }
+                items.push(ri);
+                if lo.0 > 0 {
+                    items.push(m.konst(tlo, &format!("{:x}", lo.1)));
+                }
+                m.expr(Expr::Concat {
+                    items,
+                    ty: ts,
+                    span: span(),
+                })
+            }
+            StartOp::Lin | StartOp::Low(_) => {
+                let ii = conv(m, ri);
+                let mul = m.binary(BinOp::Mul, ii, kc);
+                m.binary(BinOp::Add, mul, kd)
+            }
+            StartOp::Shl => {
+                let ii = conv(m, ri);
+                let sh = m.binary(BinOp::Shl, ii, kc);
+                m.binary(BinOp::Add, sh, kd)
+            }
+            StartOp::Neg => {
+                let ii = conv(m, ri);
+                let n = m.unary(crate::exchange::model::UnaryOp::Neg, ii);
+                m.binary(BinOp::Add, n, kd)
+            }
+        };
+        m.expr(Expr::Part {
+            base,
+            start,
+            width: a.k,
+            dir: if a.up { PartDir::Up } else { PartDir::Down },
+            left: a.dim.0,
+            right: a.dim.1,
+            elem: 1,
+            ty: tk,
+            span: span(),
+        })
+    };
+    if write {
+        let v = m.var("v", VarKind::Variable, tv);
+        let (rx, lv) = (m.refv(x), m.refv(v));
+        let init = m.stmt_assign(lv, rx, false);
+        let base = m.refv(v);
+        let target = make(&mut m, base);
+        let rd = m.refv(d);
+        let store = m.stmt_assign(target, rd, false);
+        let body = m.stmt_block(&[init, store]);
+        m.proc_comb(body);
+        let (rv, ly) = (m.refv(v), m.refv(y));
+        m.assign(ly, rv);
+    } else {
+        let base = m.refv(x);
+        let sel = make(&mut m, base);
+        let ly = m.refv(y);
+        m.assign(ly, sel);
+    }
+    m.done();
+    b.finish(&[0])
+}
+
+/// The cases of a start affine in `i`: aligned and in range, misaligned and partly out of
+/// range at either end, negative starts, windows that overlap (stride below the width), `-:`,
+/// an ascending range, bounds that do not start at 0, a signed `i` with a negative stride, and
+/// starts in 4 and 6 bits that wrap.
+fn affine_cases() -> Vec<Aff> {
+    let base = Aff {
+        name: "",
+        op: StartOp::Lin,
+        dim: (63, 0),
+        iw: 3,
+        isg: false,
+        sw: 32,
+        ss: false,
+        c: 8,
+        d: 0,
+        k: 8,
+        up: true,
+    };
+    vec![
+        Aff {
+            name: "v[8*i +: 8]",
+            ..base
+        },
+        Aff {
+            name: "v[8*i +: 8] i of 4 bits",
+            iw: 4,
+            ..base
+        },
+        Aff {
+            name: "v[8*i + 3 +: 8]",
+            d: 3,
+            ..base
+        },
+        Aff {
+            name: "v[8*i - 4 +: 8] signed",
+            d: -4,
+            ss: true,
+            ..base
+        },
+        Aff {
+            name: "v[6*i +: 8]",
+            c: 6,
+            iw: 4,
+            ..base
+        },
+        Aff {
+            name: "v[3*i + 1 -: 2]",
+            c: 3,
+            d: 1,
+            k: 2,
+            up: false,
+            iw: 5,
+            ss: true,
+            ..base
+        },
+        Aff {
+            name: "v[0:63][8*i +: 8]",
+            dim: (0, 63),
+            ..base
+        },
+        Aff {
+            name: "v[0:63][10*i + 5 -: 4]",
+            dim: (0, 63),
+            c: 10,
+            d: 5,
+            k: 4,
+            up: false,
+            ..base
+        },
+        Aff {
+            name: "v[66:3][8*i + 1 +: 8]",
+            dim: (66, 3),
+            d: 1,
+            iw: 4,
+            ..base
+        },
+        Aff {
+            name: "v[-8*i + 16 +: 8] signed i",
+            isg: true,
+            ss: true,
+            c: -8,
+            d: 16,
+            iw: 4,
+            ..base
+        },
+        Aff {
+            name: "v[8*i + 2 +: 8] in 4 bits",
+            sw: 4,
+            d: 2,
+            ..base
+        },
+        Aff {
+            name: "v[16*i +: 3] in 6 signed bits",
+            sw: 6,
+            ss: true,
+            c: 16,
+            k: 3,
+            iw: 2,
+            ..base
+        },
+        Aff {
+            name: "v[{i, 3'b000} +: 8]",
+            op: StartOp::Cat {
+                hi: (0, 0),
+                lo: (3, 0),
+            },
+            iw: 4,
+            sw: 7,
+            ..base
+        },
+        Aff {
+            name: "v[{2'b01, i, 2'b00} +: 4]",
+            op: StartOp::Cat {
+                hi: (2, 1),
+                lo: (2, 0),
+            },
+            iw: 3,
+            sw: 7,
+            k: 4,
+            dim: (95, 0),
+            ..base
+        },
+        Aff {
+            name: "v[i << 3 +: 8]",
+            op: StartOp::Shl,
+            c: 3,
+            ..base
+        },
+        Aff {
+            name: "v[(i << 3) + 1 +: 8] in 4 bits",
+            op: StartOp::Shl,
+            c: 3,
+            d: 1,
+            sw: 4,
+            ..base
+        },
+        Aff {
+            name: "v[-i + 40 +: 8]",
+            op: StartOp::Neg,
+            d: 40,
+            iw: 6,
+            ss: true,
+            ..base
+        },
+        Aff {
+            name: "v[-i +: 8] in 4 signed bits, signed i",
+            op: StartOp::Neg,
+            d: 0,
+            iw: 4,
+            isg: true,
+            sw: 4,
+            ss: true,
+            dim: (15, 0),
+            ..base
+        },
+        Aff {
+            name: "v[i[2:0]*8 +: 8]",
+            op: StartOp::Low(3),
+            iw: 5,
+            ..base
+        },
+    ]
+}
+
+#[test]
+fn a_start_affine_in_a_value_reads_and_writes_by_the_standard() {
+    // 11.5.1: `v[s +: k]` names the indices from `s` up (`-:` down); a bit outside the
+    // dimension reads x and is not written, so a part partly out of range writes only the bits
+    // in range and one wholly out of range writes nothing; 11.4.1, 11.6.1: the start is
+    // computed in its own width and sign.
+    let mut rng = Rng(31);
+    for a in &affine_cases() {
+        let read = lowered(&affine_ex(a, false));
+        let wr = lowered(&affine_ex(a, true));
+        let dim = Dim(a.dim.0, a.dim.1);
+        let vw = a.width() as usize;
+        for iv in 0..1u128 << a.iw {
+            let s = a.start(iv);
+            let idxs = part(dim, a.up, s, i128::from(a.k));
+            for _ in 0..2 {
+                let (x, d) = (rng.next(vw), rng.next(a.k as usize));
+                let ins = [("x", x), ("i", iv), ("d", d)];
+                let ctx = format!("{} i={iv} s={s} x={x:#x} d={d:#x}", a.name);
+                let want = pick(&bits_of(x, vw), dim, 1, &idxs);
+                check(&run(&read, &ins), "y", &want, &ctx);
+                let at = pick(&positions(vw), dim, 1, &idxs);
+                let want = bits_of(written(x, &at, d), vw);
+                check(&run(&wr, &ins), "y", &want, &format!("write {ctx}"));
+            }
+        }
+    }
+}
+
+/// `v[8*i +: 8]` of `logic [127:0] v` with a 4-bit `i`.
+const STRIDED: Aff = Aff {
+    name: "v[8*i +: 8]",
+    op: StartOp::Lin,
+    dim: (127, 0),
+    iw: 4,
+    isg: false,
+    sw: 32,
+    ss: false,
+    c: 8,
+    d: 0,
+    k: 8,
+    up: true,
+};
+
+#[test]
+fn a_strided_part_write_costs_one_row_per_start() {
+    // `v[8*i +: 8] = d`: one compare of `i` and one guarded write of 8 bits per start that `i`
+    // can name (16), not every bit of the value at every bit offset of the variable (135
+    // compares and 128 x 8 muxes).
+    let kinds = op_kinds(&lowered(&affine_ex(&STRIDED, true)));
+    let icmp = kinds.get("Icmp").copied().unwrap_or(0);
+    let mux = kinds.get("Mux").copied().unwrap_or(0);
+    let total: usize = kinds.values().sum();
+    assert_eq!(icmp, 16, "one compare per start: {kinds:?}");
+    assert_eq!(mux, 16, "one mux per start: {kinds:?}");
+    assert!(total <= 4 * 128, "{total} ops: {kinds:?}");
+}
+
+#[test]
+fn a_strided_part_read_is_a_mux_tree_on_the_index() {
+    // `y = v[8*i +: 8]`: a tree of 15 muxes of 8 bits on the bits of `i`, not a shift of the
+    // 135 bits of the padded value.
+    let kinds = op_kinds(&lowered(&affine_ex(&STRIDED, false)));
+    assert_eq!(kinds.get("ShrU"), None, "no shift: {kinds:?}");
+    assert_eq!(kinds.get("Mux").copied(), Some(15), "{kinds:?}");
+}
