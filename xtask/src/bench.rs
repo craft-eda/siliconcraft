@@ -125,6 +125,14 @@ pub enum Suite {
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
     SpefRoundtrip,
+    /// `OpenROAD` places and routes a small generated sky130 netlist; `sc` reads the routed
+    /// DEF, writes it, reads it back and requires equal content, a fixed point and the same
+    /// `NETS` section as `OpenROAD` wrote. Needs `SC_OPENROAD` (run inside `nix develop .#ref`).
+    DefRoundtrip {
+        /// Also replace the committed fixture `bench/reference/routed-def/routed.def`.
+        #[arg(long)]
+        update_fixture: bool,
+    },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
@@ -622,6 +630,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::Sec { .. } => return sec(root, suite),
         Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
+        Suite::DefRoundtrip { update_fixture } => {
+            return crate::def_roundtrip::run(root, *update_fixture);
+        }
         Suite::Corpus { action } => return crate::pulp::run(root, action),
         Suite::Timing {
             designs,

@@ -14,6 +14,7 @@ mod codes;
 mod conflict;
 mod corpus;
 mod coverage;
+mod def_roundtrip;
 mod docs;
 mod equiv;
 mod examples;
