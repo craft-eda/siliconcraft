@@ -236,6 +236,10 @@ pub const LB0070: Code = Code::error("LB0070");
 /// The generated vias of the technology LEF make more cuts than the file allows.
 pub const LB0071: Code = Code::error("LB0071");
 
+/// A pin or obstruction polygon has an edge that is not horizontal or vertical, or too many
+/// points.
+pub const LB0072: Code = Code::error("LB0072");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -801,6 +805,15 @@ pub const CODES: &[CodeInfo] = &[
                       bound set by its input. The message names the via that passes the limit. \
                       Severity: error.",
     },
+    CodeInfo {
+        code: LB0072,
+        summary: "pin or obstruction polygon cannot be stored",
+        explanation: "A `POLYGON` of a pin port or an obstruction has an edge that is neither \
+                      horizontal nor vertical, or more than 4096 points. The library stores a \
+                      polygon as the rectangles that cover it exactly, which needs a rectilinear \
+                      outline. The message names the macro, the pin or obstruction and the \
+                      layer. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -816,9 +829,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0071 with no gap.
-        assert_eq!(CODES.len(), 71);
-        for n in 1..=71 {
+        // LB0001 to LB0072 with no gap.
+        assert_eq!(CODES.len(), 72);
+        for n in 1..=72 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

@@ -22,7 +22,7 @@ use crate::codes::{
 use crate::ctx::Ctx;
 
 /// The most points of a via polygon.
-const MAX_POLYGON_POINTS: usize = 4096;
+pub(crate) const MAX_POLYGON_POINTS: usize = 4096;
 
 /// The cuts that the generated vias of a file may make in all, per byte of the file.
 const CUTS_PER_BYTE: u64 = 16;
@@ -511,10 +511,12 @@ fn via_rule(
 /// The rectangles that cover a rectilinear polygon exactly: one per horizontal slab between
 /// two neighbouring vertex y values and per run inside the outline (even-odd rule), with runs
 /// of equal x merged across slabs. `None` for an edge that is neither horizontal nor
-/// vertical, fewer than four or more than [`MAX_POLYGON_POINTS`] points.
+/// vertical, fewer than three or more than [`MAX_POLYGON_POINTS`] points. A polygon without
+/// area (all points on one line) gives its bounding box, as a `RECT` without area stays a
+/// rectangle without area.
 pub(crate) fn rects_of_polygon(pts: &[Point]) -> Option<Vec<Rect>> {
     let n = pts.len();
-    if !(4..=MAX_POLYGON_POINTS).contains(&n) {
+    if !(3..=MAX_POLYGON_POINTS).contains(&n) {
         return None;
     }
     // Vertical edges as (x, y low, y high); every edge must be axis-parallel.
@@ -574,6 +576,17 @@ pub(crate) fn rects_of_polygon(pts: &[Point]) -> Option<Vec<Rect>> {
             lo: Point { x: x0, y: y0 },
             hi: Point { x: x1, y: top },
         });
+    }
+    if out.is_empty() {
+        let lo = Point {
+            x: pts.iter().map(|p| p.x).min()?,
+            y: pts.iter().map(|p| p.y).min()?,
+        };
+        let hi = Point {
+            x: pts.iter().map(|p| p.x).max()?,
+            y: pts.iter().map(|p| p.y).max()?,
+        };
+        return Some(vec![Rect { lo, hi }]);
     }
     out.sort_unstable_by_key(|r| (r.lo.y, r.lo.x, r.hi.y, r.hi.x));
     Some(out)

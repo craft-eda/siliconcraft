@@ -13,7 +13,7 @@ use crate::codes::{
 };
 use crate::coverage::{Folds, Support, Tally};
 use crate::lef::constructs;
-use crate::lef::model::{Layer, Lef, Macro, Pin, Shape, Site, Stmts, Via, ViaRule};
+use crate::lef::model::{Layer, Lef, Macro, Pin, PolygonShape, Shape, Site, Stmts, Via, ViaRule};
 use crate::lef::scan::{Kind, Scanner, Tok};
 use crate::lefdef::Version;
 use crate::{ReadResult, Span, Spanned, check_len, num};
@@ -595,6 +595,7 @@ impl<'a> Reader<'a> {
                     site: None,
                     pins: Vec::new(),
                     obs: Vec::new(),
+                    obs_polygons: Vec::new(),
                     properties: Vec::new(),
                     span,
                     stmts: Stmts::default(),
@@ -608,6 +609,7 @@ impl<'a> Reader<'a> {
                     direction: None,
                     use_: None,
                     shapes: Vec::new(),
+                    polygons: Vec::new(),
                     span,
                     stmts: Stmts::default(),
                 })
@@ -1153,6 +1155,55 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// `POLYGON x1 y1 x2 y2 x3 y3 ... ;` of a port or an obstruction.
+    fn polygon_stmt(&mut self, ctx: &'static str, args: &[Tok], span: Span) -> Result<(), Bad> {
+        if let Some(first) = args.first() {
+            let word = self.sc.bytes(*first);
+            let iterated = word == b"ITERATE"
+                || (word == b"MASK"
+                    && args.get(2).is_some_and(|t| self.sc.bytes(*t) == b"ITERATE"));
+            if word == b"MASK" {
+                self.version_check(ctx, "POLYGON MASK", span);
+            }
+            if iterated {
+                self.not_supported(ctx, "POLYGON ITERATE", span);
+                return Ok(());
+            }
+            if word == b"MASK" {
+                self.not_supported(ctx, "POLYGON MASK", span);
+                return Ok(());
+            }
+        }
+        if args.len() < 6 || !args.len().is_multiple_of(2) {
+            return Err(bad("expected three or more points", span));
+        }
+        let mut points = Vec::with_capacity(args.len() / 2);
+        for c in args.chunks(2) {
+            points.push((self.float(c[0])?, self.float(c[1])?));
+        }
+        let layer = match self.stack.last() {
+            Some(Frame::Port { layer, .. } | Frame::Obs { layer, .. }) => layer.clone(),
+            _ => None,
+        };
+        let Some(layer) = layer else {
+            return Err(bad("`POLYGON` before any `LAYER`", span));
+        };
+        let shape = PolygonShape {
+            layer,
+            points,
+            span,
+        };
+        let depth = self.stack.len();
+        if depth >= 2 {
+            match &mut self.stack[depth - 2] {
+                Frame::Pin(p) => p.polygons.push(shape),
+                Frame::Macro(m) => m.obs_polygons.push(shape),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn shape_stmt(
         &mut self,
         ctx: &'static str,
@@ -1162,6 +1213,9 @@ impl<'a> Reader<'a> {
     ) -> Result<(), Bad> {
         if kw == "LAYER" {
             return self.layer_shape(ctx, args, span);
+        }
+        if kw == "POLYGON" {
+            return self.polygon_stmt(ctx, args, span);
         }
         // `RECT`.
         if let Some(first) = args.first() {
@@ -1471,21 +1525,50 @@ END LIBRARY
     }
 
     #[test]
-    fn polygon_is_error() {
-        let src =
-            "MACRO m\n PIN a\n PORT\n LAYER l ;\n POLYGON 0 0 1 0 1 1 ;\n END\n END a\nEND m\n";
+    fn polygons_of_pins_and_obstructions_are_read() {
+        let src = "MACRO m\n PIN a\n PORT\n LAYER l ;\n RECT 0 0 1 1 ;\n POLYGON 0 0 2 0 2 1 1 1 1 2 0 2 ;\n END\n END a\n OBS\n LAYER o ;\n POLYGON 5 5 6 5 6 7 ;\n END\nEND m\n";
+        let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        let m = &lef.macros[0];
+        assert_eq!(m.pins[0].shapes.len(), 1);
+        assert_eq!(m.pins[0].polygons.len(), 1);
+        assert_eq!(m.pins[0].polygons[0].layer, "l");
+        assert_eq!(
+            m.pins[0].polygons[0].points,
+            vec![
+                (0.0, 0.0),
+                (2.0, 0.0),
+                (2.0, 1.0),
+                (1.0, 1.0),
+                (1.0, 2.0),
+                (0.0, 2.0)
+            ]
+        );
+        assert_eq!(m.obs_polygons.len(), 1);
+        assert_eq!(m.obs_polygons[0].layer, "o");
+        assert_eq!(
+            m.obs_polygons[0].points,
+            vec![(5.0, 5.0), (6.0, 5.0), (6.0, 7.0)]
+        );
+        assert_eq!(m.obs, Vec::new());
+    }
+
+    #[test]
+    fn malformed_polygons_are_errors() {
+        for inner in [
+            "POLYGON 0 0 1 0 ;",
+            "POLYGON 0 0 1 0 1 ;",
+            "POLYGON 0 0 1 0 1 1 x y ;",
+        ] {
+            for src in geometry(inner) {
+                let err = one_error(&src);
+                assert_eq!(codes(&err), vec!["LEF0005"], "{src}: {err:?}");
+            }
+        }
+        let src = "MACRO m\n OBS\n POLYGON 0 0 1 0 1 1 ;\n END\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
-        assert_eq!(codes(&err), vec!["LEF0002"]);
-        assert!(err[0].message.contains("POLYGON"), "{}", err[0].message);
+        assert!(err[0].message.contains("before any `LAYER`"), "{err:?}");
         let src = "VERSION 5.8 ;\nMACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\n END a\nEND m\n";
-        let err = read(src.as_bytes(), "t.lef").unwrap_err();
-        assert_eq!(codes(&err), vec!["LEF0002"]);
-        assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
-        let src = "MACRO m\n OBS\n LAYER l ;\n POLYGON 0 0 1 0 1 1 ;\n END\nEND m\n";
-        let err = read(src.as_bytes(), "t.lef").unwrap_err();
-        assert_eq!(codes(&err), vec!["LEF0002"]);
-        assert!(err[0].message.contains("POLYGON"), "{}", err[0].message);
-        let src = "VERSION 5.8 ;\nMACRO m\n OBS\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
         assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
@@ -1764,7 +1847,8 @@ END m
             "RECT ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "RECT MASK 1 ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "RECT MASK 1 0 0 1 1 ;",
-            "POLYGON 0 0 1 0 1 1 ;",
+            "POLYGON MASK 1 0 0 1 0 1 1 ;",
+            "POLYGON MASK 1 ITERATE 0 0 1 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "POLYGON ITERATE 0 0 1 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "VIA ITERATE 0 0 v1 DO 2 BY 2 STEP 1 1 ;",
             "VIA MASK 1 ITERATE 0 0 v1 DO 2 BY 2 STEP 1 1 ;",
@@ -2087,6 +2171,15 @@ END m
             pairs(&[("OBS", "RECT MASK")])
         );
         assert_eq!(err.iter().filter(|d| d.code() == LEF0002).count(), 1);
+        let poly = "VERSION 5.7 ;\nMACRO m\n PIN a\n  PORT\n  LAYER m1 ;\n  POLYGON MASK 1 0 0 1 0 1 1 ;\n  END\n END a\nEND m\n";
+        let err = one_error(poly);
+        assert_eq!(
+            constructs_of(&err, &LEF0007),
+            pairs(&[("PORT", "POLYGON MASK")])
+        );
+        let e2: Vec<_> = err.iter().filter(|d| d.code() == LEF0002).collect();
+        assert_eq!(e2.len(), 1);
+        assert!(e2[0].message.contains("POLYGON MASK"), "{}", e2[0].message);
     }
 
     #[test]

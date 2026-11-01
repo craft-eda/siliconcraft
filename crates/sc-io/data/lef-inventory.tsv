@@ -282,6 +282,7 @@ VIA	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries
 VIA ITERATE	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 CLASS	PORT	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
 RECT MASK	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
+POLYGON MASK	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
 EXCEPTPGNET	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 SPACING	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 DESIGNRULEWIDTH	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
@@ -298,6 +299,7 @@ POLYGON ITERATE	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries
 VIA	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 VIA ITERATE	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 RECT MASK	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
+POLYGON MASK	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
 EXCEPTPGNET	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 SPACING	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
 DESIGNRULEWIDTH	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	

@@ -81,7 +81,7 @@ Rules, in this order, each a separate check with its own diagnostic code:
 8. Off manufacturing grid, and off track for wires the router claims are on track.
 9. Antenna, in the repair stage.
 
-Geometry is Manhattan rectangles. A LEF polygon is an error until the polygon reader lands; then polygons are split into rectangles at read time. Shapes per layer are merged per net by a scanline into maximal rectangles for the width, area and step checks. Region queries use a uniform bin grid per layer per window (windows are small and rebuilt often) and a static R*-tree [@rstar90] (crate `rstar`, bulk-loaded in a fixed input order) for pins, obstructions and special wiring over the whole design.
+Geometry is Manhattan rectangles. A LEF polygon of a via, pin or obstruction is split into rectangles when the library is built. Shapes per layer are merged per net by a scanline into maximal rectangles for the width, area and step checks. Region queries use a uniform bin grid per layer per window (windows are small and rebuilt often) and a static R*-tree [@rstar90] (crate `rstar`, bulk-loaded in a fixed input order) for pins, obstructions and special wiring over the whole design.
 
 The checker has two uses with one code path: incremental inside the router (shapes in the window) and full in `route.check` (windows in parallel, each violation reported once by the window that owns its lower-left corner). `route.check` is a self-check; the verdict comes from external tools.
 

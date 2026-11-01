@@ -49,12 +49,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("MACRO", ""; "CLASS", "ORIGIN", "SIZE", "SYMMETRY", "SITE", "PIN", "OBS", "PROPERTY");
     Supported("PROPERTY", "marks an abstract, estimated view"; "sc_abstract");
     Supported("PIN", ""; "DIRECTION", "USE", "PORT");
-    Supported("PORT", ""; "LAYER", "RECT");
-    Supported("OBS", ""; "LAYER", "RECT");
-    Error("PORT", "polygon shapes are not supported"; "POLYGON");
-    Error("OBS", "polygon shapes are not supported"; "POLYGON");
-    Error("PORT", "multi-patterning masks are not supported"; "RECT MASK");
-    Error("OBS", "multi-patterning masks are not supported"; "RECT MASK");
+    Supported("PORT", ""; "LAYER", "RECT", "POLYGON");
+    Supported("OBS", ""; "LAYER", "RECT", "POLYGON");
+    Error("PORT", "multi-patterning masks are not supported"; "RECT MASK", "POLYGON MASK");
+    Error("OBS", "multi-patterning masks are not supported"; "RECT MASK", "POLYGON MASK");
     Ignored("top", "names are always case sensitive"; "NAMESCASESENSITIVE");
     Ignored("top", "global spacing settings are lost"; "USEMINSPACING",
         "CLEARANCEMEASURE");
@@ -187,9 +185,11 @@ pub const INTRODUCED: &[Introduced] = &[
     ("MACRO", "FIXEDMASK", Version::V5_8, None),
     ("LAYER", "MASK", Version::V5_8, None),
     ("PORT", "RECT MASK", Version::V5_8, None),
+    ("PORT", "POLYGON MASK", Version::V5_8, None),
     ("VIA", "RECT MASK", Version::V5_8, None),
     ("VIA", "POLYGON MASK", Version::V5_8, None),
     ("OBS", "RECT MASK", Version::V5_8, None),
+    ("OBS", "POLYGON MASK", Version::V5_8, None),
     ("PORT LAYER", "MASK", Version::V5_8, None),
     ("OBS LAYER", "MASK", Version::V5_8, None),
     ("PORT VIA", "MASK", Version::V5_8, None),

@@ -145,6 +145,8 @@ pub struct Macro {
     pub pins: Vec<Pin>,
     /// Obstruction rectangles.
     pub obs: Vec<Shape>,
+    /// Obstruction polygons, in file order.
+    pub obs_polygons: Vec<PolygonShape>,
     /// The `PROPERTY` statements as (name, value) pairs, in file order. A string value is
     /// stored without its quotes.
     pub properties: Vec<(String, String)>,
@@ -186,6 +188,8 @@ pub struct Pin {
     pub use_: Option<String>,
     /// The rectangles of all `PORT` blocks, in file order.
     pub shapes: Vec<Shape>,
+    /// The polygons of all `PORT` blocks, in file order.
+    pub polygons: Vec<PolygonShape>,
     /// From the `PIN` keyword to the end of `END <name>`.
     pub span: Span,
     /// The statements of the block, by keyword.
@@ -200,6 +204,17 @@ pub struct Shape {
     /// `[x1, y1, x2, y2]` as written.
     pub rect: [f64; 4],
     /// The `RECT` statement.
+    pub span: Span,
+}
+
+/// A polygon on a layer (LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PolygonShape {
+    /// The layer name.
+    pub layer: String,
+    /// The points as written, at least three.
+    pub points: Vec<(f64, f64)>,
+    /// The `POLYGON` statement.
     pub span: Span,
 }
 

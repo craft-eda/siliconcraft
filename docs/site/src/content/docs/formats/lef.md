@@ -7,6 +7,10 @@ description: The LEF reader.
 
 `lib.build` reads one technology LEF and the cell LEFs of the library. Their physical data goes into the compiled library (`.sclib`). Nothing writes LEF. See [sc-libbuild](/crates/sc-libbuild/).
 
+## Pin and obstruction polygons
+
+A `POLYGON` of a pin port or an obstruction [@lefdef60, p. 49] is read and stored in the library as the rectangles that cover it exactly, after the `RECT` shapes of the same pin or obstruction. A polygon that is not rectilinear, or has more than 4096 points, is `LB0072`. `POLYGON ITERATE` and `RECT MASK` are errors.
+
 ## Routing data
 
 The technology LEF also gives the routing data of the library (`Library.route`), in DBU with layers by ID:
@@ -16,7 +20,7 @@ The technology LEF also gives the routing data of the library (`Library.route`),
 - **Via rules** (`VIARULE`, with or without `GENERATE`) [@lefdef60, pp. 99 to 101]: the layers with direction, width range, enclosure, cut rectangle, cut spacing and resistance, and the listed vias.
 - **Layer rules**: `SPACING` with every clause of the routing and cut layer forms, including the 5.8 length threshold forms [@lefdef58, p. 318], `SPACINGTABLE` (`PARALLELRUNLENGTH`, `TWOWIDTHS`, `INFLUENCE` and the cut layer `ORTHOGONAL`), `AREA`, `MINWIDTH`, `MAXWIDTH`, `MINSTEP`, `MINENCLOSEDAREA`, cut `ENCLOSURE`, the layer `MANUFACTURINGGRID` and the density rules. Another spacing table form is an unknown construct (`LEF0004`) and its statement is dropped.
 
-The router does not honour every rule; the rules stay data in the library. Antenna rules, `MINIMUMCUT`, `MINSIZE`, `PROTRUSIONWIDTH`, `ARRAYSPACING`, `PREFERENCLOSURE`, `WIREEXTENSION`, non-default rules, the diagonal rules and the current density rules are ignored with a note. A via mask (`RECT MASK`, `POLYGON MASK` in a via) is an error.
+The router does not honour every rule; the rules stay data in the library. A route command warns at its start (`DB0038`) for each layer with a `MAXWIDTH` or density rule, which the router neither uses nor checks. Antenna rules, `MINIMUMCUT`, `MINSIZE`, `PROTRUSIONWIDTH`, `ARRAYSPACING`, `PREFERENCLOSURE`, `WIREEXTENSION`, non-default rules, the diagonal rules and the current density rules are ignored with a note. A via mask (`RECT MASK`, `POLYGON MASK` in a via) is an error.
 
 On the sky130 technology LEF the build stores 25 fixed vias, 25 generate rules and the rules of each layer, with no unknown construct.
 
