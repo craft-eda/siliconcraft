@@ -9,7 +9,8 @@
 //! certificate to certifaiger and the witness to the trace check.
 //!
 //! The answer is the one line rIC3 prints on standard output (`UNSAT`, `SAT` or `UNKNOWN`);
-//! its log goes to standard error, kept in a file next to the model. Cost: one process run and
+//! its log, which goes to standard output too, is turned off. Standard error (a panic message)
+//! is kept in a file next to the model. Cost: one process run and
 //! one pass over the captured output.
 
 use std::ffi::OsString;
@@ -202,7 +203,7 @@ fn stop_text(why: StopReason, limits: &Limits) -> (String, sc_api::diag::Code) {
     }
 }
 
-/// Runs rIC3 on `model`, with its certificate or witness in `cert` and its log (standard error)
+/// Runs rIC3 on `model`, with its certificate or witness in `cert` and its standard error
 /// in `log`. The file `cert` is removed first, so a file there after the run is the one of this
 /// run. The time and memory of the process are kept also when it gives no answer.
 ///
@@ -225,8 +226,9 @@ pub fn run(
     let inv = Invocation {
         tool: Tool::Ric3,
         args: invocation(&model, &cert),
-        // Without it rIC3 sets its own log level, which prints every step of the search.
-        env: vec![(OsString::from("RUST_LOG"), OsString::from("warn"))],
+        // rIC3 prints its log on standard output, next to the answer: with the log off the
+        // output is the answer alone. Without the variable it sets a level of its own.
+        env: vec![(OsString::from("RUST_LOG"), OsString::from("off"))],
         cwd,
         stdout: Capture::Memory {
             cap_bytes: STDOUT_CAP,

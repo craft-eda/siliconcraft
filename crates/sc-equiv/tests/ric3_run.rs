@@ -139,7 +139,7 @@ fn ric3_unsat_is_equivalent_only_with_an_accepted_certificate() {
     // rIC3 runs on the exact model file with every bad: no `--prop`.
     let call = &rn.calls()[0];
     assert!(!call.args.iter().any(|a| a == "--prop"));
-    assert_eq!(call.env, [("RUST_LOG".into(), "warn".into())]);
+    assert_eq!(call.env, [("RUST_LOG".into(), "off".into())]);
 }
 
 #[test]
