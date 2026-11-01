@@ -186,6 +186,16 @@ The restart bound, on the four largest jobs (CPU s):
 | **2000 variables, 50 calls** | 1.3 to 1.4 | 2.6 to 2.7 | 0.65 to 0.68 | 3.3 to 3.5 |
 | 5000 variables, 200 calls, no counterexample refinement | 2.8 | 3.4 | 1.6 | 5.9 |
 
+Cost of a module check against the size of the design (the local index): a synthetic design of modules of 32 inputs and 1000 random AND nodes, every module checked against itself (`comb_cut`, `pair` by `id_key`, `check_comb` with 4 words and 1000 conflicts a call, no local matching); release build, one thread, wall time per module, host load average 60 to 95.
+
+| Modules | Design nodes | `comb_cut`, design scans | `comb_cut`, module rows | `check_comb`, whole-design tables | `check_comb`, local index |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 250 | 258k | 3.6 ms | 0.009 ms | 27.6 ms | 6.1 ms |
+| 1000 | 1.03M | 5.7 ms | 0.010 ms | 98.2 ms | 5.9 ms |
+| 4000 | 4.13M | 35.5 ms | 0.010 ms | 338.0 ms | 6.3 ms |
+
+With the local index the time per module does not grow with the design. `snitch_cluster.minimal` (2.17M AND nodes), `synth.lower` with its self-check, whole-design tables against the local index: 56.6 and 11.3 CPU s at one thread, 55.8 and 10.8 at 16, peak 297 and 292 MiB, the same checkpoint.
+
 The steps that call the self-check, in `cargo xtask bench corpus synth --variant <id>` (CPU s of the step, host load average 20 to 170):
 
 | Variant | `opt`, one solver | `opt`, restarted | `map`, one solver | `map`, restarted | `check`, one solver | `check`, restarted |
