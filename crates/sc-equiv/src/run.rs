@@ -224,6 +224,8 @@ fn run(
         clock: Clock::start(),
         corrupt,
     };
+    // The files of an earlier run in this directory must not sit next to the new verdict.
+    let _ = std::fs::remove_dir_all(cx.layout.root());
     let mut st = State::default();
     execute(&cx, &mut st);
 
@@ -475,7 +477,14 @@ fn confirmed(
     };
     let text = cx.corrupt.map_or(text.clone(), |f| f(text));
     let result = check_trace(model, &text, claim);
-    if let Err(d) = write_file(path, text.as_bytes()) {
+    // Only a confirmed trace is evidence; an unconfirmed one is kept for the report of the
+    // internal error under another name.
+    let target = if result.is_ok() {
+        path.to_owned()
+    } else {
+        path.with_extension("unconfirmed")
+    };
+    if let Err(d) = write_file(&target, text.as_bytes()) {
         st.internal_errors += 1;
         st.diags.push(d);
     }
@@ -624,9 +633,10 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     let rates = x_rate(&m.cover, job.sim_rounds, SIM_STEPS, job.seed);
 
     if spend(cx, st, size) {
-        proved = prove(cx, st, &m);
+        let (accepted, lemmas) = prove(cx, st, &m);
+        proved = accepted;
         if !proved {
-            different = counterexamples(cx, st, &m);
+            different = counterexamples(cx, st, &m, &lemmas);
         }
         cover = covered(cx, st, &m);
     }
@@ -651,7 +661,7 @@ fn lemma_candidates(job: &FrontendJob, m: &Miter) -> Vec<Candidate> {
 
 /// Steps 3 and 4: the lemmas, and if they prove every bad, the witness and the certificate.
 /// `true` only for an accepted certificate of the full model.
-fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> bool {
+fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
     let t = cx.clock.ms();
     let first = m.first.unwrap_or(Lit::FALSE);
     let cands = lemma_candidates(cx.job, m);
@@ -659,8 +669,13 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> bool {
     st.sat_calls += u64::from(ind.rounds);
     lap(cx, st, "induct", t);
     let bads = m.model.bads().len();
+    let proves = if ind.stopped.is_some() {
+        Vec::new()
+    } else {
+        ind.proves.clone()
+    };
     if ind.stopped.is_some() || bads == 0 || ind.proves.len() != bads {
-        return false;
+        return (false, proves);
     }
 
     let t = cx.clock.ms();
@@ -672,17 +687,17 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> bool {
                 EQV0006,
                 format!("no witness for proved bads: {e:?}"),
             ));
-            return false;
+            return (false, proves);
         }
     };
     if !put_model(st, "witness.aig", &cx.layout.witness(), &w) {
-        return false;
+        return (false, proves);
     }
     let tool = match cx.runner.identify(Tool::Certifaiger) {
         Ok(t) => t,
         Err(d) => {
             st.diags.push(d);
-            return false;
+            return (false, proves);
         }
     };
     st.tools.push(tool);
@@ -699,27 +714,35 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> bool {
     );
     lap(cx, st, "cert", t);
     match res {
-        Ok(_) => true,
+        Ok(_) => (true, proves),
         Err(d) => {
             if is_defect(&d) {
                 st.internal_errors += 1;
             }
             st.diags.push(d);
-            false
+            (false, proves)
         }
     }
 }
 
 /// Step 5: bounded search for the bads, all of which are unproved. Every trace is checked on
 /// `model.aig`. The flags say which bad has a confirmed counterexample.
-fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<bool> {
+fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> Vec<bool> {
     let t = cx.clock.ms();
     let n = m.model.bads().len();
     let mut found = vec![false; n];
     let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
-    let results = covers(&m.model, cx.job.bmc_depth, &cx.search_budget());
+    // Only the bads the lemmas did not prove: one restricted graph, one shared unrolling.
+    let unproved: Vec<u32> = (0..u32::try_from(n).unwrap_or(u32::MAX))
+        .filter(|k| proves.binary_search(k).is_err())
+        .collect();
+    let sub = restrict_bads(&m.model, &unproved);
+    let results = covers(&sub, cx.job.bmc_depth, &cx.search_budget());
     st.sat_calls += 1;
-    for (target, r) in results {
+    for (k, r) in results {
+        let Some(&target) = unproved.get(k as usize) else {
+            continue;
+        };
         if let BmcResult::Trace(trace) = r {
             let claim = Claim::Bad(target);
             if confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target)).is_some() {

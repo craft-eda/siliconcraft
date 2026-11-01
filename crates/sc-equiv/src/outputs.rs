@@ -34,6 +34,12 @@ impl Layout {
         }
     }
 
+    /// The directory `equiv/` of the run.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// `equiv/verdict.json`.
     #[must_use]
     pub fn verdict(&self) -> PathBuf {

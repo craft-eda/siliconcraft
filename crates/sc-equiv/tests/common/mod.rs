@@ -33,6 +33,14 @@ pub const IFX: &str = "sc.word 1\nmodule \"run_ifx\" {\n  %0 = input \"a\" : i1\
     %1 = input \"b\" : i1\n  output \"y\" %0\n}\n";
 pub const VAC: &str = "sc.word 1\nmodule \"run_vac\" {\n  %0 = input \"a\" : i1\n  \
     output \"y\" %0\n}\n";
+pub const FF: &str = "sc.word 1\nmodule \"ff_async\" {\n  %0 = input \"clk_i\" : i1\n  \
+    %1 = input \"rst_ni\" : i1\n  %2 = input \"en_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+    %4 = not %1 : i1\n  %5 = const 0x5 : i4\n  \
+    %6 = reg \"q_o[3:0]\" %0, %3 en %2 rst async %4, %5 : i4\n  output \"q_o\" %6\n}\n";
+pub const FF_FLIPPED: &str = "sc.word 1\nmodule \"ff_async\" {\n  %0 = input \"clk_i\" : i1\n  \
+    %1 = input \"rst_ni\" : i1\n  %2 = input \"en_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+    %4 = not %1 : i1\n  %5 = const 0x4 : i4\n  \
+    %6 = reg \"q_o[3:0]\" %0, %3 en %2 rst async %4, %5 : i4\n  output \"q_o\" %6\n}\n";
 pub const EMPTY: &str = "sc.word 1\nmodule \"read_empty\" {\n}\n";
 
 pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
@@ -82,6 +90,11 @@ pub fn certifaiger_result(name: &str) -> ProcessResult {
 
 /// A runner whose certifaiger answers with the recorded output `name`.
 pub fn runner(dir: &Path, name: &str) -> FakeRunner {
+    runner_with(dir, certifaiger_result(name))
+}
+
+/// A runner whose certifaiger answers with `result`.
+pub fn runner_with(dir: &Path, result: ProcessResult) -> FakeRunner {
     let eq = dir.join("equiv/cert");
     let abs = |p: PathBuf| std::path::absolute(p).unwrap();
     FakeRunner::new()
@@ -96,7 +109,7 @@ pub fn runner(dir: &Path, name: &str) -> FakeRunner {
         .with_run(
             Tool::Certifaiger,
             [abs(eq.join("model.aig")), abs(eq.join("witness.aig"))],
-            certifaiger_result(name),
+            result,
         )
 }
 

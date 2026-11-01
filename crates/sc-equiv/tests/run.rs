@@ -7,9 +7,11 @@ mod common;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use common::{EMPTY, MUX, MUX_SWAPPED, VAC, job, no_runner, runner};
+use common::{EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, VAC, job, no_runner, runner};
 use sc_equiv::aig::read_trace;
-use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0012};
+use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0008, EQV0012};
+use sc_equiv::model::ir::{Edge, Level};
+use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Report, run_frontend, run_frontend_corrupting_traces};
 use sc_equiv::testing::CountingMeter;
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
@@ -143,6 +145,9 @@ fn unconfirmed_trace_is_eqv0007() {
         cut,
     );
     assert!(has(&r, &EQV0007), "{:?}", codes(&r));
+    let cex = d.path().join("equiv/cex");
+    assert!(!cex.join("b0.witness").exists());
+    assert!(cex.join("b0.unconfirmed").exists());
     assert_eq!(r.verdict.status(), RunStatus::InternalError);
     assert!(
         r.verdict
@@ -312,4 +317,112 @@ fn witness_fixture_is_accepted_by_judge() {
             CertOutcome::Accepted
         );
     }
+}
+
+fn clocked(d: &Path, text: &str) -> sc_equiv::run::FrontendJob {
+    let mut j = job(d, "ff_async", text);
+    j.clock = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    j.resets = vec![("rst_ni".to_owned(), Level::Low)];
+    j
+}
+
+#[test]
+fn clocked_register_with_async_reset_is_equivalent() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_frontend(&clocked(d.path(), FF), &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(rn.calls().len(), 1);
+}
+
+#[test]
+fn flipped_reset_value_is_different_with_checked_trace() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = no_runner();
+    let r = run_frontend(&clocked(d.path(), FF_FLIPPED), &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(rn.calls().len(), 0);
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+    let cex = d.path().join("equiv/cex");
+    let found = std::fs::read_dir(cex)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "witness")
+        })
+        .count();
+    assert!(found >= 1);
+}
+
+#[test]
+fn a_reused_run_dir_keeps_no_file_of_the_earlier_run() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_frontend(
+        &job(d.path(), "run_mux", MUX),
+        &runner(d.path(), "accept"),
+        &meter(),
+    );
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    let eq = d.path().join("equiv");
+    assert!(eq.join("cert/witness.aig").exists() && eq.join("cert/checker.log").exists());
+    let r = run_frontend(
+        &job(d.path(), "run_mux", MUX_SWAPPED),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(r.verdict.status(), RunStatus::Different);
+    assert!(!eq.join("cert/witness.aig").exists());
+    assert!(!eq.join("cert/checker.log").exists());
+    assert!(eq.join("cex/b0.witness").exists());
+}
+
+#[test]
+fn unavailable_certifaiger_is_undecided_not_an_internal_error() {
+    let d = tempfile::tempdir().unwrap();
+    // No identity for the tool: `identify` answers EQV0008.
+    let r = run_frontend(&job(d.path(), "run_mux", MUX), &no_runner(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Undecided,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+    assert!(has(&r, &EQV0008), "{:?}", codes(&r));
+}
+
+#[test]
+fn a_stopped_checker_is_undecided_not_an_internal_error() {
+    let d = tempfile::tempdir().unwrap();
+    let mut res = common::certifaiger_result("accept");
+    res.stopped = Some(sc_equiv::runner::StopReason::Time);
+    let r = run_frontend(
+        &job(d.path(), "run_mux", MUX),
+        &common::runner_with(d.path(), res),
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Undecided,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+    assert!(codes(&r).iter().any(|c| c == "EQV0010"), "{:?}", codes(&r));
 }
