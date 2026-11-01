@@ -8,8 +8,8 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use common::{
-    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, UNRESET_READ, UNRESET_READ_UNPAIRED, VAC, VALID_DATA,
-    X_LOAD_5, job, no_runner, runner,
+    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, UNRESET_READ, UNRESET_READ_COMPLEMENT,
+    UNRESET_READ_UNPAIRED, UNRESET_READ_WRONG, VAC, VALID_DATA, X_LOAD_5, job, no_runner, runner,
 };
 use sc_equiv::aig::{Claim, TraceVerdict, check_trace, read_trace};
 use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0008, EQV0012};
@@ -480,11 +480,12 @@ fn clocked_case(d: &Path, case: &str, text: &str) -> sc_equiv::run::FrontendJob 
 }
 
 /// Rule "free start": a register without a reset that the output reads before the first write
-/// starts at its own value on each side. When no impl register pairs with it by name it is
-/// `different` in the first step after the reset phase. The trace holds the free starts and
-/// replays on the written model.
+/// starts at its own value on each side. When no impl register pairs with it by name, a trace
+/// in the first step after the reset phase differs for its gold start, which it holds and
+/// which replays on the written model. Some gold start matches the impl start, so the trace
+/// refutes only its gold start and the bits stay undecided (`EQV0016`).
 #[test]
-fn unpaired_unreset_register_read_before_written_is_different() {
+fn unpaired_unreset_register_trace_refutes_only_its_gold_start() {
     let d = tempfile::tempdir().unwrap();
     let rn = no_runner();
     let r = run_frontend(
@@ -494,31 +495,33 @@ fn unpaired_unreset_register_read_before_written_is_different() {
     );
     assert_eq!(
         r.verdict.status(),
-        RunStatus::Different,
+        RunStatus::Undecided,
         "{:?}",
         r.diagnostics
     );
     assert_eq!(r.verdict.counts().internal_errors, 0);
     assert_eq!(rn.calls().len(), 0);
+    assert_eq!(
+        r.diagnostics
+            .iter()
+            .filter(|x| x.code().as_str() == "EQV0016")
+            .count(),
+        4
+    );
     let eq = d.path().join("equiv");
     let model = std::fs::read(eq.join("cert/model.aig")).unwrap();
-    let mut found = 0;
-    for (i, b) in r.verdict.bits().iter().enumerate() {
-        if b.status != BitStatus::Different {
-            continue;
-        }
-        found += 1;
+    for i in 0..4u32 {
         let t = std::fs::read_to_string(eq.join(format!("cex/b{i}.witness"))).unwrap();
         // Two steps: the reset phase, then the free starts that the trace holds.
         let tr = read_trace(&t).unwrap();
         assert_eq!(tr.steps.len(), 2, "{t}");
-        let claim = Claim::Bad(u32::try_from(i).unwrap());
         assert_eq!(
-            check_trace(&model, &t, claim).unwrap(),
+            check_trace(&model, &t, Claim::Bad(i)).unwrap(),
             TraceVerdict::Confirmed { step: 1 }
         );
+        let confirm = std::fs::read_to_string(eq.join(format!("cex/b{i}.confirm"))).unwrap();
+        assert!(confirm.contains("refuted, not the claim"), "{confirm}");
     }
-    assert_eq!(found, 4, "every bit can differ");
 }
 
 /// Rule "free start": a data register without a reset that is written before a valid bit with
@@ -651,4 +654,69 @@ fn paired_unreset_register_is_equivalent() {
         "{:?}",
         r.stats.counts
     );
+}
+
+/// Rule "paired start", the refutation of the claim: the impl matches gold only when gold
+/// starts at the complement of the paired impl start. The trace of the paired miter refutes
+/// the pairing, not the claim, so the bits stay undecided with `EQV0016`, and the check is
+/// written next to each trace.
+#[test]
+fn a_trace_that_only_refutes_the_pairing_is_undecided() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_unreset_read", UNRESET_READ_COMPLEMENT),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Undecided,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(
+        r.verdict
+            .bits()
+            .iter()
+            .all(|b| b.status == BitStatus::Undecided)
+    );
+    let notes: Vec<_> = r
+        .diagnostics
+        .iter()
+        .filter(|x| x.code().as_str() == "EQV0016")
+        .collect();
+    assert_eq!(notes.len(), 4, "{:?}", r.diagnostics);
+    assert!(
+        notes[0]
+            .message
+            .contains("the trace differs only for its gold start; another gold start matches"),
+        "{}",
+        notes[0].message
+    );
+    let confirm = std::fs::read_to_string(d.path().join("equiv/cex/b0.confirm")).unwrap();
+    assert!(
+        confirm.contains("the gold start of the trace is refuted, not the claim"),
+        "{confirm}"
+    );
+}
+
+/// A difference after a load holds for every gold start: the check confirms it and the bits
+/// are `different`.
+#[test]
+fn a_difference_for_every_gold_start_stays_different() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_unreset_read", UNRESET_READ_WRONG),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(!r.diagnostics.iter().any(|x| x.code().as_str() == "EQV0016"));
+    let confirm = std::fs::read_to_string(d.path().join("equiv/cex/b0.confirm")).unwrap();
+    assert!(confirm.contains("the difference is confirmed"), "{confirm}");
 }

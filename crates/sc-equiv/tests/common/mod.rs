@@ -49,6 +49,18 @@ pub const UNRESET_READ_UNPAIRED: &str = "sc.word 1\nmodule \"run_unreset_read\" 
     %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
     %3 = input \"d_i\" : i4\n  %4 = reg \"other_q[3:0]\" %0, %3 en %2 : i4\n  \
     output \"q_o\" %4\n}\n";
+/// `UNRESET_READ` that stores the complement and reads it back: the outputs agree after a
+/// load, and before it only when gold starts at the complement of the paired impl start.
+pub const UNRESET_READ_COMPLEMENT: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = not %3 : i4\n  %5 = reg \"q_o[3:0]\" %0, %4 en %2 : i4\n  \
+    %6 = not %5 : i4\n  output \"q_o\" %6\n}\n";
+/// `UNRESET_READ` that loads the complement of the data: after a load it differs whatever
+/// the gold start.
+pub const UNRESET_READ_WRONG: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = not %3 : i4\n  %5 = reg \"q_o[3:0]\" %0, %4 en %2 : i4\n  \
+    output \"q_o\" %5\n}\n";
 pub const VALID_DATA: &str = "sc.word 1\nmodule \"run_valid_data\" {\n  \
     %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
     %3 = input \"d_i\" : i4\n  %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  \

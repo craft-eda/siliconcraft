@@ -32,6 +32,8 @@ pub const EQV0013: Code = Code::error("EQV0013");
 pub const EQV0014: Code = Code::error("EQV0014");
 /// A tool was stopped because the run was cancelled.
 pub const EQV0015: Code = Code::warning("EQV0015");
+/// A trace refutes its gold start, not the claim.
+pub const EQV0016: Code = Code::note("EQV0016");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -147,6 +149,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A tool was stopped because the run was cancelled. Its result is not \
                       used and the outcome of the run may be undecided. Severity: warning.",
     },
+    CodeInfo {
+        code: EQV0016,
+        summary: "only the gold start of a trace refuted",
+        explanation: "A trace differs, but with the impl start and the inputs of the trace \
+                      some gold start keeps every compared bit equal over its steps. The \
+                      trace refutes its own gold start (a paired or a free one), not the claim \
+                      that some gold start matches, so the bit stays undecided. The message \
+                      names the bit. A register pair by name that does not hold, or a gold \
+                      register that no name pairs, is the usual cause. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -175,7 +187,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 15);
+        assert_eq!(seen.len(), 16);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -192,6 +204,7 @@ mod tests {
             (EQV0013, Severity::Error),
             (EQV0014, Severity::Error),
             (EQV0015, Severity::Warning),
+            (EQV0016, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

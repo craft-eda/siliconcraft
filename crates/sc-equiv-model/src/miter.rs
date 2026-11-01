@@ -142,6 +142,9 @@ pub struct Miter {
     pub rails: RailMap,
     /// The register bit behind each value latch (by its positive literal), by side.
     pub reg_bits: BTreeMap<Lit, (Side, RegBitRef)>,
+    /// The shared start input of each paired impl bit (rule "paired start"); empty without
+    /// start pairs.
+    pub start_inputs: BTreeMap<RegBitRef, Lit>,
 }
 
 fn diags_cap(mut v: Vec<Diagnostic>, code_more: &str) -> Vec<Diagnostic> {
@@ -574,6 +577,11 @@ pub fn build(
     let ie = one_clock_shared(imp, &inn, Encoding::Two, rules, &mut b, &mut shared)
         .map_err(tagged("impl"))?;
     check_starts_used(&shared, pairs, imp_starts.len(), "impl")?;
+    let start_inputs = shared
+        .start_inputs()
+        .iter()
+        .map(|(&(reg, bit), &l)| (RegBitRef { reg, bit }, l))
+        .collect();
     let mut reg_bits = BTreeMap::new();
     for (side, e) in [(Side::Gold, &ge), (Side::Impl, &ie)] {
         for (ri, bits) in e.regs.iter().enumerate() {
@@ -667,6 +675,7 @@ pub fn build(
         names,
         rails,
         reg_bits,
+        start_inputs,
     })
 }
 

@@ -41,7 +41,9 @@ use std::time::Duration;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_aig::aig::Node;
-use sc_equiv_aig::{Aig, Form, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace};
+use sc_equiv_aig::{
+    Aig, Form, Init, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace,
+};
 use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{Miter, MiterSpec, StartPair, build};
@@ -49,7 +51,7 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
 use sc_equiv_search::SearchBudget;
-use sc_equiv_search::bmc::{BmcResult, covers};
+use sc_equiv_search::bmc::{BmcResult, bmc, covers};
 use sc_equiv_search::induct::{Induction, StepCheck, induct_staged, induct_with};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
@@ -60,7 +62,7 @@ use sc_equiv_search::xrate::x_rate;
 
 use crate::budget::{Budget, Meter};
 use crate::cert::check;
-use crate::codes::{EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015};
+use crate::codes::{EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015, EQV0016};
 use crate::outputs::{Layout, write_file};
 use crate::runner::{Limits, Runner, Tool, ToolIdentity};
 use crate::verdict::{
@@ -991,7 +993,12 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         let (accepted, lemmas) = prove(cx, st, &m);
         proved = accepted;
         if !proved {
-            different = counterexamples(cx, st, &m, &lemmas);
+            let unpaired = MiterSpec {
+                start_pairs: Vec::new(),
+                ..spec.clone()
+            };
+            let models = (&gold, &imp, &unpaired);
+            different = counterexamples(cx, st, &m, &lemmas, models);
         }
         cover = covered(cx, st, &m);
     }
@@ -1319,7 +1326,17 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> (bool, Vec<u32>) {
 
 /// Step 5: bounded search for the bads, all of which are unproved. Every trace is checked on
 /// `model.aig`. The flags say which bad has a confirmed counterexample.
-fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> Vec<bool> {
+/// The two models and the spec of the miter without start pairs, for the confirmation of a
+/// trace found with start pairs.
+type Unpaired<'a> = (&'a Model, &'a Model, &'a MiterSpec);
+
+fn counterexamples(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    m: &Miter,
+    proves: &[u32],
+    unpaired: Unpaired<'_>,
+) -> Vec<bool> {
     (cx.begin)("bmc");
     let t = cx.clock.ms();
     let n = m.model.bads().len();
@@ -1332,6 +1349,7 @@ fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> V
     let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
     let budget = cx.search_budget(st, "bmc", BMC_SHARE);
     let results = covers(&sub.aig, cx.p.bmc_depth, &budget);
+    let m0: std::cell::OnceCell<Option<Miter>> = std::cell::OnceCell::new();
     st.sat_calls += 1;
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {
@@ -1340,7 +1358,9 @@ fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> V
         if let BmcResult::Trace(trace) = r {
             let trace = sub.trace_back(&trace);
             let claim = Claim::Bad(target);
-            if confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target)).is_some() {
+            if confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target)).is_some()
+                && claim_refuted(cx, st, m, (&m0, unpaired), &trace, target, &budget)
+            {
                 found[target as usize] = true;
                 write_waveform(
                     st,
@@ -1355,6 +1375,174 @@ fn counterexamples(cx: &Ctx<'_>, st: &mut State, m: &Miter, proves: &[u32]) -> V
     }
     lap(cx, st, "bmc", t);
     found
+}
+
+/// Rule "paired start", the refutation of the claim: a trace fixes one gold start, so it
+/// counts as `different` only when no gold start matches. The check fixes
+/// the impl starts and the inputs of the trace, leaves every free gold start free, and asks
+/// whether some gold start keeps every compared bit equal (no bad of the miter without pairs)
+/// in every step of the trace. UNSAT confirms the difference; SAT refutes only the pairing
+/// (`EQV0016`) and the bit stays undecided; a check that cannot run or stops leaves it
+/// undecided. The result is written next to the trace. A miter without a free gold start
+/// needs no check.
+fn claim_refuted(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    m: &Miter,
+    (m0, unpaired): (&std::cell::OnceCell<Option<Miter>>, Unpaired<'_>),
+    trace: &Trace,
+    target: u32,
+    budget: &SearchBudget,
+) -> bool {
+    let gold_free = m.model.latches().iter().any(|l| {
+        l.init == Init::Free
+            && matches!(
+                m.reg_bits.get(&Lit::new(l.var, false)),
+                Some((Side::Gold, _))
+            )
+    });
+    if !gold_free && m.start_inputs.is_empty() {
+        return true;
+    }
+    let m0 = if m.start_inputs.is_empty() {
+        m
+    } else {
+        let (gold, imp, spec) = unpaired;
+        let built = m0.get_or_init(|| build(gold, imp, spec, &cx.rules).ok());
+        let Some(built) = built.as_ref() else {
+            return false;
+        };
+        built
+    };
+    let Some(query) = gold_start_query(m, m0, trace) else {
+        return false;
+    };
+    let r = bmc(&query, 0, 0, budget);
+    st.sat_calls += 1;
+    let steps = trace.steps.len();
+    let (refuted, text) = match r {
+        BmcResult::NoneUpTo(_) => (
+            Some(true),
+            format!(
+                "no gold start matches the impl start of the trace over its {steps} steps: \
+                 the difference is confirmed\n"
+            ),
+        ),
+        BmcResult::Trace(_) => (
+            Some(false),
+            format!(
+                "a gold start matches the impl start of the trace over its {steps} steps: \
+                 the gold start of the trace is refuted, not the claim\n"
+            ),
+        ),
+        BmcResult::Stopped(s) => (None, format!("the gold start check stopped: {s:?}\n")),
+    };
+    let path = cx.layout.cex(target).with_extension("confirm");
+    if let Err(d) = write_file(&path, text.as_bytes()) {
+        st.diags.push(d);
+    }
+    if refuted == Some(false) {
+        let bit = m
+            .outputs
+            .get(target as usize)
+            .map_or_else(String::new, |o| o.bit.clone());
+        st.diags.push(Diagnostic::new(
+            EQV0016,
+            format!(
+                "`{bit}`: the trace differs only for its gold start; another gold start \
+                 matches over its {steps} steps, so the bit stays undecided"
+            ),
+        ));
+    }
+    refuted == Some(true)
+}
+
+/// The combinational graph of the gold start check of [`claim_refuted`]: the miter without
+/// pairs `m0` unrolled over the steps of `trace` (a trace of the paired miter `m`), with the
+/// inputs and the impl starts of the trace as constants and a fresh input for each free gold
+/// start. Its one bad says that no bad of `m0` holds in any step. `None` when the inputs or the
+/// latches of the two miters do not line up.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "m, b, n, k, l, v: the miter, the builder and indices of one unrolling"
+)]
+fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace) -> Option<Aig> {
+    let start_vars: std::collections::BTreeSet<u32> =
+        m.start_inputs.values().map(|l| l.var()).collect();
+    // The inputs of `m` without the start inputs are the inputs of `m0`, in order.
+    let m_inputs: Vec<(usize, &str)> = m
+        .model
+        .inputs()
+        .enumerate()
+        .filter(|(_, (_, v))| !start_vars.contains(v))
+        .map(|(k, (n, _))| (k, n))
+        .collect();
+    let plain_inputs: Vec<&str> = m0.model.inputs().map(|(n, _)| n).collect();
+    if m_inputs.len() != plain_inputs.len()
+        || m_inputs.iter().zip(&plain_inputs).any(|((_, a), b)| a != b)
+        || m.model.latches().len() != m0.model.latches().len()
+    {
+        return None;
+    }
+    let input_index: std::collections::BTreeMap<u32, usize> = m
+        .model
+        .inputs()
+        .enumerate()
+        .map(|(k, (_, v))| (v, k))
+        .collect();
+    let mut b = Aig::builder();
+    let n = m0.model.num_vars() as usize + 1;
+    let konst = |v: bool| if v { Lit::TRUE } else { Lit::FALSE };
+    // Step 0 latch values.
+    let mut state: Vec<Lit> = Vec::with_capacity(m0.model.latches().len());
+    for (k, l) in m0.model.latches().iter().enumerate() {
+        let pos = Lit::new(l.var, false);
+        let v = match (l.init, m0.reg_bits.get(&pos)) {
+            (Init::Zero, _) => Lit::FALSE,
+            (Init::One, _) => Lit::TRUE,
+            (Init::Free, Some((Side::Gold, _))) => b.input(format!("gold_start{k}")),
+            (Init::Free, Some((Side::Impl, r))) => match m.start_inputs.get(r) {
+                Some(s) => {
+                    let i = *input_index.get(&s.var())?;
+                    konst(*trace.steps.first()?.get(i)?)
+                }
+                None => konst(*trace.init.get(k)?),
+            },
+            (Init::Free, None) => konst(*trace.init.get(k)?),
+        };
+        state.push(v);
+    }
+    let mut all_equal = Lit::TRUE;
+    for step in &trace.steps {
+        let mut map = vec![Lit::FALSE; n];
+        for (j, (_, var)) in m0.model.inputs().enumerate() {
+            let (k, _) = m_inputs[j];
+            map[var as usize] = konst(*step.get(k)?);
+        }
+        for (l, v) in m0.model.latches().iter().zip(&state) {
+            map[l.var as usize] = *v;
+        }
+        let get = |map: &[Lit], l: Lit| {
+            let m = map[l.var() as usize];
+            if l.is_negated() { !m } else { m }
+        };
+        for (var, x, y) in m0.model.ands() {
+            let (x, y) = (get(&map, x), get(&map, y));
+            map[var as usize] = b.and(x, y);
+        }
+        for (_, bad) in m0.model.bads() {
+            let bad = get(&map, *bad);
+            all_equal = b.and(all_equal, !bad);
+        }
+        state = m0
+            .model
+            .latches()
+            .iter()
+            .map(|l| get(&map, l.next))
+            .collect();
+    }
+    b.bad("all_equal", all_equal);
+    b.finish().ok()
 }
 
 /// Step 6: a checked trace for each cover target, or a proof that it is unreachable.

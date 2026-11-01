@@ -1151,6 +1151,12 @@ impl Shared {
         self.starts.used = 0;
     }
 
+    /// The shared start input of each paired impl bit, by (register, bit) of impl.
+    #[must_use]
+    pub fn start_inputs(&self) -> &BTreeMap<(u32, u32), Lit> {
+        &self.starts.inputs
+    }
+
     /// How many paired bits of the side set by [`Shared::set_starts`] the last encoding met.
     #[must_use]
     pub fn starts_used(&self) -> usize {
