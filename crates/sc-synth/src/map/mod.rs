@@ -22,8 +22,8 @@ pub use cuts::{
 pub use import::{check_netlist, check_netlist_with, import};
 pub use netlist::{NetlistStats, reg_name, write};
 pub use seq::{
-    BuildCounts, DFF_NODES, GATE_NODES, PinBind, SeqBinding, SeqMap, carriers, map_seq,
-    map_seq_cuts, map_seq_priced, map_seq_within,
+    BuildCounts, DFF_NODES, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap, SeqPending, carriers,
+    map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,
 };
 
 use crate::matchlib::MatchLib;
@@ -63,15 +63,17 @@ pub struct Mapped {
 
 /// Maps every module of `ir` and writes the netlist into `txn`, in one pass.
 ///
-/// First, for each module in ID order, [`map_seq_priced`] on a working copy (the logic a cell
-/// lacks becomes new nodes of the copy; the priority cuts that price the registers are
-/// enumerated there). Then, for all modules at once and without editing the copy, the priority
+/// First, for each module in ID order, [`map_seq_build`] on a working copy (the logic a cell
+/// lacks becomes new nodes of the copy). Then the priority cuts that price the flop builds,
+/// for all modules with flops at once ([`SeqPending::price`]; a module without flops has
+/// none), and the builds that lose are removed in ID order ([`SeqPending::finish`]). Then, for
+/// all modules at once and without editing the copy, the priority
 /// cuts, the literals that [`netlist::demands`] lists and their cover. Then [`write()`] writes
 /// all modules. The node budget that `map_seq_within` reserves is the budget of the whole pass:
 /// the cover and the writer add no node. `ir` is not changed; the transaction is left as it is
 /// on error and the caller drops it.
 ///
-/// The second step is parallel over the modules (`sc_kernel::try_map`), and its result does
+/// The pricing and the cover are parallel over the modules (`sc_kernel::try_map`), and its result does
 /// not depend on the thread count: covers, notes and bindings are merged in module order, and
 /// an error is the one the serial order would raise first (the lowest module, its sequential
 /// mapping before its cover).
@@ -84,7 +86,7 @@ pub struct Mapped {
 /// largest module times about 500 bytes.
 ///
 /// # Errors
-/// The errors of [`map_seq_priced`], [`cover_demands`], [`netlist::demands`] and [`write()`].
+/// The errors of [`map_seq_build`], [`cover_demands`], [`netlist::demands`] and [`write()`].
 pub fn map_design(
     ir: &BitIr,
     lib: &MatchLib,
@@ -114,28 +116,7 @@ pub fn map_design_with(
     let modules = ir.modules();
     let steps = 2 * u64::try_from(modules.len()).unwrap_or(u64::MAX / 2);
     progress(0, steps);
-    // The sequential mapping edits `work`, so it runs for every module first, in ID order. The
-    // first error ends it; the covers of the modules before that one still run, as the serial
-    // order would have raised their errors first.
-    let mut maps: Vec<SeqMap> = Vec::with_capacity(modules.len());
-    let mut early: Option<Vec<Diagnostic>> = None;
-    for (i, &m) in modules.iter().enumerate() {
-        match map_seq_priced(
-            &mut work,
-            m,
-            lib,
-            opts.node_limit,
-            opts.cut_size,
-            opts.priority_cuts,
-        ) {
-            Ok(map) => maps.push(map),
-            Err(e) => {
-                early = Some(e);
-                break;
-            }
-        }
-        progress(i as u64 + 1, steps);
-    }
+    let (maps, early) = map_seq_windows(&mut work, &modules, lib, *opts, progress, steps)?;
     let listed = nodes_by_module(&work, &modules[..maps.len()]);
     // Cuts, demands and cover only read `work`. One task per module; the pool runs at most one
     // task per thread, so the cut sets and cover tables of a module live only while it runs.
@@ -177,6 +158,99 @@ pub fn map_design_with(
         notes,
         builds: merged.builds,
     })
+}
+
+/// The sequential maps of the modules done, and the error that ended the pass, if any.
+type Windowed = (Vec<SeqMap>, Option<Vec<Diagnostic>>);
+
+/// The builds edit `work`, so they run serially in ID order. The flop builds are priced in
+/// windows of `threads` modules: build the window, price it in parallel (read-only, none for
+/// a module without flops), remove the builds that lose in ID order, drop the window, take
+/// the next. A module's cuts do not depend on the nodes of another module, and rows are never
+/// reused, so this gives the result of mapping the modules one after the other. The first
+/// error ends the pass; the covers of the modules before that one still run, as the serial
+/// order would have raised their errors first.
+///
+/// Memory: a window holds the pending builds of at most `threads` modules, and each task its
+/// cut sets, so the peak of this step is the threads times the largest module (the bound of
+/// the cover below), not the sum over the design.
+fn map_seq_windows(
+    work: &mut BitIr,
+    modules: &[BModuleId],
+    lib: &MatchLib,
+    opts: MapOpts,
+    progress: &(dyn Fn(u64, u64) + Sync),
+    steps: u64,
+) -> Result<Windowed, Vec<Diagnostic>> {
+    let window = sc_kernel::threads();
+    let first_nodes = nodes_by_module(work, modules);
+    let mut maps: Vec<SeqMap> = Vec::with_capacity(modules.len());
+    let mut early: Option<Vec<Diagnostic>> = None;
+    let mut start = 0;
+    while start < modules.len() && early.is_none() {
+        let end = (start + window).min(modules.len());
+        // Each pending module with its nodes: the ones it had before and those the build made.
+        let mut pending: Vec<(SeqPending, Vec<NodeId>)> = Vec::with_capacity(end - start);
+        for i in start..end {
+            let before = work.node_count();
+            match map_seq_build(work, modules[i], lib, opts.node_limit) {
+                Ok(p) => {
+                    // All nodes the build made belong to the module and are alive.
+                    let mut nodes = first_nodes[i].clone();
+                    nodes.extend((before..work.node_count()).map(NodeId::new));
+                    debug_assert_eq!(nodes, work.nodes_of(modules[i]));
+                    pending.push((p, nodes));
+                }
+                Err(e) => {
+                    early = Some(e);
+                    break;
+                }
+            }
+            progress(i as u64 + 1, steps);
+        }
+        let priced: Vec<Priced> = {
+            let work_ref: &BitIr = work;
+            let items: Vec<(BModuleId, &SeqPending, &[NodeId])> = pending
+                .iter()
+                .enumerate()
+                .filter(|(_, (p, _))| p.has_registers())
+                .map(|(k, (p, n))| (modules[start + k], p, n.as_slice()))
+                .collect();
+            let mut done = try_map(&items, |_, &(m, p, nodes)| {
+                Ok::<_, Diagnostic>(p.price(
+                    work_ref,
+                    m,
+                    lib,
+                    nodes,
+                    opts.cut_size,
+                    opts.priority_cuts,
+                ))
+            })
+            .map_err(|d| vec![d])?
+            .into_iter();
+            pending
+                .iter()
+                .map(|(p, _)| {
+                    if p.has_registers() {
+                        done.next().unwrap_or_default()
+                    } else {
+                        Priced::default()
+                    }
+                })
+                .collect()
+        };
+        for ((p, _), priced) in pending.into_iter().zip(priced) {
+            match p.finish(work, priced) {
+                Ok(map) => maps.push(map),
+                Err(e) => {
+                    early = Some(e);
+                    break;
+                }
+            }
+        }
+        start = end;
+    }
+    Ok((maps, early))
 }
 
 /// The nodes of each of `modules` (ascending), listed in one pass over the design.

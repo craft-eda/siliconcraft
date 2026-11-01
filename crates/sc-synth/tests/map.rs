@@ -24,7 +24,7 @@ use sc_synth::codes::{
 };
 use sc_synth::{
     Cover, DontUse, MapOpts, MatchLib, NetlistStats, SeqMap, cover_demands, enumerate_priced,
-    map_design, map_seq, reg_name, write,
+    map_design, map_seq, map_seq_build, map_seq_priced, reg_name, write,
 };
 
 mod common;
@@ -714,6 +714,34 @@ fn map_is_deterministic() {
         }
         let (db, _) = mapped(&ir);
         assert_eq!(verilog_of(&db.snapshot().design), first.0);
+    }
+}
+
+/// A module without registers has no builds to price, so no cuts are enumerated for it; the
+/// other modules are priced after all are built, and the result is the one of the one-module
+/// pass `map_seq_priced`, module by module.
+#[test]
+fn only_modules_with_registers_are_priced_and_the_result_is_the_serial_one() {
+    let ir = design();
+    let mut split = ir.clone();
+    let mut serial = ir.clone();
+    let mut pending = Vec::new();
+    for m in ir.modules() {
+        pending.push(map_seq_build(&mut split, m, match_lib(), 1 << 24).unwrap());
+    }
+    let with: Vec<bool> = pending
+        .iter()
+        .map(sc_synth::SeqPending::has_registers)
+        .collect();
+    assert_eq!(with, [false, true], "leaf has no register, top has");
+    let mut maps = Vec::new();
+    for (m, p) in ir.modules().into_iter().zip(pending) {
+        let priced = p.price(&split, m, match_lib(), &split.nodes_of(m), 6, 8);
+        maps.push(p.finish(&mut split, priced).unwrap());
+    }
+    for (m, map) in ir.modules().into_iter().zip(&maps) {
+        let one = map_seq_priced(&mut serial, m, match_lib(), 1 << 24, 6, 8).unwrap();
+        assert_eq!(&one, map);
     }
 }
 

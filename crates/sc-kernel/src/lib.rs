@@ -53,7 +53,7 @@ pub use ctx::{Ctx, Env};
 pub use fixed::{FixedAccum, FixedScale, fixed_add, round_dbu};
 pub use job::{Job, Progress, guard};
 pub use map::try_map;
-pub use pool::{determinism_check, pool, run_at};
+pub use pool::{determinism_check, pool, run_at, threads};
 pub use reduce::{GRAIN, tree_reduce};
 pub use rng::{Rng, philox4x32_10};
 pub use sc_api::event::TaskKey;

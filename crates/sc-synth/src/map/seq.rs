@@ -43,7 +43,7 @@ use sc_check::comb_cut;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
 
-use super::cuts::{CutMatcher, Cuts, enumerate_priced};
+use super::cuts::{CutMatcher, Cuts, enumerate_priced, enumerate_priced_nodes};
 use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
 use crate::matchlib::{MatchLib, SeqCell};
 
@@ -1071,9 +1071,11 @@ pub fn map_seq_cuts(
 /// own, and the caller enumerates the cuts of the result (`enumerate_priced_nodes`, which can
 /// run for many modules at once, as the module is not edited after this).
 ///
+/// This is [`map_seq_build`], [`SeqPending::price`] and [`SeqPending::finish`] in a row; a caller
+/// that maps many modules runs the middle step for all of them at once.
+///
 /// # Errors
 /// As [`map_seq_within`].
-#[allow(clippy::too_many_lines, reason = "the phases of the pass in order")]
 pub fn map_seq_priced(
     ir: &mut BitIr,
     m: BModuleId,
@@ -1082,6 +1084,142 @@ pub fn map_seq_priced(
     cut_size: u8,
     keep: u16,
 ) -> Result<SeqMap, Vec<Diagnostic>> {
+    let pending = map_seq_build(ir, m, lib, limit)?;
+    let priced = if pending.has_registers() {
+        pending.price(ir, m, lib, &ir.nodes_of(m), cut_size, keep)
+    } else {
+        Priced::default()
+    };
+    pending.finish(ir, priced)
+}
+
+/// A module whose sequential elements are bound or built, before the builds of its flops are
+/// priced and the builds that lose are removed.
+#[derive(Debug)]
+pub struct SeqPending {
+    shapes: Shapes,
+    map: SeqMap,
+    module: String,
+    made: BTreeMap<(Option<DpRegionId>, Lit, Lit), Lit>,
+    regs: Vec<(SeqId, Vec<Build>)>,
+    level_ps: f64,
+}
+
+/// The choice of a build for every flop of a module, from [`SeqPending::price`].
+#[derive(Debug, Default)]
+pub struct Priced {
+    bindings: Vec<SeqBinding>,
+    builds: BuildCounts,
+}
+
+impl SeqPending {
+    /// Whether any flop has builds to choose from. Without one, [`SeqPending::price`] has
+    /// nothing to do and the cuts need not be enumerated.
+    #[must_use]
+    pub fn has_registers(&self) -> bool {
+        !self.regs.is_empty()
+    }
+
+    /// Chooses the build of every flop on the priority cuts of `m` (`nodes` are its nodes,
+    /// ascending: `ir.nodes_of(m)`). Reads `ir` only, so many modules can be priced at once once
+    /// all are built; the nodes of another module do not change the cuts of `m`.
+    #[must_use]
+    pub fn price(
+        &self,
+        ir: &BitIr,
+        m: BModuleId,
+        lib: &MatchLib,
+        nodes: &[NodeId],
+        cut_size: u8,
+        keep: u16,
+    ) -> Priced {
+        let mut out = Priced::default();
+        if self.regs.is_empty() {
+            return out;
+        }
+        let cuts = enumerate_priced_nodes(ir, m, nodes, cut_size, keep, lib);
+        let mut uses: BTreeMap<NodeId, u32> = BTreeMap::new();
+        for (_, builds) in &self.regs {
+            let nodes: BTreeSet<NodeId> = builds
+                .iter()
+                .flat_map(|b| b.logic.iter().map(|(l, _)| l.node()))
+                .collect();
+            for n in nodes {
+                *uses.entry(n).or_insert(0) += 1;
+            }
+        }
+        let mut pricer = Pricer {
+            lib,
+            cuts: &cuts,
+            matcher: CutMatcher::new(),
+            depth: depths(&cuts),
+            level_ps: self.level_ps,
+            uses,
+        };
+        // The longest path of the module: no register build may lengthen it for area.
+        let crit = comb_cut(ir, m)
+            .outputs
+            .iter()
+            .map(|(_, l)| pricer.arrival(*l))
+            .fold(0.0, f64::max);
+        for (seq, builds) in &self.regs {
+            let (chosen, by_delay) = choose(builds, &self.shapes, &mut pricer, crit);
+            let b = &builds[chosen];
+            let s = &self.shapes.flops[b.shape];
+            let c = &mut out.builds;
+            c.enable_pin += u32::from(b.enable_pin);
+            c.enable_data += u32::from(b.enable_data);
+            c.sync_pin += u32::from(b.sync_pin);
+            c.sync_data += u32::from(b.sync_data);
+            c.by_delay += u32::from(by_delay);
+            out.bindings.push(SeqBinding {
+                seq: *seq,
+                cell: s.cell,
+                area: s.area,
+                pins: b.pins.clone(),
+                q: s.q,
+            });
+        }
+        out
+    }
+
+    /// Adds the chosen bindings, removes the logic of the builds that lost and returns the map.
+    ///
+    /// # Errors
+    /// The error of removing nodes from `ir`.
+    pub fn finish(mut self, ir: &mut BitIr, priced: Priced) -> Result<SeqMap, Vec<Diagnostic>> {
+        let mut map = std::mem::take(&mut self.map);
+        map.builds = priced.builds;
+        map.bindings.extend(priced.bindings);
+        drop_losers(ir, &self.made, &map.bindings).map_err(|d| vec![d])?;
+        if !map.builds.is_empty() {
+            let c = map.builds;
+            let module = &self.module;
+            map.notes.push(Diagnostic::new(
+                SYN0409,
+                format!(
+                    "module {module}: flop bits with the enable on a pin {}, in the data {}; with the synchronous control on a pin {}, in the data {}; {} chosen by the delay of the data path, the others by area",
+                    c.enable_pin, c.enable_data, c.sync_pin, c.sync_data, c.by_delay
+                ),
+            ));
+        }
+        map.bindings.sort_by_key(|b| b.seq.raw());
+        Ok(map)
+    }
+}
+
+/// Plans and edits the sequential elements of `m`: binds latches and clock gates, and builds
+/// every candidate of every flop (the logic a cell lacks becomes new nodes of `ir`). Which
+/// build a flop gets is [`SeqPending::price`]; the builds that lose go in [`SeqPending::finish`].
+///
+/// # Errors
+/// As [`map_seq_within`].
+pub fn map_seq_build(
+    ir: &mut BitIr,
+    m: BModuleId,
+    lib: &MatchLib,
+    limit: u32,
+) -> Result<SeqPending, Vec<Diagnostic>> {
     let shapes = Shapes {
         flops: lib.flops().iter().filter_map(flop_shape).collect(),
         latches: lib.latches().iter().filter_map(latch_shape).collect(),
@@ -1132,62 +1270,14 @@ pub fn map_seq_priced(
             map.bindings.push(binding);
         }
     }
-    let cuts = enumerate_priced(ir, m, cut_size, keep, lib);
-    let mut uses: BTreeMap<NodeId, u32> = BTreeMap::new();
-    for (_, builds) in &regs {
-        let nodes: BTreeSet<NodeId> = builds
-            .iter()
-            .flat_map(|b| b.logic.iter().map(|(l, _)| l.node()))
-            .collect();
-        for n in nodes {
-            *uses.entry(n).or_insert(0) += 1;
-        }
-    }
-    let mut pricer = Pricer {
-        lib,
-        cuts: &cuts,
-        matcher: CutMatcher::new(),
-        depth: depths(&cuts),
+    Ok(SeqPending {
+        shapes,
+        map,
+        module,
+        made,
+        regs,
         level_ps: dl.level_ps,
-        uses,
-    };
-    // The longest path of the module: no register build may lengthen it for area.
-    let crit = comb_cut(ir, m)
-        .outputs
-        .iter()
-        .map(|(_, l)| pricer.arrival(*l))
-        .fold(0.0, f64::max);
-    for (seq, builds) in regs {
-        let (chosen, by_delay) = choose(&builds, &shapes, &mut pricer, crit);
-        let b = &builds[chosen];
-        let s = &shapes.flops[b.shape];
-        let c = &mut map.builds;
-        c.enable_pin += u32::from(b.enable_pin);
-        c.enable_data += u32::from(b.enable_data);
-        c.sync_pin += u32::from(b.sync_pin);
-        c.sync_data += u32::from(b.sync_data);
-        c.by_delay += u32::from(by_delay);
-        map.bindings.push(SeqBinding {
-            seq,
-            cell: s.cell,
-            area: s.area,
-            pins: b.pins.clone(),
-            q: s.q,
-        });
-    }
-    drop_losers(ir, &made, &map.bindings).map_err(|d| vec![d])?;
-    if !map.builds.is_empty() {
-        let c = map.builds;
-        map.notes.push(Diagnostic::new(
-            SYN0409,
-            format!(
-                "module {module}: flop bits with the enable on a pin {}, in the data {}; with the synchronous control on a pin {}, in the data {}; {} chosen by the delay of the data path, the others by area",
-                c.enable_pin, c.enable_data, c.sync_pin, c.sync_data, c.by_delay
-            ),
-        ));
-    }
-    map.bindings.sort_by_key(|b| b.seq.raw());
-    Ok(map)
+    })
 }
 
 /// Removes the logic of the builds that lost: every node the builder made that no pin of a
@@ -1296,6 +1386,7 @@ fn reserve(count: u32, plans: &[(SeqId, Plan)], limit: u32) -> Result<(), Diagno
 }
 
 /// The shapes of the usable cells and the prices that choose among them.
+#[derive(Debug)]
 struct Shapes {
     flops: Vec<FlopShape>,
     latches: Vec<LatchShape>,
