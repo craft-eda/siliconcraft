@@ -13,6 +13,7 @@ use sc_api::knob::{KnobDef, KnobValue, KnobValues, Knobs};
 use sc_equiv::budget::Budget;
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
+use sc_equiv::run::Engine;
 
 use crate::codes::{EQUIV_CLOCK_BAD, EQUIV_CLOCK_MISSING, EQUIV_KNOB_DEFAULT};
 
@@ -54,6 +55,11 @@ sc_api::knobs! {
         /// The steps of the reset phase: the resets are held active in them and the outputs
         /// are compared after them. 0 forces no reset and compares from the first step.
         reset_steps: i64 = 1, range(0, 100_000), proposed, experimental, semantic;
+        /// The engine of the proof: `induct` (our induction on candidate lemmas), `ric3` (the
+        /// pinned rIC3 on the whole model) or `both` (our induction on the register pairs, then
+        /// rIC3). Every engine is untrusted: certifaiger decides a proof, the trace check a
+        /// difference.
+        engine: String = "induct", one_of("induct", "ric3", "both"), proposed, experimental, semantic;
     }
 }
 
@@ -78,6 +84,8 @@ pub struct Settings {
     pub unroll_cap: u32,
     /// The steps of the reset phase.
     pub reset_steps: u32,
+    /// The engine of the proof.
+    pub engine: Engine,
 }
 
 /// Reads the knobs `equiv.*` and checks them.
@@ -127,6 +135,8 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         x_rate_limit: (num, X_RATE_DEN),
         unroll_cap: u32::try_from(k.unroll_cap).unwrap_or(u32::MAX),
         reset_steps: u32::try_from(k.reset_steps).unwrap_or(u32::MAX),
+        // The knob accepts the three names only (`one_of`).
+        engine: Engine::from_name(&k.engine).unwrap_or(Engine::Induct),
     })
 }
 
@@ -259,6 +269,7 @@ mod tests {
         v.insert("equiv.bmc_depth".into(), KnobValue::Int(5));
         v.insert("equiv.unroll_cap".into(), KnobValue::Int(77));
         v.insert("equiv.reset_steps".into(), KnobValue::Int(3));
+        v.insert("equiv.engine".into(), KnobValue::Str("ric3".into()));
         v.insert(
             "equiv.resets".into(),
             KnobValue::Map([("rst_ni".to_owned(), "low".to_owned())].into()),
@@ -279,6 +290,7 @@ mod tests {
             ),
             (42, 3, 5, 77, 3)
         );
+        assert_eq!(s.engine, Engine::Ric3);
     }
 
     #[test]

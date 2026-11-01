@@ -11,6 +11,9 @@ use crate::budget::Meter;
 use crate::codes::{EQV0004, EQV0008};
 use crate::runner::{Capture, Invocation, Limits, ProcessResult, Runner, Tool, ToolIdentity};
 
+/// The files a fake call writes: path and bytes.
+type Files = Vec<(std::path::PathBuf, Vec<u8>)>;
+
 /// A runner that answers from a table of (tool, args) to a result.
 ///
 /// A call that is not in the table panics: it is a miss of the test harness, not a tool
@@ -19,6 +22,7 @@ use crate::runner::{Capture, Invocation, Limits, ProcessResult, Runner, Tool, To
 pub struct FakeRunner {
     runs: BTreeMap<(Tool, Vec<OsString>), ProcessResult>,
     identities: BTreeMap<Tool, ToolIdentity>,
+    files: BTreeMap<(Tool, Vec<OsString>), Files>,
     calls: Mutex<Vec<Invocation>>,
 }
 
@@ -38,6 +42,22 @@ impl FakeRunner {
         result: ProcessResult,
     ) -> Self {
         let args = args.into_iter().map(Into::into).collect();
+        self.runs.insert((tool, args), result);
+        self
+    }
+
+    /// Like [`FakeRunner::with_run`], and the call also writes `files` (path, bytes), as a tool
+    /// writes its result files.
+    #[must_use]
+    pub fn with_run_writing<S: Into<OsString>>(
+        mut self,
+        tool: Tool,
+        args: impl IntoIterator<Item = S>,
+        result: ProcessResult,
+        files: Vec<(std::path::PathBuf, Vec<u8>)>,
+    ) -> Self {
+        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        self.files.insert((tool, args.clone()), files);
         self.runs.insert((tool, args), result);
         self
     }
@@ -77,6 +97,16 @@ impl Runner for FakeRunner {
                 inv.tool, inv.args
             )
         };
+        for (path, bytes) in self
+            .files
+            .get(&(inv.tool, inv.args.clone()))
+            .into_iter()
+            .flatten()
+        {
+            std::fs::write(path, bytes).map_err(|e| {
+                Diagnostic::new(EQV0008, format!("the fake runner cannot write: {e}"))
+            })?;
+        }
         let mut r = r.clone();
         // Like the process runner: a file capture holds the stream and the result does not.
         let place = |cap: &Capture, bytes: Vec<u8>| -> Result<Vec<u8>, Diagnostic> {

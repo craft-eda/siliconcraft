@@ -6,7 +6,8 @@
 //! `SC_IBEX_NETLIST` are set, with `SC_IBEX_SECS` as the time budget (default 600) and
 //! `SC_IBEX_DIR` as the run directory (default a temporary one), `SC_IBEX_SIM_SCOPE`
 //! (`latches`, `cones`, the default, or `nodes`) and `SC_IBEX_SIM_ROUNDS` (default 64) for the
-//! simulation candidates, and prints the phase times,
+//! simulation candidates, `SC_IBEX_ENGINE` (`induct`, the default, `ric3` or `both`) for the
+//! engine of the proof, and prints the phase times,
 //! the peak memory, the sizes of the models, the candidates, the lemmas and the verdict. It needs
 //! `SC_SKY130_HD` (`nix develop`). Run it with
 //! `cargo nextest run -p sc-app equiv::ibex_smoke --run-ignored only --no-capture`.
@@ -21,7 +22,7 @@ use sc_equiv::budget::Budget;
 use sc_equiv::codes::EQV0008;
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{NetlistJob, run_netlist};
+use sc_equiv::run::{Engine, NetlistJob, run_netlist};
 use sc_equiv::runner::{Invocation, Limits, ProcessResult, Runner, Tool, ToolIdentity};
 use sc_equiv::search::sim::SimScope;
 use sc_kernel::Job;
@@ -91,6 +92,9 @@ fn ibex_small_smoke() {
             Some("nodes") => SimScope::Nodes,
             _ => SimScope::Cones,
         },
+        engine: env("SC_IBEX_ENGINE").map_or(Engine::Induct, |e| {
+            Engine::from_name(&e).expect("SC_IBEX_ENGINE")
+        }),
     };
     let runner: Box<dyn Runner> = match ProcessRunner::from_env(Job::default()) {
         Ok(r) => Box::new(r),

@@ -503,7 +503,7 @@ reference = "none"
 status = "in-progress"
 issues = [564, 653]
 own = true
-note = "`sc equiv frontend` maps the RTL from slang's own AST and the frozen Word IR onto one model, searches with name pairs, simulation and induction, and calls a bit proved only when the pinned certificate checker accepts the certificate. One clock only; the command fails unless the verdict is equivalent. The acceptance run on the frontend corpus is not done"
+note = "`sc equiv frontend` maps the RTL from slang's own AST and the frozen Word IR onto one model, searches with name pairs, simulation and induction or with the pinned rIC3 (`equiv.engine`), and calls a bit proved only when the pinned certificate checker accepts the certificate. One clock only; the command fails unless the verdict is equivalent. The acceptance run on the frontend corpus is not done"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

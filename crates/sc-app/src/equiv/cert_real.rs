@@ -193,6 +193,15 @@ fn pin_check_covers_the_check_script() {
 /// Runs the frontend check of the recorded case `case` against the Word IR `word` with the
 /// pinned tools and returns the report and the run directory.
 fn run_case(case: &str, word: &str) -> (sc_equiv::run::Report, tempfile::TempDir) {
+    run_case_with(case, word, sc_equiv::run::Engine::Induct)
+}
+
+/// [`run_case`] with the engine `engine`.
+fn run_case_with(
+    case: &str,
+    word: &str,
+    engine: sc_equiv::run::Engine,
+) -> (sc_equiv::run::Report, tempfile::TempDir) {
     use sc_equiv::budget::Budget;
     use sc_equiv::model::ir::{Edge, Level};
     use sc_equiv::model::seq::ClockSpec;
@@ -227,6 +236,7 @@ fn run_case(case: &str, word: &str) -> (sc_equiv::run::Report, tempfile::TempDir
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
         sim_scope: sc_equiv::search::sim::SimScope::Nodes,
+        engine,
     };
     let r = run_frontend(
         &job,
@@ -286,6 +296,72 @@ fn accepts_a_certificate_with_free_starts() {
     // On each side the four value latches of `data_q` and the one of `valid_q`, whose value
     // before the first reset is free too.
     assert_eq!(free_latches(dir.path()), 10);
+}
+
+const VALID_DATA: &str = "sc.word 1\nmodule \"run_valid_data\" {\n  %0 = input \"clk_i\" : i1\n  \
+     %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+     %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  %6 = const 0x1 : i1\n  \
+     %7 = reg \"valid_q\" %0, %6 en %2 rst async %4, %5 : i1\n  \
+     %8 = reg \"data_q[3:0]\" %0, %3 en %2 : i4\n  %9 = const 0x0 : i4\n  \
+     %10 = mux %7, %8, %9 : i4\n  output \"q_o\" %10\n}\n";
+
+fn count(r: &sc_equiv::run::Report, name: &str) -> Option<u64> {
+    r.stats
+        .counts
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| *v)
+}
+
+/// The engine `ric3` on a miter with uninitialised latches: rIC3 proves every bad in one run
+/// and the pinned certifaiger accepts its certificate for `model.aig`.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn ric3_certificate_with_free_starts_is_accepted() {
+    let (r, dir) = run_case_with("run_valid_data", VALID_DATA, sc_equiv::run::Engine::Ric3);
+    assert_eq!(
+        r.verdict.status(),
+        sc_equiv::verdict::RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(count(&r, "ric3-unsat"), Some(1), "{:?}", r.stats.counts);
+    let log = std::fs::read_to_string(dir.path().join("equiv/cert/checker.log")).unwrap();
+    assert!(log.starts_with("outcome: accepted\n"), "{log}");
+    assert_eq!(free_latches(dir.path()), 10);
+    let id = runner().identify(Tool::Ric3).unwrap();
+    assert_eq!(id.version, "1.5.2");
+}
+
+/// The engine `ric3` on a real difference: the witness of rIC3 passes our trace check and the
+/// gold start check, and the bit is `different`.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn ric3_witness_of_a_difference_is_confirmed() {
+    let (r, dir) = run_case_with(
+        "run_unreset_read",
+        "sc.word 1\nmodule \"run_unreset_read\" {\n  %0 = input \"clk_i\" : i1\n  \
+         %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+         %4 = not %3 : i4\n  %5 = reg \"q_o[3:0]\" %0, %4 en %2 : i4\n  output \"q_o\" %5\n}\n",
+        sc_equiv::run::Engine::Ric3,
+    );
+    assert_eq!(
+        r.verdict.status(),
+        sc_equiv::verdict::RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(count(&r, "ric3-sat"), Some(1), "{:?}", r.stats.counts);
+    assert!(
+        r.diagnostics.iter().all(|d| d.code().as_str() != "EQV0007"),
+        "{:?}",
+        r.diagnostics
+    );
+    let cex = std::fs::read_dir(dir.path().join("equiv/cex"))
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().path().extension() == Some("witness".as_ref()))
+        .count();
+    assert!(cex > 0);
 }
 
 /// Rule "paired start": a register read before its first load, paired by name, reads the
@@ -356,6 +432,7 @@ fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
         sim_scope: sc_equiv::search::sim::SimScope::Nodes,
+        engine: sc_equiv::run::Engine::Induct,
     }
 }
 

@@ -7,6 +7,7 @@ pub mod budget;
 pub mod cert;
 pub mod codes;
 pub mod outputs;
+pub mod ric3;
 pub mod run;
 pub mod runner;
 #[cfg(any(test, feature = "testing"))]

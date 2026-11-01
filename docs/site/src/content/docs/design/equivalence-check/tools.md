@@ -3,7 +3,7 @@ title: Equivalence tools
 description: The pinned external tools of the equivalence check, how they are built and run, and the tool manifest.
 ---
 
-The equivalence check runs two external tools, both as separate processes and never linked: the slang driver (reads the golden RTL) and certifaiger (checks a certificate). Every tool is pinned to an exact revision with a source hash in `nix/`.
+The equivalence check runs three external tools, all as separate processes and never linked: the slang driver (reads the golden RTL), certifaiger (checks a certificate) and rIC3 (an untrusted proof engine, knob `equiv.engine`). Every tool is pinned to an exact revision with a source hash in `nix/`.
 
 ## Pinned tools
 
@@ -14,6 +14,7 @@ The equivalence check runs two external tools, both as separate processes and ne
 | CaDiCaL | 3.0.1 | the nixpkgs package | MIT | nixpkgs |
 | lrat-trim | 0.2.1-rc2 (`git describe`: `rel-0.2.1-rc2-9-gadba6e6`) | `adba6e61368e91957c79bf952b29800f05dbee51` | MIT | `nix/lrat-trim.nix` |
 | aiger tools | development branch | `039ec1a2cc37d3093ac35c4b6df65336b346f409` | MIT | `nix/certifaiger.nix` |
+| rIC3 | 1.5.2 | `4d638992d8b58f5ac0295e41c690878bd9326571` | BSD-3-Clause (the LICENSE file; its Cargo.toml says GPL-3.0) | `nix/ric3.nix` |
 | runlim | master | `188f1e07fa233b787589900e0184092b49167706` | MIT | `nix/certifaiger.nix` |
 
 certifaiger and lrat-trim are not in nixpkgs. The aiger tools come from the development branch because the `check` script of certifaiger calls `aigsplit -n`, which the nixpkgs package (1.9.20) lacks, and the aiger library that certifaiger links is only in that branch.
@@ -38,7 +39,8 @@ The install check of the package runs `check` on three pairs of files in `nix/ce
 {"format":1,"tools":{
   "slang":{"path":"…/bin/slang","root":"…","version":"12.1","blake3":"…"},
   "certifaiger":{"path":"…/bin/check","version":"10.4.0","blake3":"…",
-                 "cadical":"3.0.1","lrat_trim":"0.2.1-rc2"}}}
+                 "cadical":"3.0.1","lrat_trim":"0.2.1-rc2"},
+  "ric3":{"path":"…/bin/ric3","version":"1.5.2","blake3":"…","rev":"4d638992…"}}}
 ```
 
 The manifest is set in `nix develop .#synth` and in `nix develop .#ref`. The equivalence tools are in both shells because the frontend check needs the slang worker of `.#synth` and the nightly job runs that shell. Yosys and rIC3 are also in `.#synth`, for the sign-off of our own netlists (`bench synth-area`); OpenSTA and OpenROAD are in `.#ref` only. `cargo xtask cache --gcroots --synth` and `--ref` root the manifest and with it the closure of the tools, so nix garbage collection keeps them.

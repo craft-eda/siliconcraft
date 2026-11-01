@@ -7,6 +7,7 @@
 //! equiv/cert/model.aig          the miter, every bad
 //! equiv/cert/witness.aig        the witness of the lemmas
 //! equiv/cert/checker.log        the log of the certificate checker
+//! equiv/cert/ric3.log           the log of rIC3 (standard error), when it ran
 //! equiv/cover/cover.aig         the cover model
 //! equiv/cover/c<i>.witness      the checked trace of cover target i
 //! equiv/cex/b<i>.witness        the checked counterexample of bad i
@@ -74,6 +75,12 @@ impl Layout {
     #[must_use]
     pub fn checker_log(&self) -> PathBuf {
         self.root.join("cert/checker.log")
+    }
+
+    /// `equiv/cert/ric3.log`.
+    #[must_use]
+    pub fn ric3_log(&self) -> PathBuf {
+        self.root.join("cert/ric3.log")
     }
 
     /// `equiv/cover/cover.aig`.
