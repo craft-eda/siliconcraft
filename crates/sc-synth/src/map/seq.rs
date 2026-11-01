@@ -1068,8 +1068,8 @@ pub fn map_seq_cuts(
 }
 
 /// As [`map_seq_cuts`], without the cuts for the cover: the builds are priced on cuts of their
-/// own, and the caller enumerates the cuts of the result (`enumerate_priced_nodes`, which can
-/// run for many modules at once, as the module is not edited after this).
+/// own, and the caller enumerates the cuts of the result (`enumerate_priced`, which can run
+/// for many modules at once, as the module is not edited after this).
 ///
 /// This is [`map_seq_build`], [`SeqPending::price`] and [`SeqPending::finish`] in a row; a caller
 /// that maps many modules runs the middle step for all of them at once.

@@ -117,21 +117,14 @@ pub fn map_design_with(
     let steps = 2 * u64::try_from(modules.len()).unwrap_or(u64::MAX / 2);
     progress(0, steps);
     let (maps, early) = map_seq_windows(&mut work, &modules, lib, *opts, progress, steps)?;
-    let listed = nodes_by_module(&work, &modules[..maps.len()]);
     // Cuts, demands and cover only read `work`. One task per module; the pool runs at most one
-    // task per thread, so the cut sets and cover tables of a module live only while it runs.
+    // task per thread, so the node list, the cut sets and the cover tables of a module live
+    // only while it runs. `BitIr::nodes_of` visits the rows of the module only.
     let done = Mutex::new(modules.len() as u64);
     let work_ref = &work;
-    let items: Vec<(BModuleId, &SeqMap, &[NodeId])> = modules
-        .iter()
-        .copied()
-        .zip(&maps)
-        .zip(&listed)
-        .map(|((m, map), n)| (m, map, n.as_slice()))
-        .collect();
-    let covers: Vec<(BModuleId, Cover)> = try_map(&items, |_, &(m, map, nodes)| {
-        let cuts =
-            enumerate_priced_nodes(work_ref, m, nodes, opts.cut_size, opts.priority_cuts, lib);
+    let items: Vec<(BModuleId, &SeqMap)> = modules.iter().copied().zip(&maps).collect();
+    let covers: Vec<(BModuleId, Cover)> = try_map(&items, |_, &(m, map)| {
+        let cuts = enumerate_priced(work_ref, m, opts.cut_size, opts.priority_cuts, lib);
         let demands = netlist::demands(work_ref, m, map, libs)?;
         let cover = cover_demands(work_ref, m, &cuts, lib, 2, &demands)?;
         if let Ok(mut d) = done.lock() {
@@ -183,22 +176,18 @@ fn map_seq_windows(
     steps: u64,
 ) -> Result<Windowed, Vec<Diagnostic>> {
     let window = sc_kernel::threads();
-    let first_nodes = nodes_by_module(work, modules);
     let mut maps: Vec<SeqMap> = Vec::with_capacity(modules.len());
     let mut early: Option<Vec<Diagnostic>> = None;
     let mut start = 0;
     while start < modules.len() && early.is_none() {
         let end = (start + window).min(modules.len());
-        // Each pending module with its nodes: the ones it had before and those the build made.
+        // Each pending module with its nodes after the build (`BitIr::nodes_of` visits the rows
+        // of the module only).
         let mut pending: Vec<(SeqPending, Vec<NodeId>)> = Vec::with_capacity(end - start);
-        for i in start..end {
-            let before = work.node_count();
-            match map_seq_build(work, modules[i], lib, opts.node_limit) {
+        for (i, &m) in modules.iter().enumerate().take(end).skip(start) {
+            match map_seq_build(work, m, lib, opts.node_limit) {
                 Ok(p) => {
-                    // All nodes the build made belong to the module and are alive.
-                    let mut nodes = first_nodes[i].clone();
-                    nodes.extend((before..work.node_count()).map(NodeId::new));
-                    debug_assert_eq!(nodes, work.nodes_of(modules[i]));
+                    let nodes = work.nodes_of(m);
                     pending.push((p, nodes));
                 }
                 Err(e) => {
@@ -251,29 +240,4 @@ fn map_seq_windows(
         start = end;
     }
     Ok((maps, early))
-}
-
-/// The nodes of each of `modules` (ascending), listed in one pass over the design.
-fn nodes_by_module(ir: &BitIr, modules: &[BModuleId]) -> Vec<Vec<NodeId>> {
-    let mut slot: Vec<Option<usize>> = Vec::new();
-    for (i, m) in modules.iter().enumerate() {
-        let r = m.raw() as usize;
-        if slot.len() <= r {
-            slot.resize(r + 1, None);
-        }
-        slot[r] = Some(i);
-    }
-    let mut out: Vec<Vec<NodeId>> = vec![Vec::new(); modules.len()];
-    for i in 0..ir.node_count() {
-        let n = NodeId::new(i);
-        if !ir.is_alive(n) {
-            continue;
-        }
-        if let Some(m) = ir.node_module(n)
-            && let Some(Some(k)) = slot.get(m.raw() as usize)
-        {
-            out[*k].push(n);
-        }
-    }
-    out
 }

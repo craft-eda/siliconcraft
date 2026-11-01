@@ -229,8 +229,7 @@ pub fn enumerate_priced(ir: &BitIr, m: BModuleId, k: u8, keep: u16, lib: &MatchL
     enumerate_priced_nodes(ir, m, &ir.nodes_of(m), k, keep, lib)
 }
 
-/// As [`enumerate_priced`], with the nodes of `m` given (`ir.nodes_of(m)`, ascending), so that a
-/// caller that maps many modules lists the nodes of all of them in one pass over the design.
+/// As [`enumerate_priced`], with the nodes of `m` given (`ir.nodes_of(m)`, ascending).
 #[must_use]
 pub fn enumerate_priced_nodes(
     ir: &BitIr,
