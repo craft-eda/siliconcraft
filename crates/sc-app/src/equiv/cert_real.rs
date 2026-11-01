@@ -189,3 +189,90 @@ fn pin_check_covers_the_check_script() {
         e.message
     );
 }
+
+/// Rule "free start": the run on a design whose data register has no reset writes a model with
+/// uninitialised latches on both sides and a witness that keeps them; the pinned certifaiger
+/// accepts the certificate.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn accepts_a_certificate_with_free_starts() {
+    use sc_equiv::budget::Budget;
+    use sc_equiv::model::ir::{Edge, Level};
+    use sc_equiv::model::seq::ClockSpec;
+    use sc_equiv::run::{FrontendJob, run_frontend};
+    use sc_equiv::verdict::RunStatus;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = tempfile::tempdir().unwrap();
+    let word = dir.path().join("impl.wir");
+    std::fs::write(
+        &word,
+        "sc.word 1\nmodule \"run_valid_data\" {\n  %0 = input \"clk_i\" : i1\n  \
+         %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+         %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  %6 = const 0x1 : i1\n  \
+         %7 = reg \"valid_q\" %0, %6 en %2 rst async %4, %5 : i1\n  \
+         %8 = reg \"data_q[3:0]\" %0, %3 en %2 : i4\n  %9 = const 0x0 : i4\n  \
+         %10 = mux %7, %8, %9 : i4\n  output \"q_o\" %10\n}\n",
+    )
+    .unwrap();
+    let job = FrontendJob {
+        ast_json: std::fs::read(root.join("sc-equiv-rtl/tests/ast/run_valid_data.json")).unwrap(),
+        bundle_hash: "free-start".to_owned(),
+        word_text: word,
+        top: "run_valid_data".to_owned(),
+        clock: ClockSpec::One {
+            port: "clk_i".to_owned(),
+            edge: Edge::Pos,
+        },
+        resets: vec![("rst_ni".to_owned(), Level::Low)],
+        liberty: vec![],
+        run_dir: dir.path().to_owned(),
+        budget: Budget {
+            time: Duration::from_secs(120),
+            memory_bytes: 4 << 30,
+            conflicts: None,
+            jobs: std::num::NonZeroUsize::MIN,
+        },
+        sim_rounds: 4,
+        bmc_depth: 4,
+        x_rate_limit: (1, 2),
+        seed: 7,
+        unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
+    };
+    let r = run_frontend(
+        &job,
+        &runner(),
+        &super::meter::JobMeter::new(Job::default()),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let log = std::fs::read_to_string(dir.path().join("equiv/cert/checker.log")).unwrap();
+    assert!(log.starts_with("outcome: accepted\n"), "{log}");
+    // The model has uninitialised latches (AIGER 1.9: the reset literal is the latch itself):
+    // on each side the four value latches of `data_q` and the one of `valid_q`, whose value
+    // before the first reset is free too.
+    let model = std::fs::read(dir.path().join("equiv/cert/model.aig")).unwrap();
+    let text = String::from_utf8_lossy(&model);
+    let mut lines = text.lines();
+    let header: Vec<u32> = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .skip(1)
+        .map(|n| n.parse().unwrap())
+        .collect();
+    let (inputs, latches) = (header[1], header[2]);
+    let free = lines
+        .take(latches as usize)
+        .enumerate()
+        .filter(|(k, l)| {
+            let own = 2 * (inputs + 1 + u32::try_from(*k).unwrap());
+            l.split(' ').nth(1) == Some(own.to_string().as_str())
+        })
+        .count();
+    assert_eq!(free, 10, "{text}");
+}

@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use sc_equiv::model::cells::{CellInfo, CellLib, GatePins};
-use sc_equiv::model::ir::{Dir, Edge, Model};
+use sc_equiv::model::ir::{Dir, Edge, Level, Model};
 use sc_equiv::model::miter::{MiterSpec, build};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
@@ -36,16 +36,18 @@ fn lib() -> CellLib {
     }])
 }
 
-/// A top with the gate `g0` and a register `q` that it clocks. `te` is the signal on the `TE`
+/// A top with the gate `g0` and a register `q` that it clocks, with an asynchronous reset `rst` so
+/// that its free start is never seen. `te` is the signal on the `TE`
 /// pin: an input (`"%2"`) or a constant (`"%6"`).
 fn side(te: &str, en: &str) -> Model {
     let text = format!(
         "sc.word 1\nlibrary \"ICG\" {{\n  %0 = input \"CLK\" : i1\n  %1 = input \"EN\" : i1\n  \
          %2 = input \"TE\" : i1\n  %3 = output \"GCLK\" %0 : i1\n}}\n\
          module \"top\" {{\n  %0 = input \"clk\" : i1\n  %1 = input \"en\" : i1\n  \
-         %2 = input \"te\" : i1\n  %3 = input \"d\" : i1\n  %6 = const 0x0 : i1\n  \
-         %7 = not %1 : i1\n  %4 = inst \"ICG\" \"g0\" (%0, {en}, {te}) : i1\n  \
-         %5 = reg \"q\" %4, %3 : i1\n  output \"q\" %5\n}}\n"
+         %2 = input \"te\" : i1\n  %3 = input \"d\" : i1\n  %8 = input \"rst\" : i1\n  \
+         %6 = const 0x0 : i1\n  %7 = not %1 : i1\n  \
+         %4 = inst \"ICG\" \"g0\" (%0, {en}, {te}) : i1\n  \
+         %5 = reg \"q\" %4, %3 rst async %8, %6 : i1\n  output \"q\" %5\n}}\n"
     );
     let ir = read_text(&text, "t.wir").unwrap().0;
     to_model_with(&ir, "top", &lib())
@@ -54,14 +56,26 @@ fn side(te: &str, en: &str) -> Model {
         .clone()
 }
 
-/// The bads of the miter that a trace of at most four steps reaches.
+/// The bads of the miter that a trace of at most four steps reaches, with the reset port `rst`
+/// (active high) when the tops have one.
 fn reached(g: &Model, i: &Model) -> Vec<String> {
+    let has_rst = |m: &Model| {
+        m.modules[m.top.index()]
+            .ports
+            .iter()
+            .any(|p| p.dir == Dir::In && p.name.key() == "rst")
+    };
+    let resets = if has_rst(g) && has_rst(i) {
+        vec![("rst".to_owned(), Level::High)]
+    } else {
+        vec![]
+    };
     let spec = MiterSpec {
         clock: ClockSpec::One {
             port: "clk".to_owned(),
             edge: Edge::Pos,
         },
-        resets: vec![],
+        resets,
     };
     let m = build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
     let budget = SearchBudget {

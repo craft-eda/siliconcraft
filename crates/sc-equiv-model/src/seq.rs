@@ -22,7 +22,9 @@
 //! 4. the enable `en`, which holds the register while 0.
 //!
 //! An x on any of these controls merges the two values it chooses between. A register without
-//! `init` starts at x in the dual encoding and at a free value in the two-valued one; with
+//! `init` starts at a free value in both encodings (rule "free start" of the semantics page): its
+//! value latches are uninitialised AIGER latches, and in the dual encoding its x latches start at
+//! 0. The two sides of a miter have their own latches, so their starts are independent. With
 //! `init` it starts at that value, and an x bit of it is x (dual) or free (two-valued).
 //!
 //! # Clocks and gates
@@ -926,14 +928,20 @@ fn x_reset_ignored(_rules: &Rules) -> bool {
     false
 }
 
+/// The start of the value and x latches of an unreset gold bit: free and 0 (rule "free start"),
+/// or the start of a seeded fault.
 #[cfg(feature = "mutation-controls")]
-fn unreset_zero(rules: &Rules) -> bool {
-    rules.mutation() == Some(crate::rules::Mutation::UnresetGoldStartsZero)
+fn unreset_gold_start(rules: &Rules) -> (Init, Init) {
+    match rules.mutation() {
+        Some(crate::rules::Mutation::UnresetGoldStartsZero) => (Init::Zero, Init::Zero),
+        Some(crate::rules::Mutation::UnresetGoldStartsX) => (Init::Zero, Init::One),
+        _ => (Init::Free, Init::Zero),
+    }
 }
 
 #[cfg(not(feature = "mutation-controls"))]
-fn unreset_zero(_rules: &Rules) -> bool {
-    false
+fn unreset_gold_start(_rules: &Rules) -> (Init, Init) {
+    (Init::Free, Init::Zero)
 }
 
 /// The asynchronous reset control: an x reset counts as not active under the seeded fault.
@@ -1018,14 +1026,10 @@ fn reg_state(
             format!("{label}[{i}]")
         };
         let (vi, xi) = match (enc, bit) {
-            (Encoding::Dual, None) => (
-                Init::Zero,
-                Some(if unreset_zero(rules) {
-                    Init::Zero
-                } else {
-                    Init::One
-                }),
-            ),
+            (Encoding::Dual, None) => {
+                let (v, x) = unreset_gold_start(rules);
+                (v, Some(x))
+            }
             (Encoding::Dual, Some(Bit4::Zero)) => (Init::Zero, Some(Init::Zero)),
             (Encoding::Dual, Some(Bit4::One)) => (Init::One, Some(Init::Zero)),
             (Encoding::Dual, Some(Bit4::X | Bit4::Z)) => (Init::Zero, Some(Init::One)),
@@ -1048,9 +1052,9 @@ fn reg_state(
 /// of the top module.
 ///
 /// With [`ClockSpec::None`] the design is purely combinational. Otherwise every register
-/// becomes AIG latches (dual: a value latch and an x latch, the x latch starting at 1; two:
-/// free value latches), and the clock enables of recognised clock gates become enables of the
-/// registers they clock.
+/// becomes AIG latches (dual: a value latch and an x latch; two: value latches; without `init`
+/// a value latch is free and an x latch starts at 0), and the clock enables of recognised clock
+/// gates become enables of the registers they clock.
 ///
 /// The AIG inputs are created in this order: the input ports of the top module except the clock,
 /// in port order, bit 0 first, named `port` or `port[i]`; then the outputs of library cell

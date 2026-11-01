@@ -695,7 +695,7 @@ fn rail_map_covers_every_gold_value_literal() {
             assert_eq!(m.rails.get(key), Some(Lit::new(x, false)));
             assert_eq!(m.rails.get(!key), Some(Lit::new(x, false)));
             assert!(m.model.latches()[id.index() + 1].name.ends_with(".x"));
-            assert_eq!(m.model.latches()[id.index() + 1].init, Init::One);
+            assert_eq!(m.model.latches()[id.index() + 1].init, Init::Zero);
         } else {
             assert_eq!(m.rails.get(key), None);
         }

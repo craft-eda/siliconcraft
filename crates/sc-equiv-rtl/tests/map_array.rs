@@ -172,6 +172,7 @@ fn run_seq(m: &Model, clock: &str, steps: &[&[(&str, &str)]]) -> Vec<BTreeMap<St
             v
         })
         .collect();
+    // A free latch (the free start of a register without a reset) starts at 0 in this trace.
     let init: Vec<bool> = aig
         .latches()
         .iter()
@@ -237,7 +238,7 @@ fn element_names_by_declared_index() {
             &[("d", "00000000")],
         ],
     );
-    let x = "xxxxxxxx";
+    let x = "00000000";
     let a = "01011010";
     assert_eq!(col(&got, "q"), [x, x, x, a]);
     assert_eq!(col(&got, "r"), [x, x, a, "00000000"]);
@@ -524,7 +525,7 @@ fn register_array_per_element() {
     ];
     let refs: Vec<&[(&str, &str)]> = steps.iter().map(Vec::as_slice).collect();
     let got = run_seq(&m, "clk", &refs);
-    let (x, z, a) = ("xxxxxxxx", "00000000", "01011010");
+    let (x, z, a) = ("00000000", "00000000", "01011010");
     assert_eq!(col(&got, "rd"), [x, z, z, a, z, z]);
 }
 

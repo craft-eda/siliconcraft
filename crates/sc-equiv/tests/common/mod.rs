@@ -41,6 +41,15 @@ pub const FF_FLIPPED: &str = "sc.word 1\nmodule \"ff_async\" {\n  %0 = input \"c
     %1 = input \"rst_ni\" : i1\n  %2 = input \"en_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
     %4 = not %1 : i1\n  %5 = const 0x4 : i4\n  \
     %6 = reg \"q_o[3:0]\" %0, %3 en %2 rst async %4, %5 : i4\n  output \"q_o\" %6\n}\n";
+pub const UNRESET_READ: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"d_i\" : i4\n  \
+    %3 = reg \"q_o[3:0]\" %0, %2 : i4\n  output \"q_o\" %3\n}\n";
+pub const VALID_DATA: &str = "sc.word 1\nmodule \"run_valid_data\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  \
+    %6 = const 0x1 : i1\n  %7 = reg \"valid_q\" %0, %6 en %2 rst async %4, %5 : i1\n  \
+    %8 = reg \"data_q[3:0]\" %0, %3 en %2 : i4\n  %9 = const 0x0 : i4\n  \
+    %10 = mux %7, %8, %9 : i4\n  output \"q_o\" %10\n}\n";
 pub const EMPTY: &str = "sc.word 1\nmodule \"read_empty\" {\n}\n";
 
 pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {

@@ -7,8 +7,10 @@ mod common;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use common::{EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, VAC, job, no_runner, runner};
-use sc_equiv::aig::read_trace;
+use common::{
+    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, UNRESET_READ, VAC, VALID_DATA, job, no_runner, runner,
+};
+use sc_equiv::aig::{Claim, TraceVerdict, check_trace, read_trace};
 use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0008, EQV0012};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
@@ -461,5 +463,82 @@ fn phases_begin_in_order() {
     );
     for p in seen.borrow().iter() {
         assert!(sc_equiv::run::PHASES.contains(p));
+    }
+}
+
+fn clocked_case(d: &Path, case: &str, text: &str) -> sc_equiv::run::FrontendJob {
+    let mut j = job(d, case, text);
+    j.clock = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    j.resets = vec![("rst_ni".to_owned(), Level::Low)];
+    j
+}
+
+/// Rule "free start": a register without a reset that the output reads before the first write
+/// starts at its own value on each side, so the same design is `different` in step 0. The
+/// trace holds the free starts and replays on the written model.
+#[test]
+fn unreset_register_read_before_written_is_different() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = no_runner();
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_unreset_read", UNRESET_READ),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+    assert_eq!(rn.calls().len(), 0);
+    let eq = d.path().join("equiv");
+    let model = std::fs::read(eq.join("cert/model.aig")).unwrap();
+    let mut found = 0;
+    for (i, b) in r.verdict.bits().iter().enumerate() {
+        if b.status != BitStatus::Different {
+            continue;
+        }
+        found += 1;
+        let t = std::fs::read_to_string(eq.join(format!("cex/b{i}.witness"))).unwrap();
+        // One step: the difference is the free starts, which the trace holds.
+        let tr = read_trace(&t).unwrap();
+        assert_eq!(tr.steps.len(), 1, "{t}");
+        let claim = Claim::Bad(u32::try_from(i).unwrap());
+        assert_eq!(
+            check_trace(&model, &t, claim).unwrap(),
+            TraceVerdict::Confirmed { step: 0 }
+        );
+    }
+    assert_eq!(found, 4, "every bit can differ in step 0");
+}
+
+/// Rule "free start": a data register without a reset that is written before a valid bit with
+/// a reset lets the output read it proves `equivalent`.
+#[test]
+fn unreset_data_under_valid_bit_is_equivalent() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_valid_data", VALID_DATA),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(rn.calls().len(), 1);
+    for b in r.verdict.bits() {
+        assert_eq!(
+            (b.status, b.cover),
+            (BitStatus::Proved, CoverStatus::Covered)
+        );
     }
 }

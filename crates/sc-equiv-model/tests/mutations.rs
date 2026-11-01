@@ -174,8 +174,8 @@ fn all_checks() -> Vec<Check> {
             seq::check_reconvergent_x_stays_x,
         ),
         (
-            "seq::check_unreset_gold_starts_x",
-            seq::check_unreset_gold_starts_x,
+            "seq::check_unreset_gold_starts_free",
+            seq::check_unreset_gold_starts_free,
         ),
         (
             "seq::check_unreset_impl_is_free",
@@ -410,6 +410,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::DynSliceXIndexIsZero
         | Mutation::AsyncResetOnXIgnored
         | Mutation::UnresetGoldStartsZero
+        | Mutation::UnresetGoldStartsX
         | Mutation::ClockGateLatchIgnored
         | Mutation::ResetXMakesAllX
         | Mutation::LabelXzTaintDropped => Place::Model,
@@ -460,7 +461,11 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
     ),
     (
         Mutation::UnresetGoldStartsZero,
-        "seq::check_unreset_gold_starts_x",
+        "seq::check_unreset_gold_starts_free",
+    ),
+    (
+        Mutation::UnresetGoldStartsX,
+        "seq::check_unreset_gold_starts_free",
     ),
     (
         Mutation::ClockGateLatchIgnored,
@@ -529,6 +534,7 @@ model_mutation_tests! {
     model_mutation_dyn_slice_x_index_is_zero_is_caught => Mutation::DynSliceXIndexIsZero,
     model_mutation_async_reset_on_x_ignored_is_caught => Mutation::AsyncResetOnXIgnored,
     model_mutation_unreset_gold_starts_zero_is_caught => Mutation::UnresetGoldStartsZero,
+    model_mutation_unreset_gold_starts_x_is_caught => Mutation::UnresetGoldStartsX,
     model_mutation_clock_gate_latch_ignored_is_caught => Mutation::ClockGateLatchIgnored,
     model_mutation_reset_x_makes_all_x_is_caught => Mutation::ResetXMakesAllX,
     model_mutation_label_xz_taint_dropped_is_caught => Mutation::LabelXzTaintDropped,
@@ -591,7 +597,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 16, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 17, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

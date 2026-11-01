@@ -436,7 +436,7 @@ fn combinational_cells_match_an_independent_evaluation_of_their_function() {
 // ---- x --------------------------------------------------------------------------------------
 
 #[test]
-fn a_flop_starts_at_x_in_the_dual_encoding_and_free_in_the_two_valued_one() {
+fn a_flop_starts_free_in_both_encodings() {
     let (lib, _) = sky();
     let m = functional_module(lib, "sky130_fd_sc_hd__dfxtp_1")
         .unwrap()
@@ -450,11 +450,17 @@ fn a_flop_starts_at_x_in_the_dual_encoding_and_free_in_the_two_valued_one() {
         step(&[("D", false)]),
         step(&[("D", false)]),
     ];
-    let dual = run(&sim(&m, &clk, Encoding::Dual).unwrap(), false, &steps);
-    assert_eq!(
-        dual.iter().map(|r| r["Q"]).collect::<Vec<_>>(),
-        [None, Some(true), Some(false)]
-    );
+    // Dual: the free start (x rail 0) is what the trace gives.
+    let dual = sim(&m, &clk, Encoding::Dual).unwrap();
+    for start in [false, true] {
+        assert_eq!(
+            run(&dual, start, &steps)
+                .iter()
+                .map(|r| r["Q"])
+                .collect::<Vec<_>>(),
+            [Some(start), Some(true), Some(false)]
+        );
+    }
     // Two-valued: the free initial value is what the trace gives.
     let two = sim(&m, &clk, Encoding::Two).unwrap();
     assert_eq!(run(&two, true, &steps)[0]["Q"], Some(true));

@@ -365,13 +365,14 @@ pub fn check_async_reset_x_merges(rules: &Rules) -> Res {
     )
 }
 
-/// 11.4.8 Table 11-13: x is not tracked as a variable. `r ^ r` of a register that has not
-/// been reset is x in step 0 (x ^ x is x), not 0.
+/// 11.4.8 Table 11-13: x is not tracked as a variable. `r ^ r` of a register whose initial
+/// value is an x constant is x in step 0 (x ^ x is x), not 0.
 pub fn check_reconvergent_x_stays_x(rules: &Rules) -> Res {
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
     let d = b.input("d", 1);
-    let (_, r) = b.reg(clk, d, 1);
+    let (i, r) = b.reg(clk, d, 1);
+    b.0.regs[i].init = Some(Bits4::repeat(Bit4::X, 1));
     let q = b.node(Op::Xor, &[r, r], 1);
     b.output("q", q);
     let m = model(vec![b.0]);
@@ -381,9 +382,12 @@ pub fn check_reconvergent_x_stays_x(rules: &Rules) -> Res {
     expect_bits("gold", &got, 0, &[vec![None], word(1, 0)])
 }
 
-/// 9.4.2 and 6.8: a variable that nothing has written is x until the first event. Gold starts
-/// x; a register with a synchronous reset only is not reset at the start either.
-pub fn check_unreset_gold_starts_x(rules: &Rules) -> Res {
+/// Rule "free start" (owner decision): a gold register without an initial value starts at its
+/// own arbitrary 0 or 1 per bit, not x. Its value latches are free (they take the value of the
+/// trace) and its x rail is 0 in step 0. A register with a synchronous reset only is not reset
+/// at the start either. An x constant still gives x: a register that loads one is x after the
+/// load.
+pub fn check_unreset_gold_starts_free(rules: &Rules) -> Res {
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
     let d = b.input("d", 2);
@@ -391,10 +395,45 @@ pub fn check_unreset_gold_starts_x(rules: &Rules) -> Res {
     let (r, q) = b.reg(clk, d, 2);
     b.0.regs[r].sync_rst = Some((rst, Bits4::from_u64(2, 0)));
     b.output("q", q);
+    let x = b.konst(Bits4::repeat(Bit4::X, 1));
+    let (_, qx) = b.reg(clk, x, 1);
+    b.output("qx", qx);
     let m = model(vec![b.0]);
+    let (aig, _) = encode(&m, &pos("clk"), Encoding::Dual, rules, &[q, qx])?;
+    // Every value latch is free and every x latch starts at 0: a value latch then an x latch
+    // per bit.
+    let inits: Vec<Init> = aig.latches().iter().map(|l| l.init).collect();
+    let want = [Init::Free, Init::Zero].repeat(3);
+    if inits != want {
+        return Err(format!(
+            "free start: the latches start at {inits:?}, the rule gives {want:?}"
+        ));
+    }
     let steps = [(3, false), (2, false)].map(|(d, r)| cat(&[bits(2, d), vec![r]]));
-    let got = run(&m, &pos("clk"), Encoding::Dual, rules, &steps, &[], &[q])?;
-    expect_bits("gold", &got, 0, &[vec![None, None], word(2, 3)])
+    for (start, v0) in [(false, 0), (true, 3)] {
+        let got = run(
+            &m,
+            &pos("clk"),
+            Encoding::Dual,
+            rules,
+            &steps,
+            &[start; 6],
+            &[q, qx],
+        )?;
+        expect_bits(
+            &format!("gold, free start {start}"),
+            &got,
+            0,
+            &[word(2, v0), word(2, 3)],
+        )?;
+        expect_bits(
+            &format!("gold x register, free start {start}"),
+            &got,
+            1,
+            &[word(1, u64::from(start)), vec![None]],
+        )?;
+    }
+    Ok(())
 }
 
 /// The implementation side has no x: a register without an initial value starts at a free

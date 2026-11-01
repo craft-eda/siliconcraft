@@ -23,7 +23,7 @@ rule_tests! {
     async_reset_visible_in_active_step => seq::check_async_reset_visible_in_active_step,
     sync_reset_acts_next_step => seq::check_sync_reset_acts_next_step,
     async_reset_x_merges_reset_and_held => seq::check_async_reset_x_merges,
-    unreset_gold_starts_x => seq::check_unreset_gold_starts_x,
+    unreset_gold_starts_free => seq::check_unreset_gold_starts_free,
     reconvergent_x_stays_x_11_4_8 => seq::check_reconvergent_x_stays_x,
     unreset_impl_is_free => seq::check_unreset_impl_is_free,
     reg_init_sets_initial_value_dual_and_two => seq::check_reg_init_sets_initial_value,
@@ -82,13 +82,22 @@ mod mutation {
         assert!(e.contains(needle), "{e}");
     }
 
-    // Less x than the clause.
     #[test]
     fn unreset_gold_starts_zero_is_caught() {
         fails(
             Mutation::UnresetGoldStartsZero,
-            seq::check_unreset_gold_starts_x,
-            "the clause gives",
+            seq::check_unreset_gold_starts_free,
+            "free start",
+        );
+    }
+
+    // More x than the rule.
+    #[test]
+    fn unreset_gold_starts_x_is_caught() {
+        fails(
+            Mutation::UnresetGoldStartsX,
+            seq::check_unreset_gold_starts_free,
+            "free start",
         );
     }
 

@@ -30,9 +30,10 @@
 //!   special about it, it is logic in front of the register.
 //! - The model state: a register is created for each run of consecutive written bits of a
 //!   variable that share the reset class (reset to a constant, or held during reset). The output
-//!   of a register is never marked defined: a register without a reset starts at x in the gold
-//!   model, and a register with a reset is x until the first reset acts. A two-state variable
-//!   starts at 0 (6.8, Table 6-7), recorded as the initial value of its register.
+//!   of a register is never marked defined: a register without a reset starts at a free value
+//!   (rule "free start" of the semantics page), and so does a register with a reset until the
+//!   first reset acts. A two-state variable starts at 0 (6.8, Table 6-7), recorded as the
+//!   initial value of its register.
 //! - Latches. `always_latch`, and `always @*` of the same shape, are accepted only in the
 //!   standard clock gate form: `if (!c) q = d;` (blocking or nonblocking) where the assignment
 //!   covers every bit it writes, the latch being transparent while `c` is low. The model latch is

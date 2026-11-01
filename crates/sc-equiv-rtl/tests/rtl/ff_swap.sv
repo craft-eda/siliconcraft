@@ -1,5 +1,5 @@
 // Nonblocking assignments: every right side reads the value before the block (IEEE 1800-2023
-// 10.4.2), so two registers swap. `ld` loads them; without a reset they start at x.
+// 10.4.2), so two registers swap. `ld` loads them; without a reset they start at a free value.
 module ff_swap (
     input  logic       clk,
     input  logic       ld,

@@ -19,7 +19,7 @@ The frontend converts an x or z constant that is assigned to a two-state type as
 
 ## Rules
 
-Propagation is exact per the rule: a rule gives x in exactly the bits and cases it names, never more and never less. The rule is applied to the values of the operands of each operator, and x is not tracked as a variable: `r ^ r` of a register `r` that has not been reset is x, not 0, because the table gives x for x ^ x (11.4.8, Table 11-13 [@ieee1800-2023, p. 282]). Each row below is checked by a rule check that also runs under mutation (see the last section).
+Propagation is exact per the rule: a rule gives x in exactly the bits and cases it names, never more and never less. The rule is applied to the values of the operands of each operator, and x is not tracked as a variable: `r ^ r` of a register `r` whose initial value is an x constant is x in the first step, not 0, because the table gives x for x ^ x (11.4.8, Table 11-13 [@ieee1800-2023, p. 282]). Each row below is checked by a rule check that also runs under mutation (see the last section).
 
 | Rule | Reading | Clause |
 |---|---|---|
@@ -49,7 +49,7 @@ The model has one clock and one edge, or none. One step is one cycle.
 - The output of a register with an asynchronous reset is the reset value in the step where the reset is active, and the stored value is the reset value. An x reset merges the reset value with the next value (the value after data, enable, synchronous reset and gate edge are applied), not with the held value; the output is a conditional on the reset.
 - A synchronous reset loads at the next step, whatever the enable.
 - An x control merges the two values it chooses between, bit by bit (11.4.11, Table 11-20). It does not make every bit x.
-- A register without an initial value starts at x on the gold side and at a free value on the implementation side.
+- Free start: a register without an initial value starts at its own arbitrary 0 or 1 per bit, not x, on both sides; this is also the value of a register before its first reset acts (a synchronous reset loads at the end of step 0). Gold and implementation start independently: the start of a gold register is never tied to the start of an implementation flop. The x rail of such a register is 0 in step 0. x comes only from the other sources: an x constant, an out-of-range or x index read, an undriven net, and the merge of an x condition whose x comes from those. This is an owner decision. Evidence: on ibex-small (the gold RTL of `ibex_top` against itself, the cover x rate with 4 rounds, seed 7), an x start leaves 386314 of 1643520 sampled target steps x (23.5%), the free start none; an output that is x is not compared, so the proof says nothing there.
 - A clock gate is a latch transparent while the clock is low, whose data is the enable, read only by `and` nodes with that clock; or the `clock_gate` operation. Both are open when `en | te` is 1. The gated clock has an edge in a step exactly when the gate is open in that step; nested gates need all enables. A latch in any other form is refused with `EQV0314`.
 - A clock or gated clock read as data is refused with `EQV0316`; a register on another clock or edge with `EQV0317`; a clock through logic with `EQV0318`.
 - The z analysis is exact for the nets of three-state drivers. When a constant with a z bit reaches logic, the top inputs and the outputs of library cells may be z (an over-approximation); the stored value of a register never is.
@@ -58,7 +58,7 @@ The model has one clock and one edge, or none. One step is one cycle.
 
 The rules follow the frontend this check compares against; where they differ from IEEE 1800-2023 they are named deviations.
 
-- The initial value of a variable that becomes a register is ignored (a deviation from 6.8 and 10.5). A four-state register starts at x, a two-state register at 0 (Table 6-7, p. 107); a two-state value never carries a gold x.
+- The initial value of a variable that becomes a register is ignored (a deviation from 6.8 and 10.5). A four-state register has the free start of the State section, a two-state register starts at 0 (Table 6-7, p. 107); a two-state value never carries a gold x.
 - A variable that nothing drives reads its initial value (6.8). A bit of a variable that no driver covers reads the same bit of the initial value. Without an initial value, a four-state variable reads x and a two-state variable 0 (Table 6-7).
 - The members of an unpacked struct that have initial values (7.2.2) give the variable its value where nothing drives it; a member without one reads the default of its type. An unpacked struct is mapped only as an internal variable whose members are all two-state or all four-state (`EQV0172` for a mix); a port or a register of an unpacked struct type is `EQV0111`.
 - A module-scope variable whose initial value is not a constant is evaluated once at time zero (6.8), which hardware does not have. If nothing in the module reads the variable, it is dropped with the note `EQV0190`; if anything reads it, it is refused (`EQV0191`). A variable whose drivers cover every bit ignores the initial value, as a register does; a partly driven one is decided as an undriven one.
@@ -81,8 +81,8 @@ The rules follow the frontend this check compares against; where they differ fro
 | z | A fourth value that operators propagate. | A drive on the nets of three-state drivers; `EQV0311` for any operator that can read it. | No z rail: a z in logic is not a synthesisable meaning. |
 | `===` and `!==` | Compare x and z as values: x matches x, z matches z. | `==` and `!=`. | A run-time value is never a real x. |
 | x on a clock | A possible edge. | Not representable: the clock is not data, and one clock with one edge steps the model. | One-clock mode. |
-| Register not reset | Starts at x. | Gold starts at x, the implementation at a free value. | Refinement: the implementation may choose. |
-| Initial value of a register | The register starts at the initial value (6.8). | Ignored: a four-state register starts at x, a two-state register at 0. | The frontend drops it; a netlist has no initial value. |
+| Register not reset | Starts at x. | Free start: each side starts at its own arbitrary 0 or 1. | Hardware has no x: a flop powers up at some 0 or 1, and the two designs need not agree on it. |
+| Initial value of a register | The register starts at the initial value (6.8). | Ignored: a four-state register has the free start, a two-state register starts at 0. | The frontend drops it; a netlist has no initial value. |
 | Implementation x | A four-state value. | A free value. | The implementation side is two-valued. |
 | x in an asynchronous reset | The output follows the simulated if. | The output is a conditional on the reset; the stored value merges the reset value with the next value. | The if rule above. |
 
@@ -105,7 +105,8 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ShiftXAmountIsZero` | An x shift amount shifts by 0. | `check_shift_x_amount` |
 | `DynSliceXIndexIsZero` | An x index reads at 0. | `check_select_x_index` |
 | `AsyncResetOnXIgnored` | An x reset is ignored by the stored value. | `check_async_reset_x_merges` |
-| `UnresetGoldStartsZero` | An unreset gold register starts at 0. | `check_unreset_gold_starts_x` |
+| `UnresetGoldStartsZero` | An unreset gold register starts at 0. | `check_unreset_gold_starts_free` |
+| `UnresetGoldStartsX` | An unreset gold register starts at x. | `check_unreset_gold_starts_free` |
 | `ClockGateLatchIgnored` | A gate without a latch is accepted. | `check_and_without_latch_is_refused` |
 | `ResetXMakesAllX` | An x control makes every stored bit x. | `check_enable_holds` |
 | `LabelXzTaintDropped` | A constant x or z label bit no wildcard covers is not refused. | `check_x_label_on_async_reset_output_is_eqv0311` |

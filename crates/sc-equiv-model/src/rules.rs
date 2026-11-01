@@ -37,8 +37,10 @@ pub enum Mutation {
     /// An x on an asynchronous reset is ignored by the stored next value (the visible output
     /// is a conditional; `CondOnXTakesFalse` covers it).
     AsyncResetOnXIgnored,
-    /// An unreset gold register starts at 0 instead of x.
+    /// An unreset gold register starts at 0 instead of a free value.
     UnresetGoldStartsZero,
+    /// An unreset gold register starts at x instead of a free value.
+    UnresetGoldStartsX,
     /// A clock gate latch is ignored: the form `clk & (en | te)` without a latch is accepted as a
     /// clock gate.
     ClockGateLatchIgnored,

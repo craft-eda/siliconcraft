@@ -401,8 +401,8 @@ pub struct Port {
 
 /// A register.
 ///
-/// Without `init` the dual model starts it at x and the two-valued model starts it with a free
-/// value. `init` comes only from a documented initial value.
+/// Without `init` both models start it at a free value (the dual model with its x rail 0), on
+/// each side of a miter independently. `init` comes only from a documented initial value.
 ///
 /// Control order, highest priority first: the asynchronous reset (an x on it merges the reset
 /// value with the held or next value), then the synchronous reset, then the enable. The

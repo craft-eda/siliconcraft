@@ -85,8 +85,8 @@ fn impl_latch_and_form_is_recognised() {
     assert_eq!(n_two, 1);
     let (dual, n_dual) = run(GATE, &pos(), Encoding::Dual, &steps);
     assert_eq!(n_dual, 2);
-    // Gold starts at x; the loads are definite.
-    assert_eq!(dual, [None, Some(true), Some(true), Some(false)]);
+    // Gold has the free start (0 in this trace, x rail 0); the loads are definite.
+    assert_eq!(dual, [Some(false), Some(true), Some(true), Some(false)]);
 }
 
 #[test]

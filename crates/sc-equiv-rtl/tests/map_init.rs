@@ -120,7 +120,10 @@ fn register_initialiser_ignored_starts_x() {
         .iter()
         .find(|r| r.name.to_string().starts_with('a'))
         .unwrap();
-    assert_eq!(four.init, None, "a four-state register starts at x");
+    assert_eq!(
+        four.init, None,
+        "a four-state register has no initial value: it starts free"
+    );
     let two = t
         .regs
         .iter()
