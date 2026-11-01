@@ -143,6 +143,39 @@ pub(crate) struct TriTable {
     pub module: Column<u32>,
 }
 
+/// The rows of one module in each table, live and dead, in ID order. Not stored: the loader
+/// derives them and the builders append to them, so a per-module query visits the rows of
+/// its module only. Rows are never removed or moved to another module (a kill only clears
+/// `alive`), so appends keep the lists right.
+#[derive(Clone, Debug, Default)]
+struct ModRows {
+    nodes: Vec<u32>,
+    ports: Vec<u32>,
+    cells: Vec<u32>,
+    insts: Vec<u32>,
+    tris: Vec<u32>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The rows that the per-module queries visited on this thread, for the tests that pin
+    /// their cost.
+    static ROWS_VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one row visited by a per-module query (tests only).
+#[inline]
+fn visit() {
+    #[cfg(test)]
+    ROWS_VISITED.with(|c| c.set(c.get() + 1));
+}
+
+/// The rows the per-module queries visited on this thread so far.
+#[cfg(test)]
+pub(crate) fn rows_visited() -> u64 {
+    ROWS_VISITED.with(std::cell::Cell::get)
+}
+
 /// A place that holds a literal.
 #[derive(Copy, Clone)]
 enum Slot {
@@ -209,6 +242,8 @@ pub struct BitIr {
     /// Per module: the number of input ports, of output ports (tri-state ports excluded), of
     /// tri-state ports, and of live instances of the module.
     mod_ports: Vec<[u32; 4]>,
+    /// Per module: its rows of every table ([`ModRows`]).
+    rows: Vec<ModRows>,
     /// Per (module, name, is input): the last bit of that name, by the builder's rule that
     /// bits ascend.
     port_bits: BTreeMap<(u32, u32, bool), u32>,
@@ -264,6 +299,27 @@ impl BitIr {
                 .or_insert_with(|| u32::try_from(i).unwrap_or(NONE));
         }
         let mut mod_ports = vec![[0u32; 4]; modules.alive.len() as usize];
+        let mut rows = vec![ModRows::default(); modules.alive.len() as usize];
+        let mut add = |m: u32, f: fn(&mut ModRows) -> &mut Vec<u32>, i: u32| {
+            if let Some(r) = rows.get_mut(m as usize) {
+                f(r).push(i);
+            }
+        };
+        for i in 0..nodes.module.len() {
+            add(*nodes.module.get(i), |r| &mut r.nodes, i);
+        }
+        for i in 0..ports.module.len() {
+            add(*ports.module.get(i), |r| &mut r.ports, i);
+        }
+        for i in 0..cells.module.len() {
+            add(*cells.module.get(i), |r| &mut r.cells, i);
+        }
+        for i in 0..insts.module.len() {
+            add(*insts.module.get(i), |r| &mut r.insts, i);
+        }
+        for i in 0..tris.module.len() {
+            add(*tris.module.get(i), |r| &mut r.tris, i);
+        }
         let mut port_bits = BTreeMap::new();
         for i in 0..ports.dir.len() {
             let m = *ports.module.get(i);
@@ -298,6 +354,7 @@ impl BitIr {
             strings,
             interner,
             mod_ports,
+            rows,
             port_bits,
             #[cfg(test)]
             max_nodes: MAX_NODES,
@@ -422,6 +479,9 @@ impl BitIr {
         self.nodes.kind.push(kind);
         self.nodes.module.push(module);
         self.nodes.dp_region.push(dp);
+        if let Some(r) = self.rows.get_mut(module as usize) {
+            r.nodes.push(id);
+        }
         NodeId::new(id)
     }
 
@@ -439,6 +499,9 @@ impl BitIr {
         self.ports.driver.push(driver);
         self.ports.module.push(m.raw());
         self.ports.name.push(name);
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.ports.push(id);
+        }
         let col = match dir {
             BitPortDir::In => 0,
             BitPortDir::Out => 1,
@@ -458,6 +521,7 @@ impl BitIr {
         let id = self.modules.alive.push(true);
         self.modules.name.push(name);
         self.mod_ports.push([0; 4]);
+        self.rows.push(ModRows::default());
         BModuleId::new(id)
     }
 
@@ -803,6 +867,9 @@ impl BitIr {
         self.cells.kind.push(kind);
         self.cells.libcell.push(cell.raw());
         self.cells.module.push(m.raw());
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.cells.push(id);
+        }
         self.cells.n_out.push(n_out);
         self.cells.name.push(name);
         self.cells.pins.push([start, n_in]);
@@ -907,6 +974,9 @@ impl BitIr {
         self.tris.data.push(data.raw());
         self.tris.en.push(en.raw());
         self.tris.module.push(m.raw());
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.tris.push(id);
+        }
         self.push_port(m, name, bit, BitPortDir::TriOut, id);
         TriId::new(id)
     }
@@ -1010,6 +1080,9 @@ impl BitIr {
         let id = self.insts.alive.push(true);
         self.insts.callee.push(callee.raw());
         self.insts.module.push(m.raw());
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.insts.push(id);
+        }
         self.insts.name.push(name);
         self.insts.pins.push([start, n_in]);
         if let Some(c) = self.mod_ports.get_mut(callee.index()) {
@@ -1074,49 +1147,85 @@ impl BitIr {
         self.cells.alive.len()
     }
 
-    /// The live nodes of a module, in ID order. Node 0 is in no module.
+    /// The rows of module `m`, or none for a module that does not exist.
+    fn rows_of(&self, m: BModuleId) -> &ModRows {
+        static EMPTY: ModRows = ModRows {
+            nodes: Vec::new(),
+            ports: Vec::new(),
+            cells: Vec::new(),
+            insts: Vec::new(),
+            tris: Vec::new(),
+        };
+        self.rows.get(m.index()).unwrap_or(&EMPTY)
+    }
+
+    /// The number of rows of module `m` in all tables, live and dead.
+    #[cfg(test)]
+    pub(crate) fn module_rows(&self, m: BModuleId) -> u64 {
+        let r = self.rows_of(m);
+        (r.nodes.len() + r.ports.len() + r.cells.len() + r.insts.len() + r.tris.len()) as u64
+    }
+
+    /// The rows of `list` for which `keep` holds, visiting `list` only.
+    fn pick<T>(list: &[u32], keep: impl Fn(u32) -> bool, make: fn(u32) -> T) -> Vec<T> {
+        list.iter()
+            .copied()
+            .filter(|&i| {
+                visit();
+                keep(i)
+            })
+            .map(make)
+            .collect()
+    }
+
+    /// The live nodes of a module, in ID order. Node 0 is in no module. The cost follows
+    /// the rows of the module, not the design.
     #[must_use]
     pub fn nodes_of(&self, m: BModuleId) -> Vec<NodeId> {
-        (0..self.nodes.alive.len())
-            .filter(|&i| *self.nodes.alive.get(i) && *self.nodes.module.get(i) == m.raw())
-            .map(NodeId::new)
-            .collect()
+        Self::pick(
+            &self.rows_of(m).nodes,
+            |i| *self.nodes.alive.get(i),
+            NodeId::new,
+        )
     }
 
-    /// The ports of a module, in ID order.
+    /// The ports of a module, in ID order. The cost follows the rows of the module.
     #[must_use]
     pub fn ports_of(&self, m: BModuleId) -> Vec<BPortId> {
-        (0..self.ports.module.len())
-            .filter(|&i| *self.ports.module.get(i) == m.raw())
-            .map(BPortId::new)
-            .collect()
+        Self::pick(&self.rows_of(m).ports, |_| true, BPortId::new)
     }
 
-    /// The live cell nodes of a module, in ID order.
+    /// The live cell nodes of a module, in ID order. The cost follows the rows of the
+    /// module.
     #[must_use]
     pub fn cells_of(&self, m: BModuleId) -> Vec<CellId> {
-        (0..self.cells.alive.len())
-            .filter(|&i| *self.cells.alive.get(i) && *self.cells.module.get(i) == m.raw())
-            .map(CellId::new)
-            .collect()
+        Self::pick(
+            &self.rows_of(m).cells,
+            |i| *self.cells.alive.get(i),
+            CellId::new,
+        )
     }
 
-    /// The live instances of a module, in ID order.
+    /// The live instances of a module, in ID order. The cost follows the rows of the
+    /// module.
     #[must_use]
     pub fn insts_of(&self, m: BModuleId) -> Vec<BInstId> {
-        (0..self.insts.alive.len())
-            .filter(|&i| *self.insts.alive.get(i) && *self.insts.module.get(i) == m.raw())
-            .map(BInstId::new)
-            .collect()
+        Self::pick(
+            &self.rows_of(m).insts,
+            |i| *self.insts.alive.get(i),
+            BInstId::new,
+        )
     }
 
-    /// The live tri-state port nodes of a module, in ID order.
+    /// The live tri-state port nodes of a module, in ID order. The cost follows the rows of
+    /// the module.
     #[must_use]
     pub fn tris_of(&self, m: BModuleId) -> Vec<TriId> {
-        (0..self.tris.alive.len())
-            .filter(|&i| *self.tris.alive.get(i) && *self.tris.module.get(i) == m.raw())
-            .map(TriId::new)
-            .collect()
+        Self::pick(
+            &self.rows_of(m).tris,
+            |i| *self.tris.alive.get(i),
+            TriId::new,
+        )
     }
 
     /// The kind of a node.

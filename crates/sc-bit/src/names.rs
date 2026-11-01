@@ -41,8 +41,9 @@ pub fn name_key_in<'a>(
     };
     // A tri-state port node is named by the port it drives.
     let mut tri_port: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
-    for p in 0..ir.ports.dir.len() {
-        if *ir.ports.module.get(p) == m.raw() && *ir.ports.dir.get(p) == BitPortDir::TriOut {
+    // The ports of `m` only: the cost follows the module, not the design.
+    for p in ir.ports_of(m).into_iter().map(crate::BPortId::raw) {
+        if *ir.ports.dir.get(p) == BitPortDir::TriOut {
             tri_port
                 .entry(*ir.ports.driver.get(p))
                 .or_insert((*ir.ports.name.get(p), *ir.ports.bit.get(p)));

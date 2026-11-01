@@ -1222,3 +1222,171 @@ fn replace_uses_many_reaches_tri_state_pins() {
     let n = same_as_sequence(&ir, &[(g1, n1.not()), (g2, n2)]);
     assert_eq!(n, 2, "the enable and the data");
 }
+
+/// The per-module rows of `m` by a scan of every row of the design.
+type Rows = (
+    Vec<NodeId>,
+    Vec<BPortId>,
+    Vec<CellId>,
+    Vec<BInstId>,
+    Vec<TriId>,
+);
+
+fn scan_of(ir: &BitIr, m: BModuleId) -> Rows {
+    let n = (0..ir.nodes.alive.len())
+        .filter(|&i| *ir.nodes.alive.get(i) && *ir.nodes.module.get(i) == m.raw())
+        .map(NodeId::new)
+        .collect();
+    let p = (0..ir.ports.module.len())
+        .filter(|&i| *ir.ports.module.get(i) == m.raw())
+        .map(BPortId::new)
+        .collect();
+    let c = (0..ir.cells.alive.len())
+        .filter(|&i| *ir.cells.alive.get(i) && *ir.cells.module.get(i) == m.raw())
+        .map(CellId::new)
+        .collect();
+    let i = (0..ir.insts.alive.len())
+        .filter(|&i| *ir.insts.alive.get(i) && *ir.insts.module.get(i) == m.raw())
+        .map(BInstId::new)
+        .collect();
+    let t = (0..ir.tris.alive.len())
+        .filter(|&i| *ir.tris.alive.get(i) && *ir.tris.module.get(i) == m.raw())
+        .map(TriId::new)
+        .collect();
+    (n, p, c, i, t)
+}
+
+fn query_of(ir: &BitIr, m: BModuleId) -> Rows {
+    (
+        ir.nodes_of(m),
+        ir.ports_of(m),
+        ir.cells_of(m),
+        ir.insts_of(m),
+        ir.tris_of(m),
+    )
+}
+
+/// Every module's queries agree with a scan of the design, and so do those of the value
+/// rebuilt from its tables, as the checkpoint loader rebuilds it.
+fn assert_rows_agree(ir: &BitIr) {
+    let loaded = BitIr::from_tables(
+        ir.modules.clone(),
+        ir.nodes.clone(),
+        ir.ports.clone(),
+        ir.seqs.clone(),
+        ir.cells.clone(),
+        ir.insts.clone(),
+        ir.tris.clone(),
+        ir.strings.clone(),
+    );
+    for m in ir.modules() {
+        let want = scan_of(ir, m);
+        assert_eq!(query_of(ir, m), want, "{m}");
+        assert_eq!(query_of(&loaded, m), want, "{m} after a load");
+    }
+}
+
+#[test]
+fn per_module_rows_follow_appends_kills_and_loads() {
+    // Rows of two modules are added in turns, so neither module is one run of IDs.
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let top = ir.add_module("top");
+    let la = ir.add_input(leaf, "a", 0).unwrap();
+    let ta = ir.add_input(top, "a", 0).unwrap();
+    let lb = ir.add_input(leaf, "b", 0).unwrap();
+    let tb = ir.add_input(top, "b", 0).unwrap();
+    let lg = ir.and(leaf, la, lb, None).unwrap();
+    let tg = ir.and(top, ta, tb, None).unwrap();
+    ir.add_output(leaf, "y", 0, lg).unwrap();
+    let (cell, _) = ir
+        .cell(leaf, CellKind::FullAdder, lc(1), &[la, lb, lg], None)
+        .unwrap();
+    let (tcell, touts) = ir
+        .cell(top, CellKind::FullAdder, lc(1), &[ta, tb, tg], None)
+        .unwrap();
+    ir.add_tri_output(top, "t", 0, ta, tg, lc(2)).unwrap();
+    let (inst, iouts) = ir.inst(top, leaf, "u", &[ta, tb]).unwrap();
+    let (inst2, _) = ir.inst(top, leaf, "v", &[tg, tb]).unwrap();
+    let lx = ir.xor(leaf, lg, la, None).unwrap();
+    let ty = ir.xor(top, iouts[0], touts[0], None).unwrap();
+    ir.add_output(top, "y", 0, ty).unwrap();
+    assert_rows_agree(&ir);
+    assert_eq!(ir.cells_of(leaf), vec![cell]);
+    assert_eq!(ir.insts_of(top), vec![inst, inst2]);
+    // Kills: one node, a set, a cell, an instance.
+    ir.kill_node(lx.node()).unwrap();
+    assert_rows_agree(&ir);
+    ir.kill_inst(inst2).unwrap();
+    assert_rows_agree(&ir);
+    ir.kill_cell(cell).unwrap();
+    assert_rows_agree(&ir);
+    let dead = ir.and(top, ta, tb.not(), None).unwrap();
+    let dead2 = ir.and(top, dead, ta, None).unwrap();
+    ir.kill_nodes(&[dead.node(), dead2.node()]).unwrap();
+    assert_rows_agree(&ir);
+    assert_eq!(ir.insts_of(top), vec![inst]);
+    assert_eq!(ir.cells_of(leaf), Vec::<CellId>::new());
+    assert_eq!(ir.cells_of(top), vec![tcell]);
+    // A module added after the kills, and more rows for an old one.
+    let late = ir.add_module("late");
+    let z = ir.add_input(late, "z", 0).unwrap();
+    ir.add_output(late, "z", 0, z).unwrap();
+    ir.and(top, ta, tg, None).unwrap();
+    assert_rows_agree(&ir);
+}
+
+#[test]
+fn per_module_queries_visit_the_rows_of_their_module_only() {
+    // A big module first, then a small one: the queries of the small one must not visit the
+    // rows of the big one.
+    let mut ir = BitIr::new();
+    let big = ir.add_module("big");
+    let a = ir.add_input(big, "a", 0).unwrap();
+    let mut g = a;
+    for k in 0..1000 {
+        g = ir.and(big, g, a.not(), None).unwrap();
+        ir.add_output(big, "o", k, g).unwrap();
+    }
+    for _ in 0..50 {
+        ir.cell(big, CellKind::FullAdder, lc(1), &[a, g, a], None)
+            .unwrap();
+    }
+    for k in 0..50 {
+        ir.add_tri_output(big, "t", k, a, g, lc(2)).unwrap();
+    }
+    let small = ir.add_module("small");
+    let x = ir.add_input(small, "x", 0).unwrap();
+    let y = ir.add_input(small, "y", 0).unwrap();
+    let z = ir.and(small, x, y, None).unwrap();
+    ir.add_output(small, "z", 0, z).unwrap();
+    ir.cell(small, CellKind::FullAdder, lc(1), &[x, y, z], None)
+        .unwrap();
+    ir.add_tri_output(small, "t", 0, x, z, lc(2)).unwrap();
+    let leaf = ir.add_module("leaf");
+    let la = ir.add_input(leaf, "a", 0).unwrap();
+    ir.add_output(leaf, "a", 0, la).unwrap();
+    ir.inst(small, leaf, "u", &[z]).unwrap();
+    for _ in 0..50 {
+        ir.inst(big, leaf, "u", &[a]).unwrap();
+    }
+    // The rows of `small`: 3 inputs and gates, 2 cell outputs, 1 instance output (nodes), 4
+    // ports, 1 cell, 1 instance, 1 tri-state node.
+    assert_eq!(ir.module_rows(small), 6 + 4 + 1 + 1 + 1);
+    let before = crate::ir::rows_visited();
+    let got = query_of(&ir, small);
+    assert_eq!(crate::ir::rows_visited() - before, ir.module_rows(small));
+    assert_eq!(got, scan_of(&ir, small));
+    // The name key of a module visits its ports once.
+    let before = crate::ir::rows_visited();
+    let key = name_key(&ir, small);
+    assert_eq!(crate::ir::rows_visited() - before, 4);
+    assert_eq!(
+        key(&CutPoint::Tri {
+            tri: ir.tris_of(small)[0],
+            pin: TriPin::En,
+        })
+        .as_deref(),
+        Some("t[0]#tri_en")
+    );
+}
