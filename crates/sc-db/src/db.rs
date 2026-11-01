@@ -98,6 +98,12 @@ pub struct HighWater {
     pub groups: u32,
     /// The next free route segment ID.
     pub segs: u32,
+    /// The next free via ID.
+    pub vias: u32,
+    /// The next free via definition ID.
+    pub via_defs: u32,
+    /// The next free gcell grid pattern ID.
+    pub gcell_grid: u32,
     /// The next free datapath region ID.
     pub dp_regions: u32,
 }
@@ -540,6 +546,9 @@ mod tests {
                 region_rects: 0,
                 groups: 0,
                 segs: 0,
+                vias: 0,
+                via_defs: 0,
+                gcell_grid: 0,
                 dp_regions: 0,
             }
         );
@@ -750,6 +759,9 @@ mod tests {
                 region_rects: d.region_rects.len(),
                 groups: d.groups.len(),
                 segs: d.segs.len(),
+                vias: d.vias.len(),
+                via_defs: d.via_defs.len(),
+                gcell_grid: d.gcell_grid.len(),
                 dp_regions: d.dp_regions.len(),
             }
         );

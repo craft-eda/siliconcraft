@@ -331,6 +331,9 @@ mod tests {
                 groups: 0,
                 segs: 0,
                 dp_regions: 0,
+                vias: 0,
+                via_defs: 0,
+                gcell_grid: 0,
             },
         )
     }
@@ -422,6 +425,7 @@ mod tests {
         assert_eq!(n, 1);
     }
 
+    #[allow(clippy::too_many_lines, reason = "one row per table")]
     fn golden_db() -> Db {
         let mut design = Design::new();
         let mut names = Column::new();
@@ -475,20 +479,57 @@ mod tests {
         design.insts.group.set(u0.raw(), group.raw());
         let dp = design.dp_regions.push(NameId::new(1));
         design.insts.dp_region.set(u0.raw(), Some(dp));
-        design.segs.push(
+        design.segs.push(&crate::Seg::wire(
             n,
             LayerId::new(1),
             Point { x: 3, y: 4 },
             Point { x: 3, y: 12 },
             2,
-        );
+        ));
+        let via_def = design.via_defs.push(&crate::ViaDef {
+            name: NameId::new(4),
+            bottom: LayerId::new(0),
+            cut: LayerId::new(1),
+            top: LayerId::new(2),
+            rects: Arc::from([(LayerId::new(1), r)]),
+            params: None,
+        });
+        let via = |via, at| crate::Via {
+            net: n,
+            via,
+            at,
+            orient: Orient::FS,
+            kind: crate::RouteKind::Special,
+            status: crate::RouteStatus::Fixed,
+            shape: crate::RouteShape::Stripe,
+        };
+        design
+            .vias
+            .push(&via(crate::ViaRef::Design(via_def), Point { x: 3, y: 12 }));
+        design
+            .vias
+            .push(&via(crate::ViaRef::Lib(0), Point { x: 3, y: 4 }));
+        design.gcell_grid.push(TrackDir::X, 0, 5, 10);
         design.libs = Some(Arc::new(
             LibSet::from_libraries(
                 "tt",
                 vec![LoadedLib {
                     path: "lib/g.sclib".to_owned(),
                     digest: [7; 32],
-                    library: Arc::new(tiny("g", &["AND"], &["met1", "met2", "met3"])),
+                    library: Arc::new({
+                        let mut l = tiny("g", &["AND"], &["met1", "met2", "met3"]);
+                        l.route.vias.push(crate::library::ViaDef {
+                            name: "v12".into(),
+                            default: true,
+                            bottom: LayerId::new(0),
+                            cut: LayerId::new(1),
+                            top: LayerId::new(2),
+                            shapes: Vec::new(),
+                            r_kohm: None,
+                            generated: None,
+                        });
+                        l
+                    }),
                 }],
             )
             .unwrap(),
@@ -510,6 +551,9 @@ mod tests {
             groups: 1,
             segs: 1,
             dp_regions: 1,
+            vias: 2,
+            via_defs: 1,
+            gcell_grid: 1,
         };
         Db::from_parts(design, names, hwm)
     }
@@ -532,7 +576,7 @@ mod tests {
         }
     }
 
-    const GOLDEN: &str = "e7a4376b9c4fb2965ab84884f75a24bc4d939a0b5c10c517d1d555abbcb74521";
+    const GOLDEN: &str = "839cc3414c6c7dfc5159fedb1ff9ba768261de9267a182484d8904a5a5fcfd9b";
 
     #[test]
     fn golden_file_bytes() {

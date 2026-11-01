@@ -11,6 +11,7 @@ use sc_core::id::{
 };
 
 use crate::column::Column;
+use crate::route_tables::{RouteKind, RouteShape, RouteStatus, Seg, SegForm};
 
 /// What an instance is an instance of.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
@@ -114,7 +115,7 @@ fn bit_opt(raw: i32) -> Option<i32> {
 }
 
 /// The value used for fields of padding rows.
-const PAD_NAME: NameId = NameId::new(0);
+pub(crate) const PAD_NAME: NameId = NameId::new(0);
 
 /// The link value for "no pin" in the derived pin-list columns.
 pub(crate) const NO_PIN: u32 = u32::MAX;
@@ -1121,19 +1122,33 @@ impl DpRegionTable {
     }
 }
 
-/// Route segments: a straight wire piece of one net on one layer, from `a` to `b`.
+/// Route segments: a straight wire piece of one net on one layer, from `a` to `b`, or a
+/// rectangle or virtual connection of the routing (see [`SegForm`]).
 #[derive(Clone, Debug, Default)]
 pub struct SegTable {
     /// The net the segment belongs to.
     pub net: Column<NetId>,
     /// The layer.
     pub layer: Column<LayerId>,
-    /// One end.
+    /// One end, or the lower left corner of a rectangle.
     pub a: Column<Point>,
-    /// The other end. The segment is horizontal or vertical: `a` and `b` share an X or a Y.
+    /// The other end. A path is horizontal or vertical: `a` and `b` share an X or a Y. The
+    /// upper right corner of a rectangle.
     pub b: Column<Point>,
-    /// The wire width, at least 1.
+    /// The wire width, at least 1 for a path, 0 for a rectangle or virtual connection.
     pub width: Column<Dbu>,
+    /// The extension past `a`; `None` for the DEF default.
+    pub ext_a: Column<Option<Dbu>>,
+    /// The extension past `b`; `None` for the DEF default.
+    pub ext_b: Column<Option<Dbu>>,
+    /// Regular or special wiring.
+    pub kind: Column<RouteKind>,
+    /// The route status.
+    pub status: Column<RouteStatus>,
+    /// The special wiring shape.
+    pub shape: Column<RouteShape>,
+    /// Path, rectangle or virtual connection.
+    pub form: Column<SegForm>,
     /// False for deleted rows.
     pub alive: Column<bool>,
 }
@@ -1152,34 +1167,52 @@ impl SegTable {
     }
 
     /// Appends a live segment.
-    pub(crate) fn push(
-        &mut self,
-        net: NetId,
-        layer: LayerId,
-        a: Point,
-        b: Point,
-        width: Dbu,
-    ) -> SegId {
-        let id = SegId::new(self.net.push(net));
-        self.layer.push(layer);
-        self.a.push(a);
-        self.b.push(b);
-        self.width.push(width);
+    pub(crate) fn push(&mut self, s: &Seg) -> SegId {
+        let id = SegId::new(self.net.push(s.net));
+        self.layer.push(s.layer);
+        self.a.push(s.a);
+        self.b.push(s.b);
+        self.width.push(s.width);
+        self.ext_a.push(s.ext_a);
+        self.ext_b.push(s.ext_b);
+        self.kind.push(s.kind);
+        self.status.push(s.status);
+        self.shape.push(s.shape);
+        self.form.push(s.form);
         self.alive.push(true);
         id
     }
 
     /// Appends a dead padding row.
     pub(crate) fn push_tombstone(&mut self) -> SegId {
-        let id = self.push(
+        let id = self.push(&Seg::wire(
             NetId::new(0),
             LayerId::new(0),
             Point::default(),
             Point::default(),
             1,
-        );
+        ));
         self.kill(id);
         id
+    }
+
+    /// The values of a row.
+    #[must_use]
+    pub fn row(&self, id: SegId) -> Seg {
+        let i = id.raw();
+        Seg {
+            net: *self.net.get(i),
+            layer: *self.layer.get(i),
+            a: *self.a.get(i),
+            b: *self.b.get(i),
+            width: *self.width.get(i),
+            ext_a: *self.ext_a.get(i),
+            ext_b: *self.ext_b.get(i),
+            kind: *self.kind.get(i),
+            status: *self.status.get(i),
+            shape: *self.shape.get(i),
+            form: *self.form.get(i),
+        }
     }
 
     /// Marks a segment dead.

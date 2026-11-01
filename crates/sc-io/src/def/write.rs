@@ -1351,13 +1351,13 @@ END DESIGN
         // A route segment is not written.
         let d = edit(&|t| {
             let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
-            t.add_seg(
+            t.add_seg(sc_db::Seg::wire(
                 NetId::new(0),
                 m1,
                 Point { x: 0, y: 0 },
                 Point { x: 100, y: 0 },
                 10,
-            )
+            ))
             .unwrap();
         });
         assert_eq!(code(&d, Version::V5_8), DEF0209);

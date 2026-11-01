@@ -6,11 +6,25 @@ import SegLayers from "../../../../components/SegLayers.tsx";
 
 ## Decision
 
-Route segments live in one table, `SegTable`, with a `layer` column: `net`, `layer`, two end points `a` and `b`, and `width`. A segment is horizontal or vertical (`a` and `b` share an X or a Y) and at least 1 DBU wide and on a layer other than `u32::MAX`, which the tables use for "no layer"; `Txn::add_seg` rejects a bad shape with `DB0011`; the checkpoint reader reports the same shapes as `DB0106`. With a library set loaded, a segment must also be on a layer of the set: `Txn::add_seg` gives `DB0010` and the checkpoint reader `DB0106` (see Library sets). Without a library set, any other layer is accepted. Segments refer to nets only, so deleting an instance does not touch them.
+Routing is stored in four tables: segments, vias, design via definitions and the GCell grid. Segments and vias are a set of shapes per net; connectivity is derived, not stored.
+
+**Segments.** `SegTable` holds one row per route shape: `net`, `layer`, two points `a` and `b`, `width`, the end extensions `ext_a` and `ext_b`, a `kind` (regular or special wiring), a `status` (routed, fixed, cover, or the DEF 5.8 noshield), the DEF special wiring `shape` (none, ring, stripe, followpin and the others of the reference) and a `form`:
+
+- A **path** is a wire from `a` to `b`: horizontal or vertical, at least 1 DBU wide. An extension is a value of at least 0, or `None` for the DEF default: half the width for regular wiring, 0 for special wiring [@lefdef60]. Keeping `None` apart from a written value makes the DEF round trip exact.
+- A **rectangle** (DEF `RECT`) has `a` as its lower left and `b` as its upper right corner, width 0 and no extensions.
+- A **virtual connection** (DEF `VIRTUAL`) joins `a` and `b` with no metal: width 0 and no extensions.
+
+A layer other than `u32::MAX`, which the tables use for "no layer", is required. `Txn::add_seg` takes a `Seg` value and rejects a bad path with `DB0011` (diagonal, narrower than 1, reserved layer) and the rules of the newer columns with `DB0035`; the checkpoint reader reports the same as `DB0106`. With a library set loaded, a segment must also be on a layer of the set: `Txn::add_seg` gives `DB0010` and the checkpoint reader `DB0106` (see Library sets). Without a library set, any other layer is accepted. Segments refer to nets only, so deleting an instance does not touch them.
+
+**Vias.** `ViaTable` holds one row per via instance: `net`, the via (`ViaRef::Lib`, an index into the vias of the library set, or `ViaRef::Design`, a via definition of the design), the point of its origin, its orientation, `kind`, `status` and `shape`. `Txn::add_via` rejects a dead or out-of-range definition (`DB0001`, `DB0002`) and a library via that the loaded set does not have (`DB0037`; with no set loaded, no library via exists).
+
+**Via definitions.** `ViaDefTable` holds the vias of the design: DEF `VIAS` and vias that tools make from via rules. Library vias are referenced, not copied. A row has a name, the bottom, cut and top layers, and either the rectangles of a fixed via or the parameters of a generated via (rule, cut size, cut spacing, the two enclosures, rows and columns, origin, the two offsets and the cut pattern). A generated via has no rectangles in the table; `ViaParams::shapes` gives them. Names are unique among live rows (`DB0035`), and a definition that a live via uses cannot be deleted (`DB0036`). In the checkpoint the rectangles of all fixed vias are one pool in definition order, with a count per definition; the loader checks that the counts add up to the pool and never allocates by a count.
+
+**GCell grid.** `GcellGridTable` holds the DEF `GCELLGRID` statements in file order: axis, first line, number of lines (DEF `DO`, at least 1) and step (at least 1).
+
+The new tables follow the rules of the others: IDs in creation order, tombstones, high-water marks in the manifest, `content_eq` over every column with names compared as text, compaction that drops dead rows and remaps the definition each via names, and `DB0106` for a malformed section. The checkpoint schema stays version 1; the new sections change the golden bytes.
 
 The per-layer segment array is derived. `Design::segs_by_layer` returns `SegsByLayer`: the distinct layers that have a live segment, ascending, and a `Csr` with one row per listed layer holding live segment IDs in ID order. `SegsByLayer::of(layer)` looks a layer up and gives an empty slice when it has none. The memory depends on the number of segments, never on the layer value, so a checkpoint with a huge layer number cannot force a large allocation. It is rebuilt on every call and is not stored or checkpointed.
-
-Vias are not stored. Nothing writes or reads them until routing exists.
 
 The figure shows six segments of two nets and the per-layer array that `segs_by_layer` derives from them. Clear a segment to delete it.
 
@@ -19,10 +33,13 @@ The figure shows six segments of two nets and the per-layer array that `segs_by_
 ## Evidence
 
 - A checkpoint has a fixed list of sections, so the number of tables must not depend on the design. The layer count is known only after a library loads, so a table per layer cannot be a section.
-- One table with a layer column keeps the section list at six columns for segments and lets an editor add a segment on any layer without a library.
+- One table with a layer column keeps the section list fixed and lets an editor add a segment on any layer without a library.
 - Grouping by layer is one counting sort over the live rows (`Csr::from_pairs`), the same pass that builds the per-net and per-instance pin tables.
+- DEF wiring has three kinds of shape (paths, `RECT` and `VIRTUAL`), each with a status and, in special wiring, a shape [@lefdef60]. One segment table with a form column carries all three in the order the file gives them, which the DEF round trip needs.
+- Storing a route tree would need a writer discipline for every edit; deriving connectivity is one pass over the shapes of a net.
 
 ## Revisit when
 
-- Routing needs vias, or needs to keep route topology beyond straight pieces.
+- A consumer needs connectivity faster than one pass over the shapes of a net.
 - A measurement shows that rebuilding the per-layer array on each call, or reading one layer from a table that holds all layers, is slow enough to matter.
+- The checkpoint format is declared stable: then a new section needs a version bump.

@@ -229,6 +229,9 @@ impl Manifest {
             self.hwm.groups,
             self.hwm.segs,
             self.hwm.dp_regions,
+            self.hwm.vias,
+            self.hwm.via_defs,
+            self.hwm.gcell_grid,
         ] {
             o.extend_from_slice(&v.to_le_bytes());
         }
@@ -272,6 +275,9 @@ impl Manifest {
             groups: r.u32()?,
             segs: r.u32()?,
             dp_regions: r.u32()?,
+            vias: r.u32()?,
+            via_defs: r.u32()?,
+            gcell_grid: r.u32()?,
         };
         if r.u32()? != CHUNK_ROWS {
             return Err(malformed("unsupported chunk size"));
@@ -505,6 +511,13 @@ pub const MANIFEST_FIELDS: &[FieldDoc] = &[
     f("hwm_groups", "u32", "The next free group ID."),
     f("hwm_segs", "u32", "The next free route segment ID."),
     f("hwm_dp_regions", "u32", "The next free datapath region ID."),
+    f("hwm_vias", "u32", "The next free via ID."),
+    f("hwm_via_defs", "u32", "The next free via definition ID."),
+    f(
+        "hwm_gcell_grid",
+        "u32",
+        "The next free gcell grid pattern ID.",
+    ),
     f(
         "chunk_rows",
         "u32",
@@ -571,6 +584,9 @@ mod tests {
                 groups: 13,
                 segs: 14,
                 dp_regions: 15,
+                vias: 16,
+                via_defs: 17,
+                gcell_grid: 18,
             },
             facts: 0b1_0010,
             sections: vec![
@@ -647,11 +663,17 @@ mod tests {
         let m = sample();
         let back = Manifest::decode(&m.encode().unwrap()).unwrap();
         assert_eq!(back.hwm.dp_regions, 15);
-        // The mark is the last of the high-water fields, just before the chunk size.
+        // The mark comes before the three route marks, which end the high-water fields just
+        // before the chunk size.
         let b = m.encode().unwrap();
-        let at = 32 + 2 + "0.1.0".len() + std::mem::size_of::<HighWater>() - 4;
+        let at = 32 + 2 + "0.1.0".len() + std::mem::size_of::<HighWater>() - 16;
         assert_eq!(&b[at..at + 4], &15u32.to_le_bytes());
-        assert_eq!(&b[at + 4..at + 8], &CHUNK_ROWS.to_le_bytes());
+        assert_eq!(&b[at + 12..at + 16], &18u32.to_le_bytes());
+        assert_eq!(&b[at + 16..at + 20], &CHUNK_ROWS.to_le_bytes());
+        assert_eq!(
+            (back.hwm.vias, back.hwm.via_defs, back.hwm.gcell_grid),
+            (16, 17, 18)
+        );
         assert!(MANIFEST_FIELDS.iter().any(|f| f.name == "hwm_dp_regions"));
         let names: Vec<_> = MANIFEST_FIELDS.iter().map(|f| f.name).collect();
         let seg = names.iter().position(|n| *n == "hwm_segs").unwrap();

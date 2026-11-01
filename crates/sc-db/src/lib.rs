@@ -20,6 +20,7 @@ pub mod hierarchy;
 pub mod journal;
 pub mod library;
 pub mod libset;
+pub mod route_tables;
 pub mod tables;
 mod tag;
 #[cfg(test)]
@@ -40,6 +41,10 @@ pub use flatten::{Flattened, flatten, merged_note, set_keep, unflatten, unflatte
 pub use hierarchy::{HIER, HierRecord, Keep};
 pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
+pub use route_tables::{
+    GcellGridTable, RouteKind, RouteRule, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef,
+    ViaDefParams, ViaDefTable, ViaRef, ViaTable,
+};
 pub use sc_core::id::Epoch;
 pub use tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstTable,

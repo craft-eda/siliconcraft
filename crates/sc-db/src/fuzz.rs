@@ -37,6 +37,7 @@ use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, Regi
 /// # Panics
 /// Never, unless the database rejects the fixed setup.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one row per table")]
 pub fn rich_db() -> Db {
     let pt = |x, y| Point { x, y };
     let mut db = Db::new();
@@ -93,10 +94,82 @@ pub fn rich_db() -> Db {
     t.add_group("g2", None).unwrap();
     t.set_inst_group(u0, Some(g0)).unwrap();
     t.set_inst_group(u1, Some(g1)).unwrap();
-    t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 8), 2)
+    t.add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(0, 0), pt(0, 8), 2))
         .unwrap();
-    t.add_seg(n1, LayerId::new(2), pt(3, 4), pt(9, 4), 5)
+    t.add_seg(crate::Seg::wire(n1, LayerId::new(2), pt(3, 4), pt(9, 4), 5))
         .unwrap();
+    let (l0, l1, l2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
+    t.add_seg(crate::Seg {
+        form: crate::SegForm::Rect,
+        width: 0,
+        kind: crate::RouteKind::Special,
+        status: crate::RouteStatus::Fixed,
+        shape: crate::RouteShape::FollowPin,
+        ..crate::Seg::wire(n0, l1, pt(0, 0), pt(4, 2), 0)
+    })
+    .unwrap();
+    t.add_seg(crate::Seg {
+        ext_a: Some(0),
+        ext_b: Some(3),
+        ..crate::Seg::wire(n1, l2, pt(9, 4), pt(9, 9), 2)
+    })
+    .unwrap();
+    let fixed = t
+        .add_via_def(
+            "via12_fixed",
+            l0,
+            l1,
+            l2,
+            vec![(l1, Rect::new(pt(-1, -1), pt(1, 1)))],
+            None,
+        )
+        .unwrap();
+    let generated = crate::library::ViaParams {
+        rule: "rule12".into(),
+        cut_size: pt(2, 2),
+        cut_spacing: pt(2, 2),
+        enc_bottom: pt(1, 0),
+        enc_top: pt(0, 1),
+        rows: 1,
+        cols: 2,
+        origin: pt(0, 0),
+        offset_bottom: pt(0, 0),
+        offset_top: pt(1, 1),
+        pattern: Some("1_C".into()),
+    };
+    t.add_via_def("via12_gen", l0, l1, l2, Vec::new(), Some(&generated))
+        .unwrap();
+    let gone_def = t
+        .add_via_def(
+            "via_gone",
+            l0,
+            l1,
+            l2,
+            vec![(l1, Rect::new(pt(0, 0), pt(1, 1)))],
+            None,
+        )
+        .unwrap();
+    t.delete_via_def(gone_def).unwrap();
+    let via = crate::Via {
+        net: n0,
+        via: crate::ViaRef::Design(fixed),
+        at: pt(0, 8),
+        orient: Orient::FN,
+        kind: crate::RouteKind::Regular,
+        status: crate::RouteStatus::Routed,
+        shape: crate::RouteShape::None,
+    };
+    t.add_via(via).unwrap();
+    let gone_via = t
+        .add_via(crate::Via {
+            at: pt(1, 1),
+            ..via
+        })
+        .unwrap();
+    t.delete_via(gone_via).unwrap();
+    t.add_gcell_grid(TrackDir::X, 0, 5, 10).unwrap();
+    let gone_grid = t.add_gcell_grid(TrackDir::Y, 0, 2, 7).unwrap();
+    t.delete_gcell_grid(gone_grid).unwrap();
     let dp = t.add_dp_region("dp");
     let gone = t.add_dp_region("dp_gone");
     t.dissolve_dp_region(gone).unwrap();

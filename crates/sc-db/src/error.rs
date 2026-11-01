@@ -77,6 +77,12 @@ pub const DB0032: Code = Code::error("DB0032");
 pub const DB0033: Code = Code::note("DB0033");
 /// Code `DB0034`: a port of the top module is on a net the top module does not name.
 pub const DB0034: Code = Code::error("DB0034");
+/// Code `DB0035`: routing value not allowed.
+pub const DB0035: Code = Code::error("DB0035");
+/// Code `DB0036`: via definition still used by a via.
+pub const DB0036: Code = Code::error("DB0036");
+/// Code `DB0037`: via not in the library set.
+pub const DB0037: Code = Code::error("DB0037");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
@@ -148,6 +154,20 @@ pub enum DbError {
     /// A shape value breaks a rule of its table.
     #[error("{0}")]
     BadShape(ShapeRule),
+    /// A routing value breaks a rule of its table.
+    #[error("{0}")]
+    BadRoute(crate::route_tables::RouteRule),
+    /// A via definition cannot be deleted while a live via uses it.
+    #[error("{def} is still used by {via}")]
+    ViaDefInUse {
+        /// The via definition.
+        def: sc_core::id::ViaDefId,
+        /// A live via that uses it.
+        via: sc_core::id::ViaId,
+    },
+    /// A library via index is not a via of the library set.
+    #[error("library via {0} is not a via of the library set")]
+    UnknownLibVia(u32),
     /// A region cannot be deleted while a live group is bound to it.
     #[error("{region} is still used by {group}")]
     RegionInUse {
@@ -334,6 +354,9 @@ impl From<DbError> for Diagnostic {
             DbError::IoPinNotOnTop(_) | DbError::TopHasIoPins(_) => DB0009,
             DbError::UnknownLayer(_) => DB0010,
             DbError::BadShape(_) => DB0011,
+            DbError::BadRoute(_) => DB0035,
+            DbError::ViaDefInUse { .. } => DB0036,
+            DbError::UnknownLibVia(_) => DB0037,
             DbError::RegionInUse { .. } => DB0012,
             DbError::BadConstraint(_) => DB0014,
             DbError::DpRegionTagged { .. } => DB0015,
@@ -363,6 +386,10 @@ impl From<DbError> for Diagnostic {
             }
             DbError::RegionInUse { region, .. } => d.at(Location::Object {
                 obj: ObjRef::Region(region),
+                at: None,
+            }),
+            DbError::ViaDefInUse { def, .. } => d.at(Location::Object {
+                obj: ObjRef::ViaDef(def),
                 at: None,
             }),
             DbError::DpRegionTagged { inst, .. } => d.at(Location::Object {
@@ -570,6 +597,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Writing the hierarchy back needs each port of the top module to be on a net of the top module. A port was moved onto a net of a block, for example `m1/t`, which no port of the block carries to the top module. The message names the port and the net. The call had no effect. Put the port on a net of the top module. Severity: error.",
     },
     CodeInfo {
+        code: DB0035,
+        summary: "routing value not allowed",
+        explanation: "A database call gave a routing value that breaks a rule of the route tables. The message names the rule: a route rectangle or virtual connection with a width, an extension that is negative or on a shape that is not a path, a route rectangle that is not normalised, a via definition without cuts or rectangles, a via definition name that a live definition has, or a gcell grid pattern with a count or step below 1. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0036,
+        summary: "via definition still used by a via",
+        explanation: "A via definition of the design cannot be deleted while a live via instance uses it. The message names the definition and one via. The call had no effect. Delete the vias first. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0037,
+        summary: "via not in the library set",
+        explanation: "A via instance names a library via by an index that the vias of the loaded library set do not reach, or names one with no library set loaded. The call had no effect. Use a via of the library set, or a via definition of the design. Severity: error.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -724,6 +766,12 @@ mod tests {
                 lo: sc_core::geom::Point { x: 1, y: 0 },
                 hi: sc_core::geom::Point { x: 0, y: 0 },
             })),
+            DbError::BadRoute(crate::route_tables::RouteRule::Extension),
+            DbError::ViaDefInUse {
+                def: sc_core::id::ViaDefId::new(0),
+                via: sc_core::id::ViaId::new(0),
+            },
+            DbError::UnknownLibVia(3),
             DbError::RegionInUse {
                 region: RegionId::new(0),
                 group: GroupId::new(0),

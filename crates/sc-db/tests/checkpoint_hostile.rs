@@ -73,7 +73,7 @@ fn open(dir: &Path, bytes: &[u8]) -> (Option<String>, usize) {
 /// chunk size, facts.
 fn count_offset(manifest: &[u8]) -> usize {
     let tv = usize::from(u16::from_le_bytes([manifest[32], manifest[33]]));
-    32 + 2 + tv + 15 * 4 + 4 + 8
+    32 + 2 + tv + std::mem::size_of::<sc_db::HighWater>() + 4 + 8
 }
 
 /// One test function, so that no other thread allocates while an open is measured.

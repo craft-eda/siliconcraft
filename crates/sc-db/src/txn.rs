@@ -6,8 +6,8 @@ use std::sync::Arc;
 use sc_api::diag::{Diagnostic, ObjRef};
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NetId,
-    PinId, PortId, RegionId, RowId, SegId, TrackId,
+    BlockageId, BusId, DpRegionId, GcellGridId, GroupId, InstId, IoPinId, LayerId, LibCellId,
+    ModuleId, NameId, NetId, PinId, PortId, RegionId, RowId, SegId, TrackId, ViaDefId, ViaId,
 };
 use sc_core::names::NameLookup;
 
@@ -20,6 +20,7 @@ use crate::error::{DbError, ShapeRule};
 use crate::ext::{Extension, ExtensionDef};
 use crate::journal::Op;
 use crate::libset::LibSet;
+use crate::route_tables::{RouteRule, Seg, Via, ViaDef, ViaDefParams, ViaRef};
 use crate::tables::{
     BlockageKind, BusKind, MasterRef, NO_BIT, NO_GROUP, NO_LAYER, PlaceStatus, PortDir, RegionKind,
     TrackDir, canonical_place, canonical_step, is_normalised,
@@ -1318,43 +1319,23 @@ impl<'a> Txn<'a> {
     /// library set loaded, any layer is accepted.
     ///
     /// # Errors
-    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `net` is not live.
-    /// [`DbError::BadShape`] when the segment is neither horizontal nor vertical (`a` and
-    /// `b` share neither an X nor a Y), `width` is below 1 or `layer` is the reserved
-    /// no-layer value. [`DbError::UnknownLayer`] when a library set is loaded and `layer` is
-    /// not one of its layers.
-    pub fn add_seg(
-        &mut self,
-        net: NetId,
-        layer: LayerId,
-        a: Point,
-        b: Point,
-        width: Dbu,
-    ) -> Result<SegId, DbError> {
-        self.check_net(net)?;
-        if layer.raw() == NO_LAYER {
-            return Err(DbError::BadShape(ShapeRule::ReservedLayer));
-        }
-        self.check_layer(layer)?;
-        if a.x != b.x && a.y != b.y {
-            return Err(DbError::BadShape(ShapeRule::DiagonalSeg));
-        }
-        if width < 1 {
-            return Err(DbError::BadShape(ShapeRule::WidthBelowOne));
-        }
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when the net is not live.
+    /// [`DbError::BadShape`] when a path is neither horizontal nor vertical (`a` and `b` share
+    /// neither an X nor a Y), its width is below 1 or the layer is the reserved no-layer
+    /// value. [`DbError::BadRoute`] when an extension is negative or set on a rectangle or
+    /// virtual connection, a rectangle or virtual connection has a width other than 0, or a
+    /// rectangle is not normalised. [`DbError::UnknownLayer`] when a library set is loaded and
+    /// the layer is not one of its layers.
+    pub fn add_seg(&mut self, seg: Seg) -> Result<SegId, DbError> {
+        self.check_net(seg.net)?;
+        crate::route_tables::check_seg(&seg)?;
+        self.check_layer(seg.layer)?;
         while self.design.segs.len() < self.db.hwm.segs {
             self.design.segs.push_tombstone();
         }
-        let id = self.design.segs.push(net, layer, a, b, width);
+        let id = self.design.segs.push(&seg);
         self.db.hwm.segs = id.raw() + 1;
-        self.ops.push(Op::AddSeg {
-            net,
-            layer,
-            a,
-            b,
-            width,
-            id,
-        });
+        self.ops.push(Op::AddSeg { seg, id });
         Ok(id)
     }
 
@@ -1367,6 +1348,182 @@ impl<'a> Txn<'a> {
         let net = *self.design.segs.net.get(seg.raw());
         self.design.segs.kill(seg);
         self.ops.push(Op::DeleteSeg { seg, net });
+        Ok(())
+    }
+
+    fn check_via_ref(&self, via: ViaRef) -> Result<(), DbError> {
+        match via {
+            ViaRef::Design(def) => {
+                let t = &self.design.via_defs;
+                check(t.len(), || t.is_alive(def), def.raw(), ObjRef::ViaDef(def))
+            }
+            ViaRef::Lib(i) => {
+                let count = self.design.libs.as_ref().map_or(0, |l| l.vias().len());
+                if usize::try_from(i).is_ok_and(|i| i < count) {
+                    Ok(())
+                } else {
+                    Err(DbError::UnknownLibVia(i))
+                }
+            }
+        }
+    }
+
+    /// Adds a via instance.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when the net or the design via definition
+    /// is not live. [`DbError::UnknownLibVia`] when a library via is not a via of the loaded
+    /// library set.
+    pub fn add_via(&mut self, via: Via) -> Result<ViaId, DbError> {
+        self.check_net(via.net)?;
+        self.check_via_ref(via.via)?;
+        while self.design.vias.len() < self.db.hwm.vias {
+            self.design.vias.push_tombstone();
+        }
+        let id = self.design.vias.push(&via);
+        self.db.hwm.vias = id.raw() + 1;
+        self.ops.push(Op::AddVia { via, id });
+        Ok(id)
+    }
+
+    /// Deletes a via instance.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `via` is not live.
+    pub fn delete_via(&mut self, via: ViaId) -> Result<(), DbError> {
+        let t = &self.design.vias;
+        check(t.len(), || t.is_alive(via), via.raw(), ObjRef::Via(via))?;
+        let net = *t.net.get(via.raw());
+        self.design.vias.kill(via);
+        self.ops.push(Op::DeleteVia { via, net });
+        Ok(())
+    }
+
+    /// Adds a design via definition named `name`: a fixed via of `rects`, or a generated via
+    /// of `params` with no rectangles.
+    ///
+    /// # Errors
+    /// [`DbError::BadShape`] when a layer is the reserved no-layer value.
+    /// [`DbError::BadRoute`] when a fixed via has no rectangle, a generated via has no rows or
+    /// columns or has rectangles, a rectangle is not normalised, or a live definition has the
+    /// name. [`DbError::UnknownLayer`] when a library set is loaded and a layer is not one of
+    /// its layers.
+    pub fn add_via_def(
+        &mut self,
+        name: &str,
+        bottom: LayerId,
+        cut: LayerId,
+        top: LayerId,
+        rects: Vec<(LayerId, Rect)>,
+        params: Option<&crate::library::ViaParams>,
+    ) -> Result<ViaDefId, DbError> {
+        // One pass over the definitions; a design holds few of them.
+        let t = &self.design.via_defs;
+        let taken =
+            (0..t.len()).any(|i| *t.alive.get(i) && self.design.name(*t.name.get(i)) == name);
+        if taken {
+            return Err(DbError::BadRoute(RouteRule::DuplicateViaDef));
+        }
+        let p = params.map(|p| ViaDefParams {
+            rule: NameId::new(0),
+            cut_size: p.cut_size,
+            cut_spacing: p.cut_spacing,
+            enc_bottom: p.enc_bottom,
+            enc_top: p.enc_top,
+            rows: p.rows,
+            cols: p.cols,
+            origin: p.origin,
+            offset_bottom: p.offset_bottom,
+            offset_top: p.offset_top,
+            pattern: None,
+        });
+        let mut def = ViaDef {
+            name: NameId::new(0),
+            bottom,
+            cut,
+            top,
+            rects: Arc::from(rects),
+            params: p,
+        };
+        crate::route_tables::check_via_def(&def)?;
+        for l in [bottom, cut, top]
+            .into_iter()
+            .chain(def.rects.iter().map(|(l, _)| *l))
+        {
+            self.check_layer(l)?;
+        }
+        def.name = self.intern(name);
+        if let (Some(d), Some(p)) = (def.params.as_mut(), params) {
+            d.rule = self.intern(&p.rule);
+            d.pattern = p.pattern.as_deref().map(|t| self.intern(t));
+        }
+        while self.design.via_defs.len() < self.db.hwm.via_defs {
+            self.design.via_defs.push_tombstone();
+        }
+        let id = self.design.via_defs.push(&def);
+        self.db.hwm.via_defs = id.raw() + 1;
+        self.ops.push(Op::AddViaDef { id });
+        Ok(id)
+    }
+
+    /// Deletes a design via definition.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `def` is not live.
+    /// [`DbError::ViaDefInUse`] when a live via uses it.
+    pub fn delete_via_def(&mut self, def: ViaDefId) -> Result<(), DbError> {
+        let t = &self.design.via_defs;
+        check(t.len(), || t.is_alive(def), def.raw(), ObjRef::ViaDef(def))?;
+        let v = &self.design.vias;
+        if let Some(i) =
+            (0..v.len()).find(|&i| *v.alive.get(i) && *v.via.get(i) == ViaRef::Design(def))
+        {
+            return Err(DbError::ViaDefInUse {
+                def,
+                via: ViaId::new(i),
+            });
+        }
+        self.design.via_defs.kill(def);
+        self.ops.push(Op::DeleteViaDef { def });
+        Ok(())
+    }
+
+    /// Adds a gcell grid pattern: `count` lines along `axis`, the first at `start` and each
+    /// `step` after the one before.
+    ///
+    /// # Errors
+    /// [`DbError::BadRoute`] when `count` or `step` is below 1.
+    pub fn add_gcell_grid(
+        &mut self,
+        axis: TrackDir,
+        start: Dbu,
+        count: u32,
+        step: Dbu,
+    ) -> Result<GcellGridId, DbError> {
+        crate::route_tables::check_gcell(count, step)?;
+        while self.design.gcell_grid.len() < self.db.hwm.gcell_grid {
+            self.design.gcell_grid.push_tombstone();
+        }
+        let id = self.design.gcell_grid.push(axis, start, count, step);
+        self.db.hwm.gcell_grid = id.raw() + 1;
+        self.ops.push(Op::AddGcellGrid { id });
+        Ok(id)
+    }
+
+    /// Deletes a gcell grid pattern.
+    ///
+    /// # Errors
+    /// [`DbError::Dead`] or [`DbError::OutOfRange`] when `grid` is not live.
+    pub fn delete_gcell_grid(&mut self, grid: GcellGridId) -> Result<(), DbError> {
+        let t = &self.design.gcell_grid;
+        check(
+            t.len(),
+            || t.is_alive(grid),
+            grid.raw(),
+            ObjRef::GcellGrid(grid),
+        )?;
+        self.design.gcell_grid.kill(grid);
+        self.ops.push(Op::DeleteGcellGrid { grid });
         Ok(())
     }
 
@@ -1412,6 +1569,26 @@ impl<'a> Txn<'a> {
         for i in live(d.segs.len(), &d.segs.alive) {
             if let Some(e) = unknown(d.segs.layer.get(i).raw()) {
                 return Err(e);
+            }
+        }
+        let t = &d.via_defs;
+        for i in live(t.len(), &t.alive) {
+            let rects = t.rects.get(i).iter().map(|(l, _)| *l);
+            for l in [*t.bottom.get(i), *t.cut.get(i), *t.top.get(i)]
+                .into_iter()
+                .chain(rects)
+            {
+                if let Some(e) = unknown(l.raw()) {
+                    return Err(e);
+                }
+            }
+        }
+        let vias = libs.vias().len();
+        for i in live(d.vias.len(), &d.vias.alive) {
+            if let ViaRef::Lib(v) = *d.vias.via.get(i)
+                && usize::try_from(v).map_or(true, |v| v >= vias)
+            {
+                return Err(DbError::UnknownLibVia(v));
             }
         }
         self.intern(&libs.corner);
@@ -2472,18 +2649,24 @@ mod tests {
             let cases: Vec<(&str, Result<(), DbError>)> = vec![
                 (
                     "route segment is not horizontal or vertical",
-                    t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(5, 3), 2)
+                    t.add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(0, 0), pt(5, 3), 2))
                         .map(|_| ()),
                 ),
                 (
                     "route segment width is below 1",
-                    t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(5, 0), 0)
+                    t.add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(0, 0), pt(5, 0), 0))
                         .map(|_| ()),
                 ),
                 (
                     "route segment width is below 1",
-                    t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(5, 0), -4)
-                        .map(|_| ()),
+                    t.add_seg(crate::Seg::wire(
+                        n0,
+                        LayerId::new(1),
+                        pt(0, 0),
+                        pt(5, 0),
+                        -4,
+                    ))
+                    .map(|_| ()),
                 ),
                 (
                     "blockage density is outside 0 to 100 percent",
@@ -2553,9 +2736,9 @@ mod tests {
             t.add_blockage(partial, r, 100.0, None).unwrap();
             t.add_blockage(BlockageKind::Routing, r, 0.0, l).unwrap();
             t.add_blockage(place, rect(3, 3, 3, 3), 0.0, None).unwrap();
-            t.add_seg(n0, LayerId::new(1), pt(2, 2), pt(2, 2), 1)
+            t.add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(2, 2), pt(2, 2), 1))
                 .unwrap();
-            t.add_seg(n0, LayerId::new(1), pt(2, 7), pt(2, 2), 1)
+            t.add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(2, 7), pt(2, 2), 1))
                 .unwrap();
             t.add_region_rect(region, rect(1, 1, 1, 1)).unwrap();
         }
@@ -2603,7 +2786,9 @@ mod tests {
             let ([n0, _], _) = with_nets(&mut db);
             let mut t = db.begin();
             let reserved = LayerId::new(u32::MAX);
-            let e = t.add_seg(n0, reserved, pt(0, 0), pt(1, 0), 1).unwrap_err();
+            let e = t
+                .add_seg(crate::Seg::wire(n0, reserved, pt(0, 0), pt(1, 0), 1))
+                .unwrap_err();
             assert_eq!(code(e), DB0011);
             let e = t
                 .add_blockage(BlockageKind::Routing, rect(0, 0, 1, 1), 0.0, Some(reserved))
@@ -2659,7 +2844,7 @@ mod tests {
                 .unwrap();
             let group = t.add_group("g", None).unwrap();
             let seg = t
-                .add_seg(n0, LayerId::new(0), pt(0, 0), pt(0, 9), 3)
+                .add_seg(crate::Seg::wire(n0, LayerId::new(0), pt(0, 0), pt(0, 9), 3))
                 .unwrap();
             t.delete_blockage(b).unwrap();
             t.delete_group(group).unwrap();
@@ -2696,7 +2881,13 @@ mod tests {
                 Err(DbError::OutOfRange(ObjRef::Region(far_r)))
             );
             assert_eq!(
-                t.add_seg(far_n, LayerId::new(0), pt(0, 0), pt(1, 0), 1),
+                t.add_seg(crate::Seg::wire(
+                    far_n,
+                    LayerId::new(0),
+                    pt(0, 0),
+                    pt(1, 0),
+                    1
+                )),
                 Err(DbError::OutOfRange(ObjRef::Net(far_n)))
             );
             assert_eq!(
@@ -2748,11 +2939,21 @@ mod tests {
             let ([n0, n1], _) = with_nets(&mut db);
             let mut t = db.begin();
             let (l1, l3) = (LayerId::new(1), LayerId::new(3));
-            let s0 = t.add_seg(n0, l3, pt(0, 0), pt(0, 9), 2).unwrap();
-            let s1 = t.add_seg(n1, l1, pt(0, 0), pt(9, 0), 2).unwrap();
-            let s2 = t.add_seg(n0, l3, pt(1, 0), pt(1, 9), 2).unwrap();
-            let s3 = t.add_seg(n1, l1, pt(0, 1), pt(9, 1), 2).unwrap();
-            let s4 = t.add_seg(n1, l1, pt(0, 2), pt(9, 2), 2).unwrap();
+            let s0 = t
+                .add_seg(crate::Seg::wire(n0, l3, pt(0, 0), pt(0, 9), 2))
+                .unwrap();
+            let s1 = t
+                .add_seg(crate::Seg::wire(n1, l1, pt(0, 0), pt(9, 0), 2))
+                .unwrap();
+            let s2 = t
+                .add_seg(crate::Seg::wire(n0, l3, pt(1, 0), pt(1, 9), 2))
+                .unwrap();
+            let s3 = t
+                .add_seg(crate::Seg::wire(n1, l1, pt(0, 1), pt(9, 1), 2))
+                .unwrap();
+            let s4 = t
+                .add_seg(crate::Seg::wire(n1, l1, pt(0, 2), pt(9, 2), 2))
+                .unwrap();
             t.delete_seg(s3).unwrap();
             let _ = t.commit("segs");
             let d = db.snapshot().design;
@@ -2808,7 +3009,8 @@ mod tests {
             assert!(d.floorplan);
             // Segments mark their net.
             let d = flag(&mut db, &|t| {
-                t.add_seg(n1, l, pt(0, 0), pt(1, 0), 1).unwrap();
+                t.add_seg(crate::Seg::wire(n1, l, pt(0, 0), pt(1, 0), 1))
+                    .unwrap();
             });
             assert_eq!((d.nets, d.floorplan), (vec![n1], false));
             let d = flag(&mut db, &|t| t.delete_seg(SegId::new(0)).unwrap());
@@ -2817,7 +3019,8 @@ mod tests {
             // IDs of deleted rows are not reused.
             let mut t = db.begin();
             assert_eq!(
-                t.add_seg(n0, l, pt(0, 0), pt(1, 0), 1).unwrap(),
+                t.add_seg(crate::Seg::wire(n0, l, pt(0, 0), pt(1, 0), 1))
+                    .unwrap(),
                 SegId::new(1)
             );
             assert_eq!(t.add_region("g", RegionKind::Plain), RegionId::new(1));
@@ -2858,8 +3061,14 @@ mod tests {
             t.add_region_rect(region, rect(0, 0, 50, 50)).unwrap();
             let group = t.add_group("g", Some(region)).unwrap();
             t.set_inst_group(u0, Some(group)).unwrap();
-            t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 30), 4)
-                .unwrap();
+            t.add_seg(crate::Seg::wire(
+                n0,
+                LayerId::new(1),
+                pt(0, 0),
+                pt(0, 30),
+                4,
+            ))
+            .unwrap();
             // Library set. Layers 0 to 2 cover the track on layer 2.
             let tmp = tempfile::tempdir().unwrap();
             let lib = crate::libset::testlib::write_lib(
@@ -2879,7 +3088,7 @@ mod tests {
                 .unwrap();
             t.delete_blockage(extra_block).unwrap();
             let extra_seg = t
-                .add_seg(n0, LayerId::new(1), pt(5, 0), pt(5, 9), 1)
+                .add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(5, 0), pt(5, 9), 1))
                 .unwrap();
             t.delete_seg(extra_seg).unwrap();
             let extra_region = t.add_region("gone", RegionKind::Plain);
