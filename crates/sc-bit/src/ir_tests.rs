@@ -994,6 +994,85 @@ fn resolve_placeholders_reaches_the_defining_row() {
 }
 
 #[test]
+fn resolve_placeholders_since_reads_only_the_rows_after_the_mark() {
+    // Module `old` is built first; module `new` has a placeholder with readers in every kind
+    // of row, so a wrong start of any table of the scan misses one of them.
+    let (mut ir, old, [a, b, _]) = base();
+    let g_old = ir.and(old, a, b, None).unwrap();
+    ir.add_output(old, "o", 0, g_old).unwrap();
+    let total_before = ir.slot_count_from(BitMark::default());
+    let mark = ir.mark();
+    let new = ir.add_module("new");
+    let x = ir.add_input(new, "x", 0).unwrap();
+    let y = ir.add_input(new, "y", 0).unwrap();
+    let holder = ir.and(new, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let r1 = ir.and(new, holder, x, None).unwrap();
+    let r2 = ir.and(new, holder.not(), y, None).unwrap();
+    ir.add_output(new, "r", 0, r1).unwrap();
+    ir.add_output(new, "s", 0, r2).unwrap();
+    let spec = DffSpec {
+        clk: x,
+        d: holder,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (seq, _) = ir.dff(new, spec, "q", None).unwrap();
+    let (cell, _) = ir
+        .cell(new, CellKind::FullAdder, lc(7), &[x, y, holder], None)
+        .unwrap();
+    let (inst, _) = ir.inst(new, old, "u", &[x, y, holder]).unwrap();
+    ir.add_tri_output(new, "t", 0, holder, y, lc(5)).unwrap();
+    // The scan starts after the old module: it sees none of its slots and all of the new.
+    let from_mark = ir.slot_count_from(mark);
+    let all = ir.slot_count_from(BitMark::default());
+    assert_eq!(all - from_mark, total_before);
+    assert!(from_mark < all && from_mark > 0);
+    // A placeholder in a module that is older than a later mark is refused.
+    let e = ir
+        .resolve_placeholders_since(ir.mark(), &[(holder.node(), x)])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0114");
+    // Nothing to resolve: nothing changes.
+    assert_eq!(ir.resolve_placeholders_since(mark, &[]).unwrap(), 0);
+    // The same result as the full scan: six uses replaced, the readers sorted.
+    let mut full = ir.clone();
+    let n = ir
+        .resolve_placeholders_since(mark, &[(holder.node(), x.not())])
+        .unwrap();
+    let nf = full
+        .resolve_placeholders(&[(holder.node(), x.not())])
+        .unwrap();
+    assert_eq!((n, nf), (6, 6));
+    assert!(!ir.is_alive(holder.node()));
+    assert_eq!(ir.fanins(r1.node()), full.fanins(r1.node()));
+    assert_eq!(ir.fanins(r2.node()), full.fanins(r2.node()));
+    assert_eq!(ir.seq_info(seq).data, x.not());
+    assert_eq!(ir.cell_inputs(cell)[2], x.not());
+    assert_eq!(ir.inst_inputs(inst)[2], x.not());
+    assert!(ir.content_eq(&full));
+}
+
+#[test]
+fn resolve_placeholders_since_refuses_a_placeholder_of_an_older_module() {
+    // A placeholder made after the mark in a module from before it: a row before the mark
+    // reads it, and the scan would skip that row and leave it reading a dead node.
+    let (mut ir, old, [a, b, _]) = base();
+    let g = ir.and(old, a, b, None).unwrap();
+    ir.add_output(old, "o", 0, g).unwrap();
+    let mark = ir.mark();
+    let h = ir.and(old, Lit::TRUE, Lit::TRUE, None).unwrap();
+    ir.set_fanin(g.node(), 0, h).unwrap();
+    let before = ir.clone();
+    let e = ir
+        .resolve_placeholders_since(mark, &[(h.node(), a)])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0114");
+    assert!(ir.is_alive(h.node()));
+    assert!(ir.content_eq(&before));
+}
+
+#[test]
 fn resolve_placeholders_refuses_what_is_not_a_placeholder() {
     let (mut ir, m, [a, b, _]) = base();
     let gate = ir.and(m, a, b, None).unwrap();

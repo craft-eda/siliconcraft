@@ -338,6 +338,7 @@ impl<'a> Lowerer<'a> {
         let nodes_before = self.bit.node_count();
         let was_failed = self.failed;
         self.failed = false;
+        let mark = self.bit.mark();
         let b = self.bit.add_module(self.word.module_name(wm));
         self.bmods.insert(wm, b);
         let mut md = ModState {
@@ -380,7 +381,7 @@ impl<'a> Lowerer<'a> {
             let pending = std::mem::take(&mut md.pending);
             let _s =
                 tracing::info_span!("resolve_placeholders", placeholders = pending.len()).entered();
-            if let Err(e) = self.bit.resolve_placeholders(&pending) {
+            if let Err(e) = self.bit.resolve_placeholders_since(mark, &pending) {
                 self.error(e);
             }
         }

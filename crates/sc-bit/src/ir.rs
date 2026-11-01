@@ -14,7 +14,7 @@ use sc_db::error::{DB0001, DB0002};
 
 use crate::codes::{
     BIT0001, BIT0002, BIT0003, BIT0004, BIT0005, BIT0101, BIT0104, BIT0106, BIT0107, BIT0111,
-    BIT0112,
+    BIT0112, BIT0114,
 };
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
@@ -156,6 +156,19 @@ enum Slot {
     PortDriver(u32),
     TriEn(u32),
     TriData(u32),
+}
+
+/// The number of rows of every table at one moment: a module added now has all its rows at
+/// or after it. See [`BitIr::mark`] and [`BitIr::resolve_placeholders_since`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct BitMark {
+    modules: u32,
+    nodes: u32,
+    seqs: u32,
+    cells: u32,
+    insts: u32,
+    ports: u32,
+    tris: u32,
 }
 
 /// A row that defines output nodes and holds literals.
@@ -1357,14 +1370,14 @@ impl BitIr {
     // ---- edits ----
 
     /// Every slot that holds a literal and belongs to a live row.
-    fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
-        let fanins = (0..self.nodes.alive.len())
+    fn slots_from(&self, from: BitMark) -> impl Iterator<Item = Slot> + '_ {
+        let fanins = (from.nodes..self.nodes.alive.len())
             .filter(|&i| {
                 *self.nodes.alive.get(i)
                     && matches!(self.nodes.kind.get(i), NodeKind::And | NodeKind::Xor)
             })
             .flat_map(|i| [Slot::Fanin(i, 0), Slot::Fanin(i, 1)]);
-        let seqs = (0..self.seqs.node.len())
+        let seqs = (from.seqs..self.seqs.node.len())
             .filter(|&s| *self.nodes.alive.get(*self.seqs.node.get(s)))
             .flat_map(|s| {
                 [
@@ -1375,22 +1388,22 @@ impl BitIr {
                     Slot::SeqSync(s),
                 ]
             });
-        let cells = (0..self.cells.alive.len())
+        let cells = (from.cells..self.cells.alive.len())
             .filter(|&c| *self.cells.alive.get(c))
             .flat_map(|c| {
                 let [start, count] = *self.cells.pins.get(c);
                 (start..start + count).map(Slot::CellPin)
             });
-        let insts = (0..self.insts.alive.len())
+        let insts = (from.insts..self.insts.alive.len())
             .filter(|&c| *self.insts.alive.get(c))
             .flat_map(|c| {
                 let [start, count] = *self.insts.pins.get(c);
                 (start..start + count).map(Slot::InstPin)
             });
-        let ports = (0..self.ports.dir.len())
+        let ports = (from.ports..self.ports.dir.len())
             .filter(|&p| *self.ports.dir.get(p) == BitPortDir::Out)
             .map(Slot::PortDriver);
-        let tris = (0..self.tris.alive.len())
+        let tris = (from.tris..self.tris.alive.len())
             .filter(|&t| *self.tris.alive.get(t))
             .flat_map(|t| [Slot::TriEn(t), Slot::TriData(t)]);
         fanins
@@ -1399,6 +1412,16 @@ impl BitIr {
             .chain(insts)
             .chain(ports)
             .chain(tris)
+    }
+
+    /// The number of slots the scan from `from` visits.
+    #[cfg(test)]
+    pub(crate) fn slot_count_from(&self, from: BitMark) -> usize {
+        self.slots_from(from).count()
+    }
+
+    fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
+        self.slots_from(BitMark::default())
     }
 
     fn read(&self, s: Slot) -> u32 {
@@ -1677,6 +1700,57 @@ impl BitIr {
     /// valid in the module of its placeholder, or when the literals form a cycle of
     /// placeholders.
     pub fn resolve_placeholders(&mut self, pairs: &[(NodeId, Lit)]) -> Result<u32, Diagnostic> {
+        self.resolve_placeholders_from(BitMark::default(), pairs)
+    }
+
+    /// The row counts of every table now. Take it right before [`BitIr::add_module`] and
+    /// hand it to [`BitIr::resolve_placeholders_since`].
+    #[must_use]
+    pub fn mark(&self) -> BitMark {
+        BitMark {
+            modules: self.modules.alive.len(),
+            nodes: self.nodes.alive.len(),
+            seqs: self.seqs.node.len(),
+            cells: self.cells.alive.len(),
+            insts: self.insts.alive.len(),
+            ports: self.ports.dir.len(),
+            tris: self.tris.alive.len(),
+        }
+    }
+
+    /// [`BitIr::resolve_placeholders`] that reads only the rows added since `since`, so the
+    /// cost follows the module that was built and not the design so far. The caller
+    /// guarantees that every row that can use a placeholder of `pairs` is at or after
+    /// `since`: the module of every placeholder was added after the mark, which holds for
+    /// the module that the mark was taken before.
+    ///
+    /// # Errors
+    /// As [`BitIr::resolve_placeholders`]; also `BIT0114` for a placeholder in a module that
+    /// is older than the mark.
+    pub fn resolve_placeholders_since(
+        &mut self,
+        since: BitMark,
+        pairs: &[(NodeId, Lit)],
+    ) -> Result<u32, Diagnostic> {
+        for (h, _) in pairs {
+            if h.raw() < self.nodes.alive.len() && *self.nodes.module.get(h.raw()) < since.modules {
+                return Err(Diagnostic::new(
+                    BIT0114,
+                    format!("{h} is in a module that is older than the mark"),
+                ));
+            }
+        }
+        self.resolve_placeholders_from(since, pairs)
+    }
+
+    fn resolve_placeholders_from(
+        &mut self,
+        from: BitMark,
+        pairs: &[(NodeId, Lit)],
+    ) -> Result<u32, Diagnostic> {
+        if pairs.is_empty() {
+            return Ok(0);
+        }
         let mut map: BTreeMap<u32, u32> = BTreeMap::new();
         for (holder, new) in pairs {
             self.check_node(*holder)?;
@@ -1710,7 +1784,7 @@ impl BitIr {
             resolved.insert(h, cur);
         }
         let hits: Vec<Slot> = self
-            .slots()
+            .slots_from(from)
             .filter(|&s| {
                 let v = self.read(s);
                 v != NONE && resolved.contains_key(&(v >> 1))

@@ -13,6 +13,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-aiger`, `sc-db` and `sc-irtext`, i
 
 - The IR is strictly 2-state. A node count at or above `MAX_NODES` is `BIT0002`, and the loader rejects it too.
 - Fanins of AND and XOR nodes stay sorted. `set_fanin`, `replace_uses`, `replace_uses_many` and `resolve_placeholders` keep that.
+- `resolve_placeholders_since(mark, pairs)` scans only rows added since `mark()`; its precondition is that every placeholder's module was added after the mark (`BIT0114` otherwise). Rows are append-only and `check_lit` keeps uses in the module, which is why that is enough. Do not scan the whole design per module (root Scale rule).
 - A region tag changes only through `clear_dp_region` and `merge_dp_region`. `retag` counts and changes dead rows too.
 - The AIGER reader (`sc-aiger`) allocates by input size, never by header counts. `tests/alloc.rs` asserts this with `sc-alloc-probe`.
 - Verifier diagnostics are sorted by code, then by kind of object.

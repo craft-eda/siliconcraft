@@ -44,6 +44,8 @@ pub const BIT0111: Code = Code::error("BIT0111");
 pub const BIT0112: Code = Code::error("BIT0112");
 /// The node table is not valid.
 pub const BIT0113: Code = Code::error("BIT0113");
+/// A placeholder is in a module that existed before the mark.
+pub const BIT0114: Code = Code::error("BIT0114");
 
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
@@ -186,6 +188,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0113,
         summary: "node table not valid",
         explanation: "Node 0 is the live constant 0 with fanin 0, no tag and no module. No other node is a constant. Every other live node is in a live module. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0114,
+        summary: "placeholder before the mark",
+        explanation: "`resolve_placeholders_since` reads only the rows added since its mark, so a placeholder must be in a module that was added after the mark. A placeholder in an older module may be read by rows before the mark, which the scan would skip. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,
