@@ -1814,9 +1814,9 @@ fn simple_bit_vector(ctx: &ExprCtx<'_>, tid: NodeId) -> R<bool> {
 
 /// A constant default setter `d` narrower than the member it covers, extended to `width` bits
 /// (10.9.1 with 11.8.2): an unbased unsized literal (`'0`, `'1`, `'x`, `'z`) fills every bit with
-/// its value; a signed default is sign-extended; an integer literal whose leftmost bit is x or z
-/// is padded with it (5.7.1); any other default is zero-extended. The constant and the type are
-/// the ones slang wrote. A default that is no constant is `EQV0158`.
+/// its value; a signed default is sign-extended; any other default is zero-extended (11.8.2). An integer
+/// literal whose leftmost bit is x or z is `EQV0158`, as is a default that is no constant. The
+/// constant and the type are the ones slang wrote.
 fn extend_default(
     ctx: &mut ExprCtx<'_>,
     e: &Node,
@@ -1841,7 +1841,14 @@ fn extend_default(
     };
     let pad = if d.kind == "UnbasedUnsizedIntegerLiteral" {
         bits[0]
-    } else if dt.signed || (d.kind == "IntegerLiteral" && matches!(top, Bit4::X | Bit4::Z)) {
+    } else if matches!(top, Bit4::X | Bit4::Z) && d.kind == "IntegerLiteral" {
+        // Whether the literal is sized is not in the AST: padding with x would be wrong for a
+        // sized one (11.8.2 zero-extends), zero would be wrong for an unsized one (5.7.1).
+        return Err(no_pattern(
+            e,
+            "the default setter is a literal with an x or z leftmost bit that would be extended",
+        ));
+    } else if dt.signed {
         top
     } else {
         Bit4::Zero

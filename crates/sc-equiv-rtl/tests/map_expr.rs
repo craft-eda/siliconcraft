@@ -1215,29 +1215,11 @@ fn a_constant_default_narrower_than_its_member_is_extended() {
 }
 
 #[test]
-fn an_x_default_extends_with_x_and_a_variable_default_is_refused() {
+fn an_x_literal_default_that_needs_extension_and_a_variable_default_are_eqv0158() {
     let h = run("expr_pattern_ext");
-    let Op::Concat = op_of(&h, h.sig("o_x")) else {
-        panic!("two elements")
-    };
-    let args = h
-        .ctx_module
-        .nodes
-        .iter()
-        .find(|n| n.out == h.sig("o_x"))
-        .unwrap()
-        .args
-        .clone();
-    assert_eq!(args.len(), 2);
-    for a in args {
-        let Op::Const(c) = op_of(&h, a) else {
-            panic!("a constant element: {:?}", op_of(&h, a))
-        };
-        assert_eq!(
-            c.to_string(),
-            "48'bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-        );
-    }
+    let d = h.err("o_x");
+    assert!(is(d, &EQV0158), "{d:?}");
+    assert!(d[0].message.contains("x or z"), "{d:?}");
     let d = h.err("o_nonconst");
     assert!(is(d, &EQV0158), "{d:?}");
     assert!(d[0].message.contains("no constant"), "{d:?}");
