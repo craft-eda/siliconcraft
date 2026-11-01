@@ -283,6 +283,8 @@ pub struct ExprCtx<'a> {
     pub calls: Vec<NodeId>,
     /// The subroutine bodies inlined by the outermost call that is open.
     pub inlined: u32,
+    /// Greater than 0 while the actuals of a call are mapped: calls in them belong to its tree.
+    pub arg_depth: u32,
     /// For each signal, the index in `module.nodes` of the node [`ExprCtx::emit`] made for it
     /// (`u32::MAX`: none), for [`ExprCtx::fold`].
     producer: Vec<u32>,
@@ -312,6 +314,7 @@ impl<'a> ExprCtx<'a> {
             unroll_cap: crate::map::proc_loop::UNROLL_CAP,
             calls: Vec::new(),
             inlined: 0,
+            arg_depth: 0,
             producer: vec![u32::MAX; module_sigs],
             notes: Vec::new(),
         }

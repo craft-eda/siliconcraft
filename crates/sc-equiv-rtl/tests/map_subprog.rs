@@ -21,7 +21,7 @@ use sc_equiv_model::ir::{Dir, Edge, Model, Module, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0124, EQV0157, EQV0180, EQV0182, EQV0183};
+use sc_equiv_rtl::codes::{EQV0101, EQV0124, EQV0151, EQV0157, EQV0180, EQV0182, EQV0183};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::subprog::SUPPORTED;
 
@@ -627,5 +627,50 @@ fn task_output_in_a_clocked_block_is_a_blocking_write() {
 #[test]
 fn a_call_that_inlines_too_many_bodies_is_eqv0183() {
     let d = err("subprog_fib");
+    assert_eq!(d[0].code(), EQV0183, "{}", msgs(&d));
+}
+
+#[test]
+fn two_state_output_after_a_return_under_an_x_condition_is_eqv0151() {
+    let d = err("subprog_ret_bit");
+    assert_eq!(d[0].code(), EQV0151, "{}", msgs(&d));
+    assert!(
+        d[0].message.contains("`y`") || d[0].message.contains("`o`"),
+        "{}",
+        msgs(&d)
+    );
+}
+
+#[test]
+fn four_state_output_after_a_return_under_an_x_condition_merges() {
+    let m = ok("subprog_ret_out");
+    assert_eq!(out(&m, &[("e", "x")], "y"), "01x1");
+    assert_eq!(out(&m, &[("e", "1")], "y"), "0101");
+    assert_eq!(out(&m, &[("e", "0")], "y"), "0111");
+}
+
+#[test]
+fn returned_arms_at_two_depths_merge_under_x_conditions() {
+    let m = ok("subprog_ret_out");
+    // a = x: 1 or the rest; b = x: 2 or w. merge(1, merge(2, 3)) = 00xx.
+    let ins = [("a", "x"), ("b", "x"), ("v", "0011")];
+    assert_eq!(out(&m, &ins, "z"), "00xx");
+    assert_eq!(
+        out(&m, &[("a", "x"), ("b", "0"), ("v", "0001")], "z"),
+        "0001"
+    );
+    assert_eq!(
+        out(&m, &[("a", "0"), ("b", "x"), ("v", "0010")], "z"),
+        "0010"
+    );
+    assert_eq!(
+        out(&m, &[("a", "1"), ("b", "x"), ("v", "0010")], "z"),
+        "0001"
+    );
+}
+
+#[test]
+fn the_budget_counts_the_calls_of_the_arguments_of_one_call() {
+    let d = err("subprog_budget_args");
     assert_eq!(d[0].code(), EQV0183, "{}", msgs(&d));
 }

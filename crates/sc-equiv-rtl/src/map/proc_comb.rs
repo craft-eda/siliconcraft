@@ -299,6 +299,7 @@ pub(super) fn lower_body(
     ret_var: Option<NodeId>,
     inputs: &[(NodeId, SigId, Option<Bits4>)],
     statics: &BTreeSet<NodeId>,
+    outputs: BTreeSet<NodeId>,
 ) -> R<Lowered> {
     let zero = ctx.constant(Bits4::repeat(Bit4::Zero, 1))?;
     let one_sig = ctx.constant(Bits4::repeat(Bit4::One, 1))?;
@@ -328,6 +329,7 @@ pub(super) fn lower_body(
             one: one_sig,
             memo: None,
             ret_defined: true,
+            outputs,
         }),
     };
     // The flag "a return has run": a one-bit state that may be x when a condition is.
@@ -565,6 +567,8 @@ struct Pending {
     form: SelectForm,
     /// The index in `frames` of the continuation frame.
     frame: usize,
+    /// The line of the construct, for messages.
+    line: u32,
 }
 
 /// The state of the lowering of a subroutine body.
@@ -580,6 +584,8 @@ pub(super) struct SubState {
     memo: Option<(SigId, Option<bool>)>,
     /// Whether every value returned so far is provably free of x.
     ret_defined: bool,
+    /// The result and the `output` and `inout` arguments: what the call hands to its caller.
+    outputs: BTreeSet<NodeId>,
 }
 
 /// A case label: its signal and the wildcard mask (empty: none), and for a constant its bits.
@@ -1242,6 +1248,24 @@ impl Lower<'_, '_> {
             if let Some(t) = &p.tail {
                 syms.extend(t.keys().copied());
             }
+            // A select that may be x merges the paths; a two-state result or argument would
+            // hold the x, and a two-state value never carries one.
+            if p.arms.iter().any(|(s, _)| !self.ctx.is_defined(*s)) {
+                for sym in &syms {
+                    let handed_out = self.sub.as_ref().is_some_and(|b| b.outputs.contains(sym));
+                    if handed_out && !self.four_state(*sym)? {
+                        let name = self.ctx.ast.node(*sym).map_err(one)?.name.clone();
+                        return Err(one(Diagnostic::new(
+                            EQV0151,
+                            format!(
+                                "the condition at line {} may be x and the statements after \
+                                 its return assign the two-state variable `{name}`",
+                                p.line
+                            ),
+                        )));
+                    }
+                }
+            }
             for sym in syms {
                 let base = self.base_state(sym)?;
                 let pick = |b: &Branch| b.get(&sym).cloned().unwrap_or_else(|| base.clone());
@@ -1655,6 +1679,7 @@ impl Lower<'_, '_> {
                     fall,
                     form: SelectForm::If,
                     frame: self.frames.len() - 1,
+                    line: n.span.map_or(0, |s| s.line),
                 });
                 return Ok(());
             }

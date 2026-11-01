@@ -267,7 +267,7 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
             ),
         )));
     }
-    if ctx.calls.is_empty() {
+    if ctx.calls.is_empty() && ctx.arg_depth == 0 {
         ctx.inlined = 0;
     }
     ctx.inlined += 1;
@@ -303,55 +303,11 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
         return Err(malformed(call, "arguments"));
     }
     // The actuals first, in the scope of the caller.
-    let mut inputs: Vec<(NodeId, SigId, Option<Bits4>)> = Vec::new();
-    let mut copy_out: Vec<usize> = Vec::new();
-    for (i, ((fid, f), a)) in c.formals.iter().zip(&actuals).enumerate() {
-        let dir = direction(f)?;
-        crate::check("ArgumentDirection", dir)
-            .or_else(|d| if dir == "Ref" { Ok(()) } else { Err(one(d)) })?;
-        let (value_node, outward) = match dir {
-            "In" => (Some(*a), false),
-            "InOut" | "Out" => {
-                let Some(left) = (if a.kind == "Assignment" {
-                    ast.child(a, "left").map_err(one)?
-                } else {
-                    None
-                }) else {
-                    return Err(malformed(a, "left"));
-                };
-                (if dir == "InOut" { Some(left) } else { None }, true)
-            }
-            _ => {
-                return Err(one(Diagnostic::new(
-                    EQV0124,
-                    format!(
-                        "the argument `{}` of `{}` is a `ref` argument, an alias of a variable \
-                         of the caller",
-                        f.name, c.sub.name
-                    ),
-                )));
-            }
-        };
-        if outward {
-            copy_out.push(i);
-        }
-        if let Some(n) = value_node {
-            let konst = ctx.const_of(n)?;
-            let v = map_expr(ctx, n)?;
-            let want = ctx.type_of(f)?.width;
-            if ctx.width(v) != want {
-                return Err(invariant(
-                    n,
-                    &format!(
-                        "the actual has {} bits, the argument `{}` has {want}",
-                        ctx.width(v),
-                        f.name
-                    ),
-                ));
-            }
-            inputs.push((*fid, v, konst));
-        }
-    }
+    ctx.arg_depth += 1;
+    let actuals_done = map_actuals(ctx, &c, &actuals);
+    ctx.arg_depth -= 1;
+    let (inputs, copy_out) = actuals_done?;
+
     // The variables of the call: a fresh signal each, x (0 for a two-state variable) until
     // written. What was bound before (a recursive call) is restored afterwards.
     let mut saved = Vec::with_capacity(c.locals.len());
@@ -375,7 +331,17 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
         None => {
             ctx.calls.push(c.id);
             let statics = statics_of(&c);
-            let r = lower_body(ctx, c.body, c.id, c.ret_var, &inputs, &statics)
+            let outputs: BTreeSet<NodeId> = c
+                .ret_var
+                .into_iter()
+                .chain(
+                    c.formals
+                        .iter()
+                        .filter(|(_, f)| matches!(direction(f), Ok("Out" | "InOut")))
+                        .map(|(id, _)| *id),
+                )
+                .collect();
+            let r = lower_body(ctx, c.body, c.id, c.ret_var, &inputs, &statics, outputs)
                 .and_then(|lowered| finish_call(ctx, &c, &lowered));
             ctx.calls.pop();
             r
@@ -488,4 +454,62 @@ fn finish_call(
         .ret_var
         .and_then(|rv| finals.iter().find(|(id, _)| *id == rv).map(|(_, s)| *s));
     Ok((value, finals))
+}
+
+type Actuals = (Vec<(NodeId, SigId, Option<Bits4>)>, Vec<usize>);
+
+/// Maps the actuals of a call in the scope of the caller: the values of the `input` and `inout`
+/// arguments and the indices of the arguments that are copied out.
+fn map_actuals(ctx: &mut ExprCtx<'_>, c: &Callee<'_>, actuals: &[&Node]) -> R<Actuals> {
+    let ast = ctx.ast;
+    let mut inputs: Vec<(NodeId, SigId, Option<Bits4>)> = Vec::new();
+    let mut copy_out: Vec<usize> = Vec::new();
+    for (i, ((fid, f), a)) in c.formals.iter().zip(actuals).enumerate() {
+        let dir = direction(f)?;
+        crate::check("ArgumentDirection", dir)
+            .or_else(|d| if dir == "Ref" { Ok(()) } else { Err(one(d)) })?;
+        let (value_node, outward) = match dir {
+            "In" => (Some(*a), false),
+            "InOut" | "Out" => {
+                let Some(left) = (if a.kind == "Assignment" {
+                    ast.child(a, "left").map_err(one)?
+                } else {
+                    None
+                }) else {
+                    return Err(malformed(a, "left"));
+                };
+                (if dir == "InOut" { Some(left) } else { None }, true)
+            }
+            _ => {
+                return Err(one(Diagnostic::new(
+                    EQV0124,
+                    format!(
+                        "the argument `{}` of `{}` is a `ref` argument, an alias of a variable \
+                         of the caller",
+                        f.name, c.sub.name
+                    ),
+                )));
+            }
+        };
+        if outward {
+            copy_out.push(i);
+        }
+        if let Some(n) = value_node {
+            let konst = ctx.const_of(n)?;
+            let v = map_expr(ctx, n)?;
+            let want = ctx.type_of(f)?.width;
+            if ctx.width(v) != want {
+                return Err(invariant(
+                    n,
+                    &format!(
+                        "the actual has {} bits, the argument `{}` has {want}",
+                        ctx.width(v),
+                        f.name
+                    ),
+                ));
+            }
+            inputs.push((*fid, v, konst));
+        }
+    }
+    Ok((inputs, copy_out))
 }
