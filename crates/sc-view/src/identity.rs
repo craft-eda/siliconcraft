@@ -106,3 +106,11 @@ pub struct RequestId(pub u64);
 /// Opaque identity of a server-held view lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LeaseId(pub u64);
+
+/// Exact logical command authority, independent of geometry identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandStateKey {
+    pub view: ViewKey,
+    pub revision: u64,
+}

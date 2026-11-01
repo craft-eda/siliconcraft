@@ -31,6 +31,7 @@ use sc_view::SessionId;
 use sc_worker::Workers;
 
 mod interactive;
+mod interactive_actions;
 mod interactive_history;
 pub use interactive::{
     InteractiveAdmissionError, InteractiveDisposition, InteractiveReadiness, InteractiveRecovery,
@@ -43,9 +44,9 @@ pub(crate) enum ExecutionAccess {
     DesignReadOnly,
 }
 pub use interactive_history::{
-    AcceptedRecord, DEFAULT_MAX_ACCEPTED_COMMANDS, RecordedBuild, ReplayDisposition,
-    ReplayEnvelope, ReplayExecution, SessionHistory, SessionHistoryPolicy, StoredOrigin,
-    UndoBarrier, UndoEvidence,
+    AcceptedRecord, ActionBarrier, ActionClass, DEFAULT_MAX_ACCEPTED_COMMANDS, RecordedBuild,
+    ReplayDisposition, ReplayEnvelope, ReplayExecution, SessionHistory, SessionHistoryPolicy,
+    StoredOrigin, UndoBarrier, UndoEvidence,
 };
 
 /// Transient in-process publication status. It never enters deterministic command events.

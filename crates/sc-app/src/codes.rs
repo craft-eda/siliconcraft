@@ -33,6 +33,23 @@ pub const REPLAY_WORKERS_MISMATCH: Code = Code::error("APP1114");
 /// A command changed design state across a read-only execution boundary.
 pub const QUERY_CHANGED_READ_ONLY: Code = Code::error("APP1115");
 
+/// No accepted command can be undone.
+pub const ACTION_NOTHING_TO_UNDO: Code = Code::error("APP1116");
+/// No accepted command can be redone.
+pub const ACTION_NOTHING_TO_REDO: Code = Code::error("APP1117");
+/// The command is not certified undoable.
+pub const ACTION_NON_UNDOABLE: Code = Code::error("APP1118");
+/// The complete command journal span is unavailable.
+pub const ACTION_UNCERTIFIED_SPAN: Code = Code::error("APP1119");
+/// A nominal query changed accepted state.
+pub const ACTION_QUERY_CHANGED_STATE: Code = Code::error("APP1120");
+/// The logical command revision is exhausted.
+pub const ACTION_REVISION_EXHAUSTED: Code = Code::error("APP1121");
+/// An action cannot reserve journal and recovery epochs.
+pub const ACTION_EPOCH_EXHAUSTED: Code = Code::error("APP1122");
+/// The expected logical command revision differs.
+pub const ACTION_STATE_STALE: Code = Code::error("APP1123");
+
 /// Command ID is not valid.
 pub(crate) const COMMAND_ID: Code = Code::error("APP0001");
 /// Command ID registered twice.
@@ -249,6 +266,46 @@ pub const VIEW_OPTION: Code = Code::error("APP1021");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: ACTION_NOTHING_TO_UNDO,
+        summary: "No accepted command can be undone.",
+        explanation: "The active accepted branch has no mutation to undo. Severity: error.",
+    },
+    CodeInfo {
+        code: ACTION_NOTHING_TO_REDO,
+        summary: "No accepted command can be redone.",
+        explanation: "The accepted branch has no retained redo target. Severity: error.",
+    },
+    CodeInfo {
+        code: ACTION_NON_UNDOABLE,
+        summary: "The command is not certified undoable.",
+        explanation: "A mutation participant does not declare undo support, or the command has a Python hook. Severity: error.",
+    },
+    CodeInfo {
+        code: ACTION_UNCERTIFIED_SPAN,
+        summary: "The complete command journal span is unavailable.",
+        explanation: "Source or generation changed, the recorded evidence is incomplete, or the targeted journal span or accepted frontier no longer matches. Severity: error.",
+    },
+    CodeInfo {
+        code: ACTION_QUERY_CHANGED_STATE,
+        summary: "A nominal query changed accepted state.",
+        explanation: "A nominal query changed the database marker or accepted facts and therefore blocks whole-command actions. Severity: error.",
+    },
+    CodeInfo {
+        code: ACTION_REVISION_EXHAUSTED,
+        summary: "The logical command revision is exhausted.",
+        explanation: "The next accepted logical command revision cannot be represented. The attempt is refused before command or action effects. Severity: error.",
+    },
+    CodeInfo {
+        code: ACTION_EPOCH_EXHAUSTED,
+        summary: "An action cannot reserve journal and recovery epochs.",
+        explanation: "The database cannot represent every action move plus one checkpoint recovery epoch. The action is refused before its first effect. Severity: error.",
+    },
+    CodeInfo {
+        code: ACTION_STATE_STALE,
+        summary: "The expected logical command revision differs.",
+        explanation: "The complete expected view matches, but the expected logical command revision differs from the current accepted revision. Severity: error.",
+    },
     CodeInfo {
         code: QUERY_CHANGED_READ_ONLY,
         summary: "Command changed a read-only design.",

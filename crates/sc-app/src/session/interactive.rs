@@ -33,12 +33,13 @@ impl AcceptedSeed {
     }
 }
 
-struct Baseline {
-    number: u64,
-    hash: CheckpointHash,
+pub(super) struct Baseline {
+    pub(super) number: u64,
+    pub(super) hash: CheckpointHash,
 }
 
 struct ReplayReservation {
+    revision: u64,
     encoded: Box<[u8]>,
     before_path: Option<Box<str>>,
     after_path: Box<str>,
@@ -50,22 +51,24 @@ struct CommandEntry {
     generation: u32,
     issued: u64,
     design: u64,
+    marker: super::Marker,
 }
 impl Baseline {
-    fn path(&self) -> Result<StepPath, Diagnostic> {
+    pub(super) fn path(&self) -> Result<StepPath, Diagnostic> {
         recovery_path(self.number)
     }
 }
-fn recovery_path(number: u64) -> Result<StepPath, Diagnostic> {
+pub(super) fn recovery_path(number: u64) -> Result<StepPath, Diagnostic> {
     StepPath::parse(&format!("session_recovery.r{number}"))
 }
 
 pub(super) struct RecoveryState {
-    next: u64,
-    pending: bool,
-    pending_hash: Option<CheckpointHash>,
-    current: Option<Baseline>,
-    cleanup: Option<Baseline>,
+    pub(super) next: u64,
+    pub(super) pending: bool,
+    pub(super) pending_hash: Option<CheckpointHash>,
+    pub(super) current: Option<Baseline>,
+    pub(super) cleanup: Option<Baseline>,
+    pub(super) candidate: Option<Baseline>,
 }
 impl Default for RecoveryState {
     fn default() -> Self {
@@ -75,15 +78,38 @@ impl Default for RecoveryState {
             pending_hash: None,
             current: None,
             cleanup: None,
+            candidate: None,
         }
     }
 }
 impl RecoveryState {
+    /// Creators drain retired owners first, so at most two unreferenced owners exist.
+    /// Reset and recovery retire into a vacant slot without I/O or changing either identity.
+    pub(super) fn retire_current(&mut self) {
+        assert!(
+            self.current.is_none() || self.cleanup.is_none() || self.candidate.is_none(),
+            "recovery retains at most two unreferenced baseline owners"
+        );
+        if self.current.is_none() {
+            return;
+        }
+        if self.cleanup.is_none() {
+            self.cleanup = self.current.take();
+        } else {
+            assert!(
+                self.candidate.is_none(),
+                "baseline retirement requires a vacant slot"
+            );
+            self.candidate = self.current.take();
+        }
+    }
+
     pub(super) fn retained(&self) -> bool {
         self.pending
             || self.pending_hash.is_some()
             || self.current.is_some()
             || self.cleanup.is_some()
+            || self.candidate.is_some()
     }
 }
 
@@ -91,9 +117,24 @@ impl RecoveryState {
 #[derive(Debug)]
 pub enum InteractiveAdmissionError {
     StaleView,
+    StaleCommandState,
     HistoryCapacity,
     RecordCapacity,
     Diagnostic(Box<Diagnostic>),
+}
+impl InteractiveAdmissionError {
+    /// Projects a direct diagnostic when the admission case has one.
+    #[must_use]
+    pub fn diagnostic(&self) -> Option<Diagnostic> {
+        match self {
+            Self::Diagnostic(diagnostic) => Some((**diagnostic).clone()),
+            Self::StaleCommandState => Some(Diagnostic::new(
+                codes::ACTION_STATE_STALE,
+                "expected logical command revision differs while the complete view matches",
+            )),
+            _ => None,
+        }
+    }
 }
 impl From<Diagnostic> for InteractiveAdmissionError {
     fn from(d: Diagnostic) -> Self {
@@ -128,6 +169,7 @@ pub enum InteractiveReadiness {
 
 pub(crate) struct InteractiveState {
     pub key: Option<ViewKey>,
+    pub command_state: Option<sc_view::CommandStateKey>,
     pub readiness: InteractiveReadiness,
     pub publication: SessionViewStatus,
 }
@@ -143,6 +185,7 @@ pub struct InteractiveResult {
     pub events: Vec<Event>,
     pub metrics: Vec<Metric>,
     pub key: Option<ViewKey>,
+    pub command_state: Option<sc_view::CommandStateKey>,
     pub publication: SessionViewStatus,
     pub sink_error: Option<Diagnostic>,
 }
@@ -163,6 +206,7 @@ impl Session {
         {
             InteractiveReadiness::Unavailable
         } else if self.recovery.cleanup.is_some()
+            || self.recovery.candidate.is_some()
             || (self.recovery.pending
                 && self
                     .accepted
@@ -175,6 +219,7 @@ impl Session {
         };
         InteractiveState {
             key: self.canonical_command_key(),
+            command_state: self.command_state_key(),
             readiness,
             publication,
         }
@@ -215,7 +260,13 @@ impl Session {
                 "accepted input path exceeds the explicit record byte limit",
             ));
         }
-        self.interactive = Some(SessionHistory::new(policy)?);
+        let mut history = SessionHistory::new(policy)?;
+        history.frontier = super::interactive_history::JournalFrontier::capture(&self.ctx.db);
+        if let Some(key) = self.canonical_command_key() {
+            history.design = key.design;
+            history.generation = key.generation;
+        }
+        self.interactive = Some(history);
         Ok(())
     }
 
@@ -340,6 +391,7 @@ impl Session {
         if self.canonical_command_key().ok_or_else(unavailable)? != expected {
             return Err(InteractiveAdmissionError::StaleView);
         }
+        let revision = super::interactive_actions::next_revision(history)?;
         if history.records.len() >= history.policy.max_accepted_commands {
             return Err(InteractiveAdmissionError::HistoryCapacity);
         }
@@ -413,6 +465,7 @@ impl Session {
         Ok((
             envelope.step,
             ReplayReservation {
+                revision,
                 encoded,
                 before_path,
                 after_path: record_after_path,
@@ -448,6 +501,7 @@ impl Session {
             generation,
             issued: entry.0,
             design: expected.design,
+            marker: self.marker(),
         };
         let checkpoint = self.ctx.db.begin_command_checkpoint();
         let step = &flow.steps[0];
@@ -483,7 +537,7 @@ impl Session {
             (InteractiveDisposition::Rejected, recovery)
         } else {
             checkpoint.accept();
-            self.accept_interactive(&entry, reservation)?;
+            self.accept_interactive(&entry, reservation, step)?;
             let _ = std::fs::remove_dir_all(&scratch);
             (
                 InteractiveDisposition::Accepted,
@@ -497,14 +551,33 @@ impl Session {
         &mut self,
         entry: &CommandEntry,
         reservation: ReplayReservation,
+        step: &Step,
     ) -> Result<(), Diagnostic> {
         let after = self.accepted.as_ref().ok_or_else(unavailable)?;
         let undo = evidence(&self.ctx.db, &entry.source, entry.generation, entry.issued);
+        let action = super::interactive_actions::classify(
+            &self.reg,
+            step,
+            undo,
+            entry.marker.same_as(&self.marker()),
+            entry.seed.facts == after.facts,
+        );
         let history = self.interactive.as_mut().ok_or_else(unavailable)?;
+        if action != super::ActionClass::TransparentQuery {
+            for record in &mut history.records {
+                if record.disposition == ReplayDisposition::Undone {
+                    record.disposition = ReplayDisposition::Abandoned;
+                }
+                record.redo_next = None;
+                record.redo_segment_tip = None;
+            }
+            history.redo_head = None;
+            self.ctx.db.discard_redo();
+        }
         let sequence = history.records.len() as u64 + 1;
         history.records.push(AcceptedRecord {
             sequence,
-            parent: sequence.checked_sub(1).filter(|&n| n != 0),
+            parent: history.active_tip,
             disposition: ReplayDisposition::Applied,
             before_facts: entry.seed.facts,
             after_facts: after.facts,
@@ -523,8 +596,31 @@ impl Session {
             after_design: self.views.as_ref().ok_or_else(unavailable)?.design,
             generation: self.ctx.db.command_revision().0,
             undo,
+            action,
+            redo_next: None,
+            redo_segment_tip: None,
             encoded: reservation.encoded,
         });
+        history.active_tip = Some(sequence);
+        history.revision = reservation.revision;
+        history.frontier = super::interactive_history::JournalFrontier::capture(&self.ctx.db);
+        history.design = self.views.as_ref().ok_or_else(unavailable)?.design;
+        history.generation = self.ctx.db.command_revision().0;
+        if let Some(current) = &self.recovery.current {
+            assert!(
+                history
+                    .records
+                    .last()
+                    .and_then(|record| record.before_origin.as_ref())
+                    .is_some_and(|origin| origin.hash == current.hash
+                        && origin
+                            .path
+                            .strip_prefix("session_recovery.r")
+                            .and_then(|number| number.parse::<u64>().ok())
+                            == Some(current.number)),
+                "accepted record pins the current recovery baseline before transfer"
+            );
+        }
         self.recovery.current = None; // now referenced by the accepted record
         self.recovery.pending = false;
         self.recovery.pending_hash = None;
@@ -579,12 +675,13 @@ impl Session {
             events: out.events,
             metrics: out.metrics,
             key: state.key,
+            command_state: state.command_state,
             publication: state.publication,
             sink_error,
         }
     }
 
-    fn reject_interactive(
+    pub(super) fn reject_interactive(
         &mut self,
         mut checkpoint: sc_db::CommandCheckpoint,
         before: AcceptedSeed,
@@ -599,7 +696,7 @@ impl Session {
                 self.accepted = Some(before);
                 self.recovery.pending = true;
                 self.recovery.pending_hash = None;
-                self.recovery.cleanup = self.recovery.current.take();
+                self.recovery.retire_current();
                 match state_seed(&self.ctx.db, facts) {
                     Ok(hash) => self.recovery.pending_hash = Some(hash),
                     Err(error) => {
@@ -628,11 +725,16 @@ impl Session {
         }
     }
 
-    fn ensure_recovery(&mut self) -> Result<(), Diagnostic> {
+    pub(super) fn ensure_recovery(&mut self) -> Result<(), Diagnostic> {
         if let Some(cleanup) = &self.recovery.cleanup {
             self.store
                 .discard_recovery_baseline(&cleanup.path()?, cleanup.hash)?;
             self.recovery.cleanup = None;
+        }
+        if let Some(candidate) = &self.recovery.candidate {
+            self.store
+                .discard_recovery_baseline(&candidate.path()?, candidate.hash)?;
+            self.recovery.candidate = None;
         }
         if !self.recovery.pending {
             return Ok(());
@@ -644,6 +746,10 @@ impl Session {
         };
         self.recovery.pending_hash = Some(hash);
         if self.recovery.current.is_none() {
+            assert!(
+                self.recovery.cleanup.is_none() && self.recovery.candidate.is_none(),
+                "baseline creation follows complete retired-owner cleanup"
+            );
             let next = self.recovery.next.checked_add(1).ok_or_else(|| {
                 Diagnostic::new(
                     codes::RECOVERY_SEQUENCE,
@@ -672,16 +778,14 @@ impl Session {
     }
 
     pub(super) fn reset_recovery_input(&mut self) {
-        if self.recovery.current.is_some() {
-            self.recovery.cleanup = self.recovery.current.take();
-        }
+        self.recovery.retire_current();
         self.recovery.pending = false;
         self.recovery.pending_hash = None;
         self.failed_checkpoint = None;
     }
 }
 
-fn unavailable() -> Diagnostic {
+pub(super) fn unavailable() -> Diagnostic {
     Diagnostic::new(
         codes::INTERACTIVE_UNAVAILABLE,
         "Session has no eligible trusted accepted input or persistent history",
@@ -1397,5 +1501,526 @@ mod tests {
             session.interactive_state().readiness,
             InteractiveReadiness::InvalidCurrent
         );
+    }
+    struct CountCommand {
+        id: &'static str,
+        kind: sc_api::command::CommandKind,
+        undoable: bool,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl sc_api::command::Command<sc_kernel::Ctx> for CountCommand {
+        type Params = ReadonlyParams;
+        type Output = ();
+        fn meta(&self) -> sc_api::command::CommandMeta {
+            let meta = sc_api::command::CommandMeta::new(
+                self.id,
+                "Exercise whole-command actions.",
+                self.kind,
+                sc_api::command::Stability::Experimental,
+                &[],
+                &[],
+            )
+            .with_undoable(self.undoable)
+            .with_stub_help();
+            if self.id == "test.consumer" {
+                meta.with_facts(&[sc_api::fact::Fact::Constraints], &[], &[])
+            } else if self.kind == sc_api::command::CommandKind::Mutation {
+                meta.with_facts(&[], &[sc_api::fact::Fact::Constraints], &[])
+            } else {
+                meta
+            }
+        }
+        fn run(&self, ctx: &mut sc_kernel::Ctx, p: ReadonlyParams) -> Result<(), Diagnostic> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match p.action {
+                ReadonlyAction::Commit => {
+                    for label in ["first", "middle", "last"] {
+                        let mut tx = ctx.db.begin();
+                        let module = tx.add_module(label);
+                        let inst =
+                            tx.add_inst(label, module, sc_db::tables::MasterRef::Module(module))?;
+                        let x = match label {
+                            "first" => 10,
+                            "middle" => 20,
+                            _ => 30,
+                        };
+                        tx.place(
+                            inst,
+                            sc_core::geom::Point { x, y: 5 },
+                            sc_core::geom::Orient::N,
+                            sc_db::tables::PlaceStatus::Placed,
+                        )?;
+                        let _ = tx.commit(label);
+                    }
+                }
+                ReadonlyAction::Replace => ctx.db = sc_db::Db::new(),
+                _ => (),
+            }
+            Ok(())
+        }
+    }
+    fn action_fixture() -> (
+        Session,
+        crate::view::ViewCatalog,
+        RunOptions,
+        tempfile::TempDir,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use sc_api::command::{CommandKind, Registry as _};
+        let (mut session, catalog, options, dir) = readonly_fixture();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        session.reg = Arc::new(
+            Registry::standard_with_extra(&options.build, |registry| {
+                for (id, kind, undoable) in [
+                    ("test.mutation", CommandKind::Mutation, true),
+                    ("test.barrier", CommandKind::Mutation, false),
+                    ("test.count_query", CommandKind::Query, false),
+                    ("test.fact_query", CommandKind::Query, false),
+                    ("test.consumer", CommandKind::Query, false),
+                ] {
+                    registry.add(Box::new(CountCommand {
+                        id,
+                        kind,
+                        undoable,
+                        calls: Arc::clone(&calls),
+                    }));
+                }
+            })
+            .unwrap(),
+        );
+        (session, catalog, options, dir, calls)
+    }
+    fn action_step(path: &str, command: &str, action: &str) -> Step {
+        let mut step = readonly_step(action);
+        step.path = StepPath::parse(path).unwrap();
+        step.command = command.into();
+        step
+    }
+    fn accept_action_step(
+        session: &mut Session,
+        options: &RunOptions,
+        path: &str,
+        command: &str,
+        action: &str,
+    ) {
+        let result = session
+            .run_interactive(
+                session.canonical_command_key().unwrap(),
+                action_step(path, command, action),
+                options,
+                &mut [],
+            )
+            .unwrap();
+        assert_eq!(
+            result.disposition,
+            InteractiveDisposition::Accepted,
+            "{:?}",
+            result.diagnostics
+        );
+    }
+    #[test]
+    fn ordinary_command_revision_exhaustion_precedes_effects() {
+        let (mut session, _catalog, options, dir, calls) = action_fixture();
+        session.interactive.as_mut().unwrap().revision = u64::MAX;
+        session.recovery.pending = true;
+        let token = session.command_state_key();
+        for command in ["test.mutation", "test.count_query"] {
+            let error = session
+                .run_interactive(
+                    session.canonical_command_key().unwrap(),
+                    action_step("refused", command, "commit"),
+                    &options,
+                    &mut [],
+                )
+                .unwrap_err();
+            let InteractiveAdmissionError::Diagnostic(d) = error else {
+                panic!("diagnostic required")
+            };
+            assert_eq!(d.code(), codes::ACTION_REVISION_EXHAUSTED);
+            assert_eq!(
+                d.message,
+                "logical command revision exhausted before effects"
+            );
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(session.command_state_key(), token);
+            assert!(session.interactive_history().unwrap().records().is_empty());
+            assert!(session.db().history().is_empty());
+            assert!(session.recovery.current.is_none());
+            assert!(matches!(
+                &session.scratch,
+                super::super::Scratch::Temp(None)
+            ));
+            assert_eq!(
+                std::fs::read_dir(dir.path().join("run/checkpoints"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+    }
+    #[test]
+    fn source_changed_command_keeps_monotonic_revision_and_reenable_acquire_preserve_counter() {
+        let (mut session, _catalog, options, _dir, _calls) = action_fixture();
+        accept_action_step(&mut session, &options, "a", "test.mutation", "commit");
+        let first = session.command_state_key().unwrap();
+        accept_action_step(
+            &mut session,
+            &options,
+            "replace",
+            "test.mutation",
+            "replace",
+        );
+        let second = session.command_state_key().unwrap();
+        assert_eq!(second.revision, first.revision + 1);
+        assert!(second.view.design > first.view.design);
+        accept_action_step(&mut session, &options, "q", "test.count_query", "query");
+        let third = session.command_state_key().unwrap();
+        assert_eq!(third.revision, second.revision + 1);
+        let d = session
+            .undo_interactive(third)
+            .unwrap_err()
+            .diagnostic()
+            .unwrap();
+        assert_eq!(d.code(), codes::ACTION_UNCERTIFIED_SPAN);
+        assert!(d.message.contains("source or generation changed"));
+        session
+            .enable_interactive(SessionHistoryPolicy::new(4, 1_048_576).unwrap())
+            .unwrap();
+        assert_eq!(
+            session.command_state_key().unwrap().revision,
+            third.revision
+        );
+        let ordinary = Flow {
+            knobs: toml::Table::new(),
+            steps: vec![action_step("ordinary", "test.count_query", "query")],
+        };
+        session.run_flow(&ordinary, &options, &mut []).unwrap();
+        assert_eq!(
+            session.command_state_key().unwrap().revision,
+            third.revision
+        );
+        assert_eq!(session.interactive_history().unwrap().records().len(), 3);
+    }
+    #[test]
+    fn action_revision_exhaustion_and_pruned_span_refuse_without_candidate() {
+        let (mut session, _catalog, options, dir, _calls) = action_fixture();
+        accept_action_step(&mut session, &options, "a", "test.mutation", "commit");
+        session.interactive.as_mut().unwrap().revision = u64::MAX;
+        let before = session.db().command_revision();
+        let d = session
+            .undo_interactive(session.command_state_key().unwrap())
+            .unwrap_err()
+            .diagnostic()
+            .unwrap();
+        assert_eq!(d.code(), codes::ACTION_REVISION_EXHAUSTED);
+        assert!(d.message.contains("before effects"));
+        assert_eq!(session.db().command_revision(), before);
+        session.interactive.as_mut().unwrap().revision = 1;
+        let Err(error) =
+            session.plan_action_with_epoch(session.command_state_key().unwrap(), false, u64::MAX)
+        else {
+            panic!("epoch exhaustion must refuse the preflight")
+        };
+        let d = error.diagnostic().unwrap();
+        assert_eq!(d.code(), codes::ACTION_EPOCH_EXHAUSTED);
+        assert!(d.message.contains("one recovery epoch"));
+        assert_eq!(session.db().command_revision(), before);
+        assert!(session.recovery.candidate.is_none());
+        let mut groups = session.db().history().to_vec();
+        groups[1].epoch = groups[0].epoch;
+        let d =
+            super::super::interactive_actions::validate_original_groups(&groups, 0, 1).unwrap_err();
+        assert_eq!(d.code(), codes::ACTION_UNCERTIFIED_SPAN);
+        assert!(d.message.contains("group epoch differs"));
+        session.ctx.db.set_undo_limit(2);
+        let before = session.db().command_revision();
+        let d = session
+            .undo_interactive(session.command_state_key().unwrap())
+            .unwrap_err()
+            .diagnostic()
+            .unwrap();
+        assert_eq!(d.code(), codes::ACTION_UNCERTIFIED_SPAN);
+        assert!(d.message.contains("pruned"));
+        assert_eq!(session.db().command_revision(), before);
+        assert_eq!(session.db().history_state().applied, 2);
+        assert!(session.recovery.candidate.is_none());
+        assert!(
+            !dir.path()
+                .join("run/checkpoints/session_recovery.r1.sckpt")
+                .exists()
+        );
+    }
+    #[test]
+    fn exact_stale_error_split_and_fact_consumer_contract() {
+        let (mut session, _catalog, options, _dir, calls) = action_fixture();
+        let old = session.command_state_key().unwrap();
+        accept_action_step(&mut session, &options, "fact", "test.mutation", "query");
+        let current = session.command_state_key().unwrap();
+        assert_eq!(old.view, current.view);
+        let error = session.undo_interactive(old).unwrap_err();
+        assert!(matches!(
+            error,
+            InteractiveAdmissionError::StaleCommandState
+        ));
+        let d = error.diagnostic().unwrap();
+        assert_eq!(d.code(), codes::ACTION_STATE_STALE);
+        assert!(d.message.contains("complete view matches"));
+        let wrong = sc_view::CommandStateKey {
+            view: ViewKey {
+                epoch: current.view.epoch + 1,
+                ..current.view
+            },
+            ..old
+        };
+        assert!(matches!(
+            session.undo_interactive(wrong),
+            Err(InteractiveAdmissionError::StaleView)
+        ));
+        session.undo_interactive(current).unwrap();
+        let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+        let d = session
+            .run_interactive(
+                session.canonical_command_key().unwrap(),
+                action_step("consumer", "test.consumer", "query"),
+                &options,
+                &mut [],
+            )
+            .unwrap_err()
+            .diagnostic()
+            .unwrap();
+        assert_eq!(d.code(), codes::FACT_MISSING);
+        assert!(d.message.contains("requires fact `constraints`"));
+        assert_eq!(d.payload["fact"], "constraints");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before);
+        assert_eq!(
+            session.command_state_key().unwrap().revision,
+            current.revision + 1
+        );
+        session
+            .redo_interactive(session.command_state_key().unwrap())
+            .unwrap();
+        accept_action_step(&mut session, &options, "consumer", "test.consumer", "query");
+    }
+    #[test]
+    fn precise_barriers_mutating_hook_and_python_classification() {
+        use super::super::{ActionBarrier, ActionClass};
+        for (command, code, reason) in [
+            (
+                "test.barrier",
+                codes::ACTION_NON_UNDOABLE,
+                "mutation participant",
+            ),
+            (
+                "test.fact_query",
+                codes::ACTION_QUERY_CHANGED_STATE,
+                "nominal query changed accepted state",
+            ),
+        ] {
+            let (mut session, _catalog, options, _dir, _calls) = action_fixture();
+            accept_action_step(
+                &mut session,
+                &options,
+                "barrier",
+                command,
+                if command == "test.fact_query" {
+                    "commit"
+                } else {
+                    "query"
+                },
+            );
+            let before = session.db().command_revision();
+            let d = session
+                .undo_interactive(session.command_state_key().unwrap())
+                .unwrap_err()
+                .diagnostic()
+                .unwrap();
+            assert_eq!(d.code(), code);
+            assert!(d.message.contains(reason));
+            assert_eq!(d.payload["sequence"], 1);
+            assert_eq!(session.db().command_revision(), before);
+            assert!(session.recovery.candidate.is_none());
+        }
+        let (mut session, _catalog, options, _dir, _calls) = action_fixture();
+        let mut step = action_step("hook", "test.count_query", "query");
+        step.pre.push(Hook::Command {
+            command: "test.mutation".into(),
+            params: serde_json::json!({"action":"commit"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        });
+        let result = session
+            .run_interactive(
+                session.canonical_command_key().unwrap(),
+                step,
+                &options,
+                &mut [],
+            )
+            .unwrap();
+        assert_eq!(result.disposition, InteractiveDisposition::Accepted);
+        assert_eq!(
+            session.interactive_history().unwrap().records()[0].action,
+            ActionClass::UndoableMutation
+        );
+        session
+            .undo_interactive(session.command_state_key().unwrap())
+            .unwrap();
+        assert_eq!(session.db().history_state().applied, 0);
+        let defensive = action_step("defensive", "test.count_query", "query");
+        assert_eq!(
+            super::super::interactive_actions::classify(
+                &session.reg,
+                &defensive,
+                super::super::UndoEvidence::NoGroups,
+                true,
+                false
+            ),
+            ActionClass::Barrier(ActionBarrier::QueryChangedState)
+        );
+        let mut python = action_step("python", "test.count_query", "query");
+        python.post.push(Hook::Python {
+            python: "pass".into(),
+        });
+        assert_eq!(
+            super::super::interactive_actions::classify(
+                &session.reg,
+                &python,
+                super::super::UndoEvidence::NoGroups,
+                true,
+                true
+            ),
+            ActionClass::Barrier(ActionBarrier::PythonHook)
+        );
+    }
+    #[test]
+    fn action_publication_refusal_keeps_acceptance_and_old_lease_frozen() {
+        let (mut session, catalog, options, _dir, _calls) = action_fixture();
+        accept_action_step(&mut session, &options, "a", "test.mutation", "commit");
+        accept_action_step(&mut session, &options, "b", "test.mutation", "commit");
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(crate::view::ClientId(1)).unwrap();
+        let held = catalog.get(lease.id, lease.key).unwrap();
+        assert_eq!(held.snapshot().design.modules.len(), 6);
+        let budget = catalog.budget();
+        let reserved = budget.reserve(budget.available_bytes()).unwrap();
+        let token = session.command_state_key().unwrap();
+        let result = session.undo_interactive(token).unwrap();
+        assert_eq!(result.disposition, InteractiveDisposition::Accepted);
+        assert_eq!(result.command_state.unwrap().revision, token.revision + 1);
+        assert_eq!(
+            result.publication,
+            SessionViewStatus::Publication(crate::view::PublishOutcome::ResourceExhausted)
+        );
+        assert_eq!(held.snapshot().design.modules.len(), 6);
+        assert_eq!(held.key(), lease.key);
+        assert_eq!(*held.snapshot().design.insts.x.get(0), 10);
+        assert_eq!(held.snapshot().design.insts.len(), 6);
+        assert_eq!(session.db().snapshot().design.modules.len(), 3);
+        drop(reserved);
+        assert_eq!(
+            session.retry_views(),
+            SessionViewStatus::Publication(crate::view::PublishOutcome::Queued)
+        );
+        catalog.synchronize();
+        let latest = catalog.acquire_latest(crate::view::ClientId(2)).unwrap();
+        assert_eq!(latest.key, session.canonical_command_key().unwrap());
+        let latest_view = catalog.get(latest.id, latest.key).unwrap();
+        assert_eq!(latest_view.snapshot().design.insts.len(), 3);
+        assert_eq!(*latest_view.snapshot().design.insts.x.get(0), 10);
+        assert_eq!(
+            catalog
+                .get(latest.id, latest.key)
+                .unwrap()
+                .snapshot()
+                .design
+                .modules
+                .len(),
+            3
+        );
+        assert_eq!(held.snapshot().design.modules.len(), 6);
+    }
+    #[test]
+    fn no_group_action_allows_pruned_older_groups_and_admits_candidate_before_effects() {
+        let (mut session, _catalog, options, dir, _calls) = action_fixture();
+        accept_action_step(&mut session, &options, "a", "test.mutation", "commit");
+        accept_action_step(&mut session, &options, "fact", "test.mutation", "query");
+        session.ctx.db.set_undo_limit(2);
+        let before = session.db().command_revision();
+        let token = session.command_state_key().unwrap();
+        session.interactive.as_mut().unwrap().policy.record_bytes = 1;
+        let refused = session.undo_interactive(token);
+        assert!(
+            matches!(&refused, Err(InteractiveAdmissionError::RecordCapacity)),
+            "{refused:?}"
+        );
+        assert_eq!(session.db().command_revision(), before);
+        assert_eq!(session.command_state_key(), Some(token));
+        assert!(session.recovery.candidate.is_none());
+        assert_eq!(session.recovery.next, 1);
+        assert!(
+            !dir.path()
+                .join("run/checkpoints/session_recovery.r1.sckpt")
+                .exists()
+        );
+        session.interactive.as_mut().unwrap().policy.record_bytes = 1_048_576;
+        let result = session.undo_interactive(token).unwrap();
+        assert_eq!(result.disposition, InteractiveDisposition::Accepted);
+        assert_eq!(session.db().command_revision(), before);
+        assert_eq!(session.db().history_state().applied, 2);
+        assert_eq!(
+            session
+                .interactive_history()
+                .unwrap()
+                .active_records()
+                .map(|r| r.sequence)
+                .collect::<Vec<_>>(),
+            [1]
+        );
+    }
+    #[test]
+    fn ordinary_acquire_preserves_owned_current_and_candidate_then_repeated_reset() {
+        let (mut session, _catalog, options, dir, _calls) = action_fixture();
+        accept_action_step(&mut session, &options, "a", "test.mutation", "commit");
+        session
+            .undo_interactive(session.command_state_key().unwrap())
+            .unwrap();
+        let hash = state_seed(&session.ctx.db, session.accepted_facts().unwrap()).unwrap();
+        let path = recovery_path(2).unwrap();
+        session
+            .store
+            .save_recovery_baseline(
+                &path,
+                hash,
+                session.accepted_facts().unwrap(),
+                &session.ctx.db,
+            )
+            .unwrap();
+        session.recovery.candidate = Some(Baseline { number: 2, hash });
+        session.recovery.next = 3;
+        assert!(session.recovery.current.is_some());
+        assert!(session.recovery.cleanup.is_none());
+        for name in ["ordinary1", "ordinary2"] {
+            let flow = Flow {
+                knobs: toml::Table::new(),
+                steps: vec![action_step(name, "test.count_query", "query")],
+            };
+            assert!(session.run_flow(&flow, &options, &mut []).unwrap().ok);
+        }
+        assert!(session.recovery.current.is_none());
+        for number in [1, 2] {
+            let path = recovery_path(number).unwrap();
+            assert!(session.store.owns_recovery_baseline(&path, hash));
+        }
+        accept_action_step(&mut session, &options, "q", "test.count_query", "query");
+        for number in [1, 2] {
+            let path = recovery_path(number).unwrap();
+            assert!(!session.store.owns_recovery_baseline(&path, hash));
+            assert!(
+                !dir.path()
+                    .join("run/checkpoints")
+                    .join(format!("session_recovery.r{number}.sckpt"))
+                    .exists()
+            );
+        }
     }
 }

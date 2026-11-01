@@ -519,6 +519,12 @@ impl Db {
         self.interner.get(id)
     }
 
+    /// Discards unapplied journal groups without publishing a change.
+    pub fn discard_redo(&mut self) {
+        self.history.truncate(self.applied);
+        self.history_nested.truncate(self.applied);
+    }
+
     /// Takes back the newest applied group.
     ///
     /// # Errors
@@ -1036,6 +1042,30 @@ mod tests {
         assert_eq!(db.redo().unwrap().dirty.regions, change.dirty.regions);
     }
 
+    #[test]
+    fn discard_redo_preserves_applied_state_and_nested_alignment() {
+        let mut db = Db::new();
+        for name in ["a", "b"] {
+            let mut tx = db.begin();
+            tx.add_module(name);
+            let _ = tx.commit(name);
+        }
+        db.undo().unwrap();
+        let revision = db.command_revision();
+        let source = db.source_identity();
+        let high_water = db.high_water();
+        db.discard_redo();
+        assert_eq!(db.history_state().groups.len(), 1);
+        assert_eq!(db.history_state().applied, 1);
+        assert_eq!(db.history_nested.len(), 1);
+        assert_eq!(db.command_revision(), revision);
+        assert!(source.same_db(&db.source_identity()));
+        assert_eq!(db.high_water(), high_water);
+        assert_eq!(db.snapshot().design.modules.len(), 1);
+        assert_eq!(db.redo().unwrap_err(), DbError::NothingToRedo);
+        db.discard_redo();
+        assert_eq!(db.command_revision(), revision);
+    }
     #[test]
     fn history_state_exposes_redo_tail_and_truncation() {
         let mut db = Db::new();

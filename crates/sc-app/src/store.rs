@@ -52,7 +52,14 @@ pub struct Loaded {
 /// Saves and loads the output design of each step.
 pub trait StepStore: Send {
     /// Whether this store supports explicit owned recovery baselines. Pure capability check.
+    /// A supporting store must implement save, discard and the pure exact owner query,
+    /// including owners retained after a failed or partially published save.
     fn supports_recovery_baselines(&self) -> bool {
+        false
+    }
+
+    /// Reports an exact Pending or Ready recovery owner without filesystem access.
+    fn owns_recovery_baseline(&self, _step: &StepPath, _hash: CheckpointHash) -> bool {
         false
     }
 
@@ -611,6 +618,12 @@ impl CheckpointStore {
 }
 
 impl StepStore for CheckpointStore {
+    fn owns_recovery_baseline(&self, step: &StepPath, hash: CheckpointHash) -> bool {
+        self.recovery
+            .get(step.as_str())
+            .is_some_and(|owner| owner.hash == hash)
+    }
+
     fn supports_recovery_baselines(&self) -> bool {
         true
     }

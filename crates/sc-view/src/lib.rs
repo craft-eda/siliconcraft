@@ -53,6 +53,7 @@ pub mod rpc;
 pub mod timing;
 #[cfg(unix)]
 pub mod transport;
+pub use identity::CommandStateKey;
 pub use identity::{LeaseId, ObjectId, ObjectKind, ObjectRef, RequestId, SessionId, ViewKey};
 
 use error::{ErrorKind, ViewError};

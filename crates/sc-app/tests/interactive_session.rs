@@ -1100,6 +1100,10 @@ struct FaultStore {
     faults: Arc<Mutex<Faults>>,
 }
 impl StepStore for FaultStore {
+    fn owns_recovery_baseline(&self, path: &StepPath, hash: CheckpointHash) -> bool {
+        self.inner.owns_recovery_baseline(path, hash)
+    }
+
     fn supports_recovery_baselines(&self) -> bool {
         true
     }
@@ -1455,12 +1459,14 @@ fn retained_history_owns_only_canonical_bytes_and_exact_path_backing() {
         empty_bytes + backing + 1
     );
     println!(
-        "record_inline={} history_inline={} empty={} accepted={} backing={}",
+        "record_inline={} history_inline={} empty={} accepted={} backing={} vector_bytes={} optional_history_inline={}",
         std::mem::size_of::<sc_app::session::AcceptedRecord>(),
         std::mem::size_of::<sc_app::session::SessionHistory>(),
         empty_bytes,
         session.interactive_retained_bytes().unwrap(),
-        backing
+        backing,
+        history.retained_bytes() - backing,
+        std::mem::size_of::<Option<sc_app::session::SessionHistory>>()
     );
     let note = SessionHistoryPolicy::new(200, 1_048_576)
         .unwrap()
@@ -1480,6 +1486,25 @@ fn save_observes_only_the_preceding_accepted_publication() {
         seen: Arc<Mutex<Vec<sc_view::ViewKey>>>,
     }
     impl StepStore for ObservedStore {
+        fn owns_recovery_baseline(&self, path: &StepPath, hash: CheckpointHash) -> bool {
+            self.store.owns_recovery_baseline(path, hash)
+        }
+        fn save_recovery_baseline(
+            &mut self,
+            path: &StepPath,
+            hash: CheckpointHash,
+            facts: FactSet,
+            db: &Db,
+        ) -> Result<(), Diagnostic> {
+            self.store.save_recovery_baseline(path, hash, facts, db)
+        }
+        fn discard_recovery_baseline(
+            &mut self,
+            path: &StepPath,
+            hash: CheckpointHash,
+        ) -> Result<(), Diagnostic> {
+            self.store.discard_recovery_baseline(path, hash)
+        }
         fn supports_recovery_baselines(&self) -> bool {
             true
         }

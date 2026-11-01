@@ -7,6 +7,10 @@ description: Explicit database recovery with the complete accepted undo and redo
 
 `CommandCheckpoint` is opaque, non-cloneable and marked `must_use`. `accept` discards its saved owners without changing the resulting database. Dropping it releases those owners without recovery. `restore` restores accepted data and the complete journal, including groups that rejected commits truncated or pruned. It does not add an undo group. A successful restore resolves the token; a second restore returns `AlreadyResolved`.
 
+Whole-command Rust Session actions use this same checkpoint owner once around all journal moves and candidate baseline save. Preflight checks the complete original span and reserves every move epoch plus one recovery epoch before effects. A successful zero-group action changes facts and logical authority without publishing a database epoch. Action failure uses the same restore path and retains the checkpoint if recovery refuses. The Session installs its new actual-state seed and logical branch only after the recovery-owned candidate save succeeds.
+
+`Db::discard_redo` removes only unapplied groups and their aligned nested certificates. It preserves the applied prefix, data, source, high-water marks, issued/published epochs and change log. Session uses it for accepted non-transparent rebranching that commits no transaction.
+
 ## Source and allocator identity
 
 Recovery selects one of two cases using the exact equality-only `DbSourceIdentity` and the saved design generation:

@@ -138,6 +138,44 @@ pub enum UndoEvidence {
     Barrier(UndoBarrier),
 }
 
+/// A fixed reason why whole-command actions cannot cross an accepted record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionBarrier {
+    SourceChanged,
+    IncompleteEpochs,
+    NonUndoableMutation,
+    PythonHook,
+    QueryChangedState,
+}
+
+/// Classification fixed from registered contracts and actual accepted evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionClass {
+    TransparentQuery,
+    UndoableMutation,
+    Barrier(ActionBarrier),
+}
+
+/// Original commit identities immediately adjacent to the applied boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct JournalFrontier {
+    before: Option<u64>,
+    after: Option<u64>,
+}
+impl JournalFrontier {
+    pub(super) fn capture(db: &Db) -> Self {
+        let state = db.history_state();
+        Self {
+            before: state
+                .applied
+                .checked_sub(1)
+                .and_then(|n| state.groups.get(n))
+                .map(|g| g.epoch.0),
+            after: state.groups.get(state.applied).map(|g| g.epoch.0),
+        }
+    }
+}
+
 /// Current accepted replay lineage disposition. Action transitions have a separate owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayDisposition {
@@ -163,6 +201,9 @@ pub struct AcceptedRecord {
     pub after_design: u64,
     pub generation: u32,
     pub undo: UndoEvidence,
+    pub action: ActionClass,
+    pub(super) redo_next: Option<u64>,
+    pub(super) redo_segment_tip: Option<u64>,
     pub(super) encoded: Box<[u8]>,
 }
 impl AcceptedRecord {
@@ -184,6 +225,12 @@ impl AcceptedRecord {
 pub struct SessionHistory {
     pub(crate) policy: SessionHistoryPolicy,
     pub(crate) records: Vec<AcceptedRecord>,
+    pub(super) active_tip: Option<u64>,
+    pub(super) redo_head: Option<u64>,
+    pub(super) revision: u64,
+    pub(super) frontier: JournalFrontier,
+    pub(super) design: u64,
+    pub(super) generation: u32,
 }
 impl SessionHistory {
     pub(crate) fn new(policy: SessionHistoryPolicy) -> Result<Self, Diagnostic> {
@@ -196,11 +243,31 @@ impl SessionHistory {
                     "cannot reserve accepted record metadata",
                 )
             })?;
-        Ok(Self { policy, records })
+        Ok(Self {
+            policy,
+            records,
+            active_tip: None,
+            redo_head: None,
+            revision: 0,
+            frontier: JournalFrontier::default(),
+            design: 0,
+            generation: 0,
+        })
     }
     #[must_use]
     pub fn records(&self) -> &[AcceptedRecord] {
         &self.records
+    }
+    /// Active replay records in immutable creation order, without copying envelopes.
+    pub fn active_records(&self) -> impl Iterator<Item = &AcceptedRecord> {
+        self.records
+            .iter()
+            .filter(|record| record.disposition == ReplayDisposition::Applied)
+    }
+    pub(super) fn record(&self, sequence: u64) -> Option<&AcceptedRecord> {
+        usize::try_from(sequence.checked_sub(1)?)
+            .ok()
+            .and_then(|n| self.records.get(n))
     }
     /// Actual retained vector and backing ownership, without a JSON AST estimate.
     #[must_use]

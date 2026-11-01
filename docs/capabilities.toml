@@ -21,7 +21,7 @@ need = "One database shared by every engine, with transactions and rollback"
 reference = "odb (OpenDB)"
 status = "done"
 issues = [21]
-note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo and redo metadata, explicit accepted-command recovery with complete journal and source-aware allocator identity; sc-app pages labels, epochs and applied state"
+note = "sc-db: chunked copy-on-write columns, `Txn`, journal with undo and redo metadata, explicit accepted-command recovery with complete journal and source-aware allocator identity; sc-app pages labels, epochs and applied state and provides direct Rust Session whole-command undo/redo with checked logical authority, facts, canonical baselines and publication"
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -1339,7 +1339,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "Session-owned publication freezes bounded complete history and explicit analysis configuration; persistent checked execution retains bounded replay, exact undo evidence and recovery baselines; local same-user JSON 1.6 serving with required full geometry on every instance property page executes serialized registry commands in an explicit live run or design-read-only checkpoint Session, with complete raw reports including canonical final metrics, registry discovery, command cancellation and bounded session-scoped root progress and safe diagnostic preview/final receipts; configured-N server leases and two scoped client records support acquire-before-release transport and coherent native live swaps with exact renewal/release ownership; native activity and Diagnostics consume session observations independently of geometry and command terminals; read-only journal queries page exact frozen lease metadata with closed label/epoch/applied rows and lease-bound cursors; observation metrics/file consumers, whole-command undo/redo and bounded positive timing remain unavailable"
+note = "Session-owned publication freezes bounded complete history and explicit analysis configuration; persistent checked execution retains bounded replay and recovery baselines and supports direct Rust Session whole-command undo/redo with exact logical authority; local same-user JSON 1.6 serving with required full geometry on every instance property page executes serialized registry commands in an explicit live run or design-read-only checkpoint Session, with complete raw reports including canonical final metrics, registry discovery, command cancellation and bounded session-scoped root progress and safe diagnostic preview/final receipts; configured-N server leases and two scoped client records support acquire-before-release transport and coherent native live swaps with exact renewal/release ownership; native activity and Diagnostics consume session observations independently of geometry and command terminals; read-only journal queries page exact frozen lease metadata with closed label/epoch/applied rows and lease-bound cursors; observation metrics/file consumers, local wire undo/redo and bounded positive timing remain unavailable"
 
 [[capability]]
 area = "GUI and visualisation"
