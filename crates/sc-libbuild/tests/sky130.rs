@@ -177,6 +177,30 @@ fn sky130_vias_and_rules() {
     );
 }
 
+/// The warning a route command gives at its start: the density rules of the sky130 metal
+/// layers, which the router neither uses nor checks, one warning per layer and rule.
+#[test]
+fn sky130_unhonoured_rules_are_warned() {
+    let lib = &built().library;
+    let warnings = sc_db::library::unhonoured_rule_warnings(lib);
+    assert!(warnings.iter().all(|w| w.code().as_str() == "DB0038"));
+    let met1: Vec<&str> = warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .filter(|m| m.starts_with("layer met1:"))
+        .collect();
+    assert_eq!(
+        met1,
+        [
+            "layer met1: the router does not honour the rule MAXIMUMDENSITY",
+            "layer met1: the router does not honour the rule DENSITYCHECKWINDOW",
+            "layer met1: the router does not honour the rule DENSITYCHECKSTEP",
+        ]
+    );
+    // A layer without such a rule gives none.
+    assert!(!warnings.iter().any(|w| w.message.starts_with("layer li1:")));
+}
+
 #[test]
 fn sky130_reference_slew_and_knobs() {
     let r = built().library.ref_slew.as_ref().unwrap();

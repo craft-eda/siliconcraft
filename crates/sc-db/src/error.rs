@@ -83,6 +83,8 @@ pub const DB0035: Code = Code::error("DB0035");
 pub const DB0036: Code = Code::error("DB0036");
 /// Code `DB0037`: via not in the library set.
 pub const DB0037: Code = Code::error("DB0037");
+/// Code `DB0038`: a layer rule the router does not honour.
+pub const DB0038: Code = Code::warning("DB0038");
 
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
@@ -612,6 +614,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A via instance names a library via by an index that the vias of the loaded library set do not reach, or names one with no library set loaded. The call had no effect. Use a via of the library set, or a via definition of the design. Severity: error.",
     },
     CodeInfo {
+        code: DB0038,
+        summary: "layer rule the router does not honour",
+        explanation: "A layer of the technology LEF has a stored rule that the rule checker of the routing design does not cover: `MAXWIDTH`, the density rules (`MAXIMUMDENSITY`, `MINIMUMDENSITY`, `DENSITYCHECKWINDOW`, `DENSITYCHECKSTEP`), the spacing clauses `SAMENET`, `NOTCHLENGTH`, `ENDOFNOTCHWIDTH`, `LENGTHTHRESHOLD` and `RANGE` with `INFLUENCE`, and the spacing tables `TWOWIDTHS`, `INFLUENCE` and `ORTHOGONAL`. `sc_db::library::unhonoured_rule_warnings` returns one warning for each layer and rule. The message names the layer and the rule. Severity: warning.",
+    },
+    CodeInfo {
         code: DB0101,
         summary: "cannot access checkpoint",
         explanation: "An operating-system call on a checkpoint file failed. The message names the path and the system error. Check that the file exists and can be read or written. Severity: error.",
@@ -834,6 +841,10 @@ mod tests {
             crate::dp_region::dissolved_note(&[], DpRegionId::new(0), "r"),
             crate::flatten::merged_note(&["a".to_owned()]),
             crate::dp_region::merged_note(&[], DpRegionId::new(0), "r", DpRegionId::new(1), "s"),
+            Diagnostic::new(
+                DB0038,
+                "layer met1: the router does not honour the rule MAXWIDTH",
+            ),
         ];
         let bad_def = crate::ext::ExtensionDef {
             name: "Bad",

@@ -20,5 +20,5 @@ pub use model::{
 pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,
     MinStepKind, ParallelEdge, RangeThen, RouteRules, Spacing, SpacingRule, SpacingTable,
-    TwoWidthsRow, ViaDef, ViaParams, ViaRule, ViaRuleLayer,
+    TwoWidthsRow, ViaDef, ViaParams, ViaRule, ViaRuleLayer, unhonoured_rule_warnings,
 };

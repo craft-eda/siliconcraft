@@ -11,7 +11,9 @@ use sc_core::id::LayerId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::model::{Direction, Shape};
+use sc_api::diag::Diagnostic;
+
+use super::model::{Direction, Library, Shape};
 
 /// The routing data of a technology.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Default)]
@@ -717,6 +719,77 @@ impl<L, N> LayerRules<L, N> {
     }
 }
 
+/// The stored layer rules that the rule checker of the routing design (page
+/// `design/routing/detailed-routing`, "The rule checker") does not cover: it checks minimum
+/// width, spacing from the width and parallel run length table and plain spacing, cut spacing
+/// and enclosure, area, enclosed area, end of line spacing, minimum step and the grid. Every
+/// other stored rule is listed here by its LEF name.
+fn unhonoured_in(r: &LayerRules) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut add = |name: &'static str| {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    };
+    if r.max_width.is_some() {
+        add("MAXWIDTH");
+    }
+    for s in &r.spacing {
+        match &s.rule {
+            SpacingRule::SameNet { .. } => add("SPACING SAMENET"),
+            SpacingRule::NotchLength(_) => add("SPACING NOTCHLENGTH"),
+            SpacingRule::EndOfNotch { .. } => add("SPACING ENDOFNOTCHWIDTH"),
+            SpacingRule::LengthThreshold { .. } => add("SPACING LENGTHTHRESHOLD"),
+            SpacingRule::Range {
+                then: RangeThen::Influence { .. },
+                ..
+            } => add("SPACING RANGE INFLUENCE"),
+            _ => {}
+        }
+    }
+    for t in &r.spacing_tables {
+        match t {
+            SpacingTable::ParallelRunLength { .. } => {}
+            SpacingTable::TwoWidths { .. } => add("SPACINGTABLE TWOWIDTHS"),
+            SpacingTable::Influence { .. } => add("SPACINGTABLE INFLUENCE"),
+            SpacingTable::Orthogonal { .. } => add("SPACINGTABLE ORTHOGONAL"),
+        }
+    }
+    if r.max_density_pct.is_some() {
+        add("MAXIMUMDENSITY");
+    }
+    if r.min_density_pct.is_some() {
+        add("MINIMUMDENSITY");
+    }
+    if r.density_window.is_some() {
+        add("DENSITYCHECKWINDOW");
+    }
+    if r.density_step.is_some() {
+        add("DENSITYCHECKSTEP");
+    }
+    out
+}
+
+/// One warning (`DB0038`) for each layer and each stored rule of it that the router does not
+/// honour (see `unhonoured_in`), in layer order. The function returns them; it does not print
+/// or record them.
+#[must_use]
+pub fn unhonoured_rule_warnings(lib: &Library) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (layer, rules) in lib.layers.iter().zip(&lib.route.layers) {
+        for rule in unhonoured_in(rules) {
+            out.push(Diagnostic::new(
+                crate::error::DB0038,
+                format!(
+                    "layer {}: the router does not honour the rule {rule}",
+                    layer.name
+                ),
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,6 +880,79 @@ mod tests {
         p.rows = 1 << 9;
         p.cols = 1 << 8;
         assert_eq!(p.shapes(l, l, l), None);
+    }
+
+    #[test]
+    fn rules_outside_the_checker_are_listed_once() {
+        let sp = |rule| Spacing { min: 1, rule };
+        let mut r = LayerRules::default();
+        assert_eq!(unhonoured_in(&r), Vec::<&str>::new());
+        r.max_width = Some(9);
+        r.spacing = vec![
+            sp(SpacingRule::Plain),
+            sp(SpacingRule::Range {
+                lo: 1,
+                hi: 2,
+                then: RangeThen::None,
+            }),
+            sp(SpacingRule::EndOfLine {
+                width: 1,
+                within: 1,
+                parallel: None,
+            }),
+            sp(SpacingRule::SameNet { pg_only: false }),
+            sp(SpacingRule::SameNet { pg_only: true }),
+            sp(SpacingRule::NotchLength(2)),
+            sp(SpacingRule::EndOfNotch {
+                width: 1,
+                spacing: 1,
+                length: 1,
+            }),
+            sp(SpacingRule::LengthThreshold {
+                max_length: 5,
+                range: None,
+            }),
+            sp(SpacingRule::Range {
+                lo: 1,
+                hi: 2,
+                then: RangeThen::Influence {
+                    value: 3,
+                    stub: None,
+                },
+            }),
+        ];
+        r.spacing_tables = vec![
+            SpacingTable::ParallelRunLength {
+                lengths: vec![0],
+                widths: vec![0],
+                spacing: vec![1],
+            },
+            SpacingTable::TwoWidths { rows: Vec::new() },
+            SpacingTable::Influence { rows: Vec::new() },
+            SpacingTable::Orthogonal { rows: Vec::new() },
+        ];
+        r.max_density_pct = Some(70.0);
+        r.min_density_pct = Some(10.0);
+        r.density_window = Some((1, 1));
+        r.density_step = Some(1);
+        assert_eq!(
+            unhonoured_in(&r),
+            [
+                "MAXWIDTH",
+                "SPACING SAMENET",
+                "SPACING NOTCHLENGTH",
+                "SPACING ENDOFNOTCHWIDTH",
+                "SPACING LENGTHTHRESHOLD",
+                "SPACING RANGE INFLUENCE",
+                "SPACINGTABLE TWOWIDTHS",
+                "SPACINGTABLE INFLUENCE",
+                "SPACINGTABLE ORTHOGONAL",
+                "MAXIMUMDENSITY",
+                "MINIMUMDENSITY",
+                "DENSITYCHECKWINDOW",
+                "DENSITYCHECKSTEP",
+            ]
+        );
     }
 
     #[test]
