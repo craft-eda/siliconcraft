@@ -144,5 +144,6 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         bmc_depth: f.bmc_depth,
         x_rate_limit: f.x_rate_limit,
         seed: f.seed,
+        unroll_cap: f.unroll_cap,
     }
 }

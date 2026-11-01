@@ -4,8 +4,6 @@ use crate::registry::Registry;
 
 mod check;
 mod elaborate;
-
-pub(crate) use elaborate::is_identifier;
 mod logic_opt;
 mod lower;
 mod map;

@@ -28,6 +28,7 @@
 
 pub mod codes;
 pub mod constructs;
+pub mod elab_bundle;
 pub mod exchange;
 pub(crate) mod fold;
 #[cfg(any(test, feature = "testing"))]

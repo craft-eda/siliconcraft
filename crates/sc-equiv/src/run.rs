@@ -136,6 +136,9 @@ pub struct NetlistJob {
     pub x_rate_limit: (u64, u64),
     /// The seed of the random streams.
     pub seed: u64,
+    /// The most loop iterations one procedural block of the gold design unrolls; one more is
+    /// `EQV0127`.
+    pub unroll_cap: u32,
 }
 
 /// The implementation input of a run.
@@ -200,7 +203,7 @@ impl<'a> Params<'a> {
             bmc_depth: j.bmc_depth,
             x_rate_limit: j.x_rate_limit,
             seed: j.seed,
-            unroll_cap: sc_equiv_rtl::map::MapOptions::default().unroll_cap,
+            unroll_cap: j.unroll_cap,
         }
     }
 }

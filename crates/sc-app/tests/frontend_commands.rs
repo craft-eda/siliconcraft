@@ -1196,7 +1196,10 @@ fn events_hold_no_absolute_path() {
 fn section_registry_has_rtl() {
     let reg = sc_app::sections::section_registry();
     let names: Vec<_> = reg.extensions().iter().map(|d| d.name).collect();
-    assert_eq!(names, ["bit", "hier", "rtl", "word", "word.golden"]);
+    assert_eq!(
+        names,
+        ["bit", "hier", "rtl", "slang.bundle", "word", "word.golden"]
+    );
 }
 
 // ----- the step hash of `rtl.read` covers the bundle it reads (#177) -----

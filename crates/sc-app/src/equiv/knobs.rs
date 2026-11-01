@@ -248,6 +248,10 @@ mod tests {
         v.insert("equiv.memory_mb".into(), KnobValue::Int(64));
         v.insert("equiv.jobs".into(), KnobValue::Int(3));
         v.insert("equiv.x_rate_warn".into(), KnobValue::Float(0.25));
+        v.insert("equiv.seed".into(), KnobValue::Int(42));
+        v.insert("equiv.sim_rounds".into(), KnobValue::Int(3));
+        v.insert("equiv.bmc_depth".into(), KnobValue::Int(5));
+        v.insert("equiv.unroll_cap".into(), KnobValue::Int(77));
         v.insert(
             "equiv.resets".into(),
             KnobValue::Map([("rst_ni".to_owned(), "low".to_owned())].into()),
@@ -258,7 +262,10 @@ mod tests {
         assert_eq!(s.budget.jobs.get(), 3);
         assert_eq!(s.x_rate_limit, (250_000, 1_000_000));
         assert_eq!(s.resets, vec![("rst_ni".to_owned(), Level::Low)]);
-        assert_eq!(s.unroll_cap, 65_536);
+        assert_eq!(
+            (s.seed, s.sim_rounds, s.bmc_depth, s.unroll_cap),
+            (42, 3, 5, 77)
+        );
     }
 
     #[test]

@@ -300,7 +300,19 @@ pub fn elaborate(
     params: &[(String, String)],
     options: &SlangOptions,
 ) -> Result<Elaborated, Vec<Diagnostic>> {
-    let bytes = request(rtl, top, params, options);
+    elaborate_bundle(env, request(rtl, top, params, options))
+}
+
+/// [`elaborate`] on the request `bytes` (as [`request`] makes them), so a caller that keeps the
+/// request keeps exactly what the worker got.
+///
+/// # Errors
+///
+/// As [`elaborate`].
+pub fn elaborate_bundle(
+    env: &WorkerEnv<'_>,
+    bytes: Vec<u8>,
+) -> Result<Elaborated, Vec<Diagnostic>> {
     let input = SlangInput { bundle: bytes };
     let budgets = Budgets { conflicts: 0 };
     match sc_worker::run(env, &SlangExchange, &input, budgets, "elaborate") {

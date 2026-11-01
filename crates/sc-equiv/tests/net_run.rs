@@ -395,3 +395,18 @@ fn ibex_small_smoke() {
     eprintln!("load {}", r.stats.load_average);
     let _ = EQV0007;
 }
+
+#[test]
+fn unroll_cap_of_the_netlist_job_reaches_the_mapping() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = netlist_job(d.path(), "loop_cap", "module loop_cap (); endmodule\n");
+    j.unroll_cap = 5;
+    let r = run_netlist(&j, &no_runner(), &meter());
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|x| x.code().as_str() == "EQV0127" && x.message.contains("cap of 5")),
+        "{:?}",
+        r.diagnostics
+    );
+}

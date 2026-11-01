@@ -217,6 +217,11 @@ pub(crate) const EQUIV_KNOB_DEFAULT: Code = Code::note("APP1003");
 /// A file of an equivalence command cannot be written.
 pub(crate) const EQUIV_FILE: Code = Code::error("APP1004");
 
+/// The design holds no frozen Word IR for an equivalence command.
+pub(crate) const EQUIV_NO_GOLDEN: Code = Code::error("APP1005");
+/// The design holds no record of the request that made the frozen Word IR.
+pub(crate) const EQUIV_NO_BUNDLE: Code = Code::error("APP1006");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -718,6 +723,16 @@ pub const CODES: &[CodeInfo] = &[
         code: EQUIV_FILE,
         summary: "a file of the equivalence command cannot be written",
         explanation: "An equivalence command cannot create its output directory or write the Word IR text or the request bundle there. The message names the file and the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_NO_GOLDEN,
+        summary: "the design holds no frozen Word IR",
+        explanation: "`equiv.frontend` checks the frozen copy of the Word IR that `synth.elaborate` makes, and the design has none. Run `synth.elaborate` first. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_NO_BUNDLE,
+        summary: "the design holds no record of the elaboration request",
+        explanation: "`equiv.frontend` runs the slang worker on the exact request that `synth.elaborate` sent for the frozen Word IR, so that it checks the RTL the Word IR came from. The design has the frozen Word IR but not that request, for example because it was made by an earlier build. Run `synth.elaborate` again. Severity: error.",
     },
 ];
 

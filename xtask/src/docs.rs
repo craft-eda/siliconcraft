@@ -1186,6 +1186,7 @@ mod tests {
             ("bit", "The Bit IR"),
             ("hier", "The recorded hierarchy"),
             ("rtl", "The RTL sources"),
+            ("slang.bundle", "request bundle"),
             ("word", "The Word IR: word-level modules, ops and values."),
             ("word.golden", "frozen copy"),
         ] {
@@ -1195,7 +1196,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 5);
+        assert_eq!(page.matches("### Extension `").count(), 6);
     }
 
     #[test]

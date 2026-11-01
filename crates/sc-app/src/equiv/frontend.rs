@@ -16,12 +16,9 @@ use sc_equiv::budget::Meter;
 use sc_equiv::run::{FrontendJob, run_frontend_observed};
 use sc_equiv::runner::Runner;
 use sc_equiv::verdict::RunStatus;
-use sc_frontend::codes::{NO_RTL, NO_TOP, PARAM_OVERRIDE};
-use sc_frontend::exchange::bundle::SlangOptions;
-use sc_frontend::rtl::{RTL, Rtl};
-use sc_frontend::slang;
+use sc_frontend::codes::NO_TOP;
+use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
 use sc_kernel::{Ctx, Job};
-use sc_synth::codes::SYN0532;
 use sc_word::{WORD_GOLDEN, WordIr};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
@@ -32,7 +29,7 @@ use super::meter::JobMeter;
 use super::runner::ProcessRunner;
 use super::slang::{SlangAst, run as run_slang};
 use crate::builtin::fail;
-use crate::codes::EQUIV_FILE;
+use crate::codes::{EQUIV_FILE, EQUIV_NO_BUNDLE, EQUIV_NO_GOLDEN};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -45,10 +42,6 @@ pub(super) fn add(reg: &mut Registry) {
 pub struct FrontendParams {
     /// The top module, in the RTL and in the frozen Word IR.
     pub top: String,
-    /// Parameter overrides of the top module that `synth.elaborate` was given, each
-    /// `NAME=VALUE`.
-    #[serde(default)]
-    pub parameters: Vec<String>,
     /// Liberty files whose cells the RTL or the Word IR instantiates. Empty for a design
     /// without library cells.
     #[serde(default)]
@@ -85,11 +78,11 @@ impl Command<Ctx> for FrontendCmd {
             "Check the RTL against the frozen Word IR",
             CommandKind::Query,
             Stability::Experimental,
-            &["equiv", "frontend", "worker"],
+            &["equiv", "worker"],
             &["liberty"],
         )
         .with_description(
-            "Checks that the RTL of the design and the frozen Word IR (`word.golden`, made by `synth.elaborate`) compute the same value at every output bit of the top module, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker with the settings of `rtl.read` and the `frontend.*` knobs, and the Word IR from its printed text; both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). This is a check of the frontend, not of a netlist.\n\n\
+            "Checks that the RTL of the design and the frozen Word IR (`word.golden`, made by `synth.elaborate`) compute the same value at every output bit of the top module, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `synth.elaborate` sent for the frozen Word IR (kept in the design as `slang.bundle`, so the RTL is the one the Word IR came from), and the Word IR from its printed text; both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). This is a check of the frontend, not of a netlist.\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
             The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. The other knobs `equiv.*` (`time_s`, `memory_mb`, `jobs`, `sim_rounds`, `seed`, `bmc_depth`, `x_rate_warn`, `unroll_cap`) have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
             `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first. The phases are `read`, `miter`, `induct`, `cert`, `bmc` and `cover`, as far as the run gets.",
@@ -125,13 +118,13 @@ params = { top = "sel_reg", out_dir = "out/help/equiv" }
         ]})
         .with_see_also(&["synth.elaborate", "synth.check", "rtl.read"])
         .with_diagnostics(&[
-            "APP1001", "APP1002", "APP1003", "APP1004", "RTL0008", "RTL0009", "RTL0010",
-            "SYN0532", "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
+            "APP1001", "APP1002", "APP1003", "APP1004", "APP1005", "APP1006", "RTL0008",
+            "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
             "EQV0014", "EQV0015",
         ])
         .with_outputs(&["out_dir"])
-        .with_plain_strings(&["top", "parameters"])
+        .with_plain_strings(&["top"])
         .with_phases(&["read"])
         .with_optional_phases(&["miter", "induct", "cert", "bmc", "cover"])
         .with_progress(&[
@@ -207,25 +200,23 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
             "no top module is given: name it in `top`",
         ));
     }
-    let overrides = parameters(&p.parameters)?;
     ctx.env.job.check()?;
     let snap = ctx.db.snapshot();
     let design = &snap.design;
     let Some(golden) = design.ext::<WordIr>(&WORD_GOLDEN) else {
         return Err(Diagnostic::new(
-            SYN0532,
+            EQUIV_NO_GOLDEN,
             "the design holds no frozen Word IR: run `synth.elaborate` first",
         ));
     };
-    let Some(rtl) = design.ext::<Rtl>(&RTL) else {
+    let Some(record) = design.ext::<ElabBundle>(&ELAB_BUNDLE) else {
         return Err(Diagnostic::new(
-            NO_RTL,
-            "the design holds no RTL sources: run `rtl.read` first",
+            EQUIV_NO_BUNDLE,
+            "the design holds no record of the request that made the frozen Word IR: run `synth.elaborate` again",
         ));
     };
-    let options = SlangOptions::from_knobs(&ctx.env.knobs)?;
     let text = sc_word::text::print(golden, design);
-    let bundle = slang::request(rtl, std::slice::from_ref(&p.top), &overrides, &options);
+    let bundle = record.bytes();
     let out = Path::new(&p.out_dir);
     std::fs::create_dir_all(out).map_err(|e| {
         Diagnostic::new(EQUIV_FILE, format!("cannot create the run directory: {e}"))
@@ -255,18 +246,6 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
         unroll_cap: set.unroll_cap,
     };
     check(ctx, p, &job, runner.as_ref())
-}
-
-fn parameters(list: &[String]) -> Result<Vec<(String, String)>, Diagnostic> {
-    list.iter()
-        .map(|o| match o.split_once('=') {
-            Some((n, v)) if crate::synth::is_identifier(n) => Ok((n.to_owned(), v.to_owned())),
-            _ => Err(Diagnostic::new(
-                PARAM_OVERRIDE,
-                format!("parameter override `{o}` is not `NAME=VALUE` with an identifier as NAME"),
-            )),
-        })
-        .collect()
 }
 
 /// Runs the check, shows its phases and progress, and turns the verdict into the result of the
@@ -325,9 +304,6 @@ mod tests {
     use sc_equiv::runner::ProcessResult;
     use sc_equiv::runner::{Tool, ToolIdentity};
     use sc_equiv::testing::FakeRunner;
-    use sc_frontend::exchange::bundle::CompilationUnit;
-    use sc_frontend::rtl::RtlInput;
-    use sc_frontend::{FrontendKnobs, SlangKnobs};
 
     use super::super::knobs::EquivKnobs;
     use super::*;
@@ -338,16 +314,33 @@ mod tests {
     const MUX_SWAPPED: &str = "sc.word 1\nmodule \"run_mux\" {\n  %0 = input \"c\" : i1\n  \
         %1 = input \"a\" : i2\n  %2 = input \"b\" : i2\n  %3 = mux %0, %2, %1 : i2\n  \
         output \"y\" %3\n}\n";
+    const VAC: &str = "sc.word 1\nmodule \"run_vac\" {\n  %0 = input \"a\" : i1\n  \
+        output \"y\" %0\n}\n";
+    /// What `synth.elaborate` recorded, with a parameter override that nothing else knows.
+    const RECORD: &[u8] = b"{\"tops\":[\"run_mux\"],\"params\":[[\"W\",\"8\"]]}";
 
-    /// The recorded AST of `run_mux` and a certifaiger that accepts.
+    /// The recorded AST `ast` and a certifaiger with the recorded answer `cert`, or none.
     struct Fake {
         out: PathBuf,
+        ast: &'static str,
+        cert: Option<&'static str>,
+        seen: std::cell::RefCell<Vec<u8>>,
+    }
+
+    fn fake(out: &Path) -> Fake {
+        Fake {
+            out: out.into(),
+            ast: "run_mux",
+            cert: Some("accept"),
+            seen: std::cell::RefCell::default(),
+        }
     }
 
     impl Host for Fake {
         fn ast(&self, _: &Ctx, bundle: &[u8]) -> Result<SlangAst, Diagnostic> {
+            *self.seen.borrow_mut() = bundle.to_vec();
             let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../sc-equiv-rtl/tests/ast/run_mux.json");
+                .join(format!("../sc-equiv-rtl/tests/ast/{}.json", self.ast));
             Ok(SlangAst {
                 json: std::fs::read(p).unwrap(),
                 bundle_hash: super::super::slang::bundle_hash(bundle),
@@ -355,8 +348,11 @@ mod tests {
         }
 
         fn runner(&self, _: Job) -> Result<Box<dyn Runner>, Diagnostic> {
+            let Some(name) = self.cert else {
+                return Ok(Box::new(FakeRunner::new()));
+            };
             let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-cert/tests/fixtures");
-            let read = |ext: &str| std::fs::read(fx.join(format!("accept.{ext}"))).unwrap();
+            let read = |ext: &str| std::fs::read(fx.join(format!("{name}.{ext}"))).unwrap();
             let result = ProcessResult {
                 exit: Some(
                     String::from_utf8(read("exit"))
@@ -392,41 +388,34 @@ mod tests {
         }
     }
 
-    fn ctx(golden: Option<&str>, clock: &[&str]) -> Ctx {
+    fn ctx_with(golden: Option<&str>, record: Option<&[u8]>, clock: &[&str]) -> Ctx {
         let mut c = Ctx::new(Db::new());
-        for d in EquivKnobs::defs()
-            .into_iter()
-            .chain(FrontendKnobs::defs())
-            .chain(SlangKnobs::defs())
-        {
+        for d in EquivKnobs::defs() {
             c.env.knobs.insert(d.name, d.default);
         }
         c.env.knobs.insert(
             "equiv.clock".into(),
             KnobValue::List(clock.iter().map(|s| (*s).to_owned()).collect()),
         );
+        let mut t = c.db.begin();
         if let Some(text) = golden {
-            let rtl = Rtl::new(RtlInput {
-                sources: vec![("run_mux.sv".into(), "module run_mux; endmodule".into())],
-                headers: vec![],
-                include_dirs: vec![],
-                defines: vec![],
-                unit: CompilationUnit::Single,
-            })
-            .unwrap();
-            let mut t = c.db.begin();
             let (ir, _) = sc_word::text::parse(text, "golden.wir", &mut t).unwrap();
-            t.set_extension(Arc::new(rtl)).unwrap();
             t.set_extension(Arc::new(ir.golden())).unwrap();
-            let _ = t.commit("test");
         }
+        if let Some(b) = record {
+            t.set_extension(Arc::new(ElabBundle::new(b))).unwrap();
+        }
+        let _ = t.commit("test");
         c
+    }
+
+    fn ctx(golden: Option<&str>, clock: &[&str]) -> Ctx {
+        ctx_with(golden, Some(RECORD), clock)
     }
 
     fn params(dir: &Path) -> FrontendParams {
         FrontendParams {
             top: "run_mux".into(),
-            parameters: vec![],
             liberty: vec![],
             out_dir: dir.to_string_lossy().into_owned(),
         }
@@ -446,29 +435,25 @@ mod tests {
     fn missing_word_golden_is_error() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(None, &["none"]);
-        let e = run_with(
-            &mut c,
-            &params(d.path()),
-            &Fake {
-                out: d.path().into(),
-            },
-        )
-        .unwrap_err();
-        assert_eq!(e.code().as_str(), "SYN0532");
+        let e = run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1005");
+    }
+
+    #[test]
+    fn missing_bundle_record_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = ctx_with(Some(MUX), None, &["none"]);
+        let h = fake(d.path());
+        let e = run_with(&mut c, &params(d.path()), &h).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1006");
+        assert!(h.seen.borrow().is_empty(), "the worker must not run");
     }
 
     #[test]
     fn missing_clock_knob_is_error() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(MUX), &[]);
-        let e = run_with(
-            &mut c,
-            &params(d.path()),
-            &Fake {
-                out: d.path().into(),
-            },
-        )
-        .unwrap_err();
+        let e = run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1001");
         assert!(
             !d.path().join("word.golden.txt").exists(),
@@ -480,14 +465,7 @@ mod tests {
     fn clock_none_accepted() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(MUX), &["none"]);
-        let out = run_with(
-            &mut c,
-            &params(d.path()),
-            &Fake {
-                out: d.path().into(),
-            },
-        )
-        .unwrap();
+        let out = run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap();
         assert_eq!((out.outputs, out.proved), (2, 2));
     }
 
@@ -497,14 +475,7 @@ mod tests {
         let mut c = ctx(Some(MUX), &["none"]);
         let mut p = params(d.path());
         p.liberty = vec![d.path().join("absent.lib").to_string_lossy().into_owned()];
-        let e = run_with(
-            &mut c,
-            &p,
-            &Fake {
-                out: d.path().into(),
-            },
-        )
-        .unwrap_err();
+        let e = run_with(&mut c, &p, &fake(d.path())).unwrap_err();
         assert_eq!(e.code().as_str(), "EQV0005");
         assert!(e.message.contains("absent.lib"), "{e:?}");
     }
@@ -516,14 +487,7 @@ mod tests {
         c.env
             .knobs
             .insert("equiv.bmc_depth".into(), KnobValue::Int(7));
-        run_with(
-            &mut c,
-            &params(d.path()),
-            &Fake {
-                out: d.path().into(),
-            },
-        )
-        .unwrap();
+        run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap();
         let notes: Vec<String> = diags(&mut c)
             .into_iter()
             .filter(|x| x.code().as_str() == "APP1003")
@@ -540,49 +504,60 @@ mod tests {
 
     #[test]
     fn exit_status_zero_only_for_equivalent() {
-        let d = tempfile::tempdir().unwrap();
-        let mut c = ctx(Some(MUX), &["none"]);
-        assert!(
-            run_with(
-                &mut c,
-                &params(d.path()),
-                &Fake {
-                    out: d.path().into()
-                }
-            )
-            .is_ok()
+        let run = |golden: &str, ast: &'static str, cert: Option<&'static str>, top: &str| {
+            let d = tempfile::tempdir().unwrap();
+            let mut c = ctx(Some(golden), &["none"]);
+            let mut h = fake(d.path());
+            h.ast = ast;
+            h.cert = cert;
+            let mut p = params(d.path());
+            p.top = top.into();
+            run_with(&mut c, &p, &h).map_err(|e| e.code().as_str().to_owned())
+        };
+        assert!(run(MUX, "run_mux", Some("accept"), "run_mux").is_ok());
+        // Different: the inputs of the multiplexer are swapped.
+        assert_eq!(
+            run(MUX_SWAPPED, "run_mux", None, "run_mux").unwrap_err(),
+            "EQV0002"
         );
-        // The same RTL against a Word IR with the inputs swapped: a difference.
-        let d = tempfile::tempdir().unwrap();
-        let mut c = ctx(Some(MUX_SWAPPED), &["none"]);
-        let e = run_with(
-            &mut c,
-            &params(d.path()),
-            &Fake {
-                out: d.path().into(),
-            },
-        )
-        .unwrap_err();
-        assert_eq!(e.code().as_str(), "EQV0002");
+        // Undecided: no certifaiger is available for the proof.
+        assert_eq!(run(MUX, "run_mux", None, "run_mux").unwrap_err(), "EQV0008");
+        // Vacuous: the output has no reachable defined state.
+        assert_eq!(
+            run(VAC, "run_vac", Some("accept"), "run_vac").unwrap_err(),
+            "EQV0003"
+        );
+        // Internal error: the checker rejects the certificate.
+        assert_eq!(
+            run(MUX, "run_mux", Some("reject-safety"), "run_mux").unwrap_err(),
+            "EQV0006"
+        );
     }
 
     #[test]
     fn word_text_written_to_run_dir() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(MUX), &["none"]);
-        run_with(
-            &mut c,
-            &params(d.path()),
-            &Fake {
-                out: d.path().into(),
-            },
-        )
-        .unwrap();
+        run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap();
         assert_eq!(
             std::fs::read_to_string(d.path().join("word.golden.txt")).unwrap(),
             MUX
         );
-        assert!(d.path().join("bundle.json").is_file());
         assert!(d.path().join("equiv/verdict.json").is_file());
+    }
+
+    /// The worker gets the bytes that `synth.elaborate` recorded, they are the bundle.json of
+    /// the run, and the verdict records their hash.
+    #[test]
+    fn the_recorded_bundle_is_what_the_check_uses() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = ctx(Some(MUX), &["none"]);
+        let h = fake(d.path());
+        run_with(&mut c, &params(d.path()), &h).unwrap();
+        assert_eq!(*h.seen.borrow(), RECORD);
+        assert_eq!(std::fs::read(d.path().join("bundle.json")).unwrap(), RECORD);
+        let verdict = std::fs::read_to_string(d.path().join("equiv/verdict.json")).unwrap();
+        let hash = super::super::slang::bundle_hash(RECORD);
+        assert!(verdict.contains(&hash), "{verdict}");
     }
 }

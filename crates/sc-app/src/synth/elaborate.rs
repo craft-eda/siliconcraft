@@ -6,6 +6,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_frontend::codes::{NO_RTL, NO_TOP, PARAM_OVERRIDE};
+use sc_frontend::elab_bundle::ElabBundle;
 use sc_frontend::lower::{LowerOptions, lower_checked};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
@@ -66,7 +67,7 @@ impl Command<Ctx> for ElaborateCmd {
             Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
             Five knobs give slang the options that synthesis flows rely on. Three are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`), `frontend.allow_use_before_declare` (`RTL0412`) and `frontend.default_timescale` (`RTL0413`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`.\n\n\
             After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `synth.self_check` on, which is the default, every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changes is also checked exactly over every value of its one-bit selects: by trying each value for at most 8 selects, by a SAT proof for more (`SYN0114` for a difference, `SYN0116` for a model of the proof that is not one). The check of one register reads at most 10000 multiplexers and control ops and the proof uses at most 10000 conflicts; a register whose check does not finish within that keeps its multiplexers as data (note `SYN0115`). The metrics `synth.elaborate.controls.*` count what it did.\n\n\
-            On success the design holds the Word IR (`word`) and a frozen copy of it (`word.golden`), both set in one step. Only this command writes the copy. Running the command again replaces both.\n\n\
+            On success the design holds the Word IR (`word`), a frozen copy of it (`word.golden`) and the request that was sent to the worker (`slang.bundle`), all set in one step. `equiv.frontend` checks the frozen copy against the RTL by running the worker on that recorded request. Only this command writes the copy. Running the command again replaces both.\n\n\
             Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang worker (`SC_WORKERS`).",
         )
         .with_examples(const { &[
@@ -136,13 +137,14 @@ params = { top = ["mac4"] }
         };
         let options = sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
         let wenv = WorkerEnv::of(&ctx.env)?;
-        let done = slang::elaborate(&wenv, rtl, &p.top, &params, &options);
+        let bundle = slang::request(rtl, &p.top, &params, &options);
+        let done = slang::elaborate_bundle(&wenv, bundle.clone());
         let done = match done {
             Ok(d) => d,
             Err(d) => return Err(fail(ctx, d, "elaborating")),
         };
         let job = ctx.env.job.clone();
-        finish(ctx, done, &|| job.check())
+        finish(ctx, done, &bundle, &|| job.check())
     }
 }
 
@@ -152,6 +154,7 @@ params = { top = ["mac4"] }
 fn finish(
     ctx: &mut Ctx,
     done: slang::Elaborated,
+    bundle: &[u8],
     check: &dyn Fn() -> Result<(), Diagnostic>,
 ) -> Result<Elaborated, Diagnostic> {
     let snap = ctx.db.snapshot();
@@ -225,7 +228,8 @@ fn finish(
     let mut t = ctx.db.begin();
     let set = t
         .set_extension(Arc::new(ir))
-        .and_then(|()| t.set_extension(Arc::new(golden)));
+        .and_then(|()| t.set_extension(Arc::new(golden)))
+        .and_then(|()| t.set_extension(Arc::new(ElabBundle::new(bundle))));
     if let Err(e) = set {
         drop(t);
         return Err(Diagnostic::from(e));
@@ -238,7 +242,7 @@ fn finish(
 }
 
 /// Whether `name` is an identifier: `[A-Za-z_][A-Za-z0-9_$]*`.
-pub(crate) fn is_identifier(name: &str) -> bool {
+fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -311,7 +315,7 @@ mod tests {
         // instance and resolve, after the modules, before the verifier and before the commit: a
         // cancel at any of them fails the command with `KRN0003`.
         let total = Cell::new(0u32);
-        finish(&mut ctx(), done(), &|| {
+        finish(&mut ctx(), done(), b"bundle", &|| {
             total.set(total.get() + 1);
             Ok(())
         })
@@ -329,7 +333,7 @@ mod tests {
                 }
                 job.check()
             };
-            let d = finish(&mut c, done(), &check).unwrap_err();
+            let d = finish(&mut c, done(), b"bundle", &check).unwrap_err();
             assert_eq!(d.code().as_str(), "KRN0003", "cancel at check {at}");
             assert_eq!(calls.get(), at, "the command went on after the cancel");
             assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_none());
@@ -337,7 +341,7 @@ mod tests {
         }
         // Without a cancel the same exchange commits the Word IR.
         let mut c = ctx();
-        let out = finish(&mut c, done(), &|| Ok(())).unwrap();
+        let out = finish(&mut c, done(), b"bundle", &|| Ok(())).unwrap();
         assert_eq!(out.tops, ["top"]);
         assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_some());
     }
@@ -345,7 +349,7 @@ mod tests {
     #[test]
     fn elaborate_writes_word_golden() {
         let mut c = ctx();
-        finish(&mut c, done(), &|| Ok(())).unwrap();
+        finish(&mut c, done(), b"bundle", &|| Ok(())).unwrap();
         let d = c.db.snapshot().design;
         let work = d.ext::<WordIr>(&WORD).unwrap();
         let golden = d.ext::<WordIr>(&WORD_GOLDEN).unwrap();
@@ -580,6 +584,20 @@ mod tests {
                 assert!(!code.contains(banned), "{file} uses {banned}");
             }
         }
+    }
+
+    /// The request that the worker got is kept next to the frozen Word IR, byte for byte.
+    #[test]
+    fn the_request_bundle_is_recorded_with_the_golden() {
+        let mut c = ctx();
+        let bundle = b"{ \"z\": 1,\n \"a\": [2] }\n";
+        finish(&mut c, done(), bundle, &|| Ok(())).unwrap();
+        let snap = c.db.snapshot();
+        let rec = snap
+            .design
+            .ext::<ElabBundle>(&sc_frontend::elab_bundle::ELAB_BUNDLE)
+            .unwrap();
+        assert_eq!(rec.bytes(), bundle);
     }
 
     #[test]
