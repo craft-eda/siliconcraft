@@ -1,6 +1,84 @@
 //! Native Console acceptance through the real widget's painted state and input hook.
-use sc_view::{ObjectRef, ViewKey, request::LayerKind};
+use sc_view::{ObjectRef, RequestId, ViewKey, request::LayerKind};
 use serde_json::{Value, json};
+
+#[derive(Clone, Copy)]
+struct RowsView {
+    visible: bool,
+    settled: bool,
+    rows: usize,
+    die: usize,
+    request: Option<RequestId>,
+    key: Option<ViewKey>,
+}
+impl RowsView {
+    fn read(session: &sc_ui::Session) -> Self {
+        let count = |layer| {
+            session.scene.as_ref().map_or(0, |scene| {
+                scene
+                    .records()
+                    .iter()
+                    .filter(|record| record.layer == layer)
+                    .count()
+            })
+        };
+        Self {
+            visible: session.visibility.show(LayerKind::Rows),
+            settled: session.review_view_settled(),
+            rows: count(LayerKind::Rows),
+            die: count(LayerKind::Die),
+            request: session.review_view().map(|(_, request)| request),
+            key: session.displayed_key(),
+        }
+    }
+    fn evidence(self) -> Value {
+        json!({"rows_visible":self.visible,"viewport_settled":self.settled,"rows_records":self.rows,"die_records":self.die,"scene_request":self.request,"key":self.key})
+    }
+}
+#[derive(Default)]
+struct RowsSetup {
+    step: u8,
+    target: Option<egui::Rect>,
+    before: Option<RowsView>,
+    input_frame: u64,
+    press: Option<u64>,
+    release: Option<u64>,
+    observed: Option<Value>,
+}
+impl RowsSetup {
+    fn input(&mut self, events: &[egui::Event]) {
+        self.input_frame += 1;
+        for event in events {
+            if let egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                ..
+            } = event
+                && self.target.is_some_and(|target| target.center() == *pos)
+            {
+                if *pressed && self.press.is_none() {
+                    self.press = Some(self.input_frame);
+                }
+                if !pressed && self.release.is_none() {
+                    self.release = Some(self.input_frame);
+                }
+            }
+        }
+    }
+    fn ready(&self, view: &RowsView) -> bool {
+        rows_scene_ready(
+            view,
+            self.before
+                .and_then(|before| before.request)
+                .zip(view.request)
+                .is_some_and(|(before, after)| before != after),
+            self.press
+                .zip(self.release)
+                .is_some_and(|(press, release)| press > 0 && press.checked_add(1) == Some(release)),
+        )
+    }
+}
 
 pub struct ConsoleProbe {
     state: String,
@@ -17,6 +95,7 @@ pub struct ConsoleProbe {
     narrow_layout_step: u8,
     resize_target: Option<egui::Pos2>,
     selected: Option<ObjectRef>,
+    rows_setup: Box<RowsSetup>,
 }
 impl ConsoleProbe {
     pub fn failure_metadata(&self, ctx: &egui::Context) -> Value {
@@ -66,9 +145,11 @@ impl ConsoleProbe {
             narrow_layout_step: 0,
             resize_target: None,
             selected: None,
+            rows_setup: Box::default(),
         }
     }
     pub fn input(&mut self, input: &mut egui::RawInput) {
+        self.rows_setup.input(&self.events);
         input.events.append(&mut self.events);
     }
     fn click(&mut self, pos: egui::Pos2, pressed: bool) {
@@ -146,7 +227,9 @@ impl ConsoleProbe {
                 return Ok(None);
             }
             self.initial = Some(key);
-            self.frozen.clone_from(&session.scene);
+            if self.state != "metrics-report" {
+                self.frozen.clone_from(&session.scene);
+            }
             let object = session
                 .scene
                 .as_ref()
@@ -173,8 +256,15 @@ impl ConsoleProbe {
                 return Ok(None);
             }
             if self.state == "metrics-report" {
-                if !session.review_view_settled() {
+                if !self.prepare_rows(ctx, &layers, RowsView::read(session))? {
                     return Ok(None);
+                }
+                if Some(key) != self.initial
+                    || session.inspection.selected.as_slice() != self.selected.as_slice()
+                {
+                    return Err(
+                        "Metrics visibility setup changed source authority or selection".into(),
+                    );
                 }
                 self.frozen.clone_from(&session.scene);
             }
@@ -245,7 +335,8 @@ impl ConsoleProbe {
             .map(|(_, text)| text.as_str())
             .collect::<Vec<_>>();
         if self.phase == 7 {
-            if !session.review_view_settled() {
+            let visibility = RowsView::read(session);
+            if !self.rows_setup.ready(&visibility) {
                 return Ok(None);
             }
             self.check_metrics_geometry(session, key)?;
@@ -264,7 +355,7 @@ impl ConsoleProbe {
             if !metrics_ready(&visible, identity) {
                 return Ok(None);
             }
-            metadata["metrics"] = json!({"painted":visible,"cells":cells,"displayed_geometry":session.scene.as_ref().map(|scene|scene.records().iter().filter(|record|record.layer==LayerKind::Instances).map(|record|json!({"object":record.object,"bounds":record.coordinates})).collect::<Vec<_>>())});
+            metadata["metrics"] = json!({"painted":visible,"cells":cells,"visibility":visibility.evidence(),"displayed_geometry":session.scene.as_ref().map(|scene|scene.records().iter().filter(|record|record.layer==LayerKind::Instances).map(|record|json!({"object":record.object,"bounds":record.coordinates})).collect::<Vec<_>>())});
             self.metadata = Some(metadata.clone());
             return Ok(Some(metadata));
         }
@@ -389,6 +480,11 @@ impl ConsoleProbe {
         if self.state == "metrics-report" {
             verify_metrics_terminal(raw, identity, fixed, initial)?;
             let mut metadata = metadata;
+            metadata["native_interactions"]["rows_visibility_setup"] = self
+                .rows_setup
+                .observed
+                .clone()
+                .ok_or("Metrics capture lost observed Rows checkbox setup")?;
             metadata["console"]["raw_report_evidence"] =
                 json!("complete actual Console galley source; not a fully visible Console excerpt");
             self.console_metadata = Some(metadata);
@@ -404,6 +500,58 @@ impl ConsoleProbe {
         }
         self.metadata = Some(metadata.clone());
         Ok(Some(metadata))
+    }
+
+    fn prepare_rows(
+        &mut self,
+        ctx: &egui::Context,
+        layers: &[egui::LayerId],
+        view: RowsView,
+    ) -> Result<bool, String> {
+        match self.rows_setup.step {
+            0 => {
+                if !view.settled {
+                    return Ok(false);
+                }
+                if !view.visible || view.rows == 0 || view.die == 0 || view.request.is_none() {
+                    return Err(
+                        "Metrics Rows setup requires actual visible source Rows and Die".into(),
+                    );
+                }
+                let target = rows_checkbox_target(ctx, layers)
+                    .ok_or("Metrics actual Placement rows checkbox is not painted")?;
+                self.rows_setup.target = Some(target);
+                self.rows_setup.before = Some(view);
+                self.click(target.center(), true);
+                self.rows_setup.step = 1;
+                return Ok(false);
+            }
+            1 => {
+                let target = self
+                    .rows_setup
+                    .target
+                    .ok_or("Metrics Rows checkbox target absent")?;
+                self.click(target.center(), false);
+                self.rows_setup.step = 2;
+                return Ok(false);
+            }
+            _ => {}
+        }
+        if !self.rows_setup.ready(&view) {
+            return Ok(false);
+        }
+        let target = self
+            .rows_setup
+            .target
+            .ok_or("Metrics Rows checkbox target absent")?;
+        let before = self
+            .rows_setup
+            .before
+            .ok_or("Metrics Rows setup initial view absent")?;
+        self.rows_setup.observed = Some(
+            json!({"input_path":"actual Placement rows checkbox via raw_input_hook","checkbox_rect":[[target.min.x,target.min.y],[target.max.x,target.max.y]],"point":[target.center().x,target.center().y],"press_input_frame":self.rows_setup.press,"release_input_frame":self.rows_setup.release,"before":before.evidence(),"after":view.evidence()}),
+        );
+        Ok(true)
     }
 
     fn check_metrics_geometry(&self, session: &sc_ui::Session, key: ViewKey) -> Result<(), String> {
@@ -605,6 +753,73 @@ fn verify_metrics_terminal(
     Ok(())
 }
 
+fn rows_checkbox_target(ctx: &egui::Context, layers: &[egui::LayerId]) -> Option<egui::Rect> {
+    fn shapes(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        label: &mut Option<(egui::Rect, egui::Rect)>,
+        squares: &mut Vec<(egui::Rect, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Text(text)
+                if text.galley.job.text == "Placement rows"
+                    && clip.contains_rect(text.visual_bounding_rect()) =>
+            {
+                *label = Some((
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                    clip,
+                ));
+            }
+            egui::Shape::Rect(rect)
+                if clip.contains_rect(rect.rect)
+                    && rect.rect.width() > 9.0
+                    && rect.rect.width() <= 24.0
+                    && (rect.rect.width() - rect.rect.height()).abs() < 0.01 =>
+            {
+                squares.push((rect.rect, clip));
+            }
+            egui::Shape::Vec(children) => {
+                for child in children {
+                    shapes(child, clip, label, squares);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut label = None;
+    let mut squares = Vec::new();
+    ctx.graphics(|graphics| {
+        for &layer in layers {
+            if let Some(paint) = graphics.get(layer) {
+                for entry in paint.all_entries() {
+                    shapes(&entry.shape, entry.clip_rect, &mut label, &mut squares);
+                }
+            }
+        }
+    });
+    let (label, clip) = label?;
+    // The separate swatch is 9x9. The real checkbox's larger square precedes
+    // that swatch on the same painted row and has the same panel clipping.
+    squares
+        .into_iter()
+        .filter(|(rect, other_clip)| {
+            *other_clip == clip
+                && rect.right() < label.left()
+                && rect.center().y >= label.top()
+                && rect.center().y <= label.bottom()
+        })
+        .max_by(|(left, _), (right, _)| left.right().total_cmp(&right.right()))
+        .map(|(rect, _)| rect)
+}
+fn rows_scene_ready(view: &RowsView, fresh_request: bool, input_delivered: bool) -> bool {
+    !view.visible
+        && view.settled
+        && view.rows == 0
+        && view.die > 0
+        && fresh_request
+        && input_delivered
+}
+
 fn collect_frame(
     ctx: &egui::Context,
     layers: &[egui::LayerId],
@@ -701,6 +916,91 @@ fn collect(shape: &egui::Shape, clip: egui::Rect, labels: &mut Vec<(egui::Pos2, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metrics_rows_setup_clicks_actual_checkbox_not_its_separate_label() {
+        let ctx = egui::Context::default();
+        let mut probe = ConsoleProbe::new("metrics-report".into());
+        let mut rows_visible = true;
+        for step in 0..4 {
+            let mut input = egui::RawInput::default();
+            probe.input(&mut input);
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut response = None;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    response = Some(ui.checkbox(&mut rows_visible, "").rect);
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+                    ui.painter().rect_stroke(
+                        rect,
+                        0.0,
+                        egui::Stroke::new(1.0, egui::Color32::RED),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.label("Placement rows");
+                });
+                let target = rows_checkbox_target(&ctx, &[ui.layer_id()])
+                    .expect("actual Placement rows checkbox missing");
+                assert!(response.unwrap().contains(target.center()));
+                let view = RowsView {
+                    visible: rows_visible,
+                    settled: step != 2,
+                    rows: if step < 3 { 4 } else { 0 },
+                    die: 1,
+                    request: Some(RequestId(if step < 3 { 1 } else { 2 })),
+                    key: None,
+                };
+                assert_eq!(
+                    probe.prepare_rows(&ctx, &[ui.layer_id()], view).unwrap(),
+                    step == 3
+                );
+            });
+            output.textures_delta.clear();
+        }
+        assert!(
+            !rows_visible,
+            "native checkbox press/release did not change Rows"
+        );
+        assert_eq!(probe.rows_setup.press, Some(2));
+        assert_eq!(probe.rows_setup.release, Some(3));
+        assert_eq!(
+            probe.rows_setup.observed.as_ref().unwrap()["after"]["scene_request"],
+            2
+        );
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.checkbox(&mut rows_visible, "unrelated control");
+            assert!(rows_checkbox_target(&ctx, &[ui.layer_id()]).is_none());
+        });
+        output.textures_delta.clear();
+    }
+    #[test]
+    fn metrics_rows_setup_requires_hidden_rows_fresh_settled_scene_and_native_input() {
+        let ready = |visible, settled, rows, die, fresh, input| {
+            rows_scene_ready(
+                &RowsView {
+                    visible,
+                    settled,
+                    rows,
+                    die,
+                    request: None,
+                    key: None,
+                },
+                fresh,
+                input,
+            )
+        };
+        assert!(ready(false, true, 0, 1, true, true));
+        for (visible, settled, rows, die, fresh, input) in [
+            (true, true, 0, 1, true, true),
+            (false, false, 0, 1, true, true),
+            (false, true, 4, 1, true, true),
+            (false, true, 0, 0, true, true),
+            (false, true, 0, 1, false, true),
+            (false, true, 0, 1, true, false),
+        ] {
+            assert!(!ready(visible, settled, rows, die, fresh, input));
+        }
+    }
     #[test]
     fn metrics_capture_requires_actual_table_and_matching_operation() {
         let painted = [

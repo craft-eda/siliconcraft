@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn placement_rows_checkbox_refreshes_source_layers_after_native_press_release() {
+    let mut session = crate::session::test_support::connected_session();
+    session.request_view(sc_render::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    });
+    crate::session::test_support::mark_view_submitted(&mut session);
+    let ctx = egui::Context::default();
+    let frame = |session: &mut Session, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| layers(ui, session),
+        )
+    };
+    let output = frame(&mut session, vec![]);
+    let point = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Placement rows" => {
+                Some(egui::pos2(15.0, text.pos.y + text.galley.size().y / 2.0))
+            }
+            _ => None,
+        })
+        .expect("actual connected Placement rows control absent");
+    output.drop_without_applying_deltas();
+    assert!(session.visibility.show(LayerKind::Rows));
+    for pressed in [true, false] {
+        frame(
+            &mut session,
+            vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        )
+        .drop_without_applying_deltas();
+    }
+    assert!(!session.visibility.show(LayerKind::Rows));
+    assert!(session.visibility.show(LayerKind::Die));
+    assert!(session.visibility.show(LayerKind::Instances));
+    let request = crate::session::test_support::pending_tile_query(&session)
+        .expect("Rows checkbox did not refresh source viewport");
+    assert!(!request.layers.contains(&LayerKind::Rows));
+    assert!(request.layers.contains(&LayerKind::Die));
+    assert!(request.layers.contains(&LayerKind::Instances));
+    assert!(
+        !session.review_view_settled(),
+        "old source tile remained settled after Rows input"
+    );
+}
+
+#[test]
 fn pin_categories_named_controls_toggle_independently() {
     let mut session = crate::session::test_support::connected_session();
     session.request_view(sc_render::Rect {

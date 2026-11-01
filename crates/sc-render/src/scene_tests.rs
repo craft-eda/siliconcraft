@@ -988,6 +988,62 @@ fn paint_fixture_with_context(
 }
 
 #[test]
+fn source20_rows_cover_die_strokes_until_rows_are_hidden() {
+    let die = TileRecord {
+        layer: LayerKind::Die,
+        object: None,
+        coordinates: [0, 0, 29_900, 10_880],
+        value: RecordValue::Rectangle,
+    };
+    let mut records = vec![die];
+    for (raw, y) in [0, 2720, 5440, 8160].into_iter().enumerate() {
+        records.push(TileRecord {
+            layer: LayerKind::Rows,
+            object: Some(ObjectId {
+                kind: ObjectKind::Row,
+                raw: u32::try_from(raw).unwrap(),
+            }),
+            coordinates: [0, y, 29_900, y + 2720],
+            value: RecordValue::Rectangle,
+        });
+    }
+    let scene = Scene::from_tile(key(), reply(tile(records))).unwrap();
+    let mut visibility = SceneVisibility::default();
+    let output = paint_fixture(&scene, 0.01, &visibility);
+    let outlines = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect)
+                if [crate::canvas::DIE, crate::canvas::ROW].contains(&rect.stroke.color) =>
+            {
+                Some(rect)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(outlines.len(), 5);
+    assert_eq!(outlines[0].stroke.color, crate::canvas::DIE);
+    let die = outlines[0].rect;
+    for row in &outlines[1..] {
+        assert_eq!(row.stroke.color, crate::canvas::ROW);
+        assert_eq!(row.stroke.width, 1.0);
+        assert_eq!(row.stroke_kind, egui::StrokeKind::Inside);
+        assert_eq!(row.rect.left(), die.left());
+        assert_eq!(row.rect.right(), die.right());
+    }
+    assert_eq!(outlines[1].rect.bottom(), die.bottom());
+    assert_eq!(outlines[4].rect.top(), die.top());
+    for pair in outlines[1..].windows(2) {
+        assert_eq!(pair[0].rect.top(), pair[1].rect.bottom());
+    }
+    visibility.set(LayerKind::Rows, false);
+    let hidden = paint_fixture(&scene, 0.01, &visibility);
+    assert!(!hidden.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::ROW)));
+    assert!(hidden.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::DIE && rect.rect == die)));
+}
+
+#[test]
 fn supplied_rows_paint_by_default_under_instances_and_toggle_picking() {
     let mut row = record(Some(3), [0, 0, 100, 40]);
     row.layer = LayerKind::Rows;

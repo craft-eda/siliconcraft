@@ -121,7 +121,80 @@ fn excerpt_cell(cell: &Value, source: &str) -> bool {
             )
 }
 
+fn visibility_setup(source: &Value) -> Result<()> {
+    let setup = &source["native_interactions"]["rows_visibility_setup"];
+    ensure!(
+        setup["input_path"] == "actual Placement rows checkbox via raw_input_hook",
+        "Metrics Rows visibility setup is missing actual checkbox evidence"
+    );
+    let before = &setup["before"];
+    let after = &setup["after"];
+    ensure!(
+        before["rows_visible"] == true
+            && before["viewport_settled"] == true
+            && before["rows_records"] == 4
+            && before["die_records"] == 1
+            && before["key"] == source["initial"],
+        "Metrics Rows visibility setup has wrong initial source state"
+    );
+    ensure!(
+        after["rows_visible"] == false
+            && after["viewport_settled"] == true
+            && after["rows_records"] == 0
+            && after["die_records"] == 1
+            && after["key"] == source["initial"],
+        "Metrics Rows visibility setup did not observe hidden Rows and settled Die"
+    );
+    let old = before["scene_request"]
+        .as_u64()
+        .context("Metrics Rows visibility setup omitted initial scene request")?;
+    let new = after["scene_request"]
+        .as_u64()
+        .context("Metrics Rows visibility setup omitted replacement scene request")?;
+    ensure!(
+        old > 0 && new > 0 && new != old,
+        "Metrics Rows visibility setup retained the old scene request"
+    );
+    let press = setup["press_input_frame"]
+        .as_u64()
+        .context("Metrics Rows visibility setup omitted actual press frame")?;
+    let release = setup["release_input_frame"]
+        .as_u64()
+        .context("Metrics Rows visibility setup omitted actual release frame")?;
+    ensure!(
+        press > 0 && press.checked_add(1) == Some(release),
+        "Metrics Rows visibility setup did not deliver successive native input frames"
+    );
+    let number = |value: &Value| {
+        value
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .context("Metrics Rows visibility setup omitted actual checkbox target")
+    };
+    let left = number(&setup["checkbox_rect"][0][0])?;
+    let top = number(&setup["checkbox_rect"][0][1])?;
+    let right = number(&setup["checkbox_rect"][1][0])?;
+    let bottom = number(&setup["checkbox_rect"][1][1])?;
+    ensure!(
+        right - left > 9.0
+            && right - left <= 24.0
+            && (right - left - (bottom - top)).abs() < 0.01
+            && (number(&setup["point"][0])? - left.midpoint(right)).abs() < 0.01
+            && (number(&setup["point"][1])? - top.midpoint(bottom)).abs() < 0.01,
+        "Metrics Rows visibility setup has wrong painted checkbox target"
+    );
+    let current = &source["metrics"]["visibility"];
+    ensure!(
+        current == after
+            && source["displayed"]["scope"]["scene_request"] == after["scene_request"]
+            && source["displayed"]["die_records"] == json!([[0, 0, 29_900, 10_880]]),
+        "Metrics Rows visibility setup does not match the captured source scene"
+    );
+    Ok(())
+}
+
 pub(super) fn verify(source: &Value) -> Result<Vec<usize>> {
+    visibility_setup(source)?;
     let raw = source["console"]["raw_report"]
         .as_str()
         .context("Metrics capture omitted complete raw report")?;
@@ -273,7 +346,57 @@ mod tests {
             cells.push(json!({"clip":{"min":[0.0,0.0],"max":[192.0,24.0]},"advance":8.0,"submitted":submitted,"visible":visible,"position":[0,seq]}));
             cells.push(json!({"submitted":TOKENS[seq],"visible":TOKENS[seq],"position":[200,seq]}));
         }
-        json!({"initial":key,"initial_selection":selected,"accepted_geometry":[],"displayed":{"key":key,"selection":[selected]},"console":{"raw_report":report(),"expected":key,"identity_painted":format!("{operation}\nexpected: {key:?}"),"terminal_fields_painted":format!("Accepted · recovery NotNeeded · readiness Ready · publication Detached\nresult key: {:?}",Some(key))},"metrics":{"displayed_geometry":[],"painted":["Final command metrics",operation,"Accepted · recovery NotNeeded","Retained 8 of 8 rows · omitted 0"],"cells":cells}})
+        let before = json!({"key":key,"rows_visible":true,"viewport_settled":true,"rows_records":4,"die_records":1,"scene_request":11});
+        let after = json!({"key":key,"rows_visible":false,"viewport_settled":true,"rows_records":0,"die_records":1,"scene_request":12});
+        json!({"initial":key,"initial_selection":selected,"accepted_geometry":[],"displayed":{"key":key,"selection":[selected],"scope":{"scene_request":12},"die_records":[[0,0,29_900,10_880]]},"native_interactions":{"rows_visibility_setup":{"input_path":"actual Placement rows checkbox via raw_input_hook","checkbox_rect":[[0,0],[16,16]],"point":[8,8],"press_input_frame":5,"release_input_frame":6,"before":before,"after":after}},"console":{"raw_report":report(),"expected":key,"identity_painted":format!("{operation}\nexpected: {key:?}"),"terminal_fields_painted":format!("Accepted · recovery NotNeeded · readiness Ready · publication Detached\nresult key: {:?}",Some(key))},"metrics":{"visibility":after,"displayed_geometry":[],"painted":["Final command metrics",operation,"Accepted · recovery NotNeeded","Retained 8 of 8 rows · omitted 0"],"cells":cells}})
+    }
+    #[test]
+    fn metrics_capture_requires_observed_rows_checkbox_setup() {
+        let mut missing = source();
+        missing["native_interactions"]["rows_visibility_setup"] = Value::Null;
+        assert!(
+            verify(&missing)
+                .unwrap_err()
+                .to_string()
+                .contains("Rows visibility setup")
+        );
+        for (pointer, value) in [
+            (
+                "/native_interactions/rows_visibility_setup/after/rows_visible",
+                json!(true),
+            ),
+            (
+                "/native_interactions/rows_visibility_setup/after/viewport_settled",
+                json!(false),
+            ),
+            (
+                "/native_interactions/rows_visibility_setup/after/rows_records",
+                json!(4),
+            ),
+            (
+                "/native_interactions/rows_visibility_setup/after/die_records",
+                json!(0),
+            ),
+            (
+                "/native_interactions/rows_visibility_setup/after/scene_request",
+                json!(11),
+            ),
+            (
+                "/native_interactions/rows_visibility_setup/press_input_frame",
+                Value::Null,
+            ),
+            ("/metrics/visibility/rows_visible", json!(true)),
+        ] {
+            let mut wrong = source();
+            *wrong.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                verify(&wrong)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Rows visibility setup"),
+                "{pointer}"
+            );
+        }
     }
     #[test]
     fn metrics_capture_requires_real_terminal_and_visible_table_context() {

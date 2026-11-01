@@ -415,6 +415,20 @@ mod tests {
         assert_eq!(evidence.die_pixels, 120);
         assert_eq!(evidence.selected_pixels, 48);
         assert!(evidence.verify().is_ok());
+        // Row-colored pixels on the same source edge cannot stand in for the
+        // actual gray die witness.
+        for x in 20..140 {
+            image.pixels[20 * 160 + x] = egui::Color32::from_rgb(136, 68, 68);
+        }
+        let occluded = check.measure(&image);
+        assert_eq!(occluded.die_pixels, 0);
+        assert_eq!(occluded.selected_pixels, 48);
+        assert!(
+            occluded
+                .verify()
+                .unwrap_err()
+                .contains("die outline pixels=0")
+        );
     }
     #[test]
     fn decoded_png_must_match_recorded_raw_outline_pixels() {

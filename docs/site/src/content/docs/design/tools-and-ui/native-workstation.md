@@ -751,7 +751,11 @@ counts, both short HPWL tokens and visible zero rows. Long names are checked as
 bounded excerpts at their actual cell widths; complete names are checked in the
 raw report. Complete Console galley source is labelled separately from fully
 visible text. The helper uses the real dock divider to provide vertical room,
-retains the source key, scene and selected object, and records the matching
+then hides Placement rows through its actual checkbox and waits for the fresh
+settled viewport before freezing the scenario's baseline. The recorded native
+press/release and observed visibility setup expose the gray die outline without
+changing the strict die-and-selection pixel check or the product's layer defaults.
+It retains the source key, scene and selected object, and records the matching
 executable hashes, protocol version and image dimensions. The source checkpoint
 hash is checked before and after the owned session closes.
 The 1512 by 982 clock-net captures in Medium Dark and Light contain 2,266 die
