@@ -48,6 +48,7 @@ pub fn service_diagnostic(error: &sc_view::error::ViewError) -> sc_api::diag::Di
         ErrorKind::InvalidParams => codes::VIEW_PARAMS,
         ErrorKind::IncompatibleProtocol => codes::VIEW_PROTOCOL,
         ErrorKind::StaleView => codes::VIEW_STALE,
+        ErrorKind::StaleCommandState => codes::ACTION_STATE_STALE,
         ErrorKind::LeaseExpired => codes::VIEW_LEASE,
         ErrorKind::ResourceExhausted => codes::VIEW_RESOURCE,
         ErrorKind::Cancelled => codes::VIEW_CANCELLED,

@@ -97,11 +97,12 @@ pub struct Capabilities {
     pub redo: bool,
     pub history: bool,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionStatus {
     pub session: SessionId,
     pub key: Option<ViewKey>,
+    pub command_state: Option<crate::CommandStateKey>,
     pub mode: SessionMode,
     pub activity: SessionActivity,
     pub readiness: Readiness,
@@ -115,6 +116,7 @@ impl SessionStatus {
         Self {
             session,
             key,
+            command_state: None,
             mode: SessionMode::CheckpointReadOnly,
             activity: SessionActivity::Idle,
             readiness: Readiness::Unavailable,
@@ -348,10 +350,11 @@ pub struct PropertyPage {
 }
 
 /// Successful writes expose only their accepted complete view identity.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandResponse {
     pub key: Option<ViewKey>,
+    pub command_state: Option<crate::CommandStateKey>,
     pub outcome: CommandOutcome,
     pub recovery: CommandRecovery,
     pub readiness: Readiness,
@@ -363,6 +366,7 @@ pub struct CommandResponse {
 #[derive(Debug)]
 pub struct RawCommandResponse {
     pub key: Option<ViewKey>,
+    pub command_state: Option<crate::CommandStateKey>,
     pub outcome: CommandOutcome,
     pub recovery: CommandRecovery,
     pub readiness: Readiness,
@@ -401,6 +405,8 @@ impl RawCommandResponse {
         #[serde(deny_unknown_fields)]
         struct Envelope<'a> {
             key: Option<ViewKey>,
+            #[serde(deserialize_with = "required_command_state")]
+            command_state: Option<crate::CommandStateKey>,
             outcome: CommandOutcome,
             recovery: CommandRecovery,
             readiness: Readiness,
@@ -425,6 +431,11 @@ impl RawCommandResponse {
         }
         let envelope: Envelope<'_> = serde_json::from_slice(&bytes[range])
             .map_err(|_| crate::invalid("invalid command response envelope"))?;
+        if validate_command_authority(envelope.key, envelope.command_state, envelope.readiness)
+            .is_err()
+        {
+            return Err(crate::invalid("inconsistent command state authority"));
+        }
         if envelope
             .key
             .is_some_and(|key| session != Some(key.session) || key.revision != 0)
@@ -481,6 +492,7 @@ impl RawCommandResponse {
         let end = start + envelope.report.get().len();
         Ok(Self {
             key: envelope.key,
+            command_state: envelope.command_state,
             outcome: envelope.outcome,
             recovery: envelope.recovery,
             readiness: envelope.readiness,
@@ -851,7 +863,7 @@ mod command_raw_tests {
                 .raw_metrics(),
             Some("[]")
         );
-        let bytes = br#"{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{"availability":"unavailable","reason":"resource_exhausted"}}"#.to_vec();
+        let bytes = br#"{"key":null,"command_state":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{"availability":"unavailable","reason":"resource_exhausted"}}"#.to_vec();
         let len = bytes.len();
         assert_eq!(
             RawCommandResponse::from_frame(bytes, 0..len, None)
@@ -861,7 +873,7 @@ mod command_raw_tests {
         );
     }
     fn raw_data(data: &str) -> Result<RawCommandResponse, crate::error::ViewError> {
-        let bytes = format!(r#"{{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{data}}}}}"#).into_bytes();
+        let bytes = format!(r#"{{"key":null,"command_state":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{data}}}}}"#).into_bytes();
         let len = bytes.len();
         RawCommandResponse::from_frame(bytes, 0..len, None)
     }
@@ -919,6 +931,7 @@ mod command_raw_tests {
             serde_json::json!({"path":"parameter.field","values":[1,true,"nested"]});
         let response = CommandResponse {
             key: Some(key),
+            command_state: (Some(key)).map(|view| crate::CommandStateKey { view, revision: 0 }),
             outcome: CommandOutcome::Rejected,
             recovery: CommandRecovery::NotNeeded,
             readiness: Readiness::Ready,
@@ -948,7 +961,7 @@ mod command_raw_tests {
     }
     #[test]
     fn inconsistent_outcome_and_wrong_family_are_rejected_without_output_materialization() {
-        let response = serde_json::json!({"key":null,"outcome":"accepted","recovery":"failed","readiness":"invalid_current","publication":"closed","report":{"availability":"unavailable","reason":"resource_exhausted"}});
+        let response = serde_json::json!({"key":null,"command_state":null,"outcome":"accepted","recovery":"failed","readiness":"invalid_current","publication":"closed","report":{"availability":"unavailable","reason":"resource_exhausted"}});
         let bytes = serde_json::to_vec(&response).unwrap();
         let length = bytes.len();
         let error = RawCommandResponse::from_frame(bytes, 0..length, None).unwrap_err();
@@ -980,4 +993,142 @@ pub struct LayerUnavailable {
 pub struct TileMetadata {
     pub tile_id: u64,
     pub unavailable_layers: Vec<LayerUnavailable>,
+}
+
+fn required_command_state<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::CommandStateKey>, D::Error> {
+    Option::<crate::CommandStateKey>::deserialize(d)
+}
+
+pub(crate) fn validate_command_authority(
+    key: Option<ViewKey>,
+    state: Option<crate::CommandStateKey>,
+    readiness: Readiness,
+) -> Result<(), &'static str> {
+    if state.is_some_and(|state| Some(state.view) != key)
+        || (matches!(
+            readiness,
+            Readiness::Ready | Readiness::RecoveryBaselinePending
+        ) && (key.is_none() || state.is_none()))
+        || (matches!(
+            readiness,
+            Readiness::InvalidCurrent | Readiness::Ended | Readiness::Unavailable
+        ) && state.is_some())
+    {
+        return Err("inconsistent command state authority");
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionStatusFields {
+    session: SessionId,
+    key: Option<ViewKey>,
+    #[serde(deserialize_with = "required_command_state")]
+    command_state: Option<crate::CommandStateKey>,
+    mode: SessionMode,
+    activity: SessionActivity,
+    readiness: Readiness,
+    publication: PublicationStatus,
+    capabilities: Capabilities,
+}
+impl<'de> Deserialize<'de> for SessionStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let fields = SessionStatusFields::deserialize(d)?;
+        validate_command_authority(fields.key, fields.command_state, fields.readiness)
+            .map_err(serde::de::Error::custom)?;
+        if fields.key.is_some_and(|key| key.session != fields.session) {
+            return Err(serde::de::Error::custom("status session mismatch"));
+        }
+        Ok(Self {
+            session: fields.session,
+            key: fields.key,
+            command_state: fields.command_state,
+            mode: fields.mode,
+            activity: fields.activity,
+            readiness: fields.readiness,
+            publication: fields.publication,
+            capabilities: fields.capabilities,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandResponseFields {
+    key: Option<ViewKey>,
+    #[serde(deserialize_with = "required_command_state")]
+    command_state: Option<crate::CommandStateKey>,
+    outcome: CommandOutcome,
+    recovery: CommandRecovery,
+    readiness: Readiness,
+    publication: PublicationStatus,
+    report: CommandReportAvailability,
+}
+impl<'de> Deserialize<'de> for CommandResponse {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let fields = CommandResponseFields::deserialize(d)?;
+        validate_command_authority(fields.key, fields.command_state, fields.readiness)
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            key: fields.key,
+            command_state: fields.command_state,
+            outcome: fields.outcome,
+            recovery: fields.recovery,
+            readiness: fields.readiness,
+            publication: fields.publication,
+            report: fields.report,
+        })
+    }
+}
+
+#[cfg(test)]
+mod command_state_tests {
+    use super::*;
+    #[test]
+    fn command_state_is_required_exact_and_nullable_without_authority() {
+        let view = ViewKey {
+            session: SessionId([4; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 2,
+            revision: 0,
+        };
+        let value = serde_json::json!({"key":view,"command_state":{"view":view,"revision":u64::MAX},"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":null,"diagnostics":[],"metrics":[]}}});
+        let response: CommandResponse = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(response.command_state.unwrap().revision, u64::MAX);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let length = bytes.len();
+        let raw = RawCommandResponse::from_frame(bytes, 0..length, Some(view.session)).unwrap();
+        assert_eq!(raw.command_state, response.command_state);
+        assert_eq!(raw.raw_metrics(), Some("[]"));
+        for mutation in 0..5 {
+            let mut bad = value.clone();
+            match mutation {
+                0 => {
+                    bad.as_object_mut().unwrap().remove("command_state");
+                }
+                1 => bad["command_state"]["view"]["epoch"] = serde_json::json!(3),
+                2 => bad["command_state"]["unknown"] = serde_json::json!(0),
+                3 => bad["command_state"]["revision"] = serde_json::json!(1.0),
+                _ => bad["command_state"] = serde_json::Value::Null,
+            }
+            assert!(serde_json::from_value::<CommandResponse>(bad.clone()).is_err());
+            let bytes = serde_json::to_vec(&bad).unwrap();
+            let length = bytes.len();
+            assert!(RawCommandResponse::from_frame(bytes, 0..length, Some(view.session)).is_err());
+        }
+        let mut unavailable = value;
+        unavailable["key"] = serde_json::Value::Null;
+        unavailable["command_state"] = serde_json::Value::Null;
+        unavailable["readiness"] = serde_json::json!("ended");
+        assert!(serde_json::from_value::<CommandResponse>(unavailable).is_ok());
+        let status = SessionStatus::query_only(view.session, Some(view));
+        let mut encoded = serde_json::to_value(status).unwrap();
+        assert!(serde_json::from_value::<SessionStatus>(encoded.clone()).is_ok());
+        encoded.as_object_mut().unwrap().remove("command_state");
+        assert!(serde_json::from_value::<SessionStatus>(encoded).is_err());
+    }
 }

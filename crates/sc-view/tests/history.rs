@@ -260,5 +260,5 @@ fn history_protocol_15_peers_fail_explicitly() {
         .validate(&Limits::default())
         .unwrap_err();
     assert_eq!(error.kind, sc_view::error::ErrorKind::IncompatibleProtocol);
-    assert_eq!(error.message, "version 1.5 is unsupported; expected 1.6");
+    assert_eq!(error.message, "version 1.5 is unsupported; expected 1.7");
 }

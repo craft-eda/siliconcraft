@@ -17,7 +17,7 @@ fn measure_metric_refusal(
         client::ResponseDecoder,
         frame::{Frame, FrameKind, encode_frame},
     };
-    let payload = format!(r#"{{"jsonrpc":"2.0","id":"2","result":{{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{{"output":null,"diagnostics":[],"metrics":{metrics}}}}}}}}}"#).into_bytes();
+    let payload = format!(r#"{{"jsonrpc":"2.0","id":"2","result":{{"key":null,"command_state":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{{"output":null,"diagnostics":[],"metrics":{metrics}}}}}}}}}"#).into_bytes();
     assert!(payload.windows(2).any(|bytes| bytes == [0xc2, 0x85]));
     assert!(!metrics.contains(r"\u0085"));
     let payload_bytes = payload.len();
@@ -124,7 +124,7 @@ fn hostile_inputs_and_completed_batches_have_bounded_allocations() {
             epoch: 1,
             revision: 0,
         };
-        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{"availability":"available","data":{"output":vec![true; 20_000],"diagnostics":[],"metrics":[]}}}})).unwrap();
+        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":null,"command_state":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{"availability":"available","data":{"output":vec![true; 20_000],"diagnostics":[],"metrics":[]}}}})).unwrap();
         let payload_bytes = payload.len();
         let wire = encode_frame(
             &Frame {
@@ -208,7 +208,7 @@ fn hostile_inputs_and_completed_batches_have_bounded_allocations() {
                 false,
             ),
         ] {
-            let payload = format!(r#"{{"jsonrpc":"2.0","id":"2","result":{{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{{"output":null,"diagnostics":[],"metrics":{metrics}}}}}}}}}"#).into_bytes();
+            let payload = format!(r#"{{"jsonrpc":"2.0","id":"2","result":{{"key":null,"command_state":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{{"availability":"available","data":{{"output":null,"diagnostics":[],"metrics":{metrics}}}}}}}}}"#).into_bytes();
             let payload_bytes = payload.len();
             let wire = encode_frame(
                 &Frame {

@@ -712,7 +712,14 @@ fn submit_command_input(
             .as_ref()
             .ok_or_else(|| error(ErrorKind::ReadOnly, "server has no command owner"))?;
         let output = wire::command_buffer(s, c, id)?;
-        writer.try_command(
+        let action=sc_view::rpc::decode(&input.payload,id,&s.limits).is_ok_and(|envelope|matches!(envelope,sc_view::rpc::Incoming::Request(request) if request.method=="undo" || request.method=="redo"));
+        let submit = if action {
+            crate::command_session::WriterHandle::try_action
+        } else {
+            crate::command_session::WriterHandle::try_command
+        };
+        submit(
+            writer,
             client.id,
             sc_view::RequestId(id),
             input.payload,
@@ -937,7 +944,7 @@ fn dispatch(
         ready: false,
         deadline_expired: false,
         control,
-        work: if request.method == "command_request" {
+        work: if matches!(request.method.as_ref(), "command_request" | "undo" | "redo") {
             ActiveWork::Command
         } else {
             ActiveWork::Query
@@ -1054,7 +1061,7 @@ fn dispatch(
                     });
                 result(s, c, id, &response::CancelCommandResponse { state })?;
             }
-            "command_request" => {
+            "command_request" | "undo" | "redo" => {
                 if s.writer.is_none() {
                     return Err(error(ErrorKind::ReadOnly, "server is read-only"));
                 }
@@ -1066,28 +1073,6 @@ fn dispatch(
             "registry_describe" => {
                 let q: request::RegistryDescribe = params(request, s)?;
                 registry_describe(s, c, id, &q)?;
-            }
-            "undo" | "redo" => {
-                let status = s
-                    .writer
-                    .as_ref()
-                    .map(crate::command_session::WriterHandle::status);
-                return Err(if status.is_none() {
-                    error(ErrorKind::ReadOnly, "server is read-only")
-                } else if status
-                    .is_some_and(|status| status.mode == response::SessionMode::CheckpointReadOnly)
-                {
-                    error(ErrorKind::ReadOnly, "session is read-only")
-                } else if status
-                    .is_some_and(|status| status.activity == response::SessionActivity::Busy)
-                {
-                    error(ErrorKind::Busy, "a command is active")
-                } else {
-                    error(
-                        ErrorKind::Unavailable,
-                        "whole-command history actions unavailable",
-                    )
-                });
             }
             "subscribe" => {
                 return Err(error(ErrorKind::Unavailable, "method is unavailable"));

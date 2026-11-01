@@ -136,6 +136,47 @@ impl Command<Ctx> for Held {
         Ok("x".repeat(params.bytes))
     }
 }
+struct FactOnly(bool);
+impl Command<Ctx> for FactOnly {
+    type Params = common::NoParams;
+    type Output = ();
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            if self.0 { "c.fact" } else { "c.barrier" },
+            "Provide a fact without a transaction.",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_undoable(self.0)
+        .with_facts(&[], &[sc_api::fact::Fact::Constraints], &[])
+        .with_stub_help()
+    }
+    fn run(&self, _: &mut Ctx, _: Self::Params) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
+struct FactConsumer;
+impl Command<Ctx> for FactConsumer {
+    type Params = common::NoParams;
+    type Output = ();
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "c.consumer",
+            "Require the accepted fact.",
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_facts(&[sc_api::fact::Fact::Constraints], &[], &[])
+        .with_stub_help()
+    }
+    fn run(&self, _: &mut Ctx, _: Self::Params) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
 fn send(socket: &mut UnixStream, id: u64, method: &str, params: Value) {
     let payload = serde_json::to_vec(
         &json!({"jsonrpc":"2.0","id":id.to_string(),"method":method,"params":params}),
@@ -193,7 +234,7 @@ fn attach(run: &std::path::Path) -> (UnixStream, Value) {
         &mut socket,
         1,
         "hello",
-        json!({"version":{"major":1,"minor":6}}),
+        json!({"version":{"major":1,"minor":7}}),
     );
     let hello = reply(&mut socket, 1);
     assert_eq!(hello["result"]["status"]["readiness"], "ready");
@@ -225,6 +266,14 @@ impl Fixture {
         json_bytes: Option<u64>,
         extra_schema_bytes: usize,
         lease_per_client: u64,
+    ) -> Result<Self, sc_app::view::serving::ServeError> {
+        Self::try_mode(json_bytes, extra_schema_bytes, lease_per_client, true)
+    }
+    fn try_mode(
+        json_bytes: Option<u64>,
+        extra_schema_bytes: usize,
+        lease_per_client: u64,
+        live: bool,
     ) -> Result<Self, sc_app::view::serving::ServeError> {
         let directory = tempfile::Builder::new()
             .prefix("scc-")
@@ -261,6 +310,9 @@ impl Fixture {
         let gate = Arc::new(Gate::default());
         let schemas = Arc::new(AtomicUsize::new(0));
         let registry = common::registry_with(|registry| {
+            registry.add(Box::new(FactOnly(true)));
+            registry.add(Box::new(FactOnly(false)));
+            registry.add(Box::new(FactConsumer));
             registry.add(Box::new(CountedHeld {
                 inner: Held(Arc::clone(&gate)),
                 schemas: Arc::clone(&schemas),
@@ -283,7 +335,7 @@ impl Fixture {
             config,
             registry,
             common::opts(),
-            Some(&directory.path().join("work")),
+            live.then(|| directory.path().join("work")).as_deref(),
             None,
         )?;
         assert!(
@@ -780,6 +832,8 @@ fn oversized_final_metrics_preserve_accepted_or_recovered_authority() {
         send(&mut socket, 3, "session_status", json!({}));
         let status = reply(&mut socket, 3)["result"].clone();
         assert_eq!(terminal["key"], status["key"]);
+        assert_eq!(terminal["command_state"], status["command_state"]);
+        assert_eq!(terminal["command_state"]["view"], terminal["key"]);
         assert_eq!(terminal["readiness"], status["readiness"]);
         assert_eq!(
             fixture
@@ -1048,4 +1102,469 @@ fn oversized_schema_is_a_fixed_exhausted_entry_without_regeneration() {
     assert_eq!(fixture.schemas.load(Ordering::Relaxed), after_bootstrap);
     drop(socket);
     fixture.server.join().unwrap();
+}
+
+#[test]
+fn live_whole_command_undo_and_redo_use_the_serialized_writer() {
+    let fixture = Fixture::new(None);
+    fixture.gate.release();
+    let (mut socket, key) = attach(&fixture.run());
+    send(
+        &mut socket,
+        2,
+        "command_request",
+        json!({"expected":key,"registry_id":"c.held","params":{"reject":false,"bytes":0},"knob_overrides":{}}),
+    );
+    assert_eq!(reply(&mut socket, 2)["result"]["outcome"], "accepted");
+    send(&mut socket, 3, "session_status", json!({}));
+    let status = reply(&mut socket, 3)["result"].clone();
+    send(
+        &mut socket,
+        4,
+        "undo",
+        json!({"expected":status["command_state"]}),
+    );
+    let undone = reply(&mut socket, 4);
+    assert_eq!(undone["result"]["outcome"], "accepted", "{undone}");
+    send(
+        &mut socket,
+        5,
+        "redo",
+        json!({"expected":undone["result"]["command_state"]}),
+    );
+    let redone = reply(&mut socket, 5);
+    assert_eq!(redone["result"]["outcome"], "accepted", "{redone}");
+    assert_eq!(
+        fixture.gate.state.lock().unwrap().2,
+        1,
+        "actions must not rerun commands"
+    );
+    drop(socket);
+    fixture.server.join().unwrap();
+}
+
+#[test]
+fn actions_use_exact_same_key_revision_and_trusted_facts() {
+    let fixture = Fixture::new(None);
+    let (mut socket, key) = attach(&fixture.run());
+    send(&mut socket, 2, "session_status", json!({}));
+    let initial = reply(&mut socket, 2)["result"].clone();
+    assert_eq!(initial["capabilities"]["undo"], true);
+    assert_eq!(initial["capabilities"]["redo"], true);
+    send(
+        &mut socket,
+        3,
+        "undo",
+        json!({"expected":initial["command_state"]}),
+    );
+    let empty = reply(&mut socket, 3);
+    assert_eq!(empty["result"]["outcome"], "rejected");
+    assert_eq!(
+        empty["result"]["report"]["data"]["diagnostics"][0]["code"],
+        "APP1116"
+    );
+    send(
+        &mut socket,
+        4,
+        "command_request",
+        json!({"expected":key,"registry_id":"c.fact","params":{},"knob_overrides":{}}),
+    );
+    let accepted = reply(&mut socket, 4)["result"].clone();
+    assert_eq!(accepted["outcome"], "accepted");
+    assert_eq!(accepted["key"], key);
+    assert_eq!(accepted["command_state"]["revision"], 1);
+    send(
+        &mut socket,
+        5,
+        "undo",
+        json!({"expected":initial["command_state"]}),
+    );
+    let stale = reply(&mut socket, 5);
+    assert_eq!(stale["error"]["code"], -32009);
+    assert_eq!(stale["error"]["data"]["kind"], "stale_command_state");
+    let error: sc_view::error::ViewError =
+        serde_json::from_value(stale["error"]["data"].clone()).unwrap();
+    assert_eq!(
+        sc_app::view::service_diagnostic(&error).code().as_str(),
+        "APP1123"
+    );
+    let mut wrong = initial["command_state"].clone();
+    wrong["view"]["epoch"] = json!(9);
+    send(&mut socket, 6, "undo", json!({"expected":wrong}));
+    assert_eq!(reply(&mut socket, 6)["error"]["code"], -32002);
+    send(
+        &mut socket,
+        7,
+        "undo",
+        json!({"expected":accepted["command_state"]}),
+    );
+    let undone = reply(&mut socket, 7)["result"].clone();
+    assert_eq!(undone["outcome"], "accepted");
+    assert_eq!(undone["key"], key);
+    assert_eq!(undone["command_state"]["revision"], 2);
+    send(
+        &mut socket,
+        8,
+        "command_request",
+        json!({"expected":key,"registry_id":"c.consumer","params":{},"knob_overrides":{}}),
+    );
+    let missing = reply(&mut socket, 8)["result"].clone();
+    assert_eq!(missing["outcome"], "rejected");
+    assert_eq!(
+        missing["report"]["data"]["diagnostics"][0]["code"],
+        "APP0701"
+    );
+    assert!(
+        missing["report"]["data"]["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("requires fact `constraints`")
+    );
+    assert_eq!(missing["command_state"], undone["command_state"]);
+    send(
+        &mut socket,
+        9,
+        "redo",
+        json!({"expected":undone["command_state"]}),
+    );
+    let redone = reply(&mut socket, 9)["result"].clone();
+    assert_eq!(redone["outcome"], "accepted");
+    assert_eq!(redone["command_state"]["revision"], 3);
+    drop(socket);
+    fixture.server.join().unwrap();
+}
+#[test]
+fn non_undoable_action_returns_precise_rejected_terminal_without_losing_authority() {
+    let fixture = Fixture::new(None);
+    let (mut socket, key) = attach(&fixture.run());
+    send(
+        &mut socket,
+        2,
+        "command_request",
+        json!({"expected":key,"registry_id":"c.barrier","params":{},"knob_overrides":{}}),
+    );
+    let accepted = reply(&mut socket, 2)["result"].clone();
+    assert_eq!(accepted["outcome"], "accepted");
+    send(
+        &mut socket,
+        3,
+        "undo",
+        json!({"expected":accepted["command_state"]}),
+    );
+    let refused = reply(&mut socket, 3)["result"].clone();
+    assert_eq!(refused["outcome"], "rejected");
+    assert_eq!(refused["command_state"], accepted["command_state"]);
+    assert_eq!(
+        refused["report"]["data"]["diagnostics"][0]["code"],
+        "APP1118"
+    );
+    assert!(
+        refused["report"]["data"]["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("mutation participant lacks undo certification")
+    );
+    drop(socket);
+    fixture.server.join().unwrap();
+}
+
+#[test]
+fn running_command_rejects_actions_busy_and_checkpoint_rejects_readonly() {
+    let fixture = Fixture::new(None);
+    let (mut command, key) = attach(&fixture.run());
+    let (mut observer, _) = attach(&fixture.run());
+    send(&mut observer, 2, "session_status", json!({}));
+    let token = reply(&mut observer, 2)["result"]["command_state"].clone();
+    send(
+        &mut command,
+        2,
+        "command_request",
+        json!({"expected":key,"registry_id":"c.held","params":{"reject":false,"bytes":0},"knob_overrides":{}}),
+    );
+    fixture.gate.entered();
+    for (id, method) in [(3, "undo"), (4, "redo")] {
+        send(&mut observer, id, method, json!({"expected":token}));
+        assert_eq!(reply(&mut observer, id)["error"]["code"], -32007);
+    }
+    fixture.gate.release();
+    assert_eq!(
+        reply(&mut command, 2)["result"]["command_state"]["revision"],
+        1
+    );
+    send(&mut observer, 5, "session_status", json!({}));
+    assert_eq!(
+        reply(&mut observer, 5)["result"]["command_state"]["revision"],
+        1
+    );
+    drop(command);
+    drop(observer);
+    fixture.server.join().unwrap();
+    let fixture = Fixture::try_mode(None, 0, 1, false).unwrap();
+    let (mut socket, _) = attach(&fixture.run());
+    send(&mut socket, 2, "session_status", json!({}));
+    let status = reply(&mut socket, 2)["result"].clone();
+    assert_eq!(status["capabilities"]["history"], true);
+    assert_eq!(status["capabilities"]["undo"], false);
+    for (id, method) in [(3, "undo"), (4, "redo")] {
+        send(
+            &mut socket,
+            id,
+            method,
+            json!({"expected":status["command_state"]}),
+        );
+        assert_eq!(reply(&mut socket, id)["error"]["code"], -32006);
+    }
+    assert!(!fixture.directory.path().join("work").exists());
+    drop(socket);
+    fixture.server.join().unwrap();
+}
+
+#[test]
+fn protocol_16_peer_is_explicitly_rejected_by_17_service() {
+    let fixture = Fixture::new(None);
+    let mut socket = UnixStream::connect(fixture.run().join("session.sock")).unwrap();
+    send(
+        &mut socket,
+        1,
+        "hello",
+        json!({"version":{"major":1,"minor":6}}),
+    );
+    let old = reply(&mut socket, 1);
+    assert_eq!(old["error"]["code"], -32001);
+    assert!(
+        old["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected 1.7")
+    );
+    drop(socket);
+    fixture.server.join().unwrap();
+}
+struct ScopedClientShutdown(Option<sc_view::client::ClientShutdown>);
+impl Drop for ScopedClientShutdown {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.0.take() {
+            let _ = shutdown.finish();
+        }
+    }
+}
+fn client_reply(
+    client: &mut sc_view::client::Client,
+    id: sc_view::RequestId,
+) -> Result<sc_view::client::ViewReply, sc_view::client::ClientError> {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        for event in client.poll() {
+            match event {
+                sc_view::client::ClientEvent::Response { request, reply } if request == id => {
+                    return reply;
+                }
+                sc_view::client::ClientEvent::Disconnected(error) => panic!("{error:?}"),
+                sc_view::client::ClientEvent::Response { .. } => (),
+            }
+        }
+        assert!(Instant::now() < until, "typed client reply timeout");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+#[test]
+#[ignore = "requires explicit SC_ACTION_CHECKPOINT and matching SC_ACTION_SC protocol 1.7 companion"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one real companion witness spans command, action, two leases, display replacement and shutdown"
+)]
+fn typed_action_client_preserves_display_and_correlates_terminal_authority() {
+    use sc_view::{
+        client::{Client, LocalTarget, ViewReply},
+        request::{AcquireLatest, CommandRequest, HistoryQuery, Redo, Request, Undo},
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let checkpoint = std::path::PathBuf::from(
+        std::env::var_os("SC_ACTION_CHECKPOINT").expect("explicit source checkpoint"),
+    );
+    let input = std::fs::read(&checkpoint).unwrap();
+    let checkpoint_facts = |path: &std::path::Path| {
+        sc_db::checkpoint::Reader::open_copy(path, directory.path())
+            .unwrap()
+            .facts()
+    };
+    let source_facts = checkpoint_facts(&checkpoint);
+    let run = directory.path().join("discovery");
+    std::fs::create_dir(&run).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (config, _) = ServeConfig::resolve(
+        sc_view::limits::LimitConfig {
+            lease_per_client: Some(2),
+            ..Default::default()
+        },
+        Some(1),
+        Some(1),
+    )
+    .unwrap();
+    let registry = Arc::new(sc_app::Registry::standard(&common::build()).unwrap());
+    let (server, _) = serve_commands(
+        &checkpoint,
+        &run,
+        config,
+        registry,
+        common::opts(),
+        Some(&directory.path().join("work")),
+        None,
+    )
+    .unwrap();
+    let limits = Limits {
+        lease_per_client: 2,
+        ..Limits::default()
+    };
+    let mut client = Client::connect_local(
+        LocalTarget {
+            executable: std::env::var_os("SC_ACTION_SC")
+                .expect("matching companion")
+                .into(),
+            run,
+        },
+        limits,
+    )
+    .unwrap();
+    let mut shutdown = ScopedClientShutdown(client.take_shutdown());
+    let ViewReply::Hello(hello) = client_reply(&mut client, sc_view::RequestId(1)).unwrap() else {
+        panic!("hello family")
+    };
+    assert_eq!(hello.version.minor, 7);
+    let initial = hello.status.command_state.unwrap();
+    let id = client
+        .submit(&Request::CommandRequest(CommandRequest {
+            expected: initial.view,
+            registry_id: "place.legalize".into(),
+            params: json!({"scope":"all"}),
+            knob_overrides: std::collections::BTreeMap::default(),
+        }))
+        .unwrap();
+    let ViewReply::Command(accepted) = client_reply(&mut client, id).unwrap() else {
+        panic!("command family")
+    };
+    let accepted_token = accepted.command_state.unwrap();
+    let sc_view::response::CommandReportAvailability::Available {
+        data: accepted_report,
+    } = accepted.decode_report().unwrap()
+    else {
+        panic!("standard legalization report")
+    };
+    let accepted_facts = checkpoint_facts(
+        &directory
+            .path()
+            .join("work/checkpoints/session_command.c1.sckpt"),
+    );
+    assert_eq!(accepted_token.revision, initial.revision + 1);
+    let id = client
+        .submit(&Request::AcquireLatest(AcquireLatest {}))
+        .unwrap();
+    let ViewReply::Lease(a) = client_reply(&mut client, id).unwrap() else {
+        panic!("lease family")
+    };
+    let _old = client.begin_view((*a).clone());
+    let id = client
+        .submit(&Request::AcquireLatest(AcquireLatest {}))
+        .unwrap();
+    let ViewReply::Lease(b) = client_reply(&mut client, id).unwrap() else {
+        panic!("second lease family")
+    };
+    let action = client
+        .submit(&Request::Undo(Undo {
+            expected: accepted_token,
+        }))
+        .unwrap();
+    let display = client.begin_view((*b).clone());
+    let ViewReply::Command(undone) = client_reply(&mut client, action).unwrap() else {
+        panic!("action terminal survived display change")
+    };
+    assert_eq!(undone.outcome, sc_view::response::CommandOutcome::Accepted);
+    assert_eq!(
+        undone.command_state.unwrap().revision,
+        accepted_token.revision + 1
+    );
+    let undone_facts = checkpoint_facts(
+        &directory
+            .path()
+            .join("work/checkpoints/session_recovery.r1.sckpt"),
+    );
+    assert_eq!(undone_facts, source_facts);
+    assert_ne!(undone.key, Some(display.key));
+    assert!(client.view_is_valid(&display));
+    let request = Request::HistoryQuery(HistoryQuery {
+        lease: display.lease,
+        key: display.key,
+        limit: 1,
+        cursor: None,
+    });
+    let id = client.submit_view(&display, &request).unwrap();
+    let ViewReply::History(history) = client_reply(&mut client, id).unwrap() else {
+        panic!("frozen history family")
+    };
+    assert_eq!(history.key, display.key);
+    assert!(history.data[0].applied);
+    assert!(!history.truncated);
+    assert_eq!(history.data.len(), 1);
+    let id = client
+        .submit(&Request::Undo(Undo {
+            expected: accepted_token,
+        }))
+        .unwrap();
+    let error = client_reply(&mut client, id).unwrap_err();
+    assert_eq!(error.kind, sc_view::error::ErrorKind::StaleView);
+    let id = client
+        .submit(&Request::Redo(Redo {
+            expected: undone.command_state.unwrap(),
+        }))
+        .unwrap();
+    let ViewReply::Command(redone) = client_reply(&mut client, id).unwrap() else {
+        panic!("redo family")
+    };
+    assert_eq!(redone.outcome, sc_view::response::CommandOutcome::Accepted);
+    let redone_facts = checkpoint_facts(
+        &directory
+            .path()
+            .join("work/checkpoints/session_recovery.r2.sckpt"),
+    );
+    assert_eq!(redone_facts, accepted_facts);
+    eprintln!(
+        "standard place.legalize output={} journal_groups={} label={:?} original_group_epoch={} epochs={},{},{},{} revisions={},{},{},{} facts_before={:?} facts_command={:?} facts_undo={:?} facts_redo={:?}",
+        accepted_report.output,
+        history.data.len(),
+        history.data[0].label,
+        history.data[0].epoch,
+        initial.view.epoch,
+        accepted_token.view.epoch,
+        undone.key.unwrap().epoch,
+        redone.key.unwrap().epoch,
+        initial.revision,
+        accepted_token.revision,
+        undone.command_state.unwrap().revision,
+        redone.command_state.unwrap().revision,
+        source_facts,
+        accepted_facts,
+        undone_facts,
+        redone_facts
+    );
+
+    assert_eq!(
+        redone.command_state.unwrap().revision,
+        undone.command_state.unwrap().revision + 1
+    );
+    assert!(client.view_is_valid(&display));
+    let mut same_view_stale = redone.command_state.unwrap();
+    same_view_stale.revision -= 1;
+    let id = client
+        .submit(&Request::Undo(Undo {
+            expected: same_view_stale,
+        }))
+        .unwrap();
+    assert_eq!(
+        client_reply(&mut client, id).unwrap_err().kind,
+        sc_view::error::ErrorKind::StaleCommandState
+    );
+    drop(client);
+    shutdown.0.take().unwrap().finish().unwrap();
+    server.join().unwrap();
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), input);
 }

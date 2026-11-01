@@ -272,7 +272,7 @@ fn observation_query_local_real_service_round_trip() {
         panic!("missing hello")
     };
     assert_eq!(hello.version, sc_view::request::Version::CURRENT);
-    assert_eq!(hello.version.minor, 3);
+    assert_eq!(hello.version.minor, 7);
     assert!(hello.status.capabilities.observations);
     let session = hello.status.session;
     let key = hello.status.key.unwrap();
@@ -465,7 +465,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         let ViewReply::Hello(hello) = wait(&mut client, RequestId(1)).unwrap() else {
             panic!("missing hello")
         };
-        assert_eq!(hello.version.minor, 3);
+        assert_eq!(hello.version.minor, 7);
         assert_eq!(hello.status.readiness, sc_view::response::Readiness::Ready);
         let initial = hello.status.key.unwrap();
         assert_eq!(hello.limits.lease_per_client, 2);
@@ -740,6 +740,13 @@ fn checkpoint_roundtrip(constrained: bool) {
         panic!("missing hello")
     };
     let session = hello.status.session;
+    assert_eq!(
+        hello.status.mode,
+        sc_view::response::SessionMode::CheckpointReadOnly
+    );
+    assert!(hello.status.command_state.is_some());
+    assert!(!hello.status.capabilities.undo);
+    assert!(!hello.status.capabilities.redo);
     assert_eq!(hello.version, sc_view::request::Version::CURRENT);
     assert!(!hello.timing.positive_analysis);
     assert_eq!(hello.timing.configuration.is_some(), constrained);
@@ -805,7 +812,7 @@ fn checkpoint_roundtrip(constrained: bool) {
     );
     let id = client
         .submit(&Request::Undo(Undo {
-            expected: lease.key,
+            expected: hello.status.command_state.unwrap(),
         }))
         .unwrap();
     let error = wait(&mut client, id).unwrap_err();

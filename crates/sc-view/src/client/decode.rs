@@ -91,8 +91,8 @@ pub(super) enum Expectation {
     },
     HistoryQuery(PageExpected),
     CommandRequest(ViewKey),
-    Undo(ViewKey),
-    Redo(ViewKey),
+    Undo(crate::CommandStateKey),
+    Redo(crate::CommandStateKey),
     CancelQuery,
 }
 impl Expectation {
@@ -172,11 +172,10 @@ impl Expectation {
             | Self::RegistryList { .. }
             | Self::RegistryDescribe { .. }
             | Self::CancelCommand => None,
+            Self::Undo(state) | Self::Redo(state) => Some(state.view),
             Self::RenewLease(key)
             | Self::ReleaseLease(key)
             | Self::CommandRequest(key)
-            | Self::Undo(key)
-            | Self::Redo(key)
             | Self::TimingQuery { key, .. } => Some(*key),
             Self::TileQuery(q) => Some(q.key),
             Self::PropertiesQuery(q) => Some(q.key),
@@ -585,15 +584,33 @@ impl ResponseDecoder {
             Expectation::CommandRequest(_) | Expectation::Undo(_) | Expectation::Redo(_) => {
                 let start = raw.get().as_ptr() as usize - frame.payload.as_ptr() as usize;
                 let end = start + raw.get().len();
-                ViewReply::Command(ReplyHandle::new(
-                    RawCommandResponse::from_frame(frame.payload, start..end, self.session)?,
-                    credit,
-                    stamp,
-                ))
+                let value =
+                    RawCommandResponse::from_frame(frame.payload, start..end, self.session)?;
+                if let Expectation::Undo(expected) | Expectation::Redo(expected) = &expected.request
+                {
+                    let revision = if value.outcome == crate::response::CommandOutcome::Accepted {
+                        expected.revision.checked_add(1)
+                    } else {
+                        Some(expected.revision)
+                    };
+                    if value
+                        .command_state
+                        .is_some_and(|actual| Some(actual.revision) != revision)
+                    {
+                        return Err(invalid("action terminal revision mismatch"));
+                    }
+                }
+                ViewReply::Command(ReplyHandle::new(value, credit, stamp))
             }
             Expectation::SessionStatus => {
                 let value = typed!(crate::response::SessionStatus);
-                if Some(value.session) != self.session
+                if crate::response::validate_command_authority(
+                    value.key,
+                    value.command_state,
+                    value.readiness,
+                )
+                .is_err()
+                    || Some(value.session) != self.session
                     || value.key.is_some_and(|key| key.session != value.session)
                 {
                     return Err(invalid("status session mismatch"));
@@ -806,6 +823,60 @@ pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
 #[cfg(test)]
 mod raw_owner_tests {
     use super::*;
+    #[test]
+    fn action_terminals_require_exact_accepted_and_rejected_revisions() {
+        let limits = Limits::default();
+        let view = ViewKey {
+            session: crate::SessionId([4; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let expected = crate::CommandStateKey { view, revision: 4 };
+        for redo in [false, true] {
+            for (outcome, revision, valid) in [
+                ("accepted", 5, true),
+                ("accepted", 4, false),
+                ("accepted", 6, false),
+                ("rejected", 4, true),
+                ("rejected", 5, false),
+            ] {
+                let request = if redo {
+                    Request::Redo(crate::request::Redo { expected })
+                } else {
+                    Request::Undo(crate::request::Undo { expected })
+                };
+                let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+                decoder.session = Some(view.session);
+                decoder.expect(RequestId(2), &request).unwrap();
+                let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{
+                    "key":view,"command_state":{"view":view,"revision":revision},"outcome":outcome,
+                    "recovery":"not_needed","readiness":"ready","publication":"closed",
+                    "report":{"availability":"unavailable","reason":"resource_exhausted"}
+                }})).unwrap();
+                let wire = crate::frame::encode_frame(
+                    &Frame {
+                        kind: FrameKind::Json,
+                        request_id: 2,
+                        payload,
+                    },
+                    &limits,
+                )
+                .unwrap();
+                let result = decoder.feed(&wire);
+                if valid {
+                    assert!(matches!(&result.unwrap()[0].1, Ok(ViewReply::Command(_))));
+                } else {
+                    assert_eq!(
+                        result.unwrap_err().message,
+                        "action terminal revision mismatch"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn property_geometry_credit_covers_fixed_owner_and_lasts_through_last_clone() {
         let limits = Limits::default();
@@ -1288,7 +1359,7 @@ mod raw_owner_tests {
                 }),
             )
             .unwrap();
-        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":key,"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":vec![true; 10_000],"diagnostics":[],"metrics":[{"step":"s","seq":0,"iter":1,"name":"m","value":0.0}]}}}})).unwrap();
+        let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":key,"command_state":{"view":key,"revision":0},"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":vec![true; 10_000],"diagnostics":[],"metrics":[{"step":"s","seq":0,"iter":1,"name":"m","value":0.0}]}}}})).unwrap();
         let bytes = crate::frame::encode_frame(
             &Frame {
                 kind: FrameKind::Json,

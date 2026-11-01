@@ -363,6 +363,39 @@ pub(super) fn command_buffer(
     })
 }
 impl CommandBuffer {
+    pub(crate) fn encode_error(mut self, error: &ViewError) -> Output {
+        let id = self.output.id;
+        let mut buffer = &mut self.output.bytes[HEADER_BYTES..];
+        let capacity = buffer.len();
+        let encoded = serde_json::to_writer(
+            &mut buffer,
+            &Failure {
+                jsonrpc: "2.0",
+                id: Some(id.to_string()),
+                error: ErrorBody {
+                    code: error.kind.code(),
+                    message: &error.message,
+                    data: error,
+                },
+            },
+        );
+        assert!(
+            encoded.is_ok(),
+            "fixed action authority error fits prepaid terminal"
+        );
+        let length = capacity - buffer.len();
+        let header = FrameHeader {
+            kind: FrameKind::Json,
+            request_id: id,
+            payload_bytes: length,
+        }
+        .encode(&self.limits);
+        if let Ok(header) = header {
+            self.output.bytes[..HEADER_BYTES].copy_from_slice(&header);
+        }
+        self.output.bytes.truncate(HEADER_BYTES + length);
+        self.output
+    }
     pub(crate) fn encode(mut self, mut response: sc_view::response::CommandResponse) -> Output {
         let id = self.output.id;
         let len = encode_terminal(
@@ -477,6 +510,10 @@ pub(crate) fn command_receipt_bytes() -> Result<usize, ViewError> {
                         ] {
                             let value = CommandResponse {
                                 key,
+                                command_state: (key).map(|view| sc_view::CommandStateKey {
+                                    view,
+                                    revision: u64::MAX,
+                                }),
                                 outcome,
                                 recovery,
                                 readiness,
@@ -576,6 +613,17 @@ mod command_receipt_tests {
                 epoch: 2,
                 revision: 0,
             }),
+            command_state: (Some(sc_view::ViewKey {
+                session: sc_view::SessionId([3; 16]),
+                design: 1,
+                generation: 0,
+                epoch: 2,
+                revision: 0,
+            }))
+            .map(|view| sc_view::CommandStateKey {
+                view,
+                revision: u64::MAX,
+            }),
             outcome: CommandOutcome::Accepted,
             recovery: CommandRecovery::Restored,
             readiness: Readiness::RecoveryBaselinePending,
@@ -593,7 +641,14 @@ mod command_receipt_tests {
         assert_eq!(pointer, backing.as_ptr());
         let result: serde_json::Value = serde_json::from_slice(&backing[..len]).unwrap();
         assert_eq!(result["id"], "7");
-        for field in ["key", "outcome", "recovery", "readiness", "publication"] {
+        for field in [
+            "key",
+            "command_state",
+            "outcome",
+            "recovery",
+            "readiness",
+            "publication",
+        ] {
             assert_eq!(result["result"][field], expected[field], "{field}");
         }
         assert_eq!(
@@ -606,6 +661,53 @@ mod command_receipt_tests {
         let bytes = command_receipt_bytes().unwrap();
         assert!(bytes > 300);
         assert!(bytes < 1024);
+        let mut limits = Limits {
+            json_bytes: bytes as u64,
+            frame_bytes: bytes as u64,
+            ..Limits::default()
+        };
+        let control = output::control_bytes(&limits, 1).unwrap();
+        limits.output_bytes_per_client = (bytes + HEADER_BYTES + control) as u64;
+        validate_command_limits(&limits, 1).unwrap();
+        limits.output_bytes_per_client -= 1;
+        let error = validate_command_limits(&limits, 1).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidParams);
+        assert!(
+            error
+                .message
+                .contains(&format!("requires {bytes} JSON bytes"))
+        );
+        limits.output_bytes_per_client += 1;
+        limits.json_bytes -= 1;
+        assert_eq!(
+            validate_command_limits(&limits, 1).unwrap_err().kind,
+            ErrorKind::InvalidParams
+        );
+        for kind in [
+            ErrorKind::StaleCommandState,
+            ErrorKind::StaleView,
+            ErrorKind::Unavailable,
+            ErrorKind::ReadOnly,
+            ErrorKind::ResourceExhausted,
+        ] {
+            let error = super::error(kind, crate::command_session::ACTION_STALE_MESSAGE);
+            let mut backing = vec![0; bytes];
+            let mut output = &mut backing[..];
+            serde_json::to_writer(
+                &mut output,
+                &Failure {
+                    jsonrpc: "2.0",
+                    id: Some(u64::MAX.to_string()),
+                    error: ErrorBody {
+                        code: error.kind.code(),
+                        message: &error.message,
+                        data: &error,
+                    },
+                },
+            )
+            .unwrap();
+            assert!(output.len() < bytes);
+        }
         eprintln!(
             "command terminal maximum JSON bytes={bytes}, frame bytes={}",
             bytes + HEADER_BYTES

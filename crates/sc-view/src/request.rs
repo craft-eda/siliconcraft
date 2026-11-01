@@ -20,7 +20,7 @@ pub struct Version {
     pub minor: u16,
 }
 impl Version {
-    pub const CURRENT: Self = Self { major: 1, minor: 6 };
+    pub const CURRENT: Self = Self { major: 1, minor: 7 };
 }
 impl Validate for Version {
     fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
@@ -28,7 +28,7 @@ impl Validate for Version {
             return Err(ViewError::new(
                 ErrorKind::IncompatibleProtocol,
                 format!(
-                    "version {}.{} is unsupported; expected 1.6",
+                    "version {}.{} is unsupported; expected 1.7",
                     self.major, self.minor
                 ),
             ));
@@ -300,7 +300,7 @@ macro_rules! expected_request {
     ($($name:ident),+) => { $(
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
-        pub struct $name { pub expected: ViewKey }
+        pub struct $name { pub expected: crate::CommandStateKey }
         impl Validate for $name { fn validate(&self, _limits: &Limits) -> Result<(), ViewError> { Ok(()) } }
     )+ }
 }

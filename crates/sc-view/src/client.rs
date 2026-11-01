@@ -1952,7 +1952,7 @@ mod tests {
             };
             let credit = client.budget.reserve(4096).unwrap();
             let reply = if index == 4 {
-                let bytes = serde_json::to_vec(&serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[],"metrics":[]}}})).unwrap();
+                let bytes = serde_json::to_vec(&serde_json::json!({"key":key(),"command_state":{"view":key(),"revision":0},"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[],"metrics":[]}}})).unwrap();
                 let len = bytes.len();
                 ViewReply::Command(ReplyHandle::new(
                     crate::response::RawCommandResponse::from_frame(
@@ -3194,7 +3194,10 @@ mod worker_tests {
                 let (b_renew, wire) = receive(&mut peer);
                 assert_eq!(wire["method"], "renew_lease");
                 assert_eq!(wire["params"]["lease"], 8);
-                while client.shared.signals[0].incarnation.load(Ordering::Acquire) != 0 {
+                // The worker publishes retirement before separately returning flight credit.
+                while client.shared.signals[0].incarnation.load(Ordering::Acquire) != 0
+                    || client.shared.internal_ordinary.load(Ordering::Acquire) != 2
+                {
                     assert!(Instant::now() < deadline);
                     std::thread::yield_now();
                 }
@@ -3242,7 +3245,7 @@ mod worker_tests {
                 respond(
                     &mut peer,
                     command.0,
-                    &serde_json::json!({"key":b.key,"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[],"metrics":[]}}}),
+                    &serde_json::json!({"key":b.key,"command_state":{"view":b.key,"revision":0},"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[],"metrics":[]}}}),
                 );
                 let ViewReply::Command(terminal) = completed(&mut client, command) else {
                     panic!("lost held engine terminal")
@@ -3520,7 +3523,7 @@ mod worker_tests {
         respond(
             &mut peer,
             command.0,
-            &serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[],"metrics":[]}}}),
+            &serde_json::json!({"key":key(),"command_state":{"view":key(),"revision":0},"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":17},"diagnostics":[],"metrics":[]}}}),
         );
         let terminal = loop {
             let mut terminal = None;
@@ -3630,7 +3633,7 @@ mod worker_tests {
         respond(
             &mut peer,
             command.0,
-            &serde_json::json!({"key":key(),"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[],"metrics":[]}}}),
+            &serde_json::json!({"key":key(),"command_state":{"view":key(),"revision":0},"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[],"metrics":[]}}}),
         );
         let deadline = Instant::now() + Duration::from_secs(2);
         let terminal = loop {

@@ -470,7 +470,7 @@ pub(crate) fn metrics_report_terminal(
             }),
         )
         .unwrap();
-    let payload = format!(r#"{{"jsonrpc":"2.0","id":"900","result":{{"key":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{report}}}}}"#).into_bytes();
+    let payload = format!(r#"{{"jsonrpc":"2.0","id":"900","result":{{"key":null,"command_state":null,"outcome":"rejected","recovery":"not_needed","readiness":"unavailable","publication":"detached","report":{report}}}}}"#).into_bytes();
     let frame = encode_frame(
         &Frame {
             kind: FrameKind::Json,

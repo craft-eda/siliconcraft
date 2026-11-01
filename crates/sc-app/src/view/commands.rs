@@ -12,8 +12,9 @@ use serde::{
     ser::{SerializeSeq, SerializeStruct},
 };
 
-// Production Success owns at most20 decimal ID bytes; SessionId serialization owns32 hex bytes.
-pub(crate) const ENCODING_SCRATCH_BYTES: usize = 20 + 32;
+// ID formatting, one serialized SessionId and the largest fixed worker authority error.
+pub(crate) const ENCODING_SCRATCH_BYTES: usize =
+    20 + 32 + crate::command_session::ACTION_STALE_MESSAGE.len();
 
 #[derive(Serialize)]
 struct Metadata<'a> {

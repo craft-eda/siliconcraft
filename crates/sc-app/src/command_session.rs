@@ -33,6 +33,8 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
+pub(crate) const ACTION_STALE_MESSAGE: &str =
+    "logical command revision differs from current Session";
 fn error(kind: ErrorKind, message: &str) -> ViewError {
     ViewError::new(kind, message)
 }
@@ -43,7 +45,14 @@ pub(crate) struct CommandTicket {
     client: ClientId,
     request: RequestId,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkKind {
+    Command,
+    Undo,
+    Redo,
+}
 struct Work {
+    kind: WorkKind,
     raw: Vec<u8>,
     _input: ViewReservation,
     output: CommandBuffer,
@@ -54,6 +63,7 @@ struct Slot {
     output: Option<Output>,
     detached: bool,
     cancellable: bool,
+    action: bool,
 }
 struct State {
     status: SessionStatus,
@@ -124,18 +134,7 @@ impl CommandSession {
             .checked_mul(limits.requests_per_client)
             .and_then(|n| usize::try_from(n).ok())
             .ok_or_else(|| error(ErrorKind::ResourceExhausted, "command slot count overflow"))?;
-        let bytes = slots
-            .checked_mul(std::mem::size_of::<Slot>())
-            .and_then(|n| {
-                n.checked_add(
-                    std::mem::size_of::<Shared>()
-                        + std::mem::size_of::<Self>()
-                        + 2 * std::mem::size_of::<usize>()
-                        + commands::ENCODING_SCRATCH_BYTES,
-                )
-            })
-            .and_then(|n| n.checked_add(crate::view::command_synchronization_bytes()?))
-            .ok_or_else(|| error(ErrorKind::ResourceExhausted, "command bookkeeping overflow"))?;
+        let bytes = fixed_delivery_bytes(slots)?;
         let credit = budget.reserve(bytes)?;
         let mut storage = Vec::new();
         storage
@@ -147,6 +146,7 @@ impl CommandSession {
             output: None,
             detached: false,
             cancellable: false,
+            action: false,
         });
         let cancel = CancelHandle::default();
         session = session.with_cancel(cancel.clone());
@@ -171,6 +171,7 @@ impl CommandSession {
                 status: SessionStatus {
                     session: identity,
                     key: observed.key,
+                    command_state: observed.command_state,
                     mode,
                     activity: SessionActivity::Idle,
                     readiness: commands::readiness(observed.readiness),
@@ -181,8 +182,8 @@ impl CommandSession {
                         registry_query: true,
                         registry_mutation: mode == SessionMode::Live,
                         cancel_command: true,
-                        undo: false,
-                        redo: false,
+                        undo: mode == SessionMode::Live && observed.command_state.is_some(),
+                        redo: mode == SessionMode::Live && observed.command_state.is_some(),
                         history: true,
                     },
                 },
@@ -250,6 +251,11 @@ struct BorrowedCommand<'a> {
     #[serde(borrow)]
     knob_overrides: &'a RawValue,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BorrowedAction {
+    expected: sc_view::CommandStateKey,
+}
 impl WriterHandle {
     pub(crate) fn observations(&self) -> Option<crate::view::telemetry::TelemetryReader> {
         self.shared.observations.clone()
@@ -264,10 +270,6 @@ impl WriterHandle {
     pub(crate) fn description(&self, id: &str) -> Result<&RawValue, ViewError> {
         self.shared.descriptions.get(id)
     }
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one atomic admission gate transfers all command owners before publishing Pending"
-    )]
     pub(crate) fn try_command(
         &self,
         client: ClientId,
@@ -276,44 +278,93 @@ impl WriterHandle {
         input: ViewReservation,
         output: CommandBuffer,
     ) -> Result<CommandTicket, ViewError> {
+        self.try_work(client, request, raw, input, output, false)
+    }
+    pub(crate) fn try_action(
+        &self,
+        client: ClientId,
+        request: RequestId,
+        raw: Vec<u8>,
+        input: ViewReservation,
+        output: CommandBuffer,
+    ) -> Result<CommandTicket, ViewError> {
+        self.try_work(client, request, raw, input, output, true)
+    }
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "one admission transfers raw input and prepaid terminal owners atomically"
+    )]
+    fn try_work(
+        &self,
+        client: ClientId,
+        request: RequestId,
+        raw: Vec<u8>,
+        input: ViewReservation,
+        output: CommandBuffer,
+        action: bool,
+    ) -> Result<CommandTicket, ViewError> {
         let sc_view::rpc::Incoming::Request(envelope) =
             sc_view::rpc::decode(&raw, request.0, &self.shared.limits)
                 .map_err(|failure| failure.error)?
         else {
             return Err(error(
                 ErrorKind::InvalidRequest,
-                "command notification unsupported",
+                "writer notifications unsupported",
             ));
         };
-        if envelope.method != "command_request" {
-            return Err(error(
-                ErrorKind::InvalidRequest,
-                "writer admission requires command_request",
-            ));
-        }
-        let command: BorrowedCommand<'_> =
-            serde_json::from_str(envelope.params.map_or("{}", RawValue::get))
-                .map_err(|_| error(ErrorKind::InvalidParams, "invalid command fields"))?;
-        if command.registry_id.is_empty()
-            || command.registry_id.len() as u64 > self.shared.limits.string_bytes.min(4096)
-        {
-            return Err(error(
-                ErrorKind::InvalidParams,
-                "registry_id exceeds its nonempty string bound",
-            ));
-        }
-        if !command.knob_overrides.get().starts_with('{') {
-            return Err(error(
-                ErrorKind::InvalidParams,
-                "knob_overrides must be an object",
-            ));
-        }
-        let _ = (command.params, command.knob_overrides);
-        let meta = self
-            .shared
-            .registry
-            .command(&command.registry_id)
-            .map(sc_api::command::ErasedCommand::meta);
+        let (kind, expected, revision, meta) = if action {
+            let kind = match envelope.method.as_ref() {
+                "undo" => WorkKind::Undo,
+                "redo" => WorkKind::Redo,
+                _ => {
+                    return Err(error(
+                        ErrorKind::InvalidRequest,
+                        "writer action requires undo or redo",
+                    ));
+                }
+            };
+            let action: BorrowedAction =
+                serde_json::from_str(envelope.params.map_or("{}", RawValue::get))
+                    .map_err(|_| error(ErrorKind::InvalidParams, "invalid action fields"))?;
+            (
+                kind,
+                action.expected.view,
+                Some(action.expected.revision),
+                None,
+            )
+        } else {
+            if envelope.method != "command_request" {
+                return Err(error(
+                    ErrorKind::InvalidRequest,
+                    "writer admission requires command_request",
+                ));
+            }
+            let command: BorrowedCommand<'_> =
+                serde_json::from_str(envelope.params.map_or("{}", RawValue::get))
+                    .map_err(|_| error(ErrorKind::InvalidParams, "invalid command fields"))?;
+            if command.registry_id.is_empty()
+                || command.registry_id.len() as u64 > self.shared.limits.string_bytes.min(4096)
+            {
+                return Err(error(
+                    ErrorKind::InvalidParams,
+                    "registry_id exceeds its nonempty string bound",
+                ));
+            }
+            if !command.knob_overrides.get().starts_with('{') {
+                return Err(error(
+                    ErrorKind::InvalidParams,
+                    "knob_overrides must be an object",
+                ));
+            }
+            let _ = (command.params, command.knob_overrides);
+            let meta = self
+                .shared
+                .registry
+                .command(&command.registry_id)
+                .map(sc_api::command::ErasedCommand::meta);
+            (WorkKind::Command, command.expected, None, meta)
+        };
         let mut state = lock(&self.shared.state);
         if state.closed {
             return Err(error(
@@ -321,11 +372,32 @@ impl WriterHandle {
                 "command owner is shutting down",
             ));
         }
-        if state.status.key != Some(command.expected) {
+        if action && state.status.mode != SessionMode::Live {
+            return Err(error(ErrorKind::ReadOnly, "session is read-only"));
+        }
+        if action && state.active.is_some() {
+            return Err(error(ErrorKind::Busy, "a command is already active"));
+        }
+        if state.status.key != Some(expected) {
             return Err(error(
                 ErrorKind::StaleView,
                 "command key does not match current Session",
             ));
+        }
+        if let Some(revision) = revision {
+            if state.status.command_state.is_none() {
+                return Err(error(
+                    ErrorKind::Unavailable,
+                    "action authority unavailable",
+                ));
+            }
+            if state
+                .status
+                .command_state
+                .is_some_and(|current| current.revision != revision)
+            {
+                return Err(error(ErrorKind::StaleCommandState, ACTION_STALE_MESSAGE));
+            }
         }
         if state.status.mode == SessionMode::CheckpointReadOnly
             && meta
@@ -360,11 +432,11 @@ impl WriterHandle {
             request,
         };
         let cancellable = meta.is_some_and(|meta| meta.cancellable);
-        drop(command);
         drop(envelope);
         state.slots[slot] = Slot {
             ticket: Some(ticket),
             work: Some(Work {
+                kind,
                 raw,
                 _input: input,
                 output,
@@ -372,6 +444,7 @@ impl WriterHandle {
             output: None,
             detached: false,
             cancellable,
+            action,
         };
         state.active = Some(slot);
         state.status.activity = SessionActivity::Busy;
@@ -419,7 +492,9 @@ impl WriterHandle {
             }
             if state.active == Some(index) && state.slots[index].work.is_none() {
                 state.slots[index].detached = true;
-                self.shared.cancel.request();
+                if !state.slots[index].action {
+                    self.shared.cancel.request();
+                }
             } else {
                 state.slots[index].work = None;
                 state.slots[index].output = None;
@@ -446,6 +521,21 @@ impl WriterHandle {
     }
 }
 
+fn fixed_delivery_bytes(slots: usize) -> Result<usize, ViewError> {
+    slots
+        .checked_mul(std::mem::size_of::<Slot>())
+        .and_then(|n| {
+            n.checked_add(
+                std::mem::size_of::<Shared>()
+                    + std::mem::size_of::<CommandSession>()
+                    + 2 * std::mem::size_of::<usize>()
+                    + commands::ENCODING_SCRATCH_BYTES,
+            )
+        })
+        .and_then(|n| n.checked_add(crate::view::command_synchronization_bytes()?))
+        .ok_or_else(|| error(ErrorKind::ResourceExhausted, "command bookkeeping overflow"))
+}
+
 fn run(shared: &Shared, session: &mut Session, options: &RunOptions) {
     'worker: loop {
         let (index, work, sequence, mode) = {
@@ -469,17 +559,25 @@ fn run(shared: &Shared, session: &mut Session, options: &RunOptions) {
             }
         };
         let Work {
+            kind,
             raw,
             _input: input_credit,
             output,
         } = work;
-        let response = execute(shared, session, options, &raw, sequence, mode);
+        let response = execute(shared, session, options, &raw, sequence, mode, kind);
         drop(raw);
         drop(input_credit);
-        let output = output.encode(response);
+        let output = match response {
+            Ok(response) => output.encode(response),
+            Err(error) => output.encode_error(&error),
+        };
         let observation = session.interactive_state();
         let mut state = lock(&shared.state);
         state.status.key = observation.key;
+        state.status.command_state = observation.command_state;
+        state.status.capabilities.undo =
+            state.status.mode == SessionMode::Live && observation.command_state.is_some();
+        state.status.capabilities.redo = state.status.capabilities.undo;
         state.status.readiness = commands::readiness(observation.readiness);
         state.status.publication = commands::publication(&observation.publication);
         state.status.activity = SessionActivity::Idle;
@@ -494,6 +592,7 @@ fn run(shared: &Shared, session: &mut Session, options: &RunOptions) {
     let observation = session.interactive_state();
     let mut state = lock(&shared.state);
     state.status.key = observation.key;
+    state.status.command_state = observation.command_state;
     state.status.readiness = commands::readiness(observation.readiness);
     state.status.publication = commands::publication(&observation.publication);
     state.status.activity = SessionActivity::Idle;
@@ -515,7 +614,11 @@ fn execute(
     raw: &[u8],
     sequence: u64,
     mode: SessionMode,
-) -> CommandResponse {
+    kind: WorkKind,
+) -> Result<CommandResponse, ViewError> {
+    if kind != WorkKind::Command {
+        return execute_action(session, raw, mode, kind);
+    }
     let mut outcome = CommandOutcome::Rejected;
     let mut recovery = CommandRecovery::NotNeeded;
     let result = (|| {
@@ -572,6 +675,7 @@ fn execute(
             Err(error) => Err(crate::view::service_diagnostic(&ViewError::new(
                 match error {
                     InteractiveAdmissionError::StaleView => ErrorKind::StaleView,
+                    InteractiveAdmissionError::StaleCommandState => ErrorKind::StaleCommandState,
                     _ => ErrorKind::ResourceExhausted,
                 },
                 "interactive command admission refused",
@@ -579,8 +683,9 @@ fn execute(
         }
     })();
     let state = session.interactive_state();
-    CommandResponse {
+    Ok(CommandResponse {
         key: state.key,
+        command_state: state.command_state,
         outcome,
         recovery,
         readiness: commands::readiness(state.readiness),
@@ -592,7 +697,102 @@ fn execute(
                 metrics: Vec::new(),
             }),
         },
+    })
+}
+fn check_action_authority(
+    current: Option<sc_view::CommandStateKey>,
+    expected: sc_view::CommandStateKey,
+) -> Result<(), ViewError> {
+    let current =
+        current.ok_or_else(|| error(ErrorKind::Unavailable, "action authority unavailable"))?;
+    if current.view != expected.view {
+        return Err(error(
+            ErrorKind::StaleView,
+            "action view differs from current Session",
+        ));
     }
+    if current.revision != expected.revision {
+        return Err(error(ErrorKind::StaleCommandState, ACTION_STALE_MESSAGE));
+    }
+    Ok(())
+}
+fn execute_action(
+    session: &mut Session,
+    raw: &[u8],
+    mode: SessionMode,
+    kind: WorkKind,
+) -> Result<CommandResponse, ViewError> {
+    // RPC admission checked these immutable outer fields; execution projects fixed strict params.
+    #[derive(Deserialize)]
+    struct ActionEnvelope {
+        params: BorrowedAction,
+    }
+    if mode != SessionMode::Live {
+        return Err(error(ErrorKind::ReadOnly, "session is read-only"));
+    }
+    let action = serde_json::from_slice::<ActionEnvelope>(raw)
+        .map_err(|_| error(ErrorKind::InvalidParams, "invalid action fields"))?
+        .params;
+    check_action_authority(session.command_state_key(), action.expected)?;
+    let result = if kind == WorkKind::Undo {
+        session.undo_interactive(action.expected)
+    } else {
+        session.redo_interactive(action.expected)
+    };
+    let (outcome, recovery, report) = match result {
+        Ok(result) => (
+            match result.disposition {
+                InteractiveDisposition::Accepted => CommandOutcome::Accepted,
+                InteractiveDisposition::Rejected => CommandOutcome::Rejected,
+            },
+            match result.recovery {
+                InteractiveRecovery::NotNeeded => CommandRecovery::NotNeeded,
+                InteractiveRecovery::Restored => CommandRecovery::Restored,
+                InteractiveRecovery::Failed => CommandRecovery::Failed,
+            },
+            CommandReport {
+                output: serde_json::Value::Null,
+                diagnostics: result.diagnostics,
+                metrics: result.metrics,
+            },
+        ),
+        Err(InteractiveAdmissionError::StaleView) => {
+            return Err(error(
+                ErrorKind::StaleView,
+                "action view differs from current Session",
+            ));
+        }
+        Err(InteractiveAdmissionError::StaleCommandState) => {
+            return Err(error(ErrorKind::StaleCommandState, ACTION_STALE_MESSAGE));
+        }
+        Err(InteractiveAdmissionError::Diagnostic(diagnostic)) => (
+            CommandOutcome::Rejected,
+            CommandRecovery::NotNeeded,
+            CommandReport {
+                output: serde_json::Value::Null,
+                diagnostics: vec![*diagnostic],
+                metrics: Vec::new(),
+            },
+        ),
+        Err(
+            InteractiveAdmissionError::HistoryCapacity | InteractiveAdmissionError::RecordCapacity,
+        ) => {
+            return Err(error(
+                ErrorKind::ResourceExhausted,
+                "action retained backing exceeds policy",
+            ));
+        }
+    };
+    let state = session.interactive_state();
+    Ok(CommandResponse {
+        key: state.key,
+        command_state: state.command_state,
+        outcome,
+        recovery,
+        readiness: commands::readiness(state.readiness),
+        publication: commands::publication(&state.publication),
+        report: CommandReportAvailability::Available { data: report },
+    })
 }
 fn wire_knob(value: serde_json::Value) -> Result<sc_api::knob::KnobValue, Diagnostic> {
     use sc_api::knob::KnobValue;
@@ -652,6 +852,7 @@ mod layout_tests {
                 &[],
                 &[],
             )
+            .with_undoable(true)
             .with_stub_help()
         }
         fn run(&self, _: &mut sc_kernel::Ctx, _: NoParams) -> Result<(), Diagnostic> {
@@ -795,7 +996,7 @@ mod layout_tests {
             &mut client,
             1,
             "hello",
-            serde_json::json!({"version":{"major":1,"minor":6}}),
+            serde_json::json!({"version":{"major":1,"minor":7}}),
         );
         assert!(receive(&mut client).get("result").is_some());
         let connected = budget.available_bytes();
@@ -809,7 +1010,7 @@ mod layout_tests {
         let busy = receive(&mut client);
         assert_eq!(busy["result"]["activity"], "busy");
         assert_eq!(busy["result"]["capabilities"]["history"], true);
-        assert_eq!(busy["result"]["capabilities"]["undo"], false);
+        assert_eq!(busy["result"]["capabilities"]["undo"], true);
         assert!(
             lock(&handle.shared.state)
                 .slots
@@ -857,6 +1058,34 @@ mod layout_tests {
         );
         assert!(std::mem::size_of::<CommandTicket>() >= 24);
         assert_eq!(slots, 64);
+        assert_eq!(fixed_delivery_bytes(slots).unwrap(), fixed);
+        let limits = sc_view::limits::Limits::default();
+        let (catalog, _) = crate::view::ViewCatalog::new(
+            &limits,
+            crate::view::ViewConfig {
+                handoff_slots: 2,
+                anchors: 2,
+                poll_interval: std::time::Duration::from_millis(1),
+            },
+            Arc::new(crate::view::SystemClock::default()),
+        )
+        .unwrap();
+        let budget = catalog.budget();
+        let hold = budget.reserve(budget.available_bytes() - fixed).unwrap();
+        let exact = budget
+            .reserve(fixed_delivery_bytes(slots).unwrap())
+            .unwrap();
+        assert_eq!(budget.available_bytes(), 0);
+        drop(exact);
+        let one = budget.reserve(1).unwrap();
+        let refused = budget
+            .reserve(fixed_delivery_bytes(slots).unwrap())
+            .err()
+            .unwrap();
+        assert_eq!(refused.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(refused.message, "view byte budget exhausted");
+        drop(one);
+        drop(hold);
     }
     #[test]
     fn writer_handle_retains_descriptors_after_worker_join_and_reports_ended() {
@@ -912,6 +1141,9 @@ mod layout_tests {
         assert_eq!(held.status().key, None);
         assert!(!held.status().capabilities.registry_query);
         assert!(!held.status().capabilities.history);
+        assert!(!held.status().capabilities.undo);
+        assert!(!held.status().capabilities.redo);
+        assert_eq!(held.status().command_state, None);
         assert!(
             held.description("db.stats")
                 .unwrap()
@@ -921,5 +1153,393 @@ mod layout_tests {
         assert_eq!(budget.available_bytes(), after_join);
         drop(held);
         assert!(budget.available_bytes() >= after_join + descriptors);
+    }
+    struct ActionStore {
+        inner: crate::store::CheckpointStore,
+        gate: Option<(
+            std::sync::mpsc::SyncSender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    }
+    impl crate::store::StepStore for ActionStore {
+        fn supports_recovery_baselines(&self) -> bool {
+            true
+        }
+        fn owns_recovery_baseline(
+            &self,
+            p: &StepPath,
+            h: sc_db::checkpoint::CheckpointHash,
+        ) -> bool {
+            self.inner.owns_recovery_baseline(p, h)
+        }
+        fn save(
+            &mut self,
+            p: &StepPath,
+            h: sc_db::checkpoint::CheckpointHash,
+            f: sc_api::fact::FactSet,
+            db: &sc_db::Db,
+        ) -> Result<(), Diagnostic> {
+            self.inner.save(p, h, f, db)
+        }
+        fn load(
+            &self,
+            p: &StepPath,
+            h: sc_db::checkpoint::CheckpointHash,
+        ) -> Result<crate::store::Loaded, Diagnostic> {
+            self.inner.load(p, h)
+        }
+        fn alias(
+            &mut self,
+            p: &StepPath,
+            h: sc_db::checkpoint::CheckpointHash,
+            i: &StepPath,
+            ih: sc_db::checkpoint::CheckpointHash,
+        ) -> Result<bool, Diagnostic> {
+            self.inner.alias(p, h, i, ih)
+        }
+        fn save_recovery_baseline(
+            &mut self,
+            p: &StepPath,
+            h: sc_db::checkpoint::CheckpointHash,
+            f: sc_api::fact::FactSet,
+            db: &sc_db::Db,
+        ) -> Result<(), Diagnostic> {
+            self.inner.save_recovery_baseline(p, h, f, db)?;
+            if let Some((entered, release)) = self.gate.take() {
+                entered.send(()).unwrap();
+                release.recv().unwrap();
+            }
+            Ok(())
+        }
+        fn discard_recovery_baseline(
+            &mut self,
+            p: &StepPath,
+            h: sc_db::checkpoint::CheckpointHash,
+        ) -> Result<(), Diagnostic> {
+            self.inner.discard_recovery_baseline(p, h)
+        }
+    }
+    struct ActionHarness {
+        owner: Option<CommandSession>,
+        server: Option<crate::view::server::ReadOnlyServer>,
+        handle: WriterHandle,
+        startup: Arc<(Mutex<bool>, Condvar)>,
+        release: std::sync::mpsc::SyncSender<()>,
+        entered: std::sync::mpsc::Receiver<()>,
+    }
+    impl Drop for ActionHarness {
+        fn drop(&mut self) {
+            *lock(&self.startup.0) = true;
+            self.startup.1.notify_all();
+            let _ = self.release.try_send(());
+            if let Some(server) = self.server.take() {
+                let _ = server.join();
+            }
+            if let Some(owner) = self.owner.take() {
+                let _ = owner.join();
+            }
+        }
+    }
+    impl ActionHarness {
+        #[allow(
+            clippy::too_many_lines,
+            reason = "one real owner fixture prepares a reversible slot and deterministic worker/store boundaries"
+        )]
+        fn new(pending: bool, block_baseline: bool, redo: bool) -> Self {
+            use sc_api::command::Registry as _;
+            let build = crate::BuildId::from_parts("0.0.0", Some("abc"), false);
+            let registry = Arc::new(
+                Registry::standard_with_extra(&build, |r| {
+                    r.add(Box::new(NeverRun(Arc::new(
+                        std::sync::atomic::AtomicUsize::new(0),
+                    ))));
+                })
+                .unwrap(),
+            );
+            let limits = sc_view::limits::Limits::default();
+            let (catalog, publisher) = crate::view::ViewCatalog::new_with_metadata(
+                &limits,
+                crate::view::ViewConfig {
+                    handoff_slots: 4,
+                    anchors: 4,
+                    poll_interval: std::time::Duration::from_millis(1),
+                },
+                Arc::new(crate::view::SystemClock::default()),
+                crate::view::metadata::FrozenMetadataPolicy::from_limits(&limits, 100_000).unwrap(),
+                None,
+            )
+            .unwrap();
+            let catalog = Arc::new(catalog);
+            let options = RunOptions {
+                from: None,
+                to: None,
+                set: Vec::new(),
+                hermetic: false,
+                python: false,
+                build: build.clone(),
+                workers: sc_worker::Workers::default(),
+            };
+            let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
+            let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+            let mut session = Session::new(Arc::clone(&registry), build.clone(), &options.workers)
+                .unwrap()
+                .with_views(publisher)
+                .unwrap();
+            session
+                .replace_store(Box::new(ActionStore {
+                    inner: crate::store::CheckpointStore::temp(&build, &options.workers).unwrap(),
+                    gate: block_baseline.then_some((entered_tx, release_rx)),
+                }))
+                .unwrap();
+            session
+                .enable_interactive(
+                    crate::session::SessionHistoryPolicy::new(8, 1_048_576).unwrap(),
+                )
+                .unwrap();
+            let step = Step {
+                path: StepPath::parse("seed").unwrap(),
+                command: "test.never".into(),
+                params: serde_json::json!({}),
+                knobs: toml::Table::new(),
+                input: None,
+                enabled: true,
+                pre: Vec::new(),
+                post: Vec::new(),
+            };
+            assert_eq!(
+                session
+                    .run_interactive(
+                        session.canonical_command_key().unwrap(),
+                        step,
+                        &options,
+                        &mut []
+                    )
+                    .unwrap()
+                    .disposition,
+                InteractiveDisposition::Accepted
+            );
+            if redo {
+                session
+                    .undo_interactive(session.command_state_key().unwrap())
+                    .unwrap();
+            }
+            let identity = session.view_session().unwrap();
+            let budget = catalog.budget();
+            let startup = Arc::new((Mutex::new(!pending), Condvar::new()));
+            let held = Arc::clone(&startup);
+            let owner = CommandSession::start_at_boundary(
+                session,
+                registry,
+                options,
+                SessionMode::Live,
+                &limits,
+                1,
+                &budget,
+                move || {
+                    let mut open = lock(&held.0);
+                    while !*open {
+                        open = held.1.wait(open).unwrap();
+                    }
+                },
+            )
+            .unwrap();
+            let handle = owner.handle();
+            let server = crate::view::server::ReadOnlyServer::with_commands(
+                catalog,
+                identity,
+                limits,
+                crate::view::server::ServerConfig {
+                    poll_interval: std::time::Duration::from_millis(1),
+                    cancel_requests: 1,
+                },
+                None,
+                Some(handle.clone()),
+            )
+            .unwrap();
+            Self {
+                owner: Some(owner),
+                server: Some(server),
+                handle,
+                startup,
+                release,
+                entered,
+            }
+        }
+        fn socket(&self) -> std::os::unix::net::UnixStream {
+            let (mut client, socket) = std::os::unix::net::UnixStream::pair().unwrap();
+            client
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            self.server.as_ref().unwrap().attach(socket).unwrap();
+            action_send(
+                &mut client,
+                1,
+                "hello",
+                serde_json::json!({"version":{"major":1,"minor":7}}),
+            );
+            assert!(action_reply(&mut client, 1).get("result").is_some());
+            client
+        }
+    }
+    fn action_send(
+        client: &mut std::os::unix::net::UnixStream,
+        id: u64,
+        method: &str,
+        params: serde_json::Value,
+    ) {
+        use std::io::Write;
+        let payload=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":id.to_string(),"method":method,"params":params})).unwrap();
+        drop(params);
+        client
+            .write_all(
+                &sc_view::frame::encode_frame(
+                    &sc_view::frame::Frame {
+                        kind: sc_view::frame::FrameKind::Json,
+                        request_id: id,
+                        payload,
+                    },
+                    &sc_view::limits::Limits::default(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    fn action_reply(client: &mut std::os::unix::net::UnixStream, id: u64) -> serde_json::Value {
+        use std::io::Read;
+        let mut header = [0; sc_view::frame::HEADER_BYTES];
+        client.read_exact(&mut header).unwrap();
+        let header =
+            sc_view::frame::FrameHeader::decode(&header, &sc_view::limits::Limits::default())
+                .unwrap();
+        assert_eq!(header.request_id, id);
+        let mut payload = vec![0; header.payload_bytes];
+        client.read_exact(&mut payload).unwrap();
+        serde_json::from_slice(&payload).unwrap()
+    }
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "bounded test scheduling deadline; wall time does not enter engine results"
+    )]
+    fn detached_pending_actions_do_not_run_or_retain_input_and_terminal_credit() {
+        for redo in [false, true] {
+            let fixture = ActionHarness::new(true, false, redo);
+            let mut socket = fixture.socket();
+            let token = fixture.handle.status().command_state.unwrap();
+            let before = fixture.handle.shared.state.lock().unwrap().next;
+            action_send(
+                &mut socket,
+                2,
+                if redo { "redo" } else { "undo" },
+                serde_json::json!({"expected":token}),
+            );
+            action_send(&mut socket, 3, "session_status", serde_json::json!({}));
+            assert_eq!(action_reply(&mut socket, 3)["result"]["activity"], "busy");
+            assert!(
+                lock(&fixture.handle.shared.state)
+                    .slots
+                    .iter()
+                    .any(|slot| slot.work.is_some())
+            );
+            socket.shutdown(std::net::Shutdown::Both).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while fixture.handle.status().activity == SessionActivity::Busy {
+                assert!(std::time::Instant::now() < deadline);
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(fixture.handle.status().command_state, Some(token));
+            assert_eq!(lock(&fixture.handle.shared.state).next, before + 1);
+            assert!(
+                lock(&fixture.handle.shared.state)
+                    .slots
+                    .iter()
+                    .all(|slot| slot.ticket.is_none()
+                        && slot.work.is_none()
+                        && slot.output.is_none())
+            );
+        }
+    }
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "bounded test scheduling deadline; wall time does not enter engine results"
+    )]
+    fn detached_running_action_finishes_and_remains_busy_until_store_acceptance() {
+        let fixture = ActionHarness::new(false, true, false);
+        let mut socket = fixture.socket();
+        let token = fixture.handle.status().command_state.unwrap();
+        action_send(
+            &mut socket,
+            2,
+            "undo",
+            serde_json::json!({"expected":token}),
+        );
+        fixture
+            .entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        action_send(
+            &mut socket,
+            3,
+            "cancel_command",
+            serde_json::json!({"request":2}),
+        );
+        assert_eq!(
+            action_reply(&mut socket, 3)["result"]["state"],
+            "not_cancellable"
+        );
+        socket.shutdown(std::net::Shutdown::Both).unwrap();
+        let mut observer = fixture.socket();
+        action_send(
+            &mut observer,
+            2,
+            "undo",
+            serde_json::json!({"expected":token}),
+        );
+        assert_eq!(action_reply(&mut observer, 2)["error"]["code"], -32007);
+        fixture.release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while fixture.handle.status().activity == SessionActivity::Busy {
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let current = fixture.handle.status().command_state.unwrap();
+        assert_eq!(current.revision, token.revision + 1);
+        assert_eq!(current.view, token.view);
+        action_send(
+            &mut observer,
+            3,
+            "redo",
+            serde_json::json!({"expected":current}),
+        );
+        assert_eq!(
+            action_reply(&mut observer, 3)["result"]["outcome"],
+            "accepted"
+        );
+    }
+    #[test]
+    fn stale_action_refuses_before_ticket_reservation_and_worker_rechecks_authority() {
+        let fixture = ActionHarness::new(true, false, false);
+        let mut socket = fixture.socket();
+        let token = fixture.handle.status().command_state.unwrap();
+        let stale = sc_view::CommandStateKey {
+            revision: token.revision - 1,
+            ..token
+        };
+        let next = lock(&fixture.handle.shared.state).next;
+        action_send(
+            &mut socket,
+            2,
+            "undo",
+            serde_json::json!({"expected":stale}),
+        );
+        let error = action_reply(&mut socket, 2);
+        assert_eq!(error["error"]["code"], -32009);
+        assert_eq!(lock(&fixture.handle.shared.state).next, next);
+        assert_eq!(fixture.handle.status().activity, SessionActivity::Idle);
+        assert_eq!(
+            check_action_authority(Some(token), stale).unwrap_err().kind,
+            ErrorKind::StaleCommandState
+        );
     }
 }
