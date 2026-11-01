@@ -37,9 +37,11 @@
 //! assumptions for the unsatisfiable core, plus two passes over the AIG and the items for the
 //! lanes. The worst case (one drop per round) is
 //! `O(n * (n + V))` besides the solver; there is no all-pairs comparison and no
-//! re-encoding. With [`StepCheck::Each`] a round encodes the step case again (linear in the
-//! cones of the live items) and makes one call with one assumption per live item, so a call
-//! does not pay `O(n)` for the hypotheses. Proofs are read off the surviving items: `O(n)`.
+//! re-encoding. With [`StepCheck::Each`] and a reset marker `first` a round builds the reduced
+//! model of `induct/step.rs` (speculative reduction, sweeping, one small solver per call; its cost is
+//! there); without a marker it encodes the step case again (linear in the cones of the live
+//! items) and makes one call with one assumption per live item. Proofs are read off the
+//! surviving items: `O(n)`.
 //!
 //! What bounds a run: [`SearchBudget::rounds`] the step rounds, [`SearchBudget::conflicts`]
 //! every solver call, and [`SearchBudget::time`] the whole run: a watchdog thread cancels the
@@ -65,6 +67,8 @@ use sc_sat::{BatSolver, Budget, Lit as SLit, Model, SatResult, SatSolver};
 use crate::sat::Cnf;
 use crate::sim::Candidate;
 use crate::{SearchBudget, SearchStop};
+
+mod step;
 
 /// The result of [`induct`].
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -113,6 +117,16 @@ pub struct RoundLog {
     pub assumed: u64,
     /// The wall time of the round in milliseconds (a measurement, not part of the result).
     pub ms: u64,
+    /// The items whose violation is the constant 0 in the reduced model: no call
+    /// ([`StepCheck::Each`] with a reset marker).
+    pub settled: u64,
+    /// The calls of the sweep of the reduced model.
+    pub sweep_calls: u64,
+    /// The nodes the sweep merged.
+    pub merges: u64,
+    /// The wall time of building and sweeping the reduced models in milliseconds (part of
+    /// `ms`; a measurement, not part of the result).
+    pub sweep_ms: u64,
 }
 
 /// How the step case looks for a counterexample to induction.
@@ -121,12 +135,14 @@ pub enum StepCheck {
     /// One call per round for a violation of any live item, under the conflict budget of the
     /// search; a call that runs out stops the search.
     Any,
-    /// One call per live item per round, each with this conflict budget and one assumption
-    /// (the item's violation at frame 1), on a solver of the round in which the items live at
-    /// the start of the round hold at frame 0 as clauses, as the signal correspondence of
-    /// `scorr` \[@mishchenko08\]. A drop takes effect in the next round's solver; a call that
-    /// runs out drops its item. Dropping only weakens the set, and the round that drops nothing
-    /// has checked every survivor against the final set.
+    /// One check per live item per round, under the items live at the start of the round at
+    /// frame 0, as the signal correspondence of `scorr` \[@mishchenko08\]. When `first` is a
+    /// reset marker the round runs on the reduced model of `induct/step.rs`: an item whose violation
+    /// the model makes the constant 0 needs no call, every other one gets a call of its own
+    /// on its cone with this conflict budget. Otherwise the calls share a solver of the round
+    /// that holds the hypotheses as clauses. A drop takes effect in the next round; a call
+    /// that runs out drops its item. Dropping only weakens the set, and the round that drops
+    /// nothing has checked every survivor against the final set.
     Each {
         /// The conflicts of one call.
         conflicts: u64,
@@ -472,7 +488,7 @@ pub fn induct_with(
         stopped: None,
         log: Vec::new(),
     };
-    match fixed_point(aig, rails, first, &candidates, &run, check, &mut out) {
+    match fixed_point(aig, rails, first, &candidates, &run, check, true, &mut out) {
         Ok((lemmas, proves)) => {
             out.lemmas = lemmas.into_iter().map(|i| candidates[i]).collect();
             out.proves = proves;
@@ -486,6 +502,11 @@ pub fn induct_with(
     clippy::too_many_lines,
     reason = "the base case, the step encoding and the loop share their tables"
 )]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "the loop's inputs; `reduce` only switches the step encoding for the tests"
+)]
 fn fixed_point(
     aig: &Aig,
     rails: &RailMap,
@@ -493,6 +514,7 @@ fn fixed_point(
     cands: &[Candidate],
     run: &Run,
     check: StepCheck,
+    reduce: bool,
     out: &mut Induction,
 ) -> Result<(Vec<usize>, Vec<u32>), SearchStop> {
     let items = items(aig, rails, first, cands);
@@ -512,6 +534,13 @@ fn fixed_point(
 
     // Step case: hypotheses at frame 0, a violation of a live item at frame 1.
     let lanes_on = !matches!(check, StepCheck::Each { lanes: false, .. });
+    if let StepCheck::Each { conflicts, .. } = check
+        && reduce
+        && let Some(cx) = step::Ctx::new(aig, &items, first)
+    {
+        reduced_rounds(&cx, run, conflicts, lanes_on, &mut alive, out)?;
+        return Ok(read_off(&items, &alive));
+    }
     // `StepCheck::Any`: one solver, the hypotheses switched by assumptions.
     let mut held = match check {
         StepCheck::Any => Some(StepEnc::new(aig, &items, &alive, false)),
@@ -624,16 +653,88 @@ fn fixed_point(
         }
     }
 
+    Ok(read_off(&items, &alive))
+}
+
+/// The step rounds of [`StepCheck::Each`] on the reduced model of [`step`]: the first round
+/// checks the step from the reset state, then every round the step with `first` at 0.
+fn reduced_rounds(
+    cx: &step::Ctx<'_>,
+    run: &Run,
+    conflicts: u64,
+    lanes_on: bool,
+    alive: &mut [bool],
+    out: &mut Induction,
+) -> Result<(), SearchStop> {
+    let (latch0, input0) = (Vec::new(), Vec::new());
+    let lanes = Lanes {
+        on: lanes_on,
+        aig: cx.aig,
+        items: cx.items,
+        latch0: &latch0,
+        input0: &input0,
+    };
+    while alive.iter().any(|&a| a) {
+        if out.rounds >= run.budget.rounds {
+            return Err(SearchStop::Rounds);
+        }
+        out.rounds += 1;
+        let round = u64::from(out.rounds);
+        let started = run.start.elapsed();
+        let mut log = RoundLog {
+            live: alive.iter().filter(|&&a| a).count() as u64,
+            ..RoundLog::default()
+        };
+        let mut result = Ok(());
+        if round == 1 {
+            result = step::run_round(
+                cx,
+                run,
+                conflicts,
+                &lanes,
+                step::Mode::Reset,
+                alive,
+                round,
+                &mut log,
+                out,
+            );
+        }
+        if result.is_ok() {
+            result = step::run_round(
+                cx,
+                run,
+                conflicts,
+                &lanes,
+                step::Mode::Step,
+                alive,
+                round,
+                &mut log,
+                out,
+            );
+        }
+        log.ms = u64::try_from(run.start.elapsed().saturating_sub(started).as_millis())
+            .unwrap_or(u64::MAX);
+        out.log.push(log);
+        result?;
+        if log.dropped == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The lemmas and proved bads of the surviving items; none when a reset marker failed.
+fn read_off(items: &[Item], alive: &[bool]) -> (Vec<usize>, Vec<u32>) {
     let pinned_fail = items
         .iter()
-        .zip(&alive)
+        .zip(alive)
         .any(|(it, &a)| it.kind == Kind::Reset && !a);
     if pinned_fail {
-        return Ok((Vec::new(), Vec::new()));
+        return (Vec::new(), Vec::new());
     }
     let lemmas = items
         .iter()
-        .zip(&alive)
+        .zip(alive)
         .filter_map(|(it, &a)| match it.kind {
             Kind::Cand(i) if a => Some(i),
             _ => None,
@@ -643,13 +744,13 @@ fn fixed_point(
     // A bad is proved when its property item survived: the items are in bad order.
     let proves = items
         .iter()
-        .zip(&alive)
+        .zip(alive)
         .filter_map(|(it, &a)| match it.kind {
             Kind::Prop(k) if a => Some(k),
             _ => None,
         })
         .collect();
-    Ok((lemmas, proves))
+    (lemmas, proves)
 }
 
 /// The step case of the items in one solver: each item at frame 0 as a hypothesis and at
@@ -1492,9 +1593,9 @@ mod tests {
         assert_eq!((&each.lemmas, &each.proves), (&any.lemmas, &any.proves));
         assert_eq!(each.lemmas, good(&d));
         assert!(is_inductive(&wit(&d.aig, &each, &RailMap::new(), d.first)));
-        // One call per live item in every round; the last round drops nothing.
+        // At most one call per live item in every round; the last round drops nothing.
         for r in &each.log {
-            assert!(r.calls >= 1 && r.calls <= r.live, "{r:?}");
+            assert!(r.calls <= r.live, "{r:?}");
         }
         assert_eq!(each.log.last().map(|r| r.dropped), Some(0));
     }
@@ -1517,10 +1618,10 @@ mod tests {
 
     #[test]
     fn each_check_drops_what_a_later_drop_breaks() {
-        // u' = w, w' = i, both 0 at reset. `u == 0` comes first and passes while `w == 0` is
-        // still assumed; `w == 0` then goes in the same round. With the lanes off, only the
-        // next round, without `w == 0`, can drop `u == 0`; a loop that ended after the round
-        // with drops would keep it.
+        // u' = w, w' = i & s, s' = 1, all 0 at reset: one step after reset u and w are 0.
+        // `u == 0` comes first and passes while `w == 0` is still assumed; `w == 0` then goes
+        // in the same round. With the lanes off, only the next round, without `w == 0`, can
+        // drop `u == 0`; a loop that ended after the round with drops would keep it.
         let mut b = Aig::builder();
         let f = b.latch("first", Init::One);
         b.set_next(f, Lit::FALSE);
@@ -1528,9 +1629,12 @@ mod tests {
         let i = b.input("i");
         let u = b.latch("u", Init::Zero);
         let w = b.latch("w", Init::Zero);
-        let (ul, wl) = (b.latch_lit(u), b.latch_lit(w));
+        let sl = b.latch("s", Init::Zero);
+        let (ul, wl, ss) = (b.latch_lit(u), b.latch_lit(w), b.latch_lit(sl));
+        b.set_next(sl, Lit::TRUE);
         b.set_next(u, wl);
-        b.set_next(w, i);
+        let nw = b.and(i, ss);
+        b.set_next(w, nw);
         b.bad("never", Lit::FALSE);
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let c = vec![Candidate::Const(ul, false), Candidate::Const(wl, false)];
@@ -1548,24 +1652,26 @@ mod tests {
 
     #[test]
     fn each_check_drops_an_item_whose_call_runs_out() {
-        // a * b == b * a on held 8-bit registers: true and inductive, but no call settles a
-        // multiplier miter in one conflict, so the items go and the rest is still inductive.
+        // a * b == b * a with `a` loaded from inputs and `b` held: true and inductive, but no
+        // call settles a multiplier miter in one conflict, so the items go and the rest is
+        // still inductive.
         const N: usize = 8;
         let mut b = Aig::builder();
         let f = b.latch("first", Init::One);
         b.set_next(f, Lit::FALSE);
         let first = b.latch_lit(f);
-        let mut reg = |name: &str| -> Vec<Lit> {
+        let mut reg = |name: &str, load: bool| -> Vec<Lit> {
             (0..N)
                 .map(|i| {
                     let id = b.latch(format!("{name}{i}"), Init::Zero);
                     let l = b.latch_lit(id);
-                    b.set_next(id, l);
+                    let next = if load { b.input(format!("d{i}")) } else { l };
+                    b.set_next(id, next);
                     l
                 })
                 .collect()
         };
-        let (x, y) = (reg("a"), reg("b"));
+        let (x, y) = (reg("a", true), reg("b", false));
         let p = multiply(&mut b, &x, &y);
         let q = multiply(&mut b, &y, &x);
         b.bad("never", Lit::FALSE);
@@ -1665,5 +1771,266 @@ mod tests {
         assert_eq!(r.paired.map(|o| o.stopped), Some(Some(SearchStop::Rounds)));
         assert_eq!(r.last.stopped, None);
         assert_eq!(r.last.proves, vec![0]);
+    }
+
+    /// [`induct_with`] with the plain encoding of the step case (the hypotheses as clauses of
+    /// one solver over the whole step model), the reference of the reduced model.
+    fn induct_plain(
+        aig: &Aig,
+        rails: &RailMap,
+        first: Lit,
+        candidates: &[Candidate],
+        check: StepCheck,
+    ) -> Induction {
+        let run = Run::new(budget());
+        let mut out = Induction {
+            lemmas: Vec::new(),
+            proves: Vec::new(),
+            rounds: 0,
+            drops: Drops::default(),
+            stopped: None,
+            log: Vec::new(),
+        };
+        match fixed_point(aig, rails, first, candidates, &run, check, false, &mut out) {
+            Ok((lemmas, proves)) => {
+                out.lemmas = lemmas.into_iter().map(|i| candidates[i]).collect();
+                out.proves = proves;
+            }
+            Err(stop) => out.stopped = Some(stop),
+        }
+        out
+    }
+
+    const UNLIMITED: StepCheck = StepCheck::Each {
+        conflicts: u64::MAX,
+        lanes: true,
+    };
+
+    #[test]
+    fn a_merge_that_fails_at_frame_1_is_dropped() {
+        // c' = 1, a' = c, b' = 0, all 0 at reset: a == b holds at reset and one step later,
+        // then a becomes 1. The reduced model merges a and b at frame 0; the check at frame 1
+        // (a' = c, free, against b' = 0) must still drop the pair.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let ids: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .map(|n| b.latch(*n, Init::Zero))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        b.set_next(ids[0], l[2]);
+        b.set_next(ids[1], Lit::FALSE);
+        b.set_next(ids[2], Lit::TRUE);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let c = vec![Candidate::Equal(l[0], l[1])];
+        let r = induct_with(&aig, &RailMap::new(), first, c, &budget(), UNLIMITED);
+        assert_eq!(r.stopped, None);
+        assert_eq!(r.lemmas, Vec::new());
+        // The reset step keeps the pair; the step with the merge drops it.
+        assert_eq!(r.log[0].sat, 1, "{:?}", r.log);
+        assert!(is_inductive(&wit(&aig, &r, &RailMap::new(), first)));
+    }
+
+    #[test]
+    fn a_guard_set_to_0_lets_its_pair_merge() {
+        // gx' = 0, g' = !g & en, i' = !i & en, all 0 at reset, g guarded by gx. With
+        // `gx == 0` merged, `gx | g == i` merges g and i, so their next states are one node and
+        // no call is needed.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let en = b.input("en");
+        let ids: Vec<_> = ["g", "gx", "i"]
+            .iter()
+            .map(|n| b.latch(*n, Init::Zero))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        let ng = b.and(!l[0], en);
+        let ni = b.and(!l[2], en);
+        b.set_next(ids[0], ng);
+        b.set_next(ids[1], Lit::FALSE);
+        b.set_next(ids[2], ni);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(l[0], l[1]);
+        let c = vec![Candidate::Const(l[1], false), Candidate::Equal(l[0], l[2])];
+        let r = induct_with(&aig, &rails, first, c.clone(), &budget(), UNLIMITED);
+        assert_eq!(r.stopped, None);
+        assert_eq!(r.lemmas, c);
+        assert_eq!(r.log.iter().map(|g| g.calls).sum::<u64>(), 0, "{:?}", r.log);
+        assert!(is_inductive(&wit(&aig, &r, &rails, first)));
+    }
+
+    /// A random design with a reset marker (or, one in eight, a `first` that is none), x rails on some latches, bads, and candidates
+    /// over latches and internal nodes (random ones and those of the simulation).
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::range_plus_one,
+        reason = "small random counts"
+    )]
+    fn random_design(seed: u64) -> (Aig, Lit, RailMap, Vec<Candidate>) {
+        let mut rng =
+            sc_kernel::Rng::new(seed, "equiv-search.induct.random", sc_kernel::TaskKey(seed));
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        let first = b.latch_lit(f);
+        let n_in = 1 + rng.below(3) as usize;
+        let n_l = 3 + rng.below(5) as usize;
+        let mut pool: Vec<Lit> = (0..n_in).map(|i| b.input(format!("i{i}"))).collect();
+        let ids: Vec<_> = (0..n_l)
+            .map(|k| {
+                let init = match rng.below(8) {
+                    0 => Init::Free,
+                    1 | 2 => Init::One,
+                    _ => Init::Zero,
+                };
+                b.latch(format!("l{k}"), init)
+            })
+            .collect();
+        let ls: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        pool.extend(&ls);
+        let pick = |rng: &mut sc_kernel::Rng, pool: &[Lit]| {
+            let l = pool[rng.below(pool.len() as u64) as usize];
+            if rng.below(2) == 0 { l } else { !l }
+        };
+        for _ in 0..4 + rng.below(10) {
+            let (x, y) = (pick(&mut rng, &pool), pick(&mut rng, &pool));
+            let g = b.and(x, y);
+            pool.push(g);
+        }
+        for &id in &ids {
+            let next = match rng.below(6) {
+                0 => Lit::FALSE,
+                1 => b.latch_lit(id),
+                _ => pick(&mut rng, &pool),
+            };
+            b.set_next(id, next);
+        }
+        // One design in eight has a `first` that is no reset marker.
+        let next_first = if rng.below(8) == 0 {
+            pick(&mut rng, &pool)
+        } else {
+            Lit::FALSE
+        };
+        b.set_next(f, next_first);
+        for k in 0..1 + rng.below(2) {
+            let bad = pick(&mut rng, &pool[n_in..]);
+            b.bad(format!("b{k}"), bad);
+        }
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        if n_l >= 4 && rng.below(2) == 0 {
+            rails.insert(ls[0], ls[n_l - 1]);
+        }
+        let mut c = candidates(&aig, &rails, 2, 8, seed);
+        for _ in 0..6 {
+            let (x, y) = (pick(&mut rng, &ls), pick(&mut rng, &pool[n_in..]));
+            if x.var() == y.var() {
+                continue;
+            }
+            c.push(match rng.below(3) {
+                0 => Candidate::Equal(x, y),
+                1 => Candidate::Inverse(x, y),
+                _ => Candidate::Const(x, rng.below(2) == 0),
+            });
+        }
+        let mut unique = std::collections::HashSet::new();
+        c.retain(|k| unique.insert(*k));
+        (aig, first, rails, c)
+    }
+
+    #[test]
+    fn the_reduced_model_reaches_the_plain_fixed_point() {
+        let (mut differ, mut kept) = (Vec::new(), 0usize);
+        for seed in 0..400 {
+            let (aig, first, rails, c) = random_design(seed);
+            let plain = induct_plain(&aig, &rails, first, &c, UNLIMITED);
+            let red = induct_with(&aig, &rails, first, c.clone(), &budget(), UNLIMITED);
+            assert_eq!((plain.stopped, red.stopped), (None, None), "seed {seed}");
+            if (&plain.lemmas, &plain.proves) != (&red.lemmas, &red.proves) {
+                differ.push(seed);
+            }
+            kept += red.lemmas.len();
+            if red.proves.len() == aig.bads().len() {
+                assert!(is_inductive(&wit(&aig, &red, &rails, first)), "seed {seed}");
+            }
+        }
+        assert_eq!(differ, Vec::<u64>::new());
+        // The designs keep lemmas, so the comparison is not between empty sets.
+        assert!(kept > 400, "{kept}");
+    }
+
+    #[test]
+    fn a_first_that_stays_set_takes_the_plain_encoding() {
+        // `first` stays 1, so no step after reset has it 0: the reduced model's argument
+        // fails. a' = a from 1, b' = i & !first from 0; `a == 1` and `a == 0` contradict each other
+        // where `first` is 0, so the plain step case keeps every candidate, also `b == 0`.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        let first = b.latch_lit(f);
+        b.set_next(f, first);
+        let i = b.input("i");
+        let a = b.latch("a", Init::One);
+        let bb = b.latch("b", Init::Zero);
+        let (al, bl) = (b.latch_lit(a), b.latch_lit(bb));
+        b.set_next(a, al);
+        let nb = b.and(i, !first);
+        b.set_next(bb, nb);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let c = vec![
+            Candidate::Const(al, true),
+            Candidate::Const(al, false),
+            Candidate::Const(bl, false),
+        ];
+        let plain = induct_plain(&aig, &RailMap::new(), first, &c, UNLIMITED);
+        let r = induct_with(
+            &aig,
+            &RailMap::new(),
+            first,
+            c.clone(),
+            &budget(),
+            UNLIMITED,
+        );
+        assert_eq!(plain.lemmas, c);
+        assert_eq!((r.lemmas, r.proves), (plain.lemmas, plain.proves));
+    }
+
+    #[test]
+    fn a_guarded_pair_does_not_merge_while_its_guard_is_open() {
+        // The x miter (g is 0 where gx is set, i is not) with p' = g and q' = i: `gx | g == i`
+        // is inductive, `p == q` is not (g != i where gx is set). Merging g and i without
+        // their guard would keep `p == q`.
+        let mut b = Aig::builder();
+        let en = b.input("en");
+        let xin = b.input("x");
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let ids: Vec<_> = ["g", "gx", "i", "p", "q"]
+            .iter()
+            .map(|n| b.latch(*n, Init::Zero))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        let ng = b.and(en, !xin);
+        b.set_next(ids[0], ng);
+        b.set_next(ids[1], xin);
+        b.set_next(ids[2], en);
+        b.set_next(ids[3], l[0]);
+        b.set_next(ids[4], l[2]);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(l[0], l[1]);
+        let gi = Candidate::Equal(l[0], l[2]);
+        let c = vec![gi, Candidate::Equal(l[3], l[4])];
+        let r = induct_with(&aig, &rails, first, c, &budget(), UNLIMITED);
+        assert_eq!(r.stopped, None);
+        assert_eq!(r.lemmas, vec![gi]);
     }
 }
