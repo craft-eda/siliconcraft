@@ -16,16 +16,16 @@
 
 use std::sync::{Arc, OnceLock};
 
-use sc_api::diag::Severity;
+use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs as _;
 use sc_bit::{BitIr, Lit, SeqInfo, SetReset};
 use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
-use sc_kernel::Env;
+use sc_kernel::{Env, Job};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::lower::check::self_check;
 use sc_synth::{
-    ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, Pass, SynthKnobs, TakeControls,
-    WordRefinement, WordSubject, lower, run_pass, take_controls,
+    ControlCounts, DontUse, LowerOpts, Lowered, MatchLib, Pass, ProofBudget, SynthKnobs,
+    TakeControls, WordRefinement, WordSubject, lower, run_pass, take_controls, take_controls_with,
 };
 
 mod common;
@@ -300,6 +300,7 @@ fn a_hold_in_either_phase_is_the_enable() {
             resets: 0,
             resets_under_enable: 0,
             bits: 4,
+            unproven: 0,
         }
     );
     for k in 0..2 {
@@ -596,6 +597,37 @@ impl Rng {
     }
 }
 
+/// The enumeration and the SAT proof agree (in [`exact`]) that the controls of register `q`
+/// taken from `ir` into `out` are exact, and both find its enable in the wrong phase.
+fn both_methods_agree(ir: &WordIr, out: &WordIr, q: ValueId) {
+    assert_eq!(exact(ir, out).unwrap(), []);
+    let op = out.value_op(q);
+    let s = shape(out, q);
+    let (Some(e), true) = (s.en, out.op_args(op) != ir.op_args(op)) else {
+        return;
+    };
+    let mut bad = out.clone();
+    let not = bad
+        .add_op(
+            bad.op_module(op),
+            OpSpec::Nary {
+                kind: OpKind::Not,
+                args: &[e],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let reset = s.reset.map(|(kind, signal, value)| Reset {
+        kind,
+        signal,
+        value,
+    });
+    bad.set_reg_controls(op, s.d, Some(value(&bad, not)), reset)
+        .unwrap();
+    assert_eq!(exact(ir, &bad).unwrap_err().code().as_str(), "SYN0114");
+}
+
 #[test]
 fn random_chains_of_holds_and_branches_keep_the_next_state() {
     // Chains of holds, constant branches and other multiplexers in random order and phase,
@@ -683,7 +715,8 @@ fn random_chains_of_holds_and_branches_keep_the_next_state() {
             d
         });
         output(&mut ir, m, "q", q);
-        let (_, c, _) = take(&ir);
+        let (out, c, _) = take(&ir);
+        both_methods_agree(&ir, &out, q);
         total.registers += c.registers;
         total.holds += c.holds;
         total.resets += c.resets;
@@ -878,7 +911,7 @@ fn the_exact_check_finds_a_swapped_priority() {
     // register and the select values where the arms differ.
     let (ir, q, e, r) = rare_reset(true);
     let (mut out, _) = take_controls(&ir).unwrap();
-    assert!(sc_synth::verify_controls(&ir, &out).is_ok());
+    assert!(exact(&ir, &out).is_ok());
     let op = out.value_op(q);
     let s = shape(&out, q);
     let (_, sig, val) = s.reset.unwrap();
@@ -893,7 +926,7 @@ fn the_exact_check_finds_a_swapped_priority() {
         }),
     )
     .unwrap();
-    let err = sc_synth::verify_controls(&ir, &out).unwrap_err();
+    let err = exact(&ir, &out).unwrap_err();
     assert_eq!(err.code().as_str(), "SYN0114");
     assert!(
         err.message.contains("register \"q[3:0]\"") && err.message.contains(&format!("{r}=1")),
@@ -926,26 +959,45 @@ fn the_exact_check_finds_a_swapped_priority() {
         }),
     )
     .unwrap();
-    assert_eq!(
-        sc_synth::verify_controls(&ir, &out)
-            .unwrap_err()
-            .code()
-            .as_str(),
-        "SYN0114"
-    );
+    assert_eq!(exact(&ir, &out).unwrap_err().code().as_str(), "SYN0114");
 }
 
-#[test]
-fn the_peeling_stops_at_sixteen_selects() {
-    // Twenty nested holds: sixteen are taken, the rest stays data.
+/// The exact check of the controls with the budget of `synth.elaborate`.
+/// The SAT proof is checked against it on every call: the same check with the proof for every
+/// register must give the same verdict and code.
+fn exact(before: &WordIr, after: &WordIr) -> Result<Vec<sc_synth::Unproven>, Diagnostic> {
+    let job = Job::default();
+    let found = sc_synth::verify_controls(before, after, ProofBudget::DEFAULT, &job);
+    let sat = ProofBudget {
+        enumerate: 0,
+        ..ProofBudget::DEFAULT
+    };
+    match (&found, sc_synth::verify_controls(before, after, sat, &job)) {
+        (Ok(a), Ok(b)) => assert_eq!(*a, b),
+        (Err(a), Err(b)) => {
+            assert_eq!(a.code(), b.code(), "{}\n{}", a.message, b.message);
+            assert_eq!(
+                a.message.split(": ").nth(1),
+                b.message.split(": ").nth(1),
+                "the register differs"
+            );
+        }
+        (a, b) => panic!("the enumeration and the proof disagree: {a:?} {b:?}"),
+    }
+    found
+}
+
+/// A register `q[1:0]` behind twenty nested holds on the selects `s0` to `s19`, more than
+/// [`sc_synth::ENUMERATE_SELECTS`]: the check proves it with SAT.
+fn twenty_holds() -> (WordIr, ValueId, ValueId, Vec<ValueId>) {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
-    let x = input(&mut ir, m, "x", 1);
+    let x = input(&mut ir, m, "x", 2);
     let sels: Vec<ValueId> = (0..20)
         .map(|i| input(&mut ir, m, &format!("s{i}"), 1))
         .collect();
-    let q = fed_reg(&mut ir, m, "q", clk, 1, None, None, |ir, q| {
+    let q = fed_reg(&mut ir, m, "q[1:0]", clk, 2, None, None, |ir, q| {
         let mut d = x;
         for s in sels.iter().rev() {
             d = mux(ir, m, *s, d, q);
@@ -953,9 +1005,196 @@ fn the_peeling_stops_at_sixteen_selects() {
         d
     });
     output(&mut ir, m, "q", q);
+    (ir, q, x, sels)
+}
+
+#[test]
+fn twenty_nested_holds_are_taken_and_proved() {
+    let (ir, q, x, sels) = twenty_holds();
+    assert!(sels.len() > sc_synth::ENUMERATE_SELECTS);
     let (out, counts, _) = take(&ir);
-    assert_eq!(counts.holds, u32::try_from(sc_synth::MAX_SELECTS).unwrap());
-    assert_eq!(out.op_kind(out.value_op(shape(&out, q).d)), OpKind::Mux);
+    assert_eq!(
+        (counts.registers, counts.holds, counts.unproven),
+        (1, 20, 0)
+    );
+    let s = shape(&out, q);
+    assert_eq!(s.d, x);
+    assert!(is_and(&out, s.en.unwrap(), &sels));
+    assert_eq!(exact(&ir, &out).unwrap(), []);
+    let t = take_controls_with(&ir, ProofBudget::DEFAULT, &Job::default()).unwrap();
+    assert!(t.notes.is_empty(), "{:#?}", t.notes);
+}
+
+#[test]
+fn the_proof_finds_a_wrong_enable_over_twenty_selects() {
+    let (ir, q, _, sels) = twenty_holds();
+    let (out, _) = take_controls(&ir).unwrap();
+    let m = out.modules()[0];
+    let op = out.value_op(q);
+    let d = shape(&out, q).d;
+    // The enable with its last term negated: it differs only where s0 to s18 are 1.
+    let plant = |args: &[ValueId], negate: bool| {
+        let mut out = out.clone();
+        let mut args = args.to_vec();
+        if negate {
+            let not = out
+                .add_op(
+                    m,
+                    OpSpec::Nary {
+                        kind: OpKind::Not,
+                        args: &[sels[19]],
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            *args.last_mut().unwrap() = value(&out, not);
+        }
+        let and = out
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::And,
+                    args: &args,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        out.set_reg_controls(op, d, Some(value(&out, and)), None)
+            .unwrap();
+        out
+    };
+    let err = exact(&ir, &plant(&sels, true)).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0114");
+    assert!(
+        err.message.contains("register \"q[1:0]\"")
+            && err.message.contains(&format!("{}=1", sels[0]))
+            && err.message.contains(&format!("{}=1", sels[18])),
+        "{}",
+        err.message
+    );
+    // The enable without its last term: it loads where the last hold keeps the register.
+    let err = exact(&ir, &plant(&sels[..19], false)).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0114");
+    assert!(
+        err.message.contains("register \"q[1:0]\""),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn the_proof_finds_a_swapped_reset_priority_over_thirteen_selects() {
+    // A reset that wins over twelve holds: the swap to a reset under the enable differs where
+    // the reset is 1 and a hold keeps the register.
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let (r, x) = (input(&mut ir, m, "r", 1), input(&mut ir, m, "x", 2));
+    let zero = konst(&mut ir, m, 2, 0);
+    let sels: Vec<ValueId> = (0..12)
+        .map(|i| input(&mut ir, m, &format!("s{i}"), 1))
+        .collect();
+    let q = fed_reg(&mut ir, m, "q[1:0]", clk, 2, None, None, |ir, q| {
+        let mut d = x;
+        for s in sels.iter().rev() {
+            d = mux(ir, m, *s, d, q);
+        }
+        mux(ir, m, r, zero, d)
+    });
+    output(&mut ir, m, "q", q);
+    let (out, counts, _) = take(&ir);
+    assert_eq!((counts.holds, counts.resets), (12, 1));
+    assert_eq!(exact(&ir, &out).unwrap(), []);
+    let op = out.value_op(q);
+    let s = shape(&out, q);
+    let (kind, signal, value) = s.reset.unwrap();
+    assert_eq!((kind, signal), (ResetKind::Sync, r));
+    let mut bad = out.clone();
+    bad.set_reg_controls(
+        op,
+        s.d,
+        s.en,
+        Some(Reset {
+            kind: ResetKind::SyncEn,
+            signal,
+            value,
+        }),
+    )
+    .unwrap();
+    let err = exact(&ir, &bad).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0114");
+    assert!(
+        err.message.contains("register \"q[1:0]\"") && err.message.contains(&format!("{r}=1")),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn the_texts_give_the_bounds_of_the_check() {
+    let b = ProofBudget::DEFAULT;
+    let info = sc_synth::CODES
+        .iter()
+        .find(|c| c.code.as_str() == "SYN0115")
+        .unwrap();
+    for want in [
+        format!("at most {} multiplexers", b.ops),
+        format!("at most {} conflicts", b.conflicts),
+        format!("more than {} selects", b.enumerate),
+    ] {
+        assert!(info.explanation.contains(&want), "{want}");
+    }
+}
+
+#[test]
+fn a_register_whose_check_does_not_finish_keeps_its_multiplexers() {
+    let (ir, q, _, _) = twenty_holds();
+    let op = ir.value_op(q);
+    for (budget, why) in [
+        (
+            ProofBudget {
+                conflicts: 0,
+                ..ProofBudget::DEFAULT
+            },
+            "its proof did not finish within 0 conflicts",
+        ),
+        (
+            ProofBudget {
+                ops: 5,
+                ..ProofBudget::DEFAULT
+            },
+            "it reads more than 5 multiplexers and control ops",
+        ),
+    ] {
+        let t = take_controls_with(&ir, budget, &Job::default()).unwrap();
+        assert_eq!(
+            t.counts,
+            ControlCounts {
+                unproven: 1,
+                ..ControlCounts::default()
+            }
+        );
+        // The register and the ops are as they were.
+        assert_eq!(t.ir.op_args(op), ir.op_args(op));
+        assert_eq!(t.ir.op_attr(op), ir.op_attr(op));
+        let m = ir.modules()[0];
+        assert_eq!(t.ir.ops_of(m), ir.ops_of(m));
+        assert_eq!(exact(&ir, &t.ir).unwrap(), []);
+        let [note] = t.notes.as_slice() else {
+            panic!("{:#?}", t.notes)
+        };
+        assert_eq!(note.code().as_str(), "SYN0115");
+        assert_eq!(note.severity(), Severity::Note);
+        assert!(
+            note.message.contains("module top: register \"q[1:0]\"")
+                && note.message.contains("over 20 selects")
+                && note.message.ends_with(why),
+            "{}",
+            note.message
+        );
+    }
 }
 
 #[test]

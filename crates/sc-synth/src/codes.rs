@@ -42,6 +42,10 @@ pub const SYN0111: Code = Code::error("SYN0111");
 pub const SYN0112: Code = Code::error("SYN0112");
 /// The controls taken from the data of a register are not exact.
 pub const SYN0114: Code = Code::error("SYN0114");
+/// A register keeps its multiplexers: the check of its controls did not finish.
+pub const SYN0115: Code = Code::note("SYN0115");
+/// The SAT model of the check of register controls is not a difference.
+pub const SYN0116: Code = Code::error("SYN0116");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -270,7 +274,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0114,
         summary: "register controls taken from the data are not exact",
-        explanation: "`take_controls` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset, and then checks every register it changed exactly: the selects of the multiplexers and of the controls are the variables, the arms (the data, the constants, the register itself) are opaque, and for every value of the selects the old data and controls and the new ones must choose the same arm. The register here chooses another arm for the select values the message names, or its controls are not built from its selects, or it has more than 16 selects. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+        explanation: "`take_controls` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset, and then checks every register it changed exactly: the selects of the multiplexers and of the controls are the variables, the arms (the data, the constants, the register itself) are opaque, and for every value of the selects the old data and controls and the new ones must choose the same arm. The check tries every value when there are at most 8 selects and proves it with the SAT solver when there are more. The register here chooses another arm for the select values the message names, or its flags are not valid, or its clock or asynchronous reset changed. A check that does not finish within its bounds is not this code but the note `SYN0115`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0115,
+        summary: "a register keeps its multiplexers: the check of its controls did not finish",
+        explanation: "`take_controls` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset only when its exact check (see `SYN0114`) finishes. The check of one register is bounded: at most 10000 multiplexers on its selects and ops of its controls and, for more than 8 selects, at most 10000 conflicts of the SAT proof. The register here reached a bound, so it keeps its operands as they were and its multiplexers stay in the data; the result is exact either way, and the flops of this register get no enable or synchronous reset from the pass. The message names the module, the register, the number of selects and the bound. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0116,
+        summary: "the SAT model of the check of register controls is not a difference",
+        explanation: "The exact check of the controls that `take_controls` took (see `SYN0114`) proves a register with more than 8 selects with the SAT solver, and turns a model of the solver back into select values that it walks through the register before and after. Here the walk chooses the same arm on both sides, so the clauses of the check do not describe the register as the walk reads it. The fault is in the check, not in the design or in the pass; the Word IR is left as it was. The message names the module and the register. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,

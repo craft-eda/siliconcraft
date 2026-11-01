@@ -65,7 +65,7 @@ impl Command<Ctx> for ElaborateCmd {
             "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
             Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
             Five knobs give slang the options that synthesis flows rely on. Three are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`), `frontend.allow_use_before_declare` (`RTL0412`) and `frontend.default_timescale` (`RTL0413`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`.\n\n\
-            After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `synth.self_check` on, which is the default, every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changed is also checked exactly over the values of its at most 16 one-bit selects (`SYN0114`); the metrics `synth.elaborate.controls.*` count what it did.\n\n\
+            After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `synth.self_check` on, which is the default, every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changes is also checked exactly over every value of its one-bit selects: by trying each value for at most 8 selects, by a SAT proof for more (`SYN0114` for a difference, `SYN0116` for a model of the proof that is not one). The check of one register reads at most 10000 multiplexers and control ops and the proof uses at most 10000 conflicts; a register whose check does not finish within that keeps its multiplexers as data (note `SYN0115`). The metrics `synth.elaborate.controls.*` count what it did.\n\n\
             On success the design holds the Word IR (`word`) and a frozen copy of it (`word.golden`), both set in one step. Only this command writes the copy. Running the command again replaces both.\n\n\
             Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang worker (`SC_WORKERS`).",
         )
@@ -90,7 +90,7 @@ params = { top = ["mac4"] }
             ).with_worker(),
         ]})
         .with_see_also(&["rtl.read", "lib.load"])
-        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0413", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0413", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
@@ -197,6 +197,7 @@ fn finish(
         ("holds", pass.counts.holds),
         ("resets", pass.counts.resets),
         ("resets_under_enable", pass.counts.resets_under_enable),
+        ("unproven", pass.counts.unproven),
     ] {
         ctx.env.events.metric(
             None,
@@ -204,6 +205,7 @@ fn finish(
             f64::from(v),
         );
     }
+    diags.append(&mut pass.notes);
     let ir = subject.ir;
     let modules = ir.modules();
     let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();
@@ -287,6 +289,19 @@ mod tests {
         slang::Elaborated {
             exchange: ex.finish(&[1]),
             diags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_help_gives_the_bounds_of_the_controls_check() {
+        let b = sc_synth::ProofBudget::DEFAULT;
+        let text = ElaborateCmd.meta().description;
+        for want in [
+            format!("at most {} selects", b.enumerate),
+            format!("at most {} multiplexers", b.ops),
+            format!("at most {} conflicts", b.conflicts),
+        ] {
+            assert!(text.contains(&want), "{want}");
         }
     }
 
