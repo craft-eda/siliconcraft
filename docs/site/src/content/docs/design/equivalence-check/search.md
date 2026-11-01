@@ -47,7 +47,7 @@ The rule. Both sides drop backslash quotes and split the trailing integer indice
 
 `RegPairStats` counts `paired`, `unmatched_gold`, `unmatched_impl`, `ambiguous_*` and the unreadable names; the counts add up (`readable gold = paired + ambiguous_gold + unmatched_gold`, likewise for flops).
 
-`seed_candidates` is the set that `induct` starts from: the exact name pairs, then the register pairs, then the simulation candidates, without duplicates, in that order. The caller of the netlist run passes it to `induct`.
+`seed_candidates` is the set that `induct` starts from: the exact name pairs, then the register pairs, then the simulation candidates, without duplicates, in that order. The hook exists; nothing calls `seed_candidates` or `induct` in production yet. The netlist run (N3) will pass the set to `induct`.
 
 Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops_are_named_after_their_nets`): the netlist has 1951 flops (1668 `dfrtp`, 10 `dfstp`, 273 `edfxtp`), all with an anonymous instance name (`_23823_`) and a named Q net. All 1951 Q nets are well formed (1920 indexed bits, 31 scalars) and all are distinct, so none is ambiguous; none ends in `_reg`, so on this netlist the pairs come from the net names (the `_reg` form is kept for netlists whose flops carry the register name). No flop is read through an inverted output (no `Q_N` pin is connected). These counts are read from the netlist text; the encoding of the whole netlist is refused today (`EQV0320`, 119 nodes in a combinational loop), so the model-side naming has not run on it, and the gold register mapping of ibex does not exist yet, so the number of pairs is not measured. The test skips with that message and asserts the counts once the encoding passes.
 

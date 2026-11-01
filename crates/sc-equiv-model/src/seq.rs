@@ -1809,3 +1809,99 @@ fn loop_diag(
         ),
     )
 }
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    use crate::ir::{Conn, DeclName, Inst, Node, Port, Reg, RegName, Sig};
+
+    fn sig(width: u32, name: Option<&str>) -> Sig {
+        Sig {
+            width,
+            name: name.map(|n| DeclName::parse(n).unwrap_or_else(|e| panic!("{e}"))),
+        }
+    }
+
+    /// A top module with one flop cell instance whose output `s` feeds `nets` named one-bit
+    /// signals, each through a concatenation node (a net that copies the pin).
+    fn model(nets: &[&str]) -> Model {
+        let name = DeclName::parse("IQ").unwrap_or_else(|e| panic!("{e}"));
+        let cell = Module {
+            name: "flop".to_owned(),
+            ports: vec![Port {
+                name: DeclName::parse("Q").unwrap_or_else(|e| panic!("{e}")),
+                dir: Dir::Out,
+                sig: SigId(0),
+            }],
+            sigs: vec![sig(1, Some("Q")), sig(1, None)],
+            nodes: Vec::new(),
+            regs: vec![Reg {
+                name: RegName(vec![name]),
+                clk: SigId(1),
+                edge: Edge::Pos,
+                d: SigId(1),
+                en: None,
+                sync_rst: None,
+                async_rst: None,
+                init: None,
+                q: SigId(0),
+            }],
+            latches: Vec::new(),
+            clock_gates: Vec::new(),
+            insts: Vec::new(),
+        };
+        let mut sigs = vec![sig(1, None)];
+        let mut nodes = Vec::new();
+        for n in nets {
+            sigs.push(sig(1, Some(n)));
+            nodes.push(Node {
+                op: Op::Concat,
+                args: vec![SigId(0)],
+                out: SigId(u32::try_from(sigs.len() - 1).unwrap_or(0)),
+            });
+        }
+        let top = Module {
+            name: "top".to_owned(),
+            ports: Vec::new(),
+            sigs,
+            nodes,
+            regs: Vec::new(),
+            latches: Vec::new(),
+            clock_gates: Vec::new(),
+            insts: vec![Inst {
+                name: "f".to_owned(),
+                target: InstTarget::Module(ModuleId(1)),
+                conns: vec![Conn {
+                    port: "Q".to_owned(),
+                    dir: Dir::Out,
+                    sig: SigId(0),
+                }],
+            }],
+        };
+        Model {
+            modules: vec![top, cell],
+            top: ModuleId(0),
+        }
+    }
+
+    fn names(nets: &[&str]) -> Vec<Option<(String, bool)>> {
+        let m = model(nets);
+        let flat = flatten(&m).unwrap_or_else(|_| panic!("flatten"));
+        flop_net_names(&m, &flat)
+    }
+
+    #[test]
+    fn one_net_names_the_flop() {
+        assert_eq!(names(&["a"]), vec![Some(("a".to_owned(), false))]);
+    }
+
+    #[test]
+    fn two_nets_at_the_same_distance_give_no_name() {
+        assert_eq!(names(&["a", "b"]), vec![None]);
+    }
+
+    #[test]
+    fn two_nets_of_one_name_give_that_name() {
+        assert_eq!(names(&["a", "a"]), vec![Some(("a".to_owned(), false))]);
+    }
+}
