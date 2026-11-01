@@ -19,6 +19,7 @@ Layer 6 native workstation shell, local checkpoint and persistent live sessions,
 - Console TextEdit clears editor undo snapshots each paint, pre-admits its named IME text/state owners, and removes its owned Context/id state before refund. Preserve active input composition.
 - Shared docking, themes and native menu integration belong to sc-craft-adapter.
 - Geometry and viewport transforms belong to sc-render.
+- Retain one charged journal History page or error and one exact display/lease/request guard. Next borrows its cursor only for a temporary request, retaining the incumbent page while pending. Hidden History adds no periodic polling. Display/lease replacement, expiry and disconnect invalidate it. show_rows and width-derived escaped Metrics excerpts bound actual egui input; full labels stay only in the charged page.
 - Retain one charged net page. Net overlays borrow it; endpoint selection releases it and keeps only the selected endpoint's source geometry.
 - One selection value drives canvas, hierarchy and properties.
 - No fake engine commands or implied live connection. Samples are labelled.

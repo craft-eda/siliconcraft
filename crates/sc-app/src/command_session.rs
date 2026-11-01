@@ -183,7 +183,7 @@ impl CommandSession {
                         cancel_command: true,
                         undo: false,
                         redo: false,
-                        history: false,
+                        history: true,
                     },
                 },
                 slots: storage,
@@ -795,7 +795,7 @@ mod layout_tests {
             &mut client,
             1,
             "hello",
-            serde_json::json!({"version":{"major":1,"minor":5}}),
+            serde_json::json!({"version":{"major":1,"minor":6}}),
         );
         assert!(receive(&mut client).get("result").is_some());
         let connected = budget.available_bytes();
@@ -806,7 +806,10 @@ mod layout_tests {
             serde_json::json!({"expected":key,"registry_id":"test.never","params":{},"knob_overrides":{}}),
         );
         send(&mut client, 3, "session_status", serde_json::json!({}));
-        assert_eq!(receive(&mut client)["result"]["activity"], "busy");
+        let busy = receive(&mut client);
+        assert_eq!(busy["result"]["activity"], "busy");
+        assert_eq!(busy["result"]["capabilities"]["history"], true);
+        assert_eq!(busy["result"]["capabilities"]["undo"], false);
         assert!(
             lock(&handle.shared.state)
                 .slots
@@ -908,6 +911,7 @@ mod layout_tests {
         assert_eq!(held.status().publication, PublicationStatus::Ended);
         assert_eq!(held.status().key, None);
         assert!(!held.status().capabilities.registry_query);
+        assert!(!held.status().capabilities.history);
         assert!(
             held.description("db.stats")
                 .unwrap()

@@ -59,6 +59,7 @@ pub enum ViewReply {
     Search(ReplyHandle<QueryResult<Vec<SelectionObject>>>),
     Net(ReplyHandle<QueryResult<NetPage>>),
     Timing(ReplyHandle<QueryResult<crate::timing::TimingView>>),
+    History(ReplyHandle<QueryResult<Vec<crate::response::HistoryEntry>>>),
     Unit(ReplyHandle<()>),
     Cancelled(ReplyHandle<bool>),
     Command(ReplyHandle<RawCommandResponse>),
@@ -79,6 +80,7 @@ impl ViewReply {
             Self::Hierarchy(v) | Self::Search(v) => Some(v.key),
             Self::Net(v) => Some(v.key),
             Self::Timing(v) => Some(v.key),
+            Self::History(v) => Some(v.key),
             Self::Command(v) => v.key,
             Self::Status(v) => v.key,
             Self::Unit(_)
@@ -98,6 +100,7 @@ impl ViewReply {
             Self::Hierarchy(v) | Self::Search(v) => v.stamp(),
             Self::Net(v) => v.stamp(),
             Self::Timing(v) => v.stamp(),
+            Self::History(v) => v.stamp(),
             Self::Unit(v) => v.stamp(),
             Self::Cancelled(v) => v.stamp(),
             Self::Command(v) => v.stamp(),
@@ -964,6 +967,28 @@ impl Client {
                     request: request.0,
                 }
             && reply.key() == Some(display.key)
+            && !self
+                .pending
+                .get(&request)
+                .is_some_and(|p| p.cancelled.load(Ordering::Acquire))
+    }
+    /// Validate a charged failure against the exact displayed authority.
+    #[must_use]
+    pub fn accept_error(
+        &self,
+        display: &DisplayRequest,
+        request: RequestId,
+        error: &ClientError,
+    ) -> bool {
+        !self.closed
+            && self.view_is_valid(display)
+            && error.stamp()
+                == Stamp {
+                    connection: self.connection,
+                    generation: display.generation,
+                    request: request.0,
+                }
+            && error.key.is_none_or(|key| key == display.key)
             && !self
                 .pending
                 .get(&request)
@@ -1996,6 +2021,88 @@ mod tests {
                 request: id.0,
             },
         ))
+    }
+    #[test]
+    fn history_failures_require_exact_display_and_request_authority() {
+        let (mut client, _) = fixture(Limits::default());
+        let display = begin(&mut client, lease(key()));
+        let id = client
+            .submit(&Request::HistoryQuery(crate::request::HistoryQuery {
+                lease: display.lease,
+                key: display.key,
+                limit: 1,
+                cursor: None,
+            }))
+            .unwrap();
+        let stamp = Stamp {
+            connection: client.connection,
+            generation: display.generation,
+            request: id.0,
+        };
+        let error = |stamp, key| {
+            ReplyHandle::new(
+                ViewError::new(ErrorKind::Unavailable, "history metadata was not captured")
+                    .with_key(key),
+                client.budget.reserve(4096).unwrap(),
+                stamp,
+            )
+        };
+        let accepted = error(stamp, display.key);
+        assert!(client.accept_error(&display, id, &accepted));
+        for changed in [
+            Stamp {
+                connection: stamp.connection + 1,
+                ..stamp
+            },
+            Stamp {
+                generation: stamp.generation + 1,
+                ..stamp
+            },
+            Stamp {
+                request: stamp.request + 1,
+                ..stamp
+            },
+        ] {
+            assert!(!client.accept_error(&display, id, &error(changed, display.key)));
+        }
+        assert!(!client.accept_error(&display, RequestId(id.0 + 1), &accepted));
+        assert!(!client.accept_error(
+            &display,
+            id,
+            &error(
+                stamp,
+                ViewKey {
+                    revision: 99,
+                    ..display.key
+                }
+            )
+        ));
+        let (mut second, _) = fixture(Limits::default());
+        second.connection = next_connection(&CONNECTIONS).unwrap();
+        let second_display = begin(&mut second, lease(key()));
+        assert_ne!(second_display.connection, display.connection);
+        assert_eq!(second_display.key, display.key);
+        let reused = second
+            .submit(&Request::HistoryQuery(crate::request::HistoryQuery {
+                lease: second_display.lease,
+                key: second_display.key,
+                limit: 1,
+                cursor: None,
+            }))
+            .unwrap();
+        assert_eq!(reused, id);
+        assert!(!second.accept_error(&second_display, reused, &accepted));
+        client.cancel(id);
+        assert!(!client.accept_error(&display, id, &accepted));
+        let replacement = Lease {
+            lease: crate::LeaseId(2),
+            ..lease(key())
+        };
+        fixture_install(&mut client, 0, replacement.clone());
+        let replacement = begin(&mut client, replacement);
+        assert_eq!(replacement.key, display.key);
+        assert_ne!(replacement.lease, display.lease);
+        assert!(!client.accept_error(&replacement, id, &accepted));
     }
     #[test]
     fn delayed_a_b_a_never_revalidates_first_a() {

@@ -18,8 +18,9 @@ is empty. File > Open checkpoint and Cmd/Ctrl+O open a checkpoint path; Open
 sample separately chooses the illustrative layout and reports. Connected
 inspection has actual geometry, properties, paged hierarchy, name search and
 bounded net endpoint inspection with logical connections.
-Timing and Metrics panels and routed geometry remain unavailable in
-that mode. The connected Console runs discovered registry lines, help and commands,
+Connected timing and routed geometry remain unavailable in
+that mode. Final command Metrics and current-publication journal History read
+bounded metadata from their retained source owners. The connected Console runs discovered registry lines, help and commands,
 including the final canonical metrics in its latest raw command report.
 The canvas document title names the displayed checkpoint, sample or
 empty state through the shared panel-content interface.
@@ -247,8 +248,50 @@ Available terminal reports include the completed operation's canonical metric
 rows, including rejected outcomes. Their returned key describes actual Session
 authority, not a claim that every row measured accepted geometry. An unavailable
 report is explicit and distinct from an empty metrics array. Live metric
-observations, history, undo/redo, knob controls,
+observations, whole-command undo/redo, knob controls,
 full generated CLI examples, remote sessions and connected timing remain unavailable.
+
+### Current-publication journal history
+
+The connected History panel displays the exact publication's journal metadata:
+source epoch, commit label and Applied or Redo tail state. Checkpoint mode is
+explicitly read-only; live mode identifies the displayed publication. Empty
+captured history, unavailable capture, loading, stale inspection and undisplayed
+continuation pages have distinct text. The journal supplies transaction rows;
+whole-command undo/redo remains unavailable.
+
+One Session state retains one charged page or one charged error, one pending
+request and fixed authority fields. It requests the first page when the panel
+needs it and does not add a periodic poll. Next borrows the retained cursor
+for a temporary caller-owned request. The incumbent page stays visible while
+that request is pending, then its correlated reply replaces it. Completed
+client-cache ownership is released even for stale History successes. Exact
+connection, display generation, full key, LeaseId and request identity guard
+installation. Display replacement, same-key lease replacement, expiry and
+disconnect invalidate the page. Pausing keeps the displayed lease's history.
+Connection replacement clears every History request identity, including retired
+IDs. History page submission, installation and painting do not promote geometry
+or change selection, fitting or Console state. Typed lease-expiry errors use the
+existing inspection-expiry path.
+
+Fixed-height `ScrollArea::show_rows` visits only visible rows. Width and a
+monospace glyph advance determine the scalar budget before text enters egui.
+History reuses the Metrics escaping/excerpt/input helpers. Controls and bidi
+characters are escaped; ellipsis marks display elision. The full source label
+stays unchanged only in the charged page. There is no full-label measurement,
+hidden full-text tooltip, accessibility copy or second label bank. Paging
+omission and shortened visible text are different states. Toolkit frame/font
+caches remain outside this named-owner certificate
+[@egui-observation-galley-cache; @egui-observation-font-pass].
+
+A controlled two-commit publication with undo returns `first/1/Applied`, then
+`second/2/Redo tail` through limit-one server/client paging. Separate leased
+query fixtures preserve different captured journals under the same full key.
+Headless toolkit tests exercise literal rows, both modes, empty/unavailable
+states and 4096-byte escaped labels in both themes at ordinary and narrow
+widths. Linux parser/owner measurements are recorded in
+[view transport](/design/tools-and-ui/view-transport/). These fixtures do not
+establish native screenshot acceptance.
 
 ### Final command metrics
 

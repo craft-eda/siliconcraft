@@ -283,6 +283,29 @@ fn two_clients_with_the_same_key_retain_different_exact_step_histories() {
             panic!("metadata absent")
         };
         assert_eq!((history.len(), history.applied()), (expected, expected));
+        let page = sc_app::view::history::query(
+            &catalog,
+            &sc_view::request::HistoryQuery {
+                lease: lease.id,
+                key: lease.key,
+                limit: 2,
+                cursor: None,
+            },
+            &Limits::default(),
+            &sc_kernel::Job::new(None),
+        )
+        .unwrap();
+        let want = if index == 0 {
+            vec![sc_view::response::HistoryEntry {
+                label: "grow".into(),
+                epoch: 1,
+                applied: true,
+            }]
+        } else {
+            vec![]
+        };
+        assert_eq!(page.data, want);
+        assert!(!page.truncated && page.next.is_none());
         if index == 0 {
             let entry = history.entry(0).unwrap();
             assert_eq!(

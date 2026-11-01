@@ -89,7 +89,7 @@ pub(super) enum Expectation {
         analysis: Option<crate::timing::AnalysisId>,
         report: crate::timing::ReportKind,
     },
-    HistoryQuery(ViewKey),
+    HistoryQuery(PageExpected),
     CommandRequest(ViewKey),
     Undo(ViewKey),
     Redo(ViewKey),
@@ -152,7 +152,10 @@ impl Expectation {
                 analysis: q.query.analysis(),
                 report: q.query.kind(),
             },
-            Request::HistoryQuery(q) => Self::HistoryQuery(q.key),
+            Request::HistoryQuery(q) => Self::HistoryQuery(PageExpected {
+                key: q.key,
+                limit: q.limit,
+            }),
             Request::CommandRequest(q) => Self::CommandRequest(q.expected),
             Request::Undo(q) => Self::Undo(q.expected),
             Request::Redo(q) => Self::Redo(q.expected),
@@ -171,14 +174,13 @@ impl Expectation {
             | Self::CancelCommand => None,
             Self::RenewLease(key)
             | Self::ReleaseLease(key)
-            | Self::HistoryQuery(key)
             | Self::CommandRequest(key)
             | Self::Undo(key)
             | Self::Redo(key)
             | Self::TimingQuery { key, .. } => Some(*key),
             Self::TileQuery(q) => Some(q.key),
             Self::PropertiesQuery(q) => Some(q.key),
-            Self::HierarchyQuery(q) | Self::SearchQuery(q) => Some(q.key),
+            Self::HierarchyQuery(q) | Self::SearchQuery(q) | Self::HistoryQuery(q) => Some(q.key),
             Self::NetQuery(q) => Some(q.key),
         }
     }
@@ -688,8 +690,25 @@ impl ResponseDecoder {
                 }
                 ViewReply::Timing(ReplyHandle::new(v, credit, stamp))
             }
-            Expectation::HistoryQuery(_) => {
-                return Err(invalid("unavailable method returned success"));
+            Expectation::HistoryQuery(q) => {
+                let v = typed!(QueryResult<Vec<crate::response::HistoryEntry>>);
+                check_key(q.key, &v)?;
+                check_count(v.data.len(), q.limit, &self.limits)?;
+                check_cursor(v.next.as_ref(), &self.limits)?;
+                if v.truncated != v.next.is_some()
+                    || v.next.is_some() && v.data.len() != q.limit as usize
+                {
+                    return Err(invalid("history pagination is inconsistent"));
+                }
+                let mut redo = false;
+                for row in &v.data {
+                    check_string(&row.label, &self.limits)?;
+                    if redo && row.applied {
+                        return Err(invalid("history applied rows must form a prefix"));
+                    }
+                    redo |= !row.applied;
+                }
+                ViewReply::History(ReplyHandle::new(v, credit, stamp))
             }
         };
         self.expected.remove(&id);
@@ -1303,6 +1322,75 @@ mod raw_owner_tests {
         eprintln!(
             "raw command fixed owner={} bytes",
             crate::cache::encoded_owner_bytes::<RawCommandResponse>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod history_owner_tests {
+    use super::*;
+    #[test]
+    fn history_credit_lasts_through_last_owner_and_refuses_one_byte_short() {
+        let limits = Limits::default();
+        let key = ViewKey {
+            session: crate::SessionId([7; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let request = Request::HistoryQuery(crate::request::HistoryQuery {
+            lease: crate::LeaseId(1),
+            key,
+            limit: 1,
+            cursor: None,
+        });
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc":"2.0","id":"2","result":{"key":key,
+            "data":[{"label":"é\n\u{202e}","epoch":0,"applied":false}],
+            "next":null,"truncated":false}
+        }))
+        .unwrap();
+        let allowance = payload.len() as u64 * 16 + 4096;
+        let wire = crate::frame::encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 2,
+                payload: payload.clone(),
+            },
+            &limits,
+        )
+        .unwrap();
+        let small = Budget::new(allowance - 1);
+        let mut decoder = ResponseDecoder::with_budget(limits.clone(), Arc::clone(&small));
+        decoder.expect(RequestId(2), &request).unwrap();
+        let error = decoder.feed(&wire).unwrap_err();
+        assert_eq!(
+            (error.kind, error.message.as_str()),
+            (ErrorKind::ResourceExhausted, "client cache_bytes exhausted")
+        );
+        assert_eq!(small.used(), 0);
+        let budget = Budget::new(allowance);
+        for _ in 0..3 {
+            let mut decoder = ResponseDecoder::with_budget(limits.clone(), Arc::clone(&budget));
+            decoder.expect(RequestId(2), &request).unwrap();
+            let (_, reply) = decoder.feed(&wire).unwrap().pop().unwrap();
+            let ViewReply::History(page) = reply.unwrap() else {
+                panic!("history family")
+            };
+            assert_eq!(page.data[0].label, "é\n\u{202e}");
+            let held = page.clone();
+            drop(page);
+            drop(decoder);
+            assert_eq!(budget.used(), allowance, "history clone lost its credit");
+            assert!(!held.data[0].applied);
+            drop(held);
+            assert_eq!(budget.used(), 0);
+        }
+        eprintln!(
+            "history client P={} admitted={allowance} fixed_owner={}",
+            payload.len(),
+            crate::cache::encoded_owner_bytes::<QueryResult<Vec<crate::response::HistoryEntry>>>()
         );
     }
 }

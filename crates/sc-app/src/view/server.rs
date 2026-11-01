@@ -150,6 +150,7 @@ enum Query {
     Search(request::SearchQuery),
     Net(request::NetQuery),
     Timing(request::TimingQuery),
+    History(request::HistoryQuery),
 }
 impl Query {
     fn lease(&self) -> Option<(LeaseId, ViewKey)> {
@@ -161,6 +162,7 @@ impl Query {
             Self::Search(q) => (q.lease, q.key),
             Self::Net(q) => (q.lease, q.key),
             Self::Timing(q) => (q.lease, q.key),
+            Self::History(q) => (q.lease, q.key),
         })
     }
 }
@@ -822,7 +824,9 @@ fn accepted_lease(s: &Shared, client: &Client, c: &mut Connection) -> Result<Lea
     Ok(lease)
 }
 fn readonly_status(session: SessionId, key: Option<ViewKey>) -> response::SessionStatus {
-    response::SessionStatus::query_only(session, key)
+    let mut status = response::SessionStatus::query_only(session, key);
+    status.capabilities.history = true;
+    status
 }
 
 fn registry_list(
@@ -1085,11 +1089,13 @@ fn dispatch(
                     )
                 });
             }
-            "history_query" | "subscribe" => {
+            "subscribe" => {
                 return Err(error(ErrorKind::Unavailable, "method is unavailable"));
             }
             "tile_query" | "properties_query" | "hierarchy_query" | "search_query"
-            | "net_query" | "timing_query" | "observations_query" => return Ok(false),
+            | "net_query" | "timing_query" | "observations_query" | "history_query" => {
+                return Ok(false);
+            }
             _ => return Err(error(ErrorKind::MethodNotFound, "unknown method")),
         }
         Ok(true)
@@ -1106,6 +1112,7 @@ fn dispatch(
             "hierarchy_query" => Query::Hierarchy(params(request, s)?),
             "search_query" => Query::Search(params(request, s)?),
             "timing_query" => Query::Timing(params(request, s)?),
+            "history_query" => Query::History(params(request, s)?),
             "observations_query" => Query::Observations(params(request, s)?),
             _ => Query::Net(params(request, s)?),
         })
@@ -1244,6 +1251,10 @@ fn run_query(s: &Shared, task: &Task, job: &Job) {
         }
         Query::Timing(q) => {
             let data = super::timing::query(&s.catalog, q, s.timing, &s.limits, job)?;
+            encode_query(s, task, job, &*data)
+        }
+        Query::History(q) => {
+            let data = super::history::query(&s.catalog, q, &s.limits, job)?;
             encode_query(s, task, job, &*data)
         }
         Query::Tile(q) => {

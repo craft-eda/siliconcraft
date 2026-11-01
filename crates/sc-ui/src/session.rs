@@ -329,6 +329,7 @@ mod tests {
         assert!(command.get_current_dir().is_none());
     }
 }
+mod history;
 mod live;
 #[cfg(test)]
 mod live_tests;
@@ -807,6 +808,7 @@ pub(crate) mod test_support {
 pub struct Session {
     console: crate::console::Attachment,
     pub(crate) events: crate::events::Attachment,
+    pub(crate) history: history::History,
     managed: Managed,
     client: Option<Client>,
     limits: Limits,
@@ -910,6 +912,7 @@ impl Session {
         Ok(Self {
             console: crate::console::Attachment::Initializing,
             events: crate::events::Attachment::Initializing,
+            history: history::History::default(),
             managed,
             client: None,
             limits: policy.limits.clone(),
@@ -956,6 +959,7 @@ impl Session {
         while let Some(event) = self.managed.poll() {
             match event {
                 ManagedEvent::Started(client, target) => {
+                    self.history_connection_changed();
                     self.client = Some(*client);
                     self.target = Some(target);
                 }
@@ -977,10 +981,7 @@ impl Session {
                     request,
                     reply: Err(error),
                 } => {
-                    if self.route_observations(request, Err(error.clone())) {
-                        continue;
-                    }
-                    if self.route_console(request, Err(error.clone())) {
+                    if self.route_consumers(request, Err(error.clone())) {
                         continue;
                     }
                     if self.handle_refresh_error(request, &error) {
@@ -1014,9 +1015,7 @@ impl Session {
                     request,
                     reply: Ok(reply),
                 } => {
-                    if !self.route_observations(request, Ok(reply.clone()))
-                        && !self.route_console(request, Ok(reply.clone()))
-                    {
+                    if !self.route_consumers(request, Ok(reply.clone())) {
                         self.apply(request, reply);
                     }
                 }
@@ -1049,6 +1048,15 @@ impl Session {
         {
             console.poll(client, displayed);
         }
+    }
+    fn route_consumers(
+        &mut self,
+        request: RequestId,
+        reply: Result<ViewReply, sc_view::client::ClientError>,
+    ) -> bool {
+        self.route_observations(request, reply.clone())
+            || self.route_history(request, reply.clone())
+            || self.route_console(request, reply)
     }
     fn route_console(
         &mut self,
@@ -1135,6 +1143,7 @@ impl Session {
         }
     }
     fn fail(&mut self, message: String) {
+        self.clear_history();
         self.events.disconnected();
         if let crate::console::Attachment::Ready(console) = &mut self.console {
             console.connection_ended();
@@ -1171,6 +1180,7 @@ impl Session {
                 return;
             }
             self.acquiring = None;
+            self.clear_history();
             if let Some(client) = self.client.as_mut() {
                 self.display = Some(client.begin_view((**lease).clone()));
                 self.lease = Some((**lease).clone());

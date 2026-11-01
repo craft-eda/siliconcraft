@@ -193,7 +193,7 @@ fn attach(run: &std::path::Path) -> (UnixStream, Value) {
         &mut socket,
         1,
         "hello",
-        json!({"version":{"major":1,"minor":5}}),
+        json!({"version":{"major":1,"minor":6}}),
     );
     let hello = reply(&mut socket, 1);
     assert_eq!(hello["result"]["status"]["readiness"], "ready");

@@ -167,6 +167,15 @@ pub struct ObjectSummary {
     pub name: String,
 }
 
+/// One transaction in the exact leased publication's current-step journal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryEntry {
+    pub label: String,
+    pub epoch: u64,
+    pub applied: bool,
+}
+
 /// Why a table object cannot be assigned one path from the top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

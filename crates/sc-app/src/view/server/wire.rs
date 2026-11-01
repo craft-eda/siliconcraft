@@ -737,3 +737,127 @@ mod property_output_tests {
         server.join().unwrap();
     }
 }
+
+#[cfg(test)]
+mod history_output_tests {
+    use super::*;
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "complete production output admission and client decoding share one fixture"
+    )]
+    fn complete_history_output_refuses_one_byte_short_and_round_trips() {
+        use crate::view::{SystemClock, ViewCatalog, ViewConfig};
+        use sc_view::{
+            LeaseId, RequestId, SessionId, ViewKey,
+            client::{ResponseDecoder, ViewReply},
+            request::{Cursor, HistoryQuery, Request},
+            response::{HistoryEntry, QueryResult},
+        };
+        use std::time::Duration;
+        let limits = Limits::default();
+        let (catalog, _publisher) = ViewCatalog::new(
+            &limits,
+            ViewConfig {
+                handoff_slots: 2,
+                anchors: 4,
+                poll_interval: Duration::from_millis(1),
+            },
+            Arc::new(SystemClock::default()),
+        )
+        .unwrap();
+        let server = super::super::ReadOnlyServer::new(
+            Arc::new(catalog),
+            SessionId([3; 16]),
+            limits.clone(),
+            super::super::ServerConfig {
+                poll_interval: Duration::from_millis(1),
+                cancel_requests: 1,
+            },
+        )
+        .unwrap();
+        let shared = &server.shared;
+        let target = Context {
+            budget: output::Budget::new(shared).unwrap(),
+            control: false,
+            deadline: None,
+        };
+        let key = ViewKey {
+            session: SessionId([3; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let page = QueryResult {
+            key,
+            data: vec![HistoryEntry {
+                label: format!("{}abcd", "\n\u{202e}é".repeat(682)),
+                epoch: 0,
+                applied: false,
+            }],
+            truncated: true,
+            next: Some(Cursor("j".repeat(129))),
+        };
+        assert_eq!(page.data[0].label.len(), 4096);
+        let encoded = success(shared, &target, 2, &page, None).unwrap();
+        let total = encoded.bytes.len();
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder
+            .expect(
+                RequestId(2),
+                &Request::HistoryQuery(HistoryQuery {
+                    lease: LeaseId(1),
+                    key,
+                    limit: 1,
+                    cursor: None,
+                }),
+            )
+            .unwrap();
+        let ViewReply::History(reply) = decoder
+            .feed(&encoded.bytes)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .1
+            .unwrap()
+        else {
+            panic!("history family")
+        };
+        assert_eq!(*reply, page);
+        drop(encoded);
+        let available = shared.catalog.budget().available_bytes();
+        let normal = usize::try_from(limits.output_bytes_per_client).unwrap()
+            - output::control_bytes(&limits, 1).unwrap();
+        let held = target
+            .budget
+            .claim(shared, normal - total + 1, false)
+            .unwrap();
+        let before = shared.catalog.budget().available_bytes();
+        let error = success(shared, &target, 2, &page, None)
+            .err()
+            .expect("one byte short must refuse");
+        assert_eq!(
+            (error.kind, error.message.as_str()),
+            (
+                ErrorKind::ResourceExhausted,
+                "per-client output byte limit reached"
+            )
+        );
+        assert_eq!(shared.catalog.budget().available_bytes(), before);
+        drop(held);
+        assert_eq!(shared.catalog.budget().available_bytes(), available);
+        let held = target.budget.claim(shared, normal - total, false).unwrap();
+        let exact = success(shared, &target, 2, &page, None).unwrap();
+        assert_eq!(exact.bytes.len(), total);
+        drop(exact);
+        drop(held);
+        assert_eq!(shared.catalog.budget().available_bytes(), available);
+        eprintln!(
+            "history complete frame={total} JSON={}",
+            total - HEADER_BYTES
+        );
+        drop(target);
+        server.join().unwrap();
+    }
+}

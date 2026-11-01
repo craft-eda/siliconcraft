@@ -21,7 +21,7 @@ Controlled socket tests fill a stream until writes would block, check exact cred
 
 ## Discovery ownership
 
-Discovery schema 1 is a JSON object with exactly `schema`, `protocol`, `session`, `socket` and `pid`. Application protocol is `{"major":1,"minor":5}`; fixed framing remains 1.0. Session is the protocol's 32 lowercase hexadecimal identity. Socket is exactly the relative string `session.sock`. PID explains a session to a person and supplies no liveness or ownership authority. Reads stop at 4,097 bytes and reject records above the 4,096-byte cap. Unknown fields, versions and socket paths fail explicitly.
+Discovery schema 1 is a JSON object with exactly `schema`, `protocol`, `session`, `socket` and `pid`. Application protocol is `{"major":1,"minor":6}`; fixed framing remains 1.0. Session is the protocol's 32 lowercase hexadecimal identity. Socket is exactly the relative string `session.sock`. PID explains a session to a person and supplies no liveness or ownership authority. Reads stop at 4,097 bytes and reject records above the 4,096-byte cap. Unknown fields, versions and socket paths fail explicitly.
 
 ## Session observations
 
@@ -163,3 +163,25 @@ The default process transport runs `ssh <host> <remote-command>` with one comple
 A custom transport is an argv vector with an executable and exactly one whole argument `{run}`. One optional whole `{host}` argument expands to the validated host. Embedded, repeated and unknown placeholders are errors. Custom argv runs directly through `Command`, with no local shell interpolation. Host names accept ASCII letters, digits and `._-@:%[]`, cannot be empty or start with `-`, and cannot contain whitespace. Paths must be nonempty and contain no NUL. Child stdin and stdout carry protocol bytes; stderr is inherited. The process handle closes stdin before waiting; drop closes, terminates and reaps the child.
 
 The tests use actual checkpoint files, framed socket requests, deterministic replacement fixtures and injected local processes. They verify real source identity, read-only errors, permissions, lock conflicts, session mismatch, stale state, symlinks, restart, cleanup and literal argv. These local fixtures do not establish second-host SSH acceptance.
+
+## Journal reply ownership
+
+The History decoder expects the request's fixed full key and limit. It rejects
+wrong families, keys, excessive rows, oversized labels/cursors, inconsistent
+continuation and an applied row after a redo-tail row within the page. It
+retains no cross-page validation tree. Each decoded page uses the existing
+typed-response admission, `16P + 4096` bytes for complete JSON payload P.
+A charged immutable handle keeps that credit through cache removal and the
+actual last caller-held clone.
+
+Linux x86-64 fixtures measure a 40-byte row and 104-byte fixed query page.
+Two maximum legal 4096-byte escaped Unicode labels produce P=9810,
+161056 admitted bytes, 24610 measured peak bytes and 8456 bytes of page/vector/
+label backing. A 1024-row empty-label page produces P=39090, 629536 admitted
+bytes, 102882 measured peak bytes and 41064 bytes of value backing. Both
+isolated parser windows free all measured allocations. These values describe
+requested layouts and the named typed/parser owners, not allocator overhead,
+toolkit caches or process RSS. Existing serde parsing and response ownership
+remain sufficient [@serde-json-observation-decoder]. Exact and one-byte-short
+server output and client admission fixtures exercise the complete encoded
+History family; a retained clone preserves credit across the first drop.

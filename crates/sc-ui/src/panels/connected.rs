@@ -1,5 +1,6 @@
 //! Local inspection in the incumbent native panels.
 mod console;
+mod history;
 pub(crate) mod metrics;
 pub(crate) mod observations;
 use crate::{inspection::Browse, session::Session};
@@ -52,8 +53,7 @@ pub(super) fn body(
             });
         }
         Panel::History => {
-            ui.label(format!("Opened {}", session.checkpoint.display()));
-            ui.weak("Checkpoint inspection is read-only.");
+            history::body(ui, session);
         }
         Panel::Console => {
             console::body(ui, session);

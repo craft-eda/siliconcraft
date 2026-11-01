@@ -133,13 +133,87 @@ fn connect(server: &ReadOnlyServer) -> UnixStream {
     a
 }
 fn hello(s: &mut UnixStream) {
-    send(s, 1, "hello", &json!({"version":{"major":1,"minor":5}}));
+    send(
+        s,
+        1,
+        "hello",
+        &json!({"version":sc_view::request::Version::CURRENT}),
+    );
     let v = reply(s, 1);
     assert_eq!(
         v["result"]["status"]["session"],
         "03030303030303030303030303030303"
     );
-    assert_eq!(v["result"]["version"], json!({"major":1,"minor":5}));
+    assert_eq!(
+        v["result"]["version"],
+        json!(sc_view::request::Version::CURRENT)
+    );
+    assert_eq!(v["result"]["status"]["capabilities"]["history"], true);
+    assert_eq!(v["result"]["status"]["capabilities"]["undo"], false);
+    assert_eq!(v["result"]["status"]["capabilities"]["redo"], false);
+}
+
+#[test]
+fn history_query_pages_exact_leased_journal() {
+    use sc_app::view::metadata::FrozenMetadataPolicy;
+    let limits = Limits::default();
+    let mut db = Db::new();
+    db.configure_view_accounting(100_000);
+    let mut tx = db.begin();
+    tx.add_module("a");
+    assert_eq!(tx.commit("first").epoch.0, 1);
+    let mut tx = db.begin();
+    tx.add_module("b");
+    assert_eq!(tx.commit("second").epoch.0, 2);
+    db.undo().unwrap();
+    let (catalog, mut publisher) = ViewCatalog::new_with_metadata(
+        &limits,
+        ViewConfig {
+            handoff_slots: 2,
+            anchors: 4,
+            poll_interval: Duration::from_millis(1),
+        },
+        Arc::new(SystemClock::default()),
+        FrozenMetadataPolicy::from_limits(&limits, 100_000).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        publisher.try_publish_metadata(&db, SessionId([3; 16]), 1, PublicationKind::Accepted),
+        PublishOutcome::Queued
+    );
+    catalog.synchronize();
+    let server = ReadOnlyServer::new(
+        Arc::new(catalog),
+        SessionId([3; 16]),
+        limits,
+        ServerConfig {
+            poll_interval: Duration::from_millis(1),
+            cancel_requests: 1,
+        },
+    )
+    .unwrap();
+    let mut s = connect(&server);
+    hello(&mut s);
+    send(&mut s, 2, "acquire_latest", &json!({}));
+    let lease = reply(&mut s, 2)["result"].clone();
+    let mut query = json!({"lease":lease["lease"],"key":lease["key"],"limit":1,"cursor":null});
+    send(&mut s, 3, "history_query", &query);
+    let first = reply(&mut s, 3);
+    assert_eq!(
+        first["result"]["data"],
+        json!([{"label":"first","epoch":1,"applied":true}]),
+        "{first}"
+    );
+    assert_eq!(first["result"]["truncated"], true);
+    assert_eq!(first["result"]["next"].as_str().unwrap().len(), 129);
+    query["cursor"] = first["result"]["next"].clone();
+    send(&mut s, 4, "history_query", &query);
+    let second = reply(&mut s, 4);
+    assert_eq!(
+        second["result"],
+        json!({"key":lease["key"],"data":[{"label":"second","epoch":2,"applied":false}],"next":null,"truncated":false})
+    );
 }
 #[test]
 fn protocol_14_is_rejected_and_timing_requires_owned_lease() {
@@ -155,13 +229,13 @@ fn protocol_14_is_rejected_and_timing_requires_owned_lease() {
         &reply(&mut s, 1),
         "incompatible_protocol",
         -32001,
-        "version 1.4 is unsupported; expected 1.5",
+        "version 1.4 is unsupported; expected 1.6",
     );
     send(
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":5}}),
+        &json!({"version":{"major":1,"minor":6}}),
     );
     let hello = reply(&mut s, 2);
     let key = hello["result"]["status"]["key"].clone();
@@ -214,7 +288,7 @@ fn readonly_stream_enforces_envelope_and_recovers_at_trustworthy_boundaries() {
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":5}}),
+        &json!({"version":{"major":1,"minor":6}}),
     );
     assert!(reply(&mut s, 2)["result"].is_object());
     s.write_all(&bytes(
@@ -473,7 +547,7 @@ fn readonly_stream_notifications_and_bad_headers_close_without_execution() {
     let (server, _cat, _publisher) = setup(Limits::default());
     for wire in [bytes(0,br#"{"jsonrpc":"2.0","method":"acquire_latest","params":{}}"#),b"WRONG HEADER OF 24 BYTES!".to_vec(),bytes(1,br#"{"jsonrpc":"2.0","id":"1","method":"hello","params":{"version":{"major":2,"minor":0}}}"#)] {
         let mut s=connect(&server);s.write_all(&wire).unwrap();
-        if wire.starts_with(b"SCVW")&&wire[16]==1 {error(&reply(&mut s,1),"incompatible_protocol",-32001,"version");}else {let mut byte=[0];assert_eq!(s.read(&mut byte).unwrap(),0);}
+        if wire.starts_with(b"SCVW")&&wire[16]==1 {error(&reply(&mut s,1),"incompatible_protocol",-32001,"version");}else {let mut byte=[0];let closed=s.read(&mut byte);assert!(matches!(&closed,Ok(0))||matches!(&closed,Err(error) if error.kind()==std::io::ErrorKind::ConnectionReset),"unexpected closed stream result: {closed:?}");}
     }
     let mut s = connect(&server);
     hello(&mut s);
@@ -511,7 +585,7 @@ fn readonly_stream_rejects_foreign_session_and_supports_unpublished_startup() {
         &mut s,
         1,
         "hello",
-        &json!({"version":{"major":1,"minor":5}}),
+        &json!({"version":{"major":1,"minor":6}}),
     );
     assert!(reply(&mut s, 1)["result"]["status"]["key"].is_null());
     let mut db = Db::new();

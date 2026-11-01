@@ -6,6 +6,43 @@ The view protocol uses JSON-RPC 2.0 request and response objects [@json-rpc-2] o
 
 `sc-view` provides wire types, validation, borrowed envelope parsing, frame headers, canonical tile encoding and an asynchronous local checkpoint client. `sc-app::view::server` serves real catalog queries over caller-supplied Unix streams. The application and CLI provide checkpoint bootstrap and owner-checked discovery; the wire crate provides local and SSH process transports. The native workstation uses the local client for checkpoint geometry, properties, hierarchy, search and bounded net inspection. Serialization uses the existing `serde` and `serde_json` dependencies. A borrowed raw envelope and fixed method dispatch cover this service without a separate RPC framework or protocol crate. Reconsider a maintained RPC framework if it supplies equally bounded parsing, admission and binary tile correlation with less code.
 
+## Current-publication journal queries
+
+`history_query` returns `QueryResult<Vec<HistoryEntry>>`. Each closed row requires
+`label: String`, `epoch: u64` and `applied: bool`; missing, null, mistyped and
+unknown fields fail. Labels, including empty or duplicate labels and Unicode,
+are source values. Epoch zero is valid and an epoch is not a freshness test.
+Rows keep frozen commit order, with an applied prefix and a redo tail. Captured
+empty metadata returns an empty array, false truncation and null continuation.
+`NotCaptured` returns typed `Unavailable` with
+`history metadata was not captured`; no mutable journal fallback is used.
+
+The request retains its exact lease, full key, limit and optional cursor.
+A continuation has exactly 129 ASCII bytes: tag `j`, session32, design16,
+generation8, epoch16, revision16, lease16, limit8 and next ordinal16. Numeric
+fields use fixed-width lowercase hexadecimal. A present ordinal is nonzero,
+below the frozen row count and a multiple of the requested limit. Wrong
+bindings, noncanonical hex and row boundaries fail with `InvalidParams`.
+The lease and key are validated before projection. A cursor is a binding and
+grants no ownership. A page returns at most the limit, with a full page when
+another page remains; `truncated == next.is_some()`. A required cursor that
+cannot fit the string limit gives `ResourceExhausted`.
+
+`capabilities.history` advertises this read-only interface in active query-only
+and Session services, including Busy. Capture availability is determined by
+the leased query. Ended Session owners keep their explicit false flag. Undo
+and redo capability flags remain false. Journal rows are transaction metadata;
+they supply neither whole-command records nor historical geometry handles.
+
+Projection visits only the bounded requested range before reserving fixed page
+and row layouts, exact vector capacity, copied label backing and the cursor.
+Row, label and cursor work checks use the existing query Job. The reservation
+survives serialization, whose separate admission counts the complete JSON-RPC
+envelope and frame. Existing captured metadata, serde types and query owners
+suffice; a separate journal engine, cache or dependency would duplicate these
+owners. Reconsider this representation if the public row schema or ownership
+contract changes.
+
 ## Frame and identity
 
 The custom version 1 frame has a 24-byte header: `SCVW`, major and minor `u16` values, a kind byte, a zero flags byte, two zero reserved bytes, payload length `u32`, and request ID `u64`. Integers use little-endian byte order. Kind 1 carries JSON and kind 2 carries a tile. There is no compression. A nonzero request ID appears in JSON as its matching canonical decimal string. ID zero carries either a notification without an ID or an uncorrelated error with `id:null`. Successful responses require a nonzero ID. This is narrower than JSON-RPC's allowed request ID types. Null error IDs follow JSON-RPC section 5 when a request ID cannot be detected [@json-rpc-2].
@@ -16,11 +53,11 @@ The frame payload has a hard 8 MiB limit. Resolved configuration can set lower f
 
 ## Local stream server
 
-JSON protocol 1.5 requires a timing capability, resolved limits and a fixed Session status in Hello, a final metrics array in every available command report, and required ObjectGeometry on every PropertyPage. Peers with another JSON version, including 1.4, fail explicitly with IncompatibleProtocol. The independent frame and binary tile encodings remain version 1.0.
+JSON protocol 1.6 requires a timing capability, resolved limits and a fixed Session status in Hello, a final metrics array in every available command report, required ObjectGeometry on every PropertyPage and a closed journal-history success family. Peers with another JSON version, including 1.5, fail explicitly with IncompatibleProtocol. The independent frame and binary tile encodings remain version 1.0.
 
-Each connection starts with `hello` and explicit protocol version 1.5. Requests require `jsonrpc:"2.0"`, a method string, an increasing nonzero canonical decimal-string ID matching the header, and object parameters when present. Unknown or duplicate envelope fields are invalid. These restrictions, omission of positional parameters, and rejection of batches are the application profile. JSON-RPC defines notification silence; this service closes client notifications without executing them or replying. Error objects carry the numeric code, bounded message and typed `ViewError` data, preserving its kind, session, key and retry details. An invalid ID gives an uncorrelated `InvalidRequest`; detectable IDs remain correlated. A complete trustworthy frame with malformed JSON or a bad request does not consume the next frame. Unknown framing, unsupported client binary frames, truncated EOF and invalid advertised lengths close that connection.
+Each connection starts with `hello` and explicit protocol version 1.6. Requests require `jsonrpc:"2.0"`, a method string, an increasing nonzero canonical decimal-string ID matching the header, and object parameters when present. Unknown or duplicate envelope fields are invalid. These restrictions, omission of positional parameters, and rejection of batches are the application profile. JSON-RPC defines notification silence; this service closes client notifications without executing them or replying. Error objects carry the numeric code, bounded message and typed `ViewError` data, preserving its kind, session, key and retry details. An invalid ID gives an uncorrelated `InvalidRequest`; detectable IDs remain correlated. A complete trustworthy frame with malformed JSON or a bad request does not consume the next frame. Unknown framing, unsupported client binary frames, truncated EOF and invalid advertised lengths close that connection.
 
-The server dispatches geometry, instance properties, hierarchy, search and joined-net inspection through their catalog query APIs. Tiles produce a JSON `QueryResult<TileMetadata>` followed by the canonical binary tile in one admitted output item, with matching request ID, full key and tile ID. An optional serialized Session owner executes `command_request`; explicit no-writer constructors return `ReadOnly`. Checkpoint mode permits registered Query commands and refuses Mutation commands before output access. Whole-command undo and redo return `ReadOnly` in checkpoint mode, `Busy` during live execution and otherwise `Unavailable`. Frozen history and subscription return `Unavailable`; an unknown method returns `MethodNotFound`.
+The server dispatches geometry, instance properties, hierarchy, search and joined-net inspection through their catalog query APIs. Tiles produce a JSON `QueryResult<TileMetadata>` followed by the canonical binary tile in one admitted output item, with matching request ID, full key and tile ID. An optional serialized Session owner executes `command_request`; explicit no-writer constructors return `ReadOnly`. Checkpoint mode permits registered Query commands and refuses Mutation commands before output access. Whole-command undo and redo return `ReadOnly` in checkpoint mode, `Busy` during live execution and otherwise `Unavailable`. History queries use the ordinary leased query worker and return captured journal rows. Subscription returns `Unavailable`; an unknown method returns `MethodNotFound`.
 
 The caller generates an independent session with `fresh_session` before publishing and supplies that identity to the server. It uses the locked `getrandom` 0.4.3 OS source, released 17 June 2026, with MIT or Apache-2.0 licensing [@getrandom-043] [@getrandom-project]. The maintained crate already occurs in the dependency graph and provides failure reporting without a time or process-ID fallback. Reconsider it if target support, maintenance or the license policy changes. Startup permits an unpublished catalog and reports `key:null`. Each newly acquired or exposed key must match the server session; a foreign session is released and reported as `StaleView` without exposing its key.
 
@@ -70,7 +107,7 @@ After a successful input acquire and `start_step`, Session publishes `InputReset
 
 Session and checkpoint publications freeze complete lightweight current-step journal metadata: labels, commit epochs, applied count and redo tail. The explicit supported publication bounds are H=`page_server_max` entries, B=`string_bytes` UTF-8 bytes per label and checked L=H*B bytes across all labels. Startup reports these values. Resolved defaults give H=1024, B=4096 and L=4,194,304. These are complete-history publication bounds, not an engine journal or undo limit. An oversized history is refused without truncation, capture or engine changes. Exactly `anchors` buffers are reserved at startup, each with one entry vector and one byte pool, without per-label strings or journal-group clones. On the producer, length checks scan at most H labels and copying uses at most L bytes in existing capacities. The buffer moves with its candidate and exact retained view. Only the worker clears and returns it after the view's uniqueness gate, and destroys its backing at shutdown. Pool, slot, anchor and byte-credit refusal can be retried for the eligible current state without a command or identity change.
 
-Frozen metadata belongs to the exact publication and lease. An unchanged pass-through step can retain the same full `ViewKey` while `start_step` clears its current-step journal. Two clients can therefore hold identical keys with different correct frozen histories. Reading one lease never consults another publication or mutable database history. The in-process representation exposes borrowed metadata; metadata-free low-level publications report `NotCaptured`, distinct from a captured empty history. Wire history remains `Unavailable`. [Persistent checked sessions](/design/tools-and-ui/persistent-sessions/) own accepted replay and command recovery. Live GUI swaps remain unavailable.
+Frozen metadata belongs to the exact publication and lease. An unchanged pass-through step can retain the same full `ViewKey` while `start_step` clears its current-step journal. Two clients can therefore hold identical keys with different correct frozen histories. Reading one lease never consults another publication or mutable database history. The in-process representation exposes borrowed metadata; metadata-free low-level publications report `NotCaptured`, distinct from a captured empty history. The wire query reads this exact captured journal. [Persistent checked sessions](/design/tools-and-ui/persistent-sessions/) own accepted replay and command recovery. Whole-command undo/redo remains unavailable.
 
 Query allocations reserve credit from the same byte counter as publication before allocating. A reservation stays with its result until that result is destroyed. Each instance property request resolves its lease and complete key through the catalog and uses that catalog's budget. A request that has acquired a view may finish after its lease expires; a subsequent request must resolve a live lease again. Instance property pages carry typed values in a stable order; a continuation cursor binds the complete view key, lease, object and page limit. Unplaced instances have no location or orientation property. Library cell and module masters use separate identity namespaces. A missing master or library gives an unavailable error, and a deleted or invalid instance gives an invalid-parameters error.
 
