@@ -5,8 +5,8 @@
 //! sections that only the Si2 5.8 parser grammar reads. A file that declares VERSION 5.7 is
 //! read with the 5.8 rules and checked against them without the additions that the 5.8 What's
 //! New lists. A context is the enclosing statement or section; a context such as `PINS PORT`
-//! names the clauses of a statement. Rows for sections the reader skips as a whole (`VIAS`,
-//! `SPECIALNETS`, ...) document what is inside them.
+//! names the clauses of a statement. Rows for sections the reader skips as a whole (`STYLES`,
+//! `FILLS`, ...) document what is inside them.
 //!
 //! The inventory in `data/def-inventory.tsv` lists the constructs of the references with their
 //! version and page; `tests/keywords.rs` checks it against this table both ways.
@@ -25,19 +25,17 @@ pub use crate::lefdef::Version;
 /// (`DEF0004`).
 pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", ""; "VERSION", "DIVIDERCHAR", "BUSBITCHARS", "DESIGN", "UNITS", "DIEAREA",
-        "ROW", "TRACKS", "COMPONENTS", "PINS", "NETS", "BLOCKAGES", "REGIONS", "GROUPS");
+        "ROW", "TRACKS", "COMPONENTS", "PINS", "NETS", "BLOCKAGES", "REGIONS", "GROUPS", "VIAS",
+        "SPECIALNETS", "GCELLGRID");
     Ignored("top", "the technology name is not used"; "TECHNOLOGY");
     Ignored("top", "history text is lost"; "HISTORY");
     Ignored("top", "custom properties are lost"; "PROPERTYDEFINITIONS");
-    Ignored("top", "the global routing grid is lost"; "GCELLGRID");
-    Ignored("top", "via definitions are lost"; "VIAS");
     Ignored("top", "styles are lost"; "STYLES");
     Ignored("top", "non-default routing rules are lost"; "NONDEFAULTRULES");
     Ignored("top", "component mask shifts are lost"; "COMPONENTMASKSHIFT");
     Ignored("top", "pin properties are lost"; "PINPROPERTIES");
     Ignored("top", "slots are lost"; "SLOTS");
     Ignored("top", "fill shapes are lost"; "FILLS");
-    Ignored("top", "special nets are lost; routes are not read from DEF"; "SPECIALNETS");
     Ignored("top", "scan chains are lost"; "SCANCHAINS");
     Ignored("top", "vendor extensions are lost"; "BEGINEXT");
     Ignored("top", "names are always case sensitive"; "NAMESCASESENSITIVE");
@@ -52,7 +50,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("TRACKS", ""; "X", "Y", "DO", "STEP", "LAYER");
     Ignored("TRACKS", "track mask assignments are lost"; "MASK", "SAMEMASK");
     Ignored("TRACKS", "track data is lost"; "PROPERTY", "WIDTH", "NDR");
-    Ignored("GCELLGRID", "the global routing grid is lost"; "X", "Y", "DO", "STEP");
+    Supported("GCELLGRID", ""; "X", "Y", "DO", "STEP");
     Supported("COMPONENTS", ""; "PLACED", "FIXED", "UNPLACED", "COVER");
     Ignored("COMPONENTS", "component data is lost"; "EEQMASTER", "SOURCE", "WEIGHT", "PHYSICAL",
         "PINPROPERTY", "PROPERTY");
@@ -80,20 +78,29 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("NETS", "net data is lost"; "SHIELDNET", "VPIN", "SUBNET", "XTALK", "NONDEFAULTRULE",
         "SOURCE", "FIXEDBUMP", "FREQUENCY", "ORIGINAL", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
         "SYNTHESIZED");
-    Ignored("NETS", "routes are not read from DEF"; "COVER", "FIXED", "ROUTED", "NOSHIELD");
+    Supported("NETS", "regular wiring"; "COVER", "FIXED", "ROUTED", "NOSHIELD");
     Error("NETS", "must-join nets are not supported"; "MUSTJOIN");
     Error("NETS", "a wildcard connection is not supported"; "(* pin)");
     Ignored("NETS PATTERN", "the net routing pattern is lost"; "BALANCED", "STEINER", "TRUNK",
         "WIREDLOGIC");
-    Ignored("NETS wiring", "routes are not read from DEF"; "NEW", "TAPER", "TAPERRULE", "STYLE", "MASK", "RECT", "VIRTUAL", "WIDTH", "SHIELD", "PROPERTY");
-    Ignored("SPECIALNETS", "special nets are lost; routes are not read from DEF"; "VOLTAGE",
+    Supported("NETS wiring", ""; "NEW", "RECT", "VIRTUAL", "WIDTH");
+    Error("NETS wiring", "multi-patterning masks are not supported"; "MASK");
+    Error("NETS wiring", "non-Manhattan wire styles are not supported"; "STYLE");
+    Ignored("NETS wiring", "the taper rule is lost"; "TAPER", "TAPERRULE");
+    Ignored("NETS wiring", "the shield mark of the wiring is lost"; "SHIELD");
+    Ignored("NETS wiring", "route properties are lost"; "PROPERTY");
+    Supported("SPECIALNETS", "special wiring"; "COVER", "FIXED", "ROUTED");
+    Error("SPECIALNETS", "shield wiring is not supported"; "SHIELD");
+    Ignored("SPECIALNETS", "special net data is lost; the connections are not read"; "VOLTAGE",
         "SOURCE", "FIXEDBUMP", "ORIGINAL", "USE", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
-        "SYNTHESIZED", "COVER", "FIXED", "ROUTED", "SHIELD");
-    Ignored("SPECIALNETS wiring", "routes are not read from DEF"; "NEW", "SHAPE", "MASK", "POLYGON",
-        "RECT", "VIA", "STYLE", "DO", "BY", "STEP", "PROPERTY");
-    Ignored("SPECIALNETS SHAPE", "routes are not read from DEF"; "RING", "PADRING", "BLOCKRING",
-        "STRIPE", "FOLLOWPIN", "IOWIRE", "COREWIRE", "BLOCKWIRE", "BLOCKAGEWIRE", "FILLWIRE",
-        "FILLWIREOPC", "DRCFILL");
+        "SYNTHESIZED");
+    Supported("SPECIALNETS wiring", ""; "NEW", "SHAPE", "RECT", "VIA", "DO", "BY", "STEP");
+    Error("SPECIALNETS wiring", "multi-patterning masks are not supported"; "MASK");
+    Error("SPECIALNETS wiring", "polygon special wiring is not supported"; "POLYGON");
+    Error("SPECIALNETS wiring", "non-Manhattan wire styles are not supported"; "STYLE");
+    Ignored("SPECIALNETS wiring", "route properties are lost"; "PROPERTY");
+    Supported("SPECIALNETS SHAPE", ""; "RING", "PADRING", "BLOCKRING", "STRIPE", "FOLLOWPIN",
+        "IOWIRE", "COREWIRE", "BLOCKWIRE", "BLOCKAGEWIRE", "FILLWIRE", "FILLWIREOPC", "DRCFILL");
     Supported("BLOCKAGES", ""; "LAYER", "PLACEMENT", "SOFT", "PARTIAL", "RECT");
     Error("BLOCKAGES", "polygon blockages are not supported"; "POLYGON");
     Error("BLOCKAGES", "a blockage that moves with a component is not supported"; "COMPONENT");
@@ -111,9 +118,12 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("GROUPS", "a region given as a rectangle is not supported; define it in REGIONS";
         "REGION rect");
     Ignored("GROUPS SOFT", "soft group limits are lost"; "MAXHALFPERIMETER", "MAXX", "MAXY");
-    Ignored("VIAS", "via definitions are lost"; "PROPERTY", "VIARULE", "CUTSIZE", "LAYERS",
-        "CUTSPACING", "ENCLOSURE", "ROWCOL", "ORIGIN", "OFFSET", "PATTERN", "PATTERNNAME", "RECT",
-        "POLYGON", "MASK");
+    Supported("VIAS", ""; "VIARULE", "CUTSIZE", "LAYERS", "CUTSPACING", "ENCLOSURE", "ROWCOL",
+        "ORIGIN", "OFFSET", "PATTERN", "RECT");
+    Error("VIAS", "polygon via shapes are not supported"; "POLYGON");
+    Error("VIAS", "multi-patterning masks are not supported"; "MASK");
+    Ignored("VIAS", "via properties are lost"; "PROPERTY");
+    Ignored("VIAS", "the via pattern name is lost"; "PATTERNNAME");
     Ignored("STYLES", "styles are lost"; "STYLE");
     Ignored("NONDEFAULTRULES", "non-default routing rules are lost"; "HARDSPACING", "LAYER", "VIA",
         "VIARULE", "MINCUTS", "PROPERTY");

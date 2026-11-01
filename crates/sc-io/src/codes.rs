@@ -108,6 +108,39 @@ pub const DEF0013: Code = Code::note("DEF0013");
 /// An unplaced DEF 6.0 pin keeps only the size of its absolute shape (note, folded).
 pub const DEF0014: Code = Code::note("DEF0014");
 
+/// A DEF route path is neither horizontal nor vertical.
+pub const DEF0015: Code = Code::error("DEF0015");
+
+/// DEF wiring names a layer that the library set does not have.
+pub const DEF0134: Code = Code::error("DEF0134");
+
+/// DEF wiring names a via that neither `VIAS` nor the library set defines.
+pub const DEF0135: Code = Code::error("DEF0135");
+
+/// A DEF via does not connect the layer of the path it sits on.
+pub const DEF0136: Code = Code::error("DEF0136");
+
+/// DEF wiring belongs to a net that the design does not have.
+pub const DEF0137: Code = Code::error("DEF0137");
+
+/// DEF wiring of a net with a non-default rule.
+pub const DEF0138: Code = Code::error("DEF0138");
+
+/// A DEF `VIAS` entry that the database cannot hold.
+pub const DEF0139: Code = Code::error("DEF0139");
+
+/// DEF wiring that the database rejects.
+pub const DEF0140: Code = Code::error("DEF0140");
+
+/// The special wiring of a net that the netlist lacks is skipped.
+pub const DEF0141: Code = Code::note("DEF0141");
+
+/// The DEF writer cannot write a wire width in DEF 5.8.
+pub const DEF0217: Code = Code::error("DEF0217");
+
+/// The DEF writer cannot write a route row in the requested version.
+pub const DEF0218: Code = Code::error("DEF0218");
+
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
 /// A DEF component that is not an instance of the netlist.
@@ -746,6 +779,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In DEF 6.0 the shape of a pin is absolute. A pin with no placement status has no location, so the reader stores the shape moved to the origin and keeps only its size. One note, with a count. Severity: note.",
     },
     CodeInfo {
+        code: DEF0015,
+        summary: "DEF route path not horizontal or vertical",
+        explanation: "A path of `NETS` or `SPECIALNETS` wiring goes from one point to the next along neither axis, such as a 45-degree special wire. The database holds horizontal and vertical paths only. The message gives the point. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0101,
         summary: "DEF component master not in the library set",
         explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's \
@@ -924,6 +962,41 @@ pub const CODES: &[CodeInfo] = &[
                       Name the components, or use fewer or simpler patterns. Severity: error.",
     },
     CodeInfo {
+        code: DEF0134,
+        summary: "DEF wiring on a layer the library set lacks",
+        explanation: "A path, rectangle or `VIAS` shape names a layer that the design's library set does not have. The message names the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0135,
+        summary: "DEF via not defined",
+        explanation: "Wiring names a via that neither the `VIAS` section of the file nor the library set defines. The message names the via. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0136,
+        summary: "DEF via not on the layer of its path",
+        explanation: "A via in a path has neither its bottom nor its top layer on the current layer of the path, so the layer after it is not known. The message names the via and the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0137,
+        summary: "DEF wiring of a net the design lacks",
+        explanation: "A `NETS` entry with wiring names a net that the design does not have. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0138,
+        summary: "DEF wiring of a net with a non-default rule",
+        explanation: "A net with `NONDEFAULTRULE` has wiring. Its default wire width comes from the rule, which the reader does not read, so the widths would be wrong. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0139,
+        summary: "DEF via definition that cannot be stored",
+        explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice, or a value the database rejects. The message names the via. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0140,
+        summary: "DEF wiring the database rejects",
+        explanation: "A wire, rectangle, via or GCell grid line breaks a rule of the route tables, such as a path of width 0 or a coordinate that does not fit 32 bits after scaling. The message names the net and the rule. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0201,
         summary: "design is not flat, cannot write DEF",
         explanation: "The DEF writer writes one flat top module whose instances are all library \
@@ -983,6 +1056,21 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0210,
         summary: "database tables disagree",
         explanation: "The design is inconsistent: a layer or a site that the library set lacks, an instance in a group that is not live, a group that names a region that is not live, a row or track row with a count of 0, a port on a net that is not live, a routing blockage without a layer, a placement blockage with a layer, a blockage that is not partial and has a density, or a partial density outside 0 to 100. The message names the object. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0141,
+        summary: "special wiring of a net the netlist lacks skipped",
+        explanation: "In annotate mode the netlist has no net of a `SPECIALNETS` entry with wiring, such as a supply net that the netlist leaves out (its entry is skipped as `DEF0123` says), so the wiring has no net and is not loaded. In build mode such a net is made. One note, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0217,
+        summary: "wire width cannot be written in DEF 5.8",
+        explanation: "A regular wire is not as wide as the default width of its layer. DEF 5.8 gives such a width only through a non-default rule, which the writer does not write; DEF 6.0 writes `WIDTH`. The message names the net. Write DEF 6.0. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0218,
+        summary: "route row DEF cannot carry",
+        explanation: "A route row has no form in the requested DEF: a `NOSHIELD` status in DEF 6.0, which removes it, or a virtual connection of special wiring, which DEF does not have. The message names the net. Severity: error.",
     },
     CodeInfo {
         code: DEF0211,
@@ -1673,6 +1761,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 182);
+        assert_eq!(CODES.len(), 193);
     }
 }

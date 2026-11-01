@@ -24,18 +24,19 @@ use crate::def::model::{
 use crate::def::scan::{Kind, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, check_len, num};
 
+#[path = "wiring.rs"]
+mod wiring;
+
 /// The longest construct name kept in a folded warning.
 const MAX_NAME: usize = 64;
 
 /// Sections that end with `END name` and are skipped as a whole.
 const SKIPPED_SECTIONS: &[&str] = &[
-    "VIAS",
     "STYLES",
     "NONDEFAULTRULES",
     "PINPROPERTIES",
     "SLOTS",
     "FILLS",
-    "SPECIALNETS",
     "SCANCHAINS",
     "ASSERTIONS",
     "CONSTRAINTS",
@@ -368,6 +369,9 @@ struct Reader<'a> {
     regions: Vec<Region>,
     groups: Vec<Group>,
     special: HashSet<(String, Option<i32>)>,
+    special_wiring: Vec<crate::def::model::SpecialNet>,
+    vias: Vec<crate::def::model::DefVia>,
+    gcell_grid: Vec<Spanned<crate::def::model::GcellLine>>,
     sections: HashSet<&'static str>,
     /// The Supported rows of the construct table that the text used, as (context, name).
     met: BTreeSet<(&'static str, &'static str)>,
@@ -429,6 +433,9 @@ impl<'a> Reader<'a> {
             regions: Vec::new(),
             groups: Vec::new(),
             special: HashSet::new(),
+            special_wiring: Vec::new(),
+            vias: Vec::new(),
+            gcell_grid: Vec::new(),
             sections: HashSet::new(),
             met: BTreeSet::new(),
             done: false,
@@ -615,6 +622,9 @@ impl<'a> Reader<'a> {
                     "BLOCKAGES" => self.section(k, "BLOCKAGES", Self::blockage),
                     "REGIONS" => self.section(k, "REGIONS", Self::region),
                     "GROUPS" => self.section(k, "GROUPS", Self::group),
+                    "VIAS" => self.section(k, "VIAS", Self::via_entry),
+                    "SPECIALNETS" => self.section(k, "SPECIALNETS", Self::special_net),
+                    "GCELLGRID" => self.gcellgrid(k),
                     _ => self.skip_stmt(k).map(|_| ()),
                 }
             }
@@ -1559,12 +1569,19 @@ impl<'a> Reader<'a> {
             }
         }
         let mut use_ = None;
+        let mut wiring = Vec::new();
+        let mut ndr = false;
         for g in &groups {
             let kw = self.kw(toks[g.start]);
             let gspan = group_span(&toks, g);
             let class = self.classify("NETS", &kw, gspan);
             match class {
                 Class::Error => failed = true,
+                Class::Supported if wiring::status_of(kw.as_bytes()).is_some() => {
+                    let r = self.regular_wiring(&toks[g.start..g.end], gspan, &mut wiring);
+                    failed |= !self.taken(r);
+                }
+                Class::Ignored if kw == "NONDEFAULTRULE" => ndr = true,
                 Class::Supported => {
                     let mut gc = Cur::new(src, &toks[g.range()], gspan);
                     let r = Self::use_value(&mut gc, "NETS USE");
@@ -1577,11 +1594,6 @@ impl<'a> Reader<'a> {
                         None => failed = true,
                     }
                 }
-                Class::Ignored
-                    if matches!(kw.as_str(), "COVER" | "FIXED" | "ROUTED" | "NOSHIELD") =>
-                {
-                    self.wiring_versions("NETS wiring", &toks[g.range()]);
-                }
                 _ => {}
             }
         }
@@ -1591,26 +1603,11 @@ impl<'a> Reader<'a> {
                 conns,
                 use_,
                 special: false,
+                wiring,
+                ndr,
             });
         }
         Ok(())
-    }
-
-    /// Checks the words of skipped wiring against the declared version.
-    fn wiring_versions(&mut self, ctx: &'static str, toks: &[Tok]) {
-        if self.checked.is_none() {
-            return;
-        }
-        for t in toks {
-            if t.kind != Kind::Word {
-                continue;
-            }
-            let b = self.sc.bytes(*t);
-            if b.first().is_some_and(u8::is_ascii_uppercase) {
-                let w = short(b);
-                self.version_check(ctx, &w, t.span());
-            }
-        }
     }
 
     /// Skips the rest of a connection after an error.
@@ -2162,6 +2159,9 @@ impl Reader<'_> {
             .into_iter()
             .map(|(name, bit)| NameBit { name, bit })
             .collect();
+        def.special_wiring = std::mem::take(&mut self.special_wiring);
+        def.vias = std::mem::take(&mut self.vias);
+        def.gcell_grid = std::mem::take(&mut self.gcell_grid);
         def.blockages = std::mem::take(&mut self.blockages);
         def.regions = std::mem::take(&mut self.regions);
         def.groups = std::mem::take(&mut self.groups);
@@ -2645,14 +2645,23 @@ NETS 2 ;
 END NETS
 ";
         let (d, diags) = ok(&def(body));
-        assert_eq!(folded(&diags, &DEF0003, "SPECIALNETS"), 2);
-        assert_eq!(folded(&diags, &DEF0003, "VIAS"), 1);
+        // The special nets, the vias and the wiring are read; their other options are noted.
+        for read_now in ["SPECIALNETS", "VIAS", "ROUTED", "FIXED"] {
+            assert!(
+                !diags
+                    .iter()
+                    .any(|x| x.code() == DEF0003 && x.payload["construct"] == read_now),
+                "{read_now}: {diags:#?}"
+            );
+        }
+        assert_eq!(folded(&diags, &DEF0003, "USE"), 2);
         assert_eq!(folded(&diags, &DEF0003, "PROPERTYDEFINITIONS"), 1);
         assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 3);
-        assert_eq!(folded(&diags, &DEF0003, "ROUTED"), 1);
-        assert_eq!(folded(&diags, &DEF0003, "FIXED"), 1);
-        // Routes are not in the model; the net is.
-        let n = d.nets.unwrap();
+        assert_eq!(d.special_wiring.len(), 1);
+        assert_eq!(d.vias.len(), 1);
+        let n = d.nets.clone().unwrap();
+        assert_eq!(n[0].wiring.len(), 2);
+        assert_eq!(n[1].wiring.len(), 1);
         assert_eq!(n[0].conns.len(), 1);
         assert_eq!(n[1].use_, Some(NetUse::Power));
         // A net that SPECIALNETS also declares is marked.
@@ -2732,6 +2741,38 @@ END NETS
             ("GROUPS", "REGION rect") => (
                 "GROUPS 1 ;\n - g u + REGION ( 0 0 ) ( 1 1 ) ;\nEND GROUPS\n",
                 "REGION ( 0 0 ) ( 1 1 )",
+            ),
+            ("NETS wiring", "MASK") => (
+                "NETS 1 ;\n - n + ROUTED m ( 0 0 ) MASK 1 ( 1 0 ) ;\nEND NETS\n",
+                "MASK",
+            ),
+            ("NETS wiring", "STYLE") => (
+                "NETS 1 ;\n - n + ROUTED m STYLE 1 ( 0 0 ) ( 1 0 ) ;\nEND NETS\n",
+                "STYLE",
+            ),
+            ("SPECIALNETS", "SHIELD") => (
+                "SPECIALNETS 1 ;\n - v + SHIELD n m 10 ( 0 0 ) ( 1 0 ) ;\nEND SPECIALNETS\n",
+                "SHIELD n m 10 ( 0 0 ) ( 1 0 )",
+            ),
+            ("SPECIALNETS wiring", "MASK") => (
+                "SPECIALNETS 1 ;\n - v + ROUTED + MASK 1 + RECT m ( 0 0 ) ( 1 1 ) ;\nEND SPECIALNETS\n",
+                "MASK 1",
+            ),
+            ("SPECIALNETS wiring", "POLYGON") => (
+                "SPECIALNETS 1 ;\n - v + POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND SPECIALNETS\n",
+                "POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 )",
+            ),
+            ("SPECIALNETS wiring", "STYLE") => (
+                "SPECIALNETS 1 ;\n - v + ROUTED m 10 + STYLE 1 ( 0 0 ) ( 1 0 ) ;\nEND SPECIALNETS\n",
+                "STYLE 1 ( 0 0 ) ( 1 0 )",
+            ),
+            ("VIAS", "POLYGON") => (
+                "VIAS 1 ;\n - v + POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND VIAS\n",
+                "POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 )",
+            ),
+            ("VIAS", "MASK") => (
+                "VIAS 1 ;\n - v + RECT m ( 0 0 ) ( 1 1 ) + MASK 1 ;\nEND VIAS\n",
+                "MASK 1",
             ),
             _ => return None,
         })
@@ -2834,7 +2875,7 @@ END NETS
             ("top", "PROPERTYDEFINITIONS"),
             ("TRACKS", "PROPERTY"),
             ("TRACKS", "WIDTH"),
-            ("top", "VIAS"),
+            ("VIAS", "PROPERTY"),
             ("COMPONENTS", "PHYSICAL"),
             ("COMPONENTS", "PINPROPERTY"),
             ("PINS", "PROPERTY"),
@@ -2843,8 +2884,10 @@ END NETS
             ("BLOCKAGES", "NAME"),
             ("BLOCKAGES", "PROPERTY"),
             ("top", "FILLS"),
-            ("top", "SPECIALNETS"),
-            ("NETS", "ROUTED"),
+            ("SPECIALNETS wiring", "PROPERTY"),
+            ("SPECIALNETS", "USE"),
+            ("NETS wiring", "PROPERTY"),
+            ("NETS wiring", "SHIELD"),
             ("top", "SCANCHAINS"),
             ("GROUPS", "POWERDOMAIN"),
         ] {
@@ -2873,6 +2916,8 @@ END NETS
             ("NETS wiring", "PROPERTY"),
             ("NETS wiring", "WIDTH"),
             ("NETS wiring", "SHIELD"),
+            ("SPECIALNETS wiring", "PROPERTY"),
+            ("VIAS", "PROPERTY"),
             ("GROUPS", "POWERDOMAIN"),
             ("GROUPS", "COMPONENTS"),
         ]

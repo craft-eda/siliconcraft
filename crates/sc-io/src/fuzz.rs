@@ -507,6 +507,48 @@ pub const SEEDS_BOOKSHELF: &[(&str, &str)] = &[
 
 /// Small valid DEF snippets that cover every supported construct.
 pub const SEEDS_DEF: &[&str] = &[
+    // Routing: vias, the gcell grid, special and regular wiring.
+    r"
+VERSION 5.8 ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+GCELLGRID X 0 DO 4 STEP 1000 ;
+GCELLGRID Y 0 DO 4 STEP 1000 ;
+VIAS 2 ;
+ - v1 + RECT m1 ( 0 0 ) ( 1 1 ) + RECT c1 ( 0 0 ) ( 1 1 ) + RECT m2 ( 0 0 ) ( 1 1 ) ;
+ - v2 + VIARULE r + CUTSIZE 1 1 + LAYERS m1 c1 m2 + CUTSPACING 1 1 + ENCLOSURE 0 0 0 0
+   + ROWCOL 1 2 + ORIGIN 0 0 + OFFSET 0 0 0 0 + PATTERN 1_C ;
+END VIAS
+SPECIALNETS 1 ;
+ - vdd + ROUTED m1 10 + SHAPE RING ( 0 0 ) ( 10 0 ) v1 NEW m2 10 ( 10 0 5 ) ( 10 10 )
+   + FIXED + SHAPE PADRING + RECT m1 ( 0 0 ) ( 1 1 )
+   + COVER + SHAPE BLOCKRING + VIA v1 N ( 0 0 ) ( 5 5 )
+   + ROUTED m1 0 + SHAPE STRIPE ( 0 0 ) v1 DO 2 BY 2 STEP 5 5
+   + ROUTED + SHAPE FOLLOWPIN + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE IOWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE COREWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE BLOCKWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE BLOCKAGEWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE FILLWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE FILLWIREOPC + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE DRCFILL + RECT m1 ( 0 0 ) ( 1 1 ) ;
+END SPECIALNETS
+NETS 1 ;
+ - n + ROUTED m1 ( 0 0 ) ( 10 0 ) v1 ( 10 10 ) NEW m1 ( 5 5 ) RECT ( 0 0 1 1 ) VIRTUAL ( 5 9 )
+   + FIXED m1 ( 0 0 ) ( 0 1 ) + COVER m1 ( 0 0 ) ( 0 1 ) + NOSHIELD m1 ( 0 0 ) ( 0 1 ) ;
+END NETS
+END DESIGN
+",
+    // A wire width of regular wiring (DEF 6.0).
+    r"
+VERSION 6.0 ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+NETS 1 ;
+ - n + ROUTED m1 ( 0 0 ) WIDTH 5 ( 10 0 ) ;
+END NETS
+END DESIGN
+",
     r#"
 VERSION 5.8 ;
 DIVIDERCHAR "/" ;

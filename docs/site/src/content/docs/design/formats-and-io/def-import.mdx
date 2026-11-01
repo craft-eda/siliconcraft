@@ -33,7 +33,7 @@ flowchart TD
   ann --> done
 ```
 
-A read that fails commits nothing. Wiring (`ROUTED`, `FIXED` and `SPECIALNETS` shapes, vias) is not read: it is classified in the construct table and reported as ignored. Reading it needs the route segment table and vias (see Route segments).
+A read that fails commits nothing. The wiring, `VIAS` and `GCELLGRID` are read into the route tables (see Route segments and the DEF format page); every check of the routing runs before the first database call, and the route rows are added after the netlist and the floorplan.
 
 The reference is LEF/DEF 6.0 [@lefdef60]. The reader accepts `VERSION` 5.7, 5.8 and 6.0 and takes the differences between them from the What's New documents:
 
@@ -41,7 +41,7 @@ The reference is LEF/DEF 6.0 [@lefdef60]. The reader accepts `VERSION` 5.7, 5.8 
 - 6.0 adds constructs [@lefdef60wn, pp. 17 to 27] and removes others [@lefdef60wn, pp. 28 to 33]; aliases are disabled for every version, not only for 6.0 files [@lefdef60wn, p. 35]. Two changes alter what a construct means: pin shapes are absolute and pins have no point ([@lefdef60wn, p. 20]), and a soft placement blockage takes a density ([@lefdef60wn, p. 18]). The reader applies both only to a file that declares 6.0, so a 5.8 file keeps its relative pin shapes.
 - A construct that the declared version does not define, one that a later version adds or one that 6.0 removes, gives a folded warning (`DEF0008`) and is read or skipped as the construct table says. A file without `VERSION` (`DEF0009`) or with another version (`DEF0011`) is read without these checks.
 
-The construct table classifies every construct of the 6.0 reference, the constructs that 6.0 removes (from the 5.8 reference) and the sections that only the Si2 5.8 parser reads. Of the 6.0 additions, the loader uses the absolute pin shapes, the pin status without a point and the `COMPONENTS` list of a group. It rejects what would change the placement if dropped (`SOFTFIXED`, `ONLYBLOCKS`, `NOFLOPS`, hierarchical groups) and skips the rest with a note: properties, names, `PHYSICAL`, `PINPROPERTY`, `ONLYPGNET`, `POWERDOMAIN`, the density of a layer blockage, track widths and rules, and route widths and shields, as routes are not read.
+The construct table classifies every construct of the 6.0 reference, the constructs that 6.0 removes (from the 5.8 reference) and the sections that only the Si2 5.8 parser reads. Of the 6.0 additions, the loader uses the absolute pin shapes, the pin status without a point and the `COMPONENTS` list of a group. It rejects what would change the placement if dropped (`SOFTFIXED`, `ONLYBLOCKS`, `NOFLOPS`, hierarchical groups) and skips the rest with a note: properties, names, `PHYSICAL`, `PINPROPERTY`, `ONLYPGNET`, `POWERDOMAIN`, the density of a layer blockage, track widths and rules, and route shields. Route widths (`WIDTH`) are read.
 
 Rulings that the loader applies:
 
@@ -95,4 +95,4 @@ Reading the written file with the same libraries gives an equal design for 5.8. 
 
 ## Revisit when
 
-A flow needs hierarchical DEF or the wiring of nets (routing, M6). A flow needs build mode on a design that already has a netlist. The database gets a density for soft blockages. A later LEF/DEF version changes the meaning of a construct the loader uses.
+A flow needs hierarchical DEF. A flow needs build mode on a design that already has a netlist. The database gets a density for soft blockages. A later LEF/DEF version changes the meaning of a construct the loader uses.
