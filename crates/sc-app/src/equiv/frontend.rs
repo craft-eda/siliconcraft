@@ -85,7 +85,7 @@ impl Command<Ctx> for FrontendCmd {
             "Checks that the RTL of the design and the frozen Word IR (`word.golden`, made by `synth.elaborate`) compute the same value at every output bit of the top module, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `synth.elaborate` sent for the frozen Word IR (kept in the design as `slang.bundle`, so the RTL is the one the Word IR came from), and the Word IR from its printed text; both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). This is a check of the frontend, not of a netlist.\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
             The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. The other knobs `equiv.*` (`time_s`, `memory_mb`, `jobs`, `sim_rounds`, `seed`, `bmc_depth`, `x_rate_warn`, `unroll_cap`, `reset_steps`, `engine`) have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
-            `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first. The phases are `read`, `miter`, `induct`, `cert`, `bmc` and `cover`, as far as the run gets.",
+            `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first. The phases are `read`, `miter`, `induct`, `cert`, `ric3` (engines `ric3` and `both`), `bmc` and `cover`, as far as the run gets.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -121,17 +121,18 @@ params = { top = "sel_reg", out_dir = "out/help/equiv" }
             "APP1001", "APP1002", "APP1003", "APP1004", "APP1005", "APP1006", "RTL0008",
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
-            "EQV0014", "EQV0015",
+            "EQV0014", "EQV0015", "EQV0017",
         ])
         .with_outputs(&["out_dir"])
         .with_plain_strings(&["top"])
         .with_phases(&["read"])
-        .with_optional_phases(&["miter", "induct", "cert", "bmc", "cover"])
+        .with_optional_phases(&["miter", "induct", "cert", "ric3", "bmc", "cover"])
         .with_progress(&[
             ("read", UNIT),
             ("miter", UNIT),
             ("induct", UNIT),
             ("cert", UNIT),
+            ("ric3", UNIT),
             ("bmc", UNIT),
             ("cover", UNIT),
         ])
@@ -328,6 +329,8 @@ mod tests {
         out: PathBuf,
         ast: &'static str,
         cert: Option<&'static str>,
+        /// rIC3 answers UNSAT and writes a certificate, which certifaiger checks.
+        ric3: bool,
         seen: std::cell::RefCell<Vec<u8>>,
     }
 
@@ -336,6 +339,7 @@ mod tests {
             out: out.into(),
             ast: "run_mux",
             cert: Some("accept"),
+            ric3: false,
             seen: std::cell::RefCell::default(),
         }
     }
@@ -373,22 +377,43 @@ mod tests {
                 stopped: None,
             };
             let eq = std::path::absolute(self.out.join("equiv/cert")).unwrap();
-            Ok(Box::new(
-                FakeRunner::new()
-                    .with_identity(
-                        Tool::Certifaiger,
-                        ToolIdentity {
-                            path: PathBuf::from("/nix/store/x/bin/check"),
-                            version: "10.4.0".to_owned(),
-                            blake3: "00".repeat(32),
-                        },
-                    )
-                    .with_run(
-                        Tool::Certifaiger,
-                        [eq.join("model.aig"), eq.join("witness.aig")],
-                        result,
-                    ),
-            ))
+            let id = |name: &str| ToolIdentity {
+                path: PathBuf::from(format!("/nix/store/x/bin/{name}")),
+                version: "1".to_owned(),
+                blake3: "00".repeat(32),
+            };
+            let witness = if self.ric3 {
+                eq.join("witness-ric3.aig")
+            } else {
+                eq.join("witness.aig")
+            };
+            let r = FakeRunner::new()
+                .with_identity(Tool::Certifaiger, id("check"))
+                .with_identity(Tool::Ric3, id("ric3"))
+                .with_run(
+                    Tool::Certifaiger,
+                    [eq.join("model.aig"), witness.clone()],
+                    result,
+                );
+            let r = if self.ric3 {
+                r.with_run_writing(
+                    Tool::Ric3,
+                    sc_equiv::ric3::invocation(&eq.join("model.aig"), &witness),
+                    ProcessResult {
+                        exit: Some(0),
+                        stdout: b"UNSAT\n".to_vec(),
+                        stderr: Vec::new(),
+                        truncated: false,
+                        wall: Duration::ZERO,
+                        peak_rss_bytes: None,
+                        stopped: None,
+                    },
+                    vec![(witness, b"cert".to_vec())],
+                )
+            } else {
+                r
+            };
+            Ok(Box::new(r))
         }
     }
 
@@ -536,6 +561,28 @@ mod tests {
             run(MUX, "run_mux", Some("reject-safety"), "run_mux").unwrap_err(),
             "EQV0006"
         );
+    }
+
+    /// The engine `ric3` opens its phase `ric3` (a phase the command does not declare stops a
+    /// debug build) and proves the bits with the certificate of rIC3.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn engine_ric3_runs_its_phase() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = ctx(Some(MUX), &["none"]);
+        c.env
+            .knobs
+            .insert("equiv.engine".into(), KnobValue::Str("ric3".into()));
+        let meta = FrontendCmd.meta();
+        c.env.live = Live::unlistened("check".to_owned(), meta.phases)
+            .with_optional(meta.optional_phases)
+            .with_units(meta.progress);
+        let mut h = fake(d.path());
+        h.ric3 = true;
+        let out = run_with(&mut c, &params(d.path()), &h).unwrap();
+        assert_eq!((out.outputs, out.proved), (2, 2));
+        assert!(d.path().join("equiv/cert/witness-ric3.aig").is_file());
+        assert!(d.path().join("equiv/cert/ric3-checker.log").is_file());
     }
 
     #[test]

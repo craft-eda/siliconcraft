@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{MUX, MUX_SWAPPED, certifaiger_result, job};
-use sc_equiv::codes::{EQV0006, EQV0007, EQV0009, EQV0010, EQV0014};
+use sc_equiv::codes::{EQV0006, EQV0007, EQV0009, EQV0010, EQV0014, EQV0017};
 use sc_equiv::run::{Engine, FrontendJob, Report, run_frontend};
-use sc_equiv::runner::{ProcessResult, StopReason, Tool, ToolIdentity};
+use sc_equiv::runner::{Limits, ProcessResult, StopReason, Tool, ToolIdentity};
 use sc_equiv::testing::{CountingMeter, FakeRunner};
 use sc_equiv::verdict::{BitStatus, RunStatus};
 
@@ -31,7 +31,13 @@ fn model(dir: &Path) -> PathBuf {
     abs(dir.join("equiv/cert/model.aig"))
 }
 
+/// Where rIC3 writes its certificate or witness.
 fn witness(dir: &Path) -> PathBuf {
+    abs(dir.join("equiv/cert/witness-ric3.aig"))
+}
+
+/// The witness of the lemmas of our induction.
+fn pairs_witness(dir: &Path) -> PathBuf {
     abs(dir.join("equiv/cert/witness.aig"))
 }
 
@@ -132,7 +138,7 @@ fn ric3_unsat_is_equivalent_only_with_an_accepted_certificate() {
         r.verdict
             .model_hashes()
             .iter()
-            .any(|(n, h)| n == "witness.aig:ric3" && *h == hash),
+            .any(|(n, h)| n == "witness-ric3.aig" && *h == hash),
         "{:?}",
         r.verdict.model_hashes()
     );
@@ -194,7 +200,8 @@ fn ric3_unsat_without_a_certificate_file_proves_nothing() {
 #[test]
 fn ric3_sat_is_not_trusted() {
     let d = tempfile::tempdir().unwrap();
-    // Equal designs: no trace reaches a bad, so the witness of rIC3 fails the trace check.
+    // Equal designs: no trace reaches a bad, so the witness of rIC3 fails the trace check. An
+    // untrusted engine that is wrong is a note, not an internal error.
     let rn = runner(
         d.path(),
         out(Some(0), "SAT\n"),
@@ -206,7 +213,17 @@ fn ric3_sat_is_not_trusted() {
         &rn,
         &meter(),
     );
-    assert!(has(&r, &EQV0007), "{:?}", r.diagnostics);
+    let d17 = r.diagnostics.iter().find(|d| *d.code() == EQV0017).unwrap();
+    assert!(
+        d17.message
+            .starts_with("the witness of rIC3 for b0.witness was not confirmed"),
+        "{}",
+        d17.message
+    );
+    assert!(!has(&r, &EQV0007), "{:?}", r.diagnostics);
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+    assert_eq!(r.verdict.status(), RunStatus::Undecided);
+    assert_eq!(count(&r, "ric3-confirmed"), Some(0));
     assert!(
         r.verdict
             .bits()
@@ -251,6 +268,47 @@ fn ric3_sat_on_a_real_difference_leaves_the_verdict_to_our_checks() {
         "{:?}",
         r.verdict.bits()
     );
+}
+
+/// The witness of rIC3 for bad 0 of the swapped multiplexer: the shortest trace of our own
+/// bounded search with its one step repeated, so the trace is longer than any the bounded
+/// search writes.
+fn long_witness() -> String {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_frontend(
+        &job(d.path(), "run_mux", MUX_SWAPPED),
+        &FakeRunner::new(),
+        &meter(),
+    );
+    assert_eq!(r.verdict.status(), RunStatus::Different);
+    let text = std::fs::read_to_string(d.path().join("equiv/cex/b0.witness")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    // `1`, `b0`, the latch line (empty: no latch), one step, `.`.
+    assert_eq!(lines.len(), 5, "{text}");
+    format!("1\nb0\n{}\n{}\n{}\n.\n", lines[2], lines[3], lines[3])
+}
+
+#[test]
+fn ric3_witness_of_a_difference_is_the_evidence_of_its_bit() {
+    let d = tempfile::tempdir().unwrap();
+    let w = long_witness();
+    let rn = runner(d.path(), out(Some(0), "SAT\n"), Some(&w), None);
+    let r = run_frontend(
+        &engine(job(d.path(), "run_mux", MUX_SWAPPED), Engine::Ric3),
+        &rn,
+        &meter(),
+    );
+    for c in [EQV0007, EQV0014, EQV0017] {
+        assert!(!has(&r, &c), "{:?}", r.diagnostics);
+    }
+    assert_eq!(count(&r, "ric3-confirmed"), Some(1));
+    assert_eq!(r.verdict.bits()[0].status, BitStatus::Different);
+    assert_eq!(r.verdict.status(), RunStatus::Different);
+    // The counterexample of bit 0 is the trace of rIC3 (two steps); the bounded search did not
+    // replace it with its own shortest one.
+    let cex = std::fs::read_to_string(d.path().join("equiv/cex/b0.witness")).unwrap();
+    assert_eq!(cex, w);
+    assert!(d.path().join("equiv/cex/b0.vcd").is_file());
 }
 
 #[test]
@@ -318,7 +376,7 @@ fn both_runs_ric3_only_when_the_pairs_do_not_prove_every_bad() {
     // rIC3 is not in the table: a call would panic.
     let rn = identities(FakeRunner::new()).with_run(
         Tool::Certifaiger,
-        [model(d.path()), witness(d.path())],
+        [model(d.path()), pairs_witness(d.path())],
         certifaiger_result("accept"),
     );
     let r = run_frontend(
@@ -339,46 +397,75 @@ fn both_runs_ric3_only_when_the_pairs_do_not_prove_every_bad() {
 fn both_asks_ric3_after_a_rejected_certificate_of_the_pairs() {
     let d = tempfile::tempdir().unwrap();
     // The certificate of our lemmas is rejected (an internal error), then rIC3 answers and its
-    // certificate is checked on its own.
+    // certificate is checked on its own, under its own names.
     let rn = runner(
         d.path(),
         out(Some(0), "UNSAT\n"),
         Some("cert"),
-        Some("reject-safety"),
+        Some("accept"),
+    )
+    .with_run(
+        Tool::Certifaiger,
+        [model(d.path()), pairs_witness(d.path())],
+        certifaiger_result("reject-safety"),
     );
     let r = run_frontend(
         &engine(job(d.path(), "run_mux", MUX), Engine::Both),
         &rn,
         &meter(),
     );
-    assert_eq!(
-        tools(&rn),
-        [Tool::Certifaiger, Tool::Ric3, Tool::Certifaiger]
-    );
+    let checked: Vec<PathBuf> = rn
+        .calls()
+        .iter()
+        .filter(|c| c.tool == Tool::Certifaiger)
+        .map(|c| PathBuf::from(&c.args[1]))
+        .collect();
+    assert_eq!(checked, [pairs_witness(d.path()), witness(d.path())]);
     assert_eq!(r.verdict.status(), RunStatus::InternalError);
+    // Both certificates and both checker logs stay, and the hashes are those of the files.
+    let cert = d.path().join("equiv/cert");
+    for (name, file) in [
+        ("witness.aig", "witness.aig"),
+        ("witness-ric3.aig", "witness-ric3.aig"),
+    ] {
+        let bytes = std::fs::read(cert.join(file)).unwrap();
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        assert!(
+            r.verdict
+                .model_hashes()
+                .iter()
+                .any(|(n, h)| n == name && *h == hash),
+            "{name}: {:?}",
+            r.verdict.model_hashes()
+        );
+    }
+    let pairs = std::fs::read_to_string(cert.join("checker.log")).unwrap();
+    assert!(pairs.starts_with("outcome: rejected"), "{pairs}");
+    let ric3 = std::fs::read_to_string(cert.join("ric3-checker.log")).unwrap();
+    assert!(ric3.starts_with("outcome: accepted"), "{ric3}");
 }
 
 #[test]
-fn both_never_checks_the_witness_of_the_pairs_as_the_certificate_of_ric3() {
+fn ric3_run_removes_an_old_certificate_first() {
     let d = tempfile::tempdir().unwrap();
-    // The pairs leave `witness.aig`; rIC3 answers UNSAT but writes nothing, so there is no
-    // certificate of rIC3 and certifaiger runs once only, for the pairs.
-    let rn = runner(
-        d.path(),
+    let cert = d.path().join("cert");
+    std::fs::create_dir_all(&cert).unwrap();
+    let (m, w) = (
+        abs(cert.join("model.aig")),
+        abs(cert.join("witness-ric3.aig")),
+    );
+    std::fs::write(&w, "old").unwrap();
+    // rIC3 answers UNSAT and writes nothing: the old file must not look like its certificate.
+    let rn = identities(FakeRunner::new()).with_run(
+        Tool::Ric3,
+        sc_equiv::ric3::invocation(&m, &w),
         out(Some(0), "UNSAT\n"),
-        None,
-        Some("reject-safety"),
     );
-    let r = run_frontend(
-        &engine(job(d.path(), "run_mux", MUX), Engine::Both),
-        &rn,
-        &meter(),
-    );
-    assert_eq!(tools(&rn), [Tool::Certifaiger, Tool::Ric3]);
-    let d14 = r.diagnostics.iter().find(|d| *d.code() == EQV0014).unwrap();
-    assert!(
-        d14.message.contains("wrote no certificate"),
-        "{}",
-        d14.message
-    );
+    let limits = Limits {
+        time: Duration::from_secs(1),
+        memory_bytes: 1 << 20,
+    };
+    let run = sc_equiv::ric3::run(&rn, &m, &w, &cert.join("ric3.log"), &limits).unwrap();
+    assert_eq!(run.answer.unwrap(), sc_equiv::ric3::Answer::Unsat);
+    assert!(!w.exists());
 }

@@ -63,7 +63,7 @@ use sc_equiv_search::xrate::x_rate;
 use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
-    EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016,
+    EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
 };
 use crate::outputs::{Layout, write_file};
 use crate::ric3::Answer;
@@ -853,6 +853,29 @@ fn confirmed(
     claim: Claim,
     path: &Path,
 ) -> Option<String> {
+    confirmed_from(cx, st, model, trace, claim, path, Source::Search)
+}
+
+/// Where a trace comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// Our own search: a trace that fails the replay is an internal error (`EQV0007`).
+    Search,
+    /// rIC3, an untrusted engine: a trace that fails the replay is a note (`EQV0017`) and the
+    /// bit stays undecided.
+    Ric3,
+}
+
+/// [`confirmed`] for a trace of `source`.
+fn confirmed_from(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    model: &[u8],
+    trace: &Trace,
+    claim: Claim,
+    path: &Path,
+    source: Source,
+) -> Option<String> {
     let (Claim::Bad(index) | Claim::Cover(index)) = claim;
     let mut buf = Vec::new();
     let text = match write_trace(trace, &[index as usize], &mut buf) {
@@ -874,6 +897,16 @@ fn confirmed(
     }
     match result {
         Ok(()) => Some(text),
+        Err(why) if source == Source::Ric3 => {
+            st.diags.push(Diagnostic::new(
+                EQV0017,
+                format!(
+                    "the witness of rIC3 for {} was not confirmed: {why}",
+                    file_name(path)
+                ),
+            ));
+            None
+        }
         Err(why) => {
             st.internal_errors += 1;
             st.diags.push(Diagnostic::new(
@@ -1051,15 +1084,18 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         };
         proved = accepted;
         let mut refuted = vec![false; n];
-        let mut depth = job.bmc_depth;
         if !proved && job.engine != Engine::Induct {
             let r = ric3_stage(cx, st, &m, unpaired);
             proved = r.accepted;
             refuted = r.different;
-            depth = depth.max(r.depth.unwrap_or(0));
         }
         if !proved {
-            different = counterexamples(cx, st, &m, &lemmas, unpaired, depth);
+            // The bads rIC3 refuted keep its trace; the bounded search looks at the others.
+            let mut skip: Vec<u32> = lemmas.clone();
+            skip.extend((0u32..).zip(&refuted).filter(|(_, r)| **r).map(|(k, _)| k));
+            skip.sort_unstable();
+            skip.dedup();
+            different = counterexamples(cx, st, &m, &skip, unpaired);
             for (d, r) in different.iter_mut().zip(&refuted) {
                 *d |= *r;
             }
@@ -1380,14 +1416,15 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> (bool, V
     if !put_model(st, "witness.aig", &cx.layout.witness(), &w) {
         return (false, proves);
     }
-    let ok = certify(cx, st);
+    let ok = certify(cx, st, &cx.layout.witness(), &cx.layout.checker_log());
     lap(cx, st, "cert", t);
     (ok, proves)
 }
 
-/// Asks the pinned certifaiger whether `witness.aig` is a certificate of `model.aig`, the
-/// exact model file with every bad. `true` only for `CertOutcome::Accepted`.
-fn certify(cx: &Ctx<'_>, st: &mut State) -> bool {
+/// Asks the pinned certifaiger whether `witness` is a certificate of `model.aig`, the exact
+/// model file with every bad, with the checker log in `log`. `true` only for
+/// `CertOutcome::Accepted`.
+fn certify(cx: &Ctx<'_>, st: &mut State, witness: &Path, log: &Path) -> bool {
     let tool = match cx.runner.identify(Tool::Certifaiger) {
         Ok(t) => t,
         Err(d) => {
@@ -1402,13 +1439,7 @@ fn certify(cx: &Ctx<'_>, st: &mut State) -> bool {
         time: cx.remaining(),
         memory_bytes: cx.p.budget.memory_bytes,
     };
-    let res = check(
-        cx.runner,
-        &cx.layout.model(),
-        &cx.layout.witness(),
-        &cx.layout.checker_log(),
-        &limits,
-    );
+    let res = check(cx.runner, &cx.layout.model(), witness, log, &limits);
     match res {
         Ok(_) => true,
         Err(d) => {
@@ -1428,8 +1459,6 @@ struct Ric3Stage {
     /// The bads with a witness of rIC3 that the trace check and the gold start check
     /// confirm.
     different: Vec<bool>,
-    /// The steps of the witness of a `SAT` answer: the bounded search looks at least this deep.
-    depth: Option<u32>,
 }
 
 /// The rIC3 stage: rIC3 on `model.aig` (every bad, [`crate::ric3`]) with [`RIC3_SHARE`] of the
@@ -1445,13 +1474,13 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
     let mut out = Ric3Stage {
         accepted: false,
         different: vec![false; n],
-        depth: None,
     };
     (cx.begin)("ric3");
     let t = cx.clock.ms();
     let tool = match cx.runner.identify(Tool::Ric3) {
         Ok(t) => t,
         Err(d) => {
+            st.counts.push(("ric3-failed".to_owned(), 1));
             st.diags.push(d);
             return out;
         }
@@ -1465,7 +1494,7 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
     let res = crate::ric3::run(
         cx.runner,
         &cx.layout.model(),
-        &cx.layout.witness(),
+        &cx.layout.ric3_witness(),
         &cx.layout.ric3_log(),
         &limits,
     );
@@ -1494,7 +1523,7 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
         }
     };
     st.counts.push((format!("ric3-{}", answer.as_str()), 1));
-    let file = std::fs::read(cx.layout.witness());
+    let file = std::fs::read(cx.layout.ric3_witness());
     match answer {
         Answer::Unknown => {}
         Answer::Unsat => {
@@ -1507,10 +1536,15 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
                 return out;
             };
             st.model_hashes
-                .push(("witness.aig:ric3".to_owned(), hash(&bytes)));
+                .push(("witness-ric3.aig".to_owned(), hash(&bytes)));
             (cx.begin)("cert");
             let t = cx.clock.ms();
-            out.accepted = certify(cx, st);
+            out.accepted = certify(
+                cx,
+                st,
+                &cx.layout.ric3_witness(),
+                &cx.layout.ric3_checker_log(),
+            );
             lap(cx, st, "cert", t);
         }
         Answer::Sat => ric3_witness(cx, st, m, unpaired, file, &mut out),
@@ -1531,7 +1565,7 @@ fn ric3_witness(
     let n = m.model.bads().len();
     // The witness is no evidence of its own: it is moved out of the certificate path
     // and only the trace check and the gold start check make a difference of it.
-    let _ = std::fs::remove_file(cx.layout.witness());
+    let _ = std::fs::remove_file(cx.layout.ric3_witness());
     let text = file.map(|b| String::from_utf8_lossy(&b).into_owned());
     let parsed = match &text {
         Ok(t) => sc_equiv_aig::trace::read_witness(t).map_err(|e| e.to_string()),
@@ -1547,7 +1581,6 @@ fn ric3_witness(
             return;
         }
     };
-    out.depth = Some(u32::try_from(trace.steps.len()).unwrap_or(u32::MAX));
     let trace = match crate::ric3::fit_trace(&m.model, trace) {
         Ok(t) => t,
         Err(why) => {
@@ -1577,13 +1610,14 @@ fn ric3_witness(
             ));
             continue;
         }
-        if confirmed(
+        if confirmed_from(
             cx,
             st,
             &bytes,
             &trace,
             Claim::Bad(target),
             &cx.layout.cex(target),
+            Source::Ric3,
         )
         .is_some()
             && claim_refuted(cx, st, m, unpaired, &trace, target, &gold_budget)
@@ -1599,20 +1633,21 @@ fn ric3_witness(
             );
         }
     }
+    let n_confirmed = out.different.iter().filter(|d| **d).count();
+    st.counts
+        .push(("ric3-confirmed".to_owned(), n_confirmed as u64));
 }
 
-/// Step 5: bounded search for the bads, all of which are unproved, to `depth` steps (the
-/// knob, or the length of a witness of rIC3 when that is longer). Every trace is checked on
-/// `model.aig`, then by the gold start check of [`claim_refuted`] on `unpaired` (the miter
-/// without start pairs; `m` itself when it has none). The flags say which bad has a confirmed
-/// counterexample.
+/// Step 5: bounded search for the bads not in `skip` (sorted: the bads the lemmas prove and
+/// those rIC3 refuted). Every trace is checked on `model.aig`, then by the gold start check of
+/// [`claim_refuted`] on `unpaired` (the miter without start pairs; `m` itself when it has
+/// none). The flags say which bad has a confirmed counterexample.
 fn counterexamples(
     cx: &Ctx<'_>,
     st: &mut State,
     m: &Miter,
-    proves: &[u32],
+    skip: &[u32],
     unpaired: &Miter,
-    depth: u32,
 ) -> Vec<bool> {
     (cx.begin)("bmc");
     let t = cx.clock.ms();
@@ -1621,11 +1656,11 @@ fn counterexamples(
     let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
     // Only the bads the lemmas did not prove: one restricted graph, one shared unrolling.
     let unproved: Vec<u32> = (0..u32::try_from(n).unwrap_or(u32::MAX))
-        .filter(|k| proves.binary_search(k).is_err())
+        .filter(|k| skip.binary_search(k).is_err())
         .collect();
     let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
     let budget = cx.search_budget(st, "bmc", BMC_SHARE);
-    let results = covers(&sub.aig, depth, &budget);
+    let results = covers(&sub.aig, cx.p.bmc_depth, &budget);
     st.sat_calls += 1;
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {

@@ -326,7 +326,7 @@ fn ric3_certificate_with_free_starts_is_accepted() {
         r.diagnostics
     );
     assert_eq!(count(&r, "ric3-unsat"), Some(1), "{:?}", r.stats.counts);
-    let log = std::fs::read_to_string(dir.path().join("equiv/cert/checker.log")).unwrap();
+    let log = std::fs::read_to_string(dir.path().join("equiv/cert/ric3-checker.log")).unwrap();
     assert!(log.starts_with("outcome: accepted\n"), "{log}");
     assert_eq!(free_latches(dir.path()), 10);
     let id = runner().identify(Tool::Ric3).unwrap();
@@ -352,11 +352,16 @@ fn ric3_witness_of_a_difference_is_confirmed() {
         r.diagnostics
     );
     assert_eq!(count(&r, "ric3-sat"), Some(1), "{:?}", r.stats.counts);
-    assert!(
-        r.diagnostics.iter().all(|d| d.code().as_str() != "EQV0007"),
-        "{:?}",
-        r.diagnostics
-    );
+    // The witness fits the model and passes the replay: the bit it names is different on the
+    // evidence of rIC3, and the bounded search skipped that bit.
+    assert_eq!(count(&r, "ric3-confirmed"), Some(1), "{:?}", r.stats.counts);
+    for code in ["EQV0007", "EQV0014", "EQV0017"] {
+        assert!(
+            r.diagnostics.iter().all(|d| d.code().as_str() != code),
+            "{:?}",
+            r.diagnostics
+        );
+    }
     let cex = std::fs::read_dir(dir.path().join("equiv/cex"))
         .unwrap()
         .filter(|e| e.as_ref().unwrap().path().extension() == Some("witness".as_ref()))

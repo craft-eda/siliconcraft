@@ -34,6 +34,8 @@ pub const EQV0014: Code = Code::error("EQV0014");
 pub const EQV0015: Code = Code::warning("EQV0015");
 /// A trace refutes its gold start, not the claim.
 pub const EQV0016: Code = Code::note("EQV0016");
+/// A witness of rIC3 failed the trace check.
+pub const EQV0017: Code = Code::note("EQV0017");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -159,6 +161,15 @@ pub const CODES: &[CodeInfo] = &[
                       names the bit. A register pair by name that does not hold, or a gold \
                       register that no name pairs, is the usual cause. Severity: note.",
     },
+    CodeInfo {
+        code: EQV0017,
+        summary: "a witness of rIC3 not confirmed",
+        explanation: "rIC3, an untrusted engine, answered that a bad is reachable, but its \
+                      witness failed the trace check on the model file. The witness counts \
+                      for nothing and the bit stays undecided unless the bounded search of the \
+                      run finds a trace of its own. The message names the trace file and the \
+                      reason. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -187,7 +198,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 16);
+        assert_eq!(seen.len(), 17);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -205,6 +216,7 @@ mod tests {
             (EQV0014, Severity::Error),
             (EQV0015, Severity::Warning),
             (EQV0016, Severity::Note),
+            (EQV0017, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {
