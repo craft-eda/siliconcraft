@@ -2,7 +2,7 @@
 //!
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
 //! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
-//! `SYN06xx` the removal of unread registers.
+//! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -176,6 +176,15 @@ pub const SYN0604: Code = Code::error("SYN0604");
 pub const SYN0605: Code = Code::error("SYN0605");
 /// A pass that removes nodes changed more than which nodes are live.
 pub const SYN0606: Code = Code::error("SYN0606");
+
+/// Required times of tags with different exception states were collapsed at cut points.
+pub const SYN0701: Code = Code::note("SYN0701");
+/// The delay mode `nldm_drc` cannot run.
+pub const SYN0702: Code = Code::error("SYN0702");
+/// The wire model gives a net a wire that the provider cannot apply.
+pub const SYN0703: Code = Code::error("SYN0703");
+/// The table from literals to nets does not match the timed netlist.
+pub const SYN0704: Code = Code::error("SYN0704");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -621,5 +630,25 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0606,
         summary: "a pass that removes nodes changed more than which nodes are live",
         explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) kills the removed nodes in a copy of the input and compares the copy with the result row for row, and they differ: the pass changed something besides which nodes are live. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0701,
+        summary: "required times of different exception states collapsed at cut points",
+        explanation: "The timing provider gives one required time per cut point: the earliest over the timing tags that have one, so a false path does not count. At the cut points the message counts, tags with different exception states have different required times: an exception covers only some of the launches that reach them, and the cut point keeps the tighter required time, which is pessimistic for the other launches. One note per module. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0702,
+        summary: "the delay mode nldm_drc cannot run",
+        explanation: "The delay mode `nldm_drc` times the netlist after design-rule buffering of a scratch copy. This build has no design-rule buffering, so the mode cannot run. Use `nldm` or `gain`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0703,
+        summary: "a wire model gives a wire the provider cannot apply",
+        explanation: "The wire model of the timing provider gave a net a wire capacitance and resistance, and the provider times nets with their pin capacitances and `set_load` only. The message names the model and the net. Use the wire model `none`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0704,
+        summary: "the literal table does not match the timed netlist",
+        explanation: "The timing provider reads the table from literals to nets that the mapping wrote, and the table names a module or a net that the timed netlist lacks: the table belongs to another netlist. The message names the module or the net. Give the provider the table of the netlist it times. Severity: error.",
     },
 ];

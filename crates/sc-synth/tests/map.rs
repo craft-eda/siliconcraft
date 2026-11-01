@@ -365,6 +365,69 @@ fn gates_ports_and_constants() {
 }
 
 #[test]
+fn the_table_gives_the_net_of_each_literal_and_the_gate_of_each_root() {
+    let ir = design();
+    let (_, covers, _) = pieces(&ir);
+    let (db, out) = mapped(&ir);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let table = &out.stats.lit_nets;
+    assert_eq!(
+        table.modules.iter().map(|e| e.bit).collect::<Vec<_>>(),
+        ir.modules(),
+        "one entry per module, in module order"
+    );
+    for (m, cover) in &covers {
+        let e = table.module(*m).unwrap();
+        assert_eq!(module_name(d, e.module), ir.module_name(*m));
+        // Every root has its gate, whose output pin is on the net of the root.
+        let roots: Vec<Lit> = cover.gates.iter().map(|g| g.root).collect();
+        assert_eq!(e.gates.iter().map(|g| g.0).collect::<Vec<_>>(), roots);
+        for &(lit, inst) in &e.gates {
+            let net = e.net(lit).unwrap();
+            let master = match *d.insts.master.get(inst.raw()) {
+                MasterRef::LibCell(c) => libs().master(c),
+                MasterRef::Module(_) => panic!("a gate is a cell"),
+            };
+            let out_pins: Vec<_> = (0..d.pins.inst.len())
+                .filter(|&p| *d.pins.alive.get(p) && *d.pins.inst.get(p) == inst)
+                .filter(|&p| {
+                    let name = d.name(*d.pins.port.get(p));
+                    master.pins.iter().any(|mp| {
+                        mp.name == name && mp.direction == sc_db::library::PinDirection::Output
+                    })
+                })
+                .collect();
+            assert_eq!(out_pins.len(), 1);
+            assert_eq!(*d.pins.net.get(out_pins[0]), Some(net), "root {lit:?}");
+        }
+        // Every net of the table is a net of the module; the literals ascend.
+        for w in e.nets.windows(2) {
+            assert!(w[0].0.raw() < w[1].0.raw());
+        }
+        for &(_, n) in &e.nets {
+            assert_eq!(*d.nets.parent.get(n.raw()), e.module);
+        }
+    }
+    // Sources: the input ports and the register outputs of `top` are on their own nets.
+    let top = ir.modules()[1];
+    let e = table.module(top).unwrap();
+    let by_name = |name: &str| {
+        e.nets
+            .iter()
+            .find(|(_, n)| net_text(d, *n) == name)
+            .map(|x| x.0)
+    };
+    for name in ["clk", "en", "a[0]", "a[3]"] {
+        let lit = by_name(name).unwrap_or_else(|| panic!("{name} has no literal"));
+        assert!(!e.is_gate(lit), "{name}");
+    }
+    let conn = connections(d);
+    let q = &conn[&("top/q_reg[5]".to_owned(), "Q".to_owned())];
+    assert!(by_name(q).is_some(), "the net {q} of q[5] has its literal");
+}
+
+#[test]
 fn constants_are_constant_nets() {
     let (db, _) = mapped(&design());
     let snap = db.snapshot();

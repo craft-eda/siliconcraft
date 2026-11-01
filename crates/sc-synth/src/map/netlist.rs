@@ -36,6 +36,7 @@ use crate::codes::{
     SYN0513,
 };
 use crate::matchlib::comb_pins;
+use crate::timing::{LitNets, ModuleNets};
 
 /// What [`write()`] made.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,6 +65,8 @@ pub struct NetlistStats {
     pub by_cell: BTreeMap<String, u32>,
     /// The notes and warnings of the write (`SYN0513`).
     pub notes: Vec<Diagnostic>,
+    /// The net of each literal and the gate of each cover root, per module.
+    pub lit_nets: LitNets,
 }
 
 impl NetlistStats {
@@ -253,10 +256,22 @@ pub fn write(
             names: Names::default(),
             scalar: scalar_ports(ir, m),
             module: ir.module_name(m).to_owned(),
+            gate_insts: Vec::with_capacity(cover.gates.len()),
         };
         w.run(txn, &mut stats)?;
+        stats.lit_nets.modules.push(ModuleNets {
+            bit: m,
+            module: w.dm,
+            nets: w
+                .nets
+                .iter()
+                .map(|(&l, &n)| (Lit::from_raw(l), n))
+                .collect(),
+            gates: std::mem::take(&mut w.gate_insts),
+        });
         stats.modules += 1;
     }
+    stats.lit_nets.modules.sort_by_key(|e| e.bit.raw());
     let roots: Vec<ModuleId> = modules
         .iter()
         .filter(|m| !instantiated.contains(&m.raw()))
@@ -347,6 +362,8 @@ struct Mw<'a> {
     names: Names,
     scalar: BTreeSet<String>,
     module: String,
+    /// The gate of each cover root, in cover order (ascending by root).
+    gate_insts: Vec<(Lit, InstId)>,
 }
 
 /// Puts the bits of each vector from its highest to its lowest bit, the vectors in the order of
@@ -832,6 +849,7 @@ impl Mw<'_> {
             }
             let region = self.ir.node_dp_region(g.root.node());
             let inst = self.add_cell(txn, &format!("g{k}"), false, g.cell, region, stats)?;
+            self.gate_insts.push((g.root, inst));
             stats.gates += 1;
             for (pin, lit) in ins.iter().zip(&g.inputs) {
                 let what = format!("gate g{k} pin {pin}");
