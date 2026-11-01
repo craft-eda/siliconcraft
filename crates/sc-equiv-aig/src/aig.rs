@@ -299,6 +299,13 @@ impl AigBuilder {
         self.input_names.len()
     }
 
+    /// The number of variables added so far, not counting the constant: the variable of the next
+    /// input, latch or gate is one more.
+    #[must_use]
+    pub fn num_vars(&self) -> u32 {
+        self.next_var() - 1
+    }
+
     /// Adds an input.
     pub fn input(&mut self, name: impl Into<String>) -> Lit {
         let var = self.next_var();

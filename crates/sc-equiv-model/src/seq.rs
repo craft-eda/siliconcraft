@@ -601,7 +601,7 @@ fn lower_async(flat: &mut Flat) {
 #[derive(Debug)]
 pub struct ClockNets {
     spec: ClockSpec,
-    flat: Flat,
+    pub(crate) flat: Flat,
     root: Option<SigId>,
     gates: Option<Gates>,
 }
@@ -1079,7 +1079,7 @@ pub fn one_clock(
     rules: &Rules,
     aig: &mut AigBuilder,
 ) -> Result<Blasted, Vec<Diagnostic>> {
-    encode(m, nets, enc, rules, aig, None).map(|e| Blasted {
+    encode(m, nets, enc, rules, aig, None, None).map(|e| Blasted {
         sigs: e.sigs,
         drives: e.drives,
     })
@@ -1106,7 +1106,20 @@ pub fn one_clock_shared(
     aig: &mut AigBuilder,
     shared: &mut Shared,
 ) -> Result<Encoded, Vec<Diagnostic>> {
-    encode(m, nets, enc, rules, aig, Some(shared))
+    encode(m, nets, enc, rules, aig, Some(shared), None)
+}
+
+/// As [`one_clock`], recording for a profile where the gates come from (see
+/// [`crate::profile`]).
+pub(crate) fn encode_profiled(
+    m: &Model,
+    nets: &ClockNets,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    prof: &mut crate::profile::Prof,
+) -> Result<(), Vec<Diagnostic>> {
+    encode(m, nets, enc, rules, aig, None, Some(prof)).map(|_| ())
 }
 
 /// The AIG inputs that the two sides of a miter share. A top input is keyed by the text of its
@@ -1382,6 +1395,7 @@ fn encode(
     rules: &Rules,
     aig: &mut AigBuilder,
     mut shared: Option<&mut Shared>,
+    mut prof: Option<&mut crate::profile::Prof>,
 ) -> Result<Encoded, Vec<Diagnostic>> {
     let flat = &nets.flat;
     let fm = &flat.module;
@@ -1446,6 +1460,7 @@ fn encode(
             flat.width(r.q),
             r.init.as_ref(),
         ));
+
         if let Some(sh) = shared.as_deref_mut() {
             pair_starts(sh, aig, flat, i, r, &label, &mut states[i])?;
         }
@@ -1482,26 +1497,32 @@ fn encode(
         sub.clock_gates.clear();
         fold_wiring(&mut sub, &mut live, &values).map_err(|e| one(refusal_diag(&e)))?;
         let live = &live;
+        let mut spans = prof.as_ref().map(|_| Vec::new());
         let (b, zmap) =
-            blast::comb_with_z(&sub, enc, rules, aig, &values, &input_z).map_err(|e| {
-                let at = match &e {
-                    Refusal::ZOperand { node, .. }
-                    | Refusal::LabelXz { node, .. }
-                    | Refusal::SelectTooWide { node, .. }
-                    | Refusal::PlainDriver { node, .. } => live.get(*node).copied(),
-                    Refusal::Internal { .. } => None,
-                };
-                let d = match &e {
-                    Refusal::Internal { stage: "comb", .. } => {
-                        loop_diag(flat, &sub, live, &values, &e)
-                    }
-                    _ => refusal_diag(&e),
-                };
-                one(match at {
-                    Some(i) => d.with_message(refusal_text(flat, i, &e)),
-                    None => d,
-                })
-            })?;
+            blast::comb_with_z_spans(&sub, enc, *rules, aig, &values, &input_z, spans.as_mut())
+                .map_err(|e| {
+                    let at = match &e {
+                        Refusal::ZOperand { node, .. }
+                        | Refusal::LabelXz { node, .. }
+                        | Refusal::SelectTooWide { node, .. }
+                        | Refusal::PlainDriver { node, .. } => live.get(*node).copied(),
+                        Refusal::Internal { .. } => None,
+                    };
+                    let d = match &e {
+                        Refusal::Internal { stage: "comb", .. } => {
+                            loop_diag(flat, &sub, live, &values, &e)
+                        }
+                        _ => refusal_diag(&e),
+                    };
+                    one(match at {
+                        Some(i) => d.with_message(refusal_text(flat, i, &e)),
+                        None => d,
+                    })
+                })?;
+        if let (Some(p), Some(spans)) = (prof.as_deref_mut(), spans) {
+            p.node_spans = live.iter().copied().zip(spans).collect();
+            p.module = Some(sub.clone());
+        }
         values = b.sigs;
         drives = b.drives;
         if enc == Encoding::Two && !m.has_z_constant_source() {
@@ -1542,6 +1563,7 @@ fn encode(
     }
 
     // Next states.
+    let next_first = aig.num_vars();
     let mut nexts: Vec<(LatchId, Lit)> = Vec::new();
     for (ri, r) in fm.regs.iter().enumerate() {
         let st = &states[ri];
@@ -1593,6 +1615,11 @@ fn encode(
                 nexts.push((*x, next[k].x));
             }
         }
+    }
+    if let Some(p) = prof {
+        p.next_span = (next_first, aig.num_vars());
+        p.values = values.clone();
+        p.reg_q = fm.regs.iter().map(|r| r.q).collect();
     }
     for (id, lit) in nexts {
         aig.set_next(id, lit);

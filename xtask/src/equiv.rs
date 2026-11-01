@@ -15,6 +15,7 @@
 //! inventory, so the inventory and the worker list cannot drift apart.
 
 mod control;
+mod gold_size;
 mod kinds;
 mod measure;
 pub(crate) mod record;
@@ -90,6 +91,32 @@ pub enum Action {
         #[arg(long)]
         save_ast: Option<std::path::PathBuf>,
     },
+    /// Profile where the AND gates of the two sides of a netlist run come from: per instance, per
+    /// op, value and x rail, the x sources of gold and the register file. A measurement; the
+    /// exit is 0 unless a side does not map. Needs `nix develop` (`SC_SKY130_HD`).
+    GoldSize {
+        /// The AST JSON of the gold RTL (`equiv survey --save-ast`).
+        #[arg(long)]
+        ast: std::path::PathBuf,
+        /// The netlist.
+        #[arg(long)]
+        netlist: std::path::PathBuf,
+        /// The Liberty file (default the sky130 HD typical corner of `SC_SKY130_HD`).
+        #[arg(long)]
+        liberty: Option<std::path::PathBuf>,
+        /// The top module.
+        #[arg(long, default_value = "ibex_top")]
+        top: String,
+        /// The clock port (rising edge).
+        #[arg(long, default_value = "clk_i")]
+        clock: String,
+        /// Also profile gold encoded two-valued.
+        #[arg(long)]
+        gold_two: bool,
+        /// The rows of each table.
+        #[arg(long, default_value_t = 20)]
+        rows: usize,
+    },
     /// Runs the worker under the measuring harness in a fresh process (used by `measure`).
     #[command(hide = true)]
     MeasureWorker {
@@ -120,6 +147,23 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             json,
             save_ast,
         } => survey::run(root, case, json.as_deref(), save_ast.as_deref()),
+        Action::GoldSize {
+            ast,
+            netlist,
+            liberty,
+            top,
+            clock,
+            gold_two,
+            rows,
+        } => gold_size::run(&gold_size::Opts {
+            ast,
+            netlist,
+            liberty: liberty.as_deref(),
+            top,
+            clock,
+            gold_two: *gold_two,
+            rows: *rows,
+        }),
         Action::MeasureWorker { dir } => measure::measure_worker(dir),
         Action::MeasureReader { file } => measure::measure_reader(file),
         Action::WitnessFixtures => crate::cmd::run_with(
