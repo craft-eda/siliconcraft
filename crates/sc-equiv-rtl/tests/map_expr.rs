@@ -1082,6 +1082,7 @@ fn a_two_state_typed_division_needs_a_nonzero_constant_divisor() {
 }
 
 const INS: &[(&str, u128)] = &[
+    ("v", 0xA5),
     ("a", 0xA),
     ("b", 0x3),
     ("c", 0x1),
@@ -1159,7 +1160,7 @@ fn a_default_that_needs_a_conversion_is_eqv0158() {
 }
 
 #[test]
-fn an_unsupported_pattern_form_is_eqv0158() {
+fn a_pattern_slang_would_reject_is_eqv0139() {
     let mut v: J = serde_json::from_slice(&augmented("expr_const", &Aug::full())).unwrap();
     // a pattern with fewer elements than members
     let a = assignment_of(&mut v, "o_pos").unwrap();
@@ -1168,25 +1169,18 @@ fn an_unsupported_pattern_form_is_eqv0158() {
     let a = assignment_of(&mut v, "o_named").unwrap();
     a["right"]["memberSetters"].as_array_mut().unwrap().pop();
     let h = run_bytes("expr_const", &serde_json::to_vec(&v).unwrap());
+    // slang never writes these forms: the file is damaged
     for out in ["o_pos", "o_named"] {
         let d = h.err(out);
-        assert!(is(d, &EQV0158), "{out}: {d:?}");
+        assert!(is(d, &EQV0139), "{out}: {d:?}");
     }
 }
 
 #[test]
-fn the_pattern_and_enum_rows_are_supported() {
-    for (c, n) in [
-        ("ExpressionKind", "StructuredAssignmentPattern"),
-        ("ExpressionKind", "SimpleAssignmentPattern"),
-        ("ExpressionKind", "ReplicatedAssignmentPattern"),
-        ("SymbolKind", "EnumValue"),
-        ("SystemSubroutine", "$clog2"),
-        ("SystemSubroutine", "$bits"),
-    ] {
-        assert!(
-            SUPPORTED.iter().any(|r| r.context == c && r.name == n),
-            "{c}::{n}"
-        );
-    }
+fn a_default_applies_to_the_members_of_a_member_that_is_not_a_simple_bit_vector() {
+    let h = run("expr_const");
+    // '{default: v} with v = 8'hA5 over {{x, y}, z}: x and y are the low 4 bits of v, z is v
+    expect(&h, "o_nest", INS, 0x55A5);
+    // over logic [1:0][1:0][3:0]: each 4-bit element is the low 4 bits of v
+    expect(&h, "o_arr", INS, 0x5555);
 }

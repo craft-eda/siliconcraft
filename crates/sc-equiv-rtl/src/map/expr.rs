@@ -1540,30 +1540,19 @@ fn no_pattern(e: &Node, why: &str) -> Vec<Diagnostic> {
     ))
 }
 
-/// An assignment pattern of a packed struct or a packed array (IEEE 1800-2023 10.9.1, 10.9.2).
-/// A pattern slang folded to a constant is that constant. Any other is the concatenation of its
-/// members, the first member in the most significant bits (7.2.1, 7.4.1): a member from the
-/// pattern, or from the `default` setter if it has exactly the type of the member's width and
-/// state (a setter slang did not convert is not converted here either).
-#[allow(
-    clippy::too_many_lines,
-    clippy::many_single_char_names,
-    reason = "one rule: the members of the target, then the setters of the pattern form"
-)]
-fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
+/// One member of a packed struct or element of a packed array: width, state, the field node (a
+/// struct member only) and the resolved type.
+type Slot = (u32, bool, Option<NodeId>, NodeId);
+
+/// The members of the packed struct or packed array type `tid` of `width` bits, most significant
+/// first; `None` for any other type.
+fn pattern_slots(ctx: &mut ExprCtx<'_>, tid: NodeId, width: u32) -> R<Option<Vec<Slot>>> {
     let ast = ctx.ast;
-    let ty = ctx.type_of(e)?;
-    if let Some(Value::Const(t)) = e.get("constant") {
-        let bits = parse_int(t, ty.target()).map_err(one)?;
-        return ctx.constant(bits);
-    }
-    let tid = ctx.resolved_type(e, "type")?;
     let tnode = ast.node(tid).map_err(one)?;
-    // The width, state and setter of each member, most significant first.
-    let mut slots: Vec<(u32, bool, Option<NodeId>)> = Vec::new();
+    let mut slots: Vec<Slot> = Vec::new();
     match tnode.kind.as_str() {
         "PackedStructType" => {
-            let mut fields: Vec<(u32, NodeId, u32, bool)> = Vec::new();
+            let mut fields: Vec<(u32, Slot)> = Vec::new();
             if let Some(Value::List(items)) = tnode.get("members") {
                 for it in items {
                     let Value::Node(id) = it else { continue };
@@ -1578,13 +1567,14 @@ fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                         _ => return Err(malformed(f, "bitOffset")),
                     };
                     let ft = ctx.type_of(f)?;
-                    fields.push((lo, *id, ft.width, ft.four_state));
+                    let ftid = ctx.resolved_type(f, "type")?;
+                    fields.push((lo, (ft.width, ft.four_state, Some(*id), ftid)));
                 }
             }
             fields.sort_by_key(|f| std::cmp::Reverse(f.0));
-            let mut next = ty.width;
-            for (lo, _, w, _) in &fields {
-                if lo.checked_add(*w) != Some(next) {
+            let mut next = width;
+            for (lo, slot) in &fields {
+                if lo.checked_add(slot.0) != Some(next) {
                     return Err(invariant(tnode, "the fields do not tile the struct"));
                 }
                 next = *lo;
@@ -1592,37 +1582,132 @@ fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             if next != 0 {
                 return Err(invariant(tnode, "the fields do not tile the struct"));
             }
-            slots.extend(fields.iter().map(|(_, id, w, four)| (*w, *four, Some(*id))));
+            slots.extend(fields.into_iter().map(|(_, slot)| slot));
         }
         "PackedArrayType" => {
             let elem = ctx.type_ref(tnode, "elementType", 0)?;
+            let etid = ctx.resolved_type(tnode, "elementType")?;
             let (l, r) = match tnode.get("range") {
                 Some(Value::Str(s)) => parse_range(s).ok_or_else(|| malformed(tnode, "range"))?,
                 _ => return Err(malformed(tnode, "range")),
             };
             let count = (i128::from(l) - i128::from(r)).unsigned_abs() + 1;
-            if count.checked_mul(u128::from(elem.width)) != Some(u128::from(ty.width)) {
+            if count.checked_mul(u128::from(elem.width)) != Some(u128::from(width)) {
                 return Err(invariant(tnode, "the elements do not tile the array"));
             }
             for _ in 0..count {
-                slots.push((elem.width, elem.four_state, None));
+                slots.push((elem.width, elem.four_state, None, etid));
             }
         }
-        "PackedUnionType" => return Err(no_pattern(e, "the target is a packed union")),
-        _ => {
+        _ => return Ok(None),
+    }
+    Ok(Some(slots))
+}
+
+/// Whether the type `tid` is a simple bit vector type: a scalar, a predefined integer type or a
+/// packed array of a scalar (IEEE 1800-2023 6.11.1 and 10.9.1).
+fn simple_bit_vector(ctx: &ExprCtx<'_>, tid: NodeId) -> R<bool> {
+    let ast = ctx.ast;
+    let t = ast.node(tid).map_err(one)?;
+    Ok(match t.kind.as_str() {
+        "ScalarType" | "PredefinedIntegerType" => true,
+        "PackedArrayType" => {
+            let et = ctx.resolved_type(t, "elementType")?;
+            ast.node(et).map_err(one)?.kind == "ScalarType"
+        }
+        _ => false,
+    })
+}
+
+/// The value of a member of type `tid` that no setter names, from the `default` setter `d`
+/// (10.9.1, 10.9.2): `d` itself if the member has the type of `d` or is a simple bit vector (cast
+/// to the member: equal width, or the low bits when `d` is wider); otherwise the default applies
+/// to each member or element of the member in the same way. A cast that widens or turns a
+/// four-state value into a two-state one is not mapped (`EQV0158`). `dsig` is `d` mapped once.
+fn default_member(
+    ctx: &mut ExprCtx<'_>,
+    e: &Node,
+    d: &Node,
+    dsig: SigId,
+    tid: NodeId,
+    depth: u32,
+) -> R<SigId> {
+    if depth > MAX_TYPE_DEPTH {
+        return Err(too_deep("a type"));
+    }
+    let dt = ctx.type_of(d)?;
+    let mt = ctx.type_node(tid, 0)?;
+    let same = ctx.resolved_type(d, "type").is_ok_and(|x| x == tid);
+    if same || simple_bit_vector(ctx, tid)? {
+        if dt.four_state && !mt.four_state {
             return Err(no_pattern(
                 e,
-                "the target is not a packed struct or a packed array",
+                "the default setter is four-state for a two-state member",
             ));
         }
+        return match dt.width.cmp(&mt.width) {
+            std::cmp::Ordering::Equal => Ok(dsig),
+            std::cmp::Ordering::Greater => ctx.emit(
+                Op::Slice {
+                    lo: 0,
+                    width: mt.width,
+                },
+                &[dsig],
+                mt.width,
+            ),
+            std::cmp::Ordering::Less => Err(no_pattern(
+                e,
+                "the default setter is narrower than a member it covers and would be extended",
+            )),
+        };
     }
+    let Some(slots) = pattern_slots(ctx, tid, mt.width)? else {
+        return Err(no_pattern(
+            e,
+            "the default setter covers a member of a type the mapping does not read",
+        ));
+    };
+    let mut parts = Vec::with_capacity(slots.len());
+    for (_, _, _, stid) in &slots {
+        parts.push(default_member(ctx, e, d, dsig, *stid, depth + 1)?);
+    }
+    let out = match parts.as_slice() {
+        [one] => *one,
+        _ => ctx.emit(Op::Concat, &parts, mt.width)?,
+    };
+    ctx.expect_width(e, out, mt.width, "the member")
+}
+
+/// An assignment pattern of a packed struct or a packed array (IEEE 1800-2023 10.9.1, 10.9.2).
+/// A pattern slang folded to a constant is that constant. Any other is the concatenation of its
+/// members, the first member in the most significant bits (7.2.1, 7.4.1): a member from the
+/// pattern, or from the `default` setter ([`default_member`]).
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one rule: the members of the target, then the setters of the pattern form"
+)]
+fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
+    let ast = ctx.ast;
+    let ty = ctx.type_of(e)?;
+    if let Some(Value::Const(t)) = e.get("constant") {
+        let bits = parse_int(t, ty.target()).map_err(one)?;
+        return ctx.constant(bits);
+    }
+    let tid = ctx.resolved_type(e, "type")?;
+    let Some(slots) = pattern_slots(ctx, tid, ty.width)? else {
+        return Err(no_pattern(
+            e,
+            "the target is not a packed struct or a packed array",
+        ));
+    };
     let mut setters: Vec<Option<&Node>> = vec![None; slots.len()];
     let mut default: Option<&Node> = None;
     match e.kind.as_str() {
         "SimpleAssignmentPattern" => {
             let els = list_of(ast, e, "elements")?;
             if els.len() != slots.len() {
-                return Err(no_pattern(
+                return Err(invariant(
                     e,
                     "the number of elements is not the number of members",
                 ));
@@ -1642,7 +1727,7 @@ fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 .ok()
                 .and_then(|c| c.checked_mul(els.len()));
             if total != Some(slots.len()) || els.is_empty() {
-                return Err(no_pattern(
+                return Err(invariant(
                     e,
                     "the replicated elements are not as many as the members",
                 ));
@@ -1675,10 +1760,10 @@ fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                         return Err(malformed(e, "memberSetters"));
                     };
                     let Some(i) = slots.iter().position(|s| s.2 == Some(m)) else {
-                        return Err(no_pattern(e, "a setter names a member of another type"));
+                        return Err(invariant(e, "a setter names a member of another type"));
                     };
                     if setters[i].is_some() {
-                        return Err(no_pattern(e, "a member has two setters"));
+                        return Err(invariant(e, "a member has two setters"));
                     }
                     setters[i] = Some(ast.node(x).map_err(one)?);
                 }
@@ -1688,22 +1773,19 @@ fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             }
         }
     }
+    let dsig = match default {
+        Some(d) => Some(map_expr(ctx, d)?),
+        None => None,
+    };
     let mut parts = Vec::with_capacity(slots.len());
-    for (i, (w, four, _)) in slots.iter().enumerate() {
+    for (i, (w, _, _, mtid)) in slots.iter().enumerate() {
         let sig = if let Some(x) = setters[i] {
             let s = map_expr(ctx, x)?;
             ctx.expect_width(x, s, *w, "the member")?
-        } else if let Some(d) = default {
-            let dt = ctx.type_of(d)?;
-            if dt.width != *w || (dt.four_state && !*four) {
-                return Err(no_pattern(
-                    e,
-                    "the default setter is not of the width and state of a member it covers",
-                ));
-            }
-            map_expr(ctx, d)?
+        } else if let (Some(d), Some(ds)) = (default, dsig) {
+            default_member(ctx, e, d, ds, *mtid, 0)?
         } else {
-            return Err(no_pattern(
+            return Err(invariant(
                 e,
                 "a member has no setter and there is no default",
             ));

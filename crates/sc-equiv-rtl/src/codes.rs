@@ -608,11 +608,13 @@ pub const CODES: &[CodeInfo] = &[
         summary: "assignment pattern not mapped",
         explanation: "An assignment pattern is not a constant and is not of a form the \
                       mapping reads: its target is a packed union or not a packed struct \
-                      or packed array, it has a type or index setter, a member has two \
-                      setters or none and no default, the number of elements is not the \
-                      number of members, or a `default` setter is not of the width and \
-                      state of a member it covers (the mapping does not convert it). \
-                      Write the members out or give the default the member type. \
+                      or packed array, it has a type or index setter, or a `default` \
+                      setter would have to be widened, turned from four-state to \
+                      two-state, or applied to a member of a type the mapping does not \
+                      read. A default is used whole for a member of its own type or a \
+                      simple bit vector (cut to the low bits if it is wider) and applies \
+                      to the members of any other packed struct or array member. Write \
+                      the members out or give the default the member type. \
                       Severity: error.",
     },
 ];

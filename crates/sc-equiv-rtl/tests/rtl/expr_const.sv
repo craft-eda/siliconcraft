@@ -8,6 +8,8 @@ typedef struct packed { logic [3:0] hi; logic [3:0] lo; } sp_t;
 typedef struct packed { logic f; logic [2:0] g; logic [3:0] h; } s3_t;
 typedef logic [3:0][1:0] pa_t;
 typedef struct packed { bit [3:0] hi; bit [3:0] lo; } sb_t;
+typedef struct packed { logic [3:0] x, y; } in_t;
+typedef struct packed { in_t i; logic [7:0] z; } out_t;
 module expr_const #(
   parameter int N = 20
 ) (
@@ -15,6 +17,7 @@ module expr_const #(
   input  logic [3:0] b,
   input  logic [3:0] c,
   input  logic [3:0] d,
+  input  logic [7:0] v,
   input  ke_t e,
   input  logic f,
   output logic [2:0] o_enum, o_pkg, o_cmp,
@@ -24,7 +27,9 @@ module expr_const #(
   output s3_t o_mixed,
   output sp_t o_def_wide,
   output pa_t o_pa, o_pa_def, o_pa_rep, o_pa_rep2,
-  output sb_t o_def_two
+  output sb_t o_def_two,
+  output out_t o_nest,
+  output logic [1:0][1:0][3:0] o_arr
 );
   assign o_enum = K1;
   assign o_pkg = pk::PE2;
@@ -48,4 +53,6 @@ module expr_const #(
   assign o_pa_rep = '{4{a[1:0]}};
   assign o_pa_rep2 = '{2{a[1:0], b[1:0]}};
   assign o_def_two = '{hi: 4'h1, default: b};
+  assign o_nest = '{default: v};
+  assign o_arr = '{default: v};
 endmodule
