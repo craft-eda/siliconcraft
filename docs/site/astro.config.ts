@@ -59,6 +59,19 @@ export default defineConfig({
               ],
             },
             {
+              label: "Tools and UI",
+              collapsed: true,
+              items: [
+                "design/tools-and-ui",
+                "design/tools-and-ui/step-contracts",
+                "design/tools-and-ui/flows-and-step-hashes",
+                "design/tools-and-ui/run-directory-and-resume",
+                "design/tools-and-ui/command-help",
+                "design/tools-and-ui/terminal-ui",
+                "design/tools-and-ui/native-workstation",
+              ],
+            },
+            {
               label: "Formats and IO",
               collapsed: true,
               items: [
@@ -69,6 +82,18 @@ export default defineConfig({
                 "design/formats-and-io/tie-cells",
                 "design/formats-and-io/sdc-reader",
                 "design/formats-and-io/spef-writer",
+              ],
+            },
+            {
+              label: "Library and delay",
+              collapsed: true,
+              items: [
+                "design/library-and-delay",
+                "design/library-and-delay/library-identity",
+                "design/library-and-delay/library-sets",
+                "design/library-and-delay/sram-abstract-views",
+                "design/library-and-delay/delay-model",
+                "design/library-and-delay/delay-calculation",
               ],
             },
             {
@@ -100,23 +125,6 @@ export default defineConfig({
               ],
             },
             {
-              label: "Equivalence",
-              collapsed: true,
-              items: [{ autogenerate: { directory: "design/equivalence-check" } }],
-            },
-            {
-              label: "Library and delay",
-              collapsed: true,
-              items: [
-                "design/library-and-delay",
-                "design/library-and-delay/library-identity",
-                "design/library-and-delay/library-sets",
-                "design/library-and-delay/sram-abstract-views",
-                "design/library-and-delay/delay-model",
-                "design/library-and-delay/delay-calculation",
-              ],
-            },
-            {
               label: "Timing",
               collapsed: true,
               items: [
@@ -132,17 +140,25 @@ export default defineConfig({
               ],
             },
             {
-              label: "Floorplan and placement",
+              label: "Floorplan",
               collapsed: true,
               items: [
-                "design/floorplan-and-placement",
-                "design/floorplan-and-placement/floorplan-init",
-                "design/floorplan-and-placement/placement-model",
-                "design/floorplan-and-placement/global-placement",
-                "design/floorplan-and-placement/legalisation",
-                "design/floorplan-and-placement/detailed-placement",
-                "design/floorplan-and-placement/placement-quality",
-                "design/floorplan-and-placement/timing-driven-placement",
+                "design/floorplan",
+                "design/floorplan/floorplan-init",
+                "design/floorplan/power-grid",
+              ],
+            },
+            {
+              label: "Placement",
+              collapsed: true,
+              items: [
+                "design/placement",
+                "design/placement/placement-model",
+                "design/placement/global-placement",
+                "design/placement/legalisation",
+                "design/placement/detailed-placement",
+                "design/placement/placement-quality",
+                "design/placement/timing-driven-placement",
               ],
             },
             {
@@ -152,23 +168,14 @@ export default defineConfig({
                 "design/routing",
                 "design/routing/global-routing",
                 "design/routing/detailed-routing",
-                "design/routing/power-grid",
                 "design/routing/verification",
                 "design/routing/extension-points",
               ],
             },
             {
-              label: "Tools and UI",
+              label: "Equivalence",
               collapsed: true,
-              items: [
-                "design/tools-and-ui",
-                "design/tools-and-ui/step-contracts",
-                "design/tools-and-ui/flows-and-step-hashes",
-                "design/tools-and-ui/run-directory-and-resume",
-                "design/tools-and-ui/command-help",
-                "design/tools-and-ui/terminal-ui",
-                "design/tools-and-ui/native-workstation",
-              ],
+              items: [{ autogenerate: { directory: "design/equivalence-check" } }],
             },
           ],
         },

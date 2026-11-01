@@ -7,7 +7,7 @@ Design pages live in `docs/site/src/content/docs/design/`. A page is Markdown (`
 
 ## Where a page goes
 
-The design pages are in nine groups, one directory each: `platform`, `formats-and-io`, `frontend-and-synthesis`, `equivalence-check`, `library-and-delay`, `timing`, `floorplan-and-placement`, `routing` and `tools-and-ui`. Each group has an `index.md` with a diagram of how its pieces fit and a list of its pages in reading order; the top `design/index.md` has the flow of the whole tool. A new page goes into the group whose data it describes, is added to the sidebar list of that group in `docs/site/astro.config.ts`, and to the reading order of the group page. Link to a page by its full path, such as `/design/timing/timing-graph/`. The site build fails on a broken internal link or anchor.
+The design pages are in ten groups, one directory each, in this sidebar order (rough order of appearance in the flow): `platform`, `tools-and-ui`, `formats-and-io`, `library-and-delay`, `frontend-and-synthesis`, `timing`, `floorplan`, `placement`, `routing` and `equivalence-check`. Each group has an `index.md` with a diagram of how its pieces fit and a list of its pages in reading order; the top `design/index.md` has the flow of the whole tool. A new page goes into the group whose data it describes, is added to the sidebar list of that group in `docs/site/astro.config.ts`, and to the reading order of the group page. Link to a page by its full path, such as `/design/timing/timing-graph/`. The site build fails on a broken internal link or anchor.
 
 ## Citations
 

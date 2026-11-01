@@ -1,6 +1,6 @@
 ---
 title: Routing
-description: Global routing, pin access, detailed routing, repair, the power grid and how they are verified.
+description: Global routing, pin access, detailed routing, repair and how they are verified.
 ---
 
 This group covers the routing design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other strategies possible. Nothing of the routing engine is built yet. The pages state the design the code follows; the [capability matrix](/overview/capabilities/) holds the status of each part.
@@ -61,7 +61,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 | `route.eco` | mutation | global_routed | routed | parasitics |
 | `io.write_guides` | query | global_routed | | |
 
-The power grid commands are on the [power grid](/design/routing/power-grid/) page.
+The power grid is a floorplan step; its commands are on the [power grid](/design/floorplan/power-grid/) page of the Floorplan group. The routers treat its special wiring as fixed obstacles.
 
 - The facts `GlobalRouted` and `Routed` are new. Every command that moves or resizes a cell, or changes a net, invalidates both.
 - `route.detailed` without `global_routed` is a contract error. There is no implicit global route.
@@ -73,9 +73,8 @@ The power grid commands are on the [power grid](/design/routing/power-grid/) pag
 
 1. [Global routing](/design/routing/global-routing/): the grid, capacity, pattern routing, the maze, determinism, estimate mode and guides.
 2. [Detailed routing](/design/routing/detailed-routing/): pin access, track assignment, windows, the rule checker and repair.
-3. [Power grid](/design/routing/power-grid/): patterns, strategies, execution and the default plan.
-4. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
-5. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
+3. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
+4. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
 
 ## Data model
 
@@ -111,7 +110,7 @@ Every decision below has its evidence and its revisit condition on the page name
 | ISPD 2018 and 2019 violation counts are not compared with published counts | The contests counted violations with a tool we cannot run; we gate on zero violations from our external checker and compare wirelength and vias only | A published count from the external checker appears | [Verification](/design/routing/verification/) |
 | Benchmarks: ISPD 2007 and 2008 global, ISPD 2018 and 2019 detailed, ISPD 2024 for scale, sky130 designs for a real PDK | Each set has published tables to pin or an external verdict | A set becomes unavailable | [Verification](/design/routing/verification/) |
 | The GCell size comes from the DEF grid, else is measured | No published default exists for our sky130 floorplans | The measurement on the pinned sky130 design | [Global routing](/design/routing/global-routing/) |
-| The power grid is a minimal generator with plan and execution apart | Rings, macros and IR-driven grids become new data, not new commands | A flow needs a pattern the executor cannot express | [Power grid](/design/routing/power-grid/) |
+| The power grid is a minimal generator with plan and execution apart | Rings, macros and IR-driven grids become new data, not new commands | A flow needs a pattern the executor cannot express | [Power grid](/design/floorplan/power-grid/) |
 | sky130 routes `met1` to `met5`; `li1` serves pin access | The cell pins sit on `li1`; `li1` routing stays a knob | Measurement shows gain from `li1` routing | [Detailed routing](/design/routing/detailed-routing/) |
 | The optimisation loop calls the router through an engine API and a trait | No command per loop iteration | The loop needs a different cut | [Global routing](/design/routing/global-routing/) |
 | GPU kernels wait until the CPU gates pass; the kernel trait exists from the first stage | The CPU result is the reference; integer costs make a GPU backend bit-identical | The CPU gates pass | [Global routing](/design/routing/global-routing/) |

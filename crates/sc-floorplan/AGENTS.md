@@ -5,7 +5,7 @@
 Layer 3, see `xtask/layers.toml`. Owns the floorplan: `init` (`init.rs`) turns a snapshot with a netlist and a library set into a `Plan` of die, rows and I/O pin positions, and `io_pins.rs` places the pins on the core boundary. The crate has the codes (`codes.rs`, prefix `FLP`). It never changes a design: the command in `sc-app` (`floorplan.init`) applies the plan in one transaction.
 
 - Depends on `sc-api`, `sc-core` and `sc-db` only.
-- Design page: `design/floorplan-and-placement/floorplan-init.md`.
+- Design page: `design/floorplan/floorplan-init.md`.
 - Test: `nix develop -c cargo nextest run -p sc-floorplan`.
 
 ## Invariants
