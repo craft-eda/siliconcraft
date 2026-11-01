@@ -1867,3 +1867,149 @@ fn a_ring_where_a_field_reads_itself_through_an_instance_is_refused_before_the_l
     let found: Vec<&str> = report.diags.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(found, ["WRD0104"], "{:#?}", report.diags);
 }
+
+// ---- structural hashing -----------------------------------------------------------------------
+
+/// The AND and XOR nodes of `top`.
+fn gates(l: &Lowered) -> (usize, usize) {
+    let top = module(&l.bit, "top");
+    let count = |k: NodeKind| {
+        l.bit
+            .nodes_of(top)
+            .into_iter()
+            .filter(|n| l.bit.node_kind(*n) == k)
+            .count()
+    };
+    (count(NodeKind::And), count(NodeKind::Xor))
+}
+
+#[test]
+fn the_same_gate_twice_is_one_node() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 1);
+    let b = input(&mut ir, m, "b", 1);
+    let x = nary(&mut ir, m, OpKind::And, &[a, b]);
+    let y = nary(&mut ir, m, OpKind::And, &[a, b]);
+    let p = nary(&mut ir, m, OpKind::Xor, &[a, b]);
+    let q = nary(&mut ir, m, OpKind::Xor, &[a, b]);
+    for (n, v) in [("x", x), ("y", y), ("p", p), ("q", q)] {
+        output(&mut ir, m, n, v);
+    }
+    let l = lowered(&ir);
+    assert_eq!(gates(&l), (1, 1));
+}
+
+#[test]
+fn commuted_operands_and_complements_share_a_node() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 1);
+    let b = input(&mut ir, m, "b", 1);
+    let na = nary(&mut ir, m, OpKind::Not, &[a]);
+    let x = nary(&mut ir, m, OpKind::And, &[a, b]);
+    let y = nary(&mut ir, m, OpKind::And, &[b, a]);
+    let p = nary(&mut ir, m, OpKind::Xor, &[a, b]);
+    let q = nary(&mut ir, m, OpKind::Xor, &[b, a]);
+    // `!a ^ b` is the complement of `a ^ b`: the same node.
+    let r = nary(&mut ir, m, OpKind::Xor, &[na, b]);
+    // `a | b` is `!(!a & !b)`, another AND; `!a & b` is not `a & b`.
+    let o = nary(&mut ir, m, OpKind::Or, &[a, b]);
+    let z = nary(&mut ir, m, OpKind::And, &[na, b]);
+    for (n, v) in [
+        ("x", x),
+        ("y", y),
+        ("p", p),
+        ("q", q),
+        ("r", r),
+        ("o", o),
+        ("z", z),
+    ] {
+        output(&mut ir, m, n, v);
+    }
+    let l = lowered(&ir);
+    // Three ANDs (`a & b`, `!a & !b`, `!a & b`) and one XOR.
+    assert_eq!(gates(&l), (3, 1));
+}
+
+#[test]
+fn constant_and_equal_operands_make_no_gate() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 1);
+    let zero = konst(&mut ir, m, 1, 0);
+    let one = konst(&mut ir, m, 1, 1);
+    let na = nary(&mut ir, m, OpKind::Not, &[a]);
+    let v = [
+        nary(&mut ir, m, OpKind::And, &[a, zero]),
+        nary(&mut ir, m, OpKind::And, &[a, one]),
+        nary(&mut ir, m, OpKind::And, &[a, a]),
+        nary(&mut ir, m, OpKind::And, &[a, na]),
+        nary(&mut ir, m, OpKind::Xor, &[a, a]),
+        nary(&mut ir, m, OpKind::Xor, &[a, na]),
+        nary(&mut ir, m, OpKind::Xor, &[a, one]),
+    ];
+    for (i, x) in v.iter().enumerate() {
+        output(&mut ir, m, &format!("o{i}"), *x);
+    }
+    let l = lowered(&ir);
+    assert_eq!(gates(&l), (0, 0));
+}
+
+#[test]
+fn gates_of_different_regions_or_operands_stay_apart() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 1);
+    let b = input(&mut ir, m, "b", 1);
+    let c = input(&mut ir, m, "c", 1);
+    let r = |i: u32| Some(DpRegionId::new(i));
+    let mut and_in = |region, x, y| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::And,
+                    args: &[x, y],
+                },
+                region,
+                None,
+            )
+            .unwrap();
+        value(&ir, op)
+    };
+    let outs = [
+        and_in(r(1), a, b),
+        and_in(r(1), a, b),
+        and_in(r(2), a, b),
+        and_in(None, a, b),
+        and_in(r(1), a, c),
+    ];
+    for (i, x) in outs.iter().enumerate() {
+        output(&mut ir, m, &format!("o{i}"), *x);
+    }
+    let l = lowered(&ir);
+    // `a & b` once per tag (1, 2, none) and `a & c` once.
+    assert_eq!(gates(&l), (4, 0));
+}
+
+#[test]
+fn a_repeated_compare_is_built_once_and_still_checks() {
+    // The same 8-bit compare under three outputs, as an inlined function would repeat it:
+    // three copies have the gates of one.
+    let build = |copies: u32| {
+        let mut ir = WordIr::new();
+        let m = ir.add_module("top").unwrap();
+        let a = input(&mut ir, m, "a", 8);
+        let b = input(&mut ir, m, "b", 8);
+        for k in 0..copies {
+            let e = nary(&mut ir, m, OpKind::Xor, &[a, b]);
+            let any = nary(&mut ir, m, OpKind::OrR, &[e]);
+            output(&mut ir, m, &format!("o{k}"), any);
+        }
+        ir
+    };
+    let three = lowered(&build(3));
+    let single = lowered(&build(1));
+    assert_eq!(gates(&three), gates(&single));
+}

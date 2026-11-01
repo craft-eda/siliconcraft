@@ -1,8 +1,9 @@
 //! Bitwise ops, reductions and the gate helpers every other rule builds on.
 //!
 //! The helpers fold constants and equal or opposite operands, so a constant or a repeated
-//! signal makes no node. Nothing else is simplified: the same gate twice is two nodes, and the
-//! logic optimisation looks for them.
+//! signal makes no node. They also hash structurally (AIG strashing): an AND or XOR over the
+//! same operands, in any order, with the same region tag, is one node per module. Nothing else
+//! is simplified; rewriting belongs to the logic optimisation.
 
 #![allow(
     clippy::many_single_char_names,
@@ -45,7 +46,14 @@ impl Lowerer<'_> {
         if b == Lit::TRUE {
             return Ok(a);
         }
-        self.bit.and(m, a, b, dp)
+        let (x, y) = if a <= b { (a, b) } else { (b, a) };
+        let key = (false, x.raw(), y.raw(), dp);
+        if let Some(&hit) = self.strash.get(&key) {
+            return Ok(hit);
+        }
+        let r = self.bit.and(m, x, y, dp)?;
+        self.strash.insert(key, r);
+        Ok(r)
     }
 
     /// `a | b`, as `!(!a & !b)`.
@@ -73,7 +81,19 @@ impl Lowerer<'_> {
         if b == Lit::TRUE {
             return Ok(a.not());
         }
-        self.bit.xor(m, a, b, dp)
+        // The node stores uncomplemented fanins; the complements go into the result.
+        let flip = a.is_compl() != b.is_compl();
+        let (pa, pb) = (Lit::new(a.node(), false), Lit::new(b.node(), false));
+        let (x, y) = if pa <= pb { (pa, pb) } else { (pb, pa) };
+        let key = (true, x.raw(), y.raw(), dp);
+        let node = if let Some(&hit) = self.strash.get(&key) {
+            hit
+        } else {
+            let r = self.bit.xor(m, x, y, dp)?;
+            self.strash.insert(key, r);
+            r
+        };
+        Ok(if flip { node.not() } else { node })
     }
 
     /// `s ? t : f`, as `(s & t) | (!s & f)`.

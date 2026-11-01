@@ -34,7 +34,7 @@ mod state;
 mod tristate;
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit};
@@ -130,6 +130,9 @@ pub(crate) struct ModState {
     pub(crate) has_tri: bool,
 }
 
+/// The key of a hashed gate: is XOR, the two fanin literals, the region tag.
+pub(crate) type StrashKey = (bool, u32, u32, Option<sc_core::id::DpRegionId>);
+
 /// The state of one lowering.
 pub(crate) struct Lowerer<'a> {
     pub(crate) word: &'a WordIr,
@@ -138,6 +141,10 @@ pub(crate) struct Lowerer<'a> {
     /// The controls that the usable flops of `lib` can carry.
     pub(crate) carriers: crate::controls::Carriers,
     pub(crate) bit: BitIr,
+    /// The gates of the module being lowered by (is XOR, fanin, fanin, region): the gate
+    /// helpers reuse a gate that exists. Only looked up, never iterated, so it cannot reach an
+    /// output. It is empty between modules and while placeholders are resolved.
+    pub(crate) strash: HashMap<StrashKey, Lit>,
     /// The live ops of each module, by module index, in ID order.
     pub(crate) ops_by_module: Vec<Vec<OpId>>,
     vals: Vec<Option<Vec<Lit>>>,
@@ -241,6 +248,7 @@ impl<'a> Lowerer<'a> {
             lib,
             carriers: crate::map::seq::carriers(lib),
             bit: BitIr::new(),
+            strash: HashMap::new(),
             ops_by_module,
             vals: vec![None; word.value_count() as usize],
             bmods: BTreeMap::new(),
@@ -339,6 +347,7 @@ impl<'a> Lowerer<'a> {
         let was_failed = self.failed;
         self.failed = false;
         let mark = self.bit.mark();
+        self.strash.clear();
         let b = self.bit.add_module(self.word.module_name(wm));
         self.bmods.insert(wm, b);
         let mut md = ModState {
@@ -379,6 +388,8 @@ impl<'a> Lowerer<'a> {
         }
         {
             let pending = std::mem::take(&mut md.pending);
+            // Resolving rewrites fanins, so the keys would be stale.
+            self.strash = HashMap::new();
             let _s =
                 tracing::info_span!("resolve_placeholders", placeholders = pending.len()).entered();
             if let Err(e) = self.bit.resolve_placeholders_since(mark, &pending) {
