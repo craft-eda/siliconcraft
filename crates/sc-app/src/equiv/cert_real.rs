@@ -326,20 +326,6 @@ fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
     }
 }
 
-/// The x latches of gold that start at 0 (names end in `.x`).
-fn gold_x_latches(aig: &sc_equiv::aig::Aig) -> Vec<sc_equiv::aig::LatchId> {
-    (1..=aig.num_vars())
-        .filter_map(|v| match aig.node(v) {
-            Some(sc_equiv::aig::aig::Node::Latch(id)) => Some(id),
-            _ => None,
-        })
-        .filter(|id| {
-            let l = aig.latch(*id).unwrap();
-            l.name.rsplit('.').next() == Some("x") && l.init == sc_equiv::aig::Init::Zero
-        })
-        .collect()
-}
-
 /// The pruned search keeps the x latches an x constant feeds; the witness of the proof (where
 /// gold stores x the implementation stores 5) is accepted.
 #[test]
@@ -379,7 +365,7 @@ fn rejects_the_witness_of_a_wrong_prune() {
         &runner(),
         &super::meter::JobMeter::new(Job::default()),
         &sc_equiv::model::rules::Rules::exact(),
-        gold_x_latches,
+        sc_equiv::testing::gold_x_latches,
     );
     assert_ne!(
         r.verdict.status(),

@@ -522,3 +522,128 @@ fn reset_is_held_in_every_phase_step() {
     let m = miter_n(&g, &g, clk(), &[("rst_ni", Level::Low)], 2);
     assert_eq!(trace_within(&m.model, 6), None);
 }
+
+/// `aig` with only bad `k` (the restriction the run makes for its unproved bads).
+fn only_bad(aig: &Aig, k: usize) -> Aig {
+    use sc_equiv::aig::aig::Node as N;
+    let names: Vec<&str> = aig.inputs().map(|(n, _)| n).collect();
+    let mut b = Aig::builder();
+    let mut ids = Vec::new();
+    for var in 1..=aig.num_vars() {
+        match aig.node(var) {
+            Some(N::Input(i)) => {
+                b.input(names[i]);
+            }
+            Some(N::Latch(id)) => {
+                let l = &aig.latches()[id.index()];
+                ids.push(b.latch(l.name.clone(), l.init));
+            }
+            Some(N::And(x, y)) => {
+                b.and(x, y);
+            }
+            None => {}
+        }
+    }
+    for (id, l) in ids.iter().zip(aig.latches()) {
+        b.set_next(*id, l.next);
+    }
+    let (n, lit) = &aig.bads()[k];
+    b.bad(n.clone(), *lit);
+    b.finish().unwrap()
+}
+
+/// The search AIG of `aig`, a bounded search for bad `k` on it, and the trace mapped back:
+/// it must fit the shape of `aig` (reset values) and reach the bad there.
+fn search_trace_replays(aig: &Aig, m: &Miter, k: u32) -> bool {
+    use sc_equiv::search::prune::Reduced;
+    let first = m.first.unwrap_or(sc_equiv::aig::Lit::FALSE);
+    let red = Reduced::new(aig, &m.rails, &m.names, first);
+    match bmc(&red.aig, k, DEPTH, &budget()) {
+        BmcResult::Trace(t) => {
+            let back = red.trace_back(&t);
+            back.check_shape(aig).unwrap_or_else(|e| panic!("{e}"));
+            eval(aig, &back).bad_at(k as usize, back.steps.len() - 1)
+        }
+        _ => false,
+    }
+}
+
+/// An impl register that starts at 1 and holds it (an initial value), and what it feeds.
+fn held_one(b: &mut B, c: SigId) -> SigId {
+    let q = b.sig(1);
+    b.0.regs.push(Reg {
+        name: RegName::parse("one").unwrap(),
+        clk: c,
+        edge: Edge::Pos,
+        d: q,
+        en: None,
+        sync_rst: None,
+        async_rst: None,
+        init: Some(Bits4::from_u64(1, 1)),
+        q,
+    });
+    q
+}
+
+/// A register that starts at 1 lies outside the cone of the cover targets (they read gold
+/// only): the cover trace of the search AIG still starts it at 1 on the model.
+#[test]
+fn a_cover_trace_keeps_the_start_of_a_latch_outside_its_cone() {
+    let mut g = B::new();
+    g.input("clk", 1);
+    let a = g.input("a", 1);
+    g.output("y", a);
+    let mut i = B::new();
+    let c = i.input("clk", 1);
+    let a = i.input("a", 1);
+    let one = held_one(&mut i, c);
+    let y = i.sig(1);
+    i.0.nodes.push(Node {
+        op: Op::And,
+        args: vec![a, one],
+        out: y,
+    });
+    i.output("y", y);
+    let m = miter_n(&g.model(), &i.model(), clk(), &[], 1);
+    assert!(
+        m.cover
+            .latches()
+            .iter()
+            .any(|l| l.init == sc_equiv::aig::Init::One && l.name != "first")
+    );
+    assert!(search_trace_replays(&m.cover, &m, 0));
+}
+
+/// A real difference on `y0` and a register that starts at 1 behind `y1` only: the run
+/// restricts the model to the unproved bad of `y0`, which cuts the register from the cone,
+/// and the counterexample still replays on the model.
+#[test]
+fn a_counterexample_behind_restricted_bads_keeps_the_start_of_cut_latches() {
+    let mut g = B::new();
+    g.input("clk", 1);
+    let a = g.input("a", 1);
+    g.output("y0", a);
+    g.output("y1", a);
+    let mut i = B::new();
+    let c = i.input("clk", 1);
+    let a = i.input("a", 1);
+    let na = i.sig(1);
+    i.0.nodes.push(Node {
+        op: Op::Not,
+        args: vec![a],
+        out: na,
+    });
+    let one = held_one(&mut i, c);
+    let y1 = i.sig(1);
+    i.0.nodes.push(Node {
+        op: Op::And,
+        args: vec![a, one],
+        out: y1,
+    });
+    i.output("y0", na);
+    i.output("y1", y1);
+    let m = miter_n(&g.model(), &i.model(), clk(), &[], 1);
+    let k = m.outputs.iter().position(|o| o.port == "y0").unwrap();
+    let sub = only_bad(&m.model, k);
+    assert!(search_trace_replays(&sub, &m, 0));
+}

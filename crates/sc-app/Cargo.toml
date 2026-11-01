@@ -63,7 +63,7 @@ tracing-tracy = { version = "0.12.0", default-features = false, features = [
 ], optional = true }
 
 [dev-dependencies]
-sc-equiv = { path = "../sc-equiv", features = ["testing"] }
 sc-api = { path = "../sc-api", features = ["testing"] }
+sc-equiv = { path = "../sc-equiv", features = ["testing"] }
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
 sc-io = { path = "../sc-io", features = ["testing"] }

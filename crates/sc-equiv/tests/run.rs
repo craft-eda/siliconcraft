@@ -555,20 +555,6 @@ fn count(r: &Report, name: &str) -> u64 {
         .1
 }
 
-/// Every x latch of the model that starts at 0 (the gold side: names end in `.x`).
-fn x_latches(aig: &sc_equiv::aig::Aig) -> Vec<sc_equiv::aig::LatchId> {
-    (1..=aig.num_vars())
-        .filter_map(|v| match aig.node(v) {
-            Some(sc_equiv::aig::aig::Node::Latch(id)) => Some(id),
-            _ => None,
-        })
-        .filter(|id| {
-            let l = aig.latch(*id).unwrap();
-            l.name.rsplit('.').next() == Some("x") && l.init == sc_equiv::aig::Init::Zero
-        })
-        .collect()
-}
-
 /// Pruning: only free-start registers, so every x latch stays 0 and the search drops them all;
 /// the run is still proved and the witness carries the zero lemmas.
 #[test]
@@ -627,7 +613,7 @@ fn a_wrong_prune_is_caught_by_the_trace_check() {
         &rn,
         &meter(),
         &sc_equiv::model::rules::Rules::exact(),
-        x_latches,
+        sc_equiv::testing::gold_x_latches,
     );
     assert_ne!(
         r.verdict.status(),

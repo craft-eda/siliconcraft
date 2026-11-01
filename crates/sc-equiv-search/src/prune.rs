@@ -191,7 +191,7 @@ pub struct Reduced {
     back: Vec<Lit>,
     back_rails: RailMap,
     latch_back: Vec<usize>,
-    model_latches: usize,
+    model_init: Vec<bool>,
 }
 
 impl Reduced {
@@ -302,7 +302,11 @@ impl Reduced {
             back,
             back_rails,
             latch_back,
-            model_latches: model.latches().len(),
+            model_init: model
+                .latches()
+                .iter()
+                .map(|l| l.init == Init::One)
+                .collect(),
         }
     }
 
@@ -361,12 +365,13 @@ impl Reduced {
         }
     }
 
-    /// A trace of the search AIG as a trace of the model: the same input lines, and the start
-    /// of each kept latch at its model position (the others start at 0: a zero latch starts at
-    /// 0 and a latch outside the cone reaches no bad).
+    /// A trace of the search AIG as a trace of the model: the same input lines, each kept latch
+    /// starts at its value in the trace, and every other latch at its model reset value (1 for
+    /// `Init::One`, else 0). A zero latch starts at 0, and a latch outside the cone reaches no
+    /// bad of the search AIG, so the replay on the model gives the same bads.
     #[must_use]
     pub fn trace_back(&self, t: &Trace) -> Trace {
-        let mut init = vec![false; self.model_latches];
+        let mut init = self.model_init.clone();
         for (k, &m) in self.latch_back.iter().enumerate() {
             init[m] = t.init.get(k).copied().unwrap_or(false);
         }
@@ -638,7 +643,15 @@ mod tests {
             assert!(red.aig.num_ands() <= aig.num_ands());
             for _ in 0..4 {
                 let t = Trace {
-                    init: (0..aig.latches().len()).map(|_| r.below(2) == 1).collect(),
+                    init: aig
+                        .latches()
+                        .iter()
+                        .map(|l| match l.init {
+                            Init::Zero => false,
+                            Init::One => true,
+                            Init::Free => r.below(2) == 1,
+                        })
+                        .collect(),
                     steps: (0..12)
                         .map(|_| (0..3).map(|_| r.below(2) == 1).collect())
                         .collect(),
@@ -647,7 +660,10 @@ mod tests {
                     init: red.latch_back.iter().map(|&k| t.init[k]).collect(),
                     steps: t.steps.clone(),
                 };
-                assert_eq!(red.trace_back(&rt).steps, t.steps);
+                let back = red.trace_back(&rt);
+                assert_eq!(back.steps, t.steps);
+                assert_eq!(back.check_shape(&aig), Ok(()));
+                let eb = eval(&aig, &back);
                 let (e, re) = (eval(&aig, &t), eval(&red.aig, &rt));
                 for s in 0..12 {
                     for &z in &zeros {
@@ -655,6 +671,7 @@ mod tests {
                     }
                     for k in 0..3 {
                         assert_eq!(e.bad_at(k, s), re.bad_at(k, s));
+                        assert_eq!(eb.bad_at(k, s), re.bad_at(k, s));
                     }
                     for v in 1..=red.aig.num_vars() {
                         assert_eq!(

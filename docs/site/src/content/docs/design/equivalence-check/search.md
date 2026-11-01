@@ -81,9 +81,9 @@ Why the fixed point on the AIG and not a fan-in rule on the model (no x constant
 
 - a lemma goes back in model literals (the first model variable behind each search variable), and the witness guards it with the x rail that guarded it in the search (`Reduced::back_rails`);
 - the witness carries one more lemma per zero latch, `latch == 0` (`Reduced::zero_lemmas`), so certifaiger proves the fixed point again; a wrong prune is a rejected witness;
-- a trace keeps its input lines, and each kept latch starts at its model position; a zero latch starts at 0 and a latch outside the cone reaches no bad, so the replay on `model.aig` gives the same bads.
+- a trace keeps its input lines; each kept latch starts at its value in the trace, and every other latch at its reset value in the model (1 for a latch that starts at 1, else 0). A zero latch starts at 0 and a latch outside the cone reaches no bad, so the replay on `model.aig` gives the same bads and the trace fits the reset values the trace check requires.
 
-A vacuous cover rests on induction over the search AIG of the cover model, which no certificate checks; the fixed point is part of that claim.
+A vacuous cover rests on induction over the search AIG of the cover model, which no certificate checks; the fixed point is part of that claim. The error goes one way only: a wrong fixed point makes the search AIG have fewer behaviours than the model, so it can hide a cover trace and call a reachable target vacuous (conservative: the bit is not proved covered), but it cannot make a proof or a counterexample count, because the certificate and the trace check run on `model.aig`.
 
 Cost: the fixed point evaluates each node once and then changes a node at most once (only from a constant to unknown), over fanout lists, so it is `O(V)` time and memory; the rebuild is one pass with one hash lookup per gate and the cone one worklist pass. `stats.json` holds `model-ands`, `model-latches`, `x-latches`, `zero-latches`, `zero-x-latches`, `search-ands` and `search-latches`.
 

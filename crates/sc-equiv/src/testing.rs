@@ -147,6 +147,23 @@ impl Meter for CountingMeter {
     }
 }
 
+/// The x latches of gold that start at 0 (their names end in `.x`), for the tests that force a
+/// wrong prune (`run::run_frontend_forcing_zeros`).
+#[must_use]
+pub fn gold_x_latches(aig: &sc_equiv_aig::Aig) -> Vec<sc_equiv_aig::LatchId> {
+    (1..=aig.num_vars())
+        .filter_map(|v| match aig.node(v) {
+            Some(sc_equiv_aig::aig::Node::Latch(id)) => Some(id),
+            _ => None,
+        })
+        .filter(|id| {
+            aig.latch(*id).is_some_and(|l| {
+                l.name.rsplit('.').next() == Some("x") && l.init == sc_equiv_aig::Init::Zero
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
