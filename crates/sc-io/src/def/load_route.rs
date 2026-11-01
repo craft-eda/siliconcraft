@@ -356,7 +356,13 @@ impl Loader<'_> {
             if wires.is_empty() {
                 continue;
             }
-            let k = key(&name.value);
+            // Annotate matches nets by the name in the netlist (the file's divider mapped to
+            // `/`), so the wiring follows the net it matched.
+            let k = if annotating {
+                self.nl_key(&key(&name.value))
+            } else {
+                key(&name.value)
+            };
             if annotating && !has_net(&k) {
                 // Annotate skipped the entry (DEF0123); its wiring has no net.
                 let section = if special { "SPECIALNETS" } else { "NETS" };
@@ -845,9 +851,26 @@ mod tests {
 
     #[test]
     fn zero_length_path_is_def0016() {
-        let src = body("NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) ( 0 0 ) ;\nEND NETS\n");
-        let d = read(src.as_bytes(), "t.def").unwrap_err();
-        assert!(d.iter().any(|d| d.code().as_str() == "DEF0016"), "{d:?}");
+        for wiring in [
+            "( 0 0 ) ( 0 0 )",
+            "( 0 0 10 )",
+            "( 0 0 ) RECT ( 0 0 1 1 ) ( 0 0 )",
+            "( 0 0 ) VIRTUAL ( 0 0 )",
+            "( 0 0 ) WIDTH 5 ( 0 0 )",
+            "( 0 0 ) NEW M1 ( 5 5 ) ( 5 9 )",
+        ] {
+            let src = body(&format!(
+                "NETS 1 ;\n - n + ROUTED M1 {wiring} ;\nEND NETS\n"
+            ));
+            let d = read(src.as_bytes(), "t.def").unwrap_err();
+            assert!(
+                d.iter().any(|d| d.code().as_str() == "DEF0016"),
+                "{wiring}: {d:?}"
+            );
+        }
+        // A point with a rectangle is a patch, not a path.
+        let src = body("NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) RECT ( 0 0 1 1 ) ;\nEND NETS\n");
+        assert!(read(src.as_bytes(), "t.def").is_ok());
         // A point after a via may repeat it to give an extension.
         let src =
             body("NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) VIA12 ( 0 0 10 ) ( 0 50 ) ;\nEND NETS\n");

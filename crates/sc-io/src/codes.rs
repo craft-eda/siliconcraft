@@ -135,17 +135,17 @@ pub const DEF0139: Code = Code::error("DEF0139");
 /// DEF wiring that the database rejects.
 pub const DEF0140: Code = Code::error("DEF0140");
 
-/// The special wiring of a net that the netlist lacks is skipped.
+/// The wiring of a net that the netlist lacks is skipped.
 pub const DEF0141: Code = Code::note("DEF0141");
-
-/// The DEF writer cannot write a zero-length route path.
-pub const DEF0219: Code = Code::error("DEF0219");
 
 /// The DEF writer cannot write a wire width in DEF 5.8.
 pub const DEF0217: Code = Code::error("DEF0217");
 
 /// The DEF writer cannot write a route row in the requested version.
 pub const DEF0218: Code = Code::error("DEF0218");
+
+/// The DEF writer cannot write a zero-length route path.
+pub const DEF0219: Code = Code::error("DEF0219");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
@@ -792,7 +792,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0016,
         summary: "DEF route path of zero length",
-        explanation: "A point of a path repeats the point just before it, so the wire between them has zero length, which the reference forbids (LEF/DEF 6.0, Defining Routing Points). A point after a via may repeat the via point to give an extension. The span is the point. Severity: error.",
+        explanation: "A path has zero length, which the reference forbids (LEF/DEF 6.0, Defining Routing Points): a point repeats the point before it (after a point, a `RECT`, a `WIDTH` or a `VIRTUAL` point), a `VIRTUAL` point repeats the last point, or a path has one point and nothing else. A point after a via may repeat the via point to give an extension. The span is the point. Severity: error.",
     },
     CodeInfo {
         code: DEF0101,
@@ -1070,7 +1070,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DEF0141,
-        summary: "special wiring of a net the netlist lacks skipped",
+        summary: "wiring of a net the netlist lacks skipped",
         explanation: "In annotate mode the netlist has no net of a `SPECIALNETS` or `NETS` entry with wiring: an entry that annotate skips with `DEF0123`, such as a supply net or a net that ties pins to a constant. The wiring has no net and is not loaded. In build mode a special net is made. One note per section, with a count. Severity: note.",
     },
     CodeInfo {

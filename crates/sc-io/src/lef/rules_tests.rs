@@ -303,6 +303,12 @@ fn bad_rules_and_vias_are_reported() {
             "expected three or more points",
         ),
         (
+            "  DENSITYCHECKSTEP 70 ;",
+            "  DENSITYCHECKSTEP 70 ;\n  SPACINGTABLE ORTHOGONAL WITHIN 1 SPACING 2 ;",
+            "LEF0005",
+            "`SPACINGTABLE ORTHOGONAL` is only valid on a `CUT` layer",
+        ),
+        (
             "  ROWCOL 2 3 ;",
             "  ROWCOL 0 3 ;",
             "LEF0005",

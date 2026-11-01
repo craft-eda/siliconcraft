@@ -87,7 +87,7 @@ impl Loader<'_> {
         }
     }
 
-    fn nl_key(&self, k: &NetKey) -> NetKey {
+    pub(super) fn nl_key(&self, k: &NetKey) -> NetKey {
         (self.nl_name(&k.0), k.1)
     }
 
@@ -1066,6 +1066,44 @@ mod tests {
         let (_, diags) = annotate_with(&mut db, &src, opts()).unwrap_or_else(|e| panic!("{e:#?}"));
         assert_eq!(has(&diags, &DEF0129), 0);
         assert_eq!(db.snapshot().design.io_pins.len(), 1);
+    }
+
+    /// The wiring of a net follows the net that annotate matched through the divider.
+    #[test]
+    fn annotate_wiring_follows_the_divider() {
+        let netlist = |extra: Option<&str>| {
+            let mut db = db_with_libs();
+            let mut txn = db.begin();
+            let top = txn.add_module("top");
+            txn.set_top(Some(top)).unwrap();
+            txn.add_net("a/b", top).unwrap();
+            if let Some(n) = extra {
+                txn.add_net(n, top).unwrap();
+            }
+            let _ = txn.commit("netlist");
+            db
+        };
+        let src = body("NETS 1 ;\n - a|b + ROUTED M1 ( 0 0 ) ( 0 20 ) ;\nEND NETS\n")
+            .replace("DIVIDERCHAR \"/\"", "DIVIDERCHAR \"|\"");
+        let net_names = |db: &Db| {
+            let d = db.snapshot().design;
+            (0..d.segs.len())
+                .map(|i| {
+                    sc_core::names::NameLookup::name(&d, *d.nets.name.get(d.segs.net.get(i).raw()))
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        // The file's `a|b` is the netlist's `a/b`: the wiring is loaded on it, not skipped.
+        let mut db = netlist(None);
+        let (_, diags) = annotate_with(&mut db, &src, opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(has(&diags, &crate::codes::DEF0141), 0, "{diags:#?}");
+        assert_eq!(net_names(&db), ["a/b"]);
+        // A netlist net named `a|b` is not the one annotate matched, so the wiring stays on
+        // `a/b`.
+        let mut db = netlist(Some("a|b"));
+        annotate_with(&mut db, &src, opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(net_names(&db), ["a/b"]);
     }
 
     #[test]

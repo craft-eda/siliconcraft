@@ -40,6 +40,8 @@ impl Reader<'_> {
         cont: bool,
     ) -> Result<(), Bad> {
         let special = ctx == "SPECIALNETS wiring";
+        // The paths this call makes or continues, for the check of one-point paths.
+        let from = wires.len().saturating_sub(usize::from(cont));
         if !cont {
             let layer = c.name("a layer name")?;
             let width = if special {
@@ -68,12 +70,12 @@ impl Reader<'_> {
             let item = match w.as_slice() {
                 b"(" => {
                     let (at, ext, span) = Self::wire_point(c, last, true)?;
-                    let repeat = matches!(
+                    // Only a point after a via may repeat the last point (an extension).
+                    let after_via = matches!(
                         wires.last(),
-                        Some(Wire::Path { items, .. })
-                            if matches!(items.last(), Some(WireItem::Point { at: q, .. }) if *q == at)
+                        Some(Wire::Path { items, .. }) if matches!(items.last(), Some(WireItem::Via { .. }))
                     );
-                    if repeat {
+                    if last == Some(at) && !after_via {
                         return Err(Bad {
                             code: DEF0016,
                             why: "a route path has zero length: the point repeats the one before"
@@ -141,6 +143,13 @@ impl Reader<'_> {
                                     return Err(bad("`VIRTUAL` needs a point before it", t.span()));
                                 }
                                 let (at, _, span) = Self::wire_point(c, last, false)?;
+                                if last == Some(at) {
+                                    return Err(Bad {
+                                        code: DEF0016,
+                                        why: "a VIRTUAL point repeats the point before it".into(),
+                                        span,
+                                    });
+                                }
                                 last = Some(at);
                                 WireItem::Virtual(at, span)
                             }
@@ -201,6 +210,18 @@ impl Reader<'_> {
             };
             if let Some(Wire::Path { items, .. }) = wires.last_mut() {
                 items.push(item);
+            }
+        }
+        // A path of one point and nothing else has zero length.
+        for w in wires.get(from..).unwrap_or_default() {
+            if let Wire::Path { items, .. } = w
+                && let [WireItem::Point { span, .. }] = items.as_slice()
+            {
+                return Err(Bad {
+                    code: DEF0016,
+                    why: "a route path has one point and no wire, via or rectangle".into(),
+                    span: *span,
+                });
             }
         }
         Ok(())

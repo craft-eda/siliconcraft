@@ -316,6 +316,13 @@ impl Reader<'_> {
             }
             _ => {
                 let t = self.spacing_table(c)?;
+                if matches!(t, SpacingTable::Orthogonal { .. }) && !is_cut {
+                    return Err(bad(
+                        "`SPACINGTABLE ORTHOGONAL` is only valid on a `CUT` layer",
+                        span,
+                    )
+                    .into());
+                }
                 r.spacing_tables.push(t);
             }
         }
