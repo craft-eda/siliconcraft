@@ -11,7 +11,8 @@
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::{
     CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CHK0106, CheckOpts, CutPoint,
-    MEMBER_TRIES, OutStatus, Pairs, Patterns, SeqPin, check_comb, comb_cut, id_key, pair, simulate,
+    MEMBER_TRIES, OutStatus, Pairs, Patterns, SeqPin, Stop, check_comb, check_comb_stop, comb_cut,
+    id_key, pair, simulate,
 };
 use sc_core::id::LibCellId;
 use sc_kernel::{Job, determinism_check};
@@ -1613,4 +1614,90 @@ fn a_gate_that_reads_another_module_is_chk0106() {
     // The same module in its own place simulates.
     let cut = comb_cut(&ir, m);
     assert!(simulate(&ir, m, &cut, &Patterns::from_bits(&[true, true])).is_ok());
+}
+
+// ---- early stop ----
+
+fn run_stop(
+    a: &(BitIr, BModuleId),
+    b: &(BitIr, BModuleId),
+    o: &CheckOpts,
+    stop: Stop,
+) -> sc_check::CheckReport {
+    let pairs = paired(a, b);
+    check_comb_stop(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        o,
+        stop,
+        &mut BatSolver::new(),
+        &Job::default(),
+    )
+    .unwrap()
+}
+
+const FIRST: Stop = Stop {
+    first_undecided: true,
+};
+
+#[test]
+fn the_check_stops_at_the_first_undecided_output() {
+    // Budget 0 leaves every output open. The plain check asks all of them; the stopping
+    // check asks the first and leaves the rest unasked, still not proved.
+    let a = lanes(64, Adder::Ripple, &[]);
+    let b = lanes(64, Adder::Sklansky, &[]);
+    let o = CheckOpts {
+        budget: Budget::conflicts(0),
+        ..opts()
+    };
+    let full = run(&a, &b, &o);
+    assert_eq!(full.asked, 64 * 9);
+    assert!(!full.stopped);
+    let r = run_stop(&a, &b, &o, FIRST);
+    assert_eq!(r.asked, 1, "{r:?}");
+    assert!(r.stopped);
+    assert_eq!(r.outputs.len(), 64 * 9);
+    assert!(r.outputs.iter().all(|o| o.1 == OutStatus::Undecided));
+    assert!(!r.all_equal());
+}
+
+#[test]
+fn a_fully_decided_check_is_the_same_with_a_stop() {
+    // A planted difference in lane 3 that simulation cannot see; the budget decides every
+    // output, so the stop never fires and the report equals the plain check.
+    let a = lanes(8, Adder::Ripple, &[]);
+    let b = lanes(8, Adder::Sklansky, &[3]);
+    let o = opts();
+    let full = run(&a, &b, &o);
+    let r = run_stop(&a, &b, &o, FIRST);
+    assert!(!r.stopped);
+    assert_eq!(r.outputs, full.outputs);
+    assert_eq!(r.asked, 8 * 9);
+    // The equal pair is accepted, not stopped.
+    let (c, d) = (lanes(8, Adder::Ripple, &[]), lanes(8, Adder::Sklansky, &[]));
+    assert!(run_stop(&c, &d, &o, FIRST).all_equal());
+}
+
+#[test]
+fn a_difference_shown_by_simulation_after_a_stop_is_reported() {
+    // Output `s0` of two different adders needs the solver and stays open at budget 0, so the
+    // check stops there. The last output, an input against its complement, differs on every
+    // pattern: simulation still shows it.
+    let (mut a, ma) = lanes(1, Adder::Ripple, &[]);
+    let (mut b, mb) = lanes(1, Adder::Sklansky, &[]);
+    let xa = a.add_input(ma, "z", 0).unwrap();
+    let xb = b.add_input(mb, "z", 0).unwrap();
+    a.add_output(ma, "zz", 0, xa).unwrap();
+    b.add_output(mb, "zz", 0, xb.not()).unwrap();
+    let o = CheckOpts {
+        budget: Budget::conflicts(0),
+        ..opts()
+    };
+    let r = run_stop(&(a, ma), &(b, mb), &o, FIRST);
+    assert!(r.stopped);
+    assert_eq!(r.asked, 1, "{r:?}");
+    let (_, last) = r.outputs.last().unwrap();
+    assert!(matches!(last, OutStatus::Differs(_)), "{last:?}");
+    assert_eq!(r.outputs[0].1, OutStatus::Undecided);
 }

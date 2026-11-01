@@ -345,7 +345,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0205,
         summary: "the self-check could not decide whether a worker result equals its job",
-        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it used up its conflict budget (`sat.inproc_conflicts`) without a proof. The message names the job, the output and the budget. The job is refused and keeps its logic, because an answer that is not proved is not used; a larger budget may decide it. The run goes on with the other jobs. Severity: warning.",
+        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it did not prove equality within the conflict budget of a solver call (`sat.inproc_conflicts`). The check stops at the first open output, so the outputs after it may not have been asked. The message names the job, the first open output and the budget. The job is refused and keeps its logic, because an answer that is not proved is not used; larger budgets may decide it. The run goes on with the other jobs. Severity: warning.",
     },
     CodeInfo {
         code: SYN0206,

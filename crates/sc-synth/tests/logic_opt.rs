@@ -941,7 +941,13 @@ fn undecided_is_refused() {
         "{}",
         d.message
     );
-    assert!(d.message.contains("outputs are open"), "{}", d.message);
+    // The check stops at the first open output; the rest is not asked.
+    assert!(
+        d.message
+            .contains("the check stopped after 1 of 12 outputs, the first open is"),
+        "{}",
+        d.message
+    );
     assert_eq!(r.jobs[0].status, JobStatus::Refused);
 }
 

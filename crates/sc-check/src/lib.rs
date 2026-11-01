@@ -33,4 +33,6 @@ pub use index::LocalIndex;
 pub use knobs::CheckKnobs;
 pub use patterns::{Patterns, patterns};
 pub use sim::{Values, simulate};
-pub use sweep::{CheckOpts, CheckReport, MEMBER_TRIES, OutStatus, check_comb};
+pub use sweep::{
+    CheckOpts, CheckReport, MEMBER_TRIES, OutStatus, Stop, check_comb, check_comb_stop,
+};

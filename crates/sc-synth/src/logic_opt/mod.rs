@@ -8,7 +8,7 @@
 //!   the accepted ones in job order.
 //!
 //! The answer of the worker is hostile input. It is read by the AIGER reader, its shape is
-//! checked, and `sc_check::check_comb` compares it with the exported job, paired by input and
+//! checked, and `sc_check::check_comb_stop` compares it with the exported job, paired by input and
 //! output position (`id_key` on the ports of the two scratch modules). An answer that is
 //! wrong in shape (`SYN0203`), differs (`SYN0204`) or is not decided within the conflict
 //! budget (`SYN0205`) is refused; the job keeps its logic and the run goes on. A worker that
@@ -24,7 +24,7 @@ use sc_bit::aiger::{
     Aig, Format, JobSpec, SpliceStats, aig_to_module, export_job, splice_job, write,
 };
 use sc_bit::{BModuleId, BitIr};
-use sc_check::{CheckOpts, OutStatus, check_comb, comb_cut, id_key, pair};
+use sc_check::{CheckOpts, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
 use sc_kernel::{Job, Rng, TaskKey, try_map};
 use sc_sat::{BatSolver, Budget};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
@@ -492,7 +492,7 @@ fn bare(aig: &Aig) -> Aig {
     a
 }
 
-/// Compares the answer with the exported job with `check_comb`, input and output `k` of one
+/// Compares the answer with the exported job with `check_comb_stop`, input and output `k` of one
 /// with input and output `k` of the other.
 fn compare(
     exported: &Aig,
@@ -540,11 +540,16 @@ fn compare(
         local: false,
         seed,
     };
-    let rep = check_comb(
+    // A job with an open output is refused, so the check stops at the first one.
+    let stop = Stop {
+        first_undecided: true,
+    };
+    let rep = check_comb_stop(
         (&scratch, ma),
         (&scratch, mb),
         &pairs,
         &check,
+        stop,
         &mut BatSolver::new(),
         job,
     )?;
@@ -563,11 +568,20 @@ fn compare(
         .map(|(p, _)| key(p).unwrap_or_default())
         .collect();
     if let Some(first) = open.first() {
-        return Ok(Compared::Undecided(format!(
-            "{} of {} outputs are open, the first is `{first}`",
-            open.len(),
-            rep.outputs.len()
-        )));
+        let how = if rep.stopped {
+            format!(
+                "the check stopped after {} of {} outputs, the first open is `{first}`",
+                rep.asked,
+                rep.outputs.len()
+            )
+        } else {
+            format!(
+                "{} of {} outputs are open, the first is `{first}`",
+                open.len(),
+                rep.outputs.len()
+            )
+        };
+        return Ok(Compared::Undecided(how));
     }
     Ok(Compared::Equal)
 }

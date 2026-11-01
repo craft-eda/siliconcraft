@@ -102,6 +102,28 @@ pub struct CheckReport {
     /// The pairs proved equal and merged: the gates of the first circuit merged by its
     /// reduction, and the nodes of the second merged by the sweep and the escalation.
     pub merged: u32,
+    /// The output pairs asked: all of them, or up to and including the one that stopped the
+    /// check ([`Stop`]). An output not asked is `Undecided`.
+    pub asked: u32,
+    /// Whether the check stopped before it asked every output ([`Stop`]).
+    pub stopped: bool,
+}
+
+/// When a check gives up instead of spending the budget on the rest. A stop only turns work
+/// into `Undecided` outputs, never into an `Equal` one, so it is for a caller that refuses
+/// the answer when any output is open. [`Stop::NEVER`] is the behaviour of [`check_comb`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stop {
+    /// Stop at the first output that is `Undecided`; the outputs after it are not asked (their
+    /// simulation still runs).
+    pub first_undecided: bool,
+}
+
+impl Stop {
+    /// No early stop.
+    pub const NEVER: Stop = Stop {
+        first_undecided: false,
+    };
 }
 
 impl CheckReport {
@@ -539,10 +561,30 @@ pub fn check_comb(
     solver: &mut dyn SatSolver,
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
+    check_comb_stop(a, b, pairs, opts, Stop::NEVER, solver, job)
+}
+
+/// [`check_comb`] that gives up as `stop` says: for a caller that refuses the answer when
+/// any output stays open, so the rest of the budget is not spent. The outputs it decides
+/// have the same status as in [`check_comb`] with the same options; the others are
+/// `Undecided`, except that an unasked output whose simulation shows a difference is
+/// `Differs`. With a stop, the escalation and the second check of `local` are not run.
+///
+/// # Errors
+/// As [`check_comb`].
+pub fn check_comb_stop(
+    a: (&BitIr, BModuleId),
+    b: (&BitIr, BModuleId),
+    pairs: &Pairs,
+    opts: &CheckOpts,
+    stop: Stop,
+    solver: &mut dyn SatSolver,
+    job: &Job,
+) -> Result<CheckReport, Diagnostic> {
     // The escalation allowance of the module, shared by both checks.
     let mut left = opts.escalation;
-    let mut report = check_once(a, b, pairs, opts, &mut left, solver, job)?;
-    if !opts.local || report.outputs.iter().all(|o| o.1 != OutStatus::Undecided) {
+    let mut report = check_once(a, b, pairs, (opts, stop), &mut left, solver, job)?;
+    if report.stopped || !opts.local || report.outputs.iter().all(|o| o.1 != OutStatus::Undecided) {
         return Ok(report);
     }
     let plain = CheckOpts {
@@ -550,7 +592,7 @@ pub fn check_comb(
         members: 1,
         ..*opts
     };
-    let again = check_once(a, b, pairs, &plain, &mut left, solver, job)?;
+    let again = check_once(a, b, pairs, (&plain, stop), &mut left, solver, job)?;
     take_second(&mut report, again);
     Ok(report)
 }
@@ -565,6 +607,8 @@ fn take_second(first: &mut CheckReport, second: CheckReport) {
         }
     }
     first.merged += second.merged;
+    first.asked = first.asked.max(second.asked);
+    first.stopped |= second.stopped;
     first.exhausted = second.exhausted || first.outputs.iter().any(|o| o.1 == OutStatus::Undecided);
 }
 
@@ -577,7 +621,7 @@ fn check_once(
     a: (&BitIr, BModuleId),
     b: (&BitIr, BModuleId),
     pairs: &Pairs,
-    opts: &CheckOpts,
+    (opts, stop): (&CheckOpts, Stop),
     left: &mut u64,
     solver: &mut dyn SatSolver,
     job: &Job,
@@ -737,10 +781,35 @@ fn check_once(
     let sim = (&va, &vb, &pats);
     let mut outputs = Vec::with_capacity(pairs.outputs.len());
     let mut fire = Vec::with_capacity(pairs.outputs.len());
+    let mut asked = 0u32;
+    let mut stopped = false;
     for p in &pairs.outputs {
         let kinds_differ = is_control(&p.a.0)
             && is_control(&p.b.0)
             && control_kind(ira, &p.a.0) != control_kind(irb, &p.b.0);
+        if stopped {
+            // Not asked: not proved either. Simulation is cheap, so a difference it shows
+            // is still reported.
+            stopped = true;
+            let shown = if kinds_differ {
+                None
+            } else {
+                first_difference(&va, &vb, p.a.1, p.b.1, pats.words())
+            };
+            let status = shown.map_or(OutStatus::Undecided, |pattern| {
+                OutStatus::Differs(
+                    pairs
+                        .inputs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, q)| (q.a.0, pats.bit(u32::try_from(i).unwrap_or(0), pattern)))
+                        .collect(),
+                )
+            });
+            outputs.push((p.a.0, status));
+            fire.push(kinds_differ);
+            continue;
+        }
         miter.restart_if_due(solver);
         let status = decide(
             &mut miter,
@@ -751,19 +820,26 @@ fn check_once(
             opts.budget,
             job,
         )?;
+        asked += 1;
         exhausted |= status == OutStatus::Undecided;
+        // An open output refuses the answer, so the rest is not asked.
+        stopped |= stop.first_undecided && status == OutStatus::Undecided;
         outputs.push((p.a.0, status));
         fire.push(kinds_differ);
     }
-    let escalated = escalate(
-        &mut miter,
-        solver,
-        (pairs, &mut outputs, &fire),
-        (irb, &ix_b, &tb, &mut open, &mut merged, &fanouts),
-        sim,
-        (opts, left),
-        job,
-    )?;
+    let escalated = if stopped {
+        0
+    } else {
+        escalate(
+            &mut miter,
+            solver,
+            (pairs, &mut outputs, &fire),
+            (irb, &ix_b, &tb, &mut open, &mut merged, &fanouts),
+            sim,
+            (opts, left),
+            job,
+        )?
+    };
     out_span.record("escalated", escalated);
     drop(out_span);
     replay((ira, ma, &cut_a), (irb, mb, &cut_b), &outputs, &fire)?;
@@ -771,6 +847,8 @@ fn check_once(
         outputs,
         exhausted,
         merged,
+        asked,
+        stopped,
     })
 }
 
@@ -1147,6 +1225,8 @@ mod tests {
             ],
             exhausted: true,
             merged: 3,
+            asked: 0,
+            stopped: false,
         };
         let second = CheckReport {
             outputs: vec![
@@ -1156,6 +1236,8 @@ mod tests {
             ],
             exhausted: false,
             merged: 4,
+            asked: 0,
+            stopped: false,
         };
         take_second(&mut first, second);
         // An answer of the first check stays; the open ones take the answers of the second.
@@ -1176,6 +1258,8 @@ mod tests {
             outputs: vec![(p(0), OutStatus::Undecided)],
             exhausted: true,
             merged: 0,
+            asked: 0,
+            stopped: false,
         };
         take_second(
             &mut open,
@@ -1183,6 +1267,8 @@ mod tests {
                 outputs: vec![(p(0), OutStatus::Undecided)],
                 exhausted: true,
                 merged: 0,
+                asked: 0,
+                stopped: false,
             },
         );
         assert!(open.exhausted);
