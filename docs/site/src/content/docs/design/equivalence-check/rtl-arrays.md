@@ -23,7 +23,7 @@ description: How the equivalence check maps unpacked arrays, array ports, regist
 
 Measured on `array_scale_d8`, `array_scale_d16` and `array_scale_d32` (a write through a computed index into an unpacked array and into a packed array of rows, with the initialising loops): 212, 412 and 812 nodes for 8, 16 and 32 rows. `tests/map_array.rs` requires a ratio between 1.7 and 2.3 for each doubling, at most 26 nodes per row, and no growth with the row width (16 rows of 8 bits and of 32 bits).
 
-Measured on `array_rscale_d8`, `d16` and `d32` (a read through a computed index of an unpacked array and of a packed array of rows of 8 bits): 69, 133 and 261 nodes, and 2160, 4592 and 9552 AND gates for 8, 16 and 32 rows; 16 rows of 32 bits are 17120 gates. `tests/map_array.rs` requires a ratio between 1.7 and 2.3 per doubling for nodes (2.5 for gates), at most 10 nodes per row, the same nodes for 8-bit and 32-bit rows, and at most 5 times the gates for 4 times the width.
+Measured on `array_rscale_d8`, `d16` and `d32` (a read through a computed index of an unpacked array and of a packed array of rows of 8 bits): 69, 133 and 261 nodes, and 1568, 3360 and 7040 AND gates for 8, 16 and 32 rows; 16 rows of 32 bits are 12192 gates. `tests/map_array.rs` requires a ratio between 1.7 and 2.3 per doubling for nodes (2.5 for gates), at most 10 nodes per row, the same nodes for 8-bit and 32-bit rows, and at most 5 times the gates for 4 times the width.
 
 ## Fixtures
 
