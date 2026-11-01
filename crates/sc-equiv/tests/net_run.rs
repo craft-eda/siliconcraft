@@ -482,8 +482,9 @@ fn the_register_pairs_go_first() {
     assert_eq!(count("lemmas-paired"), Some(1), "{:?}", r.stats.counts);
     assert!(count("rounds-paired").is_some());
     assert!(r.stats.times.iter().any(|(n, _)| n == "induct-paired"));
-    // The step case checks every live item with its own call: the last round of each loop
-    // drops nothing and calls once per live item.
+    // The step case checks every live item, with a call of its own or settled by the reduced
+    // model: the last round of each loop drops nothing and checks each live item once (twice
+    // in the first round, which also checks the step from reset).
     for stage in ["paired", "all"] {
         let last = (1..=10_000)
             .take_while(|k| count(&format!("induct-{stage}-{k}-calls")).is_some())
@@ -492,7 +493,8 @@ fn the_register_pairs_go_first() {
         let at = |f: &str| count(&format!("induct-{stage}-{last}-{f}")).unwrap();
         assert_eq!(at("dropped"), 0, "{stage}");
         assert!(at("live") > 1, "{stage}");
-        assert_eq!(at("calls"), at("live"), "{stage}");
+        let checks = if last == 1 { 2 } else { 1 } * at("live");
+        assert_eq!(at("calls") + at("settled"), checks, "{stage}");
     }
 }
 
