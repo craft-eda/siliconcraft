@@ -1391,7 +1391,7 @@ fn encode(
         sub.regs.clear();
         sub.latches.clear();
         sub.clock_gates.clear();
-        fold_wiring(&mut sub, &mut live, &values);
+        fold_wiring(&mut sub, &mut live, &values).map_err(|e| one(refusal_diag(&e)))?;
         let live = &live;
         let (b, zmap) =
             blast::comb_with_z(&sub, enc, rules, aig, &values, &input_z).map_err(|e| {
@@ -1863,12 +1863,21 @@ impl BitSources<'_> {
 /// of bits or passes an operator other than wiring, and the blaster refuses it. A slice with a
 /// bit that wiring makes from itself is left as it is.
 ///
+/// Drives: a rewritten slice whose source bits have no three-state driver has no drive entry,
+/// where the chain through a `Concat` with a three-state operand gave it an all-ones one. Both
+/// mean driven; only an `Op::Resolve` reading the slice tells them apart, and it then refuses
+/// (`EQV0333`) what it accepted, so the rewrite can only refuse more.
+///
 /// Cost: one topological pass; when it leaves nodes, each bit of a wiring signal that a stuck
 /// slice reaches is followed once (a binary search in a `Concat`), and a slice costs its width.
-fn fold_wiring(sub: &mut Module, origin: &mut Vec<usize>, known: &BTreeMap<SigId, Vec<XLit>>) {
+fn fold_wiring(
+    sub: &mut Module,
+    origin: &mut Vec<usize>,
+    known: &BTreeMap<SigId, Vec<XLit>>,
+) -> Result<(), Refusal> {
     let stuck = word_stuck(sub, known);
     if stuck.is_empty() {
-        return;
+        return Ok(());
     }
     let mut src = BitSources {
         m: sub,
@@ -1916,7 +1925,9 @@ fn fold_wiring(sub: &mut Module, origin: &mut Vec<usize>, known: &BTreeMap<SigId
                 args.push(s);
                 continue;
             }
-            let out = SigId(u32::try_from(sub.sigs.len()).unwrap_or(u32::MAX));
+            let out = SigId(u32::try_from(sub.sigs.len()).map_err(|_| {
+                Refusal::internal("fold", "the flat design has more signals than an id holds")
+            })?);
             sub.sigs.push(crate::ir::Sig {
                 width: w,
                 name: None,
@@ -1933,6 +1944,7 @@ fn fold_wiring(sub: &mut Module, origin: &mut Vec<usize>, known: &BTreeMap<SigId
         n.op = Op::Concat;
         n.args = args;
     }
+    Ok(())
 }
 
 /// Names the registers whose asynchronous reset is in a combinational loop: the nodes of `sub`

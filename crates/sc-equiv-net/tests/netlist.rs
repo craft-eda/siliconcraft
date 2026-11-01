@@ -1160,4 +1160,52 @@ fn bits_of_one_bus_that_feed_each_other_through_a_cell_encode() {
         let a: Vec<bool> = (0..2).map(|k| i >> k & 1 == 1).collect();
         assert_eq!(got, &[!a[1], a[0], a[1], !a[1]], "o at a = {i:02b}");
     }
+    // A slice whose bits come from different sources: the child copies o[3:2] to z, where
+    // o[2] is a bit inside the input bus `a` and o[3] the output of a cell on the cycle of `o`.
+    // The copy reads the whole port, so it reads the rewritten slice. z[0] = o[2] = a[1] and
+    // z[1] = o[3] = !o[1] = !b.
+    let src = "module c (i, y); input [1:0] i; output [1:0] y; assign y = i; endmodule
+      module t (a, b, z, o); input [1:0] a; input b; output [1:0] z; output [3:0] o;
+      assign o[2] = a[1]; assign o[1] = b;
+      sky130_fd_sc_hd__inv_1 g (.A(o[1]), .Y(o[3]));
+      sky130_fd_sc_hd__buf_1 h (.A(o[3]), .X(o[0]));
+      c u (.i(o[3:2]), .y(z));
+      endmodule";
+    for (i, got) in encode_and_eval(src, "z[1:0]", 3).iter().enumerate() {
+        let (a1, b) = (i >> 1 & 1 == 1, i >> 2 & 1 == 1);
+        assert_eq!(got, &[a1, !b], "z at a, b = {i:03b}");
+    }
+}
+
+/// The rewrite of the slices keeps a real loop: the output of a register with an
+/// asynchronous reset reaches its own reset through a bus (register output, concatenation,
+/// slice, inverter, reset), and the encoding names the register.
+#[test]
+fn a_reset_loop_through_a_bus_is_still_a_reset_loop() {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::ir::Edge;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let src = "module t (clk, d, o); input clk, d; output [1:0] o;
+      sky130_fd_sc_hd__dfrtp_1 r (.CLK(clk), .D(d), .RESET_B(o[1]), .Q(o[0]));
+      sky130_fd_sc_hd__inv_1 g (.A(o[0]), .Y(o[1]));
+      endmodule";
+    let m = map(src, "t").unwrap();
+    let rules = Rules::exact();
+    let spec = ClockSpec::One {
+        port: "clk".into(),
+        edge: Edge::Pos,
+    };
+    let nets = clock_nets_with(&m, &spec, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let d = one_clock(
+        &m,
+        &nets,
+        sc_equiv_model::blast::Encoding::Two,
+        &rules,
+        &mut b,
+    )
+    .expect_err("a reset loop");
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].code().as_str(), "EQV0322", "{d:?}");
+    assert!(d[0].message.contains("instance `r`"), "{}", d[0].message);
 }
