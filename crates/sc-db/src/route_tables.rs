@@ -586,6 +586,9 @@ pub enum RouteRule {
     /// A via definition name is used by a live definition already.
     #[error("via definition name is used already")]
     DuplicateViaDef,
+    /// Regular wiring has a special wiring shape.
+    #[error("regular wiring has a special wiring shape")]
+    RegularShape,
     /// A gcell grid pattern has no line or a step below 1.
     #[error("gcell grid pattern has a count below 1 or a step below 1")]
     GcellGrid,
@@ -598,6 +601,9 @@ pub(crate) fn check_seg(s: &Seg) -> Result<(), DbError> {
     let route = |r| Err(DbError::BadRoute(r));
     if s.layer.raw() == NO_LAYER {
         return Err(DbError::BadShape(ShapeRule::ReservedLayer));
+    }
+    if s.kind == RouteKind::Regular && s.shape != RouteShape::None {
+        return route(RouteRule::RegularShape);
     }
     match s.form {
         SegForm::Path => {
@@ -622,6 +628,14 @@ pub(crate) fn check_seg(s: &Seg) -> Result<(), DbError> {
                 return route(RouteRule::InvertedRect);
             }
         }
+    }
+    Ok(())
+}
+
+/// The checks of a via row that do not need the other rows.
+pub(crate) fn check_via(v: &Via) -> Result<(), DbError> {
+    if v.kind == RouteKind::Regular && v.shape != RouteShape::None {
+        return Err(DbError::BadRoute(RouteRule::RegularShape));
     }
     Ok(())
 }
@@ -708,6 +722,14 @@ mod tests {
         assert_eq!(
             t.delete_via_def(a),
             Err(DbError::ViaDefInUse { def: a, via: v })
+        );
+        // Regular wiring has no special wiring shape.
+        assert_eq!(
+            t.add_via(Via {
+                shape: RouteShape::Ring,
+                ..via(n, ViaRef::Design(a))
+            }),
+            Err(DbError::BadRoute(RouteRule::RegularShape))
         );
         // No library set: no library via exists.
         assert_eq!(
@@ -806,6 +828,13 @@ mod tests {
         let shape = DbError::BadShape;
         let route = DbError::BadRoute;
         let cases = [
+            (
+                Seg {
+                    shape: RouteShape::Stripe,
+                    ..base
+                },
+                route(RouteRule::RegularShape),
+            ),
             (Seg { b: p(3, 9), ..base }, shape(ShapeRule::DiagonalSeg)),
             (Seg { width: 0, ..base }, shape(ShapeRule::WidthBelowOne)),
             (

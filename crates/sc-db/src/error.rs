@@ -599,7 +599,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0035,
         summary: "routing value not allowed",
-        explanation: "A database call gave a routing value that breaks a rule of the route tables. The message names the rule: a route rectangle or virtual connection with a width, an extension that is negative or on a shape that is not a path, a route rectangle that is not normalised, a via definition without cuts or rectangles, a via definition name that a live definition has, or a gcell grid pattern with a count or step below 1. The call had no effect. Severity: error.",
+        explanation: "A database call gave a routing value that breaks a rule of the route tables. The message names the rule: a route rectangle or virtual connection with a width, an extension that is negative or on a shape that is not a path, a route rectangle that is not normalised, a via definition without cuts or rectangles, a via definition name that a live definition has, regular wiring with a special wiring shape, or a gcell grid pattern with a count or step below 1. The call had no effect. Severity: error.",
     },
     CodeInfo {
         code: DB0036,

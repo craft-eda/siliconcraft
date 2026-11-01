@@ -1372,10 +1372,11 @@ impl<'a> Txn<'a> {
     ///
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when the net or the design via definition
-    /// is not live. [`DbError::UnknownLibVia`] when a library via is not a via of the loaded
-    /// library set.
+    /// is not live. [`DbError::BadRoute`] when regular wiring has a special wiring shape.
+    /// [`DbError::UnknownLibVia`] when a library via is not a via of the loaded library set.
     pub fn add_via(&mut self, via: Via) -> Result<ViaId, DbError> {
         self.check_net(via.net)?;
+        crate::route_tables::check_via(&via)?;
         self.check_via_ref(via.via)?;
         while self.design.vias.len() < self.db.hwm.vias {
             self.design.vias.push_tombstone();

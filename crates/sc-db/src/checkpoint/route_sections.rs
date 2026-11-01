@@ -388,6 +388,9 @@ pub(super) fn check_route_refs(d: &Design) -> Result<(), CheckpointError> {
         if !d.nets.is_alive(net) {
             return Err(bad("vias.net", "names a deleted net"));
         }
+        if let Err(e) = crate::route_tables::check_via(&t.row(sc_core::id::ViaId::new(i))) {
+            return Err(bad("vias", &format!("has a row that breaks a rule: {e}")));
+        }
         match *t.via.get(i) {
             ViaRef::Design(def) => {
                 if def.raw() >= d.via_defs.len() {

@@ -8,7 +8,7 @@ import SegLayers from "../../../../components/SegLayers.tsx";
 
 Routing is stored in four tables: segments, vias, design via definitions and the GCell grid. Segments and vias are a set of shapes per net; connectivity is derived, not stored.
 
-**Segments.** `SegTable` holds one row per route shape: `net`, `layer`, two points `a` and `b`, `width`, the end extensions `ext_a` and `ext_b`, a `kind` (regular or special wiring), a `status` (routed, fixed, cover, or the DEF 5.8 noshield), the DEF special wiring `shape` (none, ring, stripe, followpin and the others of the reference) and a `form`:
+**Segments.** `SegTable` holds one row per route shape: `net`, `layer`, two points `a` and `b`, `width`, the end extensions `ext_a` and `ext_b`, a `kind` (regular or special wiring), a `status` (routed, fixed, cover, or the DEF 5.8 noshield), the DEF special wiring `shape` (none, ring, stripe, followpin and the others of the reference; regular rows have none, `DB0035`) and a `form`:
 
 - A **path** is a wire from `a` to `b`: horizontal or vertical, at least 1 DBU wide. An extension is a value of at least 0, or `None` for the DEF default: half the width for regular wiring, 0 for special wiring [@lefdef60]. Keeping `None` apart from a written value makes the DEF round trip exact.
 - A **rectangle** (DEF `RECT`) has `a` as its lower left and `b` as its upper right corner, width 0 and no extensions.
