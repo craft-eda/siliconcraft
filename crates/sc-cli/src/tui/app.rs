@@ -875,6 +875,19 @@ pub(crate) fn main_loop(
     exit
 }
 
+/// How long a turn waits for a message. A drawing surface waits for the next frame
+/// deadline; one that never draws has no frame to wait for (its clock keeps a request
+/// that only a draw clears) and waits for the regular tick.
+fn turn_wait(clock: &FrameClock, draws: bool, now: Instant) -> Duration {
+    if !draws {
+        return TICK;
+    }
+    clock
+        .next_deadline()
+        .map_or(TICK, |d| d.saturating_duration_since(now))
+        .min(TICK)
+}
+
 /// The turns of [`main_loop`] until it ends.
 fn turns(
     app: &mut App,
@@ -893,10 +906,7 @@ fn turns(
         {
             return exit;
         }
-        let wait = clock
-            .next_deadline()
-            .map_or(TICK, |d| d.saturating_duration_since(Instant::now()))
-            .min(TICK);
+        let wait = turn_wait(&clock, surface.draws(), Instant::now());
         let mut msgs = Vec::new();
         match rx.recv_timeout(wait) {
             Ok(m) => {
@@ -1074,6 +1084,18 @@ mod tests {
 
     #[derive(Deserialize, JsonSchema)]
     struct NoParams {}
+
+    /// A surface that never draws blocks for the tick: the fresh clock has a draw
+    /// request in the past, which only a draw clears, and it must not make the loop spin.
+    #[test]
+    fn non_drawing_surface_waits_for_the_tick() {
+        let start = Instant::now();
+        let clock = FrameClock::starting_at(start);
+        let now = start + Duration::from_secs(1);
+        assert_eq!(turn_wait(&clock, false, now), TICK);
+        // A drawing surface keeps its frame pacing: the overdue draw is due at once.
+        assert_eq!(turn_wait(&clock, true, now), Duration::ZERO);
+    }
 
     fn meta(id: &'static str) -> CommandMeta {
         CommandMeta::new(
