@@ -171,6 +171,7 @@ pub enum Command {
 /// # Errors
 /// The error of the command.
 pub fn run(cli: Cli) -> Result<()> {
+    check_workspace()?;
     if matches!(cli.command, Command::Ci { .. }) {
         println!("workspace root: {}", workspace_root().display());
     }
@@ -270,15 +271,29 @@ pub fn forwarded() -> Vec<String> {
 /// compiler cache in another, must not run against the first one's folder, so nothing here is
 /// compiled in. If the current directory is outside a workspace, the folder `cargo run` names at
 /// run time in `CARGO_MANIFEST_DIR` is searched the same way.
+/// Both binaries call [`check_workspace`] first, so the `.` fallback of this function is never
+/// used by a command.
 #[must_use]
 pub fn workspace_root() -> PathBuf {
+    find_workspace().unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn find_workspace() -> Option<PathBuf> {
     let from_cwd = std::env::current_dir().ok().and_then(|d| find_root(&d));
-    from_cwd
-        .or_else(|| {
-            let manifest = std::env::var_os("CARGO_MANIFEST_DIR")?;
-            find_root(Path::new(&manifest))
-        })
-        .unwrap_or_else(|| PathBuf::from("."))
+    from_cwd.or_else(|| {
+        let manifest = std::env::var_os("CARGO_MANIFEST_DIR")?;
+        find_root(Path::new(&manifest))
+    })
+}
+
+/// Fails with a clear message outside the workspace.
+///
+/// # Errors
+/// No workspace is found.
+pub fn check_workspace() -> Result<()> {
+    find_workspace()
+        .map(|_| ())
+        .ok_or_else(|| anyhow::anyhow!("no workspace found: run inside the siliconcraft workspace"))
 }
 
 /// The nearest folder at or above `dir` whose `Cargo.toml` has a `[workspace]` table.

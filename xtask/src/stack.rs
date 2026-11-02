@@ -2,6 +2,7 @@
 //! so that `cargo xtask ci` and the other driver commands start without building the stack.
 
 use std::ffi::OsString;
+use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -43,7 +44,11 @@ pub fn forward(name: &str, args: &[OsString]) -> Result<()> {
     if status.success() {
         return Ok(());
     }
-    std::process::exit(status.code().unwrap_or(1));
+    let code = status
+        .code()
+        .or_else(|| status.signal().map(|s| 128 + s))
+        .unwrap_or(1);
+    std::process::exit(code);
 }
 
 #[cfg(test)]

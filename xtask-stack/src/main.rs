@@ -125,6 +125,7 @@ enum Command {
 }
 
 fn main() -> Result<()> {
+    xtask::check_workspace()?;
     match Cli::parse().command {
         Command::Coverage => coverage::run(),
         Command::Equiv { action } => equiv::run(&workspace_root(), &action),

@@ -121,7 +121,11 @@ pub fn run(mode: &Mode) -> Result<()> {
     cargo_checks(&sel, &scope)?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
     layers::check(&root)?;
-    stack::run("coverage", &[])?;
+    if sel.is_full() || sel.crates.contains("xtask-stack") {
+        stack::run("coverage", &[])?;
+    } else {
+        skip("parser coverage", "xtask-stack is not affected");
+    }
     lints::check(&root)?;
     repo_text_checks(&root)?;
     if sel.guide {

@@ -35,7 +35,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Conflict budget | The semantic limit of SAT conflicts per call or job. Exhausting it is a result, not an error. | `sc_sat::Budget`, `sc_worker::Budgets` |
 | Construct record | An entry of the slang exchange for a construct outside its schema. It is classified against the construct table: ignored with a note, or an error. | `sc_frontend::CONSTRUCTS` |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
-| Correlation endpoint | An endpoint whose late slack the timing correlation compares with OpenSTA and OpenROAD: a flip-flop data pin or an output port that the timer times, matched by name; the slack is the worst of rise and fall. | `xtask/src/timing/correlate.rs` |
+| Correlation endpoint | An endpoint whose late slack the timing correlation compares with OpenSTA and OpenROAD: a flip-flop data pin or an output port that the timer times, matched by name; the slack is the worst of rise and fall. | `xtask-stack/src/timing/correlate.rs` |
 | Cover target | A literal of `cover.aig` that is 1 when an output bit of Gold is defined (not x) after step 0. A trace that reaches it shows that the output is not vacuously equivalent. | `sc_equiv_model::miter` |
 | Cut arc | A timing arc that starts a path instead of continuing one, so the timer leaves it out of the levels: the clock-to-output arc of a register and the data-to-output arc of a latch. It is still timed. | `sc_timing::graph::ArcTable::cut` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
