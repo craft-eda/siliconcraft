@@ -481,3 +481,31 @@ fn enum_type_declared_in_body_maps_with_its_values() {
         "the fixture declares an enum type in the body"
     );
 }
+
+/// A power in a declared range and in the index of a select in a loop generate block.
+#[test]
+fn power_in_ranges_and_generate_indices() {
+    let m = ok("hier_power");
+    let t = top(&m);
+    assert_eq!(t.sigs[port(t, "a").sig.index()].width, 4);
+    assert_eq!(t.sigs[port(t, "y").sig.index()].width, 4);
+}
+
+/// A type parameter: each instance body gives its own type to the declarations that use it,
+/// through the alias that slang links to and does not write.
+#[test]
+fn type_parameter_gives_each_instance_its_type() {
+    let m = ok("hier_type_param");
+    let t = top(&m);
+    let width = |inst: &str, p: &str| {
+        let i = t.insts.iter().find(|i| i.name == inst).unwrap();
+        let InstTarget::Module(id) = i.target else {
+            panic!("{inst} is a cell")
+        };
+        let c = &m.modules[id.index()];
+        c.sigs[port(c, p).sig.index()].width
+    };
+    assert_eq!((width("inner", "a"), width("inner", "y")), (1, 1));
+    assert_eq!((width("wide", "a"), width("wide", "y")), (4, 4));
+    assert_eq!(t.sigs[port(t, "z").sig.index()].width, 4);
+}

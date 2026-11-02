@@ -508,6 +508,7 @@ impl Builder {
     /// `connections` can link into a body the file does not hold. A node that is met under
     /// `connections` first and elsewhere later is reached by the walk and checked.
     fn resolve(&mut self, roots: &[NodeId]) -> Result<(), Vec<Diagnostic>> {
+        self.type_parameter_aliases(roots);
         for node in &mut self.nodes {
             for (_, v) in &mut node.fields {
                 point(v, &self.by_addr);
@@ -549,6 +550,78 @@ impl Builder {
             ));
         }
         Err(failures)
+    }
+
+    /// Points the type of each type parameter at the parameter. slang writes a type parameter
+    /// (IEEE 1800-2023 6.20.3) as a member `TypeParameter` of the instance body with its type,
+    /// and every declaration of that type as a link to an alias type that the file does not
+    /// hold, named `<body>.<parameter>`. A parameter is visible only in its own body, so an
+    /// unresolved link of that name met inside an instance body named `<body>` that has the
+    /// member is the alias of that member; the alias address then names the member everywhere.
+    /// An address that two members would claim is left unresolved. One walk over the nodes the
+    /// roots reach: `O(nodes + links)`.
+    fn type_parameter_aliases(&mut self, roots: &[NodeId]) {
+        let mut found: HashMap<u64, Option<NodeId>> = HashMap::new();
+        // (node, index of the enclosing instance body in `scopes`).
+        let mut scopes: Vec<(String, HashMap<String, NodeId>)> = Vec::new();
+        let mut seen = vec![false; self.nodes.len()];
+        let mut stack: Vec<(NodeId, Option<usize>)> =
+            roots.iter().rev().map(|r| (*r, None)).collect();
+        while let Some((id, scope)) = stack.pop() {
+            if std::mem::replace(&mut seen[id.index()], true) {
+                continue;
+            }
+            let node = &self.nodes[id.index()];
+            let scope = if node.kind == "InstanceBody" {
+                let mut params = HashMap::new();
+                if let Some((_, Value::List(members))) =
+                    node.fields.iter().find(|(k, _)| k == "members")
+                {
+                    for m in members {
+                        if let Value::Node(m) = m {
+                            let n = &self.nodes[m.index()];
+                            if n.kind == "TypeParameter" {
+                                params.insert(n.name.clone(), *m);
+                            }
+                        }
+                    }
+                }
+                scopes.push((node.name.clone(), params));
+                Some(scopes.len() - 1)
+            } else {
+                scope
+            };
+            for (_, v) in &node.fields {
+                let mut kids = Vec::new();
+                children(v, &mut kids);
+                stack.extend(kids.into_iter().rev().map(|k| (k, scope)));
+                if let Some(s) = scope {
+                    let (body, params) = &scopes[s];
+                    alias_links(v, &mut |l: &Link| {
+                        if self.by_addr.contains_key(&l.addr) {
+                            return;
+                        }
+                        let Some((owner, name)) = l.name.rsplit_once('.') else {
+                            return;
+                        };
+                        if owner != body {
+                            return;
+                        }
+                        if let Some(p) = params.get(name) {
+                            let e = found.entry(l.addr).or_insert(Some(*p));
+                            if *e != Some(*p) {
+                                *e = None;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        for (addr, target) in found {
+            if let Some(t) = target {
+                self.by_addr.insert(addr, t);
+            }
+        }
     }
 
     /// One note per refused kind (`EQV0108`) and per ignored kind (`EQV0109`), in order.
@@ -700,6 +773,16 @@ fn point(v: &mut Value, by_addr: &HashMap<u64, NodeId>) {
         Value::Link(l) => l.set_target(by_addr.get(&l.addr).copied()),
         Value::List(items) => items.iter_mut().for_each(|i| point(i, by_addr)),
         Value::Obj(items) => items.iter_mut().for_each(|(_, i)| point(i, by_addr)),
+        _ => {}
+    }
+}
+
+/// Calls `f` on every link in `v`.
+fn alias_links(v: &Value, f: &mut impl FnMut(&Link)) {
+    match v {
+        Value::Link(l) => f(l),
+        Value::List(items) => items.iter().for_each(|i| alias_links(i, f)),
+        Value::Obj(items) => items.iter().for_each(|(_, i)| alias_links(i, f)),
         _ => {}
     }
 }

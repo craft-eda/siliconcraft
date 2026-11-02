@@ -439,6 +439,28 @@ fn expect(h: &Harness, out: &str, ins: &[(&str, u128)], want: u128) {
     assert_eq!(h.eval(out, ins), Some(want), "{out} {ins:?}");
 }
 
+/// The power of constant operands is the constant of Table 11-4 (IEEE 1800-2023 11.4.3); a
+/// power of a value is refused.
+#[test]
+fn power_of_constants_follows_table_11_4() {
+    let h = run("expr_power");
+    for (out, want) in [
+        ("p_pos", 27),
+        ("p_wrap", 625 % 256),
+        ("p_neg", 0),
+        ("p_m1_even", 1),
+        ("p_m1_odd", 255),
+        ("p_one", 1),
+        ("p_zz", 1),
+    ] {
+        expect(&h, out, &[], want);
+    }
+    assert_eq!(const_text(&h, h.sig("p_zero")), "8'bxxxxxxxx");
+    let d = h.err("p_var");
+    assert!(is(d, &EQV0101), "{d:?}");
+    assert!(d[0].message.contains("power"), "{d:?}");
+}
+
 #[test]
 fn every_output_of_the_ops_case_maps_and_verifies() {
     for case in ["expr_ops", "expr_sign"] {
@@ -871,8 +893,8 @@ fn supported_rows_are_in_the_inventory() {
             c.name
         );
     }
-    // Power stays refused (the increment operators are statements of the loop rules).
-    assert!(sc_equiv_rtl::check("BinaryOperator", "Power").is_err());
+    // A kind outside the table stays refused.
+    assert!(sc_equiv_rtl::check("BinaryOperator", "NoSuchOperator").is_err());
     let _ = (Bits4::new(vec![]), EQV0107);
 }
 

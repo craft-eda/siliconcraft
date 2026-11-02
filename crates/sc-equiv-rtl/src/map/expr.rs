@@ -82,6 +82,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("BinaryOperator", "addition"; "Add");
     Supported("BinaryOperator", "subtraction"; "Subtract");
     Supported("BinaryOperator", "multiplication"; "Multiply");
+    Supported("BinaryOperator", "power of two constant operands, Table 11-4; any other power is refused"; "Power");
     Supported("BinaryOperator", "division, signed by the type"; "Divide");
     Supported("BinaryOperator", "remainder, signed by the type"; "Mod");
     Supported("BinaryOperator", "bitwise and"; "BinaryAnd");
@@ -119,6 +120,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("SymbolKind", "a type: width, sign and state come from it"; "ScalarType", "PredefinedIntegerType", "PackedArrayType", "EnumType", "TypeAlias", "PackedStructType", "PackedUnionType", "UnpackedStructType");
     Supported("SymbolKind", "a member of a struct or union, by its offset"; "Field");
     Supported("SymbolKind", "a parameter, by its value"; "Parameter");
+    Supported("SymbolKind", "a type parameter, 6.20.3: a declaration of its type has the type the instance gives"; "TypeParameter");
     Supported("SymbolKind", "a named constant of an enum type, by its value, 6.19"; "EnumValue");
     Supported("SymbolKind", "a type the model cannot hold, refused with EQV0111"; "FloatingType", "StringType", "QueueType", "DynamicArrayType", "AssociativeArrayType");
 };
@@ -531,6 +533,7 @@ impl<'a> ExprCtx<'a> {
                 TypeInfo::vector(base.width, base.signed, base.four_state)
             }
             "TypeAlias" => self.type_ref(n, "target", depth + 1)?,
+            "TypeParameter" => self.type_ref(n, "type", depth + 1)?,
             "PackedStructType" | "PackedUnionType" | "UnpackedStructType" => {
                 self.aggregate(n, depth)?
             }
@@ -936,6 +939,17 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let rt = ctx.type_of(rn)?;
     let l = map_expr(ctx, ln)?;
     let r = map_expr(ctx, rn)?;
+    if op == "Power" {
+        // Constant operands only: the value by Table 11-4 of IEEE 1800-2023 (11.4.3, p. 276).
+        let (Some(base), Some(exp)) = (ctx.fold(l), ctx.fold(r)) else {
+            return Err(unsupported(
+                e,
+                "a power whose operands are not constants the mapping can fold",
+            ));
+        };
+        ctx.expect_width(e, l, ty.width, "the base")?;
+        return ctx.constant(power(&base, lt.signed, &exp, rt.signed));
+    }
     let cmp_signed = lt.signed && rt.signed;
     // The width every operand must have for the op, and the model op.
     let (mop, equal_operands, result_width) = match op {
@@ -992,6 +1006,68 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         ctx.set_defined(out, true);
     }
     ctx.expect_width(e, out, ty.width, "the result")
+}
+
+/// `a ** b` of two constants, in the width of `a` (IEEE 1800-2023 11.4.3, Table 11-4, p. 276):
+/// an x or z bit in either operand gives x; a negative exponent (a signed `b` with its top bit
+/// set) gives x for a base 0, 1 for a base 1, 1 or -1 by the parity of `b` for a base -1 (a
+/// signed `a` of all ones) and 0 otherwise; else `a` to the power `b` modulo 2 to the width,
+/// with `0 ** 0` equal to 1. Cost: one square and multiply per bit of `b`, each quadratic in the
+/// width of `a`.
+pub(crate) fn power(a: &Bits4, a_signed: bool, b: &Bits4, b_signed: bool) -> Bits4 {
+    let w = a.width();
+    if !a.is_two_valued() || !b.is_two_valued() {
+        return Bits4::repeat(Bit4::X, w);
+    }
+    let bits = |v: &Bits4| -> Vec<bool> { v.bits().iter().map(|x| *x == Bit4::One).collect() };
+    let (av, bv) = (bits(a), bits(b));
+    let to = |v: Vec<bool>| Bits4::new(v.into_iter().map(|x| if x { Bit4::One } else { Bit4::Zero }).collect());
+    let negative_b = b_signed && bv.last() == Some(&true);
+    if negative_b {
+        let zero = av.iter().all(|x| !x);
+        let one = av.first() == Some(&true) && av.iter().skip(1).all(|x| !x);
+        let minus_one = a_signed && !av.is_empty() && av.iter().all(|x| *x);
+        return if zero {
+            Bits4::repeat(Bit4::X, w)
+        } else if minus_one {
+            if bv.first() == Some(&true) {
+                to(av)
+            } else {
+                Bits4::from_u64(w, 1)
+            }
+        } else if one {
+            Bits4::from_u64(w, 1)
+        } else {
+            Bits4::from_u64(w, 0)
+        };
+    }
+    // Product of two values modulo 2^w, bit 0 first.
+    let mul = |x: &[bool], y: &[bool]| -> Vec<bool> {
+        let mut out = vec![false; x.len()];
+        for (i, &yi) in y.iter().enumerate() {
+            if !yi {
+                continue;
+            }
+            let mut carry = false;
+            for j in i..x.len() {
+                let s = u8::from(out[j]) + u8::from(x[j - i]) + u8::from(carry);
+                out[j] = s & 1 == 1;
+                carry = s >= 2;
+            }
+        }
+        out
+    };
+    let mut result = vec![false; av.len()];
+    if let Some(first) = result.first_mut() {
+        *first = true;
+    }
+    for &bit in bv.iter().rev() {
+        result = mul(&result, &result);
+        if bit {
+            result = mul(&result, &av);
+        }
+    }
+    to(result)
 }
 
 /// `a ==? pattern` and `a !=? pattern`: the right operand is a constant whose x and z bits are
