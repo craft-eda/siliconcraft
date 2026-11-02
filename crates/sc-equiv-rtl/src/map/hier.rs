@@ -74,6 +74,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("SymbolKind", "a generate block; a block that is not instantiated is skipped, 27.3"; "GenerateBlock");
     Ignored("SymbolKind", "the loop variable of a generate loop; its value is the parameter of each block"; "Genvar");
     Ignored("SymbolKind", "the enum values a type declaration of a body brings into the scope; they carry no hardware, their values are read through the type, 6.19"; "TransparentMember");
+    Ignored("SymbolKind", "an empty member, a lone `;` in a body or a block; it carries no hardware"; "EmptyMember");
     Ignored("SymbolKind", "a package import: slang has resolved every name it makes visible, 26.3"; "WildcardImport", "ExplicitImport");
     Supported("ExpressionKind", "the assignment of a continuous assignment or an output connection"; "Assignment");
     Supported("ExpressionKind", "the value of the port in an output connection"; "EmptyArgument");
@@ -878,7 +879,8 @@ fn declare_scope<'a>(
                 }
             }
             "Parameter" | "TypeParameter" | "TypeAlias" | "EnumType" | "EnumValue"
-            | "TransparentMember" | "Genvar" | "Iterator" | "WildcardImport" | "ExplicitImport" => {
+            | "TransparentMember" | "Genvar" | "Iterator" | "WildcardImport" | "ExplicitImport"
+            | "EmptyMember" => {
             }
             "InterfacePort" | "MultiPort" | "Modport" | "ModportPort" => {
                 iface::map_member(bm, m)?;

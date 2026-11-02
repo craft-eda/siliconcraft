@@ -509,3 +509,11 @@ fn type_parameter_gives_each_instance_its_type() {
     assert_eq!((width("wide", "a"), width("wide", "y")), (4, 4));
     assert_eq!(t.sigs[port(t, "z").sig.index()].width, 4);
 }
+
+#[test]
+fn an_empty_member_carries_no_hardware() {
+    let m = ok("hier_empty_member");
+    let t = top(&m);
+    assert_eq!(t.sigs[port(t, "y").sig.index()].width, 2);
+    assert!(t.insts.is_empty());
+}
