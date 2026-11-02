@@ -281,7 +281,7 @@ mod tests {
 
     /// The mutation controls of `sc-equiv-model` run in the nextest step: the crate names
     /// itself as a dev-dependency with the feature, so its test builds have it on, and
-    /// `tests/mutations.rs` does not compile without it. The full run covers the whole
+    /// `tests/it/mutations.rs` does not compile without it. The full run covers the whole
     /// workspace, an affected run every selected crate.
     #[test]
     fn ci_runs_mutation_controls() {

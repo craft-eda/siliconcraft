@@ -1,0 +1,457 @@
+//! Test commands and helpers shared by the `sc-app` integration tests.
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::many_single_char_names,
+    clippy::format_collect,
+    reason = "the trace binary uses a part of this module; test code"
+)]
+
+use std::sync::{Arc, Mutex};
+
+use rayon::prelude::*;
+use sc_api::command::{Command, CommandKind, CommandMeta, Registry as _, Stability};
+use sc_api::diag::{Code, CodeInfo, Diagnostic};
+use sc_api::event::{EventBuf, TaskKey};
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_app::codes::registered;
+use sc_app::knobs::{DiagKnobs, RunKnobs};
+use sc_app::prepare::RunOptions;
+use sc_app::{BuildId, Registry};
+use sc_db::tables::{MasterRef, PlaceStatus};
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+const WARN: Code = Code::warning("TST0001");
+const GREW: Code = Code::note("TST0002");
+const SHUFFLED: Code = Code::note("TST0003");
+
+const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: WARN,
+        summary: "test warning",
+        explanation: "Raised by `t.warn`. Severity: warning.",
+    },
+    CodeInfo {
+        code: GREW,
+        summary: "test note per instance",
+        explanation: "Raised by `t.grow` for each instance. Severity: note.",
+    },
+    CodeInfo {
+        code: SHUFFLED,
+        summary: "test note per iteration",
+        explanation: "Raised by `t.shuffle` for each iteration. Severity: note.",
+    },
+];
+
+sc_api::knobs! {
+    /// A semantic knob that only `t.level` declares.
+    pub struct TstKnobs in "tst" {
+        /// A level.
+        level: i64 = 1, range(0, 100), proposed, stable, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// A semantic knob that `t.grow` declares, so it is on the chain of the main flow.
+    pub struct ChnKnobs in "chn" {
+        /// A depth.
+        depth: i64 = 1, range(0, 100), proposed, stable, semantic;
+    }
+}
+
+fn meta(
+    id: &'static str,
+    knobs: &'static [&'static str],
+    requires: &'static [Fact],
+    provides: &'static [Fact],
+    inputs: &'static [&'static str],
+) -> CommandMeta {
+    CommandMeta::new(
+        id,
+        "A test command.",
+        CommandKind::Mutation,
+        Stability::Experimental,
+        knobs,
+        inputs,
+    )
+    .with_stub_help()
+    .with_facts(requires, provides, &[])
+}
+
+/// The parameters of `t.grow`.
+#[derive(Deserialize, JsonSchema)]
+pub struct GrowParams {
+    /// The number of instances.
+    n: u32,
+}
+
+/// Adds `n` instances and one note per instance, from parallel tasks.
+struct Grow;
+
+impl Command<Ctx> for Grow {
+    type Params = GrowParams;
+    type Output = u32;
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.grow", &["chn"], &[], &[Fact::Netlist], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: GrowParams) -> Result<u32, Diagnostic> {
+        let step = ctx.env.step.clone();
+        let mut t = ctx.db.begin();
+        let top = t.add_module(&format!("top_{step}"));
+        for k in 0..p.n {
+            t.add_inst(&format!("{step}_{k}"), top, MasterRef::Module(top))?;
+        }
+        let _ = t.commit("grow");
+        // Each task has its own buffer, pushed in completion order. Only the runner's sort
+        // makes the output independent of the thread count.
+        let bufs = Mutex::new(Vec::new());
+        (0..p.n).into_par_iter().for_each(|i| {
+            let mut b = EventBuf::default();
+            b.diag(
+                Some(TaskKey(u64::from(i))),
+                Diagnostic::new(GREW, format!("added instance {i}")),
+            );
+            if i % 4096 == 0 {
+                b.metric_in(
+                    Some(TaskKey(u64::from(i))),
+                    None,
+                    "task_value",
+                    f64::from(i),
+                );
+            }
+            bufs.lock().unwrap().push(b);
+        });
+        for b in bufs.into_inner().unwrap() {
+            ctx.env.events.append(b);
+        }
+        Ok(p.n)
+    }
+}
+
+/// The parameters of `t.shuffle`.
+#[derive(Deserialize, JsonSchema)]
+pub struct ShuffleParams {
+    /// The number of rounds.
+    iters: u32,
+}
+
+/// Moves every instance to a random position, `iters` times.
+struct Shuffle;
+
+impl Command<Ctx> for Shuffle {
+    type Params = ShuffleParams;
+    type Output = u32;
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.shuffle", &[], &[Fact::Netlist], &[Fact::Placed], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: ShuffleParams) -> Result<u32, Diagnostic> {
+        for iter in 0..p.iters {
+            let d = ctx.db.snapshot().design;
+            let n = d.insts.len();
+            let (mut x, mut y, mut status) =
+                (d.insts.x.clone(), d.insts.y.clone(), d.insts.status.clone());
+            let mut sum = 0.0;
+            for i in 0..n {
+                let mut r = ctx.env.rng(TaskKey((u64::from(iter) << 32) | u64::from(i)));
+                let (a, b) = (r.next_u32() % 100_000, r.next_u32() % 100_000);
+                x.set(i, i32::try_from(a).unwrap());
+                y.set(i, i32::try_from(b).unwrap());
+                status.set(i, PlaceStatus::Placed);
+                sum += f64::from(a);
+            }
+            let mut t = ctx.db.begin();
+            t.replace_place_columns(x, y, d.insts.orient.clone(), status)?;
+            let _ = t.commit("shuffle");
+            let spread = if n == 0 { 0.0 } else { sum / f64::from(n) };
+            ctx.env.events.metric(Some(iter), "spread", spread);
+            let mut note = Diagnostic::new(SHUFFLED, format!("iteration {iter}"));
+            note.epoch = Some(ctx.db.snapshot().epoch);
+            ctx.env.emit(note);
+        }
+        Ok(p.iters)
+    }
+}
+
+/// The parameters of `t.read`.
+#[derive(Deserialize, JsonSchema)]
+pub struct ReadParams {
+    /// The file to read.
+    path: String,
+}
+
+/// Reads a file and returns its size.
+struct Read;
+
+impl Command<Ctx> for Read {
+    type Params = ReadParams;
+    type Output = u64;
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.read", &[], &[], &[], &["path"])
+    }
+
+    fn run(&self, _: &mut Ctx, p: ReadParams) -> Result<u64, Diagnostic> {
+        let bytes = std::fs::read(&p.path).map_err(|e| {
+            Diagnostic::new(sc_io::IO0002, format!("cannot read `{}`: {e}", p.path))
+        })?;
+        Ok(u64::try_from(bytes.len()).unwrap())
+    }
+}
+
+/// The parameters of the commands without any.
+#[derive(Deserialize, JsonSchema)]
+pub struct NoParams {}
+
+/// Charges 10 work units.
+struct Charge;
+
+impl Command<Ctx> for Charge {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.charge", &[], &[], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        ctx.env.job.charge(10)
+    }
+}
+
+/// Declares the knob namespace `tst` and does nothing.
+struct Level;
+
+impl Command<Ctx> for Level {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.level", &["tst"], &[], &[], &[])
+    }
+
+    fn run(&self, _: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+}
+
+/// The Word IR and the Bit IR that `t.ir` sets, with one op, node and tag each.
+pub fn sample_irs() -> (sc_word::WordIr, sc_bit::BitIr) {
+    let region = Some(sc_core::id::DpRegionId::new(0));
+    let mut word = sc_word::WordIr::new();
+    let wm = word.add_module("top").unwrap();
+    word.add_op(wm, sc_word::OpSpec::DontCare { width: 3 }, region, None)
+        .unwrap();
+    let mut bit = sc_bit::BitIr::new();
+    let bm = bit.add_module("top");
+    let a = bit.add_input(bm, "a", 0).unwrap();
+    let b = bit.add_input(bm, "b", 0).unwrap();
+    let and = bit.and(bm, a, b, region).unwrap();
+    bit.add_output(bm, "y", 0, and).unwrap();
+    (word, bit)
+}
+
+/// Adds a datapath region and sets a Word IR and a Bit IR that use it.
+struct SetIr;
+
+impl Command<Ctx> for SetIr {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.ir", &[], &[], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        let (word, bit) = sample_irs();
+        let mut t = ctx.db.begin();
+        t.add_dp_region("mac");
+        t.set_extension(Arc::new(word))?;
+        t.set_extension(Arc::new(bit))?;
+        let _ = t.commit("ir");
+        Ok(())
+    }
+}
+
+/// Commits one instance, then panics.
+struct Panic;
+
+impl Command<Ctx> for Panic {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.panic", &[], &[], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        let mut t = ctx.db.begin();
+        let m = t.add_module("panic_top");
+        t.add_inst("panic_inst", m, MasterRef::Module(m))?;
+        let _ = t.commit("panic");
+        panic!("boom");
+    }
+}
+
+/// What `t.env` saw in its environment.
+#[derive(Serialize, JsonSchema)]
+pub struct EnvSeen {
+    pub scratch: String,
+    pub identity: std::collections::BTreeMap<String, String>,
+    pub stale: bool,
+}
+
+/// Reports the scratch folder and the worker identity of its environment. It leaves a
+/// marker file, so a second run in the same folder shows whether the folder was cleaned.
+struct SeeEnv;
+
+impl Command<Ctx> for SeeEnv {
+    type Params = NoParams;
+    type Output = EnvSeen;
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.env", &[], &[], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<EnvSeen, Diagnostic> {
+        let scratch = ctx
+            .env
+            .scratch
+            .clone()
+            .expect("the step has a scratch folder");
+        let workers = ctx
+            .env
+            .workers
+            .as_ref()
+            .and_then(|w| w.downcast_ref::<sc_worker::Workers>())
+            .expect("the step has the workers");
+        let stale = scratch.join("marker").exists();
+        std::fs::write(scratch.join("marker"), b"x").expect("the scratch folder exists");
+        Ok(EnvSeen {
+            scratch: scratch.display().to_string(),
+            identity: workers.identity(),
+            stale,
+        })
+    }
+}
+
+/// Emits the warning `TST0001`.
+struct Warn;
+
+impl Command<Ctx> for Warn {
+    type Params = NoParams;
+    type Output = ();
+
+    fn meta(&self) -> CommandMeta {
+        meta("t.warn", &[], &[], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: NoParams) -> Result<(), Diagnostic> {
+        ctx.env.emit(Diagnostic::new(WARN, "careful"));
+        Ok(())
+    }
+}
+
+/// The registry with the test commands.
+pub fn registry() -> Arc<Registry> {
+    registry_with(|_| {})
+}
+
+/// The registry with the test commands and those `extra` adds.
+pub fn registry_with(extra: impl FnOnce(&mut Registry)) -> Arc<Registry> {
+    let mut r = Registry::new();
+    for krate in registered() {
+        for table in krate.codes {
+            r.add_codes(table);
+        }
+    }
+    r.add_codes(CODES);
+    r.add_knobs(RunKnobs::defs());
+    r.add_knobs(DiagKnobs::defs());
+    r.add_knobs(TstKnobs::defs());
+    r.add_knobs(ChnKnobs::defs());
+    r.add(Box::new(Grow));
+    r.add(Box::new(Shuffle));
+    r.add(Box::new(Read));
+    r.add(Box::new(Charge));
+    r.add(Box::new(Panic));
+    r.add(Box::new(SetIr));
+    r.add(Box::new(Warn));
+    r.add(Box::new(SeeEnv));
+    r.add(Box::new(Level));
+    extra(&mut r);
+    Arc::new(r.finish().unwrap())
+}
+
+/// A build id with a known commit.
+pub fn build() -> BuildId {
+    BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false)
+}
+
+/// Options with nothing selected, set or hermetic.
+pub fn opts() -> RunOptions {
+    RunOptions {
+        from: None,
+        to: None,
+        set: Vec::new(),
+        hermetic: false,
+        python: false,
+        build: build(),
+        workers: sc_worker::Workers::default(),
+    }
+}
+
+/// The main flow: `grow` (more than one 65 536-row chunk), `shuffle`, a branch `side`, a
+/// disabled `off` and `tail`. `knobs` goes into the flow `[knobs]` table.
+pub fn main_flow(knobs: &str) -> String {
+    format!(
+        r#"
+[knobs]
+{knobs}
+
+[[step]]
+path = "grow"
+command = "t.grow"
+params = {{ n = 70000 }}
+
+[[step]]
+path = "shuffle"
+command = "t.shuffle"
+params = {{ iters = 3 }}
+
+[[step]]
+path = "side"
+command = "t.grow"
+after = "grow"
+params = {{ n = 10 }}
+
+[[step]]
+path = "off"
+command = "t.grow"
+enabled = false
+params = {{ n = 5 }}
+
+[[step]]
+path = "tail"
+command = "t.shuffle"
+params = {{ iters = 1 }}
+"#
+    )
+}
+
+/// A flow of `(path, command, extra lines)` steps in file order.
+pub fn flow_of(steps: &[(&str, &str, &str)]) -> String {
+    steps
+        .iter()
+        .map(|(path, command, extra)| {
+            format!("[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\n{extra}\n")
+        })
+        .collect()
+}

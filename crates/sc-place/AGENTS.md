@@ -36,7 +36,7 @@ Layer 3, see `xtask/layers.toml`. Owns the placement engines. Today: the placeme
 
 - ePlaceMS15 Algorithm 2 line 4 prints the backtracking test as `alpha > eps ratio`; with `eps = 0.95` it never ends at the fixed point of line 5. The test is `eps alpha > ratio` (the text of section V-D, and OpenROAD `gpl`); the design page `global-placement` has the measurement.
 - Do not widen a code. `PLC0010` (row shape), `PLC0011` (row site), `PLC0012` (pin position), `PLC0013` (site size) `PLC0106` (truncated overlap count) and `PLC0107` (placement not legal yet, a note) exist because the first codes do not mean those.
-- A test design that needs a pin on a half unit or a site of size 0 cannot come from Bookshelf (the loader refuses it); change the library in the test instead (`load_db` in `tests/common`).
+- A test design that needs a pin on a half unit or a site of size 0 cannot come from Bookshelf (the loader refuses it); change the library in the test instead (`load_db` in `tests/it/common`).
 - The kind names of `PLC0101` to `PLC0105` live in `codes::KINDS`; `sc-app` reads them from there.
 - A new object kind or a new fixed-object rule changes `PLC0101` and the segments together.
 - `PLC0604` is the result of legalisation and `PLC0702` the result of detailed placement not passing `check`; each means one thing.

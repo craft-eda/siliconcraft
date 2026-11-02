@@ -1,0 +1,8 @@
+//! The integration tests of `sc-libbuild`: one binary, one module per former test file.
+
+mod bookshelf_load;
+mod bookshelf_write;
+mod bus_order;
+mod sky130;
+mod sram;
+mod synthetic_bytes;

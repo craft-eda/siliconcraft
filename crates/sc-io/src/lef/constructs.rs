@@ -7,7 +7,7 @@
 //! whole (`NONDEFAULTRULE`, `ARRAY`, ...) document what is inside them.
 //!
 //! The inventory in `data/lef-inventory.tsv` lists the constructs of the references with their
-//! version and page; `tests/keywords.rs` checks it against this table both ways.
+//! version and page; `tests/it/keywords.rs` checks it against this table both ways.
 //!
 //! [`introduced`] gives, for the constructs that 5.8 or 6.0 adds or that 6.0 removes, the
 //! versions between which a file may use them. The reader warns (`LEF0007`) about a construct

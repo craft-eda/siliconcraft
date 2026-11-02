@@ -1,5 +1,5 @@
 //! Tests of the timing-driven weights on the small sky130 design of `sc-timing`, floorplanned,
-//! and on the generated sky130 design of `tests/common/generated.rs`.
+//! and on the generated sky130 design of `tests/it/common/generated.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use super::{TimerWeigher, UpdateStat, require_constraints};
 use crate::{BuildId, Registry};
 
-#[path = "../../../tests/common/generated.rs"]
+#[path = "../../../tests/it/common/generated.rs"]
 mod generated;
 
 fn standard() -> Registry {

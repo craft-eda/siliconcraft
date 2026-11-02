@@ -5,7 +5,7 @@
     reason = "t is a timer, a an arc, e an error, m a message"
 )]
 
-#[path = "../../tests/common/mod.rs"]
+#[path = "../../tests/it/common/mod.rs"]
 pub(crate) mod common;
 
 use sc_core::geom::{Orient, Point};

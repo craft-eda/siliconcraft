@@ -90,7 +90,7 @@ The rules follow the frontend this check compares against; where they differ fro
 
 ## Mutation controls
 
-With the feature `mutation-controls`, `Rules::mutated(m)` makes the exact rules with one seeded fault. The feature is enabled only through dev-dependency edges; `cargo xtask layers` fails for a normal or build edge, or a feature that forwards it. Each rule check of `sc-equiv-model` runs with `Rules::exact()` in its named test and with every mutated rule set in `tests/mutations.rs`; every mutation must make at least one check fail, and the table says which.
+With the feature `mutation-controls`, `Rules::mutated(m)` makes the exact rules with one seeded fault. The feature is enabled only through dev-dependency edges; `cargo xtask layers` fails for a normal or build edge, or a feature that forwards it. Each rule check of `sc-equiv-model` runs with `Rules::exact()` in its named test and with every mutated rule set in `tests/it/mutations.rs`; every mutation must make at least one check fail, and the table says which.
 
 Every mutation is in exactly one of two lists. A model-level mutation is a fault of the blasters or the sequential encoder, caught by the check named below. A mapping-level mutation is a fault of the RTL mapping; the model checks do not run it.
 

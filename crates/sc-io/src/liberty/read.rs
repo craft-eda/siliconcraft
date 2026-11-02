@@ -1331,7 +1331,7 @@ library (tiny) {
         // This covers the declaration only. The reader has no version gate and a library does
         // not declare the suite edition; `revision` and `comment` are the only places a file
         // could name one. That old constructs still read is tested by
-        // `the_inventory_keeps_every_key_of_the_previous_one` in `tests/keywords.rs`.
+        // `the_inventory_keeps_every_key_of_the_previous_one` in `tests/it/keywords.rs`.
         let notes = |ed: &str| {
             let src = format!(
                 "library (l) {{ revision : \"{ed}\"; comment : \"Liberty {ed}\"; \

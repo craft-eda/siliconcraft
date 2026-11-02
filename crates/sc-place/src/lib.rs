@@ -29,7 +29,7 @@ pub mod weights;
 
 /// The fixtures of the integration tests, for tests of private items.
 #[cfg(test)]
-#[path = "../tests/common/mod.rs"]
+#[path = "../tests/it/common/mod.rs"]
 mod test_common;
 #[cfg(test)]
 extern crate self as sc_place;

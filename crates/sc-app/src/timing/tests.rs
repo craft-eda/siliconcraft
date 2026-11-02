@@ -1,6 +1,6 @@
 //! Tests of the timing commands on the small sky130 design of `sc-timing`.
 //!
-//! The expected slacks are the bits that `crates/sc-timing/tests/golden.rs` pins for this
+//! The expected slacks are the bits that `crates/sc-timing/tests/it/golden.rs` pins for this
 //! design (they were recorded from the timer, so these tests say the commands report what the
 //! timer reads, not that the timer is right; the hand formulas are in `sc-timing`).
 
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::{BuildId, Registry};
 
 /// `(setup rise, setup fall, hold rise, hold fall)` of the endpoints of `small.v`, in the
-/// order `u_f3/D`, `u_f1/D`, `u_f2/D`, `y`, `z`, as in `sc-timing/tests/golden.rs`.
+/// order `u_f3/D`, `u_f1/D`, `u_f2/D`, `y`, `z`, as in `sc-timing/tests/it/golden.rs`.
 const GOLDEN: [[u64; 4]; 5] = [
     [
         0x407e_7f00_8bef_acda,

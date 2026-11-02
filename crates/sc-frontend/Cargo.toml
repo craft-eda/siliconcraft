@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "sc-frontend"
 version = "0.0.0"
 edition.workspace = true
@@ -35,3 +36,22 @@ sc-frontend = { path = ".", features = ["testing"] }
 sc-kernel = { path = "../sc-kernel" }
 sc-word = { path = "../sc-word", features = ["testing"] }
 tempfile = "3.27.0"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# Own process: counting global allocator.
+[[test]]
+name = "scaling_alloc"
+path = "tests/scaling_alloc.rs"
+
+# Own process: counting global allocator.
+[[test]]
+name = "oversized"
+path = "tests/oversized.rs"
+
+# Own process: process-global step counters (ROOT_STEPS, REFOLD_POPS).
+[[test]]
+name = "fold_scaling"
+path = "tests/fold_scaling.rs"

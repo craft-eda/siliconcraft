@@ -71,7 +71,7 @@ Recipe A on the lowered EPFL circuits (`synth.lower` of the pinned benchmarks, l
 - The EPFL sources are gate-level netlists of ANDs and inverters, so the lowered Bit IR has `and` nodes only (the adder: 1020 `and`, 0 `xor`). The XOR gates in the table are shapes inside those ANDs. The adder keeps all 255 XOR shapes and loses 126 ANDs; on `router`, ABC turns most XOR shapes into other logic.
 - Every answer in the table was proved equal to its job by the self-check before it was spliced. The self-check is a check of our own work; sign-off is the external checker.
 - Ibex is not in the table: it has a multiplier, which `synth.lower` does not lower.
-- Tests in `crates/sc-synth/tests/logic_opt.rs`, with the fake worker `sc-fake-abc` (a copy of the file with a mode file next to it; CI never runs ABC):
+- Tests in `crates/sc-synth/tests/it/logic_opt.rs`, with the fake worker `sc-fake-abc` (a copy of the file with a mode file next to it; CI never runs ABC):
   - jobs: `jobs_cut_at_regions_and_seq`, `region_cuts_off_merges_jobs`, `regions_that_read_each_other_are_one_job`, `a_module_without_logic_has_no_job`. Reversing the order of the jobs makes the first and `jobs_that_read_each_other_are_spliced_in_order` fail;
   - the exchange: `request_has_the_command_line_of_the_pinned_package`, `a_failed_exit_is_syn0201_with_the_output_of_the_worker`;
   - the estimate: `census_counts_an_xor_as_one_gate`, `census_keeps_a_shared_child_as_an_and`, `a_library_without_xor_cannot_price_a_job`;
@@ -79,7 +79,7 @@ Recipe A on the lowered EPFL circuits (`synth.lower` of the pinned benchmarks, l
   - the pass: `identity_job_is_syn0202`, `a_smaller_equal_answer_is_spliced`, `a_gain_below_the_threshold_keeps_the_logic`, `jobs_that_read_each_other_are_spliced_in_order`, `jobs_of_every_module_are_run`, `recipes_zero_runs_nothing`, `logic_opt_is_deterministic`;
   - hostile answers: `hostile_worker_answers` (an extra input and bytes that are not AIGER, `SYN0203`), `a_refused_job_does_not_stop_the_others`, `wrong_function_is_refused` (`SYN0204`, two swapped outputs), `undecided_is_refused` (`SYN0205`, a 6-bit multiplier built two ways at a budget of one conflict) with `the_hard_answer_is_the_same_function` (the same fake at 3 bits is decided and accepted or kept, never refused), `a_worker_that_fails_is_syn0201`, `a_missing_worker_passes_through`, `a_cancelled_run_is_not_a_worker_failure`. Turning the self-check off makes the hostile-answer tests fail.
   - complete sweep: `local_matching_closes_an_answer_that_is_the_job` (a chain of wide ANDs, answer equal to the job, at one conflict) and `equal_nodes_of_the_job_are_merged_before_the_answer_is_asked` (a job with two equal multipliers, an answer with one). The member search is tested in `sc-check` (`a_node_refuted_against_the_representative_is_asked_against_the_next_members`).
-- `crates/sc-app/tests/synth_logic_opt.rs` runs the command: the contract row, the registered knobs, the Bit IR it commits and its counts, and the errors that leave the epoch as it was.
+- `crates/sc-app/tests/it/synth_logic_opt.rs` runs the command: the contract row, the registered knobs, the Bit IR it commits and its counts, and the errors that leave the epoch as it was.
 
 ## Revisit when
 

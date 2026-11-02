@@ -34,4 +34,4 @@ A call costs its body, like any block, plus one signal for each variable of the 
 
 ## Tests
 
-`crates/sc-equiv-rtl/tests/map_subprog.rs` maps the recorded `tests/ast/subprog_*.json` (from `tests/rtl/subprog_*.sv`) and evaluates the model on test vectors, for functions, tasks, static and automatic variables, package functions, `return`, `inside` and string literals.
+`crates/sc-equiv-rtl/tests/it/map_subprog.rs` maps the recorded `tests/ast/subprog_*.json` (from `tests/rtl/subprog_*.sv`) and evaluates the model on test vectors, for functions, tasks, static and automatic variables, package functions, `return`, `inside` and string literals.
