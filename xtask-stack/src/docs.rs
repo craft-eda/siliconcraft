@@ -98,7 +98,11 @@ fn collect_pages(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
         } else if matches!(
             path.extension().and_then(|e| e.to_str()),
             Some("md" | "mdx")
-        ) {
+        ) && !path
+            .file_name()
+            // Starlight does not load files whose name starts with `_`; directories count.
+            .is_some_and(|n| n.to_string_lossy().starts_with('_'))
+        {
             let rel = path.strip_prefix(base)?.with_extension("");
             let mut id = rel.to_string_lossy().replace('\\', "/");
             if id == "index" {
@@ -114,18 +118,20 @@ fn collect_pages(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// The text without `//` and `/* */` comments; text inside double quotes is kept as it is.
+/// The text without `//` and `/* */` comments; text inside quotes is kept as it is.
 fn strip_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
-    let mut quoted = false;
+    let mut quote = None;
     while let Some(c) = chars.next() {
-        if quoted {
+        if let Some(q) = quote {
             out.push(c);
-            quoted = c != '"';
-        } else if c == '"' {
+            if c == q {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
             out.push(c);
-            quoted = true;
+            quote = Some(c);
         } else if c == '/' && chars.peek() == Some(&'/') {
             while chars.next_if(|&n| n != '\n').is_some() {}
         } else if c == '/' && chars.peek() == Some(&'*') {
@@ -153,11 +159,16 @@ fn orphaned_pages(config: &str, pages: &[String]) -> Vec<String> {
     let sidebar = config.find("sidebar:").map_or("", |i| &config[i..]);
     let code = strip_comments(sidebar);
     let mut rest = code.as_str();
-    while let Some(i) = rest.find('"') {
+    while let Some(i) = rest.find(['"', '\'']) {
+        let quote = rest[i..].chars().next().unwrap_or('"');
         let after = &rest[i + 1..];
-        let Some(j) = after.find('"') else { break };
+        let Some(j) = after.find(quote) else { break };
         let lit = &after[..j];
-        if rest[..i].trim_end().ends_with("directory:") {
+        let before = rest[..i].trim_end();
+        if before
+            .strip_suffix(':')
+            .is_some_and(|k| k.trim_end().ends_with("directory"))
+        {
             dirs.push(lit.trim_matches('/').to_owned());
         } else {
             listed.insert(lit.trim_matches('/').to_owned());
@@ -1214,18 +1225,42 @@ mod tests {
     }
 
     #[test]
+    fn pages_starting_with_underscore_are_not_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        std::fs::create_dir_all(base.join("_hidden")).unwrap();
+        std::fs::create_dir_all(base.join("design")).unwrap();
+        for f in ["design/a.md", "design/_part.mdx", "_hidden/b.md", "_c.md"] {
+            std::fs::write(base.join(f), "x").unwrap();
+        }
+        let mut out = Vec::new();
+        collect_pages(base, base, &mut out).unwrap();
+        assert_eq!(out, ["_hidden/b", "design/a"]);
+    }
+
+    #[test]
     fn sidebar_check_names_pages_that_are_not_listed() {
         let config = r#"redirects: { "/": "/design/redirected/" },
         sidebar: [ // "design/commented",
             /* "design/blocked", */
             { label: "Guide", items: [{ autogenerate: { directory: "guide" } }] },
-            { label: "Design", items: ["design", "design/a"] },
+            { label: "Spaced", items: [{ autogenerate: { directory : 'spaced' } }] },
+            { label: "Design", items: ["design", 'design/a', 'it"s', 'a//b'] }, // "design/late"
         ]"#;
         let pages = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
             orphaned_pages(
                 config,
-                &pages(&["design", "design/a", "guide", "guide/x", "guide/y/z"])
+                &pages(&[
+                    "design",
+                    "design/a",
+                    "guide",
+                    "guide/x",
+                    "guide/y/z",
+                    "spaced/x",
+                    "it\"s",
+                    "a//b"
+                ])
             ),
             [] as [String; 0]
         );
@@ -1239,7 +1274,8 @@ mod tests {
                     "other",
                     "design/redirected",
                     "design/commented",
-                    "design/blocked"
+                    "design/blocked",
+                    "design/late"
                 ])
             ),
             [
@@ -1248,7 +1284,8 @@ mod tests {
                 "other",
                 "design/redirected",
                 "design/commented",
-                "design/blocked"
+                "design/blocked",
+                "design/late"
             ]
         );
     }
