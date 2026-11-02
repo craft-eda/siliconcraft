@@ -5,11 +5,12 @@
 //! Anything else is an error with a span, and evaluation goes on at the next command.
 
 use super::constructs::find;
+use super::ports::PortNames;
 use super::scan::{Kind, RawCommand, RawWord, Scanner, braced_end, bracket_end, continuation};
 use super::scope::{DEFAULT_SEP, SEPARATORS, Scope, flat_name, model_name};
 use crate::codes::{
     SDC0001, SDC0002, SDC0003, SDC0005, SDC0006, SDC0007, SDC0008, SDC0009, SDC0010, SDC0011,
-    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017,
+    SDC0012, SDC0013, SDC0014, SDC0016, SDC0017, SDC0018,
 };
 use crate::coverage::Support;
 use crate::{MAX_DEPTH, Span, Spanned, check_len};
@@ -231,7 +232,14 @@ struct Eval<'a> {
     spent: usize,
     /// The current instance and the hierarchy separator.
     scope: Rc<Scope>,
+    /// The ports of the top module, when the caller has them.
+    ports: Option<&'a PortNames>,
+    /// What is left of the matching budget for the size of collections.
+    steps: u64,
 }
+
+/// The pattern matching steps one file may spend on the size of collections.
+const MAX_STEPS: u64 = 1 << 26;
 
 /// Evaluates `src`; `file` names it in diagnostics.
 ///
@@ -239,6 +247,16 @@ struct Eval<'a> {
 /// caller treats any error as failure.
 #[must_use]
 pub fn eval(src: &[u8], file: &str) -> (Vec<Command>, Vec<Diagnostic>) {
+    eval_with(src, file, None)
+}
+
+/// [`eval`] with the ports of the top module, which `sizeof_collection` counts.
+#[must_use]
+pub fn eval_with(
+    src: &[u8],
+    file: &str,
+    ports: Option<&PortNames>,
+) -> (Vec<Command>, Vec<Diagnostic>) {
     if let Err(d) = check_len(src, file) {
         return (Vec::new(), vec![d]);
     }
@@ -258,24 +276,16 @@ pub fn eval(src: &[u8], file: &str) -> (Vec<Command>, Vec<Diagnostic>) {
         diags: Vec::new(),
         spent: 0,
         scope: Rc::new(Scope::default()),
+        ports,
+        steps: MAX_STEPS,
     };
     let mut cmds = Vec::new();
-    let mut scan = Scanner::new(src, file, 0, src.len());
-    loop {
-        match scan.next_command(0) {
-            Ok(Some(raw)) => match ev.command(&raw) {
-                Ok(Some(c)) => cmds.push(c),
-                Ok(None) | Err(Fail::Skip) => {}
-                Err(Fail::Abort) => break,
-            },
-            Ok(None) => break,
-            Err(d) => ev.diags.push(d),
-        }
-    }
+    // An abort has reported itself and stops the file.
+    let _ = ev.script(0, src.len(), &mut cmds);
     (cmds, ev.diags)
 }
 
-impl Eval<'_> {
+impl<'a> Eval<'a> {
     fn text(&self, start: usize, end: usize) -> &str {
         utf8(&self.src[start..end])
     }
@@ -313,6 +323,141 @@ impl Eval<'_> {
         split_list(self.src, word, self.file)
     }
 
+    /// Runs the commands in `src[from..to]`.
+    fn script(&mut self, from: usize, to: usize, out: &mut Vec<Command>) -> Res<()> {
+        let mut scan = Scanner::new(self.src, self.file, from, to);
+        loop {
+            match scan.next_command(0) {
+                Ok(Some(raw)) => {
+                    let first = raw.words[0];
+                    let is_if = match self.word_text(first) {
+                        Ok(t) => t.as_deref() == Some("if"),
+                        Err(Fail::Abort) => return Err(Fail::Abort),
+                        // The word reported its error; the command is dropped.
+                        Err(Fail::Skip) => continue,
+                    };
+                    let r = if is_if {
+                        self.if_command(&raw, out).map(|()| None)
+                    } else {
+                        self.command(&raw)
+                    };
+                    match r {
+                        Ok(Some(c)) => out.push(c),
+                        Ok(None) | Err(Fail::Skip) => {}
+                        Err(Fail::Abort) => return Err(Fail::Abort),
+                    }
+                }
+                Ok(None) => return Ok(()),
+                Err(d) => self.diags.push(d),
+            }
+        }
+    }
+
+    /// The text of a word that is a string once substituted (`if`, `"if"`, `{if}`, `\if` and
+    /// `$c` with `c` set to `if` are the same word); `None` for an object. The text of a word
+    /// with nothing to substitute is not copied.
+    fn word_text(&mut self, w: RawWord) -> Res<Option<String>> {
+        let (from, to) = w.body();
+        let plain = w.kind == Kind::Braced
+            || !self.src[from..to]
+                .iter()
+                .any(|b| matches!(b, b'$' | b'[' | b'\\'));
+        if plain {
+            return Ok(Some(self.text(from, to).to_owned()));
+        }
+        Ok(match self.word(w, 0)? {
+            Value::Str(s) => Some(s.value),
+            Value::Objects(_) => None,
+        })
+    }
+
+    /// `if cond ?then? body ?elseif cond ?then? body ...? ?else? ?body?`. Conditions and
+    /// bodies are in braces. Only the first branch whose condition holds is run, and the
+    /// conditions after it are not evaluated.
+    fn if_command(&mut self, raw: &RawCommand, out: &mut Vec<Command>) -> Res<()> {
+        let w = &raw.words;
+        let mut chosen: Option<(usize, usize)> = None;
+        let mut i = 1;
+        let keyword = |me: &mut Self, i: usize, kw: &str| -> bool {
+            match w.get(i) {
+                Some(x) => matches!(me.word_text(*x), Ok(Some(t)) if t == kw),
+                None => false,
+            }
+        };
+        loop {
+            let Some(cond) = w.get(i).copied() else {
+                return Err(self.err(SDC0010, "`if` needs a condition", raw.start, raw.end));
+            };
+            if cond.kind != Kind::Braced {
+                let msg = "the condition of `if` must be in braces";
+                return Err(self.err(SDC0005, msg, cond.start, cond.end));
+            }
+            let holds = if chosen.is_none() {
+                self.condition(cond)?
+            } else {
+                false
+            };
+            i += 1;
+            if keyword(self, i, "then") {
+                i += 1;
+            }
+            let Some(body) = w.get(i).copied() else {
+                let msg = "`if` needs a body after the condition";
+                return Err(self.err(SDC0010, msg, raw.start, raw.end));
+            };
+            if body.kind != Kind::Braced {
+                let msg = "the body of `if` must be in braces";
+                return Err(self.err(SDC0005, msg, body.start, body.end));
+            }
+            if holds {
+                chosen = Some(body.body());
+            }
+            i += 1;
+            if keyword(self, i, "elseif") {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        if let Some(first) = w.get(i).copied() {
+            let body = if keyword(self, i, "else") {
+                i += 1;
+                w.get(i).copied()
+            } else {
+                Some(first)
+            };
+            let Some(body) = body else {
+                return Err(self.err(SDC0010, "`else` needs a body", first.start, first.end));
+            };
+            if body.kind != Kind::Braced {
+                let msg = "the body of `if` must be in braces";
+                return Err(self.err(SDC0005, msg, body.start, body.end));
+            }
+            if chosen.is_none() {
+                chosen = Some(body.body());
+            }
+            i += 1;
+            if let Some(extra) = w.get(i) {
+                let msg = "`if` takes nothing after the else body";
+                return Err(self.err(SDC0014, msg, extra.start, extra.end));
+            }
+        }
+        match chosen {
+            Some((from, to)) => self.script(from, to, out),
+            None => Ok(()),
+        }
+    }
+
+    /// The truth of the braced condition `cond`, read as Tcl reads an `expr` in braces:
+    /// `$name` and `[command]` are operands, one value each, that are read when they are
+    /// reached (the side of `&&` or `||` that is not needed is only parsed).
+    fn condition(&mut self, cond: RawWord) -> Res<bool> {
+        let (from, to) = cond.body();
+        let src: &'a [u8] = self.src;
+        let v = self.eval_expr(&src[from..to], Some(from), cond.start, cond.end)?;
+        Ok(v.to_bool())
+    }
+
     fn command(&mut self, raw: &RawCommand) -> Res<Option<Command>> {
         let mut vals = Vec::with_capacity(raw.words.len());
         let mut failed = false;
@@ -338,7 +483,8 @@ impl Eval<'_> {
             );
             return Err(self.err_at(SDC0002, msg, name.span));
         }
-        if name.value == "expr" || name.value == "list" {
+        if ["expr", "list", "sizeof_collection", "add_to_collection"].contains(&name.value.as_str())
+        {
             let msg = format!("`{}` is only allowed inside brackets", name.value);
             return Err(self.err_at(SDC0002, msg, name.span));
         }
@@ -808,9 +954,11 @@ impl Eval<'_> {
             let msg = format!("`{name}` is not supported: {}", row.note);
             return Err(self.err(SDC0002, msg, open, end));
         }
-        if !literal || (name != "expr" && name != "list" && query.is_none()) {
+        let collection_cmd = name == "sizeof_collection" || name == "add_to_collection";
+        if !literal || (name != "expr" && name != "list" && !collection_cmd && query.is_none()) {
             let msg = format!(
-                "`{name}` is not allowed in brackets; only object queries, `list` and `expr` are"
+                "`{name}` is not allowed in brackets; only object queries, `list`, `expr`, \
+                 `sizeof_collection` and `add_to_collection` are"
             );
             return Err(self.err(SDC0013, msg, open, end));
         }
@@ -829,6 +977,11 @@ impl Eval<'_> {
         let whole = sp(open, end);
         match query {
             None if name == "list" => self.list(args, open, end),
+            None if name == "sizeof_collection" => {
+                let value = self.sizeof(&args, open, end)?;
+                Ok(Value::Str(Spanned { value, span: whole }))
+            }
+            None if name == "add_to_collection" => self.add_to_collection(args, open, end),
             None => {
                 let value = self.expr(&args, open, end)?;
                 Ok(Value::Str(Spanned { value, span: whole }))
@@ -1139,33 +1292,209 @@ impl Eval<'_> {
             }
             text.push_str(&word.value);
         }
-        let mut parser = ExprParser {
-            s: text.as_bytes(),
+        let v = self.eval_expr(text.as_bytes(), None, open, end)?;
+        let n = v.into_num();
+        Ok(number_text(n.v))
+    }
+
+    /// Evaluates the expression `text`. `base` is where `text` starts in the source, when it
+    /// is a range of it (a condition), which is the only place brackets are read.
+    fn eval_expr(&mut self, text: &[u8], base: Option<usize>, open: usize, end: usize) -> Res<Val> {
+        let r = ExprParser {
+            s: text,
             i: 0,
-            vars: &self.vars,
-            spent: &mut self.spent,
-        };
-        match parser.run() {
-            Ok(v) => Ok(number_text(v)),
-            Err(ExprError::Limit) => {
-                Err(self.err(SDC0009, "expression nested too deep", open, end))
-            }
-            Err(ExprError::Budget) => {
+            ev: self,
+            base,
+            live: true,
+        }
+        .run();
+        r.map_err(|e| self.expr_fail(e, open, end))
+    }
+
+    /// Reports the failure of an expression and returns how to go on.
+    fn expr_fail(&mut self, e: ExprError, open: usize, end: usize) -> Fail {
+        match e {
+            ExprError::Fail(f) => f,
+            ExprError::Limit => self.err(SDC0009, "expression nested too deep", open, end),
+            ExprError::Budget => {
                 self.err(
                     SDC0009,
                     "variables were copied more often than the reader allows",
                     open,
                     end,
                 );
-                Err(Fail::Abort)
+                Fail::Abort
             }
-            Err(ExprError::Undefined(name)) => {
+            ExprError::Undefined(name) => {
                 let msg = format!("variable `{name}` is not defined");
-                Err(self.err(SDC0007, msg, open, end))
+                self.err(SDC0007, msg, open, end)
             }
-            Err(ExprError::Namespaced) => Err(self.err(SDC0002, NAMESPACED, open, end)),
-            Err(ExprError::Bad(msg)) => Err(self.err(SDC0008, msg, open, end)),
+            ExprError::Namespaced => self.err(SDC0002, NAMESPACED, open, end),
+            ExprError::Bad(msg) => self.err(SDC0008, msg, open, end),
         }
+    }
+
+    /// `sizeof_collection collection`: the number of objects, as text. Only the ports of the
+    /// top module can be counted, and only when the caller gave them.
+    fn sizeof(&mut self, args: &[Value], open: usize, end: usize) -> Res<String> {
+        let [arg] = args else {
+            let (code, msg) = if args.is_empty() {
+                (SDC0010, "`sizeof_collection` needs a collection")
+            } else {
+                (SDC0014, "`sizeof_collection` takes one collection")
+            };
+            return Err(self.err(code, msg, open, end));
+        };
+        let Value::Objects(objs) = arg else {
+            let msg = "`sizeof_collection` takes a collection (an object query), not text";
+            return Err(self.err_at(SDC0005, msg, arg.span()));
+        };
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut total = 0usize;
+        let mut overlap = false;
+        for o in &objs.value {
+            let ObjSpec::Query(q) = o else {
+                let msg =
+                    "the size of a collection of bare names is not known when the file is read";
+                return Err(self.err(SDC0018, msg, open, end));
+            };
+            let bits = self.query_bits(q, open, end)?;
+            total += bits.len();
+            for b in bits {
+                overlap |= !seen.insert(b);
+            }
+        }
+        if overlap {
+            let msg = "two parts of the collection name the same port, so its size depends on \
+                       how duplicates are counted";
+            return Err(self.err(SDC0018, msg, open, end));
+        }
+        Ok(total.to_string())
+    }
+
+    /// The port bits that `q` names.
+    fn query_bits(
+        &mut self,
+        q: &Query,
+        open: usize,
+        end: usize,
+    ) -> Res<std::collections::BTreeSet<String>> {
+        let what = match q.kind {
+            QueryKind::Ports => "get_ports",
+            QueryKind::AllInputs => "all_inputs",
+            QueryKind::AllOutputs => "all_outputs",
+            _ => {
+                let msg = "the size of a collection of cells, pins, nets, clocks or registers \
+                           is not known when the file is read";
+                return Err(self.err(SDC0018, msg, open, end));
+            }
+        };
+        let Some(ports) = self.ports else {
+            let msg = format!(
+                "the size of a `{what}` collection depends on the design, and the reader has \
+                 no port list"
+            );
+            return Err(self.err(SDC0018, msg, open, end));
+        };
+        if q.regexp || q.nocase || q.hierarchical {
+            let msg = format!(
+                "the size of a `{what}` collection with `-regexp`, `-nocase` or `-hierarchical` \
+                 is not known when the file is read"
+            );
+            return Err(self.err(SDC0018, msg, open, end));
+        }
+        match q.kind {
+            QueryKind::Ports => {
+                if let Ok(b) = ports.select(&q.patterns, &mut self.steps) {
+                    Ok(b)
+                } else {
+                    let msg = "port names were matched more often than the reader allows";
+                    self.err(SDC0009, msg, open, end);
+                    Err(Fail::Abort)
+                }
+            }
+            kind => {
+                let list = if kind == QueryKind::AllInputs {
+                    &ports.inputs
+                } else {
+                    &ports.outputs
+                };
+                // One step for every port bit that is copied.
+                let Some(left) = self.steps.checked_sub(list.len() as u64) else {
+                    let msg = "port names were matched more often than the reader allows";
+                    self.err(SDC0009, msg, open, end);
+                    return Err(Fail::Abort);
+                };
+                self.steps = left;
+                Ok(list.iter().cloned().collect())
+            }
+        }
+    }
+
+    /// `add_to_collection [-unique] collection1 collection2`: the objects of both, in order.
+    /// With `-unique`, an object that is already in the result is not added again.
+    fn add_to_collection(&mut self, args: Vec<Value>, open: usize, end: usize) -> Res<Value> {
+        let mut unique = false;
+        let mut colls = Vec::new();
+        for a in args {
+            match &a {
+                Value::Str(w) if super::cmds::is_option_text(&w.value) => {
+                    if w.value != "-unique" {
+                        let msg = format!("unknown option `{}` of `add_to_collection`", w.value);
+                        return Err(self.err_at(SDC0006, msg, w.span));
+                    }
+                    if unique {
+                        return Err(self.err_at(SDC0014, "`-unique` is given twice", w.span));
+                    }
+                    unique = true;
+                }
+                _ => colls.push(a),
+            }
+        }
+        if colls.len() < 2 {
+            let msg = "`add_to_collection` needs two collections";
+            return Err(self.err(SDC0010, msg, open, end));
+        }
+        if colls.len() > 2 {
+            let msg = "`add_to_collection` takes two collections";
+            return Err(self.err_at(SDC0014, msg, colls[2].span()));
+        }
+        let mut out: Vec<ObjSpec> = Vec::new();
+        for c in colls {
+            let Value::Objects(o) = c else {
+                let msg = "`add_to_collection` takes collections (object queries), not text";
+                return Err(self.err_at(SDC0005, msg, c.span()));
+            };
+            for obj in o.value {
+                if unique && out.iter().any(|x| same_object(x, &obj)) {
+                    continue;
+                }
+                out.push(obj);
+            }
+        }
+        let result = Value::Objects(Spanned {
+            value: out,
+            span: sp(open, end),
+        });
+        self.charge(result.weight(), open, end)?;
+        Ok(result)
+    }
+}
+
+/// Whether two objects are the same query or the same name, wherever they were written.
+fn same_object(a: &ObjSpec, b: &ObjSpec) -> bool {
+    match (a, b) {
+        (ObjSpec::Query(x), ObjSpec::Query(y)) => {
+            let zero = SrcSpan { start: 0, end: 0 };
+            Query {
+                at: zero,
+                ..x.clone()
+            } == Query {
+                at: zero,
+                ..y.clone()
+            }
+        }
+        _ => false,
     }
 }
 
@@ -1213,6 +1542,8 @@ enum ExprError {
     Namespaced,
     Limit,
     Budget,
+    /// A bracket in the expression failed and reported itself.
+    Fail(Fail),
 }
 
 fn bad<T>(m: impl Into<String>) -> Result<T, ExprError> {
@@ -1227,20 +1558,67 @@ struct Num {
     int: bool,
 }
 
-struct ExprParser<'a> {
-    s: &'a [u8],
-    i: usize,
-    vars: &'a HashMap<String, Value>,
-    spent: &'a mut usize,
+/// An operand: a number. A value from a variable or a bracket must be a plain decimal number
+/// (see [`text_number`]); any other text is an error, so a number is never compared as a
+/// string and the forms Tcl reads as numbers but this reader does not (`0x10`, `Inf`) cannot
+/// take a wrong branch.
+#[derive(Clone, Copy)]
+struct Val {
+    num: Num,
 }
 
-impl ExprParser<'_> {
-    fn run(&mut self) -> Result<f64, ExprError> {
+impl Val {
+    fn number(n: Num) -> Val {
+        Val { num: n }
+    }
+
+    fn boolean(b: bool) -> Val {
+        Val::number(Num {
+            v: f64::from(u8::from(b)),
+            int: true,
+        })
+    }
+
+    /// The number that the text of a variable (`origin` is its name) or a bracket is.
+    fn from_text(text: &str, origin: Option<&str>) -> Result<Val, ExprError> {
+        match text_number(text)? {
+            Some(n) => Ok(Val::number(n)),
+            None => match origin {
+                Some(name) => bad(format!("variable `{name}` is not a plain decimal number")),
+                None => bad(format!("`{text}` is not a plain decimal number")),
+            },
+        }
+    }
+
+    fn into_num(self) -> Num {
+        self.num
+    }
+
+    /// The truth value: a number is true when it is not zero. The words of Tcl's boolean type
+    /// are not read.
+    fn to_bool(self) -> bool {
+        self.num.v != 0.0
+    }
+}
+
+struct ExprParser<'s, 'e, 'a> {
+    s: &'s [u8],
+    i: usize,
+    ev: &'e mut Eval<'a>,
+    /// Where `s` starts in the source, when it is a range of it: only then are brackets read.
+    base: Option<usize>,
+    /// False while the side of `&&` or `||` that is not needed is parsed: variables and
+    /// brackets there are skipped and nothing is checked but the syntax.
+    live: bool,
+}
+
+impl ExprParser<'_, '_, '_> {
+    fn run(&mut self) -> Result<Val, ExprError> {
         self.ws();
         if self.i >= self.s.len() {
             return bad("empty expression");
         }
-        let v = self.sum(0)?;
+        let v = self.or(0)?;
         self.ws();
         if self.i < self.s.len() {
             return bad(format!(
@@ -1248,12 +1626,22 @@ impl ExprParser<'_> {
                 String::from_utf8_lossy(&self.s[self.i..])
             ));
         }
-        Ok(v.v)
+        Ok(v)
     }
 
+    /// White space, and a backslash-newline, which Tcl reads as white space.
     fn ws(&mut self) {
-        while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() {
-            self.i += 1;
+        loop {
+            while self.i < self.s.len() && self.s[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+            if self.s.get(self.i) == Some(&b'\\')
+                && let Some(next) = continuation(self.s, self.i, self.s.len())
+            {
+                self.i = next;
+            } else {
+                return;
+            }
         }
     }
 
@@ -1271,60 +1659,177 @@ impl ExprParser<'_> {
         }
     }
 
-    fn sum(&mut self, depth: usize) -> Result<Num, ExprError> {
+    /// Consumes `op` if it comes next (after white space).
+    fn eat(&mut self, op: &[u8]) -> bool {
+        self.ws();
+        if self.s[self.i..].starts_with(op) {
+            self.i += op.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The truth of `v`; nothing is checked while the operand is not needed.
+    fn truth(&self, v: Val) -> bool {
+        self.live && v.to_bool()
+    }
+
+    /// `a || b`. The right side is parsed but not read when the left side is true.
+    fn or(&mut self, depth: usize) -> Result<Val, ExprError> {
+        let mut v = self.and(depth)?;
+        while self.eat(b"||") {
+            let left = self.truth(v);
+            let saved = self.live;
+            if left {
+                self.live = false;
+            }
+            let r = self.and(depth)?;
+            let right = self.truth(r);
+            self.live = saved;
+            v = Val::boolean(left || right);
+        }
+        Ok(v)
+    }
+
+    /// `a && b`. The right side is parsed but not read when the left side is false.
+    fn and(&mut self, depth: usize) -> Result<Val, ExprError> {
+        let mut v = self.equality(depth)?;
+        while self.eat(b"&&") {
+            let left = self.truth(v);
+            let saved = self.live;
+            if !left {
+                self.live = false;
+            }
+            let r = self.equality(depth)?;
+            let right = self.truth(r);
+            self.live = saved;
+            v = Val::boolean(left && right);
+        }
+        Ok(v)
+    }
+
+    /// `==` and `!=`: numbers compare as numbers, anything else as strings.
+    fn equality(&mut self, depth: usize) -> Result<Val, ExprError> {
+        let mut v = self.relation(depth)?;
+        loop {
+            let eq = if self.eat(b"==") {
+                true
+            } else if self.eat(b"!=") {
+                false
+            } else {
+                return Ok(v);
+            };
+            let r = self.relation(depth)?;
+            if self.live {
+                v = Val::boolean((Self::order(v, r) == std::cmp::Ordering::Equal) == eq);
+            }
+        }
+    }
+
+    /// The order of two numbers. Both are finite.
+    fn order(a: Val, b: Val) -> std::cmp::Ordering {
+        a.num
+            .v
+            .partial_cmp(&b.num.v)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }
+
+    fn relation(&mut self, depth: usize) -> Result<Val, ExprError> {
+        use std::cmp::Ordering::{Greater, Less};
+        let mut v = self.sum(depth)?;
+        loop {
+            // The two-character operators first.
+            let op = if self.eat(b"<=") {
+                0
+            } else if self.eat(b">=") {
+                1
+            } else if self.eat(b"<") {
+                2
+            } else if self.eat(b">") {
+                3
+            } else {
+                return Ok(v);
+            };
+            let r = self.sum(depth)?;
+            if self.live {
+                let o = Self::order(v, r);
+                v = Val::boolean(match op {
+                    0 => o != Greater,
+                    1 => o != Less,
+                    2 => o == Less,
+                    _ => o == Greater,
+                });
+            }
+        }
+    }
+
+    fn sum(&mut self, depth: usize) -> Result<Val, ExprError> {
         let mut v = self.product(depth)?;
         while let Some(op @ (b'+' | b'-')) = self.peek() {
             self.i += 1;
-            let r = self.product(depth)?;
-            v = Num {
-                v: Self::finite(if op == b'+' { v.v + r.v } else { v.v - r.v })?,
-                int: v.int && r.int,
-            };
+            let r = self.product(depth)?.into_num();
+            let l = v.into_num();
+            v = Val::number(Num {
+                v: Self::finite(if op == b'+' { l.v + r.v } else { l.v - r.v })?,
+                int: l.int && r.int,
+            });
         }
         Ok(v)
     }
 
-    fn product(&mut self, depth: usize) -> Result<Num, ExprError> {
+    fn product(&mut self, depth: usize) -> Result<Val, ExprError> {
         let mut v = self.unary(depth)?;
         while let Some(op @ (b'*' | b'/')) = self.peek() {
             self.i += 1;
-            let r = self.unary(depth)?;
+            let r = self.unary(depth)?.into_num();
+            let l = v.into_num();
             if op == b'/' && r.v == 0.0 {
-                return bad("division by zero");
+                if self.live {
+                    return bad("division by zero");
+                }
+                v = Val::number(Num { v: 0.0, int: true });
+                continue;
             }
-            let int = v.int && r.int;
-            let value = if op == b'*' { v.v * r.v } else { v.v / r.v };
+            let int = l.int && r.int;
+            let value = if op == b'*' { l.v * r.v } else { l.v / r.v };
             if op == b'/' && int && value.fract() != 0.0 {
                 return bad("integer division in Tcl gives a different value; write 10.0/4");
             }
-            v = Num {
+            v = Val::number(Num {
                 v: Self::finite(value)?,
                 int,
-            };
+            });
         }
         Ok(v)
     }
 
-    fn unary(&mut self, depth: usize) -> Result<Num, ExprError> {
+    fn unary(&mut self, depth: usize) -> Result<Val, ExprError> {
         if depth >= MAX_DEPTH {
             return Err(ExprError::Limit);
         }
         match self.peek() {
             Some(b'-') => {
                 self.i += 1;
-                let n = self.unary(depth + 1)?;
-                Ok(Num {
+                let n = self.unary(depth + 1)?.into_num();
+                Ok(Val::number(Num {
                     v: Self::finite(-n.v)?,
                     int: n.int,
-                })
+                }))
             }
             Some(b'+') => {
                 self.i += 1;
-                self.unary(depth + 1)
+                let n = self.unary(depth + 1)?.into_num();
+                Ok(Val::number(n))
+            }
+            Some(b'!') if self.s.get(self.i + 1) != Some(&b'=') => {
+                self.i += 1;
+                let v = self.unary(depth + 1)?;
+                Ok(Val::boolean(!self.truth(v)))
             }
             Some(b'(') => {
                 self.i += 1;
-                let v = self.sum(depth + 1)?;
+                let v = self.or(depth + 1)?;
                 if self.peek() != Some(b')') {
                     return bad("missing `)`");
                 }
@@ -1332,6 +1837,7 @@ impl ExprParser<'_> {
                 Ok(v)
             }
             Some(b'$') => self.var(),
+            Some(b'[') => self.bracket(),
             Some(c) if c.is_ascii_digit() || c == b'.' => self.number(),
             Some(_) => bad(format!(
                 "`{}` is not a number",
@@ -1341,7 +1847,7 @@ impl ExprParser<'_> {
         }
     }
 
-    fn number(&mut self) -> Result<Num, ExprError> {
+    fn number(&mut self) -> Result<Val, ExprError> {
         let start = self.i;
         let mut i = start;
         while i < self.s.len() && (self.s[i].is_ascii_digit() || self.s[i] == b'.') {
@@ -1361,14 +1867,38 @@ impl ExprParser<'_> {
         }
         self.i = i;
         let text = String::from_utf8_lossy(&self.s[start..i]);
-        Ok(Num {
+        check_leading_zero(&text)?;
+        Ok(Val::number(Num {
             v: parse_number(&text)?,
             int: is_integer_text(&text),
-        })
+        }))
     }
 
-    fn var(&mut self) -> Result<Num, ExprError> {
-        let rest = &self.s[self.i + 1..];
+    /// `[command]`: read by the evaluator when the expression is a range of the source.
+    fn bracket(&mut self) -> Result<Val, ExprError> {
+        let Some(base) = self.base else {
+            return bad("a bracket is only read in the braced condition of `if`");
+        };
+        let open = base + self.i;
+        let to = base + self.s.len();
+        let end = match bracket_end(self.ev.src, self.ev.file, open, to, 0) {
+            Ok(e) => e,
+            Err(d) => return Err(ExprError::Fail(self.ev.diag_err(d))),
+        };
+        self.i = end - base;
+        if !self.live {
+            return Ok(Val::number(Num { v: 0.0, int: true }));
+        }
+        match self.ev.bracket(open, end, 1) {
+            Ok(Value::Str(s)) => Val::from_text(&s.value, None),
+            Ok(Value::Objects(_)) => bad("a condition takes numbers, not objects"),
+            Err(f) => Err(ExprError::Fail(f)),
+        }
+    }
+
+    fn var(&mut self) -> Result<Val, ExprError> {
+        let src = self.s;
+        let rest = &src[self.i + 1..];
         let (name, used) = if rest.first() == Some(&b'{') {
             match rest.iter().position(|&b| b == b'}') {
                 Some(c) => (utf8(&rest[1..c]), c + 2),
@@ -1388,33 +1918,72 @@ impl ExprParser<'_> {
             return Err(ExprError::Namespaced);
         }
         self.i += used;
-        let Some(Value::Str(value)) = self.vars.get(name) else {
-            return match self.vars.get(name) {
-                None => Err(ExprError::Undefined(name.to_owned())),
-                Some(_) => bad(format!("variable `{name}` is not a number")),
-            };
+        if !self.live {
+            return Ok(Val::number(Num { v: 0.0, int: true }));
+        }
+        let text = match self.ev.vars.get(name) {
+            None => return Err(ExprError::Undefined(name.to_owned())),
+            Some(Value::Str(v)) => v.value.clone(),
+            Some(Value::Objects(_)) => {
+                return bad(format!("variable `{name}` is not a plain decimal number"));
+            }
         };
         // Each use copies the text, so each use is charged, however long it is.
-        *self.spent = self.spent.saturating_add(value.value.len());
-        if *self.spent > MAX_EXPANDED {
+        self.ev.spent = self.ev.spent.saturating_add(text.len());
+        if self.ev.spent > MAX_EXPANDED {
             return Err(ExprError::Budget);
         }
-        let text = value.value.trim();
-        if text.len() > MAX_NUMBER_LEN {
-            return bad(format!("variable `{name}` is not a number"));
-        }
-        let (neg, digits) = match text.as_bytes().first() {
-            Some(b'-') => (true, &text[1..]),
-            Some(b'+') => (false, &text[1..]),
-            _ => (false, text),
-        };
-        let v =
-            parse_number(digits).or_else(|_| bad(format!("variable `{name}` is not a number")))?;
-        Ok(Num {
-            v: Self::finite(if neg { -v } else { v })?,
-            int: is_integer_text(digits),
-        })
+        Val::from_text(&text, Some(name))
     }
+}
+
+/// The number that `t` is, when it is a plain decimal number: optional ASCII white space, an
+/// optional sign, digits with at most one `.` and an optional exponent (`5`, `-5`, `5.`, `.5`,
+/// `1.5e-3`), at most 64 bytes. `None` for anything else, including every form that Tcl 8.6
+/// also reads as a number (`0x10`, `0o7`, `0b1`, `Inf`, `NaN`, a number with `_`), which the
+/// caller refuses. A decimal that cannot be a number (a leading zero, a value that is not
+/// finite) is an error.
+fn text_number(t: &str) -> Result<Option<Num>, ExprError> {
+    let t = t.trim_matches(|c: char| c.is_ascii_whitespace());
+    if t.is_empty() || t.len() > MAX_NUMBER_LEN {
+        return Ok(None);
+    }
+    let (neg, digits) = match t.as_bytes()[0] {
+        b'-' => (true, &t[1..]),
+        b'+' => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let numeric = digits
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'));
+    if !numeric
+        || !digits
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return Ok(None);
+    }
+    check_leading_zero(digits)?;
+    match parse_number(digits) {
+        Ok(v) => Ok(Some(Num {
+            v: ExprParser::finite(if neg { -v } else { v })?,
+            int: is_integer_text(digits),
+        })),
+        Err(ExprError::Bad(m)) if m.ends_with("is not finite") => bad(m),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Tcl 8.6 reads an integer with a leading zero as octal (`010` is 8); the reader refuses it
+/// instead of reading it as 10.
+fn check_leading_zero(t: &str) -> Result<(), ExprError> {
+    if is_integer_text(t) && t.len() > 1 && t.starts_with('0') {
+        return bad(format!(
+            "`{t}` has a leading zero, which Tcl reads as octal; write the number without it"
+        ));
+    }
+    Ok(())
 }
 
 /// True for text of digits only: no `.` and no exponent.

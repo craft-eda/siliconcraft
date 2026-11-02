@@ -69,6 +69,16 @@ title = "SDC Format Application Note"
 edition = "Version 2.2, June 2024"
 year = 2024
 
+[tcl86-if]
+title = "Tcl Built-In Commands: if"
+edition = "Tcl/Tk 8.6"
+url = "https://www.tcl-lang.org/man/tcl8.6/TclCmd/if.htm"
+
+[tcl86-expr]
+title = "Tcl Built-In Commands: expr"
+edition = "Tcl/Tk 8.6"
+url = "https://www.tcl-lang.org/man/tcl8.6/TclCmd/expr.htm"
+
 [aiger07]
 authors = ["A. Biere"]
 title = "The AIGER And-Inverter Graph (AIG) Format, Version 20071012"

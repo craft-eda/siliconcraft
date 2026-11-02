@@ -20,7 +20,7 @@ pub use cuts::{
     Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced, enumerate_priced_nodes,
 };
 pub use import::{check_netlist, check_netlist_with, import};
-pub use netlist::{NetlistStats, reg_name, write};
+pub use netlist::{NetlistStats, reg_name, scalar_ports, uninstantiated, write};
 pub use seq::{
     BuildCounts, DFF_NODES, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap, SeqPending, carriers,
     map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,

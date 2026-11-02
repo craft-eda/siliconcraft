@@ -158,9 +158,7 @@ impl NetlistSource {
             flat_net[n as usize] = class_index[root as usize];
         }
 
-        let ports: Vec<u32> = (0..d.ports.len())
-            .filter(|&p| *d.ports.module.get(p) == top && d.ports.is_alive(PortId::new(p)))
-            .collect();
+        let ports = d.module_ports(top);
         let port_io = port_io(&d);
         let pin_base = d.pins.len();
         Ok(NetlistSource {
@@ -376,11 +374,7 @@ impl NetlistSource {
     }
 
     fn port_name(&self, p: u32) -> String {
-        let name = self.d.names.get(self.d.ports.name.get(p).raw());
-        match self.d.ports.bit_of(PortId::new(p)) {
-            Some(b) => format!("{name}[{b}]"),
-            None => name.to_string(),
-        }
+        self.d.port_bit_name(p)
     }
 
     /// Whether leaf pin row `p` is a pin of the source.

@@ -118,6 +118,25 @@ impl Design {
         self.extensions.get(def.name)?.downcast_ref::<T>()
     }
 
+    /// The live port rows of module `m`, in row order.
+    #[must_use]
+    pub fn module_ports(&self, m: ModuleId) -> Vec<u32> {
+        (0..self.ports.len())
+            .filter(|&p| *self.ports.module.get(p) == m && self.ports.is_alive(PortId::new(p)))
+            .collect()
+    }
+
+    /// The name of port row `p` as a constraint file names it: `name` for a scalar port,
+    /// `name[bit]` for a bit of a vector port. The timer and the SDC reader both use this.
+    #[must_use]
+    pub fn port_bit_name(&self, p: u32) -> String {
+        let name = self.names.get(self.ports.name.get(p).raw());
+        match self.ports.bit_of(PortId::new(p)) {
+            Some(b) => format!("{name}[{b}]"),
+            None => name.to_string(),
+        }
+    }
+
     /// Pins per net: pin IDs of live pins on live instances, in pin-ID order.
     ///
     /// Row `i` belongs to net `i`. Pins without a net are left out.
@@ -1171,5 +1190,31 @@ mod tests {
         let dup = intern(&mut dup_net, "n0");
         dup_net.nets.name.set(0, dup);
         assert!(base.content_eq(&dup_net));
+    }
+
+    #[test]
+    fn module_ports_and_their_bit_names() {
+        let mut d = Design::new();
+        let (top_name, other_name) = (intern(&mut d, "top"), intern(&mut d, "other"));
+        let top = d.modules.push(top_name);
+        let other = d.modules.push(other_name);
+        let add = |d: &mut Design, m: ModuleId, name: &str, bit: Option<i32>, alive: bool| {
+            let n = intern(d, name);
+            let id = d.ports.push(m, n, bit, PortDir::Input, None);
+            if !alive {
+                d.ports.kill(id);
+            }
+            id.raw()
+        };
+        let clk = add(&mut d, top, "clk", None, true);
+        let v0 = add(&mut d, top, "v", Some(0), true);
+        let v1 = add(&mut d, top, "v", Some(1), true);
+        let gone = add(&mut d, top, "gone", None, false);
+        let foreign = add(&mut d, other, "o", None, true);
+        assert_eq!(d.module_ports(top), [clk, v0, v1]);
+        assert_eq!(d.module_ports(other), [foreign]);
+        assert_eq!(d.port_bit_name(clk), "clk");
+        assert_eq!(d.port_bit_name(v1), "v[1]");
+        assert!(!d.module_ports(top).contains(&gone));
     }
 }
