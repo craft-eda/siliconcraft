@@ -163,6 +163,35 @@ pub fn supply_pins(d: &Design) -> Result<Vec<SupplyPins>, Diagnostic> {
         .collect())
 }
 
+/// Drops the strategies that name a net `nets` does not declare; their patterns stay, and the
+/// plan is declared again by `pdn_plan`. Returns the warning `FLP0043` naming them, if any.
+fn drop_gone(data: &mut PdnData, nets: &[Supply]) -> Option<Diagnostic> {
+    let mut gone: Vec<String> = Vec::new();
+    data.strategies.retain(|s| {
+        let missing: Vec<&str> = s
+            .nets
+            .iter()
+            .filter(|n| !nets.iter().any(|x| &x.net == *n))
+            .map(String::as_str)
+            .collect();
+        if missing.is_empty() {
+            return true;
+        }
+        gone.push(format!("`{}` (`{}`)", s.name, missing.join("`, `")));
+        false
+    });
+    (!gone.is_empty()).then(|| {
+        Diagnostic::new(
+            codes::STRATEGY_DROPPED,
+            format!(
+                "{} strategies name supply nets that are no longer declared and are dropped: {}; declare them again with `floorplan.pdn_plan`",
+                gone.len(),
+                gone.join(", ")
+            ),
+        )
+    })
+}
+
 fn decl_error(msg: String) -> Diagnostic {
     Diagnostic::new(codes::SUPPLY_DECL, msg)
 }
@@ -212,32 +241,7 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
         supplies: nets.to_vec(),
         ..old
     };
-    // A strategy that names a net that is no longer declared is dropped with its pattern
-    // kept, with the warning `FLP0043`: the plan is declared again by `pdn_plan`.
-    let mut gone: Vec<String> = Vec::new();
-    data.strategies.retain(|s| {
-        let missing: Vec<&str> = s
-            .nets
-            .iter()
-            .filter(|n| !nets.iter().any(|x| &x.net == *n))
-            .map(String::as_str)
-            .collect();
-        if missing.is_empty() {
-            return true;
-        }
-        gone.push(format!("`{}` (`{}`)", s.name, missing.join("`, `")));
-        false
-    });
-    let dropped = (!gone.is_empty()).then(|| {
-        Diagnostic::new(
-            codes::STRATEGY_DROPPED,
-            format!(
-                "{} strategies name supply nets that are no longer declared and are dropped: {}; declare them again with `floorplan.pdn_plan`",
-                gone.len(),
-                gone.join(", ")
-            ),
-        )
-    });
+    let dropped = drop_gone(&mut data, nets);
     data.built = vec![None; data.strategies.len()];
 
     let mut connected = 0u64;

@@ -16,7 +16,7 @@ use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, Regio
 
 use crate::codes::{
     DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0209, DEF0210,
-    DEF0211, DEF0212, DEF0215, DEF0216, DEF0220,
+    DEF0211, DEF0212, DEF0215, DEF0216, DEF0220, DEF0221,
 };
 use crate::def::{Version, constructs};
 
@@ -356,7 +356,7 @@ pub fn write_with(
         }
         if by_net.insert(s.net.raw(), s).is_some() {
             return fail(
-                DEF0220,
+                DEF0221,
                 format!("supply net {i} gives net {} a second time", s.net.raw()),
             );
         }
@@ -1684,13 +1684,28 @@ END DESIGN
         }
         // Without supplies the section is as before.
         let plain = written(&db, Version::V5_8);
-        assert!(plain.contains("SPECIALNETS 1 ;\n - n5\n   + ROUTED"), "{plain}");
+        assert!(
+            plain.contains("SPECIALNETS 1 ;\n - n5\n   + ROUTED"),
+            "{plain}"
+        );
         // A supply net that is not live, or a pin name DEF cannot hold, is an error.
         let mut d = design(&db);
         d.nets.alive.set(n3.raw(), false);
         let e = write_with(&d, Version::V5_8, &supplies[1..]).unwrap_err();
         assert_eq!(e.code(), crate::codes::DEF0220);
-        assert!(e.message.contains("supply net 0 is not a live net"), "{}", e.message);
+        assert!(
+            e.message.contains("supply net 0 is not a live net"),
+            "{}",
+            e.message
+        );
+        let twice = [supplies[0].clone(), supplies[0].clone()];
+        let e = write_with(&design(&db), Version::V5_8, &twice).unwrap_err();
+        assert_eq!(e.code(), crate::codes::DEF0221);
+        assert!(
+            e.message.contains("supply net 1 gives net"),
+            "{}",
+            e.message
+        );
         let bad = [SupplyNet {
             net: n5,
             use_: SupplyUse::Power,

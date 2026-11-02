@@ -147,8 +147,11 @@ pub const DEF0218: Code = Code::error("DEF0218");
 /// The DEF writer cannot write a zero-length route path.
 pub const DEF0219: Code = Code::error("DEF0219");
 
-/// A supply net given to the DEF writer is not a live net, or is given twice.
+/// A supply net given to the DEF writer is not a live net.
 pub const DEF0220: Code = Code::error("DEF0220");
+
+/// Two supply nets given to the DEF writer name the same net.
+pub const DEF0221: Code = Code::error("DEF0221");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
@@ -1095,8 +1098,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: DEF0220,
-        summary: "supply net for the DEF writer is not a live net",
-        explanation: "The caller of the DEF writer gives the supply nets to write in `SPECIALNETS` with their use and pins. One of them names a net that is not live in the design, or names a net that another one names already. The message gives its position in the list and the net number. Severity: error.",
+        summary: "a supply net for the DEF writer is not a live net",
+        explanation: "The caller of the DEF writer gives the supply nets to write in `SPECIALNETS` with their use and pins. One of them names a net that is not live in the design. The message gives its position in the list and the net number. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0221,
+        summary: "two supply nets for the DEF writer name one net",
+        explanation: "The caller of the DEF writer gives the supply nets to write in `SPECIALNETS`. Two of them name the same net, so its use and pins would be written twice. The message gives the position of the second in the list and the net number. Severity: error.",
     },
     CodeInfo {
         code: DEF0211,
@@ -1806,6 +1814,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 196);
+        assert_eq!(CODES.len(), 198);
     }
 }

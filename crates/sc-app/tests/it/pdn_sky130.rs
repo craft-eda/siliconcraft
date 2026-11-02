@@ -7,14 +7,14 @@
 //! pitches and offsets of the default plan, vias stacked from `met1` to `met4` and `met4` to
 //! `met5`, tap cells on every row, a clean `floorplan.pdn_check` after legalisation, and the
 //! special nets of the written DEF read back equal.
-#![allow(clippy::unwrap_used, reason = "test code")]
-
-#[allow(
-    dead_code,
-    reason = "the constraints of the shared design are not used here"
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::assert_is_empty,
+    reason = "test code"
 )]
-#[path = "common/generated.rs"]
-mod generated;
+
+use super::timing_driven::generated;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -337,16 +337,25 @@ fn sky130_grid_is_connected_and_round_trips_through_def() {
     // then their wiring.
     let text = std::fs::read_to_string(dir.path().join("pdn.def")).unwrap();
     assert!(
-        text.contains("\n - VPWR ( * VPB ) ( * VPWR ) + USE POWER\n   + FIXED met1 480 + SHAPE FOLLOWPIN "),
+        text.contains(
+            "\n - VPWR ( * VPB ) ( * VPWR ) + USE POWER\n   + FIXED met1 480 + SHAPE FOLLOWPIN "
+        ),
         "{}",
         &text[text.find("SPECIALNETS").unwrap()..][..300]
     );
     assert!(
-        text.contains("\n - VGND ( * VGND ) ( * VNB ) + USE GROUND\n   + FIXED met1 480 + SHAPE FOLLOWPIN "),
+        text.contains(
+            "\n - VGND ( * VGND ) ( * VNB ) + USE GROUND\n   + FIXED met1 480 + SHAPE FOLLOWPIN "
+        ),
         "{}",
         &text[text.find("SPECIALNETS").unwrap()..][..300]
     );
-    assert_eq!(text, def::write_with(d, Version::V5_8, &supplies(d)).unwrap().text);
+    assert_eq!(
+        text,
+        def::write_with(d, Version::V5_8, &supplies(d))
+            .unwrap()
+            .text
+    );
 
     // The DEF round trip: the special nets read back equal, and the second text is the first
     // (the supply nets are not read back, so the second write is given them again).

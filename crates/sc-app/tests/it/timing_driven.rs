@@ -29,7 +29,7 @@ use sc_timing::{El, Scenario, Timer, TimingKnobs, WireKnobs};
 use serde_json::{Value, json};
 
 #[path = "common/generated.rs"]
-mod generated;
+pub(crate) mod generated;
 
 use generated::{sdc, verilog};
 

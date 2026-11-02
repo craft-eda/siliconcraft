@@ -884,7 +884,7 @@ fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
 }
 
 #[test]
-fn the_check_applies_the_blockages_of_the_crossing_strategies_only() {
+fn the_check_ignores_the_blockages_of_strategies() {
     let mut db = design(1);
     apply_supply(&mut db, &supplies());
     // `other` keeps out of the crossing of the VDD strap at x 500 and the rail at y 1000; it
@@ -1093,7 +1093,11 @@ fn declaring_supplies_again_drops_strategies_of_gone_nets_with_a_warning() {
     apply_plan(
         &mut db,
         &[rails_pattern(), straps_pattern("v", "m2", Axis::Vertical)],
-        &[strategy("rails", "rails"), vdd_only, strategy("straps", "v")],
+        &[
+            strategy("rails", "rails"),
+            vdd_only,
+            strategy("straps", "v"),
+        ],
     );
     // The same nets again: nothing is dropped.
     let same = supply_nets(&db.snapshot(), &supplies()).unwrap();
@@ -1102,7 +1106,12 @@ fn declaring_supplies_again_drops_strategies_of_gone_nets_with_a_warning() {
     // Without VSS, `rails` and `straps` (both on VDD and VSS) go; `vdd_straps` stays.
     let vdd = vec![supplies()[0].clone()];
     let plan = supply_nets(&db.snapshot(), &vdd).unwrap();
-    let names: Vec<_> = plan.data.strategies.iter().map(|s| s.name.as_str()).collect();
+    let names: Vec<_> = plan
+        .data
+        .strategies
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     assert_eq!(names, ["vdd_straps"]);
     assert_eq!(plan.data.built.len(), 1);
     let w = plan.dropped.unwrap();
@@ -1117,18 +1126,32 @@ fn declaring_supplies_again_drops_strategies_of_gone_nets_with_a_warning() {
 #[test]
 fn supply_pins_name_the_pg_pins_of_the_cells_per_net() {
     let mut db = design(2);
-    assert!(super::supply::supply_pins(&db.snapshot().design).unwrap().is_empty());
+    assert!(
+        super::supply::supply_pins(&db.snapshot().design)
+            .unwrap()
+            .is_empty()
+    );
     apply_supply(&mut db, &supplies());
     let snap = db.snapshot();
     let got: Vec<_> = super::supply::supply_pins(&snap.design)
         .unwrap()
         .into_iter()
-        .map(|s| (db.name(*snap.design.nets.name.get(s.net.raw())).to_owned(), s.use_, s.pins))
+        .map(|s| {
+            (
+                db.name(*snap.design.nets.name.get(s.net.raw())).to_owned(),
+                s.use_,
+                s.pins,
+            )
+        })
         .collect();
     assert_eq!(
         got,
         [
-            ("VDD".to_owned(), SupplyUse::Power, vec!["VB".to_owned(), "VDD".to_owned()]),
+            (
+                "VDD".to_owned(),
+                SupplyUse::Power,
+                vec!["VB".to_owned(), "VDD".to_owned()]
+            ),
             ("VSS".to_owned(), SupplyUse::Ground, vec!["VSS".to_owned()]),
         ]
     );
@@ -1302,8 +1325,13 @@ fn tap_covers_are_matched_to_the_rows_they_meet_only() {
         .unwrap();
     t.place(u, p(600, 2000), Orient::N, PlaceStatus::Placed)
         .unwrap();
-    t.add_blockage(BlockageKind::Placement, r(2000, 1500, 2300, 2500), 0.0, None)
-        .unwrap();
+    t.add_blockage(
+        BlockageKind::Placement,
+        r(2000, 1500, 2300, 2500),
+        0.0,
+        None,
+    )
+    .unwrap();
     let _ = t.commit("x");
     crate::tap::COVER_ROW_PAIRS.with(|c| c.set(0));
     let plan = taps(&db, &tap_params(1.0, false));
