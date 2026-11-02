@@ -150,12 +150,45 @@ pub fn canonical_all(f: u64, k: u8) -> (u64, Vec<Transform>) {
     search(f, k, true)
 }
 
+/// An NPN invariant of the function `f` of `k` variables: every function of a class has the
+/// signature of the class, so a function whose signature no class has is in none of them, and
+/// the search of [`canonical`] can be skipped. It packs the number of rows set and, for each
+/// variable, the rows set with the variable at 0 and at 1 as an unordered pair (an input
+/// negation swaps them), the pairs sorted (a permutation reorders them); the signature is the
+/// smaller of those of `f` and of its complement (an output negation). Twelve popcounts.
+#[must_use]
+pub fn signature(f: u64, k: u8) -> u128 {
+    let k = k.min(6);
+    let m = mask(k);
+    let one = |g: u64| -> u128 {
+        let g = g & m;
+        let mut pairs = [(0u32, 0u32); MAX_VARS];
+        for (i, p) in pairs.iter_mut().enumerate().take(usize::from(k)) {
+            let z = (g & ZERO[i]).count_ones();
+            let o = (g & !ZERO[i]).count_ones();
+            *p = (z.min(o), z.max(o));
+        }
+        let pairs = &mut pairs[..usize::from(k)];
+        pairs.sort_unstable();
+        pairs.iter().fold(u128::from(g.count_ones()), |s, &(a, b)| {
+            s << 14 | u128::from(a) << 7 | u128::from(b)
+        })
+    };
+    one(f).min(one(!f))
+}
+
 /// A per-thread count of the transforms that [`canonical`] and [`canonical_all`] try, so a test
 /// bounds the cost of the search without a clock. Counting exists in test builds only.
-mod work {
+pub(crate) mod work {
     #[cfg(test)]
     thread_local! {
         pub(super) static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The transforms tried on this thread so far (test builds only).
+    #[cfg(test)]
+    pub(crate) fn steps() -> u64 {
+        STEPS.with(std::cell::Cell::get)
     }
 
     #[inline]
@@ -279,6 +312,46 @@ mod tests {
             assert_eq!(tried(parity(u32::from(k)), k), want, "parity, k {k}");
             assert_eq!(tried(and(u32::from(k)), k), want, "and, k {k}");
         }
+    }
+
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "random draws reduced below 7"
+    )]
+    fn the_signature_is_the_same_over_a_class() {
+        // Every transform of a function keeps its signature, so the filter never drops a
+        // function of a class; functions of different weight have different signatures.
+        let mut s = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for k in 1..=6u8 {
+            for _ in 0..300 {
+                let f = next() & mask(k);
+                let mut perm = [0u8, 1, 2, 3, 4, 5];
+                for i in (1..usize::from(k)).rev() {
+                    perm.swap(i, (next() % (i as u64 + 1)) as usize);
+                }
+                let t = Transform {
+                    perm,
+                    in_neg: (next() as u8) & ((1u16 << k) - 1) as u8,
+                    out_neg: next() & 1 == 1,
+                };
+                let g = apply(f, k, &t);
+                assert_eq!(signature(g, k), signature(f, k), "k {k} f {f:#x} t {t:?}");
+                assert_eq!(signature(canonical(f, k).0, k), signature(f, k));
+            }
+        }
+        assert_ne!(signature(0b1000, 2), signature(0b0110, 2), "AND and XOR");
+        assert_ne!(
+            signature(0b1110_1000, 3),
+            signature(0b1000_0000, 3),
+            "majority and AND"
+        );
     }
 
     #[test]

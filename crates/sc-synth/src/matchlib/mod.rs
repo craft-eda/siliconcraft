@@ -142,6 +142,9 @@ pub struct MatchLib {
     var_pins: BTreeMap<LibCellId, Vec<u16>>,
     /// The cells of the classes that are not usable, by class.
     excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
+    /// The signatures (`npn::signature`) of the classes, so a function of no class is known
+    /// without its canonical form.
+    signatures: BTreeSet<(u8, u128)>,
 }
 
 /// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs, each
@@ -407,7 +410,13 @@ impl MatchLib {
                 "the libraries have no usable inverter: no cell with one input whose output is the negated input",
             )]);
         };
+        let signatures = f
+            .classes
+            .keys()
+            .map(|&(k, canon)| (k, npn::signature(canon, k)))
+            .collect();
         Ok(MatchLib {
+            signatures,
             classes: f.classes,
             inverter,
             flops: f.flops,
@@ -454,6 +463,9 @@ impl MatchLib {
         if !(1..=6).contains(&k) {
             return Vec::new();
         }
+        if !self.may_match(tt, k) {
+            return Vec::new();
+        }
         let (canon, from_target) = canonical(tt & mask(k), k);
         let Some(class) = self.classes.get(&(k, canon)) else {
             return Vec::new();
@@ -486,6 +498,13 @@ impl MatchLib {
         self.excluded.get(&(k, canon)).map_or(&[], Vec::as_slice)
     }
 
+    /// False when no usable class has the NPN signature of `tt`, so no cell implements it and
+    /// the canonical form (46080 transforms for six inputs) need not be searched.
+    fn may_match(&self, tt: u64, k: u8) -> bool {
+        self.signatures
+            .contains(&(k, npn::signature(tt & mask(k), k)))
+    }
+
     /// The pin of `Master::pins` that feeds each variable of the function of a usable
     /// combinational cell: entry `i` is the pin of the `i`-th variable of the truth table,
     /// which is the `i`-th cell input of a [`Match`]. `None` for any other cell.
@@ -505,6 +524,9 @@ impl MatchLib {
     #[must_use]
     pub fn matches_all(&self, tt: u64, k: u8) -> Vec<Match> {
         if !(1..=6).contains(&k) {
+            return Vec::new();
+        }
+        if !self.may_match(tt, k) {
             return Vec::new();
         }
         let (canon, _) = canonical(tt & mask(k), k);
@@ -598,5 +620,95 @@ impl MatchLib {
     #[must_use]
     pub fn delays(&self) -> DelayEstimate {
         self.delays
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        reason = "a test panics on failure; shifts and counts are small"
+    )]
+
+    use std::sync::Arc;
+
+    use sc_db::LoadedLib;
+    use sc_libbuild::{LibInputs, SourceFile, build};
+
+    use super::*;
+
+    fn sky130() -> LibSet {
+        let file = |p: &std::path::Path| SourceFile {
+            bytes: std::fs::read(p).unwrap(),
+            path: p.display().to_string(),
+        };
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(build(&inputs, "test").unwrap().library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    }
+
+    /// A function of six inputs that no cell implements costs no search of its canonical
+    /// form: its signature rules it out. Every member of every class, under a random
+    /// transform, still gets the cells of its class.
+    #[test]
+    fn a_function_of_no_class_costs_no_search() {
+        let lib = MatchLib::new(&sky130(), &DontUse::none()).unwrap();
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        // The search without the filter: every transform of six inputs once.
+        let unfiltered = |tt: u64, k: u8| {
+            let (canon, _) = canonical(tt & mask(k), k);
+            lib.classes.get(&(k, canon)).map_or(0, Vec::len)
+        };
+        let before = npn::work::steps();
+        for _ in 0..200 {
+            let tt = next();
+            assert_eq!(lib.matches(tt, 6).len(), unfiltered(tt, 6), "{tt:#x}");
+            assert!(lib.matches_all(tt, 6).is_empty(), "{tt:#x}");
+        }
+        assert_eq!(
+            npn::work::steps() - before,
+            200 * 46080,
+            "only the unfiltered reference searched"
+        );
+        for (&(k, canon), class) in &lib.classes {
+            let mut perm = [0u8, 1, 2, 3, 4, 5];
+            for i in (1..usize::from(k)).rev() {
+                perm.swap(i, (next() % (i as u64 + 1)) as usize);
+            }
+            let t = npn::Transform {
+                perm,
+                in_neg: (next() as u8) & ((1u16 << k) - 1) as u8,
+                out_neg: next() & 1 == 1,
+            };
+            let f = npn::apply(canon, k, &t);
+            assert_eq!(
+                lib.matches(f, k).len(),
+                class.len(),
+                "k {k} canon {canon:#x}"
+            );
+            assert!(lib.matches_all(f, k).len() >= class.len());
+        }
     }
 }
