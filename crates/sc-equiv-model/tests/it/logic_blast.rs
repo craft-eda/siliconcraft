@@ -509,6 +509,40 @@ fn a_label_that_reaches_the_select_through_a_concat_is_checked_too() {
     );
 }
 
+#[test]
+fn a_label_that_selects_a_constant_x_is_not_a_constant_label() {
+    // The label `c ? 1'bx : d` (a variable that a `unique` violation sets to x) is not a
+    // constant: its x is an unknown 0 or 1 at run time, as for any label signal. The same
+    // through the data of a select. Only wiring (concatenation, slice and the like) keeps a
+    // constant x a constant label bit.
+    // sigs: 0 selector, 1 c, 2 d, 3 x, 4 label, 5 value, 6 default, 7 result.
+    let x = consts(&["x"]);
+    for op in [
+        Op::Mux {
+            form: SelectForm::Unique,
+        },
+        select_with(vec![]),
+    ] {
+        let args = if matches!(op, Op::Mux { .. }) {
+            vec![1, 3, 2]
+        } else {
+            vec![1, 1, 3, 2]
+        };
+        let m = module(
+            &[1, 1, 1, 1, 1, 1, 1, 1],
+            vec![
+                (x[0].clone(), vec![], 3),
+                (op, args, 4),
+                (select_with(vec![]), vec![0, 4, 5, 6], 7),
+            ],
+        );
+        assert_eq!(
+            dual(&m, &[(0, 1), (1, 1), (2, 1), (5, 1), (6, 1)], false),
+            Ok(())
+        );
+    }
+}
+
 fn parent_with_input_logic(op: Op) -> Module {
     // The parent reads `u` (an output of a child instance) and `a` as inputs.
     module(&[1, 1, 1], vec![(op, vec![0, 1], 2)])

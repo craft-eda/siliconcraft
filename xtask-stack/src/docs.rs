@@ -37,6 +37,7 @@ const NO_TELEMETRY: &[(&str, &str)] = &[("ASTRO_TELEMETRY_DISABLED", "1")];
 
 pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
     generate(root, cli)?;
+    check_sidebar(&site_dir(root))?;
     let site = site_dir(root);
     let site = site.to_string_lossy();
     match action {
@@ -69,6 +70,112 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
             cmd::run_with("pnpm", &["--dir", &site, "dev"], None, NO_TELEMETRY)
         }
     }
+}
+
+/// Fails when a page under `src/content/docs` is neither listed in the sidebar of
+/// `astro.config.ts` nor inside an `autogenerate` directory: it would be reachable only by URL.
+fn check_sidebar(site: &Path) -> Result<()> {
+    let config = std::fs::read_to_string(site.join("astro.config.ts"))
+        .context("reading docs/site/astro.config.ts")?;
+    let docs = site.join("src/content/docs");
+    let mut pages = Vec::new();
+    collect_pages(&docs, &docs, &mut pages)?;
+    let orphans = orphaned_pages(&config, &pages);
+    if orphans.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "pages missing from the sidebar in docs/site/astro.config.ts (list them or put them in an autogenerate directory):\n  {}",
+        orphans.join("\n  ")
+    )
+}
+
+fn collect_pages(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_pages(base, &path, out)?;
+        } else if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("md" | "mdx")
+        ) {
+            let rel = path.strip_prefix(base)?.with_extension("");
+            let mut id = rel.to_string_lossy().replace('\\', "/");
+            if id == "index" {
+                continue;
+            }
+            if id.ends_with("/index") {
+                id.truncate(id.len() - "/index".len());
+            }
+            out.push(id);
+        }
+    }
+    out.sort();
+    Ok(())
+}
+
+/// The text without `//` and `/* */` comments; text inside double quotes is kept as it is.
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        if quoted {
+            out.push(c);
+            quoted = c != '"';
+        } else if c == '"' {
+            out.push(c);
+            quoted = true;
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            while chars.next_if(|&n| n != '\n').is_some() {}
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = ' ';
+            for n in chars.by_ref() {
+                if prev == '*' && n == '/' {
+                    break;
+                }
+                prev = n;
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The page ids (`design/platform/x`) that the config text neither lists as a string nor covers
+/// with `autogenerate: { directory: "..." }`.
+fn orphaned_pages(config: &str, pages: &[String]) -> Vec<String> {
+    let mut listed = std::collections::BTreeSet::new();
+    let mut dirs = Vec::new();
+    // Only the sidebar counts: a redirect or a commented entry does not list a page.
+    let sidebar = config.find("sidebar:").map_or("", |i| &config[i..]);
+    let code = strip_comments(sidebar);
+    let mut rest = code.as_str();
+    while let Some(i) = rest.find('"') {
+        let after = &rest[i + 1..];
+        let Some(j) = after.find('"') else { break };
+        let lit = &after[..j];
+        if rest[..i].trim_end().ends_with("directory:") {
+            dirs.push(lit.trim_matches('/').to_owned());
+        } else {
+            listed.insert(lit.trim_matches('/').to_owned());
+        }
+        rest = &after[j + 1..];
+    }
+    pages
+        .iter()
+        .filter(|p| {
+            !listed.contains(p.as_str())
+                && !dirs.iter().any(|d| {
+                    p.as_str() == d.as_str()
+                        || p.strip_prefix(d.as_str())
+                            .is_some_and(|r| r.starts_with('/'))
+                })
+        })
+        .cloned()
+        .collect()
 }
 
 fn site_dir(root: &Path) -> PathBuf {
@@ -1104,6 +1211,46 @@ mod tests {
     enum Inner {
         /// Start it.
         Start,
+    }
+
+    #[test]
+    fn sidebar_check_names_pages_that_are_not_listed() {
+        let config = r#"redirects: { "/": "/design/redirected/" },
+        sidebar: [ // "design/commented",
+            /* "design/blocked", */
+            { label: "Guide", items: [{ autogenerate: { directory: "guide" } }] },
+            { label: "Design", items: ["design", "design/a"] },
+        ]"#;
+        let pages = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            orphaned_pages(
+                config,
+                &pages(&["design", "design/a", "guide", "guide/x", "guide/y/z"])
+            ),
+            [] as [String; 0]
+        );
+        assert_eq!(
+            orphaned_pages(
+                config,
+                &pages(&[
+                    "design/a",
+                    "design/b",
+                    "guidebook/x",
+                    "other",
+                    "design/redirected",
+                    "design/commented",
+                    "design/blocked"
+                ])
+            ),
+            [
+                "design/b",
+                "guidebook/x",
+                "other",
+                "design/redirected",
+                "design/commented",
+                "design/blocked"
+            ]
+        );
     }
 
     #[test]

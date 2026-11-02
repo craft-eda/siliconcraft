@@ -184,6 +184,45 @@ fn hints_decide_what_the_budget_leaves_open() {
 }
 
 #[test]
+fn the_gates_inside_a_proved_cell_are_not_swept() {
+    // The netlist form of the adder: a sum is two XORs and a carry the OR of three ANDs, and
+    // every sum and carry is hinted. The hints are asked first and each is proved by its
+    // truth table over the cell inputs; the gates inside the cells then lie on no path to an
+    // output that avoids a merged gate, so they are not asked and not merged. The merges are
+    // the hints alone, with the reduction and local matching on.
+    let a = adder(8, false);
+    let b = adder(8, true);
+    let (sa, sb) = ((&a.ir, a.m), (&b.ir, b.m));
+    let hints: Vec<Hint> = a
+        .sums
+        .iter()
+        .zip(&b.sums)
+        .chain(a.carries.iter().zip(&b.carries))
+        .map(|(&a, &b)| Hint { a, b })
+        .collect();
+    let o = CheckOpts {
+        local: true,
+        members: sc_check::MEMBER_TRIES,
+        ..opts(0)
+    };
+    let r = hinted(sa, sb, &o, &hints);
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(r.merged, 16, "{r:?}");
+    // Without hints the sweep merges the gates inside the cells too.
+    let plain = hinted(
+        sa,
+        sb,
+        &CheckOpts {
+            budget: Budget::conflicts(100_000),
+            ..o
+        },
+        &[],
+    );
+    assert!(plain.all_equal(), "{plain:?}");
+    assert!(plain.merged > 16, "{plain:?}");
+}
+
+#[test]
 fn a_wrong_hint_is_refuted_and_never_merged() {
     // The same circuit on both sides; the hints pair `y` with `z` and `z` with `y`.
     // Simulation does not tell them apart and their cones have 16 points, so the solver is

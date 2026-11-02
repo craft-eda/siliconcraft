@@ -222,6 +222,43 @@ fn cone(
     mark
 }
 
+/// The nodes of the second circuit on a path from `roots` that avoids every node replaced by a
+/// literal of the first circuit, as marks by local number. Such a node is marked and the walk
+/// does not go below it. A gate hashed onto an earlier gate of the second circuit stands for
+/// that gate: its target is marked in place of its fanins.
+fn open_cone(
+    ir: &BitIr,
+    ix: &LocalIndex,
+    order: &[NodeId],
+    roots: impl Iterator<Item = Lit>,
+    enc: &Encoder,
+) -> Vec<bool> {
+    let mut mark = vec![false; ix.len()];
+    for r in roots {
+        if let Some(k) = ix.get(r.node()) {
+            mark[k] = true;
+        }
+    }
+    for &n in order.iter().rev() {
+        if !ix.get(n).is_some_and(|k| mark[k]) || !is_gate(ir, n) || enc.replaced(n) {
+            continue;
+        }
+        let to = enc.canon_of(Side::B, Lit::new(n, false)).lit.node();
+        if to != n {
+            if let Some(k) = ix.get(to) {
+                mark[k] = true;
+            }
+            continue;
+        }
+        for f in ir.fanins(n) {
+            if let Some(k) = ix.get(f.node()) {
+                mark[k] = true;
+            }
+        }
+    }
+    mark
+}
+
 /// The values of `n` over all patterns, flipped so that bit 0 of word 0 is 0, and whether it
 /// was flipped. A node and its complement have the same normalised row.
 fn signature(v: &Values, n: NodeId) -> Option<(Vec<u64>, bool)> {
@@ -438,17 +475,28 @@ struct Classes {
 }
 
 impl Classes {
-    /// The classes of the simulation values: every node of the first circuit in a cone, and
-    /// every gate of the second circuit in a cone whose values a node of the first (or the
-    /// constant) has.
+    /// The classes of the simulation values that a gate of the second circuit marked by
+    /// `mark_b` has: every node of the first circuit in a cone with such values, and every
+    /// marked gate whose values a node of the first (or the constant) has.
     fn new(
         (ix_a, va, ta, mark_a): (&Arc<LocalIndex>, &Values, &[NodeId], &[bool]),
         (ix_b, vb, tb, mark_b): (&Arc<LocalIndex>, &Values, &[NodeId], &[bool]),
         irb: &BitIr,
         words: u32,
     ) -> Classes {
+        // The values of the gates of the second circuit first: a class that none of them is
+        // in is never asked, so only the nodes of the first circuit with one of these values
+        // get a class, numbered in their topological order. The constant is class 0.
         let mut ids: std::collections::BTreeMap<Vec<u64>, u32> = std::collections::BTreeMap::new();
         ids.insert(vec![0; words as usize], 0);
+        for &n in tb {
+            if ix_b.get(n).is_some_and(|i| mark_b[i])
+                && is_gate(irb, n)
+                && let Some((key, _)) = signature(vb, n)
+            {
+                ids.entry(key).or_insert(NONE);
+            }
+        }
         let mut c = Classes {
             ix_a: Arc::clone(ix_a),
             ix_b: Arc::clone(ix_b),
@@ -462,14 +510,15 @@ impl Classes {
             let Some(i) = ix_a.get(n).filter(|&i| mark_a[i]) else {
                 continue;
             };
-            if let Some((key, flip)) = signature(va, n) {
-                let next = u32::try_from(c.members.len()).unwrap_or(NONE);
-                let id = *ids.entry(key).or_insert(next);
-                if id == next {
+            if let Some((key, flip)) = signature(va, n)
+                && let Some(id) = ids.get_mut(&key)
+            {
+                if *id == NONE {
+                    *id = u32::try_from(c.members.len()).unwrap_or(NONE);
                     c.members.push(Vec::new());
                 }
-                c.members[id as usize].push(Lit::new(n, flip));
-                c.class_a[i] = id;
+                c.members[*id as usize].push(Lit::new(n, flip));
+                c.class_a[i] = *id;
                 c.flip_a[i] = flip;
             }
         }
@@ -482,6 +531,7 @@ impl Classes {
             }
             if let Some((key, flip)) = signature(vb, n)
                 && let Some(&id) = ids.get(&key)
+                && id != NONE
             {
                 c.class_b[i] = id;
                 c.flip_b[i] = flip;
@@ -805,17 +855,19 @@ pub struct Hint {
     pub b: Lit,
 }
 
-/// [`check_comb`] that asks the candidate pairs of `hints` first. In the sweep, a gate of the
-/// second circuit with hints is asked against each of its hinted literals, in the order of
-/// the list, before its class: a hint that simulation refutes is passed; one whose truth
-/// table over the merged points of its cone equals the table of the gate
+/// [`check_comb`] that asks the candidate pairs of `hints` first. Before the reduction and the
+/// sweep, each gate of the second circuit with hints is asked against its hinted literals, in
+/// topological order and in the order of the list: a hint that simulation refutes is passed;
+/// one whose truth table over the merged points of its cone equals the table of the gate
 /// ([`crate::local::table_equal`]) is merged without SAT; otherwise the solver is asked
 /// within the budget of a call, and a proved pair is merged. A hint that is not proved
-/// leaves the gate to the class search. Every merge is proved, so a wrong hint costs only
-/// its query: the verdicts are those of [`check_comb`] up to the budget (a hint can decide
-/// an output that the budget leaves `Undecided` without it). A hint whose literals are not
-/// nodes of the two modules, or whose second literal is not a gate, is passed. The second
-/// check of [`CheckOpts::local`] does not use the hints.
+/// leaves the gate to the class search. Then only the gates on a path to an output that
+/// avoids every merged gate are swept: the gates inside a proved cell are not asked, and the
+/// reduction reduces only the classes of the gates left. Every merge is proved, so a wrong
+/// hint costs only its query: the verdicts are those of [`check_comb`] up to the budget (a
+/// hint can decide an output that the budget leaves `Undecided` without it). A hint whose
+/// literals are not nodes of the two modules, or whose second literal is not a gate, is
+/// passed. The second check of [`CheckOpts::local`] does not use the hints.
 ///
 /// # Errors
 /// As [`check_comb`].
@@ -937,12 +989,6 @@ fn check_once(
     }
     let mut exhausted = false;
 
-    let mut classes = Classes::new(
-        (&ix_a, &va, &ta, &mark_a),
-        (&ix_b, &vb, &tb, &mark_b),
-        irb,
-        pats.words(),
-    );
     // Sweep the second circuit in topological order against the classes.
     let sweep_span = tracing::info_span!(
         "check_sweep",
@@ -957,15 +1003,73 @@ fn check_once(
     let mut cex: Vec<Vec<bool>> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     // Both circuits are hashed first, the first, then the second onto it: a gate of the
-    // second with the structure of a gate of the first needs no candidate. Then the first
-    // circuit is reduced (with `local`, hashed again after each merge) in the classes that
-    // the second circuit still meets: those of its gates that are still open and of their
-    // fanins, which the open gates read.
+    // second with the structure of a gate of the first needs no candidate.
     let mut hashed = rehash(&mut miter, solver, Side::A, &ta, &mark_a);
     hashed += rehash(&mut miter, solver, Side::B, &tb, &mark_b);
+    let mut merged = 0u32;
+    // With hints, the hinted gates are asked next, in topological order (each hashed again
+    // first: its fanins may have been merged by a hint): their cells close on cell inputs
+    // that are already merged, so most are proved by their truth tables. A gate is then swept
+    // only when a path from it to an output avoids every gate merged into the first circuit;
+    // the other gates are inside proved cells and are never encoded. The classes, the
+    // reduction of the first circuit and the class search see only the gates left.
+    let mut swept = mark_b.clone();
+    if !hint_table.rows.is_empty() {
+        for &n in &tb {
+            if !ix_b.get(n).is_some_and(|i| swept[i])
+                || !is_gate(irb, n)
+                || miter.enc.is_replaced(Side::B, n)
+            {
+                continue;
+            }
+            if miter.hash(solver, Side::B, n) {
+                hashed += 1;
+                continue;
+            }
+            if !hint_table.has(n) {
+                continue;
+            }
+            let mut q = Ask {
+                miter: &mut miter,
+                solver: &mut *solver,
+                sim: (&va, &vb, &pats),
+                pairs,
+                budget: opts.budget,
+                job,
+            };
+            let h = ask_hints(&mut q, &hint_table, n)?;
+            sat_calls += h.calls;
+            exhausted |= h.exhausted;
+            // The counterexamples split the classes when the sweep starts; one batch is kept.
+            cex.extend(h.cex);
+            cex.truncate(CEX_BATCH);
+            open.extend(h.open);
+            if h.merged {
+                merged += 1;
+                hinted += 1;
+            }
+        }
+        let enc = &miter.enc;
+        let reach = open_cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1), enc);
+        for &n in &tb {
+            if let Some(i) = ix_b.get(n) {
+                swept[i] = swept[i] && reach[i] && !enc.replaced(n);
+            }
+        }
+    }
+    let mut classes = Classes::new(
+        (&ix_a, &va, &ta, &mark_a),
+        (&ix_b, &vb, &tb, &swept),
+        irb,
+        pats.words(),
+    );
+    // The first circuit is reduced (with `local`, hashed again after each merge) in the
+    // classes that the second circuit still meets: those of its gates that are still open and
+    // of their fanins, which the open gates read (with hints, a fanin merged into the first
+    // circuit is not swept and has no class).
     let mut meets = vec![false; ix_b.len()];
     for &n in &tb {
-        let Some(i) = ix_b.get(n).filter(|&i| mark_b[i]) else {
+        let Some(i) = ix_b.get(n).filter(|&i| swept[i]) else {
             continue;
         };
         if is_gate(irb, n) && !miter.enc.is_replaced(Side::B, n) {
@@ -982,7 +1086,7 @@ fn check_once(
         .copied()
         .filter(|&n| ix_b.get(n).is_some_and(|i| meets[i]))
         .collect();
-    let (mut merged, again) = reduce_first(
+    let (reduced, again) = reduce_first(
         &mut miter,
         solver,
         (ira, &ta, &mark_a),
@@ -993,6 +1097,7 @@ fn check_once(
         opts,
         job,
     )?;
+    merged += reduced;
     hashed += again;
     let fanouts = if opts.local {
         Fanouts::new(ira, &ta, &mark_a, &miter.enc)
@@ -1024,7 +1129,7 @@ fn check_once(
                     pairs.inputs.len(),
                 )?;
             }
-            let Some(i) = ix_b.get(n).filter(|&i| mark_b[i]) else {
+            let Some(i) = ix_b.get(n).filter(|&i| swept[i]) else {
                 continue;
             };
             if !is_gate(irb, n) || miter.enc.is_replaced(Side::B, n) {
@@ -1036,27 +1141,6 @@ fn check_once(
             }
             if !ask[i] {
                 continue;
-            }
-            // The hints of the gate, in the first round, before its class.
-            if rounds == 1 && !hint_table.rows.is_empty() {
-                let mut q = Ask {
-                    miter: &mut miter,
-                    solver: &mut *solver,
-                    sim: (&va, &vb, &pats),
-                    pairs,
-                    budget: opts.budget,
-                    job,
-                };
-                let h = ask_hints(&mut q, &hint_table, n)?;
-                sat_calls += h.calls;
-                exhausted |= h.exhausted;
-                cex.extend(h.cex);
-                open.extend(h.open);
-                if h.merged {
-                    merged += 1;
-                    hinted += 1;
-                    continue;
-                }
             }
             let (c, flip) = classes.of_b(n);
             if c == NONE {
@@ -1755,6 +1839,39 @@ mod tests {
         assert_eq!(p.words(), 1);
         assert_eq!(p.row(0), [0x5555_5555_5555_5555]);
         assert_eq!(p.row(1), [u64::MAX]);
+    }
+
+    #[test]
+    fn the_open_cone_follows_a_gate_hashed_onto_another_gate_of_the_second_circuit() {
+        // `t` and `d` are the same AND; `d` is hashed onto `t`. `t` is read only by `u`, which
+        // is merged into the first circuit, so the only open path to `t` goes through `d`.
+        let mut ira = BitIr::new();
+        let ma = ira.add_module("a");
+        let pa = ira.add_input(ma, "x", 0).unwrap();
+        let mut irb = BitIr::new();
+        let mb = irb.add_module("b");
+        let x: Vec<Lit> = (0..3).map(|i| irb.add_input(mb, "x", i).unwrap()).collect();
+        let t = irb.and(mb, x[0], x[1], None).unwrap();
+        let u = irb.and(mb, t, x[2], None).unwrap();
+        let d = irb.and(mb, x[0], x[1], None).unwrap();
+        irb.add_output(mb, "u", 0, u).unwrap();
+        irb.add_output(mb, "d", 0, d).unwrap();
+        let (ix_a, ix_b) = (
+            Arc::new(LocalIndex::new(&ira, ma)),
+            Arc::new(LocalIndex::new(&irb, mb)),
+        );
+        let mut enc = Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b));
+        enc.replace(u.node(), pa);
+        enc.replace_b(d.node(), t);
+        assert_ne!(d.node(), t.node());
+        let order = crate::sim::topo_in(&irb, &ix_b).unwrap();
+        let open = open_cone(&irb, &ix_b, &order, [u, d].into_iter(), &enc);
+        let at = |l: Lit| open[ix_b.get(l.node()).unwrap()];
+        assert!(at(u), "a merged output is marked");
+        assert!(at(d), "the hashed gate is marked");
+        assert!(at(t), "the target of the hashed gate is open through it");
+        assert!(at(x[0]) && at(x[1]), "the fanins of the target");
+        assert!(!at(x[2]), "only the merged gate reads `x[2]`");
     }
 
     /// The parity of 10 inputs: chained XOR nodes up, or (`ands`) XORs of three ANDs chained
