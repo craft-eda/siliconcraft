@@ -56,7 +56,8 @@ pub fn check_golden(
 }
 
 /// [`check_golden`] that calls `progress(modules compared, modules)` before the first module
-/// and after each one, in order. The result does not depend on `progress`.
+/// and after each one as it finishes (the modules are checked in parallel, the calls are
+/// serialised, so the count only goes up). The result does not depend on `progress`.
 ///
 /// # Errors
 /// The errors of [`check_golden`].
@@ -72,7 +73,7 @@ pub fn check_golden_with(
     datapath: DatapathKnobs,
     opts: &CheckOpts,
     job: &Job,
-    progress: &dyn Fn(u64, u64),
+    progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Checked, Vec<Diagnostic>> {
     let lowered = lower(
         golden,

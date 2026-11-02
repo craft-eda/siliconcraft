@@ -32,18 +32,19 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, BitPortDir, CellKind, DffSpec, Lit, NodeId, SetReset};
 use sc_check::{
-    CHK0001, CHK0002, CHK0101, CheckOpts, Cut, CutPoint, Hint, SeqPin, check_comb_hinted, comb_cut,
+    CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, Pairs, SeqPin,
+    check_comb_hinted, comb_cut,
 };
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::library::{Function, Master, PinDirection, PinUse, SeqKind};
 use sc_db::{Design, LibSet, MasterRef, PortDir};
-use sc_kernel::Job;
+use sc_kernel::{Job, try_map};
 use sc_sat::BatSolver;
 
 use super::netlist::{TriShape, split_selectors, tri_shape};
@@ -1502,7 +1503,8 @@ pub fn check_netlist(
 }
 
 /// [`check_netlist`] that calls `progress(modules compared, modules)` before the first module
-/// and after each one, in order. The result does not depend on `progress`.
+/// and after each one as it finishes (the modules are checked in parallel, the calls are
+/// serialised, so the count only goes up). The result does not depend on `progress`.
 ///
 /// With `cover`, the literal table of the mapping that wrote the netlist
 /// (`NetlistStats::lit_nets`), each net of the netlist that the table names is a hint to the
@@ -1520,7 +1522,7 @@ pub fn check_netlist_with(
     cover: Option<&LitNets>,
     opts: &CheckOpts,
     job: &Job,
-    progress: &dyn Fn(u64, u64),
+    progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<(), Vec<Diagnostic>> {
     compare_netlist(gold, design, (opts, cover), job, Pass::Map, progress).map(|_| ())
 }
@@ -1747,15 +1749,23 @@ fn hints_of(ctx: &Side<'_>, gm: BModuleId, im: BModuleId) -> Vec<Hint> {
         .collect()
 }
 
-/// Compares module `gm` of `gold` with its partner `im` in the netlist (none: `CHK0101`).
-/// Undecided outputs of [`Pass::Check`] go to `undecided`.
-fn compare_module(
-    ctx: &mut Side<'_>,
+/// What the check of one module needs, made by [`prepare_module`].
+struct Prepared {
+    gm: BModuleId,
+    im: BModuleId,
+    pairs: Pairs,
+}
+
+/// Makes the check of module `gm` of `gold` against its partner `im` in the netlist (none:
+/// `CHK0101`): the structure (for [`Pass::Check`]), the cuts with the flop controls folded
+/// (which adds nodes to both sides, so the modules are prepared one after the other), the
+/// pairs.
+fn prepare_module(
+    ctx: &Side<'_>,
     (gold, gm): (&mut BitIr, BModuleId),
     (imp, im): (&mut BitIr, Option<BModuleId>),
     done: &mut Compared,
-    undecided: &mut Vec<Diagnostic>,
-) -> Result<(), Vec<Diagnostic>> {
+) -> Result<Prepared, Vec<Diagnostic>> {
     let pass = ctx.pass;
     let pname = pass.name();
     let name = gold.module_name(gm).to_owned();
@@ -1784,22 +1794,69 @@ fn compare_module(
     })?;
     done.modules += 1;
     done.outputs += pairs.outputs.len() as u64;
-    let hints = hints_of(ctx, gm, im);
-    let rep = check_comb_hinted(
-        (gold, gm),
-        (imp, im),
-        &pairs,
+    Ok(Prepared { gm, im, pairs })
+}
+
+/// The check of a prepared module with its hints, on `job`. It only reads the two sides.
+fn check_module(
+    ctx: &Side<'_>,
+    gold: &BitIr,
+    imp: &BitIr,
+    p: &Prepared,
+    job: &Job,
+) -> Result<CheckReport, Diagnostic> {
+    let hints = hints_of(ctx, p.gm, p.im);
+    check_comb_hinted(
+        (gold, p.gm),
+        (imp, p.im),
+        &p.pairs,
         (ctx.opts, &hints),
         &mut BatSolver::new(),
-        ctx.job,
+        job,
     )
-    .map_err(|e| vec![e])?;
-    let errors = classify(rep.diagnostics(&kg), pass, &name, undecided);
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
+}
+
+/// The checks of the prepared modules, in their order. Without a work budget they run in
+/// parallel, each on a child job whose work is charged to `job` afterwards, in module order.
+/// With a budget the solver of each check is limited by what the checks before it left, so
+/// they run one after the other on `job`, as the budget needs.
+fn check_all(
+    ctx: &Side<'_>,
+    gold: &BitIr,
+    imp: &BitIr,
+    tasks: &[&Prepared],
+    progress: &(dyn Fn(u64, u64) + Sync),
+    total: u64,
+) -> Result<Vec<Result<CheckReport, Diagnostic>>, Diagnostic> {
+    let checked = Mutex::new(0u64);
+    let tick = || {
+        if let Ok(mut n) = checked.lock() {
+            *n += 1;
+            progress(*n, total);
+        }
+    };
+    if ctx.job.remaining().is_some() {
+        return Ok(tasks
+            .iter()
+            .map(|p| {
+                let r = check_module(ctx, gold, imp, p, ctx.job);
+                tick();
+                r
+            })
+            .collect());
     }
+    let done = try_map(tasks, |_, p| {
+        let child = ctx.job.child(None);
+        let r = check_module(ctx, gold, imp, p, &child);
+        tick();
+        Ok((r, child.progress().done))
+    })?;
+    let mut out = Vec::with_capacity(done.len());
+    for (r, work) in done {
+        ctx.job.charge(work)?;
+        out.push(r);
+    }
+    Ok(out)
 }
 
 /// [`check_netlist`] for either pass. With [`Pass::Check`] a register that only one side has
@@ -1815,7 +1872,7 @@ pub(crate) fn compare_netlist(
     (opts, cover): (&CheckOpts, Option<&LitNets>),
     job: &Job,
     pass: Pass,
-    progress: &dyn Fn(u64, u64),
+    progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Compared, Vec<Diagnostic>> {
     let pname = pass.name();
     let mut done = Compared::default();
@@ -1888,30 +1945,54 @@ pub(crate) fn compare_netlist(
     }
     let gold_modules = gold.modules();
     let total = u64::try_from(gold_modules.len()).unwrap_or(u64::MAX);
-    for (n, gm) in gold_modules.into_iter().enumerate() {
-        progress(u64::try_from(n).unwrap_or(u64::MAX), total);
-        let name = gold.module_name(gm).to_owned();
-        let im = by_name.get(&name).copied();
-        let mut ctx = Side {
-            pass,
-            libs,
-            opts,
-            job,
-            cover,
-            base,
-            nets: &nets,
-        };
-        match compare_module(
-            &mut ctx,
-            (&mut gold, gm),
-            (&mut imp, im),
-            &mut done,
-            &mut undecided,
-        ) {
-            Ok(()) => {}
-            Err(e) if pass == Pass::Map => return Err(e),
-            Err(e) => failures.extend(e),
+    let ctx = Side {
+        pass,
+        libs,
+        opts,
+        job,
+        cover,
+        base,
+        nets: &nets,
+    };
+    // The modules are prepared in order (the folding adds nodes, in the same order as one
+    // module after the other), checked in parallel, and their results read in order, so the
+    // report is the one of the serial order. `Map` stops at the first failing module: no
+    // module after a failed preparation is prepared, and the first failure in module order
+    // is the error.
+    progress(0, total);
+    let mut prepared: Vec<Result<Prepared, Vec<Diagnostic>>> = Vec::new();
+    for gm in gold_modules {
+        let im = by_name.get(gold.module_name(gm)).copied();
+        let r = prepare_module(&ctx, (&mut gold, gm), (&mut imp, im), &mut done);
+        let stop = r.is_err() && pass == Pass::Map;
+        prepared.push(r);
+        if stop {
+            break;
         }
+    }
+    let tasks: Vec<&Prepared> = prepared.iter().filter_map(|r| r.as_ref().ok()).collect();
+    let reports = check_all(&ctx, &gold, &imp, &tasks, progress, total).map_err(|e| vec![e])?;
+    let mut reports = reports.into_iter();
+    for r in prepared {
+        let errors = match r {
+            Err(e) => e,
+            Ok(p) => match reports.next() {
+                Some(Ok(rep)) => {
+                    let name = gold.module_name(p.gm).to_owned();
+                    let kg = sc_bit::name_key(&gold, p.gm);
+                    classify(rep.diagnostics(&kg), pass, &name, &mut undecided)
+                }
+                Some(Err(e)) => vec![e],
+                None => Vec::new(),
+            },
+        };
+        if errors.is_empty() {
+            continue;
+        }
+        if pass == Pass::Map {
+            return Err(errors);
+        }
+        failures.extend(errors);
     }
     progress(total, total);
     if !undecided.is_empty() || !failures.is_empty() {

@@ -15,7 +15,9 @@ use sc_db::{Db, Design, MasterRef};
 use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0531, SYN0533};
-use sc_synth::{Checked, DatapathKnobs, LowerOpts, MapOpts, check_golden, lower, map_design};
+use sc_synth::{
+    Checked, DatapathKnobs, LowerOpts, MapOpts, check_golden, check_netlist, lower, map_design,
+};
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
 mod common;
@@ -494,6 +496,82 @@ fn every_failing_module_is_reported() {
         }
     }
     assert_eq!(modules, ["leaf", "top"], "{errs:#?}");
+}
+
+/// The modules are checked in parallel, and the report is the one of the serial order at any
+/// pool size: for `synth.check` every failing module, the leaf first; for the self-check of
+/// `synth.map` the lowest failing module only.
+#[test]
+fn the_report_does_not_depend_on_the_thread_count() {
+    let db = mapped(&hier_ir(true, true));
+    let snap = db.snapshot();
+    let golden = hier_ir(false, false);
+    let bit = lower(&golden, libs(), match_lib(), &LowerOpts::default())
+        .unwrap()
+        .bit;
+    let run = || {
+        let checked = check(&golden, &snap.design, 200_000).unwrap_err();
+        let mapped =
+            check_netlist(&bit, &snap.design, &opts(200_000), &Job::default()).unwrap_err();
+        (messages(&checked), messages(&mapped))
+    };
+    let first = sc_kernel::pool(1).unwrap().install(run);
+    // Every failing module, the leaf first.
+    let modules: Vec<bool> = first
+        .0
+        .iter()
+        .map(|(_, m)| m.starts_with("synth.check: module top:"))
+        .collect();
+    let switch = modules.iter().position(|top| *top).unwrap();
+    assert!(
+        switch > 0 && modules[switch..].iter().all(|top| *top),
+        "{first:#?}"
+    );
+    assert!(
+        first
+            .1
+            .iter()
+            .all(|(c, m)| c == "CHK0001" && m.starts_with("synth.map: module leaf: output `")),
+        "{first:#?}"
+    );
+    for threads in [2, 8] {
+        assert_eq!(
+            sc_kernel::pool(threads).unwrap().install(run),
+            first,
+            "{threads} threads"
+        );
+    }
+}
+
+/// With a work budget the checks share it in module order, as one after the other: the
+/// verdict is the same at any pool size, and a budget too small for the check is `KRN0002`.
+#[test]
+fn a_work_budget_gives_the_same_verdict_at_any_thread_count() {
+    let ir = hier_ir(false, false);
+    let db = mapped(&ir);
+    let snap = db.snapshot();
+    let bit = lower(&ir, libs(), match_lib(), &LowerOpts::default())
+        .unwrap()
+        .bit;
+    let (bit, design) = (&bit, &snap.design);
+    let run = |budget: u64| {
+        move || {
+            check_netlist(bit, design, &opts(200_000), &Job::new(Some(budget)))
+                .map_err(|e| messages(&e))
+        }
+    };
+    let tight = sc_kernel::pool(1).unwrap().install(run(1));
+    assert!(
+        tight
+            .as_ref()
+            .is_err_and(|e| e.iter().any(|(c, _)| c == "KRN0002")),
+        "{tight:?}"
+    );
+    for threads in [2, 8] {
+        let pool = sc_kernel::pool(threads).unwrap();
+        assert_eq!(pool.install(run(1)), tight, "{threads} threads");
+        assert_eq!(pool.install(run(u64::MAX / 2)), Ok(()), "{threads} threads");
+    }
 }
 
 #[test]
