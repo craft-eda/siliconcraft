@@ -75,6 +75,8 @@ The writer needs a flat design. A pin or port on a constant net is `DEF0205`; `s
 
 The database keeps one value where DEF has no place for one, so the writer has nothing to drop there. An unplaced instance or I/O pin stores (0, 0) with orientation `N`: `Txn::place`, `Txn::place_io_pin` and `Txn::replace_place_columns` set it whatever the caller passes, and the checkpoint loader sets it for a file that holds another value. A row of one site stores the step (0, 0), because a single site has no direction and no spacing; the site gives the width, and the reader and the writer take it from there. So `content_eq` and the checkpoint bytes never depend on values that have no meaning, and no note is needed.
 
+The supply nets of the power grid (see [power grid](/design/floorplan/power-grid/)) are not in the database tables, so `io.write_def` passes them to the writer (`def::write_with`): each is written in `SPECIALNETS` with `( * pin )` for every PG pin name of the cells that connects to it and `+ USE POWER` or `+ USE GROUND` [@lefdef60], before its special wiring and also when it has none. A supply that is not a live net is `DEF0220`. The reader ignores the use and the connections of `SPECIALNETS` with a note, so they do not come back.
+
 Reading the written file with the same libraries gives an equal design for 5.8. For 6.0 this holds when every placed pin has orientation `N` and a shape that starts at (0, 0).
 
 ## Evidence

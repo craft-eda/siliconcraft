@@ -16,7 +16,7 @@ use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, Regio
 
 use crate::codes::{
     DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0209, DEF0210,
-    DEF0211, DEF0212, DEF0215, DEF0216,
+    DEF0211, DEF0212, DEF0215, DEF0216, DEF0220,
 };
 use crate::def::{Version, constructs};
 
@@ -235,6 +235,38 @@ struct Writer<'a> {
     six: bool,
     top: ModuleId,
     notes: Notes,
+    /// The supply nets by net ID.
+    supplies: BTreeMap<u32, &'a SupplyNet>,
+}
+
+/// What a supply net carries: `+ USE POWER` or `+ USE GROUND` in `SPECIALNETS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupplyUse {
+    /// `POWER`.
+    Power,
+    /// `GROUND`.
+    Ground,
+}
+
+/// A supply net for [`write_with`]: the net, its use and the pin names it connects on every
+/// component. The database keeps no net use and no supply connections (the power grid record
+/// of the caller holds them), so the caller gives them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplyNet {
+    /// The net.
+    pub net: NetId,
+    /// Power or ground.
+    pub use_: SupplyUse,
+    /// The pin names, written as `( * pin )` in this order.
+    pub pins: Vec<String>,
+}
+
+/// Writes `d` as DEF text with no supply nets: [`write_with`] with none.
+///
+/// # Errors
+/// As [`write_with`].
+pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
+    write_with(d, version, &[])
 }
 
 /// Writes `d` as DEF text.
@@ -280,7 +312,17 @@ struct Writer<'a> {
 /// `DEF0210` for tables that disagree, `DEF0217` for a regular wire whose width DEF 5.8
 /// cannot write, `DEF0218` for a route row with no form in the version and `DEF0219` for a
 /// path of zero length.
-pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
+///
+/// Each of `supplies` is written in `SPECIALNETS` with `( * pin )` for each of its pins and
+/// `+ USE POWER` or `+ USE GROUND` (LEF/DEF 6.0, Special Nets), before its special wiring, and
+/// also when it has none. The reader ignores both with a note, so they do not come back; the
+/// round trip above holds for the rest. A supply that is not a live net is `DEF0220`; a pin
+/// name DEF cannot hold is `DEF0203`.
+pub fn write_with(
+    d: &Design,
+    version: Version,
+    supplies: &[SupplyNet],
+) -> Result<Written, Diagnostic> {
     if version == Version::V5_7 {
         return fail(
             DEF0204,
@@ -304,12 +346,28 @@ pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
     let Some(die) = d.die else {
         return fail(DEF0202, "the design has no die area");
     };
+    let mut by_net: BTreeMap<u32, &SupplyNet> = BTreeMap::new();
+    for (i, s) in supplies.iter().enumerate() {
+        if s.net.raw() >= d.nets.len() || !d.nets.is_alive(s.net) {
+            return fail(
+                DEF0220,
+                format!("supply net {i} is not a live net (net {})", s.net.raw()),
+            );
+        }
+        if by_net.insert(s.net.raw(), s).is_some() {
+            return fail(
+                DEF0220,
+                format!("supply net {i} gives net {} a second time", s.net.raw()),
+            );
+        }
+    }
     let mut w = Writer {
         d,
         libs,
         six: version == Version::V6_0,
         top,
         notes: Notes::default(),
+        supplies: by_net,
     };
     let buses = (0..d.buses.len())
         .filter(|&i| *d.buses.alive.get(i))
@@ -1586,6 +1644,60 @@ END DESIGN
         let e = write(&d, Version::V6_0).unwrap_err();
         assert_eq!(e.code(), DEF0210);
         assert!(e.message.contains("which is not live"), "{}", e.message);
+    }
+
+    #[test]
+    fn supply_nets_are_written_with_their_pins_and_use() {
+        let db = build(RICH);
+        let n3 = net_named(&db, "n3");
+        let n5 = net_named(&db, "n5");
+        let supplies = [
+            SupplyNet {
+                net: n5,
+                use_: SupplyUse::Power,
+                pins: vec!["VPWR".into(), "VPB".into()],
+            },
+            SupplyNet {
+                net: n3,
+                use_: SupplyUse::Ground,
+                pins: vec!["VGND".into()],
+            },
+        ];
+        for v in [Version::V5_8, Version::V6_0] {
+            let text = write_with(&design(&db), v, &supplies).unwrap().text;
+            let a = text.find("SPECIALNETS").unwrap();
+            let b = text.find("END SPECIALNETS").unwrap();
+            let section = &text[a..b];
+            // n3 has no special wiring and is written for its use; n5 keeps its wiring.
+            assert!(section.starts_with("SPECIALNETS 2 ;\n"), "{section}");
+            assert!(
+                section.contains("\n - n3 ( * VGND ) + USE GROUND ;\n"),
+                "{section}"
+            );
+            assert!(
+                section.contains("\n - n5 ( * VPWR ) ( * VPB ) + USE POWER\n   + ROUTED M1 "),
+                "{section}"
+            );
+            // The text reads back; the reader notes the use and the connections it drops.
+            let (res, _) = read::read_with(text.as_bytes(), "w.def");
+            res.unwrap_or_else(|d| panic!("{d:#?}\n{text}"));
+        }
+        // Without supplies the section is as before.
+        let plain = written(&db, Version::V5_8);
+        assert!(plain.contains("SPECIALNETS 1 ;\n - n5\n   + ROUTED"), "{plain}");
+        // A supply net that is not live, or a pin name DEF cannot hold, is an error.
+        let mut d = design(&db);
+        d.nets.alive.set(n3.raw(), false);
+        let e = write_with(&d, Version::V5_8, &supplies[1..]).unwrap_err();
+        assert_eq!(e.code(), crate::codes::DEF0220);
+        assert!(e.message.contains("supply net 0 is not a live net"), "{}", e.message);
+        let bad = [SupplyNet {
+            net: n5,
+            use_: SupplyUse::Power,
+            pins: vec!["V PWR".into()],
+        }];
+        let e = write_with(&design(&db), Version::V5_8, &bad).unwrap_err();
+        assert_eq!(e.code(), DEF0203);
     }
 
     #[test]

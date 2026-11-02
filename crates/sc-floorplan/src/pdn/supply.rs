@@ -102,6 +102,67 @@ impl<'a> PinSupplies<'a> {
     }
 }
 
+/// A supply net of the design with the PG pin names it connects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplyPins {
+    /// The net of the top module.
+    pub net: NetId,
+    /// Power or ground.
+    pub use_: SupplyUse,
+    /// The names of the PG pins of the masters of the top module's instances that belong to
+    /// the net, sorted and each once.
+    pub pins: Vec<String>,
+}
+
+/// The supply nets of the `pdn` extension, in declaration order, with the PG pin names that
+/// connect to each: for writers that state the connections, such as `SPECIALNETS` in DEF.
+/// Empty when the design has no supply nets. Each master is matched once.
+///
+/// # Errors
+/// `FLP0010` without a top module, `FLP0040` for a supply net that is not a net of the top
+/// module.
+pub fn supply_pins(d: &Design) -> Result<Vec<SupplyPins>, Diagnostic> {
+    let Some(data) = super::data_of(d).filter(|x| !x.supplies.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let top = d
+        .top
+        .ok_or_else(|| Diagnostic::new(codes::NO_TOP, "the design has no top module"))?;
+    let mut out = Vec::with_capacity(data.supplies.len());
+    for s in &data.supplies {
+        let net = top_net(d, top, &s.net).ok_or_else(|| {
+            Diagnostic::new(
+                codes::SUPPLY_NET_MISSING,
+                format!(
+                    "supply net `{}` is not a net of the top module; run `floorplan.supply_nets`",
+                    s.net
+                ),
+            )
+        })?;
+        out.push((net, s.use_, std::collections::BTreeSet::new()));
+    }
+    if let Some(libs) = d.libs.as_deref() {
+        let masters: std::collections::BTreeSet<LibCellId> =
+            top_cells(d, top).into_iter().map(|(_, c)| c).collect();
+        let mut rule = PinSupplies::new(data);
+        for c in masters {
+            for (p, sup) in libs.master(c).pins.iter().zip(rule.of(libs, c)) {
+                if let Some(k) = *sup {
+                    out[k].2.insert(p.name.clone());
+                }
+            }
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|(net, use_, pins)| SupplyPins {
+            net,
+            use_,
+            pins: pins.into_iter().collect(),
+        })
+        .collect())
+}
+
 fn decl_error(msg: String) -> Diagnostic {
     Diagnostic::new(codes::SUPPLY_DECL, msg)
 }

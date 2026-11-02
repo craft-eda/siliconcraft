@@ -218,11 +218,21 @@ impl Writer<'_> {
             let special_via = rows.vias[id.index()]
                 .iter()
                 .any(|&v| *d.vias.kind.get(v.raw()) == RouteKind::Special);
-            if !special_seg && !special_via {
+            let supply = self.supplies.get(&n).copied();
+            if !special_seg && !special_via && supply.is_none() {
                 continue;
             }
             let net = d.name(*d.nets.name.get(n));
             let mut line = format!(" - {}", self.net_name(id)?);
+            if let Some(s) = supply {
+                for p in &s.pins {
+                    let _ = write!(line, " ( * {} )", escape(p, "pin", Pos::Plain)?);
+                }
+                line.push_str(match s.use_ {
+                    super::SupplyUse::Power => " + USE POWER",
+                    super::SupplyUse::Ground => " + USE GROUND",
+                });
+            }
             for &s in &rows.segs[id.index()] {
                 let r = d.segs.row(s);
                 if r.kind != RouteKind::Special {

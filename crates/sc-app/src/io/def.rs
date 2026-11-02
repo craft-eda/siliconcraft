@@ -3,6 +3,7 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_floorplan::pdn::data::SupplyUse;
 use sc_io::IO0002;
 use sc_io::def::{self, LoadOptions, Mode, Version};
 use sc_kernel::Ctx;
@@ -231,8 +232,9 @@ impl Command<Ctx> for WriteDefCmd {
             &[],
         )
         .with_description(
-            "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions and groups. Routing is not written.\n\n\
+            "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions, groups, via definitions and the special and regular wiring.\n\n\
             With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower; see the design page on DEF import. Content that the text cannot carry is reported as notes.\n\n\
+            The supply nets of the power grid (`floorplan.supply_nets`) are written in `SPECIALNETS` with `( * pin )` for each PG pin name of the cells that connects to them and `+ USE POWER` or `+ USE GROUND`; a supply net that is not a net of the top module is `FLP0040`.\n\n\
             It changes no design state. A design that is not flat, has no die, or has a name DEF cannot hold is an error.",
         )
         .with_examples(const { &[
@@ -256,7 +258,7 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
             ),
         ]})
         .with_see_also(&["io.read_def", "io.write_verilog"])
-        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212"])
+        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "FLP0040"])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }
@@ -267,7 +269,18 @@ params = { out = "out/help/flat.def", def_version = "5.8" }
             DefVersionParam::V60 => Version::V6_0,
         };
         let snap = ctx.db.snapshot();
-        let written = def::write(&snap.design, version)?;
+        let supplies: Vec<def::SupplyNet> = sc_floorplan::pdn::supply::supply_pins(&snap.design)?
+            .into_iter()
+            .map(|s| def::SupplyNet {
+                net: s.net,
+                use_: match s.use_ {
+                    SupplyUse::Power => def::SupplyUse::Power,
+                    SupplyUse::Ground => def::SupplyUse::Ground,
+                },
+                pins: s.pins,
+            })
+            .collect();
+        let written = def::write_with(&snap.design, version, &supplies)?;
         std::fs::write(&p.out, &written.text)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {}: {e}", p.out)))?;
         for note in written.notes {

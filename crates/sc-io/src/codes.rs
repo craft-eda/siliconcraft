@@ -147,6 +147,9 @@ pub const DEF0218: Code = Code::error("DEF0218");
 /// The DEF writer cannot write a zero-length route path.
 pub const DEF0219: Code = Code::error("DEF0219");
 
+/// A supply net given to the DEF writer is not a live net, or is given twice.
+pub const DEF0220: Code = Code::error("DEF0220");
+
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
 /// A DEF component that is not an instance of the netlist.
@@ -1089,6 +1092,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0219,
         summary: "zero-length route path cannot be written",
         explanation: "A route path has the same two end points. DEF forbids a path of zero length (LEF/DEF 6.0, Defining Routing Points), so the writer stops instead of writing it. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0220,
+        summary: "supply net for the DEF writer is not a live net",
+        explanation: "The caller of the DEF writer gives the supply nets to write in `SPECIALNETS` with their use and pins. One of them names a net that is not live in the design, or names a net that another one names already. The message gives its position in the list and the net number. Severity: error.",
     },
     CodeInfo {
         code: DEF0211,

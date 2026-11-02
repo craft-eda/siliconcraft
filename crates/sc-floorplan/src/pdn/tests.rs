@@ -1115,6 +1115,35 @@ fn declaring_supplies_again_drops_strategies_of_gone_nets_with_a_warning() {
 }
 
 #[test]
+fn supply_pins_name_the_pg_pins_of_the_cells_per_net() {
+    let mut db = design(2);
+    assert!(super::supply::supply_pins(&db.snapshot().design).unwrap().is_empty());
+    apply_supply(&mut db, &supplies());
+    let snap = db.snapshot();
+    let got: Vec<_> = super::supply::supply_pins(&snap.design)
+        .unwrap()
+        .into_iter()
+        .map(|s| (db.name(*snap.design.nets.name.get(s.net.raw())).to_owned(), s.use_, s.pins))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("VDD".to_owned(), SupplyUse::Power, vec!["VB".to_owned(), "VDD".to_owned()]),
+            ("VSS".to_owned(), SupplyUse::Ground, vec!["VSS".to_owned()]),
+        ]
+    );
+    // A stored supply net that the top module does not have is FLP0040.
+    let mut data: PdnData = super::data_of(&snap.design).unwrap().clone();
+    data.supplies[1].net = "VSSX".into();
+    let mut t = db.begin();
+    t.set_extension(Arc::new(data)).unwrap();
+    let _ = t.commit("x");
+    let e = super::supply::supply_pins(&db.snapshot().design).unwrap_err();
+    assert_eq!(code(&e), "FLP0040");
+    assert!(e.message.contains("`VSSX`"), "{}", e.message);
+}
+
+#[test]
 fn a_built_grid_refuses_a_new_plan_or_supply() {
     let db = built(1);
     let snap = db.snapshot();

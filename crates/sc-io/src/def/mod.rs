@@ -21,7 +21,7 @@ pub use model::{
     WireStatus,
 };
 pub use read::read;
-pub use write::{Written, write};
+pub use write::{SupplyNet, SupplyUse, Written, write, write_with};
 
 /// The inventory of the DEF references: one line per construct (see the file header).
 pub const INVENTORY: &str = include_str!("../../data/def-inventory.tsv");

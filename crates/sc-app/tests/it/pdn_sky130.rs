@@ -129,6 +129,11 @@ fn flow_text(dir: &Path) -> String {
         step("legalize", "place.legalize", &serde_json::json!({"scope": "all"})),
         step("pdn_check", "floorplan.pdn_check", &serde_json::json!({"require": "clean"})),
         step("check", "place.check", &serde_json::json!({"require": "legal"})),
+        step(
+            "def",
+            "io.write_def",
+            &serde_json::json!({"out": p("pdn.def"), "def_version": "5.8"}),
+        ),
     ]
     .concat()
 }
@@ -328,12 +333,51 @@ fn sky130_grid_is_connected_and_round_trips_through_def() {
         pairs
     );
 
-    // The DEF round trip: the special nets read back equal, and the second text is the first.
-    let text = def::write(d, Version::V5_8).unwrap().text;
+    // The DEF of `io.write_def`: the supply nets with the PG pins of the cells and their use,
+    // then their wiring.
+    let text = std::fs::read_to_string(dir.path().join("pdn.def")).unwrap();
+    assert!(
+        text.contains("\n - VPWR ( * VPB ) ( * VPWR ) + USE POWER\n   + FIXED met1 480 + SHAPE FOLLOWPIN "),
+        "{}",
+        &text[text.find("SPECIALNETS").unwrap()..][..300]
+    );
+    assert!(
+        text.contains("\n - VGND ( * VGND ) ( * VNB ) + USE GROUND\n   + FIXED met1 480 + SHAPE FOLLOWPIN "),
+        "{}",
+        &text[text.find("SPECIALNETS").unwrap()..][..300]
+    );
+    assert_eq!(text, def::write_with(d, Version::V5_8, &supplies(d)).unwrap().text);
+
+    // The DEF round trip: the special nets read back equal, and the second text is the first
+    // (the supply nets are not read back, so the second write is given them again).
     let back = reload(d, &text);
     let bsnap = back.snapshot();
     assert_eq!(special_segs(&bsnap.design), special_segs(d));
     assert_eq!(special_vias(&bsnap.design), special_vias(d));
-    let again = def::write(&bsnap.design, Version::V5_8).unwrap().text;
+    let again = def::write_with(&bsnap.design, Version::V5_8, &supplies(&bsnap.design))
+        .unwrap()
+        .text;
     assert_eq!(again, text);
+}
+
+/// The sky130 supply nets of `d` by name, with their pins, as the flow declares them.
+fn supplies(d: &Design) -> Vec<def::SupplyNet> {
+    let net = |name: &str| {
+        (0..d.nets.len())
+            .find(|&i| *d.nets.alive.get(i) && d.name(*d.nets.name.get(i)) == name)
+            .map(sc_core::id::NetId::new)
+            .unwrap()
+    };
+    vec![
+        def::SupplyNet {
+            net: net("VPWR"),
+            use_: def::SupplyUse::Power,
+            pins: vec!["VPB".into(), "VPWR".into()],
+        },
+        def::SupplyNet {
+            net: net("VGND"),
+            use_: def::SupplyUse::Ground,
+            pins: vec!["VGND".into(), "VNB".into()],
+        },
+    ]
 }
