@@ -431,13 +431,23 @@ fn comb_inner(
         check_drive_use(i, n, &arg_t)?;
         tmap.insert(n.out, taint(&n.op, &arg_t, width, |_| false, true));
         zmap.insert(n.out, taint(&n.op, &arg_z, width, |b| b == Bit4::Z, true));
-        let u = taint(
-            &n.op,
-            &arg_u,
-            width,
-            |b| matches!(b, Bit4::X | Bit4::Z),
-            false,
-        );
+        // A constant label bit: only wiring keeps it constant. The data of a conditional, a
+        // select or a dynamic slice is a value chosen at run time, so an x there is an unknown
+        // label bit (the semantics page), not a constant one.
+        let u = if matches!(
+            n.op,
+            Op::Mux { .. } | Op::Select { .. } | Op::DynSlice { .. }
+        ) {
+            Vec::new()
+        } else {
+            taint(
+                &n.op,
+                &arg_u,
+                width,
+                |b| matches!(b, Bit4::X | Bit4::Z),
+                false,
+            )
+        };
         umap.insert(
             n.out,
             if drops_label_taint(rules) {
