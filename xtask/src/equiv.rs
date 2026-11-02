@@ -113,9 +113,16 @@ pub enum Action {
         /// Also profile gold encoded two-valued.
         #[arg(long)]
         gold_two: bool,
+        /// Instead of the profile, list the gold x sources that something reads, with the
+        /// registers each reaches and a simulation from reset (`rst_ni` low for one step).
+        #[arg(long)]
+        x_sources: bool,
         /// The rows of each table.
         #[arg(long, default_value_t = 20)]
         rows: usize,
+        /// The module name prefix of the instances whose table is printed at the end.
+        #[arg(long, default_value = "ibex_register_file")]
+        focus: String,
     },
     /// Runs the worker under the measuring harness in a fresh process (used by `measure`).
     #[command(hide = true)]
@@ -154,7 +161,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             top,
             clock,
             gold_two,
+            x_sources,
             rows,
+            focus,
         } => gold_size::run(&gold_size::Opts {
             ast,
             netlist,
@@ -162,7 +171,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             top,
             clock,
             gold_two: *gold_two,
+            x_sources: *x_sources,
             rows: *rows,
+            focus,
         }),
         Action::MeasureWorker { dir } => measure::measure_worker(dir),
         Action::MeasureReader { file } => measure::measure_reader(file),

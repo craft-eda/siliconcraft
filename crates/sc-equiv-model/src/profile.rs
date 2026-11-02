@@ -47,6 +47,8 @@ pub(crate) struct Prof {
     pub values: BTreeMap<SigId, Vec<XLit>>,
     /// The output of each register.
     pub reg_q: Vec<SigId>,
+    /// The variables of the x latches of the registers.
+    pub x_latches: Vec<u32>,
 }
 
 /// One node of the flattened design.
@@ -108,6 +110,9 @@ pub struct Profile {
     pub next_reduced: u64,
     /// The zero latches: value latches and x latches.
     pub zero_latches: (u64, u64),
+    /// The encoded graph, with the roots of the side (top outputs and cell input pins, both
+    /// rails) as outputs.
+    pub aig: Option<Aig>,
     /// The gates of the next-state logic of the registers, and the live ones among them.
     pub next: (u64, u64),
     /// The gates outside nodes and next-state logic (clock enables), and the live ones.
@@ -136,7 +141,7 @@ pub fn profile(
     clock: &ClockSpec,
     enc: Encoding,
     rules: &Rules,
-    zeros: &dyn Fn(&Aig) -> Vec<u32>,
+    zeros: &dyn Fn(&Aig, &[u32]) -> Vec<u32>,
 ) -> Result<Profile, Vec<Diagnostic>> {
     let nets = clock_nets_with(m, clock, rules)?;
     let flat = &nets.flat;
@@ -146,6 +151,24 @@ pub fn profile(
     let mut prof = Prof::default();
     let mut aig = AigBuilder::new();
     crate::seq::encode_profiled(m, &nets, enc, rules, &mut aig, &mut prof)?;
+    // The roots as outputs, so that a search reduction of the graph keeps the same cone.
+    for (name, s) in flat.outputs.iter().map(|(n, s)| (n.clone(), *s)).chain(
+        flat.cell_in
+            .iter()
+            .map(|(p, i, port, s)| (format!("{}{i}.{port}", flat.paths[*p as usize]), *s)),
+    ) {
+        for (k, b) in prof
+            .values
+            .get(&s)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            aig.output(format!("{name}[{k}]"), b.v);
+            aig.output(format!("{name}[{k}].x"), b.x);
+        }
+    }
     let aig = aig
         .finish()
         .map_err(|e| vec![Diagnostic::new(crate::codes::EQV0320, e.to_string())])?;
@@ -159,7 +182,13 @@ pub fn profile(
     // Roots: the latch next states, the top outputs and the cell input pins. The x latches of
     // what-if registers are no roots.
     let mut zero = vec![false; n];
-    for v in zeros(&aig) {
+    let mut is_x = vec![false; n];
+    for &v in &prof.x_latches {
+        if let Some(b) = is_x.get_mut(v as usize) {
+            *b = true;
+        }
+    }
+    for v in zeros(&aig, &prof.x_latches) {
         if let Some(z) = zero.get_mut(v as usize) {
             *z = true;
         }
@@ -170,7 +199,7 @@ pub fn profile(
     let mut rv_roots = Vec::new();
     let mut rx_roots = Vec::new();
     for l in aig.latches() {
-        let x = l.name.ends_with(".x");
+        let x = is_x[l.var as usize];
         if x {
             x_roots.push(l.next);
         } else {
@@ -266,7 +295,7 @@ pub fn profile(
         }
     }
     for l in aig.latches().iter().filter(|l| zero[l.var as usize]) {
-        if l.name.ends_with(".x") {
+        if is_x[l.var as usize] {
             p.zero_latches.1 += 1;
         } else {
             p.zero_latches.0 += 1;
@@ -282,7 +311,7 @@ pub fn profile(
         .filter(|v| reduced[*v as usize])
         .count() as u64;
     for l in aig.latches() {
-        if l.name.ends_with(".x") {
+        if is_x[l.var as usize] {
             p.latches.1 += 1;
         } else {
             p.latches.0 += 1;
@@ -292,14 +321,18 @@ pub fn profile(
     // Per node.
     let mut node_total = 0u64;
     let mut node_live = 0u64;
+    let path_index: BTreeMap<&[String], usize> = flat
+        .path_names
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_slice(), i))
+        .collect();
     let names = |path: u32| -> (Vec<String>, Vec<String>) {
         let pn = flat.path_names[path as usize].clone();
         let mut mods = Vec::new();
-        let mut prefix: Vec<String> = Vec::new();
         mods.push(m.modules[m.top.index()].name.clone());
-        for name in &pn {
-            prefix.push(name.clone());
-            let idx = flat.path_names.iter().position(|q| *q == prefix);
+        for k in 1..=pn.len() {
+            let idx = path_index.get(&pn[..k]).copied();
             mods.push(idx.map_or_else(String::new, |i| {
                 m.modules[flat.path_mod[i].index()].name.clone()
             }));
@@ -437,6 +470,7 @@ pub fn profile(
             k,
         ));
     }
+    p.aig = Some(aig);
     Ok(p)
 }
 
@@ -608,6 +642,11 @@ struct Reach {
 /// or select with a reached selector or label bit, reaches every output bit. A wildcard label
 /// bit is not read. A register reaches its output from its data, controls and initial value.
 fn x_reach(m: &Module) -> Reach {
+    x_reach_from(m, None)
+}
+
+/// As [`x_reach`], from the source node `only` alone when given (no initial value counts then).
+fn x_reach_from(m: &Module, only: Option<usize>) -> Reach {
     let mut def: BTreeMap<SigId, usize> = BTreeMap::new();
     for (i, n) in m.nodes.iter().enumerate() {
         def.insert(n.out, i);
@@ -647,7 +686,7 @@ fn x_reach(m: &Module) -> Reach {
         }
     }
     let mut sig: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
-    for r in &m.regs {
+    for r in m.regs.iter().filter(|_| only.is_none()) {
         if let Some(init) = &r.init {
             let b: Vec<bool> = init
                 .bits()
@@ -666,8 +705,16 @@ fn x_reach(m: &Module) -> Reach {
             let args: Vec<Vec<bool>> = n.args.iter().map(|a| bits(&sig, m, *a)).collect();
             let any = |k: usize| args.get(k).is_some_and(|a| a.iter().any(|b| *b));
             let all = |v: bool| vec![v; w];
-            let out = if source_kind(m, n).is_some() {
-                all(true)
+            let out = if source_kind(m, n).is_some() && only.is_none_or(|o| o == i) {
+                match &n.op {
+                    // Only the x and z bits of a constant are a source.
+                    Op::Const(b) => b
+                        .bits()
+                        .iter()
+                        .map(|x| matches!(x, Bit4::X | Bit4::Z))
+                        .collect(),
+                    _ => all(true),
+                }
             } else {
                 match &n.op {
                     Op::Const(_) | Op::Free => all(false),
@@ -747,4 +794,268 @@ fn x_reach(m: &Module) -> Reach {
         }
     }
     Reach { sig }
+}
+
+/// An x source of the gold side that some item reads.
+#[derive(Clone, Debug)]
+pub struct XSourceRow {
+    /// The instance path.
+    pub path: String,
+    /// The module of the path.
+    pub module: String,
+    /// The kind of source (see the profile).
+    pub kind: &'static str,
+    /// The width of the source and its x bits.
+    pub width: u32,
+    /// The x bits of the source (all bits for a source that is not a constant).
+    pub x_bits: u32,
+    /// The op of the first node that reads the source, or `reg`, `port`.
+    pub reader: String,
+    /// The first declared names downstream of the source (path and name), nearest first.
+    pub named: Vec<String>,
+    /// The registers, and their bits, that the x of this source alone can reach (structural).
+    pub regs_reached: (u64, u64),
+    /// Simulation from reset: the steps after the reset phase in which the first reader showed
+    /// an x bit in some lane, of all such steps.
+    pub sim_x_steps: (u64, u64),
+}
+
+/// The x sources of a model that some item reads, with a simulation from reset.
+#[derive(Clone, Debug, Default)]
+pub struct XSourceReport {
+    /// One row per source.
+    pub rows: Vec<XSourceRow>,
+    /// Registers and register bits of the design.
+    pub regs: (u64, u64),
+    /// Register bits whose x latch was 1 in some lane and step after the reset phase, of all.
+    pub sim_x_reg_bits: (u64, u64),
+    /// The registers whose x latch was 1 in simulation: path and name, by bits that were x.
+    pub sim_x_regs: Vec<(String, u64)>,
+}
+
+/// The x sources of `m` that some item reads: where they are, what reads them, how many
+/// registers each reaches (structurally, alone), and how often the first reader is x in a
+/// simulation of the dual encoding from reset (`resets` held at their active level for
+/// `reset_steps`, then random inputs; 64 lanes, `steps` steps, the given seed).
+///
+/// # Errors
+///
+/// As [`profile`].
+pub fn x_sources(
+    m: &Model,
+    clock: &ClockSpec,
+    rules: &Rules,
+    resets: &[(String, crate::ir::Level)],
+    reset_steps: u32,
+    steps: u32,
+    seed: u64,
+) -> Result<XSourceReport, Vec<Diagnostic>> {
+    let nets = clock_nets_with(m, clock, rules)?;
+    let flat = &nets.flat;
+    let fm = &flat.module;
+    let mut prof = Prof::default();
+    let mut b = AigBuilder::new();
+    crate::seq::encode_profiled(m, &nets, Encoding::Dual, rules, &mut b, &mut prof)?;
+    let aig = b
+        .finish()
+        .map_err(|e| vec![Diagnostic::new(crate::codes::EQV0320, e.to_string())])?;
+    // Readers of each signal: nodes, then registers, then output ports.
+    let mut readers: BTreeMap<SigId, Vec<usize>> = BTreeMap::new();
+    for (i, n) in fm.nodes.iter().enumerate() {
+        for a in &n.args {
+            readers.entry(*a).or_default().push(i);
+        }
+    }
+    let reg_reads = |s: SigId| {
+        fm.regs.iter().any(|r| {
+            r.d == s
+                || r.en == Some(s)
+                || r.sync_rst.as_ref().is_some_and(|x| x.0 == s)
+                || r.async_rst.as_ref().is_some_and(|x| x.0 == s)
+        })
+    };
+    let name_of = |i: usize| -> Option<String> {
+        let o = flat.node_org[i];
+        let module = &m.modules[flat.path_mod[o.path as usize].index()];
+        let on = module.nodes.get(o.index as usize)?;
+        let n = module.sigs[on.out.index()].name.as_ref()?;
+        Some(format!("{}{n}", flat.paths[o.path as usize]))
+    };
+    let mut report = XSourceReport {
+        regs: (
+            fm.regs.len() as u64,
+            fm.regs
+                .iter()
+                .map(|r| u64::from(fm.sigs[r.q.index()].width))
+                .sum(),
+        ),
+        ..XSourceReport::default()
+    };
+    let mut watch: Vec<Vec<XLit>> = Vec::new();
+    for (i, n) in fm.nodes.iter().enumerate() {
+        let Some(kind) = source_kind(fm, n) else {
+            continue;
+        };
+        let first = readers.get(&n.out).and_then(|r| r.first().copied());
+        let reader = match first {
+            Some(r) => op_name(&fm.nodes[r].op),
+            None if reg_reads(n.out) => "reg".to_owned(),
+            None if flat.outputs.iter().any(|(_, s)| *s == n.out) => "port".to_owned(),
+            None => continue,
+        };
+        // The nearest declared names downstream, breadth first, at most 12 levels.
+        let mut named = Vec::new();
+        let mut level = vec![i];
+        let mut seen = BTreeSet::new();
+        for _ in 0..12 {
+            let mut next = Vec::new();
+            for j in level {
+                for &r in readers
+                    .get(&fm.nodes[j].out)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
+                    if !seen.insert(r) {
+                        continue;
+                    }
+                    match name_of(r) {
+                        Some(nm) if !named.contains(&nm) => named.push(nm),
+                        Some(_) => {}
+                        None => next.push(r),
+                    }
+                }
+            }
+            if named.len() >= 3 || next.is_empty() {
+                break;
+            }
+            level = next;
+        }
+        named.truncate(3);
+        let reach = x_reach_from(fm, Some(i));
+        let mut regs_reached = (0u64, 0u64);
+        for r in &fm.regs {
+            let k = bits(&reach.sig, fm, r.q).iter().filter(|b| **b).count() as u64;
+            if k > 0 {
+                regs_reached.0 += 1;
+                regs_reached.1 += k;
+            }
+        }
+        let o = flat.node_org[i];
+        let x_bits = match &n.op {
+            Op::Const(c) => c
+                .bits()
+                .iter()
+                .filter(|b| matches!(b, Bit4::X | Bit4::Z))
+                .count() as u32,
+            _ => fm.sigs[n.out.index()].width,
+        };
+        watch.push(
+            first
+                .and_then(|r| prof.values.get(&fm.nodes[r].out).cloned())
+                .or_else(|| prof.values.get(&n.out).cloned())
+                .unwrap_or_default(),
+        );
+        report.rows.push(XSourceRow {
+            path: flat.paths[o.path as usize].clone(),
+            module: m.modules[flat.path_mod[o.path as usize].index()]
+                .name
+                .clone(),
+            kind,
+            width: fm.sigs[n.out.index()].width,
+            x_bits,
+            reader,
+            named,
+            regs_reached,
+            sim_x_steps: (0, 0),
+        });
+    }
+    // Simulation of the dual encoding, 64 lanes.
+    let n = aig.num_vars() as usize + 1;
+    let mut val = vec![0u64; n];
+    let mut rng = seed;
+    let mut rand = move || {
+        rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let latches = aig.latches();
+    let mut state: Vec<u64> = latches
+        .iter()
+        .map(|l| match l.init {
+            crate::aig::Init::Zero => 0,
+            crate::aig::Init::One => u64::MAX,
+            crate::aig::Init::Free => rand(),
+        })
+        .collect();
+    let inputs: Vec<(String, u32)> = aig.inputs().map(|(s, v)| (s.to_owned(), v)).collect();
+    let forced: Vec<Option<u64>> = inputs
+        .iter()
+        .map(|(name, _)| {
+            resets
+                .iter()
+                .find(|(r, _)| r == name)
+                .map(|(_, l)| match l {
+                    crate::ir::Level::High => u64::MAX,
+                    crate::ir::Level::Low => 0,
+                })
+        })
+        .collect();
+    let lit = |val: &[u64], l: Lit| {
+        let v = val[l.var() as usize];
+        if l.is_negated() { !v } else { v }
+    };
+    let x_latches: Vec<usize> = latches
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| prof.x_latches.contains(&l.var))
+        .map(|(k, _)| k)
+        .collect();
+    let mut x_ever = vec![false; latches.len()];
+    for step in 0..steps {
+        for (k, l) in latches.iter().enumerate() {
+            val[l.var as usize] = state[k];
+        }
+        for (k, (_, v)) in inputs.iter().enumerate() {
+            val[*v as usize] = match forced[k] {
+                Some(f) if step < reset_steps => f,
+                Some(f) => !f,
+                None => rand(),
+            };
+        }
+        for (v, a, b) in aig.ands() {
+            val[v as usize] = lit(&val, a) & lit(&val, b);
+        }
+        if step >= reset_steps {
+            for (row, w) in report.rows.iter_mut().zip(&watch) {
+                row.sim_x_steps.1 += 1;
+                if w.iter().any(|b| lit(&val, b.x) != 0) {
+                    row.sim_x_steps.0 += 1;
+                }
+            }
+            for &k in &x_latches {
+                if state[k] != 0 {
+                    x_ever[k] = true;
+                }
+            }
+        }
+        state = latches.iter().map(|l| lit(&val, l.next)).collect();
+    }
+    let mut by_reg: BTreeMap<String, u64> = BTreeMap::new();
+    for &k in &x_latches {
+        report.sim_x_reg_bits.1 += 1;
+        if x_ever[k] {
+            report.sim_x_reg_bits.0 += 1;
+            let name = latches[k].name.trim_end_matches(".x");
+            // The bit index is the last bracket of the latch name.
+            let reg = name
+                .strip_suffix(']')
+                .and_then(|t| t.rsplit_once('['))
+                .map_or(name, |(r, _)| r);
+            *by_reg.entry(reg.to_owned()).or_default() += 1;
+        }
+    }
+    report.sim_x_regs = by_reg.into_iter().collect();
+    Ok(report)
 }

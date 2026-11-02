@@ -305,20 +305,30 @@ fn dual(
                 x,
             }])
         }
+        // The x rails below are gated by "some operand bit is x": without one, the operand is
+        // surely true or surely false, so the gate changes no value, and a structural constant
+        // propagation that knows the x rails are 0 sees the result x rail as 0.
         Op::LogNot => {
-            let (t, f) = g.truth(arg(op, args, 0)?);
-            let x = g.and(!t, !f);
+            let a = arg(op, args, 0)?;
+            let (t, f) = g.truth(a);
+            let some_x = g.any_x(a);
+            let neither = g.and(!t, !f);
+            let x = g.and(some_x, neither);
             Ok(vec![XLit { v: !t, x }])
         }
         Op::LogAnd | Op::LogOr => {
-            let (ta, fa) = g.truth(arg(op, args, 0)?);
-            let (tb, fb) = g.truth(arg(op, args, 1)?);
+            let (a, b) = (arg(op, args, 0)?, arg(op, args, 1)?);
+            let (ta, fa) = g.truth(a);
+            let (tb, fb) = g.truth(b);
             let (one, zero) = if matches!(op, Op::LogAnd) {
                 (g.and(ta, tb), g.or(fa, fb))
             } else {
                 (g.or(ta, tb), g.and(fa, fb))
             };
-            let x = g.and(!one, !zero);
+            let (xa, xb) = (g.any_x(a), g.any_x(b));
+            let some_x = g.or(xa, xb);
+            let neither = g.and(!one, !zero);
+            let x = g.and(some_x, neither);
             Ok(vec![XLit { v: one, x }])
         }
         // `===` and `!==` are `==` and `!=`: a run-time value is never a real x (IEEE 1364.1-2002
@@ -568,6 +578,9 @@ fn dyn_slice(
             let mut v = Vec::new();
             let mut x = Vec::new();
             let mut hit = Vec::new();
+            // Whether every value of the index puts some value bit at result bit k (only an
+            // index of at most 20 bits is checked).
+            let mut seen = (idx.len() <= 20).then(|| vec![false; 1usize << idx.len()]);
             for (j, bit) in value.iter().enumerate() {
                 let j = j as u64;
                 // The index that puts value bit j at result bit k.
@@ -576,6 +589,12 @@ fn dyn_slice(
                     Base::Down => (j + span - 1).checked_sub(k),
                 };
                 let Some(c) = c else { continue };
+                if let Some(slot) = seen
+                    .as_mut()
+                    .and_then(|s| usize::try_from(c).ok().and_then(|c| s.get_mut(c)))
+                {
+                    *slot = true;
+                }
                 let d = dec(g, c);
                 v.push(g.and(d, bit.v));
                 x.push(g.and(d, bit.x));
@@ -583,7 +602,10 @@ fn dyn_slice(
             }
             let inside = g.or_all(hit);
             let value_x = g.or_all(x);
-            let outside = g.or(idx_x, !inside);
+            // With every index value inside, a defined index is inside: `outside` is the x of
+            // the index alone, the same function, and structurally 0 when the index x rails are.
+            let covered = seen.is_some_and(|s| s.iter().all(|b| *b));
+            let outside = if covered { idx_x } else { g.or(idx_x, !inside) };
             XLit {
                 v: g.or_all(v),
                 x: g.or(outside, value_x),
@@ -625,6 +647,7 @@ fn cond_mux(
     form_of: Form,
 ) -> Vec<XLit> {
     let (st, sf) = g.truth(sel);
+    let sel_x = g.any_x(sel);
     let takes_else = match form {
         SelectForm::If => mutated(rules, Hook::IfOnX),
         SelectForm::Cond => mutated(rules, Hook::CondOnX),
@@ -639,7 +662,11 @@ fn cond_mux(
             if form_of == Form::Merged {
                 let diff = g.xor(a.v, b.v);
                 let other = g.or(b.x, diff);
-                let unsure = g.and(!st, other);
+                // Gated by "some selector bit is x", which changes no value (a defined selector
+                // is surely true or surely false) and lets a structural constant propagation
+                // that knows the x rails are 0 see the x rail as 0.
+                let open = g.and(sel_x, !st);
+                let unsure = g.and(open, other);
                 let keep = g.or(a.x, unsure);
                 return XLit {
                     v: g.mux(sf, b.v, a.v),
@@ -783,7 +810,10 @@ fn select(
                 let any0 = g.or_all(zeros);
                 let some_x = g.or_all(xs);
                 let some_v = g.or_all(vs);
+                // Both a 1 and a 0 reachable needs an x selector or label: gated by `any_x`,
+                // which changes no value and keeps the x rail structurally 0 without one.
                 let both = g.and(any1, any0);
+                let both = g.and(any_x, both);
                 XLit {
                     v: g.mux(any_x, any1, some_v),
                     x: g.or(some_x, both),

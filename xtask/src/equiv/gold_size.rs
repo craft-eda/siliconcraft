@@ -6,11 +6,15 @@
 //! roots, the live gates after structural hashing, the next-state logic, the rail cones, the
 //! latches, the register bits an x source reaches), the top instances of each side (a library
 //! cell instance counts for the module instance that holds it), the gold gates by op, the x
-//! sources of gold, the largest gold nodes and the register file on both sides. The reduced
-//! counts are those of the search AIG: the latches that `sc_equiv_search::prune::zero_latches`
-//! shows 0 taken as 0, then structural hashing, constant folding and the cone. With
-//! `--gold-two` it adds the gold side encoded two-valued. A measurement: it fails only when a
-//! side does not map.
+//! sources of gold, the largest gold nodes and, on both sides, the instances of the modules whose
+//! name starts with `--focus` (the register file by default). The reduced counts are those of
+//! the search AIG: the latches that `sc_equiv_search::prune::zero_latches` shows 0 taken as 0,
+//! then structural hashing, constant folding and the cone; a test checks them against
+//! `sc_equiv_search::prune::Reduced` on a small model. With `--gold-two` it adds the gold side
+//! encoded two-valued, the what-if of every x latch at 0 is always printed. `--x-sources`
+//! prints instead the gold x sources that something reads, the registers each reaches alone
+//! and a simulation of the dual encoding from reset. A measurement: it fails only when a side
+//! does not map.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,7 +36,10 @@ pub struct Opts<'a> {
     pub top: &'a str,
     pub clock: &'a str,
     pub gold_two: bool,
+    pub x_sources: bool,
     pub rows: usize,
+    /// The module name prefix of the instances whose table is printed at the end.
+    pub focus: &'a str,
 }
 
 fn diags(ds: &[sc_api::diag::Diagnostic]) -> anyhow::Error {
@@ -80,20 +87,22 @@ pub fn run(o: &Opts<'_>) -> Result<()> {
         port: o.clock.to_owned(),
         edge: Edge::Pos,
     };
-    let zeros = |a: &Aig| -> Vec<u32> {
-        sc_equiv_search::prune::zero_latches(a)
-            .into_iter()
-            .filter_map(|id| a.latch(id).map(|l| l.var))
-            .collect()
-    };
+    if o.x_sources {
+        let r = sc_equiv_rtl::model::profile::x_sources(
+            &gold,
+            &clock,
+            &rules,
+            &[("rst_ni".to_owned(), sc_equiv_rtl::model::ir::Level::Low)],
+            1,
+            400,
+            7,
+        )
+        .map_err(|d| diags(&d))?;
+        print_x_sources(&r);
+        return Ok(());
+    }
     // What-if: every x latch 0, as if an invariant proved it.
-    let all_x = |a: &Aig| -> Vec<u32> {
-        a.latches()
-            .iter()
-            .filter(|l| l.name.rsplit_once('.').is_some_and(|(_, t)| t == "x"))
-            .map(|l| l.var)
-            .collect()
-    };
+    let all_x = |_: &Aig, x: &[u32]| -> Vec<u32> { x.to_vec() };
     let g = profile(&gold, &clock, Encoding::Dual, &rules, &zeros).map_err(|d| diags(&d))?;
     let i = profile(&imp, &clock, Encoding::Two, &rules, &zeros).map_err(|d| diags(&d))?;
     let gx = profile(&gold, &clock, Encoding::Dual, &rules, &all_x).map_err(|d| diags(&d))?;
@@ -121,7 +130,7 @@ pub fn run(o: &Opts<'_>) -> Result<()> {
     println!();
     largest(&g, o.rows);
     println!();
-    regfile(&g, &i, &cells);
+    focus(&g, &i, &cells, o.focus);
     Ok(())
 }
 
@@ -154,6 +163,49 @@ fn totals(sides: &[(&str, &Profile)]) {
             p.x_reach_reg_bits.1
         );
     }
+}
+
+/// Prints the report of `--x-sources`.
+fn print_x_sources(r: &sc_equiv_rtl::model::profile::XSourceReport) {
+    println!(
+        "gold x sources with a reader: {}; registers {} ({} bits); simulation: {} of {} x latches were 1 after reset",
+        r.rows.len(),
+        r.regs.0,
+        r.regs.1,
+        r.sim_x_reg_bits.0,
+        r.sim_x_reg_bits.1
+    );
+    println!(
+        "path\tmodule\tkind\twidth\tx-bits\treader\tregs-reached\treg-bits-reached\tsim-x-steps\tsim-steps\tnamed downstream"
+    );
+    for x in &r.rows {
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            x.path,
+            x.module,
+            x.kind,
+            x.width,
+            x.x_bits,
+            x.reader,
+            x.regs_reached.0,
+            x.regs_reached.1,
+            x.sim_x_steps.0,
+            x.sim_x_steps.1,
+            x.named.join(" ")
+        );
+    }
+    println!("registers with an x latch at 1 in simulation\tbits");
+    for (name, k) in &r.sim_x_regs {
+        println!("{name}\t{k}");
+    }
+}
+
+/// The latches that `sc_equiv_search::prune::zero_latches` shows 0, by variable.
+fn zeros(a: &Aig, _x: &[u32]) -> Vec<u32> {
+    sc_equiv_search::prune::zero_latches(a)
+        .into_iter()
+        .filter_map(|id| a.latch(id).map(|l| l.var))
+        .collect()
 }
 
 /// The instance a node counts for: its path without the trailing library cell instances.
@@ -304,22 +356,246 @@ fn largest(p: &Profile, rows: usize) {
     }
 }
 
-fn regfile(g: &Profile, i: &Profile, cells: &CellLib) {
+fn focus(g: &Profile, i: &Profile, cells: &CellLib, prefix: &str) {
     for (side, p) in [("gold", g), ("impl", i)] {
         let mut s = Sum::default();
         let mut ops: BTreeMap<String, Sum> = BTreeMap::new();
         for r in &p.rows {
             let (_, m) = owner(r, cells);
-            if m.starts_with("ibex_register_file") {
+            if m.starts_with(prefix) {
                 s.add(r);
                 ops.entry(r.op.clone()).or_default().add(r);
             }
         }
-        println!("{side} register file\t{HEAD}\n\t{}", s.cols());
+        println!("{side} {prefix}*\t{HEAD}\n\t{}", s.cols());
         let mut v: Vec<_> = ops.into_iter().collect();
         v.sort_by_key(|e| std::cmp::Reverse(e.1.reduced));
         for (op, s) in v.iter().take(8) {
             println!("  {op}\t{}", s.cols());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_equiv_rtl::model::aig::{Lit, NameTable, RailMap};
+    use sc_equiv_rtl::model::blast::Encoding;
+    use sc_equiv_rtl::model::ir::{
+        Base, Bit4, Bits4, Dir, Edge, Model, Module, ModuleId, Node, Op, Port, Reg, RegName,
+        SelectForm, Sig, SigId,
+    };
+    use sc_equiv_rtl::model::profile::profile;
+    use sc_equiv_rtl::model::rules::Rules;
+    use sc_equiv_rtl::model::seq::ClockSpec;
+    use sc_equiv_search::prune::{Reduced, zero_latches};
+
+    /// Inputs `clk`, `a[3:0]`, `s`; `r <= s ? a : 4'bxx01`; `y = r & a`, and a second register
+    /// that only a constant feeds.
+    fn model() -> Model {
+        let sig = |w: u32| Sig {
+            width: w,
+            name: None,
+        };
+        let node = |op: Op, args: &[u32], out: u32| Node {
+            op,
+            args: args.iter().map(|a| SigId(*a)).collect(),
+            out: SigId(out),
+        };
+        let port = |n: &str, dir: Dir, s: u32| Port {
+            name: n.parse().unwrap_or_else(|e| panic!("{e:?}")),
+            dir,
+            sig: SigId(s),
+        };
+        let reg = |d: u32, q: u32| Reg {
+            name: RegName(Vec::new()),
+            clk: SigId(0),
+            edge: Edge::Pos,
+            d: SigId(d),
+            en: None,
+            sync_rst: None,
+            async_rst: None,
+            init: None,
+            q: SigId(q),
+        };
+        let m = Module {
+            name: "top".to_owned(),
+            ports: vec![
+                port("clk", Dir::In, 0),
+                port("a", Dir::In, 1),
+                port("s", Dir::In, 2),
+                port("y", Dir::Out, 6),
+                port("z", Dir::Out, 8),
+            ],
+            sigs: vec![
+                sig(1),
+                sig(4),
+                sig(1),
+                sig(4),
+                sig(4),
+                sig(4),
+                sig(4),
+                sig(4),
+                sig(4),
+            ],
+            nodes: vec![
+                node(
+                    Op::Const(Bits4::new(vec![Bit4::One, Bit4::Zero, Bit4::X, Bit4::X])),
+                    &[],
+                    3,
+                ),
+                node(
+                    Op::Mux {
+                        form: SelectForm::Cond,
+                    },
+                    &[2, 1, 3],
+                    4,
+                ),
+                node(Op::And, &[5, 1], 6),
+                node(Op::Const(Bits4::from_u64(4, 5)), &[], 7),
+            ],
+            regs: vec![reg(4, 5), reg(7, 8)],
+            latches: vec![],
+            clock_gates: vec![],
+            insts: vec![],
+        };
+        Model {
+            modules: vec![m],
+            top: ModuleId(0),
+        }
+    }
+
+    /// Registers of `a`, `s` and `i`, read by a dynamic slice whose index covers the value, a
+    /// logical not and and, a conditional and a case, into three more registers.
+    fn x_free_model() -> Model {
+        let sig = |w: u32| Sig {
+            width: w,
+            name: None,
+        };
+        let node = |op: Op, args: &[u32], out: u32| Node {
+            op,
+            args: args.iter().map(|a| SigId(*a)).collect(),
+            out: SigId(out),
+        };
+        let port = |n: &str, dir: Dir, s: u32| Port {
+            name: n.parse().unwrap_or_else(|e| panic!("{e:?}")),
+            dir,
+            sig: SigId(s),
+        };
+        let reg = |d: u32, q: u32| Reg {
+            name: RegName(Vec::new()),
+            clk: SigId(0),
+            edge: Edge::Pos,
+            d: SigId(d),
+            en: None,
+            sync_rst: None,
+            async_rst: None,
+            init: None,
+            q: SigId(q),
+        };
+        let widths = [1, 4, 1, 2, 4, 1, 2, 1, 1, 1, 4, 4, 2, 2, 3, 4, 4, 3];
+        let m = Module {
+            name: "top".to_owned(),
+            ports: vec![
+                port("clk", Dir::In, 0),
+                port("a", Dir::In, 1),
+                port("s", Dir::In, 2),
+                port("i", Dir::In, 3),
+                port("y1", Dir::Out, 15),
+                port("y2", Dir::Out, 16),
+                port("y3", Dir::Out, 17),
+            ],
+            sigs: widths.iter().map(|w| sig(*w)).collect(),
+            nodes: vec![
+                node(
+                    Op::DynSlice {
+                        width: 1,
+                        base: Base::Up,
+                    },
+                    &[4, 6],
+                    7,
+                ),
+                node(Op::LogNot, &[4], 8),
+                node(Op::LogAnd, &[5, 4], 9),
+                node(
+                    Op::Mux {
+                        form: SelectForm::Cond,
+                    },
+                    &[5, 4, 1],
+                    10,
+                ),
+                node(Op::Const(Bits4::from_u64(2, 0)), &[], 12),
+                node(Op::Const(Bits4::from_u64(2, 1)), &[], 13),
+                node(
+                    Op::Select {
+                        form: SelectForm::Case,
+                        wild: vec![],
+                    },
+                    &[6, 12, 4, 13, 1, 4],
+                    11,
+                ),
+                node(Op::Concat, &[7, 8, 9], 14),
+            ],
+            regs: vec![
+                reg(1, 4),
+                reg(2, 5),
+                reg(3, 6),
+                reg(10, 15),
+                reg(11, 16),
+                reg(14, 17),
+            ],
+            latches: vec![],
+            clock_gates: vec![],
+            insts: vec![],
+        };
+        Model {
+            modules: vec![m],
+            top: ModuleId(0),
+        }
+    }
+
+    /// Without an x source every x latch is 0 for the structural prune of the search: the x
+    /// rails of the blasters are structurally 0 when the x rails they read are.
+    #[test]
+    fn x_latches_without_an_x_source_are_pruned() {
+        let clock = ClockSpec::One {
+            port: "clk".to_owned(),
+            edge: Edge::Pos,
+        };
+        let p = profile(
+            &x_free_model(),
+            &clock,
+            Encoding::Dual,
+            &Rules::exact(),
+            &super::zeros,
+        )
+        .unwrap_or_else(|d| panic!("{d:?}"));
+        assert_eq!(p.latches.1, 18);
+        assert_eq!(p.zero_latches.1, p.latches.1);
+    }
+
+    #[test]
+    fn profile_counts_add_up_and_match_the_search_reduction() {
+        let clock = ClockSpec::One {
+            port: "clk".to_owned(),
+            edge: Edge::Pos,
+        };
+        for enc in [Encoding::Dual, Encoding::Two] {
+            let p = profile(&model(), &clock, enc, &Rules::exact(), &super::zeros)
+                .unwrap_or_else(|d| panic!("{d:?}"));
+            let nodes: u64 = p.rows.iter().map(|r| u64::from(r.ands)).sum();
+            assert_eq!(nodes + p.next.0 + p.other.0, p.ands, "{enc:?}");
+            assert!(p.ands > 0, "{enc:?}");
+            let aig = p.aig.as_ref().unwrap_or_else(|| panic!("no graph"));
+            let red = Reduced::with_zeros(
+                aig,
+                &RailMap::default(),
+                &NameTable::default(),
+                Lit::FALSE,
+                &zero_latches(aig),
+            );
+            assert_eq!(p.reduced, red.aig.num_ands() as u64, "{enc:?}");
+            let rows: u64 = p.rows.iter().map(|r| u64::from(r.reduced)).sum();
+            assert_eq!(rows + p.next_reduced, p.reduced, "{enc:?}");
         }
     }
 }

@@ -343,9 +343,16 @@ pub struct Rows {
 /// A read of one row through an index that is not a constant: one select over the rows,
 /// `index == k ? row k : (rows after it)`, with the value of an index outside the array (x, 0 for
 /// two-state rows) at the end. An index with an x bit reads x in every bit (IEEE 1800-2023
-/// 11.5.1, p. 295). No separate guard is needed: with an x bit in the index no comparison is 1,
-/// so the select ends in the value for no match, all x, and the merge of any row with all x is x
-/// in every bit. A two-state array needs a provably defined index (`EQV0119`).
+/// 11.5.1, p. 295): with an x bit in the index no comparison is 1, so the select ends in the
+/// value for no match, all x, and the merge of any row with all x is x in every bit. A two-state
+/// array needs a provably defined index (`EQV0119`).
+///
+/// When the rows cover every value of the index type, no defined index is outside the array, so
+/// the last row is the end of the select instead of the value for no match, and an index that
+/// may be x (four-state rows) gets an explicit guard: the result is xored with `index_x` in every bit, where
+/// `index_x = ^index ^ ^index` is 0 for a defined index and x for an index with an x bit. The
+/// four-state value is the same; the select then has no x constant that the zero latch prune
+/// of the search would have to take as reachable.
 ///
 /// Cost: for `N` rows of `W` bits, four nodes for each row (a slice, a constant, a comparison and
 /// a mux): `O(N)` nodes, `O(N * W)` bits, which blast to `O(N * W + N * log
@@ -378,14 +385,22 @@ pub fn select_read(
     let fill = if rows.four_state { Bit4::X } else { Bit4::Zero };
     let iw = ctx.width(idx);
     let count = (i128::from(rows.left) - i128::from(rows.right)).unsigned_abs() + 1;
-    let mut out = ctx.constant(Bits4::repeat(fill, rows.elem))?;
-    // From the last row to the first, so that the first row is the outermost select.
-    for pos in (0..count).rev() {
-        let index = if rows.left >= rows.right {
+    let index_at = |pos: u128| {
+        if rows.left >= rows.right {
             i128::from(rows.right) + i128::try_from(pos).unwrap_or(0)
         } else {
             i128::from(rows.right) - i128::try_from(pos).unwrap_or(0)
-        };
+        }
+    };
+    let covered = covers_index(count, iw, idx_signed, index_at);
+    let mut out = if covered {
+        None
+    } else {
+        Some(ctx.constant(Bits4::repeat(fill, rows.elem))?)
+    };
+    // From the last row to the first, so that the first row is the outermost select.
+    for pos in (0..count).rev() {
+        let index = index_at(pos);
         let Some(bits) = index_const(index, iw, idx_signed) else {
             continue;
         };
@@ -403,15 +418,55 @@ pub fn select_read(
             &[value],
             rows.elem,
         )?;
+        let Some(rest) = out else {
+            out = Some(row);
+            continue;
+        };
         let key = ctx.constant(bits)?;
         let hit = ctx.emit(Op::Eq, &[idx, key], 1)?;
-        out = ctx.emit(
+        out = Some(ctx.emit(
             Op::Mux {
                 form: SelectForm::Cond,
             },
-            &[hit, row, out],
+            &[hit, row, rest],
             rows.elem,
-        )?;
+        )?);
     }
-    Ok(out)
+    // A cover has a row for each index value, so `out` is set; without one, no row matches.
+    let Some(out) = out else {
+        return ctx.constant(Bits4::repeat(fill, rows.elem));
+    };
+    // The guard also for an index the mapping takes as defined (a top input): the four-state
+    // function stays that of the select with the value for no match.
+    if !covered || !rows.four_state {
+        return Ok(out);
+    }
+    let parity = ctx.emit(Op::RedXor, &[idx], 1)?;
+    let index_x = ctx.emit(Op::Xor, &[parity, parity], 1)?;
+    let mask = ctx.emit(Op::Repl(rows.elem), &[index_x], rows.elem)?;
+    ctx.emit(Op::Xor, &[out, mask], rows.elem)
+}
+
+/// Whether the `count` rows, row `pos` at index `index_at(pos)`, hold every value of an index of
+/// `width` bits. Only an index of at most 20 bits is checked (a larger one counts as not
+/// covered); the cost is `O(count)`.
+fn covers_index(count: u128, width: u32, signed: bool, index_at: impl Fn(u128) -> i128) -> bool {
+    if width > 20 || count < 1u128 << width {
+        return false;
+    }
+    let mut seen = vec![false; 1usize << width];
+    let mut hits = 0usize;
+    for pos in 0..count {
+        let Some(bits) = index_const(index_at(pos), width, signed) else {
+            continue;
+        };
+        let v = bits.bits().iter().enumerate().fold(0usize, |acc, (i, b)| {
+            acc | (usize::from(*b == Bit4::One) << i)
+        });
+        if !seen[v] {
+            seen[v] = true;
+            hits += 1;
+        }
+    }
+    hits == seen.len()
 }

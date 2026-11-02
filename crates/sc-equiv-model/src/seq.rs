@@ -987,7 +987,12 @@ pub(crate) fn and_x(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
     let b0 = g.and(!b.v, !b.x);
     let zero = g.or(a0, b0);
     let some = g.or(one, zero);
-    XLit { v: one, x: !some }
+    // Gated by "an operand is x": the same function, and structurally 0 without one.
+    let any = g.or(a.x, b.x);
+    XLit {
+        v: one,
+        x: g.and(any, !some),
+    }
 }
 
 /// `a | b` on defined-or-x bits (a 1 dominates an x).
@@ -998,7 +1003,11 @@ pub(crate) fn or_x(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
     let b0 = g.and(!b.v, !b.x);
     let zero = g.and(a0, b0);
     let some = g.or(one, zero);
-    XLit { v: one, x: !some }
+    let any = g.or(a.x, b.x);
+    XLit {
+        v: one,
+        x: g.and(any, !some),
+    }
 }
 
 struct State {
@@ -1460,7 +1469,6 @@ fn encode(
             flat.width(r.q),
             r.init.as_ref(),
         ));
-
         if let Some(sh) = shared.as_deref_mut() {
             pair_starts(sh, aig, flat, i, r, &label, &mut states[i])?;
         }
@@ -1620,6 +1628,11 @@ fn encode(
         p.next_span = (next_first, aig.num_vars());
         p.values = values.clone();
         p.reg_q = fm.regs.iter().map(|r| r.q).collect();
+        p.x_latches = states
+            .iter()
+            .flat_map(|st| st.ids.iter().filter_map(|(_, x)| *x))
+            .map(|x| aig.latch_lit(x).var())
+            .collect();
     }
     for (id, lit) in nexts {
         aig.set_next(id, lit);

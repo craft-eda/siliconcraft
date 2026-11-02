@@ -916,7 +916,9 @@ fn dyn_case(rules: &Rules, label: &str, vw: u32, iw: u32, width: u32) -> Res {
 /// An index with an x or z bit reads x, in a bit select and in a part select.
 pub fn check_select_x_index(rules: &Rules) -> Res {
     dyn_case(rules, "x index bit", 3, 2, 1)?;
-    dyn_case(rules, "x index part", 3, 2, 2)
+    dyn_case(rules, "x index part", 3, 2, 2)?;
+    // Every index value is inside for result bit 0: the x of the result is the x of the index.
+    dyn_case(rules, "x index covered", 4, 2, 1)
 }
 
 /// A bit select outside the value reads x.

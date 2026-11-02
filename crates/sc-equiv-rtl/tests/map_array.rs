@@ -334,6 +334,64 @@ fn x_index_reads_x_even_when_all_rows_agree() {
 }
 
 #[test]
+fn covered_read_equals_the_select_with_the_value_for_no_match() {
+    // `full4` has a row for every value of its 2-bit index, so the read ends in the last row
+    // and guards the x of the index. Its four-state value must be the one of the select that
+    // ends in all x: the row the index names, and x in every bit for an index with an x bit.
+    let m = ok("array_read");
+    let rows = ["01x10x01", "1x0x0110", "00110011", "xxxx0000", "11111111"];
+    for i in ["00", "01", "10", "11", "0x", "x0", "1x", "x1", "xx"] {
+        for (k, a) in rows.iter().enumerate() {
+            let (b, c) = (rows[(k + 1) % rows.len()], rows[(k + 2) % rows.len()]);
+            let want = match i {
+                "00" | "11" => (*a).to_owned(),
+                "01" => b.to_owned(),
+                "10" => c.to_owned(),
+                _ => "xxxxxxxx".to_owned(),
+            };
+            let got = out(&m, &[("i", i), ("a", a), ("b", b), ("c", c)], "full4");
+            assert_eq!(got, want, "i {i}, rows {a} {b} {c}");
+        }
+    }
+}
+
+#[test]
+fn covered_read_has_no_x_constant() {
+    // The x of a covered read comes from the index alone: no constant with an x bit is in the
+    // cone of `full4`, while the read of 3 rows through a 2-bit index (`dyn`) keeps its value
+    // for no match.
+    let m = ok("array_read");
+    let t = top(&m);
+    let cone_has_x = |port: &str| {
+        let s = t
+            .ports
+            .iter()
+            .find(|p| p.name.key() == port)
+            .unwrap_or_else(|| panic!("no port {port}"))
+            .sig;
+        let mut stack = vec![s];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(s) = stack.pop() {
+            if !seen.insert(s) {
+                continue;
+            }
+            let Some(n) = t.nodes.iter().find(|n| n.out == s) else {
+                continue;
+            };
+            if let Op::Const(b) = &n.op
+                && !b.is_two_valued()
+            {
+                return true;
+            }
+            stack.extend(n.args.iter().copied());
+        }
+        false
+    };
+    assert!(!cone_has_x("full4"));
+    assert!(cone_has_x("dyn"));
+}
+
+#[test]
 fn out_of_range_read_is_x_11_5_1() {
     let m = ok("array_read");
     // Constant index 3 of a 3-element array, and the computed index 3.
