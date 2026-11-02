@@ -54,35 +54,35 @@ The constraint file is the `asap7/default.sdc` of the variant (the package has n
 
 The limit of a variant is CPU time: the sum over its steps of the user and system time of every process of the tree (`--cpu-limit`, default 1800 s). The wall time limit is 4 times that, as a backstop. The step that reaches a limit is killed and recorded as `timeout` with the limit that was reached; a step that would start with the budget spent is recorded as `timeout` and not started. The memory cap applies to each step; it defaults to the memory of the host divided by `--jobs`, and the command refuses a `--mem-cap` with `--jobs` times it above the memory of the host. The first failing step ends the variant. A failure of the harness itself (file list, constraint file, process measurement, netlist) is a failed row of its step, not an error of the sweep. Cells, flops and area are those of the written netlist with every module instance counted. The result file is `bench/results/corpus/pulp/sc-synth-sky130/<UTC time>-sc-synth-sky130.json`.
 
-Sweep `20261031T022114Z-sc-synth-sky130`, commit `3cabfb19` (working tree with the harness), CPU limit 1800 s and wall limit 7200 s per variant, memory cap 10 GiB per step, 6 variants at a time on a shared 8-core, 16-thread host with 62 GiB, load average 5 to 239. Skipped by size: `mempool.mempool`, `mempool.terapool`, `snitch_cluster.occamy`. Wall seconds depend on the load; CPU seconds do not. MiB is the largest resident set of one process of any step.
+Sweep `20261102T162711Z-sc-synth-sky130`, commit `6ad11db9`, `--max-size 100M --jobs 3 --mem-cap 16`: CPU limit 1800 s and wall limit 7200 s per variant, memory cap 16 GiB per step, 3 variants at a time on a shared 8-core, 16-thread host with 62 GiB, load average 10 to 39. No variant is skipped. CPU seconds are those of the step (`opt` is `synth.logic_opt`, `check` is `synth.check`) and of the whole variant; MiB is the largest resident set of one process of any step. Cells, flops and area count every module instance.
 
-| Variant | Estimate | Result | Cells | Flops | Area (um2) | Wall s | CPU s | MiB |
-| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ara.default` | 1M | `opt` CPU limit |  |  |  | 2316 | 1801 | 2704 |
-| `cheshire.default` | 500k | `opt` CPU limit |  |  |  | 4940 | 1801 | 2972 |
-| `cv32e40p.default` | 20k | `map` `SYN0405` |  |  |  | 3580 | 329 | 333 |
-| `cva6.default` | 200k | `opt` CPU limit |  |  |  | 4946 | 1801 | 2359 |
-| `cvfpu.fp32_fma` | 10k | `map` `SYN0405` |  |  |  | 270 | 41 | 139 |
-| `cvfpu.full` | 200k | `opt` CPU limit |  |  |  | 5580 | 1801 | 515 |
-| `ibex.minimal` | 20k | ok | 17642 | 2050 | 135452 | 1482 | 129 | 338 |
-| `ibex.full` | 500k | `opt` wall limit |  |  |  | 7201 | 1269 | 474 |
-| `ita.default` | 500k | `opt` CPU limit |  |  |  | 3264 | 1801 | 1019 |
-| `mempool.minpool` | 1M | `opt` wall limit |  |  |  | 7201 | 1306 | 696 |
-| `nvdla.top` | 1M | `opt` CPU limit |  |  |  | 2387 | 1800 | 866 |
-| `opope.default` | 500k | `map` `SYN0405` |  |  |  | 6929 | 1350 | 481 |
-| `pulp_c910.default` | 1M | `opt` CPU limit |  |  |  | 1552 | 1800 | 1021 |
-| `redmule.default` | 5M | `opt` CPU limit |  |  |  | 2409 | 1801 | 3329 |
-| `serial_link.default` | 10k | ok | 11513 | 2490 | 112196 | 710 | 58 | 490 |
-| `snitch_cluster.minimal` | 1M | `opt` CPU limit |  |  |  | 2024 | 1801 | 2489 |
-| `snitch_cluster.default` | 2M | `opt` CPU limit |  |  |  | 1847 | 1801 | 2440 |
-| `snitch_cluster.default_latch` | 2M | `opt` CPU limit |  |  |  | 1863 | 1801 | 2289 |
-| `spatz.default` | 2M | `opt` CPU limit |  |  |  | 1729 | 1800 | 1536 |
-| `spi_host.default` | 20k | `check` CPU limit |  |  |  | 3623 | 1801 | 720 |
+| Variant | Estimate | Result | Cells | Flops | Area (um2) | `opt` CPU s | `map` CPU s | `check` CPU s | CPU s | MiB |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ara.default` | 1M | ok | 1341299 | 73433 | 8796794 | 192 | 136 | 119 | 610 | 1991 |
+| `cheshire.default` | 500k | ok | 849469 | 125046 | 7098492 | 284 | 114 | 97 | 524 | 1978 |
+| `cv32e40p.default` | 20k | ok | 37951 | 2623 | 256012 | 7 | 7 | 2 | 18 | 499 |
+| `cva6.default` | 200k | ok | 329960 | 37459 | 2605436 | 158 | 109 | 91 | 371 | 1441 |
+| `cvfpu.fp32_fma` | 10k | ok | 6212 | 0 | 32616 | 2 | 2 | 2 | 6 | 139 |
+| `cvfpu.full` | 200k | ok | 296700 | 8698 | 1759264 | 49 | 48 | 20 | 123 | 617 |
+| `ibex.full` | 500k | ok | 263375 | 60915 | 2550076 | 36 | 79 | 54 | 173 | 630 |
+| `ibex.minimal` | 20k | ok | 17227 | 2050 | 135604 | 3 | 3 | 1 | 8 | 309 |
+| `ita.default` | 500k | ok | 742235 | 33823 | 5510746 | 289 | 159 | 137 | 590 | 866 |
+| `mempool.mempool` | 10M | ok | 16075762 | 1355395 | 114988071 | 98 | 88 | 54 | 258 | 1654 |
+| `mempool.minpool` | 1M | ok | 1217831 | 124581 | 9176810 | 50 | 34 | 16 | 111 | 803 |
+| `mempool.terapool` | 50M | ok | 69765136 | 4928857 | 488430310 | 255 | 326 | 168 | 806 | 4146 |
+| `nvdla.top` | 1M | ok | 869582 | 175425 | 8668589 | 154 | 95 | 55 | 325 | 1542 |
+| `opope.default` | 500k | ok | 504872 | 56407 | 3874755 | 8 | 8 | 4 | 23 | 294 |
+| `pulp_c910.default` | 1M | ok | 1325736 | 106575 | 9570571 | 178 | 148 | 81 | 438 | 2223 |
+| `redmule.default` | 5M | ok | 6598626 | 759005 | 63945235 | 759 | 476 | 174 | 1502 | 10151 |
+| `serial_link.default` | 10k | ok | 12542 | 2490 | 116682 | 2 | 1 | 0 | 4 | 389 |
+| `snitch_cluster.default` | 2M | ok | 3668189 | 319857 | 26499619 | 423 | 255 | 238 | 955 | 2461 |
+| `snitch_cluster.default_latch` | 2M | ok | 3610391 | 293073 | 26006565 | 389 | 227 | 220 | 872 | 2333 |
+| `snitch_cluster.minimal` | 1M | ok | 1222881 | 226497 | 11084595 | 324 | 368 | 366 | 1087 | 2342 |
+| `snitch_cluster.occamy` | 100M | ok | 176073072 | 15353136 | 1271981711 | 404 | 229 | 224 | 898 | 3219 |
+| `spatz.default` | 2M | ok | 1917724 | 136282 | 13210252 | 147 | 103 | 70 | 337 | 1585 |
+| `spi_host.default` | 20k | ok | 24909 | 5339 | 207479 | 3 | 3 | 1 | 9 | 440 |
 
-2 of 20 variants reach a netlist, 3 stop in `synth.map`, 14 reach a limit in `synth.logic_opt` (2 of them the wall limit, with 1269 and 1286 CPU s) and 1 spends the last of its CPU budget in `synth.check`; no variant hits the memory cap. Variants that time out have no later step measured.
-
-- `synth.logic_opt` does not finish within the CPU limit for 14 variants (CPU time in the step 1268 to 1796 s); `spi_host.default` finishes it after 1457 s and runs out of budget in `synth.check`.
-- `SYN0405` in `synth.map`: no usable cell for a two-input cut (`0x2` and `0x4`, a function with one inverted input, and `0x9`, an XNOR), though `and2b_1`, `nor2b_1` and `xnor2_1` are in the library: `cv32e40p.default` (module `cv32e40p_alu`), `cvfpu.fp32_fma` (module `fpnew_fma`) and `opope.default` (module `opope_sdotp`).
+23 of 23 variants reach a netlist that `synth.check` proves, within the limits; no variant hits a limit or the memory cap. The largest share of the CPU limit is `redmule.default` (1502 s of 1800 s, 759 s of it in `synth.logic_opt`); the largest step memory is its `synth.map` (10151 MiB).
 
 ## What would change it
 
