@@ -112,7 +112,8 @@ pub struct ModuleNets {
     /// The module of the netlist.
     pub module: ModuleId,
     /// The net of each literal that has one, ascending by literal: the signals of the module
-    /// (ports, register and instance outputs, roots of gates). Constants have none.
+    /// (ports, register and instance outputs, roots of gates) and every wire of the cover, on
+    /// the net of its driver. Constants have none.
     pub nets: Vec<(Lit, NetId)>,
     /// The gate of each cover root, ascending by literal: the instance whose output drives the
     /// net of the literal.

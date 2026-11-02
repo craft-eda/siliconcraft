@@ -362,6 +362,14 @@ impl TimingProvider for NetlistTiming {
     fn bounds(&mut self, module: BModuleId, job: &Job) -> Result<Bounds, Diagnostic> {
         let e = self.module(module)?.clone();
         let gates: BTreeSet<u32> = e.gates.iter().map(|g| g.1.raw()).collect();
+        // The nets that a gate of the module drives: a literal on one of them (a gate root or
+        // a wire of the cover to one) is an output of the logic, never an input.
+        let gate_nets: BTreeSet<u32> = e
+            .nets
+            .iter()
+            .filter(|(l, _)| e.is_gate(*l))
+            .map(|(_, n)| n.raw())
+            .collect();
         let (mut inputs, mut arrival) = (Vec::new(), Vec::new());
         let (mut outputs, mut required) = (Vec::new(), Vec::new());
         let mut partial = 0u64;
@@ -369,15 +377,13 @@ impl TimingProvider for NetlistTiming {
             job.check()?;
             let f = self.flat(net)? as usize;
             let driver = self.timer.graph().nets.driver[f];
-            if !e.is_gate(lit) {
+            if !gate_nets.contains(&net.raw()) {
                 inputs.push(lit);
                 arrival.push(if driver == NONE {
                     f64::NAN
                 } else {
                     self.arrival(driver)?
                 });
-            }
-            if !e.is_gate(lit) {
                 continue;
             }
             let sinks = self.cut_sinks(&e, &gates, net, f, driver);

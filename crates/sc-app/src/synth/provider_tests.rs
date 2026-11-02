@@ -427,6 +427,26 @@ fn boundary_times_slack_and_regions_by_hand_in_each_delay_mode() {
 }
 
 #[test]
+fn a_wire_of_the_cover_takes_the_times_of_its_drivers_net() {
+    // Literal 8 is a wire of the cover to `u3` (net `y`), literal 10 a wire to the input `a`.
+    // The delay map looks up a demand by its own literal: 8 must have the required time of
+    // `y` and be no input; 10 is an input with the arrival of `a`.
+    let mut f = fixture("");
+    let (y, a) = (f.nets.modules[0].nets[6].1, f.nets.modules[0].nets[0].1);
+    f.nets.modules[0].nets.extend([(lit(8), y), (lit(10), a)]);
+    let job = Job::new(None);
+    let mut p = provider(&f, DelayMode::Nldm).unwrap();
+    let b = p.bounds(BModuleId::new(0), &job).unwrap();
+    assert_eq!(b.outputs, vec![lit(5), lit(7), lit(8)]);
+    assert_eq!(bits(&b.required), bits(&[995.0, 800.0, 800.0]));
+    assert_eq!(b.inputs, vec![lit(1), lit(2), lit(3), lit(6), lit(10)]);
+    assert_eq!(
+        bits(&b.arrival),
+        bits(&[100.0, 100.0, f64::NAN, 12.0, 100.0])
+    );
+}
+
+#[test]
 fn the_gain_mode_names_its_reference_buffer() {
     let f = fixture("");
     let p = provider(&f, DelayMode::Gain).unwrap();

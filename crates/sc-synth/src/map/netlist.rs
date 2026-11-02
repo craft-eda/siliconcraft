@@ -255,14 +255,18 @@ pub fn write(
             gate_insts: Vec::with_capacity(cover.gates.len()),
         };
         w.run(txn, &mut stats)?;
+        // A wire of the cover carries the net of its driver: the delay map looks up the times
+        // of a demanded literal by the literal, whatever implements it.
+        let mut nets = w.nets.clone();
+        for &(x, y) in &cover.wires {
+            if let Some(&n) = w.nets.get(&y.raw()) {
+                nets.entry(x.raw()).or_insert(n);
+            }
+        }
         stats.lit_nets.modules.push(ModuleNets {
             bit: m,
             module: w.dm,
-            nets: w
-                .nets
-                .iter()
-                .map(|(&l, &n)| (Lit::from_raw(l), n))
-                .collect(),
+            nets: nets.iter().map(|(&l, &n)| (Lit::from_raw(l), n)).collect(),
             gates: std::mem::take(&mut w.gate_insts),
         });
         stats.modules += 1;

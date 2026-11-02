@@ -503,3 +503,36 @@ fn a_delay_map_replaces_the_area_netlist() {
     assert!(t > 0.0 && t <= l, "tight {t} ps, loose {l} ps");
     assert!(tight["area_um2"].as_f64().unwrap() >= loose["area_um2"].as_f64().unwrap());
 }
+
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c are circuit inputs, x and o its signals"
+)]
+fn a_wire_of_the_area_cover_is_in_the_literal_table_on_its_drivers_net() {
+    // `o = x & (x | c)` is `x`: the area cover makes it a wire to `x`. The delay map looks up
+    // the required time of the demand `o` by its literal, so the table must name it.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    let x_or_c = ir.and(m, x.not(), c.not(), None).unwrap().not();
+    let o = ir.and(m, x, x_or_c, None).unwrap();
+    ir.add_output(m, "x", 0, x).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(ir));
+    call(&reg, &mut c).unwrap();
+    let t =
+        c.db.snapshot()
+            .design
+            .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+            .map(sc_synth::StoredLitNets::lit_nets)
+            .unwrap();
+    let e = &t.modules[0];
+    assert!(e.is_gate(x) && !e.is_gate(o));
+    assert!(e.net(o).is_some());
+    assert_eq!(e.net(o), e.net(x));
+}

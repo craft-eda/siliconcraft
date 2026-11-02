@@ -489,7 +489,9 @@ fn an_inverter_option_is_judged_on_the_arrival_the_other_phase_has_now() {
                     .arrival
                     .iter()
                     .zip(0i64..)
-                    .map(|((l, a), k)| (*l, a + ps(slack * ((i64::try_from(seed).unwrap() + k) % 3))))
+                    .map(|((l, a), k)| {
+                        (*l, a + ps(slack * ((i64::try_from(seed).unwrap() + k) % 3)))
+                    })
                     .collect();
                 outputs.sort_by_key(|e| e.0.raw());
                 outputs.dedup_by_key(|e| e.0.raw());
