@@ -22,3 +22,13 @@ dbg_macro = "deny"
 result_large_err = "allow"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+
+# Own process: global allocator and process-wide peak accounting.
+[[test]]
+name = "peak"
+path = "tests/peak.rs"
+
+# Own process: global allocator and process-wide accounting.
+[[test]]
+name = "process"
+path = "tests/process.rs"

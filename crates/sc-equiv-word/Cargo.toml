@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "sc-equiv-word"
 version = "0.0.0"
 edition.workspace = true
@@ -12,3 +13,7 @@ workspace = true
 sc-api = { path = "../sc-api" }
 sc-equiv-model = { path = "../sc-equiv-model" }
 sc-word = { path = "../sc-word" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

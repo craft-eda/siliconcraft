@@ -45,7 +45,7 @@ The 56 register bits are `ibex_prefetch_buffer` 4, `ibex_compressed_decoder` 13,
 
 The 34 other flip-flops that a flat optimiser finds unread are unread only across a module boundary (output port bits of `ibex_if_stage` among them); they stay.
 
-Tests in `crates/sc-bit/src/kill_tests.rs`, `crates/sc-synth/tests/sweep.rs`, `crates/sc-synth/tests/check.rs`, `crates/sc-app/tests/synth_remove_unread.rs` and `crates/sc-app/tests/synth_remove_unread_flow.rs`:
+Tests in `crates/sc-bit/src/kill_tests.rs`, `crates/sc-synth/tests/it/sweep.rs`, `crates/sc-synth/tests/it/check.rs`, `crates/sc-app/tests/it/synth_remove_unread.rs` and `crates/sc-app/tests/it/synth_remove_unread_flow.rs`:
 
 - removed: a dead register, a register read only by another unread register, a register read only through its own feedback, a cycle of two unread registers, an unread clock gate;
 - kept: a register that drives an output port (also through another register), an instance input (a callee that reads it and one that ignores it), a tri-state enable or data pin, a cell input, the clock gate that clocks a kept register, and what the enable, asynchronous reset and synchronous reset of a kept flop read;

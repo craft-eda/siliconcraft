@@ -6,6 +6,7 @@
     clippy::disallowed_methods,
     reason = "bounded service fixtures"
 )]
+#[path = "it/common/mod.rs"]
 mod common;
 use sc_api::{
     command::{Command, CommandKind, CommandMeta, Registry as _, Stability},

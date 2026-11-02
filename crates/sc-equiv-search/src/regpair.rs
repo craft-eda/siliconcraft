@@ -5,7 +5,7 @@
 //! model reads both from the netlist, see `flop_net_names` in `sc-equiv-model`), such as
 //! `u0.q[3]`; synthesis names the flop itself `<register>_reg[<bit>]` (a
 //! scalar `<register>_reg`, an array element `m_reg[e][i]`), the rule `bench sec` reads in
-//! `xtask/src/sec/model.rs` (`flop_bits`, `register_wires`). Both are read: the name as it
+//! `xtask-stack/src/sec/model.rs` (`flop_bits`, `register_wires`). Both are read: the name as it
 //! stands is tried first, then without `_reg`, then, for the clash name `foo__reg` of a
 //! register `foo_`, without the `_` too. A scalar flop name that matches no gold bit pairs with
 //! `<name>[0]` when that is the only gold bit of `<name>` (a register one bit wide, declared as

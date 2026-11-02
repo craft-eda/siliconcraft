@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "sc-equiv-rtl"
 version = "0.0.0"
 edition.workspace = true
@@ -24,3 +25,7 @@ serde_json = { workspace = true, features = ["unbounded_depth"] }
 # Turns on the mutation controls for the tests of this crate (a dev-dependency edge).
 sc-equiv-rtl = { path = ".", features = ["mutation-controls"] }
 sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

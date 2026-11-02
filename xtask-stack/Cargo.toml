@@ -1,0 +1,47 @@
+[package]
+name = "xtask-stack"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The commands of `cargo xtask` that need the platform crates. The driver (`xtask`) runs this
+# package on demand.
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+icns = { version = "=0.5.0", default-features = false, features = ["pngio"] }
+resvg = { version = "=0.45.1", default-features = false }
+sc-view = { path = "../crates/sc-view" }
+nix = { version = "0.31.3", default-features = false, features = ["process", "resource", "signal"] }
+parquet = { version = "60.0.0", default-features = false }
+pulldown-cmark = { version = "0.13.4", default-features = false }
+sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
+sc-api = { path = "../crates/sc-api" }
+sc-app = { path = "../crates/sc-app" }
+sc-aiger = { path = "../crates/sc-aiger" }
+sc-cli = { path = "../crates/sc-cli" }
+sc-core = { path = "../crates/sc-core" }
+sc-db = { path = "../crates/sc-db" }
+sc-equiv-net = { path = "../crates/sc-equiv-net" }
+sc-equiv-rtl = { path = "../crates/sc-equiv-rtl" }
+sc-equiv-search = { path = "../crates/sc-equiv-search" }
+sc-frontend = { path = "../crates/sc-frontend" }
+sc-io = { path = "../crates/sc-io" }
+sc-kernel = { path = "../crates/sc-kernel" }
+sc-libbuild = { path = "../crates/sc-libbuild" }
+sc-sat = { path = "../crates/sc-sat" }
+sc-steiner = { path = "../crates/sc-steiner" }
+sc-timing = { path = "../crates/sc-timing" }
+sc-word = { path = "../crates/sc-word", features = ["testing"] }
+sc-worker = { path = "../crates/sc-worker" }
+schemars = { version = "1.2.3", features = ["preserve_order"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.11.0"
+tempfile = "3.27.0"
+toml = "1.1.7"
+xtask = { path = "../xtask" }

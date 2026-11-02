@@ -1,5 +1,5 @@
 // Runs the cases of `code-cases.json` through the code link plugin and the site's Markdown
-// processor. `xtask/src/codelinks.rs` runs the same cases through `cargo xtask docs`'s check.
+// processor. `xtask-stack/src/codelinks.rs` runs the same cases through `cargo xtask docs`'s check.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

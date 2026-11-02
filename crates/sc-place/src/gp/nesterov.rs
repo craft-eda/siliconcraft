@@ -809,7 +809,7 @@ mod tests {
         }
     }
 
-    /// The four-object model of `incident_weight_hand_values` (tests/global.rs): the nets of
+    /// The four-object model of `incident_weight_hand_values` (tests/it/global.rs): the nets of
     /// a are {0}, of b {0, 1, 4}, of c {0, 3}, of d {1, 3, 4}; net 2 has one pin.
     fn four() -> PlaceModel {
         let parts = Parts {

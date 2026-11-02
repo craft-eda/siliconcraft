@@ -56,8 +56,9 @@ fn compute_build_env(dir: Option<&Path>, ceiling: Option<&Path>) -> Vec<(String,
 /// `SC_GIT_DIRTY` (`1` when `git status --porcelain` lists anything, else `0`).
 ///
 /// They are computed once per xtask run. If git fails, there are none. Only
-/// the `sc` binary (`crates/sc-cli/src/main.rs`) reads them. They are not set for xtask itself, so a new commit
-/// does not rebuild xtask.
+/// the `sc` binary (`crates/sc-cli/src/main.rs`) reads them. They are set for every `cargo`
+/// child, the run of `xtask-stack` included, and not for the build of xtask itself, so a new
+/// commit does not rebuild xtask.
 pub fn build_env() -> &'static [(String, String)] {
     static ENV: OnceLock<Vec<(String, String)>> = OnceLock::new();
     ENV.get_or_init(|| compute_build_env(None, None))

@@ -3,7 +3,7 @@
 //! A [`TimingSource`] gives the core flat pins, nets and cells in its own ID order
 //! ([`GraphInput`]), the names the constraints can refer to ([`ObjectIndex`]) and the location
 //! of a pin. The core never reads the database, so a source that is not a database can feed it:
-//! the test source of `tests/source_trait.rs` and, later, the Bit IR and Word IR of M2 (#117).
+//! the test source of `tests/it/source_trait.rs` and, later, the Bit IR and Word IR of M2 (#117).
 //!
 //! [`netlist::NetlistSource`] is the source for a design in the database.
 

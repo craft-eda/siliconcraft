@@ -1,5 +1,5 @@
 // Runs the cases of `citation-cases.json` through the citation plugin and the site's Markdown
-// processor. `xtask/src/cite.rs` runs the same cases through `cargo xtask docs`'s check, so that
+// processor. `xtask-stack/src/cite.rs` runs the same cases through `cargo xtask docs`'s check, so that
 // the two find the same citations and reject the same text.
 
 import assert from "node:assert/strict";

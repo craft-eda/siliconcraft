@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "sc-timing"
 version = "0.0.0"
 edition.workspace = true
@@ -26,13 +27,43 @@ proptest = "1.12.0"
 tempfile = "3.27.0"
 
 [[test]]
-name = "packed_layout_evidence"
-harness = false
+name = "it"
+path = "tests/it/main.rs"
 
+# Own process: global allocation accounting.
 [[test]]
-name = "source_layout_evidence"
-harness = false
+name = "graph_index_admission"
+path = "tests/graph_index_admission.rs"
 
+# Own process: global allocation accounting.
+[[test]]
+name = "input_admission"
+path = "tests/input_admission.rs"
+
+# Own process: global allocation accounting.
+[[test]]
+name = "packed_admission"
+path = "tests/packed_admission.rs"
+
+# Own process: global allocation accounting.
+[[test]]
+name = "source_admission"
+path = "tests/source_admission.rs"
+
+# Own process: global allocation accounting and custom measurement main.
 [[test]]
 name = "input_layout_evidence"
+path = "tests/input_layout_evidence.rs"
+harness = false
+
+# Own process: global allocation accounting and custom measurement main.
+[[test]]
+name = "packed_layout_evidence"
+path = "tests/packed_layout_evidence.rs"
+harness = false
+
+# Own process: global allocation accounting and custom measurement main.
+[[test]]
+name = "source_layout_evidence"
+path = "tests/source_layout_evidence.rs"
 harness = false

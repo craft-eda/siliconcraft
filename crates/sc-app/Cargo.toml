@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "sc-app"
 version = "0.0.0"
 edition.workspace = true
@@ -81,3 +82,32 @@ sc-api = { path = "../sc-api", features = ["testing"] }
 sc-equiv = { path = "../sc-equiv", features = ["testing"] }
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
 sc-io = { path = "../sc-io", features = ["testing"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# Own process: the global tracing subscriber.
+[[test]]
+name = "trace"
+path = "tests/trace.rs"
+
+# Own process: changes the working directory (ignored measurement).
+[[test]]
+name = "provider_measure"
+path = "tests/provider_measure.rs"
+
+# Own process: global allocation accounting.
+[[test]]
+name = "command_session"
+path = "tests/command_session.rs"
+
+# Own process: global allocation accounting.
+[[test]]
+name = "view_scene"
+path = "tests/view_scene.rs"
+
+# Own process: global allocation accounting.
+[[test]]
+name = "view_serving"
+path = "tests/view_serving.rs"

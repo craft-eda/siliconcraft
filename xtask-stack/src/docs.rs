@@ -1,0 +1,2046 @@
+//! The documentation site in `docs/site` (Starlight). The pages under
+//! `reference/` and `coverage/` and the page `overview/capabilities.md` are generated from
+//! repository files and code, never edited by hand, and ignored by git. Generating also checks
+//! the citations against `docs/references.toml` (`cite`) and the capability matrix
+//! `docs/capabilities.toml` (`capabilities`).
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use clap::{Arg, Command, Subcommand};
+use sc_api::knob::KnobType;
+use sc_app::{BuildId, Registry};
+use sc_db::SectionRegistry;
+use sc_db::checkpoint::format::{
+    ALIGN, CHUNK_ROWS, ElemKind, FieldDoc, HEADER_FIELDS, HEADER_LEN, MANIFEST_FIELDS,
+    SCHEMA_VERSION, SECTION_FIELDS,
+};
+use sc_db::checkpoint::sections::SECTIONS;
+use sc_io::coverage::{Construct, Item, report};
+
+use crate::{capabilities, cite, cmd, codelinks, coverage, labels};
+
+#[derive(Subcommand, Clone, Copy, Default)]
+pub enum Action {
+    /// Write the generated reference pages (the default).
+    #[default]
+    Generate,
+    /// Generate, install packages from the lock file and build the static site.
+    Build,
+    /// Generate and start the development server.
+    Serve,
+}
+
+/// Astro sends usage data unless told not to.
+const NO_TELEMETRY: &[(&str, &str)] = &[("ASTRO_TELEMETRY_DISABLED", "1")];
+
+pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
+    generate(root, cli)?;
+    let site = site_dir(root);
+    let site = site.to_string_lossy();
+    match action {
+        Action::Generate => Ok(()),
+        Action::Build => {
+            cmd::run(
+                "pnpm",
+                &[
+                    "--dir",
+                    &site,
+                    "install",
+                    "--frozen-lockfile",
+                    "--prefer-offline",
+                ],
+            )?;
+            cmd::run("pnpm", &["--dir", &site, "test"])?;
+            cmd::run_with("pnpm", &["--dir", &site, "build"], None, NO_TELEMETRY)
+        }
+        Action::Serve => {
+            cmd::run(
+                "pnpm",
+                &[
+                    "--dir",
+                    &site,
+                    "install",
+                    "--frozen-lockfile",
+                    "--prefer-offline",
+                ],
+            )?;
+            cmd::run_with("pnpm", &["--dir", &site, "dev"], None, NO_TELEMETRY)
+        }
+    }
+}
+
+fn site_dir(root: &Path) -> PathBuf {
+    root.join("docs/site")
+}
+
+/// Fails if two pages have the same file name.
+fn check_unique(pages: &[(&str, String)]) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, _) in pages {
+        if !seen.insert(*name) {
+            bail!("two generated pages are named {name}");
+        }
+    }
+    Ok(())
+}
+
+fn generate(root: &Path, cli: &Command) -> Result<()> {
+    let docs = site_dir(root).join("src/content/docs");
+    let out = docs.join("reference");
+    let coverage_out = docs.join("coverage");
+    let read = |rel: &str| {
+        std::fs::read_to_string(root.join(rel)).with_context(|| format!("cannot read {rel}"))
+    };
+    let build = docs_build_id();
+    let reg =
+        Registry::standard(&build).map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
+    let sc = sc_cli::args::command(&reg, &build);
+    let pages: Vec<(&str, String)> = vec![
+        ("glossary.md", glossary_page(&read("GLOSSARY.md")?)),
+        ("xtask.md", commands_page(cli)),
+        ("sc.md", sc_page(&sc)),
+        ("knobs.md", knobs_page(&reg)),
+        ("flow-file.md", flow_page()),
+        ("config-files.md", config_page()),
+        ("events.md", events_page()),
+        ("metrics.md", metrics_page()),
+        ("sarif.md", sarif_page()),
+        ("run-directory.md", run_dir_page()),
+        ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
+        (
+            "checkpoint-format.md",
+            checkpoint_page(&sc_app::sections::section_registry()),
+        ),
+        ("sclib.md", sclib_page()),
+        ("slang-exchange.md", slang_exchange_page()),
+        ("codes.md", codes_page()),
+        ("bibliography.md", bibliography_page()),
+    ];
+    let mut coverage_pages: Vec<(&str, String)> = vec![("index.md", coverage_index()?)];
+    coverage_pages.extend(format_pages()?);
+    let references = cite::parse(&read("docs/references.toml")?)?;
+    cite::check(&docs, &references, MARKER)?;
+    let codes = codelinks::table();
+    codelinks::check(&docs, &codes, MARKER)?;
+    let caps = capabilities::parse(&read("docs/capabilities.toml")?)?;
+    let caps_page = capabilities::page(&caps, MARKER);
+    capabilities::check_page(&caps_page)?;
+    let keys: Vec<String> = references.keys().cloned().collect();
+    let archs =
+        capabilities::parse_architectures(&read("docs/capabilities.toml")?, &caps, &keys, root)?;
+    let lowering_path = root.join(capabilities::BIT_LOWERING_PAGE);
+    let lowering = std::fs::read_to_string(&lowering_path)
+        .with_context(|| format!("cannot read {}", lowering_path.display()))?;
+    let lowering_fresh =
+        capabilities::splice_architectures(&lowering, &capabilities::architecture_table(&archs))?;
+    if lowering_fresh != lowering {
+        std::fs::write(&lowering_path, lowering_fresh)
+            .with_context(|| format!("cannot write {}", lowering_path.display()))?;
+    }
+    write_pages(&out, &pages)?;
+    let command_files = command_pages(&reg);
+    let command_refs: Vec<(&str, String)> = command_files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.clone()))
+        .collect();
+    write_pages(&out.join("commands"), &command_refs)?;
+    let generated = site_dir(root).join("generated");
+    std::fs::create_dir_all(&generated)
+        .with_context(|| format!("cannot create {}", generated.display()))?;
+    let codes_json = generated.join("codes.json");
+    std::fs::write(&codes_json, serde_json::to_string_pretty(&codes)? + "\n")
+        .with_context(|| format!("cannot write {}", codes_json.display()))?;
+    write_pages(&coverage_out, &coverage_pages)?;
+    let caps_path = docs.join("overview/capabilities.md");
+    std::fs::write(&caps_path, caps_page)
+        .with_context(|| format!("cannot write {}", caps_path.display()))
+}
+
+/// The bibliography: every entry of `docs/references.toml`. The site's citation plugin expands
+/// the `::bibliography` directive, so the entries are formatted in one place.
+fn bibliography_page() -> String {
+    let mut out = header("Bibliography", "docs/references.toml");
+    out.push_str(
+        "Every published source that the pages cite, by key. A page cites an entry as `[@key]` or \
+`[@key, p. 12]`; see [Writing design pages](/contributing/writing-design-pages/).\n\n::bibliography\n",
+    );
+    out
+}
+
+/// Writes `pages` into `dir` and removes the generated pages of `dir` that are not among them.
+fn write_pages(dir: &Path, pages: &[(&str, String)]) -> Result<()> {
+    check_unique(pages)?;
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let keep: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
+    remove_stale(dir, &keep)?;
+    for (name, text) in pages {
+        let path = dir.join(name);
+        std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Deletes the `*.md` files in `dir` that carry the generated marker and are not in `keep`.
+/// A file without the marker is hand-written and stays.
+fn remove_stale(dir: &Path, keep: &[&str]) -> Result<()> {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if path.extension().is_none_or(|e| e != "md") || keep.contains(&name) {
+            continue;
+        }
+        if std::fs::read_to_string(&path).is_ok_and(|t| t.contains(MARKER)) {
+            std::fs::remove_file(&path)
+                .with_context(|| format!("cannot remove {}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The comment that `generate` writes into every page. A page with this comment that is no
+/// longer generated is stale and is removed.
+pub(crate) const MARKER: &str = "<!-- generated by cargo xtask docs -->";
+
+/// The front matter and the note that start every generated page.
+fn header(title: &str, source: &str) -> String {
+    format!(
+        "---\ntitle: {title}\n---\n\n{MARKER}\n\nThis page is generated from `{source}`. Do not edit it.\n\n"
+    )
+}
+
+/// The glossary page: `GLOSSARY.md` without its top-level heading.
+fn glossary_page(text: &str) -> String {
+    let body = text
+        .lines()
+        .skip_while(|l| l.starts_with("# ") || l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{}{body}\n", header("Glossary", "GLOSSARY.md"))
+}
+
+/// The command reference, rendered from the clap command tree.
+fn commands_page(cli: &Command) -> String {
+    let mut out = header("Repository helpers", "xtask/src");
+    if let Some(about) = cli.get_about() {
+        let _ = writeln!(out, "{about}\n");
+    }
+    out.push_str("Run every command as `cargo xtask <command>`.\n\n");
+    for sub in cli.get_subcommands().filter(|s| s.get_name() != "help") {
+        render_command(&mut out, sub, "cargo xtask", 2);
+    }
+    out
+}
+
+fn render_command(out: &mut String, cmd: &Command, prefix: &str, depth: usize) {
+    let path = format!("{prefix} {}", cmd.get_name());
+    let hashes = "#".repeat(depth.min(6));
+    let _ = writeln!(out, "{hashes} `{path}`\n");
+    if let Some(about) = cmd.get_long_about().or_else(|| cmd.get_about()) {
+        let _ = writeln!(out, "{about}\n");
+    }
+    render_args(out, cmd, "Arguments");
+    for sub in cmd.get_subcommands().filter(|s| s.get_name() != "help") {
+        render_command(out, sub, &path, depth + 1);
+    }
+}
+
+/// The argument list of `cmd` under `title`, without help and version.
+fn render_args(out: &mut String, cmd: &Command, title: &str) {
+    let args: Vec<&Arg> = cmd
+        .get_arguments()
+        .filter(|a| !matches!(a.get_id().as_str(), "help" | "version"))
+        .collect();
+    if args.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "{title}:\n");
+    for arg in args {
+        let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
+        let _ = writeln!(out, "- `{}`: {help}", arg_label(arg));
+    }
+    out.push('\n');
+}
+
+fn arg_label(arg: &Arg) -> String {
+    let value = arg
+        .get_value_names()
+        .and_then(|v| v.first())
+        .map_or_else(|| arg.get_id().as_str().to_uppercase(), ToString::to_string);
+    if arg.is_positional() {
+        return format!("<{value}>");
+    }
+    let mut parts = Vec::new();
+    if let Some(s) = arg.get_short() {
+        parts.push(format!("-{s}"));
+    }
+    if let Some(l) = arg.get_long() {
+        parts.push(format!("--{l}"));
+    }
+    let mut label = parts.join(", ");
+    if arg.get_action().takes_values() {
+        let _ = write!(label, " <{value}>");
+    }
+    label
+}
+
+/// Escapes text for a Markdown table cell that may hold inline HTML.
+fn escape(text: &str) -> String {
+    text.replace('|', "\\|").replace('<', "&lt;")
+}
+
+/// A code span for a table cell: `|` is escaped, and the fence is one backtick longer than the
+/// longest run of backticks in the text (with a space inside when the text starts or ends with
+/// one).
+fn code_span(text: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{}{pad}{fence}", text.replace('|', "\\|"))
+}
+
+/// The label table with a colour swatch per row.
+fn labels_page(text: &str) -> Result<String> {
+    let mut out = header("Labels", ".github/labels.tsv");
+    out.push_str("| Label | Colour | Description |\n|---|---|---|\n");
+    for l in labels::parse(text)? {
+        let _ = writeln!(
+            out,
+            "| `{}` | <span style=\"display:inline-block;width:1em;height:1em;vertical-align:middle;border:1px solid #888;border-radius:3px;background:#{}\"></span> `{}` | {} |",
+            l.name,
+            l.color,
+            l.color,
+            escape(&l.description)
+        );
+    }
+    Ok(out)
+}
+
+/// The checkpoint format reference, rendered from the format tables in `sc-db` and the
+/// extensions of `reg`.
+fn checkpoint_page(reg: &SectionRegistry) -> String {
+    let mut out = header("Checkpoint format", "crates/sc-db/src/checkpoint");
+    let _ = write!(
+        out,
+        "Schema version: {SCHEMA_VERSION}\n\n\
+A checkpoint is one file: a {HEADER_LEN}-byte header, the section data, then the manifest. \
+All numbers are little-endian. Each section starts at a multiple of {ALIGN} bytes, so it can \
+be mapped and read in place. A section is split into chunks of {CHUNK_ROWS} elements, and \
+every chunk has its own blake3 hash.\n\n\
+Three hashes protect a file. The chunk hash covers the bytes of one chunk. The manifest hash, \
+stored in the header, covers the whole manifest, so it covers every chunk hash. The checkpoint \
+hash, stored first in the manifest, names the input of the step that made the file. It covers \
+the input checkpoint hash, the command and step path, the schema version and the semantic \
+knobs, but not the tool version.\n\n\
+The reader checks the header and the manifest when it opens a file. It checks each chunk \
+against its hash the first time the chunk is read. A bad chunk gives an error that names the \
+section and the chunk. A bad manifest names the manifest. A wrong magic gives a \
+not-a-checkpoint error. Another schema version gives a version error that names both versions. \
+Any other bad header or padding byte gives a malformed-file error.\n\n\
+A file that this session did not write is copied first, and the copy is mapped. Later changes \
+to the original cannot change what the session reads.\n\n\
+A checkpoint keeps IDs exactly as they are, with no compaction. It stores the full names \
+column and the high-water marks. It does not store absolute epochs, generation counters, undo \
+history or library tables. For a design with a library set it records the corner and, for each \
+library file, the path as given and the body digest. The reader opens the files again and \
+compares the digests; a file that is missing or has another digest gives a library error.\n\n\
+A file with an older schema version is rejected with a hint to run `db.migrate`. A file with a \
+newer version is rejected.\n\n\
+Crates above the database store their data in extension sections, such as `word.*` or `bit.*`. \
+Each extension has a name and lists its sections; every section is named `<name>.<rest>`. The \
+reader is given the list of extensions it knows. A section that is neither a core section nor \
+listed by a known extension is an error. An extension is present when any of its sections is, and \
+then all of them must be; an extension with no section in the file is absent. A string pool is a section \
+`<p>.offsets` plus a section `<p>.bytes` with the same prefix `<p>`, for example \
+`<name>.strings.offsets` and `<name>.strings.bytes`; a section whose name ends in `.bytes` or \
+`.offsets` may be as long as the core name pool. A datapath region tag in an extension must be \
+below the row count of the region table. Extension sections are listed after \
+the core sections.\n\n"
+    );
+    fields_table(&mut out, "Header", HEADER_FIELDS);
+    fields_table(&mut out, "Manifest", MANIFEST_FIELDS);
+    fields_table(&mut out, "Section entry", SECTION_FIELDS);
+    out.push_str("## Element type codes\n\n| Code | Element type |\n|---|---|\n");
+    for k in ElemKind::ALL {
+        let _ = writeln!(out, "| {} | `{}` |", k as u8, escape(k.name()));
+    }
+    out.push('\n');
+    out.push_str(
+        "## Sections\n\nThe manifest lists these sections, sorted by name.\n\n\
+| Name | Element type | Size in bytes | Reason |\n|---|---|---|---|\n",
+    );
+    for s in SECTIONS {
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}` | {} | {} |",
+            s.name,
+            escape(s.kind.name()),
+            s.kind.size(),
+            escape(s.doc)
+        );
+    }
+    for def in reg.extensions() {
+        let _ = write!(
+            out,
+            "\n### Extension `{}`\n\n{}\n\n\
+| Name | Element type | Size in bytes | Reason |\n|---|---|---|---|\n",
+            def.name,
+            escape(def.about)
+        );
+        for s in def.sections {
+            let _ = writeln!(
+                out,
+                "| `{}` | `{}` | {} | {} |",
+                s.name,
+                escape(s.kind.name()),
+                s.kind.size(),
+                escape(s.doc)
+            );
+        }
+    }
+    out
+}
+
+fn fields_table(out: &mut String, title: &str, fields: &[FieldDoc]) {
+    let _ = write!(
+        out,
+        "## {title}\n\n| Name | Type | Description |\n|---|---|---|\n"
+    );
+    for f in fields {
+        let _ = writeln!(
+            out,
+            "| `{}` | `{}` | {} |",
+            f.name,
+            escape(f.ty),
+            escape(f.doc)
+        );
+    }
+    out.push('\n');
+}
+
+/// A coverage page: the numbers, then one table per context in table order with the version and
+/// reference of the inventory entries.
+pub(crate) fn coverage_page(
+    title: &str,
+    source: &str,
+    constructs: &[Construct],
+    items: &[Item<'_>],
+    writes: &[(&str, &str)],
+    reference: &str,
+) -> String {
+    let mut out = header(title, source);
+    if !reference.is_empty() {
+        let _ = writeln!(out, "Reference: {reference}\n");
+    }
+    out.push_str("An ignored construct gives one note with a count. An unknown construct gives one warning with a count. The [overview](/coverage/#levels) defines the four levels.\n\n");
+    if items.iter().any(|i| i.note == "parser only") {
+        out.push_str("Entries marked parser only cite the Si2 parser grammar, because the Language References do not describe them.\n\n");
+    }
+    out.push_str("## Numbers\n\n");
+    out.push_str(&coverage::summary_markdown(
+        items.len(),
+        &report(constructs, items),
+    ));
+    out.push_str("## Constructs\n\n");
+    construct_tables(&mut out, constructs, items, writes);
+    out
+}
+
+/// One table per context in table order.
+fn construct_tables(
+    out: &mut String,
+    constructs: &[Construct],
+    items: &[Item<'_>],
+    writes: &[(&str, &str)],
+) {
+    let written = !writes.is_empty();
+    let mut contexts: Vec<&str> = Vec::new();
+    for c in constructs {
+        if !contexts.contains(&c.context) {
+            contexts.push(c.context);
+        }
+    }
+    let known = coverage::known_codes();
+    for ctx in contexts {
+        let _ = writeln!(out, "### {ctx}\n");
+        let counts = coverage::row_counts(constructs, ctx);
+        let _ = writeln!(out, "{}\n", coverage::filter_toggles(&counts));
+        out.push_str("| Construct | Support | Note |");
+        out.push_str(" Version | Reference |");
+        let cols = 5 + usize::from(written);
+        if written {
+            out.push_str(" Written |");
+        }
+        out.push('\n');
+        out.push_str(&"|---".repeat(cols));
+        out.push_str("|\n");
+        for c in constructs.iter().filter(|c| c.context == ctx) {
+            let _ = write!(
+                out,
+                "| {} | {} | {} |",
+                code_span(c.name),
+                coverage::status(c.support),
+                coverage::link_codes(&escape(c.note), &known)
+            );
+            let (version, reference) = coverage::sources(constructs, items, c);
+            let _ = write!(out, " {} | {} |", escape(&version), escape(&reference));
+            if written {
+                let mark = if writes.contains(&(ctx, c.name)) {
+                    "yes"
+                } else {
+                    ""
+                };
+                let _ = write!(out, " {mark} |");
+            }
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+}
+
+/// The coverage overview: the definitions of the four levels, then one table with a row per
+/// format.
+fn coverage_index() -> Result<String> {
+    let mut out = format!(
+        "---\ntitle: Coverage\n---\n\n{MARKER}\n\nThis page is generated from the construct tables \
+and inventories of the readers. Do not edit it.\n\n"
+    );
+    out.push_str(
+        "Every reader classifies each construct of the published reference of its format. \
+A construct is in one of four levels.\n\n",
+    );
+    let _ = writeln!(out, "{}\n", coverage::level_definitions());
+    out.push_str(
+        "The table has one row per format. The bar splits the constructs of the inventory by level, \
+in the order of the columns.\n\n",
+    );
+    out.push_str(
+        "| Format | Reference edition | Constructs | Supported | Ignored | Warned | Error | Share |\n\
+|---|---|---:|---:|---:|---:|---:|---|\n",
+    );
+    for f in coverage::FORMATS {
+        let r = report(f.table, &f.items()?);
+        let t = &r.total;
+        let _ = writeln!(
+            out,
+            "| [{}](/coverage/{}/) | {} | {} | {} | {} | {} | {} | {} |",
+            f.name,
+            coverage::slug(f),
+            escape(&coverage::edition(f)),
+            t.total(),
+            t.supported,
+            t.ignored,
+            t.warned,
+            t.error,
+            coverage::bar(f.name, t)
+        );
+    }
+    Ok(out)
+}
+
+/// One coverage page per format, as `(file name, text)`.
+fn format_pages() -> Result<Vec<(&'static str, String)>> {
+    coverage::FORMATS
+        .iter()
+        .map(|f| {
+            let text = coverage_page(
+                f.title,
+                f.source,
+                f.table,
+                &f.items()?,
+                f.writes,
+                f.reference,
+            );
+            Ok((f.page, text))
+        })
+        .collect()
+}
+
+/// The diagnostic code reference: one table per crate, from the registries.
+fn codes_page() -> String {
+    let mut out = header("Diagnostic codes", "the CODES tables of the crates");
+    out.push_str(
+        "Every diagnostic has a stable code: two to four capital letters and four digits. \
+The severity of a code is in its explanation. Where a code has more than one severity, the \
+explanation says when each applies.\n\n",
+    );
+    for krate in sc_app::codes::registered() {
+        let _ = writeln!(out, "## `{}`\n\n{}\n", krate.krate, krate.about);
+        out.push_str("| Code | Summary | Explanation |\n|---|---|---|\n");
+        let mut codes: Vec<_> = krate.codes.iter().flat_map(|t| t.iter()).collect();
+        codes.sort_by_key(|c| c.code.as_str());
+        for c in codes {
+            let _ = writeln!(
+                out,
+                "| `{}` | <a id=\"{}\"></a>{} | {} |",
+                c.code.as_str(),
+                c.code.as_str(),
+                escape(c.summary),
+                escape(
+                    &c.explanation
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            );
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The build id that the reference pages use. It has no commit, so generating the pages
+/// does not depend on the environment and sc-cli does not rebuild.
+fn docs_build_id() -> BuildId {
+    BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false)
+}
+
+/// The `sc` command reference: the global options, then every command.
+fn sc_page(sc: &Command) -> String {
+    let mut out = header("Command reference", "sc_cli::args::command");
+    if let Some(about) = sc.get_about() {
+        let _ = writeln!(out, "{about}\n");
+    }
+    out.push_str("Run every command as `sc <command>`.\n\n");
+    render_args(&mut out, sc, "Global options");
+    out.push_str(
+        "The full help of each registry command, with its options, knobs, facts, diagnostics and examples, is on its own page: see [Commands](/reference/commands/). `sc help <command>` prints the same text.\n\n",
+    );
+    // `help` is a command of `sc`, not the one clap adds.
+    for sub in sc.get_subcommands() {
+        render_command(&mut out, sub, "sc", 2);
+    }
+    out
+}
+
+/// The URL of the reference page of command `id`.
+fn command_link(id: &str) -> String {
+    format!("/reference/commands/{}/", command_slug(id))
+}
+
+/// The page name of command `id`: the dots become dashes (`place.legalize` is
+/// `place-legalize`).
+fn command_slug(id: &str) -> String {
+    id.replace('.', "-")
+}
+
+/// The index of the command pages and one page per registry command, rendered by the same code
+/// as `sc help <command>` (`sc_app::help`). The pages are hidden from the sidebar, so the index
+/// is the way in.
+fn command_pages(reg: &Registry) -> Vec<(String, String)> {
+    let fmt = sc_app::help::Format::Markdown { link: command_link };
+    let mut index = header("Commands", "sc_app::help");
+    index.push_str(
+        "Every registry command has a page with its description, options, knobs, facts, diagnostics and examples. `sc help <command>` and `sc <command> --help` print the same text. The options common to all commands are on the [command reference](/reference/sc/); the knobs are on the [knob reference](/reference/knobs/).\n\n",
+    );
+    index.push_str(&sc_app::help::command_list(reg, fmt));
+    let mut pages = vec![("index.md".to_owned(), index)];
+    for c in reg.commands() {
+        let meta = c.meta();
+        let body = sc_app::help::command(reg, meta.id, fmt).unwrap_or_default();
+        let page = format!(
+            "---\ntitle: {}\ndescription: {}\nsidebar:\n  hidden: true\n---\n\n{MARKER}\n\nThis page is generated from the command registry. `sc help {}` prints the same text. Do not edit it.\n\n{}\n\n{body}",
+            meta.id,
+            serde_json::to_string(meta.summary).unwrap_or_default(),
+            meta.id,
+            meta.summary
+        );
+        pages.push((format!("{}.md", command_slug(meta.id)), page));
+    }
+    pages
+}
+
+/// The type and allowed values of a knob.
+fn knob_type(ty: &KnobType) -> String {
+    match ty {
+        KnobType::Bool => "bool".to_owned(),
+        KnobType::Int { .. } => format!("int, {}", ty.range_text().unwrap_or_default()),
+        KnobType::Float { .. } => format!("float, {}", ty.range_text().unwrap_or_default()),
+        KnobType::Choice { values } => format!("one of {}", values.join(", ")),
+        KnobType::Map { values } => format!("table to one of {}", values.join(", ")),
+        KnobType::List => "list of strings".to_owned(),
+    }
+}
+
+/// The serialised (`snake_case`) name of a value, such as `non_semantic`.
+fn serial<T: serde::Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        Ok(other) => other.to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+/// The knob reference: one row per knob.
+fn knobs_page(reg: &Registry) -> String {
+    let mut out = header("Knob reference", "sc_app::Registry");
+    out.push_str(
+        "A knob is a named setting with a type, a default, a class and a stability tier. \
+Class and stability are shown as they are written in `config.lock`. `sc help knob <name>` prints the same facts for one knob.\n\n\
+## Precedence\n\n\
+A knob value comes from the default, then the flow `[knobs]` table, then the `knobs` of a step, \
+then `--set`. A value at a higher level replaces the lower one as a whole. A table knob or a \
+list knob is replaced, never merged. A list knob is an array of strings in the order given: \
+`--set 'name=[\"a\", \"b\"]'`. `run.threads` applies to the whole run, so a step may not set it.\n\n\
+## Knobs\n\n\
+| Name | Type | Default | Class | Stability | Provenance | Read by | Description |\n\
+|---|---|---|---|---|---|---|---|\n",
+    );
+    for k in reg.knobs() {
+        let readers: Vec<String> = reg
+            .commands()
+            .map(sc_api::command::ErasedCommand::meta)
+            .filter(|m| {
+                m.knobs
+                    .iter()
+                    .any(|ns| k.name == *ns || k.name.starts_with(&format!("{ns}.")))
+            })
+            .map(|m| format!("[`{}`]({})", m.id, command_link(m.id)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | `{}` | {} | {} | {} | {} | {} |",
+            k.name,
+            escape(&knob_type(&k.ty)),
+            escape(&serde_json::to_string(&k.default).unwrap_or_default()),
+            serial(&k.class),
+            serial(&k.stability),
+            escape(&k.provenance.to_string()),
+            if readers.is_empty() {
+                "none".to_owned()
+            } else {
+                readers.join(", ")
+            },
+            escape(&one_line(Some(&serde_json::Value::String(k.doc.clone()))))
+        );
+    }
+    let _ = write!(out, "\nKnob schema hash: `{}`\n", reg.schema_hash());
+    out
+}
+
+/// The flow file reference.
+fn flow_page() -> String {
+    let mut out = header("Flow file", "sc_app::flow::FlowFile");
+    out.push_str(
+        "A flow is a TOML file. It has an optional `[knobs]` table and a list of `[[step]]` \
+tables in run order. Each step takes the output of the previous step, or of the step named by \
+`after`. A disabled step is skipped, and its children take its input.\n\n\
+Knob values follow the precedence rule in the knob reference.\n\n",
+    );
+    let schema = schemars::schema_for!(sc_app::flow::FlowFile);
+    render_schema(&mut out, "FlowFile", schema.as_value());
+    out
+}
+
+/// The `config.lock` and `config.local` reference.
+fn config_page() -> String {
+    let mut out = header("Config files", "sc_app::config");
+    out.push_str(
+        "`config.lock` holds what fixes the deterministic outputs of a run: the identity of \
+the tool, the semantic knobs, the step hashes and the digests of the input files. It is the same \
+at any thread count. `config.local` holds the knobs that do not change results, such as the \
+thread count.\n\n\
+Knob values follow the precedence rule in the knob reference.\n\n",
+    );
+    let lock = schemars::schema_for!(sc_app::config::ConfigLock);
+    let local = schemars::schema_for!(sc_app::config::ConfigLocal);
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, schema) in [("ConfigLock", &lock), ("ConfigLocal", &local)] {
+        let root = schema.as_value();
+        render_type(&mut out, name, root);
+        let mut defs: Vec<_> = root
+            .get("$defs")
+            .and_then(|d| d.as_object())
+            .map(|d| d.iter().collect())
+            .unwrap_or_default();
+        defs.sort_by(|a, b| a.0.cmp(b.0));
+        for (n, def) in defs {
+            if seen.insert(n.clone()) {
+                render_type(&mut out, n, def);
+            }
+        }
+    }
+    out
+}
+
+/// The `events.jsonl` reference.
+fn events_page() -> String {
+    let mut out = header("Events", "sc_api::event::Event");
+    out.push_str(
+        "`events.jsonl` has one JSON object per line: a step start, a diagnostic or a step end. \
+It has no wall-clock time, progress or host data. The `kind` field of each line is the tag \
+that names the variant: `step_begin`, `diagnostic` or `step_end`.\n\n\
+## Order\n\n\
+Events are ordered by step index, task key and sequence number. The order does not depend on \
+the thread count.\n\n\
+## Run-start notes\n\n\
+A run can write notes before its first step. They belong to no step, so their `step` is the \
+empty string `\"\"`, and they are the first lines of the file. They are `APP0502` (an input run \
+was given but not read) and `APP0503` (the build has no `parquet` feature). The severity \
+policy (`diag.policy`) applies to them like to any other diagnostic.\n\n",
+    );
+    let schema = schemars::schema_for!(sc_api::event::Event);
+    render_schema(&mut out, "Event", schema.as_value());
+    out
+}
+
+/// The `metrics.parquet` reference: one row per column.
+fn metrics_page() -> String {
+    let mut out = header("Metrics", "sc_app::sink::parquet::METRICS_COLUMNS");
+    out.push_str(
+        "`metrics.parquet` has one row per metric, in the order the steps recorded them. It is \
+a Parquet file with one row group and no compression.\n\n\
+| Column | Type | Nullable |\n|---|---|---|\n",
+    );
+    for (name, ty, nullable) in sc_app::sink::parquet::METRICS_COLUMNS {
+        let _ = writeln!(
+            out,
+            "| `{name}` | `{ty}` | {} |",
+            if *nullable { "yes" } else { "no" }
+        );
+    }
+    out
+}
+
+/// The SARIF mapping reference.
+fn sarif_page() -> String {
+    let mut out = header("SARIF output", "sc_app::sink::sarif::SARIF_MAPPING");
+    out.push_str(
+        "`--sarif` writes the diagnostics of a run as a SARIF log. Each diagnostic field maps \
+to one SARIF field.\n\n| Diagnostic field | SARIF field |\n|---|---|\n",
+    );
+    for (ours, theirs) in sc_app::sink::sarif::SARIF_MAPPING {
+        let _ = writeln!(out, "| {} | `{}` |", escape(ours), theirs);
+    }
+    out
+}
+
+/// The run directory reference.
+fn run_dir_page() -> String {
+    let mut out = header("Run directory", "sc_app::rundir::LAYOUT");
+    out.push_str(
+        "A run writes all its files into one run directory.\n\n| Entry | Purpose |\n|---|---|\n",
+    );
+    for (name, purpose) in sc_app::rundir::LAYOUT {
+        let _ = writeln!(out, "| `{name}` | {} |", escape(purpose));
+    }
+    out.push_str("\nProfiling traces are not written to the run directory.\n");
+    out
+}
+
+/// The `.sclib` page: format prose, header table and the model types.
+fn sclib_page() -> String {
+    let prose = include_str!("../../crates/sc-db/src/library/format.md")
+        .replace("[`model`]", "`model`")
+        .replace("[`mod@format`]", "`format`")
+        .replace("\n# ", "\n## ");
+    let mut out = header(".sclib format", "crates/sc-db/src/library");
+    out.push_str(&prose);
+    out.push_str("\n## Header\n\n| Field | Type | Meaning |\n|---|---|---|\n");
+    for (name, ty, doc) in sc_db::library::format::HEADER_FIELDS {
+        let _ = writeln!(out, "| `{name}` | `{}` | {} |", escape(ty), escape(doc));
+    }
+    let _ = writeln!(
+        out,
+        "\nThe format version is {}.\n",
+        sc_db::library::format::FORMAT_VERSION
+    );
+    let schema = schemars::schema_for!(sc_db::library::Library);
+    render_schema(&mut out, "Library", schema.as_value());
+    out
+}
+
+/// The slang exchange page: format prose and the types of the exchange.
+fn slang_exchange_page() -> String {
+    let prose =
+        include_str!("../../crates/sc-frontend/src/exchange/format.md").replace("\n# ", "\n## ");
+    let mut out = header("Slang exchange", "crates/sc-frontend/src/exchange");
+    out.push_str(&prose);
+    let schema = schemars::schema_for!(sc_frontend::exchange::model::Exchange);
+    render_schema(&mut out, "Exchange", schema.as_value());
+    let limits = schemars::schema_for!(sc_frontend::exchange::bundle::SlangLimits);
+    render_type(&mut out, "SlangLimits", limits.as_value());
+    out
+}
+
+/// The root type `name` of a schema, then its `$defs` in name order.
+fn render_schema(out: &mut String, name: &str, root: &serde_json::Value) {
+    let mut types: Vec<(&String, &serde_json::Value)> = Vec::new();
+    if let Some(defs) = root.get("$defs").and_then(|d| d.as_object()) {
+        types.extend(defs.iter());
+    }
+    types.sort_by(|a, b| a.0.cmp(b.0));
+    render_type(out, name, root);
+    for (n, def) in types {
+        render_type(out, n, def);
+    }
+}
+
+fn render_type(out: &mut String, name: &str, def: &serde_json::Value) {
+    let _ = writeln!(out, "## {name}\n");
+    if let Some(d) = def.get("description").and_then(|d| d.as_str()) {
+        let _ = writeln!(out, "{}\n", d.trim());
+    }
+    if let Some(props) = def.get("properties").and_then(|p| p.as_object()) {
+        field_table(out, props);
+    }
+    let variants = def
+        .get("oneOf")
+        .or_else(|| def.get("anyOf"))
+        .and_then(|v| v.as_array());
+    if let Some(vs) = variants {
+        out.push_str("| Variant | Description |\n|---|---|\n");
+        for v in vs {
+            let _ = writeln!(
+                out,
+                "| `{}` | {} |",
+                variant_label(v),
+                escape(&one_line(v.get("description")))
+            );
+        }
+        out.push('\n');
+        for v in vs {
+            if let Some((tag, kind)) = tag_of(v) {
+                if let Some(props) = v.get("properties").and_then(|p| p.as_object()) {
+                    let mut rest = props.clone();
+                    rest.shift_remove(tag);
+                    if !rest.is_empty() {
+                        let _ = writeln!(out, "Fields of `{name}` with `{tag}` = `{kind}`:\n");
+                        field_table(out, &rest);
+                    }
+                }
+                continue;
+            }
+            let Some((vname, inner)) = tagged(v) else {
+                continue;
+            };
+            if let Some(props) = inner.get("properties").and_then(|p| p.as_object()) {
+                let _ = writeln!(out, "Fields of `{name}::{vname}`:\n");
+                field_table(out, props);
+            }
+        }
+    }
+}
+
+/// The single key and value of a data-carrying enum variant.
+fn tagged(v: &serde_json::Value) -> Option<(&String, &serde_json::Value)> {
+    let props = v.get("properties")?.as_object()?;
+    if props.len() == 1 {
+        props.iter().next()
+    } else {
+        None
+    }
+}
+
+/// The tag of a variant of an internally tagged enum: `kind`, or `k` in the slang exchange.
+fn tag_of(v: &serde_json::Value) -> Option<(&'static str, &str)> {
+    let props = v.get("properties")?;
+    ["kind", "k"]
+        .into_iter()
+        .find_map(|t| Some((t, props.get(t)?.get("const")?.as_str()?)))
+}
+
+/// The tag value of a variant of an internally tagged enum.
+fn kind_tag(v: &serde_json::Value) -> Option<&str> {
+    tag_of(v).map(|(_, k)| k)
+}
+
+/// The variant name, with the payload type for tuple variants.
+fn variant_label(v: &serde_json::Value) -> String {
+    if let Some(k) = kind_tag(v) {
+        return k.to_owned();
+    }
+    if let Some(c) = v.get("const").and_then(|c| c.as_str()) {
+        return c.to_owned();
+    }
+    if let Some(c) = v
+        .get("enum")
+        .and_then(|e| e.get(0))
+        .and_then(|c| c.as_str())
+    {
+        return c.to_owned();
+    }
+    match tagged(v) {
+        Some((n, inner)) if inner.get("properties").is_some() => format!("{n} {{ .. }}"),
+        Some((n, inner)) => format!("{n}({})", escape(&type_name(inner))),
+        None => {
+            let name = type_name(v);
+            if name == "any" {
+                String::new()
+            } else {
+                escape(&name)
+            }
+        }
+    }
+}
+
+fn field_table(out: &mut String, props: &serde_json::Map<String, serde_json::Value>) {
+    out.push_str("| Field | Type | Description |\n|---|---|---|\n");
+    for (field, p) in props {
+        let _ = writeln!(
+            out,
+            "| `{field}` | `{}` | {} |",
+            escape(&type_name(p)),
+            escape(&one_line(p.get("description")))
+        );
+    }
+    out.push('\n');
+}
+
+fn one_line(v: Option<&serde_json::Value>) -> String {
+    v.and_then(|d| d.as_str())
+        .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+/// A short type name for a property schema.
+fn type_name(p: &serde_json::Value) -> String {
+    if let Some(r) = p.get("$ref").and_then(|r| r.as_str()) {
+        return r.rsplit('/').next().unwrap_or(r).to_owned();
+    }
+    if let Some(alts) = p
+        .get("anyOf")
+        .or_else(|| p.get("oneOf"))
+        .and_then(|a| a.as_array())
+    {
+        let names: Vec<String> = alts.iter().map(type_name).collect();
+        if names.len() == 2 && names[1] == "null" {
+            return format!("{}?", names[0]);
+        }
+        return names.join(" | ");
+    }
+    let ty = p.get("type");
+    if let Some(arr) = ty.and_then(|t| t.as_array()) {
+        let names: Vec<&str> = arr.iter().filter_map(|t| t.as_str()).collect();
+        let non_null: Vec<&str> = names.iter().copied().filter(|n| *n != "null").collect();
+        let base = if non_null.len() == 1 && names.len() == 2 {
+            let mut q = p.clone();
+            q["type"] = serde_json::Value::String(non_null[0].to_owned());
+            format!("{}?", type_name(&q))
+        } else {
+            names.join(" | ")
+        };
+        return base;
+    }
+    match ty.and_then(|t| t.as_str()) {
+        Some("array") => {
+            if let Some(items) = p.get("items") {
+                let min = p.get("minItems").and_then(serde_json::Value::as_u64);
+                if min.is_some() && min == p.get("maxItems").and_then(serde_json::Value::as_u64) {
+                    format!("[{}; {}]", type_name(items), min.unwrap_or(0))
+                } else {
+                    format!("[{}]", type_name(items))
+                }
+            } else if let Some(pre) = p.get("prefixItems").and_then(|i| i.as_array()) {
+                format!(
+                    "({})",
+                    pre.iter().map(type_name).collect::<Vec<_>>().join(", ")
+                )
+            } else {
+                "array".to_owned()
+            }
+        }
+        Some("integer") => match p.get("format").and_then(|f| f.as_str()) {
+            Some(f) => f.replace("uint", "u").replace("int", "i"),
+            None => "integer".to_owned(),
+        },
+        Some("number") => match p.get("format").and_then(|f| f.as_str()) {
+            Some("float") => "f32".to_owned(),
+            _ => "f64".to_owned(),
+        },
+        Some(t) => t.to_owned(),
+        None => "any".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{CommandFactory, Parser};
+    use sc_io::coverage::Support;
+
+    use super::*;
+
+    #[derive(Parser)]
+    #[command(about = "Demo tool")]
+    struct Demo {
+        #[command(subcommand)]
+        command: Sub,
+    }
+
+    #[derive(Subcommand)]
+    enum Sub {
+        /// Sync things.
+        Sync {
+            /// Also delete extras.
+            #[arg(long)]
+            prune: bool,
+            /// Where to look.
+            #[arg(short, long)]
+            dir: Option<String>,
+            /// Input file.
+            file: String,
+        },
+        /// Manage a thing.
+        Thing {
+            #[command(subcommand)]
+            action: Inner,
+        },
+    }
+
+    #[derive(Subcommand)]
+    enum Inner {
+        /// Start it.
+        Start,
+    }
+
+    #[test]
+    fn glossary_drops_title_and_adds_front_matter() {
+        let page = glossary_page("# Glossary\n\nIntro.\n\n| A | B |\n|---|---|\n| x | y |\n");
+        assert!(page.starts_with("---\ntitle: Glossary\n---\n"));
+        assert!(page.contains("generated from `GLOSSARY.md`"));
+        assert!(!page.contains("\n# Glossary"));
+        assert!(page.contains("Intro.\n\n| A | B |\n|---|---|\n| x | y |\n"));
+    }
+
+    #[test]
+    fn commands_cover_subcommands_and_arguments() {
+        let page = commands_page(&Demo::command());
+        assert!(page.starts_with("---\ntitle: Repository helpers\n---\n"));
+        assert!(page.contains("Demo tool"));
+        assert!(page.contains("## `cargo xtask sync`"));
+        assert!(page.contains("Sync things"));
+        assert!(page.contains("- `--prune`: Also delete extras"));
+        assert!(page.contains("- `-d, --dir <DIR>`: Where to look"));
+        assert!(page.contains("- `<FILE>`: Input file"));
+        assert!(page.contains("### `cargo xtask thing start`"));
+        assert!(!page.contains("`--help`"));
+    }
+
+    #[test]
+    fn labels_have_swatches() {
+        let page = labels_page("# h\nA-db\tf7e101\tArea: a | b\n").unwrap_or_default();
+        assert!(page.starts_with("---\ntitle: Labels\n---\n"));
+        assert!(page.contains("`A-db`"));
+        assert!(page.contains("background:#f7e101"));
+        assert!(page.contains("Area: a \\| b"));
+        let page = labels_page("A-db\tf7e101\tuses <b>\n").unwrap_or_default();
+        assert!(page.contains("uses &lt;b>"));
+    }
+
+    #[test]
+    fn labels_page_rejects_bad_input() {
+        assert!(labels_page("A-db\tzzz\tx\n").is_err());
+    }
+
+    #[test]
+    fn checkpoint_page_lists_every_section_and_field() {
+        let page = checkpoint_page(&SectionRegistry::core());
+        assert!(page.starts_with("---\ntitle: Checkpoint format\n---\n"));
+        assert!(page.contains("Schema version: 1"));
+        for s in SECTIONS {
+            assert!(page.contains(&format!("`{}`", s.name)), "{}", s.name);
+        }
+        for f in HEADER_FIELDS
+            .iter()
+            .chain(MANIFEST_FIELDS)
+            .chain(SECTION_FIELDS)
+        {
+            assert!(page.contains(&format!("`{}`", f.name)), "{}", f.name);
+        }
+        assert!(page.contains(
+            "A bad chunk gives an error that names the section and the chunk. A bad manifest names the manifest. A wrong magic gives a not-a-checkpoint error. Another schema version gives a version error that names both versions. Any other bad header or padding byte gives a malformed-file error."
+        ));
+        assert!(page.contains("| 1 | `u8` |"));
+        assert!(page.contains("| 6 | `[i32; 2]` |"));
+        assert!(page.contains("| `insts.master` | `[u32; 2]` | 8 |"));
+    }
+
+    #[test]
+    fn checkpoint_page_lists_extension_sections() {
+        let page = checkpoint_page(&sc_app::sections::section_registry());
+        for name in [
+            "word.ops.kind",
+            "word.golden.ops.kind",
+            "bit.nodes.kind",
+            "insts.dp_region",
+        ] {
+            assert!(page.contains(&format!("`{name}`")), "{name}");
+        }
+        // One table per registered extension, after the core sections, with its `about` line.
+        let core = page.find("| `insts.dp_region` |").unwrap();
+        let mut at = core;
+        for (name, about) in [
+            ("bit", "The Bit IR"),
+            ("hier", "The recorded hierarchy"),
+            ("rtl", "The RTL sources"),
+            ("slang.bundle", "request bundle"),
+            ("word", "The Word IR: word-level modules, ops and values."),
+            ("word.golden", "frozen copy"),
+        ] {
+            let head = format!("### Extension `{name}`\n\n");
+            let i = page.find(&head).unwrap_or_else(|| panic!("{head}"));
+            assert!(i > at, "{name} comes after the previous table");
+            assert!(page[i..].contains(about), "{name}: {about}");
+            at = i;
+        }
+        assert_eq!(page.matches("### Extension `").count(), 6);
+    }
+
+    #[test]
+    fn checkpoint_page_renders_a_registered_extension() {
+        use sc_db::ExtensionDef;
+        use sc_db::checkpoint::{CheckpointError, ElemKind, SectionDoc};
+        static DEF: ExtensionDef = ExtensionDef {
+            name: "demo",
+            about: "A demo | extension.",
+            sections: &[SectionDoc {
+                name: "demo.rows",
+                kind: ElemKind::U32,
+                doc: "Rows.",
+            }],
+            load: |_| {
+                Err(CheckpointError::Malformed {
+                    what: "unused".into(),
+                })
+            },
+        };
+        let mut reg = SectionRegistry::core();
+        reg.register(&DEF).unwrap();
+        let page = checkpoint_page(&reg);
+        assert!(page.contains("### Extension `demo`"));
+        assert!(page.contains("A demo \\| extension."));
+        assert!(page.contains("| `demo.rows` | `u32` | 4 | Rows. |"));
+        assert!(!checkpoint_page(&SectionRegistry::core()).contains("### Extension"));
+    }
+
+    #[test]
+    fn coverage_page_lists_constructs() {
+        let table = [
+            Construct {
+                context: "library",
+                name: "cell",
+                support: Support::Supported,
+                note: "a | b",
+            },
+            Construct {
+                context: "library",
+                name: "x",
+                support: Support::Ignored,
+                note: "",
+            },
+            Construct {
+                context: "cell",
+                name: "y",
+                support: Support::Error,
+                note: "",
+            },
+        ];
+        let items = sc_io::coverage::parse_inventory(
+            "cell\tlibrary\t5.7\tp1, Cell\t\ncell\tlibrary\t5.7\tdup\t\n",
+        );
+        assert!(items.is_err());
+        let items = sc_io::coverage::parse_inventory(
+            "cell\tlibrary\t5.7\tp1, Cell\tcontext not in reference\nx\tlibrary\t6.0\tp2, X\t\n",
+        )
+        .unwrap();
+        let page = coverage_page("Demo coverage", "src", &table, &items, &[], "");
+        assert!(page.contains("| `cell` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> | a \\| b | 5.7 | p1, Cell |"));
+        assert!(page.contains("| `x` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |  | 6.0 | p2, X |"));
+        assert!(page.contains("1 entries have a context that the reference does not show"));
+        assert!(page.starts_with("---\ntitle: Demo coverage\n---\n"));
+        assert!(page.contains("| `cell` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> | a \\| b |"));
+        assert!(page.contains("| `x` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |"));
+        assert!(page.contains("| `y` | <span class=\"cov-status cov-error\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> error</span> |"));
+        assert!(page.contains("### By context"));
+        assert!(page.contains("An ignored construct gives one note with a count."));
+        assert!(!page.contains("parser only"));
+        let items =
+            sc_io::coverage::parse_inventory("x\tlibrary\t6.0\tlef.y, x\tparser only\n").unwrap();
+        let page = coverage_page("Demo coverage", "src", &table, &items, &[], "");
+        assert!(page.contains("Entries marked parser only cite the Si2 parser grammar"));
+    }
+
+    #[test]
+    fn codes_page_lists_every_registered_code() {
+        let page = codes_page();
+        assert!(page.starts_with("---\ntitle: Diagnostic codes\n---\n"));
+        for krate in sc_app::codes::registered() {
+            assert!(page.contains(&format!("## `{}`", krate.krate)));
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                assert!(
+                    page.contains(&format!("| `{}` | ", c.code.as_str())),
+                    "{}",
+                    c.code.as_str()
+                );
+            }
+        }
+        // One of each crate family, including the main codes.
+        for code in [
+            "API0001", "KRN0007", "IO0002", "LEF0001", "LIB0009", "SCL0008", "LB0043",
+        ] {
+            assert!(page.contains(&format!("| `{code}` |")), "{code}");
+        }
+        assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn knobs_page_prints_any_range_short() {
+        let reg = Registry::standard(&docs_build_id()).unwrap();
+        let page = knobs_page(&reg);
+        assert!(page.contains("float, any"), "no `any` float knob");
+        assert!(
+            !page.contains("1797693134862315"),
+            "a float bound is printed in full"
+        );
+    }
+
+    #[test]
+    fn codes_page_is_sorted_by_code() {
+        let page = codes_page();
+        for section in page.split("\n## ").skip(1) {
+            let codes: Vec<&str> = section
+                .lines()
+                .filter_map(|l| l.strip_prefix("| `"))
+                .filter_map(|l| l.split('`').next())
+                .collect();
+            let mut sorted = codes.clone();
+            sorted.sort_unstable();
+            assert_eq!(codes, sorted);
+        }
+    }
+
+    #[test]
+    fn slang_exchange_page_lists_kinds() {
+        let page = slang_exchange_page();
+        assert!(page.starts_with("---\ntitle: Slang exchange\n---\n"));
+        // Variants of tagged enums, a plain enum and a field are on the page.
+        for want in [
+            "unsupported",
+            "casez",
+            "nonblocking",
+            "Fields of `Expr` with `k` = `binary`:",
+            "Fields of `Stmt` with `k` = `case`:",
+            "| `msb` |",
+            "| `start` |",
+            "`RTL0111`",
+            "maxInstanceDepth",
+            "## SlangLimits",
+            "`RTL0106`",
+        ] {
+            assert!(page.contains(want), "{want}");
+        }
+        assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn sclib_page_has_fields() {
+        let page = sclib_page();
+        assert!(page.contains("title: .sclib format"));
+        assert!(page.contains("input_hash"));
+        assert!(page.contains("## Master\n"));
+        assert!(page.contains("The footprint class of this cell."));
+        assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn coverage_names_with_bars_and_backticks_are_escaped() {
+        const TABLE: &[Construct] = &[
+            Construct {
+                context: "verification",
+                name: "|->",
+                support: Support::Ignored,
+                note: "",
+            },
+            Construct {
+                context: "directive",
+                name: "`resetall",
+                support: Support::Ignored,
+                note: "",
+            },
+            Construct {
+                context: "directive",
+                name: "plain",
+                support: Support::Ignored,
+                note: "",
+            },
+        ];
+        let page = coverage_page("T", "src", TABLE, &[], &[], "");
+        assert!(page.contains("| `\\|->` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |"), "{page}");
+        assert!(
+            page.contains("| `` `resetall `` | <span class=\"cov-status cov-ignored\""),
+            "{page}"
+        );
+        assert!(page.contains("| `plain` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |"), "{page}");
+    }
+
+    #[test]
+    fn coverage_contexts_follow_table_order() {
+        let table = [
+            Construct {
+                context: "zeta",
+                name: "a",
+                support: Support::Error,
+                note: "",
+            },
+            Construct {
+                context: "alpha",
+                name: "b",
+                support: Support::Supported,
+                note: "",
+            },
+            Construct {
+                context: "zeta",
+                name: "c",
+                support: Support::Ignored,
+                note: "",
+            },
+        ];
+        let page = coverage_page("T", "src", &table, &[], &[], "");
+        let z = page.find("### zeta").unwrap_or(usize::MAX);
+        let a = page.find("### alpha").unwrap_or(0);
+        assert!(z < a);
+        let zeta = &page[z..a];
+        assert!(zeta.contains("| `a` | <span class=\"cov-status cov-error\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> error</span> |"));
+        assert!(zeta.contains("| `c` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> |"));
+        assert!(page[a..].contains("| `b` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |"));
+    }
+
+    fn standard() -> (Registry, BuildId) {
+        let build = docs_build_id();
+        let reg = Registry::standard(&build).unwrap();
+        (reg, build)
+    }
+
+    #[test]
+    fn command_pages_cover_every_command_and_the_index_links_them() {
+        let (reg, _) = standard();
+        let pages = command_pages(&reg);
+        assert_eq!(pages.len(), reg.commands().count() + 1);
+        let index = &pages[0].1;
+        assert!(index.starts_with("---\ntitle: Commands\n---\n"), "{index}");
+        for c in reg.commands() {
+            let id = c.meta().id;
+            let slug = command_slug(id);
+            assert!(
+                index.contains(&format!("[`{id}`](/reference/commands/{slug}/)")),
+                "{id} not in the index"
+            );
+            let page = pages
+                .iter()
+                .find(|(n, _)| *n == format!("{slug}.md"))
+                .unwrap_or_else(|| panic!("no page for {id}"));
+            assert!(page.1.contains(&format!("title: {id}\n")), "{id}");
+            assert!(page.1.contains("sidebar:\n  hidden: true"), "{id}");
+            assert!(page.1.contains(MARKER), "{id}");
+        }
+        let names: std::collections::BTreeSet<&str> =
+            pages.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names.len(), pages.len(), "two pages have one name");
+    }
+
+    #[test]
+    fn command_page_has_sections_codes_as_code_spans_and_example_output() {
+        let (reg, _) = standard();
+        let pages = command_pages(&reg);
+        // A summary with a colon must stay valid front matter.
+        let def = &pages.iter().find(|(n, _)| n == "io-read_def.md").unwrap().1;
+        assert!(def.contains("description: \"Read a DEF file: "), "{def}");
+        let page = &pages
+            .iter()
+            .find(|(n, _)| n == "place-legalize.md")
+            .unwrap()
+            .1;
+        for s in [
+            "## Synopsis",
+            "## Description",
+            "## Options",
+            "## Facts",
+            "## Diagnostics",
+            "## Examples",
+            "## See also",
+        ] {
+            assert!(page.contains(s), "{s}:\n{page}");
+        }
+        // The code link plugin of the site picks up plain code spans.
+        assert!(page.contains("- `PLC0601`: "), "{page}");
+        assert!(
+            page.contains("[`place.check`](/reference/commands/place-check/)"),
+            "{page}"
+        );
+        // The output of the example is the recorded one.
+        assert!(page.contains("\"mean_disp_dbu\""), "{page}");
+        assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn knobs_page_lists_the_commands_that_read_a_knob() {
+        let (reg, _) = standard();
+        let page = knobs_page(&reg);
+        assert!(page.contains("| Read by |"), "{page}");
+        let row = page
+            .lines()
+            .find(|l| l.starts_with("| `place.global.max_iters`"))
+            .unwrap();
+        assert!(
+            row.contains("[`place.global`](/reference/commands/place-global/)"),
+            "{row}"
+        );
+        let seed = page
+            .lines()
+            .find(|l| l.starts_with("| `run.seed`"))
+            .unwrap();
+        assert!(seed.contains("| none |"), "{seed}");
+    }
+
+    #[test]
+    fn sc_page_has_hermetic() {
+        let (reg, build) = standard();
+        let page = sc_page(&sc_cli::args::command(&reg, &build));
+        assert!(page.starts_with("---\ntitle: Command reference\n---\n"));
+        assert!(page.contains("`--hermetic`"));
+        assert!(page.contains("`--color"));
+        assert!(page.contains("`sc db stats`"));
+        assert!(page.contains("`sc run`"));
+        assert!(page.find("`--hermetic`") < page.find("`sc db stats`"));
+        assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn knobs_page_has_run_seed() {
+        let (reg, _) = standard();
+        let page = knobs_page(&reg);
+        assert!(page.starts_with("---\ntitle: Knob reference\n---\n"));
+        let row = |name: &str| {
+            page.lines()
+                .find(|l| l.starts_with(&format!("| `{name}` |")))
+                .unwrap_or_else(|| panic!("no row for {name}"))
+                .to_owned()
+        };
+        let seed = row("run.seed");
+        assert!(
+            seed.contains("semantic") && seed.contains("proposed"),
+            "{seed}"
+        );
+        assert!(!seed.contains("Semantic"));
+        assert!(row("run.threads").contains("non_semantic"));
+        assert!(!page.contains("NonSemantic") && !page.contains("OptOut"));
+        assert!(page.contains(&reg.schema_hash()));
+        assert!(page.contains("`--set`"));
+    }
+
+    #[test]
+    fn codes_page_lists_app_and_db() {
+        let page = codes_page();
+        for code in ["APP0001", "DB0001", "DB0106"] {
+            assert!(page.contains(&format!("| `{code}` |")), "{code}");
+        }
+        assert_eq!(page.matches("title:").count(), 1);
+    }
+
+    #[test]
+    fn flow_page_has_fields() {
+        let page = flow_page();
+        assert!(page.starts_with("---\ntitle: Flow file\n---\n"));
+        for f in ["path", "after", "enabled"] {
+            assert!(page.contains(&format!("`{f}`")), "{f}");
+        }
+    }
+
+    #[test]
+    fn config_page_has_both_files() {
+        let page = config_page();
+        assert!(page.contains("config.lock") && page.contains("config.local"));
+        assert!(page.contains("## ConfigLock") && page.contains("## ConfigLocal"));
+        assert!(!page.contains("| `` |"), "empty variant label");
+        // `inputs` is an open JSON object; its doc says what it holds.
+        let row = page
+            .lines()
+            .find(|l| l.starts_with("| `inputs` |"))
+            .unwrap();
+        assert!(row.contains("`any`") && row.contains("keyed"), "{row}");
+        assert_eq!(page.matches("`any`").count(), 1);
+        assert!(page.contains("`schema`"));
+    }
+
+    #[test]
+    fn events_page_has_kind() {
+        let page = events_page();
+        assert!(
+            page.contains("`kind`") || page.contains("StepStart"),
+            "{page}"
+        );
+        assert!(page.contains("## Event"));
+        assert!(page.contains("step index, task key and sequence number"));
+    }
+
+    #[test]
+    fn metrics_page_has_columns() {
+        let page = metrics_page();
+        for c in ["step", "seq", "iter", "name", "value"] {
+            assert!(page.contains(&format!("| `{c}` |")), "{c}");
+        }
+        assert!(page.contains("| `iter` | `u32` | yes |"));
+        assert!(page.contains("| `value` | `f64` | no |"));
+        assert!(page.contains("| `step` | `string` | no |"));
+    }
+
+    #[test]
+    fn plain_schema_renders_without_kind_rows() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"kind": {"type": "string", "const": "x"}, "a": {"type": "integer"}},
+            "oneOf": [
+                {"type": "string", "enum": ["one"], "description": "First."},
+                {"$ref": "#/$defs/Other"}
+            ]
+        });
+        let mut out = String::new();
+        render_type(&mut out, "T", &schema);
+        assert!(out.contains("| `one` | First. |"));
+        assert!(out.contains("| `Other` |"));
+        assert!(!out.contains("with `kind`"));
+    }
+
+    #[test]
+    fn stale_generated_pages_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = |n: &str, t: &str| std::fs::write(dir.path().join(n), t).unwrap();
+        w("old.md", &format!("x\n{MARKER}\n"));
+        w("keep.md", &format!("{MARKER}\n"));
+        w("mine.md", "hand written\n");
+        remove_stale(dir.path(), &["keep.md"]).unwrap();
+        assert!(!dir.path().join("old.md").exists());
+        assert!(dir.path().join("keep.md").exists());
+        assert!(dir.path().join("mine.md").exists());
+    }
+
+    #[test]
+    fn sarif_page_has_mapping() {
+        let page = sarif_page();
+        assert!(page.contains("| code | `result.ruleId` |"));
+    }
+
+    #[test]
+    fn run_dir_page_has_layout() {
+        let page = run_dir_page();
+        for (name, _) in sc_app::rundir::LAYOUT {
+            assert!(page.contains(&format!("| `{name}` |")), "{name}");
+        }
+        assert!(page.contains("Profiling traces are not written to the run directory."));
+    }
+
+    #[test]
+    fn reference_pages_have_no_em_dash() {
+        let (reg, build) = standard();
+        for page in [
+            sc_page(&sc_cli::args::command(&reg, &build)),
+            knobs_page(&reg),
+            flow_page(),
+            config_page(),
+            events_page(),
+            metrics_page(),
+            sarif_page(),
+            run_dir_page(),
+        ] {
+            assert!(!page.contains('\u{2014}'));
+        }
+    }
+
+    #[test]
+    fn sclib_page_layout_and_types() {
+        let page = sclib_page();
+        let lib = page.find("\n## Library\n").unwrap_or(usize::MAX);
+        let header = page.find("## Header").unwrap_or(usize::MAX);
+        let master = page.find("\n## Master\n").unwrap_or(0);
+        assert!(header < lib && lib < master);
+        assert!(page.contains("| `body_blake3` | `[u8; 32]` |"));
+        assert!(page.contains("The format version is 1."));
+        let m = &page[master..];
+        let name = m.find("| `name` |").unwrap_or(usize::MAX);
+        let arcs = m.find("| `arcs` |").unwrap_or(0);
+        assert!(name < arcs);
+        assert!(
+            page.contains("| `ands` | `[[u32; 2]]` | The two input literals of each and-node. |")
+        );
+        assert!(page.contains("| `bits` | `u64` |"));
+        assert!(page.contains("Fields of `Function::TruthTable`"));
+        assert!(page.contains(
+            "| `Aig(Aig)` | An and-inverter graph, for functions with more than 6 variables. |"
+        ));
+        assert!(page.contains("| `State(u8)` | A state variable of a sequential cell."));
+    }
+
+    #[test]
+    fn format_pages_follow_formats() {
+        let pages = format_pages().unwrap();
+        let names: Vec<&str> = pages.iter().map(|(n, _)| *n).collect();
+        let want: Vec<&str> = coverage::FORMATS.iter().map(|f| f.page).collect();
+        assert_eq!(names, want);
+        check_unique(&pages).unwrap();
+        for ((_, text), f) in pages.iter().zip(coverage::FORMATS) {
+            assert_eq!(f.title, format!("{} coverage", f.name));
+            assert!(text.starts_with(&format!("---\ntitle: {} coverage\n---\n", f.name)));
+        }
+    }
+
+    /// The `flex-grow` values of the segments of the first bar in `html`.
+    fn bar_segments(html: &str) -> Vec<u64> {
+        let start = html.find("<span class=\"cov-bar").expect("a bar");
+        let end = start + html[start..].find("</span></span>").expect("a closed bar");
+        html[start..end]
+            .split("flex-grow:")
+            .skip(1)
+            .map(|t| {
+                t.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_coverage_page_has_a_bar_that_adds_up() {
+        for ((_, text), f) in format_pages().unwrap().iter().zip(coverage::FORMATS) {
+            let total = report(f.table, &f.items().unwrap()).total.total();
+            let numbers = &text[text.find("## Numbers").unwrap()..];
+            assert!(numbers.contains("role=\"img\""), "{}", f.name);
+            assert_eq!(
+                bar_segments(numbers).iter().sum::<u64>(),
+                total as u64,
+                "{}",
+                f.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_has_one_bar_and_no_bar_per_context() {
+        for ((_, text), f) in format_pages().unwrap().iter().zip(coverage::FORMATS) {
+            assert_eq!(text.matches("class=\"cov-bar ").count(), 1, "{}", f.name);
+            assert!(!text.contains("pill"), "{}", f.name);
+            assert!(
+                text.contains("(/coverage/#levels)"),
+                "{} does not link to the definitions",
+                f.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_construct_row_has_exactly_one_status_marker() {
+        for ((_, text), f) in format_pages().unwrap().iter().zip(coverage::FORMATS) {
+            let constructs = &text[text.find("## Constructs").unwrap()..];
+            let rows: Vec<&str> = constructs
+                .lines()
+                .filter(|l| l.starts_with("| `") || l.starts_with("| ``"))
+                .collect();
+            assert_eq!(rows.len(), f.table.len(), "{}", f.name);
+            for row in rows {
+                assert_eq!(row.matches("class=\"cov-status ").count(), 1, "{row}");
+                assert_eq!(row.matches("class=\"cov-mark\"").count(), 1, "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_is_a_marker_and_the_lowercase_word() {
+        for (support, word) in [
+            (Support::Supported, "supported"),
+            (Support::Ignored, "ignored"),
+            (Support::Warned, "warned"),
+            (Support::Error, "error"),
+        ] {
+            let status = coverage::status(support);
+            assert!(
+                status.contains(&format!("cov-status cov-{word}\"")),
+                "{status}"
+            );
+            assert!(
+                status.contains("aria-hidden=\"true\">\u{25a0}</span>"),
+                "{status}"
+            );
+            assert!(
+                status.ends_with(&format!("</span> {word}</span>")),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_overview_defines_the_levels_and_has_one_row_per_format() {
+        let page = coverage_index().unwrap();
+        assert!(page.starts_with("---\ntitle: Coverage\n---\n"));
+        assert!(!page.contains("generated from `"), "{page}");
+        let defs = &page[page.find("<dl id=\"levels\"").unwrap()..page.find("</dl>").unwrap()];
+        assert_eq!(defs.matches("<dt>").count(), 4);
+        assert_eq!(defs.matches("<dd>").count(), 4);
+        assert!(!page.contains("cov-pill") && !page.contains("cov-card"));
+        let rows: Vec<&str> = page.lines().filter(|l| l.starts_with("| [")).collect();
+        assert_eq!(rows.len(), coverage::FORMATS.len());
+        for (row, f) in rows.iter().zip(coverage::FORMATS) {
+            let t = report(f.table, &f.items().unwrap()).total;
+            assert!(
+                row.starts_with(&format!(
+                    "| [{}](/coverage/{}/) |",
+                    f.name,
+                    coverage::slug(f)
+                )),
+                "{row}"
+            );
+            assert!(
+                row.contains(&format!(
+                    "| {} | {} | {} | {} | {} | <span",
+                    t.total(),
+                    t.supported,
+                    t.ignored,
+                    t.warned,
+                    t.error
+                )),
+                "{row}"
+            );
+            assert_eq!(bar_segments(row).iter().sum::<u64>(), t.total() as u64);
+            assert_eq!(row.matches("cov-bar ").count(), 1, "{row}");
+        }
+    }
+
+    #[test]
+    fn the_netlist_reader_is_not_named_like_the_language() {
+        let names: Vec<&str> = coverage::FORMATS.iter().map(|f| f.name).collect();
+        assert!(names.contains(&"Verilog netlist"));
+        assert!(names.contains(&"SystemVerilog"));
+        assert!(!names.contains(&"Verilog"));
+        let pages = format_pages().unwrap();
+        let (_, text) = pages.iter().find(|(n, _)| *n == "verilog.md").unwrap();
+        assert!(text.starts_with("---\ntitle: Verilog netlist coverage\n---\n"));
+    }
+
+    #[test]
+    fn the_filter_is_plain_text_toggles_with_counts() {
+        let c = sc_io::coverage::Counts {
+            supported: 3,
+            ignored: 2,
+            warned: 0,
+            error: 1,
+        };
+        let html = coverage::filter_toggles(&c);
+        assert!(html.contains("<span>Show:</span>"));
+        for (word, n) in [
+            ("all", 6),
+            ("supported", 3),
+            ("ignored", 2),
+            ("warned", 0),
+            ("error", 1),
+        ] {
+            assert!(
+                html.contains(&format!(
+                    "data-filter=\"{word}\" aria-pressed=\"{}\">{word} <span class=\"cov-n\">{n}</span></button>",
+                    word == "all"
+                )),
+                "{word}: {html}"
+            );
+        }
+        assert_eq!(html.matches("<button").count(), 5);
+    }
+
+    #[test]
+    fn codes_in_notes_link_to_the_codes_page() {
+        let known = std::collections::BTreeSet::from(["RTL0302", "LIB0004"]);
+        assert_eq!(
+            coverage::link_codes("see RTL0302, then (LIB0004). XYZ0001 stays", &known),
+            "see <a href=\"/reference/codes/#RTL0302\">RTL0302</a>, then \
+(<a href=\"/reference/codes/#LIB0004\">LIB0004</a>). XYZ0001 stays"
+        );
+        assert_eq!(
+            coverage::link_codes("XRTL0302 RTL03021", &known),
+            "XRTL0302 RTL03021"
+        );
+        // Every code of the codes page has the anchor that the links name.
+        let page = codes_page();
+        for krate in sc_app::codes::registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                let id = c.code.as_str();
+                assert!(page.contains(&format!("<a id=\"{id}\"></a>")), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_page_links_to_the_old_reference_paths() {
+        let mut texts: Vec<(String, String)> = format_pages()
+            .unwrap()
+            .into_iter()
+            .map(|(n, t)| (n.to_owned(), t))
+            .collect();
+        texts.push(("index".into(), coverage_index().unwrap()));
+        texts.push(("codes".into(), codes_page()));
+        let docs = crate::xtask_dir().join("../docs/site/src/content/docs");
+        for dir in ["design", "overview", "contributing"] {
+            let mut todo = vec![docs.join(dir)];
+            while let Some(d) = todo.pop() {
+                for e in std::fs::read_dir(d).unwrap() {
+                    let p = e.unwrap().path();
+                    if p.is_dir() {
+                        todo.push(p);
+                    } else {
+                        texts.push((
+                            p.display().to_string(),
+                            std::fs::read_to_string(&p).unwrap(),
+                        ));
+                    }
+                }
+            }
+        }
+        for (name, text) in &texts {
+            for f in coverage::FORMATS {
+                let slug = f.page.trim_end_matches(".md");
+                assert!(
+                    !text.contains(&format!("reference/{slug}")),
+                    "{name} links to reference/{slug}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aiger_page_lists_the_constructs() {
+        let pages = format_pages().unwrap();
+        let (_, text) = pages.iter().find(|(n, _)| *n == "aiger.md").unwrap();
+        assert!(text.starts_with("---\ntitle: AIGER coverage\n---\n"));
+        assert!(text.contains("| `aag` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |"), "{text}");
+        assert!(text.contains("| `binary AND delta` | <span class=\"cov-status cov-supported\""));
+        assert!(text.contains("| `j` | <span class=\"cov-status cov-supported\""));
+        assert!(text.contains("sc_aiger::CONSTRUCTS"));
+    }
+
+    /// A design page is named by its group path (`design/<group>/<page>`). A file outside the
+    /// docs that names `design/<page>` without the group points at nothing.
+    #[test]
+    fn no_file_names_a_design_page_without_its_group() {
+        let root = crate::xtask_dir().join("..");
+        let mut slugs = Vec::new();
+        // `design/<group>/<page>.<ext>` with the extension the file does not have.
+        let mut wrong_ext = Vec::new();
+        for g in std::fs::read_dir(root.join("docs/site/src/content/docs/design")).unwrap() {
+            let g = g.unwrap().path();
+            if !g.is_dir() {
+                continue;
+            }
+            let group = g.file_name().unwrap().to_string_lossy().into_owned();
+            for p in std::fs::read_dir(&g).unwrap() {
+                let p = p.unwrap().path();
+                let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+                if stem != "index" {
+                    let other = if p.extension().is_some_and(|e| e == "mdx") {
+                        "md"
+                    } else {
+                        "mdx"
+                    };
+                    wrong_ext.push(format!("design/{group}/{stem}.{other}"));
+                    slugs.push(stem);
+                }
+            }
+        }
+        assert!(slugs.len() > 30);
+        let mut todo = vec![
+            root.join("crates"),
+            root.join("xtask"),
+            root.join("xtask-stack"),
+            root.join("bench"),
+            root.join("AGENTS.md"),
+        ];
+        while let Some(p) = todo.pop() {
+            if p.is_dir() {
+                if p.file_name()
+                    .is_some_and(|n| n == "target" || n == "testdata")
+                {
+                    continue;
+                }
+                for e in std::fs::read_dir(&p).unwrap() {
+                    todo.push(e.unwrap().path());
+                }
+                continue;
+            }
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !matches!(ext, "rs" | "md" | "toml") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            for bad in &wrong_ext {
+                assert!(
+                    !text.contains(&format!("{bad}`")) && !text.contains(&format!("{bad} ")),
+                    "{} names `{bad}`, which does not exist (wrong extension)",
+                    p.display()
+                );
+            }
+            for s in &slugs {
+                for tail in [".md", ".mdx", "/", "`", "\"", " "] {
+                    let bad = format!("design/{s}{tail}");
+                    assert!(
+                        !text.contains(&bad),
+                        "{} names `{bad}` without the group of the page",
+                        p.display()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_page_names_are_refused() {
+        let page = |n| (n, String::new());
+        assert!(check_unique(&[page("a.md"), page("b.md")]).is_ok());
+        assert!(check_unique(&[page("a.md"), page("b.md"), page("a.md")]).is_err());
+    }
+
+    #[test]
+    fn the_sdc_page_cites_the_application_note_by_page() {
+        let pages = format_pages().unwrap();
+        let (_, text) = pages.iter().find(|(n, _)| *n == "sdc.md").unwrap();
+        assert!(text.starts_with("---\ntitle: SDC coverage\n---\n"));
+        assert!(text.contains("Reference: SDC 2.2 application note (June 2024)."));
+        assert!(!text.contains("Not checked against a reference"));
+        assert!(text.contains("| Construct | Support | Note | Version | Reference |"));
+        assert!(
+            text.contains(
+                "| `list` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> | run by the evaluator, not stored | 2.2 | p15 Table 3, General-Purpose Commands |"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("SDC 2.1"));
+    }
+
+    #[test]
+    fn the_pages_of_liberty_and_verilog_name_the_edition_they_cite() {
+        let pages = format_pages().unwrap();
+        let page = |n: &str| &pages.iter().find(|(f, _)| *f == n).unwrap().1;
+        let lib = page("liberty.md");
+        assert!(
+            lib.contains("Reference: Liberty User Guides and Reference Manual Suite R-2020.09.")
+        );
+        assert!(lib.contains("| `altitude_unit` | <span class=\"cov-status cov-ignored\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> ignored</span> | soft error rate data lost | 2020.09 | RM p21, altitude_unit Simple Attribute |"));
+        assert!(!lib.contains("2017.06"));
+        let vlg = page("verilog.md");
+        assert!(vlg.contains("Reference: IEEE Std 1800-2023."));
+        assert!(vlg.contains(
+            "| `module` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |  | 1800-2023 | cl. 23.2 p728, Module definitions |"
+        ));
+        assert!(!vlg.contains("Not checked against a reference"));
+    }
+}

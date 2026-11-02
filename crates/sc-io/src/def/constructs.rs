@@ -9,7 +9,7 @@
 //! `FILLS`, ...) document what is inside them.
 //!
 //! The inventory in `data/def-inventory.tsv` lists the constructs of the references with their
-//! version and page; `tests/keywords.rs` checks it against this table both ways.
+//! version and page; `tests/it/keywords.rs` checks it against this table both ways.
 //!
 //! [`introduced`] gives, for the constructs that one version adds or removes, the versions
 //! between which a file may use them. The reader warns (`DEF0008`) about a construct outside

@@ -10,78 +10,14 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use clap::CommandFactory;
 
 use crate::affected::{self, Selection};
 use crate::{
-    Cli, cache, cmd, conflict, coverage, docs, examples, help_examples, layers, lints, trailers,
-    workspace_root,
+    cache, cmd, conflict, examples, layers, lints, stack, testcache, trailers, workspace_root,
 };
 
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
-
-/// Exercise the pure API and patched runtime without workspace feature unification.
-fn isolated_tests(root: &std::path::Path) -> Result<()> {
-    for features in [&[][..], &["--features", "command_line"][..]] {
-        let mut args = vec![
-            "nextest",
-            "run",
-            "-p",
-            "sc-api",
-            "--no-default-features",
-            "--locked",
-        ];
-        args.extend_from_slice(features);
-        cmd::run_with(
-            "cargo",
-            &args,
-            None,
-            &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
-        )?;
-    }
-    rayon_runtime_tests(root)
-}
-
-/// Test the excluded dependency's actual constructor in an isolated process.
-fn rayon_runtime_tests(root: &std::path::Path) -> Result<()> {
-    let target = root.join("target");
-    cmd::run_with(
-        "cargo",
-        &[
-            "nextest",
-            "run",
-            "--manifest-path",
-            "third-party/rayon-core/Cargo.toml",
-            "--target-dir",
-            target
-                .to_str()
-                .context("workspace target path is not UTF-8")?,
-            "--lib",
-            "--locked",
-            "--test-threads",
-            "1",
-            "sleep::allocation_tests::sleep_condvars_are_initialized_before_dispatch",
-        ],
-        None,
-        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
-    )
-}
-
-/// Check both locked graphs built by CI against the shared dependency policy.
-fn dependency_policy() -> Result<()> {
-    cmd::run("cargo", &["deny", "--locked", "check"])?;
-    cmd::run(
-        "cargo",
-        &[
-            "deny",
-            "--manifest-path",
-            "third-party/rayon-core/Cargo.toml",
-            "--locked",
-            "check",
-        ],
-    )
-}
 
 /// What `cargo xtask ci` checks.
 pub enum Mode {
@@ -177,18 +113,22 @@ fn report(sel: Selection) -> Selection {
     sel
 }
 
-pub fn run(mode: &Mode) -> Result<()> {
+pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
     let sel = selection(&root, mode)?;
     let scope = Scope::of(&sel);
     cmd::run("taplo", &["fmt", "--check"])?;
     cmd::run("cargo", &["fmt", "--all", "--check"])?;
-    cargo_checks(&sel, &scope)?;
+    cargo_checks(&root, &sel, &scope, test_cache)?;
     dependency_policy()?;
     isolated_tests(&root)?;
     layers::check(&root)?;
-    coverage::run()?;
+    if sel.is_full() || sel.crates.contains("xtask-stack") {
+        stack::run("coverage", &[])?;
+    } else {
+        skip("parser coverage", "xtask-stack is not affected");
+    }
     lints::check(&root)?;
     repo_text_checks(&root)?;
     if sel.guide {
@@ -200,12 +140,12 @@ pub fn run(mode: &Mode) -> Result<()> {
         );
     }
     if sel.help {
-        help_examples::run(&root, false)?;
+        stack::run("help-examples", &[])?;
     } else {
         skip("help examples", "the sc-cli closure is not affected");
     }
     if sel.docs {
-        docs::run(&root, docs::Action::Build, &Cli::command())?;
+        stack::run("docs", &["build"])?;
     } else {
         skip("docs build", "no change in docs/ or the sc-cli closure");
     }
@@ -213,7 +153,7 @@ pub fn run(mode: &Mode) -> Result<()> {
 }
 
 /// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
-fn cargo_checks(sel: &Selection, scope: &Scope) -> Result<()> {
+fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
     let has = |c: &str| sel.crates.contains(c);
     let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED)];
     if scope.is_empty() {
@@ -267,7 +207,7 @@ fn cargo_checks(sel: &Selection, scope: &Scope) -> Result<()> {
         }
     }
     if has("sc-cli") {
-        sc_cli_without_tui()?;
+        sc_cli_without_tui(root, cache)?;
     } else {
         skip("sc-cli without default features", "sc-cli is not affected");
     }
@@ -281,34 +221,18 @@ fn cargo_checks(sel: &Selection, scope: &Scope) -> Result<()> {
     }
     cmd::run("cargo-machete", &[])?;
     if !scope.is_empty() {
-        cargo_scoped(
-            &["nextest", "run"],
-            scope,
-            &["--locked", "--no-tests=pass"],
-            &seed,
-        )?;
+        testcache::nextest(root, &scope.args(), &[], &seed, cache)?;
     }
     if has("sc-app") {
-        cmd::run_with(
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "-p",
-                "sc-app",
-                "--no-default-features",
-                "--locked",
-            ],
-            None,
-            &seed,
-        )?;
+        let scope = ["-p".to_owned(), "sc-app".to_owned()];
+        testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
     }
     Ok(())
 }
 
 /// The terminal UI is the default feature `tui` of sc-cli; without it `sc run FLOW` still
 /// builds and prints plain lines. The scoped runs cover the default.
-fn sc_cli_without_tui() -> Result<()> {
+fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
     cmd::run(
         "cargo",
         &[
@@ -323,18 +247,65 @@ fn sc_cli_without_tui() -> Result<()> {
             "warnings",
         ],
     )?;
+    let scope = ["-p".to_owned(), "sc-cli".to_owned()];
+    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED)];
+    testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)
+}
+
+fn isolated_tests(root: &std::path::Path) -> Result<()> {
+    for features in [&[][..], &["--features", "command_line"][..]] {
+        let mut args = vec![
+            "nextest",
+            "run",
+            "-p",
+            "sc-api",
+            "--no-default-features",
+            "--locked",
+        ];
+        args.extend_from_slice(features);
+        cmd::run_with(
+            "cargo",
+            &args,
+            None,
+            &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
+        )?;
+    }
+    rayon_runtime_tests(root)
+}
+fn rayon_runtime_tests(root: &std::path::Path) -> Result<()> {
+    let target = root.join("target");
     cmd::run_with(
         "cargo",
         &[
             "nextest",
             "run",
-            "-p",
-            "sc-cli",
-            "--no-default-features",
+            "--manifest-path",
+            "third-party/rayon-core/Cargo.toml",
+            "--target-dir",
+            target
+                .to_str()
+                .context("workspace target path is not UTF-8")?,
+            "--lib",
             "--locked",
+            "--test-threads",
+            "1",
+            "sleep::allocation_tests::sleep_condvars_are_initialized_before_dispatch",
         ],
         None,
         &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
+    )
+}
+fn dependency_policy() -> Result<()> {
+    cmd::run("cargo", &["deny", "--locked", "check"])?;
+    cmd::run(
+        "cargo",
+        &[
+            "deny",
+            "--manifest-path",
+            "third-party/rayon-core/Cargo.toml",
+            "--locked",
+            "check",
+        ],
     )
 }
 
@@ -344,7 +315,7 @@ mod tests {
 
     /// The mutation controls of `sc-equiv-model` run in the nextest step: the crate names
     /// itself as a dev-dependency with the feature, so its test builds have it on, and
-    /// `tests/mutations.rs` does not compile without it. The full run covers the whole
+    /// `tests/it/mutations.rs` does not compile without it. The full run covers the whole
     /// workspace, an affected run every selected crate.
     #[test]
     fn ci_runs_mutation_controls() {

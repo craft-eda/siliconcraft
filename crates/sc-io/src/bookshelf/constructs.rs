@@ -7,7 +7,7 @@
 //! kind. Keywords are matched without regard to case, as the Limbo scanner does.
 //!
 //! The inventory in `data/bookshelf-inventory.tsv` lists the constructs of the Limbo grammar;
-//! `tests/keywords.rs` checks it against this table both ways.
+//! `tests/it/keywords.rs` checks it against this table both ways.
 
 use crate::coverage::{Construct, construct_table};
 

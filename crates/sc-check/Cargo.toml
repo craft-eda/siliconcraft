@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "sc-check"
 version = "0.0.0"
 edition.workspace = true
@@ -19,3 +20,12 @@ tracing = "0.1.44"
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-bit = { path = "../sc-bit", features = ["testing"] }
 sc-core = { path = "../sc-core" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# Own process: counting global allocator.
+[[test]]
+name = "scale"
+path = "tests/scale.rs"

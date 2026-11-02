@@ -1,0 +1,315 @@
+//! Repository helpers: `cargo xtask <command>`. This package is the driver. It depends on no
+//! `sc-*` crate, so it builds in seconds. The commands that need the platform crates are in the
+//! package `xtask-stack`; the driver forwards them to it (`xtask/src/stack.rs`).
+
+mod affected;
+mod cache;
+mod ci;
+#[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
+pub mod cmd;
+mod conflict;
+#[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
+pub mod examples;
+#[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
+pub mod labels;
+mod layers;
+mod lints;
+mod runner;
+mod stack;
+mod testcache;
+mod trailers;
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use clap::{Args, CommandFactory, Parser, Subcommand};
+
+/// The arguments of a command that runs in `xtask-stack`: all of them, unread.
+#[derive(Args)]
+pub struct Forward {
+    /// Passed on to the command in `xtask-stack`.
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "ARGS"
+    )]
+    pub args: Vec<OsString>,
+}
+
+/// The driver's command line. The variants with a [`Forward`] only list the commands of
+/// `xtask-stack` (name and one-line description, which `xtask-stack` tests for equality) and hand
+/// the arguments on, including `--help`.
+#[derive(Parser)]
+#[command(about = "SiliconCraft repository helpers")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// The commands. The order is the order of the generated command page.
+#[derive(Subcommand)]
+pub enum Command {
+    /// Render the supplied brand artwork without changing its colours or proportions.
+    #[command(disable_help_flag = true)]
+    Brand(Forward),
+    /// Run the CI checks: format, lint, test, licences, layering, docs build. By default only
+    /// the crates a change touches and their dependents (`--affected`).
+    Ci {
+        /// Select by the changed files (the default).
+        #[arg(long, conflicts_with = "full")]
+        affected: bool,
+        /// Run every check on the whole workspace, the native workstation included.
+        #[arg(long)]
+        full: bool,
+        /// The base of the change: the merge base with this ref (default `origin/main`).
+        #[arg(long, conflicts_with = "full")]
+        base: Option<String>,
+        /// Run every test binary, also the ones whose content already passed.
+        #[arg(long)]
+        no_test_cache: bool,
+    },
+    /// Print the parser coverage per format. Fails if an inventory entry has no construct row
+    /// or a construct row has no inventory entry.
+    #[command(disable_help_flag = true)]
+    Coverage(Forward),
+    /// Capture the native workstation with fresh fixture state.
+    #[command(disable_help_flag = true)]
+    UiReview(Forward),
+    /// Check crate dependencies against the layer table in `xtask/layers.toml`.
+    Layers,
+    /// Sync GitHub labels with `.github/labels.tsv`.
+    Labels {
+        /// Also delete labels that are not in the file.
+        #[arg(long)]
+        prune: bool,
+    },
+    /// Commands of the equivalence check that need the pinned tools.
+    #[command(disable_help_flag = true)]
+    Equiv(Forward),
+    /// Checks of the RTL frontend that need local files.
+    #[command(disable_help_flag = true)]
+    Frontend(Forward),
+    /// Fuzz a reader with cargo-fuzz (optional; not part of CI).
+    #[command(disable_help_flag = true)]
+    Fuzz(Forward),
+    /// Manage the self-hosted CI runner on this machine.
+    Runner {
+        #[command(subcommand)]
+        action: runner::Action,
+    },
+    /// Generate, build or serve the documentation site in `docs/site`.
+    #[command(disable_help_flag = true)]
+    Docs(Forward),
+    /// Run the examples of the guide pages and compare their output with the page. Needs
+    /// `SC_SKY130_HD` (run inside `nix develop`).
+    Examples {
+        /// Write the output blocks instead of failing on a difference.
+        #[arg(long)]
+        bless: bool,
+        /// Run only this guide page (its file stem) and the pages it requires.
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// Run the examples of the command help and compare their output with the recorded output
+    /// (`crates/sc-app/help/examples.json`). Needs `SC_SKY130_HD` (run inside `nix develop`).
+    #[command(disable_help_flag = true)]
+    HelpExamples(Forward),
+    /// Compare a reader with the reference parser of its format.
+    #[command(disable_help_flag = true)]
+    Oracle(Forward),
+    /// Print masters, pin-list sharing and the exact scale of the ISPD 2005 benchmarks.
+    /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`).
+    #[command(disable_help_flag = true)]
+    Ispd2005Stats(Forward),
+    /// Run a benchmark suite: check the inputs and the pinned reference table, optionally load them.
+    #[command(disable_help_flag = true)]
+    Bench(Forward),
+    /// Measure the in-process SAT conflict budget on the generated query set.
+    #[command(disable_help_flag = true)]
+    SatBudget(Forward),
+    /// Abstract black-box SRAM views: fit the model, generate LEF and Liberty, run the demo.
+    #[command(disable_help_flag = true)]
+    Sram(Forward),
+    /// Show build-cache statistics.
+    Cache {
+        /// Delete the cargo target directory. sccache refills it quickly.
+        #[arg(long, conflicts_with = "gcroots")]
+        clean_target: bool,
+        /// Build the fetched libraries with out-links under
+        /// `~/.cache/siliconcraft/gcroots`, so nix garbage collection keeps them.
+        #[arg(long)]
+        gcroots: bool,
+        /// With `--gcroots`, also root the ISPD 2005 benchmarks, the contest scripts and Limbo,
+        /// which only `nix develop .#bench` needs. CI does not use it.
+        #[arg(long, requires = "gcroots")]
+        bench: bool,
+        /// With `--gcroots`, also root the pinned workers (slang) and the RTL corpus, which
+        /// only `nix develop .#synth` needs. CI does not use it.
+        #[arg(long, requires = "gcroots")]
+        synth: bool,
+        /// With `--gcroots`, also root `OpenSTA`, `OpenROAD`, Yosys, kepler-formal, the RTL of the
+        /// pinned gate-level designs (`.#ibex-src`, `.#common-cells-src`) and the PULP suite
+        /// (`.#pulp-bench`), which only `nix develop .#ref` needs. CI does not use it.
+        #[arg(long = "ref", requires = "gcroots")]
+        reference: bool,
+    },
+}
+
+/// Runs the command line of the driver.
+///
+/// # Errors
+/// The error of the command.
+pub fn run(cli: Cli) -> Result<()> {
+    check_workspace()?;
+    if matches!(cli.command, Command::Ci { .. }) {
+        println!("workspace root: {}", workspace_root().display());
+    }
+    match cli.command {
+        Command::Brand(f) => stack::forward("brand", &f.args),
+        Command::Ci {
+            full,
+            base,
+            no_test_cache,
+            ..
+        } => ci::run(
+            &if full {
+                ci::Mode::Full
+            } else {
+                ci::Mode::Affected { base }
+            },
+            !no_test_cache,
+        ),
+        Command::UiReview(f) => stack::forward("ui-review", &f.args),
+        Command::Layers => layers::check(&workspace_root()),
+        Command::Labels { prune } => labels::sync(&workspace_root(), prune),
+        Command::Runner { action } => runner::run(&action),
+        Command::Examples { bless, only } => {
+            examples::run(&workspace_root(), bless, only.as_deref())
+        }
+        Command::Cache {
+            clean_target,
+            gcroots,
+            bench,
+            synth,
+            reference,
+        } => {
+            if gcroots {
+                return cache::gcroots(bench, synth, reference);
+            }
+            if clean_target {
+                cache::clean_target(&workspace_root())?;
+            }
+            cache::stats()
+        }
+        Command::Coverage(f) => stack::forward("coverage", &f.args),
+        Command::Equiv(f) => stack::forward("equiv", &f.args),
+        Command::Frontend(f) => stack::forward("frontend", &f.args),
+        Command::Fuzz(f) => stack::forward("fuzz", &f.args),
+        Command::Docs(f) => stack::forward("docs", &f.args),
+        Command::HelpExamples(f) => stack::forward("help-examples", &f.args),
+        Command::Oracle(f) => stack::forward("oracle", &f.args),
+        Command::Ispd2005Stats(f) => stack::forward("ispd2005-stats", &f.args),
+        Command::Bench(f) => stack::forward("bench", &f.args),
+        Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
+        Command::Sram(f) => stack::forward("sram", &f.args),
+    }
+}
+
+/// The names of the commands that run in `xtask-stack`.
+#[must_use]
+pub fn forwarded() -> Vec<String> {
+    Cli::command()
+        .get_subcommands()
+        .filter(|s| s.get_arguments().any(|a| a.get_id() == "args"))
+        .map(|s| s.get_name().to_owned())
+        .collect()
+}
+
+/// The workspace root, found at run time: the nearest folder at or above the current directory
+/// whose `Cargo.toml` has a `[workspace]` table. A build in one worktree, reused through a
+/// compiler cache in another, must not run against the first one's folder, so nothing here is
+/// compiled in. If the current directory is outside a workspace, the folder `cargo run` names at
+/// run time in `CARGO_MANIFEST_DIR` is searched the same way.
+/// Both binaries call [`check_workspace`] first, so the `.` fallback of this function is never
+/// used by a command.
+#[must_use]
+pub fn workspace_root() -> PathBuf {
+    find_workspace().unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn find_workspace() -> Option<PathBuf> {
+    let from_cwd = std::env::current_dir().ok().and_then(|d| find_root(&d));
+    from_cwd.or_else(|| {
+        let manifest = std::env::var_os("CARGO_MANIFEST_DIR")?;
+        find_root(Path::new(&manifest))
+    })
+}
+
+/// Fails with a clear message outside the workspace.
+///
+/// # Errors
+/// No workspace is found.
+pub fn check_workspace() -> Result<()> {
+    find_workspace()
+        .map(|_| ())
+        .ok_or_else(|| anyhow::anyhow!("no workspace found: run inside the siliconcraft workspace"))
+}
+
+/// The nearest folder at or above `dir` whose `Cargo.toml` has a `[workspace]` table.
+fn find_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|d| {
+            std::fs::read_to_string(d.join("Cargo.toml"))
+                .is_ok_and(|t| t.lines().any(|l| l.trim_end() == "[workspace]"))
+        })
+        .map(Path::to_path_buf)
+}
+
+/// The folder of this package, below the run-time workspace root (tests).
+#[cfg(test)]
+fn xtask_dir() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| workspace_root().join("xtask"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_modes_conflict() {
+        assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots", "--clean-target"]).is_err());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots"]).is_ok());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots", "--bench"]).is_ok());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--bench"]).is_err());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--gcroots", "--synth"]).is_ok());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--synth"]).is_err());
+        assert!(Cli::try_parse_from(["xtask", "cache", "--clean-target"]).is_ok());
+    }
+
+    #[test]
+    fn forwarded_commands_keep_their_arguments_and_help() {
+        for line in [
+            ["xtask", "bench", "--help"],
+            ["xtask", "sram", "fit"],
+            ["xtask", "docs", "--x"],
+        ] {
+            assert!(Cli::try_parse_from(line).is_ok(), "{line:?}");
+        }
+        assert_eq!(forwarded().len(), 13, "{:?}", forwarded());
+    }
+
+    #[test]
+    fn root_is_the_directory_the_command_started_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("a/b");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        assert_eq!(find_root(&inner).as_deref(), Some(dir.path()));
+        assert_eq!(find_root(dir.path()).as_deref(), Some(dir.path()));
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(workspace_root(), find_root(&here).unwrap());
+        assert!(workspace_root().join("xtask/layers.toml").is_file());
+    }
+}

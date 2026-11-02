@@ -8,37 +8,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# The driver depends on no sc-* crate: it must build in seconds. Commands that need the
+# platform crates are in `xtask-stack`.
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
-icns = { version = "=0.5.0", default-features = false, features = ["pngio"] }
-nix = { version = "0.31.3", default-features = false, features = ["process", "resource", "signal"] }
-parquet = { version = "60.0.0", default-features = false }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-pulldown-cmark = { version = "0.13.4", default-features = false }
-resvg = { version = "=0.45.1", default-features = false }
-sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
-sc-api = { path = "../crates/sc-api" }
-sc-app = { path = "../crates/sc-app" }
-sc-aiger = { path = "../crates/sc-aiger" }
-sc-bit = { path = "../crates/sc-bit" }
-sc-cli = { path = "../crates/sc-cli" }
-sc-core = { path = "../crates/sc-core" }
-sc-db = { path = "../crates/sc-db" }
-sc-equiv-net = { path = "../crates/sc-equiv-net" }
-sc-equiv-rtl = { path = "../crates/sc-equiv-rtl" }
-sc-equiv-search = { path = "../crates/sc-equiv-search" }
-sc-frontend = { path = "../crates/sc-frontend" }
-sc-io = { path = "../crates/sc-io" }
-sc-kernel = { path = "../crates/sc-kernel" }
-sc-libbuild = { path = "../crates/sc-libbuild" }
-sc-sat = { path = "../crates/sc-sat" }
-sc-steiner = { path = "../crates/sc-steiner" }
-sc-timing = { path = "../crates/sc-timing" }
-sc-word = { path = "../crates/sc-word", features = ["testing"] }
-sc-worker = { path = "../crates/sc-worker" }
-sc-view = { path = "../crates/sc-view" }
-schemars = { version = "1.2.3", features = ["preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.11.0"

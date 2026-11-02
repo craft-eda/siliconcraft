@@ -18,6 +18,7 @@ const EXTRA: [(&str, &str); 3] = [
 const CRATES: [&str; 2] = ["sc-mmap", "sc-alloc-probe"];
 
 pub fn check(root: &Path) -> Result<()> {
+    test_targets(root)?;
     let workspace = read(&root.join("Cargo.toml"))?;
     let workspace_lints = workspace
         .get("workspace")
@@ -42,6 +43,73 @@ pub fn check(root: &Path) -> Result<()> {
     }
     eprintln!("lints: ok");
     Ok(())
+}
+
+/// A crate with `autotests = false` must name every integration test source in a `[[test]]`
+/// entry: each `tests/*.rs` and each `tests/<dir>/main.rs`. A file that no entry names is never
+/// built, so its tests would silently not run.
+pub fn test_targets(root: &Path) -> Result<()> {
+    let mut missing = Vec::new();
+    let mut dirs = vec![root.join("xtask"), root.join("xtask-stack")];
+    if let Ok(rd) = std::fs::read_dir(root.join("crates")) {
+        dirs.extend(rd.filter_map(Result::ok).map(|e| e.path()));
+    }
+    dirs.sort();
+    for dir in dirs {
+        missing.extend(unnamed_tests(&dir)?);
+    }
+    for m in &missing {
+        eprintln!("tests: {m} is not named by a [[test]] entry (autotests = false)");
+    }
+    if !missing.is_empty() {
+        bail!("{} test file(s) without a [[test]] entry", missing.len());
+    }
+    eprintln!("tests: ok");
+    Ok(())
+}
+
+/// The test sources of the package in `dir` that no `[[test]]` path names; empty when the
+/// package keeps `autotests` on or has no manifest.
+fn unnamed_tests(dir: &Path) -> Result<Vec<String>> {
+    let manifest = dir.join("Cargo.toml");
+    if !manifest.is_file() {
+        return Ok(Vec::new());
+    }
+    let table = read(&manifest)?;
+    let off = table
+        .get("package")
+        .and_then(|p| p.get("autotests"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    if !off {
+        return Ok(Vec::new());
+    }
+    let named: Vec<std::path::PathBuf> = table
+        .get("test")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("path").and_then(Value::as_str))
+        .map(|p| dir.join(p))
+        .collect();
+    let mut sources = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir.join("tests")) else {
+        return Ok(Vec::new());
+    };
+    for entry in rd {
+        let path = entry?.path();
+        if path.is_file() && path.extension().is_some_and(|e| e == "rs") {
+            sources.push(path);
+        } else if path.join("main.rs").is_file() {
+            sources.push(path.join("main.rs"));
+        }
+    }
+    sources.sort();
+    Ok(sources
+        .into_iter()
+        .filter(|s| !named.contains(s))
+        .map(|s| s.display().to_string())
+        .collect())
 }
 
 fn read(path: &Path) -> Result<Table> {
@@ -94,6 +162,8 @@ fn drift(crate_name: &str, workspace: &Table, krate: &Table) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     fn parse(s: &str) -> Table {
@@ -170,5 +240,48 @@ mod tests {
     fn real_tables_match() {
         let root = crate::xtask_dir().join("..");
         check(&root).unwrap();
+    }
+
+    fn package(autotests: bool, tests: &[&str], files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = String::from("[package]\nname = \"x\"\n");
+        if autotests {
+            m.push_str("autotests = false\n");
+        }
+        for t in tests {
+            let _ = writeln!(m, "[[test]]\nname = \"t\"\npath = \"{t}\"");
+        }
+        std::fs::write(dir.path().join("Cargo.toml"), m).unwrap();
+        for f in files {
+            let p = dir.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn unnamed_test_sources_are_reported_with_their_path() {
+        let d = package(
+            true,
+            &["tests/it/main.rs"],
+            &[
+                "tests/it/main.rs",
+                "tests/it/a.rs",
+                "tests/stray.rs",
+                "tests/other/main.rs",
+            ],
+        );
+        let got = unnamed_tests(d.path()).unwrap();
+        let p = |f: &str| d.path().join(f).display().to_string();
+        assert_eq!(got, [p("tests/other/main.rs"), p("tests/stray.rs")]);
+    }
+
+    #[test]
+    fn named_sources_and_automatic_tests_pass() {
+        let d = package(true, &["tests/a.rs"], &["tests/a.rs"]);
+        assert_eq!(unnamed_tests(d.path()).unwrap(), Vec::<String>::new());
+        let d = package(false, &[], &["tests/a.rs"]);
+        assert_eq!(unnamed_tests(d.path()).unwrap(), Vec::<String>::new());
     }
 }

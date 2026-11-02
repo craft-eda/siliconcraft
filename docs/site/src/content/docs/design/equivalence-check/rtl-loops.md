@@ -53,4 +53,4 @@ For `n` iterations of a body that writes variables of `W` bits:
 
 ## Tests
 
-`crates/sc-equiv-rtl/tests/map_loop.rs` maps the recorded `tests/ast/loop_*.json` (from `tests/rtl/loop_*.sv`) and evaluates the model on test vectors. The negative control `off_by_one_bound_differs` shows that a loop with one iteration less gives a different output.
+`crates/sc-equiv-rtl/tests/it/map_loop.rs` maps the recorded `tests/ast/loop_*.json` (from `tests/rtl/loop_*.sv`) and evaluates the model on test vectors. The negative control `off_by_one_bound_differs` shows that a loop with one iteration less gives a different output.

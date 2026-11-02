@@ -148,7 +148,7 @@ The FIFO has no net of 300 um or more.
 
 ### Estimate mode: test cases
 
-The tests of `tests/estimate.rs` (sky130, and a hand library of a macro and a non-unate cell built from Liberty and LEF text) check that the timer gives the shared fit the inputs the test works out (loads, input slews, arrivals, edges), bit for bit.
+The tests of `tests/it/estimate.rs` (sky130, and a hand library of a macro and a non-unate cell built from Liberty and LEF text) check that the timer gives the shared fit the inputs the test works out (loads, input slews, arrivals, edges), bit for bit.
 
 - Fit formula: on every fitted sky130 arc edge the estimate is `a + b*h + (c*s + e*ln(s))` and the slew `f + g*h`, written out from the coefficients with the gain clamped and the slew clipped to the fit range, bit for bit. The non-unate arc of the hand library, whose tables are linear, has the coefficients of its tables.
 
@@ -183,7 +183,7 @@ The 1200 queries of the first row are the clock-to-output queries of its 300 flo
 
 ### Measurement: `timing.ceff_iterations`
 
-Test `measure_ceff_iterations` (`tests/ceff_measure.rs`, ignored, needs `nix develop`). The nets are random: 4000 nets of 1 to 12 sinks, pins uniform in a square whose side is log-uniform from 20 to 2000 um (seed 20261027), a Steiner tree from the timer's builder, the unit RC of the three lowest routing layers (`wire.layers = 3`) of the `sky130_fd_sc_hd` technology file (horizontal 0.00089 kOhm and 0.085 fF per um, vertical 0.038 kOhm and 0.083 fF per um), drivers from 13 sky130 buffers, inverters and gates, sinks from 6 small cells, input slews 10 to 200 ps, both output edges, correlate mode. Nets whose total capacitance is above the maximum capacitance of the driver pin are skipped (680 of the 8000 net and edge cases). Of the rest, 7316 reach the full pi case; all 7316 solves of 100 steps converged (none with `TIM0406` or `TIM0409`), so each count of 1 to 16 steps is compared with a converged root (error of the driver delay in ps):
+Test `measure_ceff_iterations` (`tests/it/ceff_measure.rs`, ignored, needs `nix develop`). The nets are random: 4000 nets of 1 to 12 sinks, pins uniform in a square whose side is log-uniform from 20 to 2000 um (seed 20261027), a Steiner tree from the timer's builder, the unit RC of the three lowest routing layers (`wire.layers = 3`) of the `sky130_fd_sc_hd` technology file (horizontal 0.00089 kOhm and 0.085 fF per um, vertical 0.038 kOhm and 0.083 fF per um), drivers from 13 sky130 buffers, inverters and gates, sinks from 6 small cells, input slews 10 to 200 ps, both output edges, correlate mode. Nets whose total capacitance is above the maximum capacitance of the driver pin are skipped (680 of the 8000 net and edge cases). Of the rest, 7316 reach the full pi case; all 7316 solves of 100 steps converged (none with `TIM0406` or `TIM0409`), so each count of 1 to 16 steps is compared with a converged root (error of the driver delay in ps):
 
 | steps | median | 99th percentile | max | share above 0.01 ps | flagged `TIM0409` |
 |---|---|---|---|---|---|

@@ -29,7 +29,7 @@ jobs:
       - run: nix develop -c cargo xtask cache --gcroots
       # rustdoc reuses its output folder; start from an empty one (see ci.yml).
       - run: rm -rf "$CARGO_TARGET_DIR/doc"
-      - run: nix develop -c cargo xtask ci --full
+      - run: nix develop -c cargo xtask ci --full --no-test-cache
 
   frontend-check:
     # The real slang worker: builds it in `.#synth` and compares its output with the fixtures.

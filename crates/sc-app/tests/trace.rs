@@ -1,9 +1,10 @@
 //! The trace channel through a session: the global subscriber sees the step and phase spans.
 //!
-//! The subscriber is global, so this file holds one test (each test runs in its own process
-//! under nextest; one test is also right for `cargo test`).
+//! The subscriber is global, so this file is its own test binary with one test, and no other
+//! test of the crate shares its process.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+#[path = "it/common/mod.rs"]
 mod common;
 
 use common::{build, flow_of, opts, registry_with};

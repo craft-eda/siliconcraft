@@ -42,3 +42,13 @@ harness = false
 [[bench]]
 name = "txn_intern"
 harness = false
+
+# Own process: global allocation accounting.
+[[test]]
+name = "command_checkpoint_cost"
+path = "tests/command_checkpoint_cost.rs"
+
+# Own process: global allocation accounting.
+[[test]]
+name = "view_capture_alloc"
+path = "tests/view_capture_alloc.rs"
