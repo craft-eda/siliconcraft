@@ -5,7 +5,7 @@ fn active_live_bytes_are_available_only_in_a_valid_window() {
     assert_eq!(sc_alloc_probe::current_live_bytes(), None);
     let ((), valid) = measure_peak(|| {
         assert_eq!(sc_alloc_probe::current_live_bytes(), Some(0));
-        let value = Box::new(7u64);
+        let value = std::hint::black_box(Box::new(7u64));
         assert_eq!(sc_alloc_probe::current_live_bytes(), Some(8));
         drop(value);
         assert_eq!(sc_alloc_probe::current_live_bytes(), Some(0));
