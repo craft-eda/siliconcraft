@@ -12,6 +12,35 @@ mod observation_tests;
 mod tests {
     use super::*;
     #[test]
+    fn measurement_observation_tracks_exact_promoted_request_and_truncation() {
+        let mut session = test_support::connected_session();
+        session.fit_pending = false;
+        let bounds = rect([0, 0, 100, 100]);
+        session.request_view(bounds);
+        let query = test_support::hold_view(&mut session, RequestId(101));
+        assert_eq!(query.lod, 3);
+        assert_eq!(session.review_view_request().2, Some(RequestId(101)));
+        assert!(!session.review_view_settled());
+        assert!(!test_support::deliver_view(
+            &mut session,
+            RequestId(100),
+            test_support::reply([10, 10, 20, 20], true)
+        ));
+        assert!(!session.review_view_settled());
+        assert!(test_support::deliver_view(
+            &mut session,
+            RequestId(101),
+            test_support::reply([10, 10, 20, 20], true)
+        ));
+        let (display, request) = session.review_view().unwrap();
+        assert_eq!(request, RequestId(101));
+        assert_eq!(display.key, test_support::key());
+        assert!(session.review_view_settled());
+        assert!(session.review_measurement(bounds).0);
+        assert_eq!(session.review_view_request().3, Some(3));
+        assert!(session.scene.as_ref().unwrap().metadata().truncated);
+    }
+    #[test]
     fn same_viewport_layer_change_replaces_submitted_intent_and_rejects_late_tile() {
         let mut session = test_support::connected_session();
         let bounds = rect([0, 0, 100, 100]);

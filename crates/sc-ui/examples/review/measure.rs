@@ -106,6 +106,94 @@ struct SceneSummary {
     retained_bytes: Option<u64>,
 }
 
+trait View {
+    fn canvas(&self) -> Option<egui::Rect>;
+    fn viewport(&self) -> sc_render::Viewport;
+    fn set_viewport(&mut self, viewport: sc_render::Viewport);
+    fn settled(&self) -> bool;
+    fn view(&self) -> Option<(DisplayRequest, RequestId)>;
+    fn request(&self) -> (Option<RequestId>, Option<u8>);
+    fn measurement(&self, bounds: sc_render::Rect) -> (bool, [bool; 9], Option<u64>);
+    fn summary(
+        &self,
+        display: DisplayRequest,
+        request: RequestId,
+        layers: [bool; 9],
+        lod: Option<u8>,
+        retained: Option<u64>,
+    ) -> Option<SceneSummary>;
+}
+
+impl View for sc_ui::Session {
+    fn canvas(&self) -> Option<egui::Rect> {
+        self.canvas
+    }
+    fn viewport(&self) -> sc_render::Viewport {
+        self.viewport
+    }
+    fn set_viewport(&mut self, viewport: sc_render::Viewport) {
+        self.viewport = viewport;
+    }
+    fn settled(&self) -> bool {
+        self.review_view_settled()
+    }
+    fn view(&self) -> Option<(DisplayRequest, RequestId)> {
+        self.review_view()
+    }
+    fn request(&self) -> (Option<RequestId>, Option<u8>) {
+        let (_, _, pending, lod) = self.review_view_request();
+        (pending, lod)
+    }
+    fn measurement(&self, bounds: sc_render::Rect) -> (bool, [bool; 9], Option<u64>) {
+        self.review_measurement(bounds)
+    }
+    fn summary(
+        &self,
+        display: DisplayRequest,
+        request: RequestId,
+        layers: [bool; 9],
+        lod: Option<u8>,
+        retained: Option<u64>,
+    ) -> Option<SceneSummary> {
+        let scene = self.scene.as_ref()?;
+        if lod != Some(3) || scene.key() != display.key || scene.records().len() > 65_536 {
+            return None;
+        }
+        let mut counts = [0; 9];
+        for record in scene.records() {
+            let index = match record.layer {
+                sc_view::request::LayerKind::Die => 0,
+                sc_view::request::LayerKind::Core => 1,
+                sc_view::request::LayerKind::Rows => 2,
+                sc_view::request::LayerKind::Instances => 3,
+                sc_view::request::LayerKind::Pins => 4,
+                sc_view::request::LayerKind::Blockages => 5,
+                sc_view::request::LayerKind::LogicalConnections => 6,
+                sc_view::request::LayerKind::Labels => 7,
+                sc_view::request::LayerKind::Density => 8,
+            };
+            counts[index] += 1;
+        }
+        let metadata = scene.metadata();
+        Some(SceneSummary {
+            connection: display.connection,
+            lease: display.lease,
+            generation: display.generation,
+            key: display.key,
+            request,
+            layers,
+            lod,
+            records: scene.records().len(),
+            per_layer: counts,
+            truncated: metadata.truncated,
+            unavailable: !metadata.data.unavailable_layers.is_empty(),
+            complete: !metadata.truncated && metadata.data.unavailable_layers.is_empty(),
+            encoded_bytes: None,
+            retained_bytes: retained,
+        })
+    }
+}
+
 #[derive(Serialize)]
 struct Attempt {
     first_input_ns: Option<u128>,
@@ -161,12 +249,13 @@ pub struct Measurement {
     successes: usize,
     setup_frames: usize,
     reset_applied: bool,
+    bursts_started: usize,
 }
 
-fn bounds(session: &sc_ui::Session) -> Option<sc_render::Rect> {
+fn bounds(session: &impl View) -> Option<sc_render::Rect> {
     session
-        .canvas
-        .map(|canvas| session.viewport.visible_bounds(canvas))
+        .canvas()
+        .map(|canvas| session.viewport().visible_bounds(canvas))
 }
 fn array(rect: sc_render::Rect) -> [f64; 4] {
     [rect.x, rect.y, rect.width, rect.height]
@@ -194,6 +283,7 @@ impl Measurement {
             successes: 0,
             setup_frames: 0,
             reset_applied: false,
+            bursts_started: 0,
         }
     }
     fn transition(&mut self, phase: Phase, now: Instant) {
@@ -207,10 +297,12 @@ impl Measurement {
         matches!(self.request.case, Case::OverviewWheel | Case::DenseWheel)
     }
     pub fn input(&mut self, input: &mut egui::RawInput) {
+        self.input_at(input, Instant::now());
+    }
+    fn input_at(&mut self, input: &mut egui::RawInput, now: Instant) {
         if self.phase != Phase::Input {
             return;
         }
-        let now = Instant::now();
         let offset = self.offset(now);
         self.current.first_input_ns.get_or_insert(offset);
         self.current.last_input_ns = Some(offset);
@@ -267,9 +359,21 @@ impl Measurement {
             }
             return false;
         };
+        let scrolling =
+            ctx.input(|i| i.is_scrolling() || i.smooth_scroll_delta != egui::Vec2::ZERO);
+        self.advance_at(session, scrolling, now)
+    }
+    #[allow(
+        clippy::too_many_lines,
+        reason = "ordered measurement lifecycle at the post-paint boundary"
+    )]
+    fn advance_at(&mut self, session: &mut impl View, scrolling: bool, now: Instant) -> bool {
         if self.phase != Phase::Done && now.duration_since(self.phase_started) > TIMEOUT {
             if matches!(self.phase, Phase::Setup | Phase::Origin | Phase::Reset) {
-                self.current.failure = Some("setup or reset timeout".into());
+                self.current.failure = Some(match self.current.failure.take() {
+                    Some(reason) => format!("{reason}; reset timeout"),
+                    None => "setup or reset timeout".into(),
+                });
                 self.attempts
                     .push(std::mem::replace(&mut self.current, Attempt::new()));
                 self.transition(Phase::Done, now);
@@ -281,24 +385,31 @@ impl Measurement {
             Phase::Setup => {
                 self.setup_frames += 1;
                 if self.setup_frames >= 20
-                    && session.review_view_settled()
-                    && let Some(canvas) = session.canvas
+                    && session.settled()
+                    && let Some(canvas) = session.canvas()
                 {
                     self.center = canvas.center();
+                    let mut viewport = session.viewport();
                     if matches!(self.request.case, Case::DensePan | Case::DenseWheel) {
-                        session.viewport.zoom_at(4.0, self.center);
+                        viewport.zoom_at(4.0, self.center);
+                        session.set_viewport(viewport);
                     }
-                    self.origin = Some(session.viewport);
+                    self.origin = Some(viewport);
                     self.transition(Phase::Origin, now);
                 }
             }
             Phase::Origin => {
                 if let Some(rect) = bounds(session) {
-                    let (matches, _, _) = session.review_measurement(rect);
-                    if matches && session.review_view_settled() {
+                    let (matches, _, _) = session.measurement(rect);
+                    if matches && session.settled() {
+                        if self.bursts_started >= ATTEMPTS {
+                            self.transition(Phase::Done, now);
+                            return true;
+                        }
                         self.current.initial_bounds = Some(array(rect));
-                        self.initial_display = session.review_view().map(|x| x.0);
+                        self.initial_display = session.view().map(|x| x.0);
                         self.input_frame = 0;
+                        self.bursts_started += 1;
                         self.transition(Phase::Input, now);
                     }
                 }
@@ -310,22 +421,19 @@ impl Measurement {
                     {
                         self.current.camera_paint_ns = Some(self.offset(now));
                     }
-                    if self.phase == Phase::Drain
-                        && !ctx.input(|i| {
-                            i.is_scrolling() || i.smooth_scroll_delta != egui::Vec2::ZERO
-                        })
-                    {
+                    if self.phase == Phase::Drain && !scrolling {
                         self.current.final_bounds = Some(array(rect));
                         self.transition(Phase::Scene, now);
                     }
                     if self.phase == Phase::Scene {
                         if Some(array(rect)) != self.current.final_bounds {
                             self.fail("camera changed after input drained", now);
-                        } else if let Some((display, accepted)) = session.review_view() {
-                            let (matches, layers, retained) = session.review_measurement(rect);
-                            let (_, _, pending, lod) = session.review_view_request();
+                        } else if let Some((display, accepted)) = session.view() {
+                            let (matches, layers, retained) = session.measurement(rect);
+                            let (pending, lod) = session.request();
                             if Some(display) != self.initial_display {
                                 self.fail("display authority superseded", now);
+                                return false;
                             } else if self.target.is_none() && (pending.is_some() || matches) {
                                 self.target = Some(Identity {
                                     display,
@@ -339,63 +447,18 @@ impl Measurement {
                                     request: pending.unwrap_or(accepted),
                                     layers,
                                 };
-                                let settled = session.review_view_settled() && pending.is_none();
+                                let settled = session.settled() && pending.is_none();
                                 match mismatch(target, actual, matches, settled) {
-                                    None if self.current.camera_paint_ns.is_some()
-                                        && lod == Some(3)
-                                        && session.scene.as_ref().is_some_and(|scene| {
-                                            scene.key() == display.key
-                                                && scene.records().len() <= 65_536
-                                        }) =>
-                                    {
-                                        self.current.scene_paint_ns = Some(self.offset(now));
-                                        if let Some(scene) = &session.scene {
-                                            let mut counts = [0; 9];
-                                            for record in scene.records() {
-                                                let index = match record.layer {
-                                                    sc_view::request::LayerKind::Die => 0,
-                                                    sc_view::request::LayerKind::Core => 1,
-                                                    sc_view::request::LayerKind::Rows => 2,
-                                                    sc_view::request::LayerKind::Instances => 3,
-                                                    sc_view::request::LayerKind::Pins => 4,
-                                                    sc_view::request::LayerKind::Blockages => 5,
-                                                    sc_view::request::LayerKind::LogicalConnections => 6,
-                                                    sc_view::request::LayerKind::Labels => 7,
-                                                    sc_view::request::LayerKind::Density => 8,
-                                                };
-                                                counts[index] += 1;
-                                            }
-                                            self.current.scene = Some(SceneSummary {
-                                                connection: display.connection,
-                                                lease: display.lease,
-                                                generation: display.generation,
-                                                key: display.key,
-                                                request: accepted,
-                                                layers,
-                                                lod,
-                                                records: scene.records().len(),
-                                                per_layer: counts,
-                                                truncated: scene.metadata().truncated,
-                                                unavailable: !scene
-                                                    .metadata()
-                                                    .data
-                                                    .unavailable_layers
-                                                    .is_empty(),
-                                                complete: !scene.metadata().truncated
-                                                    && scene
-                                                        .metadata()
-                                                        .data
-                                                        .unavailable_layers
-                                                        .is_empty(),
-                                                encoded_bytes: None,
-                                                retained_bytes: retained,
-                                            });
-                                            if scene.metadata().truncated {
-                                                self.current.failure =
-                                                    Some("truncated scene".into());
-                                            }
+                                    None if self.current.camera_paint_ns.is_some() => {
+                                        if let Some(summary) = session
+                                            .summary(display, accepted, layers, lod, retained)
+                                        {
+                                            self.current.scene_paint_ns = Some(self.offset(now));
+                                            self.current.scene = Some(summary);
+                                            self.transition(Phase::Reset, now);
+                                        } else {
+                                            self.fail("camera or accepted scene invariant", now);
                                         }
-                                        self.transition(Phase::Reset, now);
                                     }
                                     Some("bounds" | "unsettled") => {}
                                     Some(reason) => {
@@ -411,7 +474,7 @@ impl Measurement {
             Phase::Reset => {
                 if !self.reset_applied {
                     if let Some(origin) = self.origin {
-                        session.viewport = origin;
+                        session.set_viewport(origin);
                     }
                     self.phase_started = now;
                     self.reset_applied = true;
@@ -420,10 +483,10 @@ impl Measurement {
                 if now > self.phase_started
                     && let Some(rect) = bounds(session)
                 {
-                    let (matches, _, _) = session.review_measurement(rect);
+                    let (matches, _, _) = session.measurement(rect);
                     if reset_ready(
                         matches,
-                        session.review_view_settled(),
+                        session.settled(),
                         Some(array(rect)) == self.current.initial_bounds,
                     ) {
                         self.current.reset_ns =
@@ -431,7 +494,6 @@ impl Measurement {
                         if self.warm && self.current.failure.is_none() {
                             self.warm = false;
                         } else {
-                            self.warm = false;
                             if self.current.failure.is_none() {
                                 self.successes += 1;
                             }
@@ -441,7 +503,7 @@ impl Measurement {
                         self.current = Attempt::new();
                         self.target = None;
                         self.reset_applied = false;
-                        if self.successes >= self.request.bursts || self.attempts.len() >= ATTEMPTS
+                        if self.successes >= self.request.bursts || self.bursts_started >= ATTEMPTS
                         {
                             self.transition(Phase::Done, now);
                         } else {
@@ -477,7 +539,7 @@ impl Measurement {
                 .collect();
             serde_json::json!({"count":values.len(),"missing":self.attempts.len()-values.len(),"p50_ns":rank(&values,50),"p95_ns":rank(&values,95)})
         };
-        serde_json::json!({"mode":"measure","case":self.request.case,"target":self.request.bursts,"attempt_cap":ATTEMPTS,"attempt_ceiling_reached":self.attempts.len() >= ATTEMPTS,"successes":self.successes,"failures":self.attempts.len()-self.successes,"failure_reasons":reasons,"cancellation_count":null,"complete":self.successes==self.request.bursts,"endpoint":"UI paint construction","layer_order":["die","core","rows","instances","pins","blockages","logical_connections","labels","density"],"input_sequence":if self.wheel() { "three +60 point wheel events" } else { "middle press, move +48,+24 points, release" },"reset_sequence":"restore origin viewport and wait for its accepted scene","camera_from_first":durations(|a|a.camera_paint_ns,false),"scene_from_first":durations(|a|a.scene_paint_ns,false),"scene_from_last":durations(|a|a.scene_paint_ns,true),"attempts":self.attempts})
+        serde_json::json!({"mode":"measure","case":self.request.case,"target":self.request.bursts,"attempt_cap":ATTEMPTS,"bursts_started":self.bursts_started,"attempt_ceiling_reached":self.bursts_started >= ATTEMPTS,"successes":self.successes,"failures":self.attempts.len()-self.successes,"failure_reasons":reasons,"cancellation_count":null,"complete":self.successes==self.request.bursts,"complete_means":"requested timing observations collected","endpoint":"UI paint construction","layer_order":["die","core","rows","instances","pins","blockages","logical_connections","labels","density"],"input_sequence":if self.wheel() { "three +60 point wheel events" } else { "middle press, move +48,+24 points, release" },"reset_sequence":"restore origin viewport and wait for its accepted scene","camera_from_first":durations(|a|a.camera_paint_ns,false),"scene_from_first":durations(|a|a.scene_paint_ns,false),"scene_from_last":durations(|a|a.scene_paint_ns,true),"attempts":self.attempts})
     }
 }
 
@@ -503,6 +565,254 @@ mod tests {
             request: RequestId(9),
             layers: [true; 9],
         }
+    }
+
+    struct Fixture {
+        viewport: sc_render::Viewport,
+        display: DisplayRequest,
+        accepted: RequestId,
+        pending: Option<RequestId>,
+        settled: bool,
+        matches: bool,
+        layers: [bool; 9],
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let id = identity();
+            Self {
+                viewport: sc_render::Viewport::physical(),
+                display: id.display,
+                accepted: id.request,
+                pending: None,
+                settled: true,
+                matches: true,
+                layers: id.layers,
+            }
+        }
+    }
+    impl View for Fixture {
+        fn canvas(&self) -> Option<egui::Rect> {
+            Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            ))
+        }
+        fn viewport(&self) -> sc_render::Viewport {
+            self.viewport
+        }
+        fn set_viewport(&mut self, viewport: sc_render::Viewport) {
+            self.viewport = viewport;
+        }
+        fn settled(&self) -> bool {
+            self.settled
+        }
+        fn view(&self) -> Option<(DisplayRequest, RequestId)> {
+            Some((self.display, self.accepted))
+        }
+        fn request(&self) -> (Option<RequestId>, Option<u8>) {
+            (self.pending, Some(3))
+        }
+        fn measurement(&self, _: sc_render::Rect) -> (bool, [bool; 9], Option<u64>) {
+            (self.matches, self.layers, Some(123))
+        }
+        fn summary(
+            &self,
+            display: DisplayRequest,
+            request: RequestId,
+            layers: [bool; 9],
+            lod: Option<u8>,
+            retained: Option<u64>,
+        ) -> Option<SceneSummary> {
+            Some(SceneSummary {
+                connection: display.connection,
+                lease: display.lease,
+                generation: display.generation,
+                key: display.key,
+                request,
+                layers,
+                lod,
+                records: 65_536,
+                per_layer: [0, 0, 0, 65_536, 0, 0, 0, 0, 0],
+                truncated: true,
+                unavailable: false,
+                complete: false,
+                encoded_bytes: None,
+                retained_bytes: retained,
+            })
+        }
+    }
+    fn at(epoch: Instant, millis: u64) -> Instant {
+        epoch + Duration::from_millis(millis)
+    }
+    fn setup(m: &mut Measurement, f: &mut Fixture) {
+        let epoch = m.epoch;
+        for tick in 1..=20 {
+            m.advance_at(f, false, at(epoch, tick));
+        }
+        m.advance_at(f, false, at(epoch, 21));
+        assert!(m.phase == Phase::Input);
+    }
+    fn wheel_to_scene(m: &mut Measurement, f: &mut Fixture, start: u64, request: u64) {
+        let mut raw = egui::RawInput::default();
+        let epoch = m.epoch;
+        for tick in start..start + 3 {
+            m.input_at(&mut raw, at(epoch, tick));
+            f.viewport.pan(egui::vec2(1.0, 0.0));
+            f.matches = false;
+            m.advance_at(f, true, at(epoch, tick));
+        }
+        assert!(m.phase == Phase::Drain);
+        assert!(m.current.final_bounds.is_none());
+        f.matches = true;
+        f.settled = true; // An intermediate settled wheel frame is not the final target.
+        m.advance_at(f, true, at(epoch, start + 3));
+        assert!(m.current.final_bounds.is_none());
+        f.pending = Some(RequestId(request));
+        f.matches = true;
+        f.settled = false;
+        m.advance_at(f, false, at(epoch, start + 4));
+        assert!(m.phase == Phase::Scene);
+        assert!(m.current.scene_paint_ns.is_none());
+        f.pending = None;
+        f.settled = true;
+        f.accepted = RequestId(request);
+        m.advance_at(f, false, at(epoch, start + 5));
+        assert!(m.phase == Phase::Reset);
+    }
+    fn finish_reset(m: &mut Measurement, f: &mut Fixture, start: u64) {
+        let epoch = m.epoch;
+        f.matches = false;
+        m.advance_at(f, false, at(epoch, start));
+        m.advance_at(f, false, at(epoch, start + 1));
+        assert!(m.phase == Phase::Reset);
+        let mut raw = egui::RawInput::default();
+        m.input_at(&mut raw, at(epoch, start + 1));
+        assert_eq!(raw.events, []);
+        f.matches = true;
+        m.advance_at(f, false, at(epoch, start + 2));
+    }
+
+    #[test]
+    fn wheel_lifecycle_keeps_truncated_warm_and_sample() {
+        let mut m = Measurement::new(
+            Request::parse(r#"{"mode":"measure","case":"overview-wheel","bursts":1}"#).unwrap(),
+        );
+        let mut f = Fixture::new();
+        let epoch = m.epoch;
+        setup(&mut m, &mut f);
+        wheel_to_scene(&mut m, &mut f, 30, 10);
+        finish_reset(&mut m, &mut f, 40);
+        assert!(!m.warm);
+        m.advance_at(&mut f, false, at(epoch, 43));
+        wheel_to_scene(&mut m, &mut f, 50, 11);
+        finish_reset(&mut m, &mut f, 60);
+        assert!(m.phase == Phase::Done);
+        let report = m.report();
+        assert_eq!(report["successes"], 1);
+        assert_eq!(report["scene_from_first"]["count"], 1);
+        assert_eq!(report["scene_from_last"]["p50_ns"], 3_000_000);
+        assert_eq!(report["attempts"][0]["camera_paint_ns"], 50_000_000);
+        assert_eq!(report["attempts"][0]["scene_paint_ns"], 55_000_000);
+        assert_eq!(report["attempts"][0]["scene"]["truncated"], true);
+        assert_eq!(report["attempts"][0]["scene"]["complete"], false);
+        assert_eq!(report["attempts"][0]["scene"]["records"], 65_536);
+        assert_eq!(report["attempts"][0]["scene"]["lod"], 3);
+        assert_eq!(report["attempts"][0]["scene"]["per_layer"][3], 65_536);
+    }
+
+    #[test]
+    fn authority_change_after_target_does_not_promote() {
+        let mut m = Measurement::new(
+            Request::parse(r#"{"mode":"measure","case":"overview-wheel","bursts":1}"#).unwrap(),
+        );
+        let mut f = Fixture::new();
+        let epoch = m.epoch;
+        setup(&mut m, &mut f);
+        let mut raw = egui::RawInput::default();
+        for tick in 30..33 {
+            m.input_at(&mut raw, at(epoch, tick));
+            f.viewport.pan(egui::vec2(1.0, 0.0));
+            m.advance_at(&mut f, true, at(epoch, tick));
+        }
+        f.pending = Some(RequestId(10));
+        f.settled = false;
+        m.advance_at(&mut f, false, at(epoch, 33));
+        assert!(m.target.is_some());
+        f.display.generation += 1;
+        f.pending = None;
+        f.settled = true;
+        f.accepted = RequestId(10);
+        m.advance_at(&mut f, false, at(epoch, 34));
+        assert!(m.phase == Phase::Reset);
+        assert_eq!(
+            m.current.failure.as_deref(),
+            Some("display authority superseded")
+        );
+        assert!(m.current.scene_paint_ns.is_none());
+    }
+
+    #[test]
+    fn old_accepted_request_never_becomes_scene_endpoint() {
+        let mut m = Measurement::new(
+            Request::parse(r#"{"mode":"measure","case":"overview-wheel","bursts":1}"#).unwrap(),
+        );
+        let mut f = Fixture::new();
+        let epoch = m.epoch;
+        setup(&mut m, &mut f);
+        let mut raw = egui::RawInput::default();
+        for tick in 30..33 {
+            m.input_at(&mut raw, at(epoch, tick));
+            f.viewport.pan(egui::vec2(1.0, 0.0));
+            m.advance_at(&mut f, true, at(epoch, tick));
+        }
+        f.pending = Some(RequestId(10));
+        f.settled = false;
+        m.advance_at(&mut f, false, at(epoch, 33));
+        f.pending = None;
+        f.settled = true; // Request 9 remains displayed, not the target 10.
+        m.advance_at(&mut f, false, at(epoch, 34));
+        assert_eq!(m.current.failure.as_deref(), Some("superseded: request"));
+        assert!(m.current.scene_paint_ns.is_none());
+    }
+
+    #[test]
+    fn failed_warm_retries_until_success_or_ceiling() {
+        let mut m = Measurement::new(
+            Request::parse(r#"{"mode":"measure","case":"overview-wheel","bursts":1}"#).unwrap(),
+        );
+        let mut f = Fixture::new();
+        let epoch = m.epoch;
+        setup(&mut m, &mut f);
+        m.fail("warm failure", at(epoch, 25));
+        finish_reset(&mut m, &mut f, 26);
+        assert!(m.warm);
+        assert_eq!(m.attempts.len(), 1);
+        m.advance_at(&mut f, false, at(epoch, 29));
+        assert!(m.phase == Phase::Input);
+        wheel_to_scene(&mut m, &mut f, 30, 10);
+        finish_reset(&mut m, &mut f, 40);
+        assert!(!m.warm);
+        assert_eq!(m.successes, 0);
+        assert_eq!(m.attempts.len(), 1);
+        m.advance_at(&mut f, false, at(epoch, 43));
+        assert!(m.phase == Phase::Input);
+        // A separate case reaches its ceiling while every warm attempt fails.
+        let mut m = Measurement::new(
+            Request::parse(r#"{"mode":"measure","case":"overview-wheel","bursts":1}"#).unwrap(),
+        );
+        let mut f = Fixture::new();
+        let epoch = m.epoch;
+        setup(&mut m, &mut f);
+        m.fail("warm failure", at(epoch, 25));
+        finish_reset(&mut m, &mut f, 26);
+        m.advance_at(&mut f, false, at(epoch, 29));
+        m.bursts_started = ATTEMPTS;
+        m.fail("last warm failure", at(epoch, 30));
+        finish_reset(&mut m, &mut f, 31);
+        assert!(m.phase == Phase::Done);
+        assert!(m.warm);
+        assert_eq!(m.report()["attempt_ceiling_reached"], true);
+        assert_eq!(m.report()["failures"], 2);
     }
 
     #[test]
