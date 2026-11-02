@@ -166,7 +166,8 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) {
 }
 
 /// Whether the body of the procedural block `block` is an assertion (a concurrent assertion or
-/// an immediate one at module level).
+/// an immediate one at module level). A labeled assertion (`name: assert property ...`,
+/// 16.5) is a sequential block around the assertion.
 ///
 /// # Errors
 ///
@@ -181,10 +182,29 @@ pub fn is_assertion_block(ast: &Ast, block: &Node) -> R<bool> {
             ),
         )));
     };
-    Ok(matches!(
-        ast.child(block, "body").map_err(one)?,
-        Some(b) if b.kind == "ConcurrentAssertion" || b.kind == "ImmediateAssertion"
-    ))
+    Ok(assertion(ast, block)?.is_some())
+}
+
+/// The assertion that is the body of the procedural block `block`, directly or as the one
+/// statement of a sequential block (the label of a labeled assertion).
+fn assertion<'a>(ast: &'a Ast, block: &Node) -> R<Option<&'a Node>> {
+    let is = |b: &Node| b.kind == "ConcurrentAssertion" || b.kind == "ImmediateAssertion";
+    let Some(body) = ast.child(block, "body").map_err(one)? else {
+        return Ok(None);
+    };
+    if is(body) {
+        return Ok(Some(body));
+    }
+    if body.kind == "Block"
+        && matches!(body.get("blockKind"), Some(Value::Str(k)) if k == "Sequential")
+    {
+        if let Some(inner) = ast.child(body, "body").map_err(one)? {
+            if is(inner) {
+                return Ok(Some(inner));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Records the note that the assertion block is ignored (`EQV0129`).
@@ -194,7 +214,7 @@ pub fn is_assertion_block(ast: &Ast, block: &Node) -> R<bool> {
 /// `EQV0173` for an action block with effects.
 pub fn map_assertion_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
     let ast = bm.ctx.ast;
-    let Some(body) = ast.child(block, "body").map_err(one)? else {
+    let Some(body) = assertion(ast, block)? else {
         return Ok(());
     };
     note_assertion(&mut bm.ctx, body)

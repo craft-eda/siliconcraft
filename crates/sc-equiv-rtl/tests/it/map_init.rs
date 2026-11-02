@@ -199,6 +199,13 @@ fn assertion_ignored_with_eqv0129() {
 }
 
 #[test]
+fn labeled_assertion_ignored_with_eqv0129() {
+    let (_, notes) = ok("init_assert_label");
+    assert_eq!(codes(&notes), ["EQV0129"]);
+    assert!(notes[0].message.contains("line 5"), "{}", notes[0].message);
+}
+
+#[test]
 fn delay_ignored_with_eqv0130() {
     let (_, notes) = ok("init_delay");
     assert_eq!(codes(&notes), ["EQV0130"]);

@@ -1,0 +1,367 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "init_assert_label",
+"kind": "Instance",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "init_assert_label",
+"kind": "InstanceBody",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk",
+"kind": "Port",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 39,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 clk"
+},
+{
+"name": "clk",
+"kind": "Net",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 39,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "a",
+"kind": "Port",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 56,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 56,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "z",
+"kind": "Port",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 72,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "12 z"
+},
+{
+"name": "z",
+"kind": "Variable",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 72,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "a_implies_z",
+"kind": "StatementBlock",
+"source_file": "init_assert_label.sv",
+"source_line": 5,
+"source_column": 3,
+"addr": 13
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "init_assert_label.sv",
+"source_line": 5,
+"source_column": 3,
+"addr": 14,
+"procedureKind": "Always",
+"body": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 6,
+"source_column_start": 3,
+"source_column_end": 32,
+"kind": "Block",
+"blockKind": "Sequential",
+"block": "13 a_implies_z",
+"body": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 6,
+"source_column_start": 3,
+"source_column_end": 32,
+"kind": "ConcurrentAssertion",
+"propertySpec": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 33,
+"source_column_end": 55,
+"kind": "Clocking",
+"clocking": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 35,
+"source_column_end": 46,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 43,
+"source_column_end": 46,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk"
+},
+"edge": "PosEdge"
+},
+"expr": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 48,
+"source_column_end": 55,
+"kind": "Binary",
+"op": "OverlappedImplication",
+"left": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 48,
+"source_column_end": 49,
+"kind": "Simple",
+"expr": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 48,
+"source_column_end": 49,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 a"
+}
+},
+"right": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 54,
+"source_column_end": 55,
+"kind": "Simple",
+"expr": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 54,
+"source_column_end": 55,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 z"
+}
+}
+}
+},
+"ifFalse": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 32,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 31,
+"kind": "Call",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 15
+},
+"subroutine": "$error",
+"arguments": [
+{
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 17,
+"source_column_end": 30,
+"kind": "StringLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 17,
+"isSigned": false
+},
+"range": "[87:0]"
+},
+"literal": "a without z"
+}
+]
+}
+},
+"assertionKind": "Assert"
+}
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "init_assert_label.sv",
+"source_line": 7,
+"source_column": 10,
+"addr": 18,
+"assignment": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 z"
+},
+"right": {
+"source_file_start": "init_assert_label.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 a"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "19 init_assert_label"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "init_assert_label",
+"kind": "Definition",
+"source_file": "init_assert_label.sv",
+"source_line": 4,
+"source_column": 8,
+"addr": 19,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}
