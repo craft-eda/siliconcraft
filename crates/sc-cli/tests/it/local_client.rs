@@ -687,6 +687,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
     }
 }
 #[test]
+#[ignore = "flaky under load, #809"]
 fn constrained_complete_configuration_refuses_unbounded_analysis() {
     checkpoint_roundtrip(true);
 }

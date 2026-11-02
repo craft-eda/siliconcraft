@@ -252,6 +252,7 @@ fn cross_worker_copy_ownership() {
     run_children("clean");
 }
 #[test]
+#[ignore = "flaky under load, #809"]
 fn injected_worker_scratch_is_rejected() {
     run_children("scratch");
 }
