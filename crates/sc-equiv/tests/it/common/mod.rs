@@ -17,7 +17,7 @@ use sc_equiv::runner::{ProcessResult, Tool, ToolIdentity};
 use sc_equiv::testing::FakeRunner;
 
 pub fn ast(name: &str) -> Vec<u8> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let p = Path::new(crate::manifest_dir())
         .join("../sc-equiv-rtl/tests/ast")
         .join(format!("{name}.json"));
     std::fs::read(p).unwrap()
@@ -127,7 +127,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
 }
 
 pub fn certifaiger_result(name: &str) -> ProcessResult {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-cert/tests/fixtures");
+    let dir = Path::new(crate::manifest_dir()).join("../sc-equiv-cert/tests/fixtures");
     let read = |ext: &str| std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
     ProcessResult {
         exit: Some(

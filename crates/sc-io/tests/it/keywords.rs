@@ -342,7 +342,7 @@ fn liberty_refs_dir() -> Option<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("SC_LIBERTY_REFS") {
         return Some(p.into());
     }
-    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let here = std::path::Path::new(crate::manifest_dir());
     here.ancestors()
         .map(|a| a.join(".scratch/refs/liberty"))
         .find(|d| d.join("lrm.txt").is_file())
@@ -595,7 +595,7 @@ fn lefdef_refs_dir() -> Option<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("SC_LEFDEF_REFS") {
         return Some(p.into());
     }
-    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let here = std::path::Path::new(crate::manifest_dir());
     here.ancestors()
         .map(|a| a.join(".scratch/refs/lefdef"))
         .find(|d| d.join("lefdef6man.txt").is_file())

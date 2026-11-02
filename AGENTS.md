@@ -18,7 +18,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Readers classify every construct of their format's published reference (supported, ignored with a note, or error). No unknown constructs; coverage is generated and checked in CI.
 - CI is reproducible: property tests run with a fixed seed in `cargo xtask ci`; exploration belongs in `cargo xtask fuzz`.
 - Helpers are `cargo xtask` commands. No one-off shell or Python scripts.
-- Tools come from `nix develop`. CI runs `cargo xtask ci`.
+- Tools come from `nix develop`. CI runs `cargo xtask ci`. Agent worktrees start from a clone of the donor build (git config `sc.targetDonor`; needs a copy-on-write filesystem; `cargo xtask worktree`, `cargo xtask donor`; see Contributing).
 - Gate: `cargo xtask ci` (changed crates, their dependents and the cheap checks) passes on the exact commit before merge; `cargo xtask ci --full` runs nightly and for workspace-wide changes (Cargo.toml/lock, xtask, CI, toolchain, nix). Agents run the affected mode, not repeated full runs.
 - Land agent branches with `cargo xtask merge <branch>...` (one CI run for the batch, `[skip ci]` push when `origin/main` did not move).
 - Reviews: one review round per change; a second only when the first finds a soundness problem; polish findings become issues.

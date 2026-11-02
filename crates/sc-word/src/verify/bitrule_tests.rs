@@ -20,7 +20,7 @@ const PAGE: &str = "/../../docs/site/src/content/docs/formats/word-text.md";
 
 /// The rows `| `op` | rule | ... |` of the section "Combinational cycles" of the page.
 fn page_rules() -> BTreeMap<String, String> {
-    let path = format!("{}{PAGE}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}{PAGE}", crate::manifest_dir());
     let page = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let (_, rest) = page.split_once("## Combinational cycles").unwrap();
     let section = rest.split("\n## ").next().unwrap();

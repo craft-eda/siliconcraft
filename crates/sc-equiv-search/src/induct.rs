@@ -1378,7 +1378,7 @@ mod tests {
     /// `SC_UPDATE_FIXTURES=1` the test rewrites them: `cargo xtask equiv witness-fixtures`.
     #[test]
     fn cert_fixtures_are_current() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cert");
+        let dir = std::path::Path::new(crate::manifest_dir()).join("tests/fixtures/cert");
         let update = std::env::var_os("SC_UPDATE_FIXTURES").is_some();
         let check = |name: &str, aig: &Aig| {
             let mut bytes = Vec::new();

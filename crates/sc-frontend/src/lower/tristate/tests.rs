@@ -818,7 +818,7 @@ fn two_instances_golden() {
     let mut b = ExBuilder::new();
     let drv = driver_module(&mut b, "drv", Ok(()), false);
     let l = lowered(&top_of(b, drv, 2));
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = std::path::Path::new(crate::manifest_dir())
         .join("tests/word/built/tristate_instances.word");
     let want = std::fs::read_to_string(&path).unwrap_or_default();
     assert_eq!(sc_word::print(&l.ir, &Design::new()), want);
@@ -899,8 +899,8 @@ fn tristate_halves_are_rtl0246() {
 fn merged_bus_lowers_to_golden() {
     // Three drivers of a wire, the first one the net declaration assignment.
     let l = lowered(&bus(3, VarKind::Wire, How::DeclFirst));
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/word/built/tristate_merge3.word");
+    let path =
+        std::path::Path::new(crate::manifest_dir()).join("tests/word/built/tristate_merge3.word");
     let want = std::fs::read_to_string(&path).unwrap_or_default();
     assert_eq!(sc_word::print(&l.ir, &Design::new()), want);
 }

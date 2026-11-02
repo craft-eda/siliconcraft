@@ -294,7 +294,7 @@ const NO_GOLDEN: [(&str, &str); 75] = [
 ];
 
 fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+    Path::new(crate::manifest_dir()).join("tests")
 }
 
 /// `assign y = a + b;` on 8 bits.

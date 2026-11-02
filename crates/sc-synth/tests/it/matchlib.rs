@@ -818,8 +818,7 @@ fn sky130() -> &'static LibSet {
 
 /// The `dont_use` list of the reference script.
 fn bench_dont_use() -> Vec<String> {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/reference/synth.toml");
+    let path = std::path::Path::new(crate::manifest_dir()).join("../../bench/reference/synth.toml");
     let t: toml::Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
     t["library"]["sky130_hd"]["dont_use"]
         .as_array()

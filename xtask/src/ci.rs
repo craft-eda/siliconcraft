@@ -129,6 +129,7 @@ pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
         skip("parser coverage", "xtask-stack is not affected");
     }
     lints::check(&root)?;
+    lints::manifest_dir(&root)?;
     repo_text_checks(&root)?;
     if sel.guide {
         examples::run(&root, false, None)?;

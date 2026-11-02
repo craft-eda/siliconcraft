@@ -199,7 +199,7 @@ mod rtl_gold {
     }
 
     fn gold(lib: &CellLib) -> Model {
-        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let p = std::path::PathBuf::from(crate::manifest_dir())
             .join("../sc-equiv-rtl/tests/ast/cells_gate.json");
         let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
         augment(&mut v);
@@ -235,7 +235,7 @@ mod rtl_gold {
     /// `cells_gate_reg.sv` from the RTL mapper, and the same design in the Word IR with `en`
     /// on the `GATE` pin.
     fn gold_reg(lib: &CellLib) -> Model {
-        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let p = std::path::PathBuf::from(crate::manifest_dir())
             .join("../sc-equiv-rtl/tests/ast/cells_gate_reg.json");
         let (ast, _) = sc_equiv::rtl::json::read(&std::fs::read(p).unwrap()).unwrap();
         sc_equiv::rtl::map::map(&ast, "cells_gate_reg", Some(lib), &Rules::exact())

@@ -8,6 +8,7 @@ mod ci;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod cmd;
 mod conflict;
+mod donor;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod examples;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
@@ -19,6 +20,7 @@ mod runner;
 mod stack;
 mod testcache;
 mod trailers;
+mod worktree;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -123,6 +125,17 @@ pub enum Command {
     Runner {
         #[command(subcommand)]
         action: runner::Action,
+    },
+    /// Agent worktrees: the Claude Code create and remove hooks, and the clone of the donor
+    /// build into a worktree.
+    Worktree {
+        #[command(subcommand)]
+        action: worktree::Action,
+    },
+    /// The donor worktree whose build new worktrees start from (git config `sc.targetDonor`).
+    Donor {
+        #[command(subcommand)]
+        action: donor::Action,
     },
     /// Generate, build or serve the documentation site in `docs/site`.
     #[command(disable_help_flag = true)]
@@ -251,6 +264,8 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),
+        Command::Worktree { action } => worktree::run(&action),
+        Command::Donor { action } => donor::run(&action),
         Command::Examples { bless, only } => {
             examples::run(&workspace_root(), bless, only.as_deref())
         }

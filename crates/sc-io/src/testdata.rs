@@ -42,7 +42,11 @@ pub const SKY130_SMALL_V: &str = include_str!("../testdata/verilog/sky130_small.
 /// `.scl`): 10 nodes, 2 of them terminals, 8 nets, 5 rows.
 #[must_use]
 pub fn bookshelf_tiny() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/bookshelf/tiny")
+    // Read at run time from the crate that runs the test (the crates are sibling folders): the
+    // path compiled in would name the worktree whose build was cloned.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|| panic!("CARGO_MANIFEST_DIR is not set: run the tests with cargo test"));
+    PathBuf::from(manifest).join("../sc-io/testdata/bookshelf/tiny")
 }
 
 /// A small placed design of sky130 high-density cells: four rows, 20 components, 7 I/O pins,

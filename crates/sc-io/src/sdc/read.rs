@@ -1074,7 +1074,7 @@ mod tests {
 
     #[test]
     fn example_file_reads_clean() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/sdc/example.sdc");
+        let path = format!("{}/testdata/sdc/example.sdc", crate::manifest_dir());
         let src = std::fs::read_to_string(path).unwrap();
         let (c, d) = run(&src).unwrap();
         assert!(d.is_empty(), "{d:?}");

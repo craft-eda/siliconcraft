@@ -347,7 +347,7 @@ mod tests {
     impl Host for Fake {
         fn ast(&self, _: &Ctx, bundle: &[u8]) -> Result<SlangAst, Diagnostic> {
             *self.seen.borrow_mut() = bundle.to_vec();
-            let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            let p = Path::new(crate::manifest_dir())
                 .join(format!("../sc-equiv-rtl/tests/ast/{}.json", self.ast));
             Ok(SlangAst {
                 json: std::fs::read(p).unwrap(),
@@ -359,7 +359,7 @@ mod tests {
             let Some(name) = self.cert else {
                 return Ok(Box::new(FakeRunner::new()));
             };
-            let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-cert/tests/fixtures");
+            let fx = Path::new(crate::manifest_dir()).join("../sc-equiv-cert/tests/fixtures");
             let read = |ext: &str| std::fs::read(fx.join(format!("{name}.{ext}"))).unwrap();
             let result = ProcessResult {
                 exit: Some(

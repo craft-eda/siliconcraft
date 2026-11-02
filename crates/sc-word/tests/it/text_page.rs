@@ -36,7 +36,7 @@ fn blocks(page: &str) -> Vec<(String, usize, String)> {
 }
 
 fn page() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(PAGE);
+    let path = Path::new(crate::manifest_dir()).join(PAGE);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
@@ -580,7 +580,7 @@ const DICT: &str = "../../fuzz/dictionaries/word_text.dict";
 
 #[test]
 fn the_fuzz_dictionary_holds_every_keyword() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(DICT);
+    let path = Path::new(crate::manifest_dir()).join(DICT);
     let dict = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut tokens = Vec::new();
     for line in dict
@@ -748,7 +748,7 @@ fn the_page_grammar_counts_bits_as_the_page_says() {
 
 #[test]
 fn every_register_name_of_the_goldens_follows_the_page_grammar() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-frontend/tests/word");
+    let root = Path::new(crate::manifest_dir()).join("../sc-frontend/tests/word");
     let mut paths: Vec<_> = ["", "built"]
         .iter()
         .flat_map(|sub| std::fs::read_dir(root.join(sub)).unwrap())

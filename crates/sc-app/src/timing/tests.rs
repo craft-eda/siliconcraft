@@ -80,7 +80,7 @@ fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagn
 }
 
 fn testdata(name: &str) -> String {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    std::path::Path::new(crate::manifest_dir())
         .join("../sc-timing/testdata")
         .join(name)
         .display()

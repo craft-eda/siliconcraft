@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "WorktreeCreate": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && CARGO_TARGET_DIR=\"$CLAUDE_PROJECT_DIR/.claude/xtask-target\" nix develop -c cargo xtask worktree create",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "WorktreeRemove": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && CARGO_TARGET_DIR=\"$CLAUDE_PROJECT_DIR/.claude/xtask-target\" nix develop -c cargo xtask worktree remove",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

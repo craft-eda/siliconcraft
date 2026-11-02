@@ -19,7 +19,7 @@ use sc_word::text::structurally_equal;
 use sc_word::{WordIr, parse, print};
 
 fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+    Path::new(crate::manifest_dir()).join("tests")
 }
 
 fn files(sub: &str, ext: &str) -> Vec<PathBuf> {

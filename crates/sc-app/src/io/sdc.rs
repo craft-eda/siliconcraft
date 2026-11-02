@@ -174,11 +174,10 @@ mod tests {
     }
 
     fn example() -> String {
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../sc-io/testdata/sdc/example.sdc"
+        format!(
+            "{}/../sc-io/testdata/sdc/example.sdc",
+            crate::manifest_dir()
         )
-        .to_owned()
     }
 
     fn write_file(dir: &std::path::Path, name: &str, text: &str) -> String {

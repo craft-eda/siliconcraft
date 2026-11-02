@@ -794,7 +794,7 @@ mod tests {
 
         /// The line that reads the tiny Bookshelf design.
         fn read_line(&self) -> String {
-            let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-io/testdata/bookshelf/tiny");
+            let d = Path::new(crate::manifest_dir()).join("../sc-io/testdata/bookshelf/tiny");
             let f = |e: &str| d.join(format!("tiny.{e}")).to_str().unwrap().to_owned();
             format!(
                 "io.read_bookshelf --nodes {} --nets {} --pl {} --scl {} --sclib {}",
@@ -1310,7 +1310,7 @@ mod tests {
     #[test]
     fn relative_paths_are_saved_absolute_and_replay_to_the_same_hashes() {
         let mut r = Rig::new();
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-io/testdata/bookshelf/tiny");
+        let d = Path::new(crate::manifest_dir()).join("../sc-io/testdata/bookshelf/tiny");
         let d = d.canonicalize().unwrap();
         let f = |e: &str| relative(&d.join(format!("tiny.{e}")));
         let sclib = relative(&r.dir.path().canonicalize().unwrap().join("tiny.sclib"));

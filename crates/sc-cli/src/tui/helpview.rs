@@ -137,7 +137,7 @@ mod tests {
 
     /// Compares `got` with `snapshots/NAME.txt`. `SC_BLESS=1` writes the file.
     fn snap(name: &str, got: &str) {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let path = PathBuf::from(crate::manifest_dir())
             .join("src/tui/snapshots")
             .join(format!("{name}.txt"));
         if std::env::var("SC_BLESS").is_ok_and(|v| v == "1") {

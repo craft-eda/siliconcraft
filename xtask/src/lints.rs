@@ -112,6 +112,57 @@ fn unnamed_tests(dir: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The text that the manifest folder check looks for, split so that this file does not match.
+const COMPILED_MANIFEST_DIR: &str = concat!("env!(\"CARGO_", "MANIFEST_DIR\")");
+
+/// No Rust source in the workspace may use the compile-time manifest folder. A test binary
+/// cloned from another worktree keeps the folder compiled into it, so such a test would read
+/// (and bless) the files of the donor worktree. Tests read `CARGO_MANIFEST_DIR` at run time
+/// (`std::env::var`), which cargo and nextest set for the test process. There is no exception.
+pub fn manifest_dir(root: &Path) -> Result<()> {
+    let mut hits = Vec::new();
+    for top in ["crates", "xtask", "xtask-stack", "workers", "fuzz", "bench"] {
+        rust_files(&root.join(top), &mut hits)?;
+    }
+    hits.sort();
+    for h in &hits {
+        eprintln!(
+            "manifest dir: {h} uses the compile-time manifest folder; read CARGO_MANIFEST_DIR at run time"
+        );
+    }
+    if !hits.is_empty() {
+        bail!(
+            "{} file(s) use the compile-time manifest folder",
+            hits.len()
+        );
+    }
+    eprintln!("manifest dir: ok");
+    Ok(())
+}
+
+/// Appends the `.rs` files under `dir` (not `target`) that contain [`COMPILED_MANIFEST_DIR`].
+fn rust_files(dir: &Path, hits: &mut Vec<String>) -> Result<()> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in rd {
+        let path = entry?.path();
+        if path.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|n| n != "target" && n != "node_modules")
+            {
+                rust_files(&path, hits)?;
+            }
+        } else if path.extension().is_some_and(|e| e == "rs")
+            && std::fs::read_to_string(&path).is_ok_and(|t| t.contains(COMPILED_MANIFEST_DIR))
+        {
+            hits.push(path.display().to_string());
+        }
+    }
+    Ok(())
+}
+
 fn read(path: &Path) -> Result<Table> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -187,6 +238,31 @@ mod tests {
         undocumented_unsafe_blocks = "deny"
         multiple_unsafe_ops_per_block = "deny"
     "#;
+
+    #[test]
+    fn a_source_with_the_compile_time_manifest_folder_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tests = tmp.path().join("crates/c/tests/it");
+        std::fs::create_dir_all(&tests).unwrap();
+        std::fs::write(
+            tests.join("good.rs"),
+            "fn f() { std::env::var(\"CARGO_MANIFEST_DIR\"); }\n",
+        )
+        .unwrap();
+        assert!(manifest_dir(tmp.path()).is_ok());
+        std::fs::write(
+            tests.join("bad.rs"),
+            format!("fn f() {{ {COMPILED_MANIFEST_DIR}; }}\n"),
+        )
+        .unwrap();
+        let err = manifest_dir(tmp.path()).unwrap_err();
+        assert!(err.to_string().contains("1 file(s)"), "{err}");
+    }
+
+    #[test]
+    fn the_workspace_has_no_compile_time_manifest_folder() {
+        manifest_dir(&crate::workspace_root()).unwrap();
+    }
 
     #[test]
     fn matching_tables_have_no_drift() {

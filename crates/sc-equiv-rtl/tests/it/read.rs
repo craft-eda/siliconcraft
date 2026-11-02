@@ -16,9 +16,7 @@ use sc_equiv_rtl::codes::{EQV0101, EQV0102, EQV0104, EQV0105, EQV0106, EQV0107, 
 use sc_equiv_rtl::json::{MAX_DEPTH, read};
 
 fn dir(sub: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join(sub)
+    PathBuf::from(crate::manifest_dir()).join("tests").join(sub)
 }
 
 fn fixture(name: &str) -> String {

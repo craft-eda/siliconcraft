@@ -17,7 +17,7 @@ const LIMITS: Limits = Limits {
 };
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(crate::manifest_dir())
         .join("../sc-equiv-cert/tests/fixtures")
         .join(name)
 }

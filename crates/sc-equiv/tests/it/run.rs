@@ -306,7 +306,7 @@ fn checker_log_written() {
 #[test]
 fn witness_fixture_is_accepted_by_judge() {
     use sc_equiv::cert::checker::certifaiger::{CertOutcome, EXPECT, judge};
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-search/tests/fixtures/cert");
+    let dir = Path::new(crate::manifest_dir()).join("../sc-equiv-search/tests/fixtures/cert");
     for name in ["two_counters", "x_miter"] {
         let text = std::fs::read_to_string(dir.join(format!("{name}.check.txt"))).unwrap();
         let body: String = text

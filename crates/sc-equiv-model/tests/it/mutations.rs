@@ -663,7 +663,7 @@ fn every_rule_check_is_run() {
 /// of the mutation carries it to the mapping.
 #[test]
 fn every_mapping_mutation_has_its_test() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-rtl/tests/it");
+    let dir = std::path::Path::new(crate::manifest_dir()).join("../sc-equiv-rtl/tests/it");
     let mut sources = String::new();
     for entry in std::fs::read_dir(&dir).expect("the tests of sc-equiv-rtl") {
         let path = entry.expect("entry").path();

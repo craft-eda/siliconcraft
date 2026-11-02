@@ -47,7 +47,7 @@ fn augment(v: &mut J) {
 }
 
 fn gold(name: &str) -> Model {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let p = PathBuf::from(crate::manifest_dir())
         .join("../sc-equiv-rtl/tests/ast")
         .join(format!("{name}.json"));
     let mut v: J = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();

@@ -21,7 +21,7 @@ use sc_timing::{El, Path, PathFilter, Scenario, Timer, TimingKnobs, WireKnobs};
 const SC: Scenario = Scenario(0);
 
 fn timer() -> Timer {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let dir = std::path::Path::new(crate::manifest_dir()).join("testdata");
     let v = std::fs::read(dir.join("small.v")).unwrap();
     let sdc = std::fs::read_to_string(dir.join("small.sdc")).unwrap();
     let (netlist, _) = sc_io::verilog::read::read(&v, "small.v").unwrap();
@@ -61,7 +61,7 @@ fn all_paths(t: &mut Timer) -> (Vec<Path>, Vec<Path>) {
 }
 
 fn check_golden(name: &str, got: &str) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = std::path::Path::new(crate::manifest_dir())
         .join("testdata")
         .join(name);
     if std::env::var_os("SC_BLESS").is_some() {

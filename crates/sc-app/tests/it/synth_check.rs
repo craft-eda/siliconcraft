@@ -25,11 +25,15 @@ use serde_json::{Value, json};
 
 const SLANG: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
 const ABC: &str = env!("CARGO_BIN_EXE_sc-app-fake-abc");
-const FRONTEND_TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../sc-frontend/tests");
-const SV: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../sc-frontend/tests/rtl/ff_async_reset.sv"
-);
+fn frontend_tests() -> String {
+    format!("{}/../sc-frontend/tests", crate::manifest_dir())
+}
+fn sv() -> String {
+    format!(
+        "{}/../sc-frontend/tests/rtl/ff_async_reset.sv",
+        crate::manifest_dir()
+    )
+}
 
 fn registry() -> Arc<Registry> {
     let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
@@ -150,16 +154,17 @@ fn flow(reg: &Registry, rig: &Rig) -> Ctx {
 )]
 fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<dyn LiveListener>>) -> Ctx {
     let mut c = ctx(reg, Some(rig), true);
-    let recorded = std::fs::read(format!("{FRONTEND_TESTS}/exchange/ff_async_reset.json")).unwrap();
+    let recorded =
+        std::fs::read(format!("{}/exchange/ff_async_reset.json", frontend_tests())).unwrap();
     std::fs::create_dir_all(rig.root.join("fake")).unwrap();
     let ex = rig.root.join("fake/exchange.json");
     std::fs::write(&ex, recorded).unwrap();
     let read = json!({
-        "sources": [SV],
+        "sources": [sv()],
         "headers": [ex],
         "roots": [
             format!("sc-fake={}", rig.root.join("fake").display()),
-            format!("src={}", Path::new(SV).parent().unwrap().display()),
+            format!("src={}", Path::new(&sv()).parent().unwrap().display()),
         ],
         "compilation_unit": "single",
     });
