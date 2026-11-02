@@ -2,6 +2,7 @@
 
 mod check;
 mod common;
+mod controls;
 mod cover;
 mod cuts;
 mod import;
@@ -12,9 +13,8 @@ mod lower_measure;
 mod lower_mul;
 mod map;
 mod matchlib;
+mod narrow;
 mod runner;
 mod seq;
 mod sweep;
 mod word;
-mod controls;
-mod narrow;
