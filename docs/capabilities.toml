@@ -590,7 +590,7 @@ need = "Generate the power grid"
 reference = "pdn"
 status = "done"
 issues = [75, 215]
-note = "`floorplan.supply_nets`, `floorplan.pdn_plan`, `floorplan.pdn`, `floorplan.pdn_check` and `floorplan.pdn_remove`, sc-floorplan: rails and straps with generated stacked vias; no rings, macro connections or design rule check of the shapes"
+note = "`floorplan.supply_nets` and the `floorplan.pdn` commands (strategies, execution, check, removal), sc-floorplan: rails and straps with generated stacked vias; no rings, macro connections or design rule check of the shapes"
 
 [[capability]]
 area = "Floorplanning"
