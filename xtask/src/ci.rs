@@ -12,7 +12,9 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::affected::{self, Selection};
-use crate::{cache, cmd, conflict, examples, layers, lints, stack, trailers, workspace_root};
+use crate::{
+    cache, cmd, conflict, examples, layers, lints, stack, testcache, trailers, workspace_root,
+};
 
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
@@ -111,14 +113,14 @@ fn report(sel: Selection) -> Selection {
     sel
 }
 
-pub fn run(mode: &Mode) -> Result<()> {
+pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
     let sel = selection(&root, mode)?;
     let scope = Scope::of(&sel);
     cmd::run("taplo", &["fmt", "--check"])?;
     cmd::run("cargo", &["fmt", "--all", "--check"])?;
-    cargo_checks(&sel, &scope)?;
+    cargo_checks(&root, &sel, &scope, test_cache)?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
     layers::check(&root)?;
     if sel.is_full() || sel.crates.contains("xtask-stack") {
@@ -150,7 +152,7 @@ pub fn run(mode: &Mode) -> Result<()> {
 }
 
 /// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
-fn cargo_checks(sel: &Selection, scope: &Scope) -> Result<()> {
+fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
     let has = |c: &str| sel.crates.contains(c);
     let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED)];
     if scope.is_empty() {
@@ -204,7 +206,7 @@ fn cargo_checks(sel: &Selection, scope: &Scope) -> Result<()> {
         }
     }
     if has("sc-cli") {
-        sc_cli_without_tui()?;
+        sc_cli_without_tui(root, cache)?;
     } else {
         skip("sc-cli without default features", "sc-cli is not affected");
     }
@@ -218,34 +220,18 @@ fn cargo_checks(sel: &Selection, scope: &Scope) -> Result<()> {
     }
     cmd::run("cargo-machete", &[])?;
     if !scope.is_empty() {
-        cargo_scoped(
-            &["nextest", "run"],
-            scope,
-            &["--locked", "--no-tests=pass"],
-            &seed,
-        )?;
+        testcache::nextest(root, &scope.args(), &[], &seed, cache)?;
     }
     if has("sc-app") {
-        cmd::run_with(
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "-p",
-                "sc-app",
-                "--no-default-features",
-                "--locked",
-            ],
-            None,
-            &seed,
-        )?;
+        let scope = ["-p".to_owned(), "sc-app".to_owned()];
+        testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
     }
     Ok(())
 }
 
 /// The terminal UI is the default feature `tui` of sc-cli; without it `sc run FLOW` still
 /// builds and prints plain lines. The scoped runs cover the default.
-fn sc_cli_without_tui() -> Result<()> {
+fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
     cmd::run(
         "cargo",
         &[
@@ -260,19 +246,9 @@ fn sc_cli_without_tui() -> Result<()> {
             "warnings",
         ],
     )?;
-    cmd::run_with(
-        "cargo",
-        &[
-            "nextest",
-            "run",
-            "-p",
-            "sc-cli",
-            "--no-default-features",
-            "--locked",
-        ],
-        None,
-        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
-    )
+    let scope = ["-p".to_owned(), "sc-cli".to_owned()];
+    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED)];
+    testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)
 }
 
 #[cfg(test)]

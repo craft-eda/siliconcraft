@@ -16,6 +16,7 @@ mod layers;
 mod lints;
 mod runner;
 mod stack;
+mod testcache;
 mod trailers;
 
 use std::ffi::OsString;
@@ -61,6 +62,9 @@ pub enum Command {
         /// The base of the change: the merge base with this ref (default `origin/main`).
         #[arg(long, conflicts_with = "full")]
         base: Option<String>,
+        /// Run every test binary, also the ones whose content already passed.
+        #[arg(long)]
+        no_test_cache: bool,
     },
     /// Print the parser coverage per format. Fails if an inventory entry has no construct row
     /// or a construct row has no inventory entry.
@@ -176,11 +180,19 @@ pub fn run(cli: Cli) -> Result<()> {
         println!("workspace root: {}", workspace_root().display());
     }
     match cli.command {
-        Command::Ci { full, base, .. } => ci::run(&if full {
-            ci::Mode::Full
-        } else {
-            ci::Mode::Affected { base }
-        }),
+        Command::Ci {
+            full,
+            base,
+            no_test_cache,
+            ..
+        } => ci::run(
+            &if full {
+                ci::Mode::Full
+            } else {
+                ci::Mode::Affected { base }
+            },
+            !no_test_cache,
+        ),
         Command::UiReview {
             output,
             width,
