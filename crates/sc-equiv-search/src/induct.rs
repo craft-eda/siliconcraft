@@ -419,7 +419,10 @@ pub struct Staged {
 /// simulation candidate equal to a pair that the first loop dropped joins the second loop
 /// again, because a pair may be inductive only together with simulation candidates; if the
 /// first loop stops on its budget, every pair joins the second. The second loop takes the time
-/// left of `budget`. One loop when either list is empty.
+/// left of `budget`. One loop when either list is empty. A first loop that ends at its fixed
+/// point is inductive by itself: when it proves every bad the second loop does not run, and
+/// when the second loop stops on its budget the lemmas and proofs of the first count (`last`
+/// then keeps the log, rounds and drops of the second loop).
 #[must_use]
 pub fn induct_staged(
     aig: &Aig,
@@ -448,6 +451,23 @@ pub fn induct_staged(
     )]
     let started = Instant::now();
     let one = induct_with(aig, rails, first, paired.clone(), budget, check);
+    // The first fixed point is inductive by itself: when it proves every bad there is nothing
+    // for the second loop to add, and when the second loop stops its proofs still stand.
+    let first_result = |log: Vec<RoundLog>, rounds: u32, drops: Drops| Induction {
+        lemmas: one.lemmas.clone(),
+        proves: one.proves.clone(),
+        rounds,
+        drops,
+        stopped: None,
+        log,
+    };
+    if one.stopped.is_none() && one.proves.len() == aig.bads().len() {
+        let last = first_result(Vec::new(), 0, Drops::default());
+        return Staged {
+            paired: Some(one),
+            last,
+        };
+    }
     let seeds = if one.stopped.is_some() {
         paired
     } else {
@@ -457,7 +477,10 @@ pub fn induct_staged(
         time: budget.time.saturating_sub(started.elapsed()),
         ..*budget
     };
-    let last = induct_with(aig, rails, first, merge(seeds, simulated), &rest, check);
+    let mut last = induct_with(aig, rails, first, merge(seeds, simulated), &rest, check);
+    if last.stopped.is_some() && one.stopped.is_none() {
+        last = first_result(std::mem::take(&mut last.log), last.rounds, last.drops);
+    }
     Staged {
         paired: Some(one),
         last,
@@ -1701,6 +1724,11 @@ mod tests {
     /// Gold `a` and impl `c` (`a' = a ^ p`, `c' = c ^ r`) with the bad `j & (a != c)`, and `p`,
     /// `r` that both load the input `i`. `a == c` is inductive only together with `p == r`.
     fn staged_design() -> (Aig, Lit, Candidate, Candidate) {
+        staged_design_with(false)
+    }
+
+    /// [`staged_design`], with `k` a second bad that an input sets when `input_bad` is set.
+    fn staged_design_with(input_bad: bool) -> (Aig, Lit, Candidate, Candidate) {
         let mut b = Aig::builder();
         let f = b.latch("first", Init::One);
         b.set_next(f, Lit::FALSE);
@@ -1722,6 +1750,10 @@ mod tests {
         let ne = xor1(&mut b, l[0], l[1]);
         let bad = b.and(ne, j);
         b.bad("a != c", bad);
+        if input_bad {
+            let k = b.input("k");
+            b.bad("k", k);
+        }
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         (
             aig,
@@ -1771,6 +1803,56 @@ mod tests {
         assert_eq!(r.paired.map(|o| o.stopped), Some(Some(SearchStop::Rounds)));
         assert_eq!(r.last.stopped, None);
         assert_eq!(r.last.proves, vec![0]);
+    }
+
+    #[test]
+    fn the_second_loop_is_skipped_when_the_pairs_prove_every_bad() {
+        let (aig, first, ac, pr) = staged_design();
+        let Candidate::Equal(p, _) = pr else {
+            unreachable!()
+        };
+        let r = induct_staged(
+            &aig,
+            &RailMap::new(),
+            first,
+            vec![ac, pr],
+            vec![Candidate::Const(p, false)],
+            &budget(),
+            EACH,
+        );
+        let one = r.paired.expect("the first loop");
+        assert_eq!(one.proves, vec![0]);
+        assert_eq!(r.last.proves, vec![0]);
+        assert_eq!(r.last.lemmas, one.lemmas);
+        assert_eq!(r.last.log, Vec::new(), "no second loop");
+    }
+
+    #[test]
+    fn the_first_loop_counts_when_the_second_stops() {
+        // A second bad that an input sets: the pairs prove only the first. The second loop
+        // drops the false `p == 0` in its first round and stops on the round budget.
+        let (aig, first, ac, pr) = staged_design_with(true);
+        let Candidate::Equal(p, _) = pr else {
+            unreachable!()
+        };
+        let one_round = SearchBudget {
+            rounds: 1,
+            ..budget()
+        };
+        let r = induct_staged(
+            &aig,
+            &RailMap::new(),
+            first,
+            vec![ac, pr],
+            vec![Candidate::Const(p, false)],
+            &one_round,
+            EACH,
+        );
+        let one = r.paired.expect("two loops");
+        assert_eq!((one.stopped, one.proves.clone()), (None, vec![0]));
+        assert_eq!(r.last.stopped, None);
+        assert_eq!(r.last.proves, vec![0]);
+        assert_eq!(r.last.lemmas, one.lemmas);
     }
 
     /// [`induct_with`] with the plain encoding of the step case (the hypotheses as clauses of

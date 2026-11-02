@@ -459,7 +459,7 @@ fn the_searches_share_the_time_left() {
 }
 
 /// The register pairs reach a fixed point on their own before the simulation candidates join
-/// them; the run still proves the design.
+/// them; here they prove every bad, so the simulation candidates never join.
 #[test]
 fn the_register_pairs_go_first() {
     let d = tempfile::tempdir().unwrap();
@@ -482,20 +482,20 @@ fn the_register_pairs_go_first() {
     assert_eq!(count("lemmas-paired"), Some(1), "{:?}", r.stats.counts);
     assert!(count("rounds-paired").is_some());
     assert!(r.stats.times.iter().any(|(n, _)| n == "induct-paired"));
+    assert_eq!(count("induct-all-1-calls"), None, "{:?}", r.stats.counts);
     // The step case checks every live item, with a call of its own or settled by the reduced
-    // model: the last round of each loop drops nothing and checks each live item once (twice
+    // model: the last round of the loop drops nothing and checks each live item once (twice
     // in the first round, which also checks the step from reset).
-    for stage in ["paired", "all"] {
-        let last = (1..=10_000)
-            .take_while(|k| count(&format!("induct-{stage}-{k}-calls")).is_some())
-            .last()
-            .unwrap_or_else(|| panic!("{stage}: {:?}", r.stats.counts));
-        let at = |f: &str| count(&format!("induct-{stage}-{last}-{f}")).unwrap();
-        assert_eq!(at("dropped"), 0, "{stage}");
-        assert!(at("live") > 1, "{stage}");
-        let checks = if last == 1 { 2 } else { 1 } * at("live");
-        assert_eq!(at("calls") + at("settled"), checks, "{stage}");
-    }
+    let stage = "paired";
+    let last = (1..=10_000)
+        .take_while(|k| count(&format!("induct-{stage}-{k}-calls")).is_some())
+        .last()
+        .unwrap_or_else(|| panic!("{stage}: {:?}", r.stats.counts));
+    let at = |f: &str| count(&format!("induct-{stage}-{last}-{f}")).unwrap();
+    assert_eq!(at("dropped"), 0, "{stage}");
+    assert!(at("live") > 1, "{stage}");
+    let checks = if last == 1 { 2 } else { 1 } * at("live");
+    assert_eq!(at("calls") + at("settled"), checks, "{stage}");
 }
 
 /// Rule "paired start" with an inverted pair: the netlist flop of `q_o` is read through `Q_N`,

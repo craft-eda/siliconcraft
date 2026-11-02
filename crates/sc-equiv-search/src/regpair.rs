@@ -223,6 +223,8 @@ pub struct Seeds {
     pub x_zeros: usize,
     /// The simulation candidates that relate two register bits.
     pub reg_classes: usize,
+    /// The simulation constants that guard the x sources ([`x_guards`]).
+    pub x_guards: usize,
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
     /// How many of `candidates` come first: the name and register pairs, the x latches of the
@@ -294,6 +296,10 @@ pub fn seeds(
             Candidate::Const(..) => false,
         })
         .collect();
+    // The simulation constants of the gates that make x where no x latch is 1 (an index read
+    // out of its range, an x constant chosen by a select): `gx == 0` is inductive only
+    // together with them.
+    let x_guards = x_guards(aig, rails, &simulated);
     let (n_x_zeros, n_reg_classes) = (x_zeros.len(), reg_classes.len());
     let mut seen = std::collections::HashSet::new();
     let mut candidates: Vec<Candidate> = by_name
@@ -301,6 +307,7 @@ pub fn seeds(
         .chain(regs.candidates)
         .chain(x_zeros)
         .chain(reg_classes)
+        .chain(x_guards.iter().copied())
         .filter(|c| seen.insert(*c))
         .collect();
     let paired = candidates.len();
@@ -314,10 +321,89 @@ pub fn seeds(
         sim: n_sim,
         x_zeros: n_x_zeros,
         reg_classes: n_reg_classes,
+        x_guards: x_guards.len(),
         reg_stats: regs.stats,
         paired,
         simulated,
     }
+}
+
+/// The simulation constants that keep the x latches at 0: the guards of the x sources.
+///
+/// An x latch is the x literal of a gold register bit (`rails`). Every x rail is structurally
+/// 0 when the x rails it reads are, so with every x latch at 0 the next state of an x latch is
+/// a function of the x sources alone (an index compared with the size of an array, the select
+/// of an x constant) and of the value logic that gates them. In a state the reset reaches it is
+/// 0, and simulation sees it constant. The walk starts at each next state, skips what is
+/// constant once every x latch is 0, and keeps each gate that `simulated` holds as a constant;
+/// below a constant gate it follows only the inputs that explain the constant (a 0 input of an
+/// AND at 0, both inputs of an AND at 1), so the value logic that gates a source stays out. A
+/// guard such as `index < size` is inductive with the counter that steps the index, and with
+/// it `gx == 0`; a guard that is false is dropped by the induction like any candidate. In walk
+/// order, without repeats. One pass over the AIG for the constants and one over the cones:
+/// `O(size)`.
+#[must_use]
+pub fn x_guards(aig: &Aig, rails: &RailMap, simulated: &[Candidate]) -> Vec<Candidate> {
+    let n = aig.num_vars() as usize + 1;
+    let mut x_latch = vec![false; n];
+    for (_, x) in rails.iter() {
+        if matches!(aig.node(x.var()), Some(Node::Latch(_))) {
+            x_latch[x.var() as usize] = true;
+        }
+    }
+    // The simulation constant of each variable (its value, not that of the literal).
+    let mut sim: Vec<Option<bool>> = vec![None; n];
+    for c in simulated {
+        if let Candidate::Const(l, v) = *c
+            && let Some(slot) = sim.get_mut(l.var() as usize)
+        {
+            *slot = Some(v ^ l.is_negated());
+        }
+    }
+    // The value of each variable when every x latch is 0: Some(constant) or None.
+    let mut val: Vec<Option<bool>> = vec![None; n];
+    val[0] = Some(false);
+    let lit = |t: &[Option<bool>], l: Lit| t[l.var() as usize].map(|v| v ^ l.is_negated());
+    for v in 1..n {
+        val[v] = match aig.node(u32::try_from(v).unwrap_or(u32::MAX)) {
+            Some(Node::Latch(_)) if x_latch[v] => Some(false),
+            Some(Node::And(a, b)) => match (lit(&val, a), lit(&val, b)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
+    let mut seen = vec![false; n];
+    let mut out = Vec::new();
+    let mut stack: Vec<u32> = aig
+        .latches()
+        .iter()
+        .filter(|l| x_latch[l.var as usize])
+        .map(|l| l.next.var())
+        .rev()
+        .collect();
+    while let Some(v) = stack.pop() {
+        let k = v as usize;
+        if seen[k] || val[k].is_some() {
+            continue;
+        }
+        seen[k] = true;
+        if let Some(c) = sim[k] {
+            out.push(Candidate::Const(Lit::new(v, false), c));
+        }
+        if let Some(Node::And(a, b)) = aig.node(v) {
+            for c in [b, a] {
+                // An AND at 0: the inputs at 0; at 1 or not constant: both inputs.
+                let follow = sim[k] != Some(false) || lit(&sim, c) == Some(false);
+                if follow && lit(&val, c).is_none() {
+                    stack.push(c.var());
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -325,7 +411,7 @@ mod tests {
     use super::*;
     use crate::SearchBudget;
     use crate::induct::induct;
-    use sc_equiv_aig::Init;
+    use sc_equiv_aig::{Init, Lit};
     use std::time::Duration;
 
     struct D {
@@ -515,6 +601,152 @@ mod tests {
         };
         let out = induct(&d.aig, &RailMap::new(), d.first, r.candidates, &b);
         assert_eq!(out.lemmas, vec![inv(&d, 0, 1)]);
+    }
+
+    /// A three-entry array read through a two-bit pointer `p` that counts 0, 1, 2, 0: gold
+    /// reads x at `p == 3`, which no reachable state has. The register `d` takes the read
+    /// (x rail `dx`), the flop `d_reg` of the netlist reads the input. Returns the AIG, the
+    /// rails, the names, `first`, `dx` and the gate `p == 3`.
+    #[allow(clippy::type_complexity, reason = "a test design and its parts")]
+    fn fifo_read() -> (Aig, RailMap, NameTable, Lit, Lit, Lit) {
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let inc = b.input("inc");
+        let din = b.input("din");
+        let or = |b: &mut sc_equiv_aig::AigBuilder, x: Lit, y: Lit| !b.and(!x, !y);
+        let xor = |b: &mut sc_equiv_aig::AigBuilder, x: Lit, y: Lit| {
+            let both = b.and(x, y);
+            let none = b.and(!x, !y);
+            b.and(!both, !none)
+        };
+        let mux = |b: &mut sc_equiv_aig::AigBuilder, s: Lit, t: Lit, e: Lit| {
+            let st = b.and(s, t);
+            let se = b.and(!s, e);
+            or(b, st, se)
+        };
+        // A wrapping pointer: p + 1, or 0 after 2.
+        let counter = |b: &mut sc_equiv_aig::AigBuilder, n0: &str, n1: &str| {
+            let (l0, l1) = (b.latch(n0, Init::Zero), b.latch(n1, Init::Zero));
+            let (p0, p1) = (b.latch_lit(l0), b.latch_lit(l1));
+            let at2 = b.and(p1, !p0);
+            let s1 = xor(b, p1, p0);
+            let w0 = b.and(!at2, !p0);
+            let w1 = b.and(!at2, s1);
+            let x0 = mux(b, inc, w0, p0);
+            let x1 = mux(b, inc, w1, p1);
+            b.set_next(l0, x0);
+            b.set_next(l1, x1);
+            (l0, l1, p0, p1)
+        };
+        let (g0, g1, p0, p1) = counter(&mut b, "p0", "p1");
+        let (i0, i1, _, _) = counter(&mut b, "q0", "q1");
+        let d = b.latch("d", Init::Zero);
+        let dx = b.latch("dx", Init::Zero);
+        let e = b.latch("e", Init::Zero);
+        b.set_next(d, din);
+        let out_of_range = b.and(p0, p1);
+        b.set_next(dx, out_of_range);
+        b.set_next(e, din);
+        let (dl, dxl, el) = (b.latch_lit(d), b.latch_lit(dx), b.latch_lit(e));
+        let differ = xor(&mut b, dl, el);
+        let bad = b.and(!dxl, differ);
+        b.bad("out", bad);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(dl, dxl);
+        let mut names = NameTable::new();
+        for (id, side, name) in [
+            (g0, G, "p[0]"),
+            (g1, G, "p[1]"),
+            (i0, I, "p_reg[0]"),
+            (i1, I, "p_reg[1]"),
+            (d, G, "d"),
+            (e, I, "d_reg"),
+        ] {
+            names.insert(id, side, name);
+        }
+        (aig, rails, names, first, dxl, out_of_range)
+    }
+
+    #[test]
+    fn an_x_source_guard_keeps_the_x_latch_at_0() {
+        let (aig, rails, names, first, dx, out_of_range) = fifo_read();
+        let s = seeds(&aig, &names, &rails, (8, 16, 7), SimScope::Cones);
+        let guard = Candidate::Const(out_of_range, false);
+        let paired = &s.candidates[..s.paired];
+        assert!(paired.contains(&guard), "{paired:?}");
+        assert_eq!(s.x_guards, 1);
+        let b = SearchBudget {
+            conflicts: None,
+            time: Duration::from_secs(10),
+            rounds: 50,
+        };
+        let zero = Candidate::Const(dx, false);
+        let out = induct(&aig, &rails, first, paired.to_vec(), &b);
+        assert!(out.lemmas.contains(&zero), "{:?}", out.lemmas);
+        assert!(out.lemmas.contains(&guard), "{:?}", out.lemmas);
+        // Without the guard, a state with `p == 3` makes `dx` 1: the lemma is dropped.
+        let without: Vec<Candidate> = paired.iter().copied().filter(|c| *c != guard).collect();
+        let out = induct(&aig, &rails, first, without, &b);
+        assert!(!out.lemmas.contains(&zero), "{:?}", out.lemmas);
+    }
+
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the latches of a small design"
+    )]
+    fn the_x_guards_skip_the_logic_that_gates_a_source() {
+        let (aig, rails, _, _, _, out_of_range) = fifo_read();
+        let sim = crate::sim::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
+        // `p == 3` is the next state of `dx` itself; its inputs `p0` and `p1` are not constant.
+        assert_eq!(
+            x_guards(&aig, &rails, &sim),
+            vec![Candidate::Const(out_of_range, false)]
+        );
+        // With the read gated by `inc` the guard is the gate `p == 3` below the gate of `inc`.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let inc = b.input("inc");
+        let p = b.latch("p", Init::Zero);
+        let q = b.latch("q", Init::Zero);
+        let dx = b.latch("dx", Init::Zero);
+        let d = b.latch("d", Init::Zero);
+        let (pl, ql, dl, dxl) = (
+            b.latch_lit(p),
+            b.latch_lit(q),
+            b.latch_lit(d),
+            b.latch_lit(dx),
+        );
+        // p and q count 00, 01, 00: never both 1.
+        let np = b_and(&mut b, inc, !pl, !ql);
+        b.set_next(p, np);
+        b.set_next(q, pl);
+        let both = b.and(pl, ql);
+        let gated = b.and(inc, both);
+        b.set_next(dx, gated);
+        b.set_next(d, inc);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(dl, dxl);
+        let sim = crate::sim::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
+        assert!(sim.contains(&Candidate::Const(gated, false)), "{sim:?}");
+        assert_eq!(
+            x_guards(&aig, &rails, &sim),
+            vec![
+                Candidate::Const(gated, false),
+                Candidate::Const(both, false)
+            ]
+        );
+    }
+
+    fn b_and(b: &mut sc_equiv_aig::AigBuilder, x: Lit, y: Lit, z: Lit) -> Lit {
+        let xy = b.and(x, y);
+        b.and(xy, z)
     }
 
     #[test]
