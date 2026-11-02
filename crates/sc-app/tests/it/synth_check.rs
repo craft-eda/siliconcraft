@@ -28,11 +28,8 @@ const ABC: &str = env!("CARGO_BIN_EXE_sc-app-fake-abc");
 fn frontend_tests() -> String {
     format!("{}/../sc-frontend/tests", crate::manifest_dir())
 }
-fn sv() -> String {
-    format!(
-        "{}/../sc-frontend/tests/rtl/ff_async_reset.sv",
-        crate::manifest_dir()
-    )
+fn rtl() -> String {
+    format!("{}/../sc-frontend/tests/rtl", crate::manifest_dir())
 }
 
 fn registry() -> Arc<Registry> {
@@ -147,24 +144,37 @@ fn flow(reg: &Registry, rig: &Rig) -> Ctx {
     flow_live(reg, rig, None)
 }
 
+/// `flow` of the module `top`, read from `<top>.sv` with its recorded exchange.
+fn flow_of(reg: &Registry, rig: &Rig, top: &str) -> Ctx {
+    flow_top(reg, rig, top, None)
+}
+
 /// `flow` with the live events of the last four steps going to `listener`.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "test helper; callers hand over the listener"
 )]
 fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<dyn LiveListener>>) -> Ctx {
+    flow_top(reg, rig, "ff_async_reset", listener)
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "test helper; callers hand over the listener"
+)]
+fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<dyn LiveListener>>) -> Ctx {
     let mut c = ctx(reg, Some(rig), true);
-    let recorded =
-        std::fs::read(format!("{}/exchange/ff_async_reset.json", frontend_tests())).unwrap();
+    let sv = format!("{}/{top}.sv", rtl());
+    let recorded = std::fs::read(format!("{}/exchange/{top}.json", frontend_tests())).unwrap();
     std::fs::create_dir_all(rig.root.join("fake")).unwrap();
     let ex = rig.root.join("fake/exchange.json");
     std::fs::write(&ex, recorded).unwrap();
     let read = json!({
-        "sources": [sv()],
+        "sources": [sv],
         "headers": [ex],
         "roots": [
             format!("sc-fake={}", rig.root.join("fake").display()),
-            format!("src={}", Path::new(&sv()).parent().unwrap().display()),
+            format!("src={}", rtl()),
         ],
         "compilation_unit": "single",
     });
@@ -173,7 +183,7 @@ fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<dyn LiveListener>>)
         reg,
         &mut c,
         "synth.elaborate",
-        json!({"top": ["ff_async_reset"], "parameters": []}),
+        json!({"top": [top], "parameters": []}),
     )
     .unwrap();
     for id in [
@@ -301,9 +311,11 @@ fn a_design_without_libraries_is_syn0110() {
 
 #[test]
 fn an_undecided_output_fails_the_query() {
+    // Multiplexers mapped to cells: structural hashing does not reach every output, and a
+    // budget of 0 without escalation leaves the rest open.
     let reg = registry();
     let r = rig();
-    let mut c = flow(&reg, &r);
+    let mut c = flow_of(&reg, &r, "comb_if_case");
     c.env
         .knobs
         .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));

@@ -79,12 +79,23 @@ fn design() -> BitIr {
 /// both sides, and those multiplexers are not cells of the mapping, so no hint of the cover
 /// decides them.
 fn design_with_enable() -> BitIr {
+    enable_and_chain(false)
+}
+
+fn enable_and_chain(chain: bool) -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let clk = ir.add_input(m, "clk", 0).unwrap();
     let a = ir.add_input(m, "a", 0).unwrap();
     let b = ir.add_input(m, "b", 0).unwrap();
     let en = ir.add_input(m, "en", 0).unwrap();
+    let deep = chain.then(|| {
+        let mut top = ir.and(m, a, b, None).unwrap();
+        for _ in 0..300 {
+            top = ir.and(m, top, b, None).unwrap();
+        }
+        top
+    });
     let and = ir.and(m, a, b, None).unwrap();
     let xor = ir.xor(m, a, b, None).unwrap();
     let spec = DffSpec {
@@ -97,7 +108,18 @@ fn design_with_enable() -> BitIr {
     let (_, q) = ir.dff(m, spec, "q", None).unwrap();
     ir.add_output(m, "q", 0, q).unwrap();
     ir.add_output(m, "o", 0, xor).unwrap();
+    if let Some(top) = deep {
+        ir.add_output(m, "y", 0, top).unwrap();
+    }
     ir
+}
+
+/// [`design_with_enable`] with one more output `y`, `a & b` as a chain of 300 ANDs that each
+/// read `b` again: the cover maps it to one AND cell over `a` and `b`, but the cone of its
+/// literal is too deep for the truth table of a hint, and structural hashing matches the cell
+/// only to the first AND of the chain, so the output needs the solver.
+fn design_with_chain() -> BitIr {
+    enable_and_chain(true)
 }
 
 fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
@@ -174,8 +196,8 @@ fn maps_commits_and_undoes() {
 
 #[test]
 fn the_escalation_decides_what_the_first_budget_leaves_open() {
-    // A budget of 0 leaves the folded data pin of the register open in the read-back check
-    // (local matching off; the hints of the cover decide the cells, not the fold); without
+    // A budget of 0 leaves the AND chain open in the read-back check (local matching off;
+    // hashing and the hints of the cover decide the rest); without
     // escalation that is `SYN0529` and nothing is committed, with it the rounds decide every
     // output.
     let reg = registry();
@@ -187,7 +209,7 @@ fn the_escalation_decides_what_the_first_budget_leaves_open() {
             .knobs
             .insert("check.local_match".into(), KnobValue::Bool(false));
     };
-    let mut c = ctx(&reg, true, Some(design_with_enable()));
+    let mut c = ctx(&reg, true, Some(design_with_chain()));
     budget(&mut c);
     c.env
         .knobs
@@ -203,7 +225,7 @@ fn the_escalation_decides_what_the_first_budget_leaves_open() {
     );
     assert_eq!(c.db.snapshot().epoch, before);
     assert_eq!(live_modules(&c), 0);
-    let mut c = ctx(&reg, true, Some(design_with_enable()));
+    let mut c = ctx(&reg, true, Some(design_with_chain()));
     budget(&mut c);
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["modules"], 1);

@@ -955,7 +955,8 @@ fn undecided_is_refused() {
         "{}",
         d.message
     );
-    // The check stops at the first open output; the rest is not asked.
+    // The check stops at the first open output; the rest is not asked. The lowest product
+    // bit has the same structure in both and is proved by hashing.
     assert!(
         d.message
             .contains("the check stopped after 2 of 12 outputs, the first open is"),
