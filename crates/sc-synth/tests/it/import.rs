@@ -1459,6 +1459,78 @@ fn a_wrong_cover_table_never_passes_a_wrong_netlist() {
     }
 }
 
+/// A register file of 1024 one-bit words with a write enable per word (`we` and the decoded
+/// write address) and one read port, the multiplexer tree of the words by the read address.
+/// The write data `wd` reads into the data pin of every word, more fanouts than local matching
+/// follows from a point (`sc_check::local::MAX_EDGES`).
+fn register_file() -> BitIr {
+    const ABITS: u32 = 10;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("rf");
+    let clk = input(&mut ir, m, "clk", 0);
+    let we = input(&mut ir, m, "we", 0);
+    let wd = input(&mut ir, m, "wd", 0);
+    let wa: Vec<Lit> = (0..ABITS).map(|i| input(&mut ir, m, "wa", i)).collect();
+    let ra: Vec<Lit> = (0..ABITS).map(|i| input(&mut ir, m, "ra", i)).collect();
+    let mut q = Vec::new();
+    for w in 0..1u32 << ABITS {
+        let mut en = we;
+        for (i, &a) in (0..).zip(&wa) {
+            let bit = if (w >> i) & 1 == 1 { a } else { a.not() };
+            en = ir.and(m, en, bit, None).unwrap();
+        }
+        let spec = DffSpec {
+            en: Some(en),
+            ..dff_spec(clk, wd)
+        };
+        q.push(ir.dff(m, spec, &format!("mem[{w}]"), None).unwrap().1);
+    }
+    let mut level = q;
+    for &s in &ra {
+        level = level
+            .chunks(2)
+            .map(|p| {
+                let hi = ir.and(m, s, p[1], None).unwrap();
+                let lo = ir.and(m, s.not(), p[0], None).unwrap();
+                ir.and(m, hi.not(), lo.not(), None).unwrap().not()
+            })
+            .collect();
+    }
+    ir.add_output(m, "rd", 0, level[0]).unwrap();
+    ir
+}
+
+#[test]
+fn the_folded_register_pins_close_without_a_conflict() {
+    // No conflict is allowed. The data pin of each word folds its enable on both sides, into
+    // nodes that the literal table of the mapping does not name, and local matching gives up
+    // on the fanouts of `wd`. The fold has the same structure on both sides over the enable,
+    // the data and the register output, all merged by the table, so hashing merges it.
+    let ir = register_file();
+    let mut db = new_db();
+    let mut t = db.begin();
+    let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    let tight = CheckOpts {
+        budget: Budget::conflicts(0),
+        members: sc_check::MEMBER_TRIES,
+        local: true,
+        ..opts()
+    };
+    let none = |_, _| {};
+    check_netlist_with(
+        &ir,
+        &snap.design,
+        Some(&out.stats.lit_nets),
+        &tight,
+        &Job::default(),
+        &none,
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
 #[test]
 fn ports_declared_in_any_order_keep_their_positions() {
     // Inputs `a[0]`, `b`, `a[1]` in that order: a name-grouped order would put `b` last and
