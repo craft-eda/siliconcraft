@@ -1,7 +1,7 @@
 //! `tapcells`: well tap cells in a checkerboard along the rows and end caps at the row ends.
 //!
-//! The positions follow the tap cell insertion of the open reference flow [@openroad-tap]: the
-//! pitch is the tap width times the whole number of tap widths in twice the distance (once the
+//! The positions follow the tap cell insertion of the open reference flow (reference
+//! `openroad-tap` of the power grid page): the pitch is the tap width times the whole number of tap widths in twice the distance (once the
 //! distance on the bottom and top rows, the edge rows); a row in orientation `N` starts at half
 //! its pitch, an edge row and every other row at its whole pitch, so taps of adjacent rows
 //! alternate. A position
