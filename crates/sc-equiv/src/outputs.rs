@@ -73,6 +73,24 @@ impl Layout {
         self.root.join("cert/witness.aig")
     }
 
+    /// `equiv/cert/model-partial.aig`: `model.aig` restricted to the bads of a partial proof.
+    #[must_use]
+    pub fn model_partial(&self) -> PathBuf {
+        self.root.join("cert/model-partial.aig")
+    }
+
+    /// `equiv/cert/witness-partial.aig`: the witness of a partial proof.
+    #[must_use]
+    pub fn witness_partial(&self) -> PathBuf {
+        self.root.join("cert/witness-partial.aig")
+    }
+
+    /// `equiv/cert/checker-partial.log`.
+    #[must_use]
+    pub fn checker_partial_log(&self) -> PathBuf {
+        self.root.join("cert/checker-partial.log")
+    }
+
     /// `equiv/cert/checker.log`.
     #[must_use]
     pub fn checker_log(&self) -> PathBuf {

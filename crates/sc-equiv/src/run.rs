@@ -7,9 +7,11 @@
 //! [`run_netlist`] takes the same gold design and a gate-level Verilog netlist as the
 //! implementation, read by `sc_io::verilog::read` and mapped with the cells and the
 //! combinational dependencies of the Liberty files (which are required); its candidate lemmas
-//! add the register pairs by name (`seed_candidates`). Every other step is shared. Only
-//! when the lemmas prove every bad does the run write the witness and ask the pinned
-//! certifaiger; only an accepted certificate for the full `model.aig` proves a bit. Otherwise
+//! add the register pairs by name (`seed_candidates`). Every other step is shared. When the
+//! lemmas prove every bad the run writes the witness and asks the pinned certifaiger about
+//! `model.aig`; when they prove some bads only, it writes `model-partial.aig` (`model.aig`
+//! without the other bads) and a witness for those, and asks about that file. A bit is
+//! proved only by an accepted certificate that covers its bad. Otherwise
 //! bounded model checking looks for a counterexample for the bads that are not proved, and every
 //! trace is replayed on the model before it counts. The covers get the same treatment: a bit
 //! needs a checked cover trace, and a target without one is vacuous only if induction proves it
@@ -472,6 +474,9 @@ struct State {
     refusals: u64,
     bits: Vec<OutputBit>,
     accepted: bool,
+    /// An accepted certificate covers some bads: the `Proved` bits of `bits` are certified
+    /// even without `accepted`.
+    certified_some: bool,
     input_hashes: Vec<(String, String)>,
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
@@ -570,7 +575,7 @@ fn run(
         std::mem::take(&mut st.bits),
         st.internal_errors,
         st.refusals,
-        !st.accepted,
+        !st.accepted && !st.certified_some,
         std::mem::take(&mut st.input_hashes),
         std::mem::take(&mut st.model_hashes),
         std::mem::take(&mut st.tools),
@@ -1068,6 +1073,8 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     }
     let n = m.outputs.len();
     let mut proved = false;
+    // The bits an accepted certificate covers, also short of a full proof.
+    let mut proved_bits: Vec<bool> = vec![false; n];
     let mut different: Vec<bool> = vec![false; n];
     let mut cover: Vec<CoverStatus> = vec![CoverStatus::Open; n];
     lap(cx, st, "write", t);
@@ -1077,12 +1084,22 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
 
     if spend(cx, st, size) {
         let unpaired = unpaired.as_ref().unwrap_or(&m);
-        let (accepted, lemmas) = match job.engine {
+        let proof = match job.engine {
             Engine::Induct => prove(cx, st, &m, false),
             Engine::Both => prove(cx, st, &m, true),
-            Engine::Ric3 => (false, Vec::new()),
+            Engine::Ric3 => Proof {
+                full: false,
+                certified: Vec::new(),
+                proves: Vec::new(),
+            },
         };
-        proved = accepted;
+        proved = proof.full;
+        for &k in &proof.certified {
+            if let Some(b) = proved_bits.get_mut(k as usize) {
+                *b = true;
+            }
+        }
+        let lemmas = proof.proves;
         let mut refuted = vec![false; n];
         if !proved && job.engine != Engine::Induct {
             let r = ric3_stage(cx, st, &m, unpaired);
@@ -1103,7 +1120,11 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         cover = covered(cx, st, &m);
     }
     st.accepted = proved;
-    st.bits = bits(&m, &rates, &different, &cover, &[proved]);
+    st.certified_some = proved_bits.iter().any(|b| *b);
+    if proved {
+        proved_bits = vec![true; n];
+    }
+    st.bits = bits(&m, &rates, &different, &cover, &proved_bits);
 }
 
 /// Records the loops of a staged induction in the counts and times and returns the last one,
@@ -1342,7 +1363,11 @@ fn lemma_candidates(
 /// `true` only for an accepted certificate of the full model. With `paired_only` the
 /// induction runs on the name and register pairs alone (engine `both`; in frontend mode all
 /// candidates are pairs).
-fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> (bool, Vec<u32>) {
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass: the induction, then the full or the partial certificate"
+)]
+fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     (cx.begin)("induct");
     let t = cx.clock.ms();
     let first = m.first.unwrap_or(Lit::FALSE);
@@ -1393,16 +1418,47 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> (bool, V
     } else {
         ind.proves.clone()
     };
-    if ind.stopped.is_some() || bads == 0 || ind.proves.len() != bads {
-        return (false, proves);
+    let none = Proof {
+        full: false,
+        certified: Vec::new(),
+        proves: proves.clone(),
+    };
+    if ind.stopped.is_some() || bads == 0 || proves.is_empty() {
+        return none;
     }
+    let full = proves.len() == bads;
 
     (cx.begin)("cert");
     let t = cx.clock.ms();
     // The lemmas in model literals, after the facts the search assumed: each zero latch is 0.
     let mut lemmas = red.zero_lemmas();
     lemmas.extend(ind.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
-    let w = match witness(&m.model, &lemmas, red.back_rails(), first, &ind.proves) {
+    // A proof of some bads only is checked against `model.aig` restricted to them
+    // (`restrict_bads`: the same file without the other bads), with a witness for exactly
+    // those; the inputs, latches and gates keep their variables, so the lemmas stay valid.
+    let (model, model_path, witness_path, log, all) = if full {
+        (
+            None,
+            cx.layout.model(),
+            cx.layout.witness(),
+            cx.layout.checker_log(),
+            proves.clone(),
+        )
+    } else {
+        let sub = restrict_bads(&m.model, &proves);
+        if !put_model(st, "model-partial.aig", &cx.layout.model_partial(), &sub) {
+            return none;
+        }
+        (
+            Some(sub),
+            cx.layout.model_partial(),
+            cx.layout.witness_partial(),
+            cx.layout.checker_partial_log(),
+            (0..u32::try_from(proves.len()).unwrap_or(u32::MAX)).collect(),
+        )
+    };
+    let target = model.as_ref().unwrap_or(&m.model);
+    let w = match witness(target, &lemmas, red.back_rails(), first, &all) {
         Ok(w) => w,
         Err(e) => {
             st.internal_errors += 1;
@@ -1410,21 +1466,42 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> (bool, V
                 EQV0006,
                 format!("no witness for proved bads: {e:?}"),
             ));
-            return (false, proves);
+            return none;
         }
     };
-    if !put_model(st, "witness.aig", &cx.layout.witness(), &w) {
-        return (false, proves);
+    let name = if full {
+        "witness.aig"
+    } else {
+        "witness-partial.aig"
+    };
+    if !put_model(st, name, &witness_path, &w) {
+        return none;
     }
-    let ok = certify(cx, st, &cx.layout.witness(), &cx.layout.checker_log());
+    let ok = certify(cx, st, &model_path, &witness_path, &log);
     lap(cx, st, "cert", t);
-    (ok, proves)
+    Proof {
+        full: ok && full,
+        certified: if ok { proves.clone() } else { Vec::new() },
+        proves,
+    }
 }
 
-/// Asks the pinned certifaiger whether `witness` is a certificate of `model.aig`, the exact
-/// model file with every bad, with the checker log in `log`. `true` only for
+/// What the induction of [`prove`] gave.
+struct Proof {
+    /// certifaiger accepted a certificate of `model.aig` with every bad.
+    full: bool,
+    /// The bads (of `model.aig`) that an accepted certificate covers: every bad with `full`,
+    /// the proved ones after an accepted partial certificate, or none.
+    certified: Vec<u32>,
+    /// The bads the induction proved, certified or not (increasing).
+    proves: Vec<u32>,
+}
+
+/// Asks the pinned certifaiger whether `witness` is a certificate of `model` (`model.aig`, the
+/// exact model file with every bad, or `model-partial.aig`, that file restricted to the bads
+/// of a partial proof), with the checker log in `log`. `true` only for
 /// `CertOutcome::Accepted`.
-fn certify(cx: &Ctx<'_>, st: &mut State, witness: &Path, log: &Path) -> bool {
+fn certify(cx: &Ctx<'_>, st: &mut State, model: &Path, witness: &Path, log: &Path) -> bool {
     let tool = match cx.runner.identify(Tool::Certifaiger) {
         Ok(t) => t,
         Err(d) => {
@@ -1439,7 +1516,7 @@ fn certify(cx: &Ctx<'_>, st: &mut State, witness: &Path, log: &Path) -> bool {
         time: cx.remaining(),
         memory_bytes: cx.p.budget.memory_bytes,
     };
-    let res = check(cx.runner, &cx.layout.model(), witness, log, &limits);
+    let res = check(cx.runner, model, witness, log, &limits);
     match res {
         Ok(_) => true,
         Err(d) => {
@@ -1542,6 +1619,7 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
             out.accepted = certify(
                 cx,
                 st,
+                &cx.layout.model(),
                 &cx.layout.ric3_witness(),
                 &cx.layout.ric3_checker_log(),
             );
@@ -1911,8 +1989,8 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     out
 }
 
-/// The output bits of the miter with what the steps found. `proved` is `[true]` for an accepted
-/// certificate; the other slices are empty when their step did not run.
+/// The output bits of the miter with what the steps found. `proved` holds, per bit, whether an
+/// accepted certificate covers its bad; the slices are empty when their step did not run.
 fn bits(
     m: &Miter,
     rates: &[(u64, u64)],
@@ -1920,7 +1998,6 @@ fn bits(
     cover: &[CoverStatus],
     proved: &[bool],
 ) -> Vec<OutputBit> {
-    let proved = proved.first().copied().unwrap_or(false);
     m.outputs
         .iter()
         .enumerate()
@@ -1928,7 +2005,7 @@ fn bits(
             let (x_steps, sim_steps) = rates.get(i).copied().unwrap_or((0, 0));
             let status = if different.get(i).copied().unwrap_or(false) {
                 BitStatus::Different
-            } else if proved {
+            } else if proved.get(i).copied().unwrap_or(false) {
                 BitStatus::Proved
             } else {
                 BitStatus::Undecided

@@ -272,8 +272,8 @@ impl Verdict {
 
     /// A verdict with its status, counts and bit classes computed from the bits and the run.
     ///
-    /// `partial` marks a result without a certificate for the full model: its `Proved` bits
-    /// become `Undecided` (spec 3.5).
+    /// `partial` marks a result without an accepted certificate (of the full model or of the
+    /// bads of a partial proof): its `Proved` bits become `Undecided` (spec 3.5).
     #[must_use]
     pub fn new(
         bits: Vec<OutputBit>,
