@@ -18,7 +18,7 @@ use sc_equiv_model::ir::{Bit4, Dir, InstTarget, Model, Module, Op, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_net::{CellDeps, map_netlist, map_netlist_with};
 use sc_io::liberty::{Library, SeqKind};
-use sc_io::verilog::model::Netlist;
+use sc_io::verilog::model::{Conns, Netlist};
 
 struct Lib {
     liberty: Library,
@@ -711,6 +711,135 @@ fn ibex_netlist() -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
+// Check each source clock gate against the model, including any retained extra-pin instance.
+// Return the numbers represented solely by gate nodes and by gate nodes plus instances.
+fn gate_instances(
+    source: &sc_io::verilog::model::Module,
+    mapped: &Module,
+    cells: &CellLib,
+) -> (usize, usize) {
+    let instances: HashMap<&str, _> = mapped.insts.iter().map(|i| (i.name.as_str(), i)).collect();
+    let mut retained = HashSet::new();
+    let mut gate_only = 0;
+    for inst in &source.insts {
+        let Some(gate) = cells
+            .get(&inst.master.value)
+            .and_then(|cell| cell.clock_gate.as_ref())
+        else {
+            continue;
+        };
+        let Conns::Named(conns) = &inst.conns else {
+            panic!("clock gate {} has positional connections", inst.name.value);
+        };
+        let remaining: HashSet<&str> = conns
+            .iter()
+            .filter(|(_, expr)| expr.is_some())
+            .map(|(pin, _)| pin.value.as_str())
+            .filter(|pin| *pin != gate.clock && *pin != gate.out)
+            .collect();
+        let has_extra = remaining
+            .iter()
+            .any(|pin| *pin != gate.enable && gate.test.as_deref() != Some(*pin));
+        if has_extra {
+            let mapped_inst = instances[inst.name.value.as_str()];
+            let InstTarget::Cell(cell) = &mapped_inst.target else {
+                panic!("clock gate {} did not retain its cell", inst.name.value);
+            };
+            assert_eq!(cell.name.as_ref(), inst.master.value.as_str());
+            assert_eq!(
+                mapped_inst
+                    .conns
+                    .iter()
+                    .map(|c| c.port.as_str())
+                    .collect::<HashSet<_>>(),
+                remaining,
+                "retained pins of {}",
+                inst.name.value
+            );
+            retained.insert(inst.name.value.as_str());
+        } else {
+            assert!(
+                !instances.contains_key(inst.name.value.as_str()),
+                "gate-only cell {} was retained",
+                inst.name.value
+            );
+            gate_only += 1;
+        }
+    }
+    let black_boxes: HashSet<&str> = mapped
+        .insts
+        .iter()
+        .filter(|i| matches!(i.target, InstTarget::Cell(_)))
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(black_boxes, retained, "retained clock-gate cells");
+    assert_eq!(mapped.clock_gates.len(), gate_only + retained.len());
+    (gate_only, retained.len())
+}
+
+#[test]
+fn gate_accounting_checks_gate_only_and_extra_pin_instances() {
+    use sc_equiv_model::cells::{CellInfo, GatePins};
+
+    let cells = CellLib::from_cells(vec![CellInfo {
+        name: "gate".into(),
+        pins: vec![
+            ("CLK".into(), Dir::In),
+            ("EN".into(), Dir::In),
+            ("SIDE".into(), Dir::In),
+            ("GCLK".into(), Dir::Out),
+        ],
+        clock_gate: Some(GatePins {
+            clock: "CLK".into(),
+            enable: "EN".into(),
+            test: None,
+            out: "GCLK".into(),
+        }),
+    }]);
+    let nl = parse(
+        "module t (clk, en, side, g0, g1); input clk, en, side; output g0, g1;
+         gate only (.CLK(clk), .EN(en), .GCLK(g0));
+         gate extra (.CLK(clk), .EN(en), .SIDE(side), .GCLK(g1)); endmodule",
+    );
+    let model = map_netlist(&nl, "t", &cells, &Rules::exact()).unwrap();
+    let top = &model.modules[0];
+    assert_eq!(gate_instances(&nl.modules[0], top, &cells), (1, 1));
+    let port = |name: &str| {
+        top.ports
+            .iter()
+            .find(|p| p.name.to_string() == name)
+            .unwrap()
+            .sig
+    };
+    assert_eq!(top.clock_gates.len(), 2);
+    assert_eq!(
+        (
+            top.clock_gates[0].clk,
+            top.clock_gates[0].en,
+            top.clock_gates[0].gclk
+        ),
+        (port("clk"), port("en"), port("g0"))
+    );
+    assert_eq!(
+        (
+            top.clock_gates[1].clk,
+            top.clock_gates[1].en,
+            top.clock_gates[1].gclk
+        ),
+        (port("clk"), port("en"), port("g1"))
+    );
+    assert_eq!(top.insts.len(), 1);
+    assert_eq!(top.insts[0].name, "extra");
+    assert_eq!(
+        top.insts[0]
+            .conns
+            .iter()
+            .map(|c| (c.port.as_str(), c.sig))
+            .collect::<HashSet<_>>(),
+        HashSet::from([("EN", port("en")), ("SIDE", port("side"))])
+    );
+}
+
 /// (cells, flops, clock gates, module instances) of one module.
 type Row = (u64, u64, u64, Vec<String>);
 fn expand(
@@ -815,8 +944,11 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         }
     };
     let (mut cells, mut ff, mut cg, mut subs, mut boxes) = (0, 0, 0, 0, 0);
+    let mut gate_only_by_module = HashMap::new();
     for mm in &model.modules[..nmods] {
         let vm = by_name[mm.name.as_str()];
+        let (gate_only, retained_gates) = gate_instances(vm, mm, &l.cells);
+        gate_only_by_module.insert(mm.name.as_str(), gate_only);
         let want_cells = vm
             .insts
             .iter()
@@ -848,7 +980,7 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
             .iter()
             .filter(|i| matches!(i.target, InstTarget::Module(id) if id.index() < nmods))
             .count();
-        assert_eq!(got_cells, want_cells, "cells of {}", mm.name);
+        assert_eq!(got_cells + gate_only, want_cells, "cells of {}", mm.name);
         assert_eq!(got_ff, want_ff, "flops of {}", mm.name);
         assert_eq!(mm.clock_gates.len(), want_cg, "clock gates of {}", mm.name);
         assert_eq!(got_subs, want_subs, "module instances of {}", mm.name);
@@ -861,18 +993,12 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
                 assert_eq!(model.modules[id.index()].regs.len(), 1);
             }
         }
-        boxes += mm
-            .insts
-            .iter()
-            .filter(|i| matches!(i.target, InstTarget::Cell(_)))
-            .count();
-        cells += got_cells;
+        boxes += retained_gates;
+        cells += got_cells + gate_only;
         ff += got_ff;
         cg += mm.clock_gates.len();
         subs += got_subs;
     }
-    // The only black boxes are the cell instances that the clock gates keep.
-    assert_eq!(boxes, cg, "black boxes other than clock gate cells");
     eprintln!(
         "{} functional cell modules, none refused, {boxes} black boxes",
         extra.len()
@@ -916,7 +1042,8 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
             .insts
             .iter()
             .filter(|i| cell_name(&i.target).is_some())
-            .count() as u64;
+            .count() as u64
+            + gate_only_by_module[mm.name.as_str()] as u64;
         let f = mm
             .insts
             .iter()
