@@ -52,7 +52,7 @@ pub fn test_targets(root: &Path) -> Result<()> {
     let mut missing = Vec::new();
     let mut dirs = vec![root.join("xtask"), root.join("xtask-stack")];
     if let Ok(rd) = std::fs::read_dir(root.join("crates")) {
-        dirs.extend(rd.filter_map(|e| e.ok()).map(|e| e.path()));
+        dirs.extend(rd.filter_map(Result::ok).map(|e| e.path()));
     }
     dirs.sort();
     for dir in dirs {
@@ -162,6 +162,8 @@ fn drift(crate_name: &str, workspace: &Table, krate: &Table) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     fn parse(s: &str) -> Table {
@@ -247,7 +249,7 @@ mod tests {
             m.push_str("autotests = false\n");
         }
         for t in tests {
-            m.push_str(&format!("[[test]]\nname = \"t\"\npath = \"{t}\"\n"));
+            let _ = writeln!(m, "[[test]]\nname = \"t\"\npath = \"{t}\"");
         }
         std::fs::write(dir.path().join("Cargo.toml"), m).unwrap();
         for f in files {
@@ -278,8 +280,8 @@ mod tests {
     #[test]
     fn named_sources_and_automatic_tests_pass() {
         let d = package(true, &["tests/a.rs"], &["tests/a.rs"]);
-        assert!(unnamed_tests(d.path()).unwrap().is_empty());
+        assert_eq!(unnamed_tests(d.path()).unwrap(), Vec::<String>::new());
         let d = package(false, &[], &["tests/a.rs"]);
-        assert!(unnamed_tests(d.path()).unwrap().is_empty());
+        assert_eq!(unnamed_tests(d.path()).unwrap(), Vec::<String>::new());
     }
 }

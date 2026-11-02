@@ -659,11 +659,11 @@ fn every_rule_check_is_run() {
     }
 }
 
-/// Every mapping-level mutation has its test in `crates/sc-equiv-rtl/tests/`, and the rule set
+/// Every mapping-level mutation has its test in `crates/sc-equiv-rtl/tests/it/`, and the rule set
 /// of the mutation carries it to the mapping.
 #[test]
 fn every_mapping_mutation_has_its_test() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-rtl/tests");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-rtl/tests/it");
     let mut sources = String::new();
     for entry in std::fs::read_dir(&dir).expect("the tests of sc-equiv-rtl") {
         let path = entry.expect("entry").path();
@@ -674,7 +674,7 @@ fn every_mapping_mutation_has_its_test() {
     for (m, test) in MAPPING_LEVEL {
         assert!(
             sources.contains(&format!("fn {test}()")),
-            "{m:?} names the test {test}, which crates/sc-equiv-rtl/tests/ does not define"
+            "{m:?} names the test {test}, which crates/sc-equiv-rtl/tests/it/ does not define"
         );
         assert_eq!(Rules::mutated(*m).mutation(), Some(*m));
     }
