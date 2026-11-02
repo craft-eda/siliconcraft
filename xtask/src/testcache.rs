@@ -14,10 +14,15 @@
 //!   tests read (`SC_*` but the build id, `PROPTEST_*`).
 //!
 //! A binary whose key is recorded is left out of the run with a filter on its binary id. The
-//! keys of the binaries that ran and passed are recorded; a failing run records nothing, so a
-//! failure is never cached. The record is a small file under the target directory (per host,
-//! never committed), bounded by [`MAX_ENTRIES`], oldest dropped first. `--no-test-cache` runs
-//! everything.
+//! run uses `--no-fail-fast`, so one failure does not hide the other binaries, and nextest writes
+//! a `JUnit` report (profile `default` in `.config/nextest.toml`; the report is the stable machine
+//! format of nextest 0.9.146, while the JSON test stream is experimental). Each `testsuite`
+//! of the report is one binary (its name is the binary id). The key of a binary is recorded when
+//! its suite has no failed, errored or flaky test, also when other binaries failed; a binary
+//! that failed, or that is missing from the report (the run died before it), is never recorded,
+//! and the run still fails. A run that passes records every binary it ran. The record is a
+//! small file under the target directory (per host, never committed), bounded by
+//! [`MAX_ENTRIES`], oldest dropped first. `--no-test-cache` runs everything.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -398,6 +403,9 @@ pub fn nextest(
     run_args.extend(scope.iter().cloned());
     run_args.extend(extra.iter().map(|s| (*s).to_owned()));
     run_args.extend(["--locked".into(), "--no-tests=pass".into()]);
+    if enabled {
+        run_args.push("--no-fail-fast".into());
+    }
     let go = |filter: Option<String>| -> Result<()> {
         let mut a = run_args.clone();
         if let Some(f) = filter {
@@ -465,25 +473,77 @@ pub fn nextest(
     let names: Vec<&str> = todo.iter().map(|(b, _)| b.id.as_str()).collect();
     eprintln!("ci: test cache: running {}", names.join(" "));
     let ids: Vec<&str> = cached.iter().map(|b| b.id.as_str()).collect();
+    let report = target.join(JUNIT_FILE);
+    // A report of an earlier run must not be taken for this one.
+    let _ = fs::remove_file(&report);
     let outcome = go((!ids.is_empty()).then(|| exclude_filter(&ids)));
-    record(outcome, &todo, |b| rekey(b), &mut store, &store_path)
+    let passed = fs::read_to_string(&report)
+        .ok()
+        .map(|xml| passed_binaries(&xml));
+    record(
+        outcome,
+        &todo,
+        |b| rekey(b),
+        passed.as_ref(),
+        &mut store,
+        &store_path,
+    )
 }
 
-/// Stores the keys of the binaries that ran, after the run `outcome`. A failed run records
-/// nothing, and a binary whose key changed during the run (it was rebuilt, or a fixture
-/// changed) is not recorded. The hits already in `store` are saved either way.
+/// Where nextest writes the `JUnit` report of the `default` profile, below the target directory
+/// (`[profile.default.junit]` in `.config/nextest.toml`).
+const JUNIT_FILE: &str = "nextest/default/junit.xml";
+
+/// The value of attribute `name` in the tag text `tag`.
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let pat = format!(" {name}=\"");
+    let start = tag.find(&pat)? + pat.len();
+    let len = tag[start..].find('"')?;
+    Some(&tag[start..start + len])
+}
+
+/// The ids of the binaries in a `JUnit` report whose tests all passed: a `testsuite` with
+/// `failures="0"` and `errors="0"` and no rerun, flaky or crash element. A suite that cannot be
+/// read is left out.
+pub fn passed_binaries(xml: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for suite in xml.split("<testsuite ").skip(1) {
+        let Some(head_end) = suite.find('>') else {
+            continue;
+        };
+        let (head, body) = suite.split_at(head_end);
+        let head = &format!(" {head}");
+        // The body runs to the next suite (the split) or the end of the file.
+        let clean = attr(head, "failures") == Some("0")
+            && attr(head, "errors") == Some("0")
+            && !body.contains("<failure")
+            && !body.contains("<error")
+            && !body.contains("<flaky")
+            && !body.contains("<rerun");
+        if let (true, Some(name)) = (clean, attr(head, "name")) {
+            out.insert(name.to_owned());
+        }
+    }
+    out
+}
+
+/// Stores the keys of the binaries that ran, after the run `outcome`. After a pass every
+/// binary of `todo` is recorded; after a failure only those that `passed` names (the report of
+/// the run; `None` when there is none), so a failed binary is never cached and the others are
+/// kept. A binary whose key changed during the run (it was rebuilt, or a fixture changed) is
+/// not recorded. The hits already in `store` are saved either way, and `outcome` is returned.
 fn record(
     outcome: Result<()>,
     todo: &[(&Bin, String)],
     rekey: impl Fn(&Bin) -> Result<String>,
+    passed: Option<&BTreeSet<String>>,
     store: &mut Store,
     path: &Path,
 ) -> Result<()> {
-    if outcome.is_ok() {
-        for (b, k) in todo {
-            if rekey(b).is_ok_and(|now| now == *k) {
-                store.insert(k, MAX_ENTRIES);
-            }
+    for (b, k) in todo {
+        let ok = outcome.is_ok() || passed.is_some_and(|p| p.contains(&b.id));
+        if ok && rekey(b).is_ok_and(|now| now == *k) {
+            store.insert(k, MAX_ENTRIES);
         }
     }
     store.save(path)?;
@@ -705,6 +765,7 @@ mod tests {
             Err(anyhow::anyhow!("fail")),
             &todo,
             |_| Ok("k1".into()),
+            None,
             &mut s,
             &path,
         );
@@ -712,9 +773,70 @@ mod tests {
         assert!(!s.contains("k1") && !Store::load(&path).contains("k1"));
         // A pass records the binaries whose key is unchanged, not a rebuilt one.
         let rekey = |b: &Bin| Ok(if b.id == "p" { "k1" } else { "changed" }.to_owned());
-        record(Ok(()), &todo, rekey, &mut s, &path).unwrap();
+        record(Ok(()), &todo, rekey, None, &mut s, &path).unwrap();
         let saved = Store::load(&path);
         assert!(saved.contains("k1") && !saved.contains("k2") && !saved.contains("changed"));
+    }
+
+    const REPORT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="6" failures="1" errors="0">
+    <testsuite name="a" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="t1" classname="a"/>
+        <testcase name="t2" classname="a"/>
+    </testsuite>
+    <testsuite name="b::it" tests="2" skipped="0" errors="0" failures="1">
+        <testcase name="t1" classname="b::it"><failure message="boom"/></testcase>
+        <testcase name="t2" classname="b::it"/>
+    </testsuite>
+    <testsuite name="c" tests="1" skipped="0" errors="1" failures="0">
+        <testcase name="t1" classname="c"><error message="crash"/></testcase>
+    </testsuite>
+    <testsuite name="d" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="t1" classname="d"><flakyFailure message="x"/></testcase>
+    </testsuite>
+    <testsuite name="e" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="t1" classname="e"/>
+    </testsuite>
+</testsuites>
+"#;
+
+    #[test]
+    fn junit_names_only_clean_binaries() {
+        let p = passed_binaries(REPORT);
+        assert_eq!(p.iter().map(String::as_str).collect::<Vec<_>>(), ["a", "e"]);
+        assert!(passed_binaries("").is_empty());
+        assert!(passed_binaries("<testsuite name=\"x\" errors=\"0\"").is_empty());
+    }
+
+    /// Binary `a` passes and `b::it` fails: the failed run still records `a`, never `b::it`, and
+    /// the next run leaves `a` out and runs `b::it` again.
+    #[test]
+    fn failed_run_keeps_the_passed_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        let (pass, fail) = (bin("a"), bin("b::it"));
+        let todo = vec![(&pass, "ka".to_owned()), (&fail, "kb".to_owned())];
+        let keys = |x: &Bin| Ok(format!("k{}", &x.id[..1]));
+        let passed = passed_binaries(REPORT);
+        let mut store = Store::default();
+        let r = record(
+            Err(anyhow::anyhow!("fail")),
+            &todo,
+            keys,
+            Some(&passed),
+            &mut store,
+            &path,
+        );
+        assert!(r.is_err(), "the run still fails");
+        let saved = Store::load(&path);
+        assert!(saved.contains("ka") && !saved.contains("kb"));
+        // The next run: `a` is a hit, `b::it` is to run.
+        let (hit, run): (Vec<_>, Vec<_>) = [&pass, &fail]
+            .into_iter()
+            .partition(|x| saved.contains(&format!("k{}", &x.id[..1])));
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].id, "a");
+        assert_eq!(run[0].id, "b::it");
     }
 
     #[test]
