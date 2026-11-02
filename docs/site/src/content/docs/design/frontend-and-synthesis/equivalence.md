@@ -197,11 +197,11 @@ Structural hashing and rounds, summed over every self-check of a step (the work 
 
 | Step | Checks | SAT calls | Conflicts | Propagations | CPU s | Gates hashed | Undecided outputs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `snitch_cluster.minimal`, `synth.logic_opt` | 399 | 518523 to 471722 | 1722913 to 1548665 | 1.411G to 1.340G | 392 to 416 | 514666 | 0 and 0 |
-| `cv32e40p.default`, `synth.map` read-back | 24 | 11828 to 9972 | 23469 to 16427 | 11.9M to 10.1M | 1.4 to 1.3 | 51861 | 0 and 0 |
-| `ita.default`, `synth.map` read-back | 5 | 46433 to 13942 | 11669768 to 10856639 | 3.03G to 2.78G | 456 to 433 | 85418 | 1 and 1 |
+| `snitch_cluster.minimal`, `synth.logic_opt` | 399 | 518523 to 471722 | 1722913 to 1548665 | 1.411G to 1.340G | 419 to 297 | 514666 | 0 and 0 |
+| `cv32e40p.default`, `synth.map` read-back | 24 | 11678 to 9904 | 21498 to 15596 | 10.9M to 9.5M | 1.3 to 1.2 | 51861 | 0 and 0 |
+| `ita.default`, `synth.map` read-back | 30 | 85303 to 19599 | 3229532 to 3064864 | 841M to 795M | 137 to 131 | 249796 | 0 and 0 |
 
-Every verdict is the same. The calls the solver saves are the cheap ones (a merge of equal structure, a refutation of a node whose partner hashing gives), so the conflicts fall less than the calls. The two largest checks of `snitch_cluster.minimal` (`snitch_cluster_peripheral` and `register_file_1r_1w__1`, 646787 and 525801 nodes in the two modules) cost a few percent more CPU with the same propagations: the table of the hashed gates and the passes over both modules; the rest of the step costs less.
+Every verdict is the same. The calls the solver saves are the cheap ones (a merge of equal structure, a refutation of a node whose partner hashing gives), so the conflicts fall less than the calls. The CPU of the largest checks (`snitch_cluster_peripheral` and `register_file_1r_1w__1` of `snitch_cluster.minimal`, 646787 and 525801 nodes in the two modules) was the refinement of the classes, about two thirds of their time: it looks each new class up per old class in a short list (`Split`); an ordered map of (old class, word) over every node takes about 40 % more CPU on these two checks.
 
 Cost of a module check against the size of the design (the local index): a synthetic design of modules of 32 inputs and 1000 random AND nodes, every module checked against itself (`comb_cut`, `pair` by `id_key`, `check_comb` with 4 words and 1000 conflicts a call, no local matching); release build, one thread, wall time per module, host load average 60 to 95.
 
