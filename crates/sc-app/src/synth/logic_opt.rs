@@ -42,9 +42,9 @@ pub struct LogicOptimisation {
     pub jobs: u32,
     /// The jobs whose answer was equal to the job and smaller, and was spliced in.
     pub accepted: u32,
-    /// The jobs whose answer was equal to the job but not smaller by `logic_opt.accept_gain`.
+    /// The jobs whose answer is not smaller by `logic_opt.accept_gain`; they keep their logic and the answer is not checked.
     pub below_gain: u32,
-    /// The jobs whose answer was refused: not valid, a difference, or not decided.
+    /// The jobs whose answer was refused: not valid, or, when it reaches the gain, a difference or not decided.
     pub refused: u32,
     /// The ANDs of the AIGs of all jobs before, an XOR counted as three ANDs.
     pub aig_ands_before: u32,
@@ -131,8 +131,8 @@ impl Command<Ctx> for LogicOptCmd {
         )
         .with_description(
             "Optimises the logic between the cut points of the Bit IR. Each module is cut into jobs: with `logic_opt.region_cuts` on, one job for the nodes of each datapath region and one for the rest, otherwise one job. A job is the AND and XOR nodes between its input and output literals; flops, latches, clock gates, cells and instances are never changed.\n\n\
-            Each job goes to the pinned `abc` worker as an AIGER file, and the worker runs recipe A: `strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`. The answer is read as hostile input. It must be valid AIGER with as many inputs and outputs as the job (`SYN0203`), and the self-check must prove it equal to the job on every output within `sat.inproc_conflicts` conflicts (`SYN0204` for a difference, `SYN0205` when not decided). A refused job keeps its logic and the run goes on. The self-check is a check of our own work; sign-off is the external checker.\n\n\
-            An answer that is equal is spliced in when its estimated area is smaller by at least `logic_opt.accept_gain`, as a share of the area before (`SYN0202` otherwise). The estimate prices each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell; an XOR is found in the answer by its shape of three ANDs. A job that the worker cannot run is `SYN0201`, and then the design is as it was. Jobs run in parallel and are spliced in job order, so the result is the same at any thread count.\n\n\
+            Each job goes to the pinned `abc` worker as an AIGER file, and the worker runs recipe A: `strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`. The answer is read as hostile input. It must be valid AIGER with as many inputs and outputs as the job (`SYN0203`). An answer whose estimated area is not smaller by at least `logic_opt.accept_gain`, as a share of the area before, is dropped and the job keeps its logic (`SYN0202`); it is not checked. The self-check must prove any other answer equal to the job on every output within `sat.inproc_conflicts` conflicts (`SYN0204` for a difference, `SYN0205` when not decided). A refused job keeps its logic and the run goes on. The self-check is a check of our own work; sign-off is the external checker.\n\n\
+            An answer that is equal is spliced in. The estimate prices each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell; an XOR is found in the answer by its shape of three ANDs. A job that the worker cannot run is `SYN0201`, and then the design is as it was. Jobs run in parallel and are spliced in job order, so the result is the same at any thread count.\n\n\
             The command needs the pinned `abc` worker (`SC_WORKERS`).",
         )
         .with_examples(const { &[

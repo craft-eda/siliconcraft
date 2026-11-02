@@ -9,8 +9,10 @@
 //!
 //! The answer of the worker is hostile input. It is read by the AIGER reader, its shape is
 //! checked, and `sc_check::check_comb_stop` compares it with the exported job, paired by input and
-//! output position (`id_key` on the ports of the two scratch modules). An answer that is
-//! wrong in shape (`SYN0203`), differs (`SYN0204`) or is not decided within the conflict
+//! output position (`id_key` on the ports of the two scratch modules). The shape is checked
+//! first and the answer is priced next: an answer whose gain is below the threshold keeps the
+//! job's logic (`SYN0202`) and is not compared. An answer
+//! that is wrong in shape (`SYN0203`), differs (`SYN0204`) or is not decided within the conflict
 //! budget (`SYN0205`) is refused; the job keeps its logic and the run goes on. A worker that
 //! fails to run is an error (`SYN0201`) and nothing is changed. The splices go to a copy of
 //! the Bit IR, which replaces the original only when every splice succeeded.
@@ -58,9 +60,10 @@ pub struct LogicOptOpts {
 pub enum JobStatus {
     /// The answer was equal to the job and spliced in.
     Accepted,
-    /// The answer was equal to the job, but its gain is below the threshold.
+    /// The gain of the answer is below the threshold, so the job keeps its logic (the answer is not
+    /// checked).
     BelowGain,
-    /// The answer was refused: wrong shape, a difference, or not decided.
+    /// The answer was refused: wrong shape, or, when it reaches the gain, a difference or not decided.
     Refused,
 }
 
@@ -283,11 +286,11 @@ pub fn logic_opt_with(
     Ok(report)
 }
 
-/// Exports, runs, checks and prices one job. Needs only the Bit IR as it was before the run.
+/// Exports, runs, prices and checks one job. Needs only the Bit IR as it was before the run.
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "one job: export, worker, self-check, price, each in its span"
+    reason = "one job: export, worker, price, self-check, each in its span"
 )]
 fn run_job(
     ir: &BitIr,
@@ -376,25 +379,32 @@ fn run_job(
             ));
         }
     };
-    // Counted only for a subscriber; `price` counts the answer again for the report.
-    let after_ands = if worker_span.is_disabled() {
-        0
-    } else {
+    // Counted only for a subscriber, for every parsed answer.
+    if !worker_span.is_disabled() {
         let n = census(&answer).ands;
         worker_span.record("and_after", n);
         job_span.record("and_after", n);
-        n
-    };
+    }
+    // The cheap shape check comes first, then the price: an answer below the gain is discarded
+    // whatever it computes, so it is not self-checked. Only an answer that reaches the gain is.
+    if let Some(why) = shape(&exported, &answer) {
+        return Ok(refused(shape_refusal(name, &why)));
+    }
+    let quote = Priced::of(prices, opts, before, &answer);
+    if !quote.reaches {
+        return Ok(Outcome1 {
+            report: report(JobStatus::BelowGain, before, area_before),
+            diag: Some(quote.note(name, opts)),
+            accepted: None,
+        });
+    }
     let seed = Rng::new(opts.seed, "synth.logic_opt", TaskKey(n64(index))).next_u64();
     let compared = {
-        let _s = tracing::info_span!("self_check", ands = after_ands).entered();
+        let _s = tracing::info_span!("self_check", ands = quote.after.ands).entered();
         compare(&exported, &answer, opts, seed, &child)?
     };
     match compared {
-        Compared::Shape(why) => Ok(refused(Diagnostic::new(
-            SYN0203,
-            format!("job `{name}` refused: the answer of the worker does not fit the job: {why}"),
-        ))),
+        Compared::Shape(why) => Ok(refused(shape_refusal(name, &why))),
         Compared::Differs(why) => Ok(refused(Diagnostic::new(
             SYN0204,
             format!("job `{name}` refused: the answer of the worker differs from the job: {why}"),
@@ -407,53 +417,65 @@ fn run_job(
                 opts.conflicts
             ),
         ))),
-        Compared::Equal => Ok(price(name, prices, opts, before, answer, &report)),
+        Compared::Equal => Ok(Outcome1 {
+            report: report(JobStatus::Accepted, quote.after, quote.area_after),
+            diag: None,
+            accepted: Some(answer),
+        }),
     }
 }
 
-/// Prices an answer that is equal to its job: accepted when the gain reaches the threshold,
-/// else `SYN0202`.
-fn price(
-    name: &str,
-    prices: Prices,
-    opts: &LogicOptOpts,
-    before: Census,
-    answer: Aig,
-    report: &dyn Fn(JobStatus, Census, f64) -> JobReport,
-) -> Outcome1 {
-    let area_before = prices.area(before);
-    let after = census(&answer);
-    let area_after = prices.area(after);
-    let gain = if area_before > 0.0 {
-        (area_before - area_after) / area_before
-    } else {
-        0.0
-    };
-    if gain >= opts.accept_gain {
-        return Outcome1 {
-            report: report(JobStatus::Accepted, after, area_after),
-            diag: None,
-            accepted: Some(answer),
-        };
-    }
-    let note = Diagnostic::new(
-        SYN0202,
-        format!(
-            "job `{name}` keeps its logic: the estimated area {area_before:.3} to \
-             {area_after:.3} um2 is a gain of {gain:.4}, below the threshold {:.4}",
-            opts.accept_gain
-        ),
+fn shape_refusal(name: &str, why: &str) -> Diagnostic {
+    Diagnostic::new(
+        SYN0203,
+        format!("job `{name}` refused: the answer of the worker does not fit the job: {why}"),
     )
-    .with_payload(serde_json::json!({
-        "job": name,
-        "area_before_um2": area_before,
-        "area_after_um2": area_after,
-        "gain": gain,
-    }));
-    Outcome1 {
-        report: report(JobStatus::BelowGain, before, area_before),
-        diag: Some(note),
-        accepted: None,
+}
+
+/// The price of an answer, read from the parsed AIG only.
+struct Priced {
+    after: Census,
+    area_before: f64,
+    area_after: f64,
+    gain: f64,
+    reaches: bool,
+}
+
+impl Priced {
+    fn of(prices: Prices, opts: &LogicOptOpts, before: Census, answer: &Aig) -> Priced {
+        let area_before = prices.area(before);
+        let after = census(answer);
+        let area_after = prices.area(after);
+        let gain = if area_before > 0.0 {
+            (area_before - area_after) / area_before
+        } else {
+            0.0
+        };
+        Priced {
+            after,
+            area_before,
+            area_after,
+            gain,
+            reaches: gain >= opts.accept_gain,
+        }
+    }
+
+    /// `SYN0202`: the job keeps its logic.
+    fn note(&self, name: &str, opts: &LogicOptOpts) -> Diagnostic {
+        Diagnostic::new(
+            SYN0202,
+            format!(
+                "job `{name}` keeps its logic: the estimated area {:.3} to \
+                 {:.3} um2 is a gain of {:.4}, below the threshold {:.4}",
+                self.area_before, self.area_after, self.gain, opts.accept_gain
+            ),
+        )
+        .with_payload(serde_json::json!({
+            "job": name,
+            "area_before_um2": self.area_before,
+            "area_after_um2": self.area_after,
+            "gain": self.gain,
+        }))
     }
 }
 
@@ -492,6 +514,31 @@ fn bare(aig: &Aig) -> Aig {
     a
 }
 
+/// The cheap shape of the answer against the job: no sequential item, the same number of inputs
+/// and outputs. `None` when it fits.
+fn shape(exported: &Aig, answer: &Aig) -> Option<String> {
+    if !answer.latches.is_empty()
+        || !answer.bad.is_empty()
+        || !answer.constraints.is_empty()
+        || !answer.justice.is_empty()
+        || !answer.fairness.is_empty()
+    {
+        return Some("it has a latch, bad state, constraint, justice or fairness item".to_owned());
+    }
+    if answer.inputs.len() != exported.inputs.len()
+        || answer.outputs.len() != exported.outputs.len()
+    {
+        return Some(format!(
+            "the job has {} inputs and {} outputs, the answer has {} and {}",
+            exported.inputs.len(),
+            exported.outputs.len(),
+            answer.inputs.len(),
+            answer.outputs.len()
+        ));
+    }
+    None
+}
+
 /// Compares the answer with the exported job with `check_comb_stop`, input and output `k` of one
 /// with input and output `k` of the other.
 fn compare(
@@ -501,27 +548,6 @@ fn compare(
     seed: u64,
     job: &Job,
 ) -> Result<Compared, Diagnostic> {
-    if !answer.latches.is_empty()
-        || !answer.bad.is_empty()
-        || !answer.constraints.is_empty()
-        || !answer.justice.is_empty()
-        || !answer.fairness.is_empty()
-    {
-        return Ok(Compared::Shape(
-            "it has a latch, bad state, constraint, justice or fairness item".to_owned(),
-        ));
-    }
-    if answer.inputs.len() != exported.inputs.len()
-        || answer.outputs.len() != exported.outputs.len()
-    {
-        return Ok(Compared::Shape(format!(
-            "the job has {} inputs and {} outputs, the answer has {} and {}",
-            exported.inputs.len(),
-            exported.outputs.len(),
-            answer.inputs.len(),
-            answer.outputs.len()
-        )));
-    }
     let mut scratch = BitIr::new();
     let (ma, _) = aig_to_module(&bare(exported), &mut scratch, "job")?;
     let mb = match aig_to_module(&bare(answer), &mut scratch, "answer") {
