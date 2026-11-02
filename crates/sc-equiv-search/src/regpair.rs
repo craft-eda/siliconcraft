@@ -335,9 +335,10 @@ pub fn seeds(
 /// a function of the x sources alone (an index compared with the size of an array, the select
 /// of an x constant) and of the value logic that gates them. In a state the reset reaches it is
 /// 0, and simulation sees it constant. The walk starts at each next state, skips what is
-/// constant once every x latch is 0, and keeps each gate that `simulated` holds as a constant;
-/// below a constant gate it follows only the inputs that explain the constant (a 0 input of an
-/// AND at 0, both inputs of an AND at 1), so the value logic that gates a source stays out. A
+/// constant once every x latch is 0, keeps each gate that `simulated` holds as a constant and
+/// stops at a gate it does not; below a constant gate it follows only the inputs that explain
+/// the constant (one 0 input of an AND at 0, both inputs of an AND at 1), so the value logic
+/// that gates a source stays out. A
 /// guard such as `index < size` is inductive with the counter that steps the index, and with
 /// it `gx == 0`; a guard that is false is dropped by the induction like any candidate. In walk
 /// order, without repeats. One pass over the AIG for the constants and one over the cones:
@@ -390,16 +391,27 @@ pub fn x_guards(aig: &Aig, rails: &RailMap, simulated: &[Candidate]) -> Vec<Cand
             continue;
         }
         seen[k] = true;
-        if let Some(c) = sim[k] {
-            out.push(Candidate::Const(Lit::new(v, false), c));
-        }
+        // A gate that simulation does not see constant explains nothing: the x it gates is
+        // reached from reset, and so is every gate below it.
+        let Some(c) = sim[k] else {
+            continue;
+        };
+        out.push(Candidate::Const(Lit::new(v, false), c));
         if let Some(Node::And(a, b)) = aig.node(v) {
-            for c in [b, a] {
-                // An AND at 0: the inputs at 0; at 1 or not constant: both inputs.
-                let follow = sim[k] != Some(false) || lit(&sim, c) == Some(false);
-                if follow && lit(&val, c).is_none() {
-                    stack.push(c.var());
+            let open = |l: Lit| lit(&val, l).is_none();
+            if c {
+                // An AND at 1: both inputs are 1.
+                for l in [b, a] {
+                    if open(l) {
+                        stack.push(l.var());
+                    }
                 }
+            } else if let Some(l) = [a, b]
+                .into_iter()
+                .find(|&l| open(l) && lit(&sim, l) == Some(false))
+            {
+                // An AND at 0: one input at 0 explains it.
+                stack.push(l.var());
             }
         }
     }
