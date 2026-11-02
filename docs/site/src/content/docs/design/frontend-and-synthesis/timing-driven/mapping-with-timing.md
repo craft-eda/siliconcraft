@@ -91,9 +91,17 @@ flowchart TD
 The command asks the provider serially, before the parallel module tasks, and hands each task a plain `ModuleTimes`: arrival per input literal and required time per output literal in femtoseconds; on every delay run also the WNS and, optionally, the slack per node; optionally the position of each cut point. Tasks never hold the provider and stay pure functions of their inputs.
 
 - **Scenarios.** Per cut point the maximum arrival and the minimum required time over scenarios. With one scenario this is exact; with several it is pessimistic.
-- **Delay mode.** Mapping runs ask the provider in `gain` mode: on a flat design the boundaries are registers and ports, whose times hardly depend on the mode, and on a hierarchical one the `nldm` budgets of an unbuffered first netlist are dominated by fanout slew. The S1 gate sets the default from the correlation.
+- **Delay mode.** Mapping runs ask the provider in `gain` mode: on a flat design the boundaries are registers and ports, whose times hardly depend on the mode, and on a hierarchical one the `nldm` budgets of an unbuffered first netlist are dominated by fanout slew. X8 (below) keeps `gain`; the S1 gate confirms it from the correlation after place and route.
 - **Missing values.** A missing arrival is 0 and counted in the relax note; an infinite required time is unconstrained.
 - **Positions.** Cut-point positions in `ModuleTimes` and sink positions or a bounding box in the wire model's net shape are empty before placement. A wire-length term of the candidate view reads them when the mapper runs after a trial placement.
+
+### Experiment decisions
+
+Measured on ibex-small with our timer only (see Evidence); the placed-and-routed verdict and metric C wait for the OpenROAD and OpenSTA harness.
+
+- **X2, target gain.** `map.gain` stays 4: gains 3 to 6 differ by less than 0.5 ns in gain-mode WNS, and area grows with the gain.
+- **X8, provider delay mode.** Required times come from the provider in `gain` mode. `nldm` on the unbuffered first netlist relaxes 2700 to 3000 outputs even at the design period and gives a worse WNS at more area.
+- **X4, load and wire term.** Open. Without the fanout term the area is 3 to 5 % lower and the gain-mode WNS equal or better at every tight period, but the term prices cut-point sinks as `C_ref`; decided once cut points carry their own pin capacitance and S2 buffering exists. `map.fanout_term` stays on until then.
 
 ### Critical-set selector
 
@@ -177,6 +185,7 @@ One task per module, results in module order. Pass D, the backward pass and reco
 - Gate-slack selection: an endpoint's fan-in cone takes every side input of its logic, often most of a module; the epsilon network [@singh88] takes only the gates near the worst slack.
 - Read-back: 384 of 442 CPU s of `synth.map` on `snitch_cluster.minimal` (sky130 hd) is the read-back, 300 s of it in one 459 k-node module, and the timing flow maps two or three times.
 - Area-delay curves per node [@chaudhary95] keep choices that a single cover per node loses; K = 1 is the special case.
+- X2, X4, X8 on ibex-small (sky130 hd tt, no wires, `design.uniquify` before the delay map, SDC period P with input and output delay 0.2 P; area in um2, WNS of our timer in `gain` mode). At P = 17.5 ns, the design period, every required time is met and the delay map gives the area cover bit for bit (126136; WNS +3.25 ns). Area-only cover against `delay` at `map.gain` 4: 12 ns 126136 and -1.14 ns against 133612 and +1.27 ns; 10 ns -2.97 ns against 146252 and -0.45 ns; 8 ns -4.97 ns against 153029 and -2.33 ns; 6 ns -6.97 ns against 155900 and -3.98 ns. Gains 3, 5, 6 at 8 ns: 153858 and -2.12 ns, 154238 and -2.13 ns, 154514 and -2.25 ns. `nldm` provider at 8 ns: 151425 and -2.69 ns, 2997 relaxed outputs (2413 in `gain` mode); at 17.5 ns 145698 with 2689 relaxed. Without the fanout term at 8 ns: 146502 and -1.71 ns.
 - Tests: hand-made circuits where pass D must differ from the area cover (a chain against a balanced tree; a high-fanout node with and without the fanout term), with arrivals computed by hand from the lines; an independent forward walk over the emitted gates gives the same arrivals in femtoseconds; after recovery no node's arrival exceeds its required time except relaxed outputs, and dropping the feasibility filter makes a test fail; at infinite required time the delay-ranked recovery equals the area-ranked recovery where the rankings agree; scope `critical` with nothing selected leaves the netlist unchanged; copies of a shared module stay structurally identical after a splice.
 
 ## Revisit when
