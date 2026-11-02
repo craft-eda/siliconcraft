@@ -299,7 +299,13 @@ pub fn seeds(
     // The simulation constants of the gates that make x where no x latch is 1 (an index read
     // out of its range, an x constant chosen by a select): `gx == 0` is inductive only
     // together with them.
-    let x_guards = x_guards(aig, rails, &simulated);
+    // More guards than `gx == 0` lemmas means the walk crossed value cones (the select
+    // conditions of ibex, 22,425 gates for 2,003 x lemmas, which the paired loop cannot finish
+    // within its budget); then the paired loop goes without them.
+    let mut x_guards = x_guards(aig, rails, &simulated);
+    if x_guards.len() > x_zeros.len() {
+        x_guards.clear();
+    }
     let (n_x_zeros, n_reg_classes) = (x_zeros.len(), reg_classes.len());
     let mut seen = std::collections::HashSet::new();
     let mut candidates: Vec<Candidate> = by_name
@@ -762,6 +768,9 @@ mod tests {
                 Candidate::Const(both, false)
             ]
         );
+        // No pair, so no `gx == 0`: two guards are more than the x lemmas they would serve.
+        let s = seeds(&aig, &NameTable::new(), &rails, (8, 16, 7), SimScope::Cones);
+        assert_eq!((s.x_zeros, s.x_guards), (0, 0));
     }
 
     fn b_and(b: &mut sc_equiv_aig::AigBuilder, x: Lit, y: Lit, z: Lit) -> Lit {
