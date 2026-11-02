@@ -1539,6 +1539,25 @@ fn real_labels_fit_actual_glyph_width_and_keep_suffix_within_cell() {
     }
 }
 
+fn measurement_rank(samples: &[std::time::Duration], percent: usize) -> std::time::Duration {
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    sorted[(percent * sorted.len()).div_ceil(100) - 1]
+}
+
+#[test]
+fn measurement_rank_uses_nearest_rank_for_odd_samples() {
+    let samples = [9, 1, 5, 2, 8].map(std::time::Duration::from_nanos);
+    assert_eq!(
+        measurement_rank(&samples, 50),
+        std::time::Duration::from_nanos(5)
+    );
+    assert_eq!(
+        measurement_rank(&samples, 95),
+        std::time::Duration::from_nanos(9)
+    );
+}
+
 #[test]
 #[ignore = "focused label-paint measurement, run explicitly with output"]
 #[allow(
@@ -1546,6 +1565,35 @@ fn real_labels_fit_actual_glyph_width_and_keep_suffix_within_cell() {
     reason = "explicit renderer-only timing measurement, never a result or threshold"
 )]
 fn measure_visible_label_paint_cold_and_warm() {
+    fn warm_samples(
+        ctx: &egui::Context,
+        mut paint: impl FnMut() -> egui::FullOutput,
+    ) -> (Vec<std::time::Duration>, Vec<std::time::Duration>) {
+        let mut construction = Vec::with_capacity(20);
+        let mut tessellation = Vec::with_capacity(20);
+        for _ in 0..20 {
+            let start = std::time::Instant::now();
+            let mut output = paint();
+            construction.push(start.elapsed());
+            let start = std::time::Instant::now();
+            let primitives =
+                ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+            tessellation.push(start.elapsed());
+            drop(primitives);
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(construction.len(), 20);
+        assert_eq!(tessellation.len(), 20);
+        (construction, tessellation)
+    }
+    fn report(name: &str, samples: &[std::time::Duration]) {
+        eprintln!(
+            "{name}: samples={samples:?}; p50={:?}; p95={:?}",
+            measurement_rank(samples, 50),
+            measurement_rank(samples, 95)
+        );
+    }
+    // Instant reads and vector pushes are included in the manual control's overhead.
     let mut source = tile(Vec::new());
     for index in 0..768 {
         let x = (index % 32) * 18;
@@ -1574,14 +1622,12 @@ fn measure_visible_label_paint_cold_and_warm() {
         .count();
     assert_eq!(count, 768);
     output.drop_without_applying_deltas();
-    let started = std::time::Instant::now();
-    for _ in 0..20 {
-        paint_fixture_with_context(&ctx, &scene, 1.0, &visible).drop_without_applying_deltas();
-    }
-    eprintln!(
-        "visible_labels={count}; cell=18x14; font=12; cold_frame={cold:?}; warm_frame_mean={:?}; frames=20",
-        started.elapsed() / 20
-    );
+    let (construction, tessellation) = warm_samples(&ctx, || {
+        paint_fixture_with_context(&ctx, &scene, 1.0, &visible)
+    });
+    eprintln!("visible_labels={count}; cell=18x14; font=12; cold_construction={cold:?}");
+    report("CPU UI construction", &construction);
+    report("CPU tessellation", &tessellation);
     let records = (0..65_536)
         .map(|index| {
             let x = (index % 256) * 2;
@@ -1603,16 +1649,15 @@ fn measure_visible_label_paint_cold_and_warm() {
         assert_eq!(count, 65_536);
         assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::SELECTED)).count(), selected.len());
         output.drop_without_applying_deltas();
-        let started = std::time::Instant::now();
-        for _ in 0..20 {
+        let (construction, tessellation) = warm_samples(&ctx, || {
             paint_fixture_with_selection(&ctx, &scene, 1.0, &visible, selected)
-                .drop_without_applying_deltas();
-        }
+        });
         eprintln!(
-            "visible_geometry={count}; selected={}; cell=2x1; cold_frame={cold:?}; warm_frame_mean={:?}; frames=20",
-            selected.len(),
-            started.elapsed() / 20
+            "visible_geometry={count}; selected={}; cell=2x1; cold_construction={cold:?}",
+            selected.len()
         );
+        report("CPU UI construction", &construction);
+        report("CPU tessellation", &tessellation);
     }
 }
 

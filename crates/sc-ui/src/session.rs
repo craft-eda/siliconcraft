@@ -922,6 +922,17 @@ impl Session {
             && self.requested_layers == VisibleLayers::from_visibility(&self.visibility)
             && self.review_view().is_some()
     }
+    /// Small read-only measurement summary for the maintained review helper.
+    #[must_use]
+    pub fn review_measurement(&self, bounds: Rect) -> (bool, [bool; 9], Option<u64>) {
+        (
+            self.wanted == Some(wire_rect(bounds)) && self.requested == self.wanted,
+            VisibleLayers::from_visibility(&self.visibility).0,
+            self.client
+                .as_ref()
+                .map(sc_view::client::Client::retained_bytes),
+        )
+    }
     /// Schedule a local checkpoint open without waiting for process or filesystem work.
     /// # Errors
     /// Reports invalid policy limits or failure to start the owner thread.

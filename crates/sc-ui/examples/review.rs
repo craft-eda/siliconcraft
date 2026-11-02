@@ -14,6 +14,8 @@ mod click;
 mod console;
 #[path = "review/live.rs"]
 mod live;
+#[path = "review/measure.rs"]
+mod measure;
 #[path = "review/pixels.rs"]
 mod pixels;
 #[path = "review/probe.rs"]
@@ -162,6 +164,7 @@ struct Review {
     outline_check: Option<pixels::OutlineCheck>,
     capture_metadata: Option<serde_json::Value>,
     service_completion: ServiceCompletion,
+    measurement: Option<measure::Measurement>,
 }
 
 fn save(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
@@ -384,6 +387,9 @@ impl eframe::App for Review {
             input.system_theme = Some(theme);
         }
         self.app.raw_input_hook(ctx, input);
+        if let Some(measurement) = &mut self.measurement {
+            measurement.input(input);
+        }
         if let Some(probe) = &mut self.probe {
             probe.input(ctx, input);
         }
@@ -407,6 +413,10 @@ impl eframe::App for Review {
         clippy::too_many_lines,
         reason = "one ordered native render/readiness/capture boundary"
     )]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "capture deadline restarts after measurement"
+    )]
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(local) = self.app.local_for_review()
@@ -424,6 +434,27 @@ impl eframe::App for Review {
             }
         }
         self.app.ui(ui, frame);
+        if let Some(measurement) = &mut self.measurement {
+            if !measurement.after_paint(&mut self.app, &ctx) {
+                ctx.request_repaint_after(Duration::from_millis(32));
+                return;
+            }
+            let result = File::create(self.path.with_extension("measurement.json"))
+                .map_err(|e| e.to_string())
+                .and_then(|file| {
+                    serde_json::to_writer_pretty(file, &measurement.report())
+                        .map_err(|e| e.to_string())
+                });
+            if let Err(error) = result {
+                if let Ok(mut outcome) = self.outcome.lock() {
+                    *outcome = Some(Err(error));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            self.measurement = None;
+            self.started = Instant::now();
+        }
         let mut source = serde_json::Value::Null;
         let ready = if self.local {
             if self.probe.is_none()
@@ -767,11 +798,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("Unknown review panel")?,
         )
     };
+    let mut measurement = None;
     let inputs: Vec<Input> = if let Some(json) = args.get(4) {
         if json.len() > 64 * 1024 {
             return Err("Input JSON exceeds 64 KiB".into());
         }
-        serde_json::from_str(json)?
+        if json.trim_start().starts_with('{') {
+            measurement = Some(measure::Request::parse(json)?);
+            Vec::new()
+        } else {
+            serde_json::from_str(json)?
+        }
     } else {
         Vec::new()
     };
@@ -827,6 +864,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let verify_click = review_click_mode(&args, inputs.is_empty())?;
+    if measurement.is_some()
+        && (!is_live
+            || checkpoint.is_none()
+            || executable.is_none()
+            || work.is_none()
+            || verify
+            || verify_live
+            || verify_console
+            || verify_click.is_some()
+            || args.get(12).is_some_and(|s| !s.is_empty()))
+    {
+        return Err(
+            "Measurement requires an independent live checkpoint and Work directory".into(),
+        );
+    }
     if verify_console {
         review_console_source_mode(is_live, &console_state)?;
     }
@@ -966,6 +1018,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     outline_check: None,
                     capture_metadata: None,
                     service_completion: service_completion_probe,
+                    measurement: measurement.map(measure::Measurement::new),
                 }))
             }),
         )
