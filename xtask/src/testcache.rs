@@ -380,6 +380,7 @@ pub fn nextest(
     );
     let mut cached = Vec::new();
     let mut todo = Vec::new();
+    let mut todo_ids: Vec<String> = Vec::new();
     for b in &bins {
         let k = key(&b.path, &fx.digest(&b.package), &run)?;
         if store.contains(&k) {
@@ -387,6 +388,7 @@ pub fn nextest(
             store.insert(&k, MAX_ENTRIES);
         } else {
             todo.push(k);
+            todo_ids.push(b.id.clone());
         }
     }
     eprintln!(
@@ -394,6 +396,8 @@ pub fn nextest(
         cached.len(),
         todo.len()
     );
+    let names: Vec<&str> = todo_ids.iter().map(String::as_str).collect();
+    eprintln!("ci: test cache: running {}", names.join(" "));
     if todo.is_empty() {
         return store.save(&store_path);
     }
