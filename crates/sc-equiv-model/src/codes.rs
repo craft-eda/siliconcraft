@@ -105,6 +105,8 @@ pub const EQV0338: Code = Code::error("EQV0338");
 pub const EQV0339: Code = Code::error("EQV0339");
 /// A start pair names a register bit without a free start.
 pub const EQV0340: Code = Code::error("EQV0340");
+/// A cycle without instances passed a bound of the loop check.
+pub const EQV0341: Code = Code::error("EQV0341");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -130,12 +132,13 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0303,
         summary: "combinational loop in the model",
         explanation: "The signals of a module depend on each other through nodes, gated clocks \
-                      and instances without passing a register or a latch. A cycle of signals \
-                      without instances is a loop; a cycle through an instance is a loop only \
-                      if a cycle of bits exists, by the bit dependencies of the callee (of a \
-                      library cell, its listed dependencies, else every input). The message \
-                      lists the signals of a word loop, or the bits of a bit loop. A loop has \
-                      no value in a step, so the model is refused. Severity: error.",
+                      and instances without passing a register or a latch, and a cycle of bits \
+                      exists: every cycle of words is decided at bit level, by the bit \
+                      dependencies of each node and of the callee of each instance (of a \
+                      library cell, its listed dependencies, else every input). A cycle of \
+                      words that is not a cycle of bits is no loop. The message lists the bits \
+                      of the loop. A loop has no value in a step, so the model is refused. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0304,
@@ -505,5 +508,15 @@ pub const CODES: &[CodeInfo] = &[
                       have. Only a free start can be shared. The message names the register \
                       and the bit. This is a bug of the caller that made the pairs. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0341,
+        summary: "loop check bound exceeded on a cycle without instances",
+        explanation: "A signal of a module depends on itself at word level through nodes \
+                      only, and the check for a cycle of bits passed a bound before it could \
+                      decide: a bit graph of more than 2^27 nodes or 2^27 edges. The model may \
+                      or may not have a loop. The message names the module, the bound that was \
+                      passed and the signals of the cycle. Split the module or cut the cycle \
+                      with a register. Severity: error.",
     },
 ];

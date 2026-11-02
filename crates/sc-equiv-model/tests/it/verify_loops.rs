@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "test helpers")]
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::codes::{EQV0303, EQV0321};
+use sc_equiv_model::codes::{EQV0303, EQV0321, EQV0341};
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level,
     Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
@@ -470,6 +470,32 @@ fn past_the_node_bound_the_check_gives_up_with_eqv0321() {
         d[0].message,
         "module `top`: the loop check passed its bound (a bit graph of more than 1 nodes) and \
          gave up on the cycle through sig 0"
+    );
+}
+
+#[test]
+fn a_cycle_without_instances_past_the_node_bound_is_eqv0341() {
+    // The word cycle of `a_cycle_without_instances_is_decided_at_bit_level`, with no instance
+    // on it: past the bound it is undecided with its own code, not the one of an instance.
+    let mut b = B::new("top");
+    let zero = b.sig(1);
+    let low = b.sig(1);
+    let word = b.sig(2);
+    b.node(Op::Slice { lo: 1, width: 1 }, &[word], low);
+    b.node(Op::Concat, &[zero, low], word);
+    b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], zero);
+    b.port("word", Dir::Out, word);
+    let limits = Limits {
+        nodes: 1,
+        ..Limits::default()
+    };
+    let d = verify_with(&model(vec![b.0]), limits).0.unwrap_err();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), &EQV0341);
+    assert_eq!(
+        d[0].message,
+        "module `top`: the loop check passed its bound (a bit graph of more than 1 nodes) and \
+         gave up on the cycle through sig 1, sig 2"
     );
 }
 

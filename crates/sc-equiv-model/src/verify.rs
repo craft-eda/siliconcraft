@@ -19,7 +19,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     EQV0301, EQV0302, EQV0303, EQV0304, EQV0305, EQV0306, EQV0307, EQV0308, EQV0309, EQV0310,
-    EQV0312, EQV0321, EQV0332,
+    EQV0312, EQV0321, EQV0332, EQV0341,
 };
 use crate::ir::{
     Bit4, Dir, Inst, InstTarget, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
@@ -2041,8 +2041,9 @@ fn check_loops(
                     .iter()
                     .map(|s| sig_label(module, SigId(*s)))
                     .collect();
+                let code = if t.insts.is_empty() { EQV0341 } else { EQV0321 };
                 diags.push(diag(
-                    EQV0321,
+                    code,
                     module,
                     format!(
                         "the loop check passed its bound ({why}) and gave up on the cycle \
