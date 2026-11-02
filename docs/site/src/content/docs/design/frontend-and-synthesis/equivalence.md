@@ -272,6 +272,15 @@ Hints of `synth.check` (the stored table moved onto the lowered Word IR), the sa
 - The structural match takes a few seconds on `mempool.mempool`; with the hint queries it is the 4 to 7 % that the hints cost where the check already passes.
 - `pulp_c910.default`: stops before synthesis, in the elaboration of `ct_rtu_rob_rt`.
 
+Price-first `synth.logic_opt`, structural hashing with rounds and the stored hints together, against the previous main, `cargo xtask bench corpus synth --variant <id>`, release `sc`, CPU s of the step, host load average 20 to 70 (the times are within about 30 %); cells, flops and area are equal on both sides:
+
+| Variant | `opt` before, after | `check` before, after |
+| --- | ---: | ---: |
+| `ibex.full` | 66, 38 | 109, 56 |
+| `cva6.default` | 167, 143 | 123, 87 |
+| `ita.default` | 262, 253 | 300 (`SYN0531`, 6 outputs open), 107 |
+| `cv32e40p.default`, `ibex.minimal`, `spi_host.default` | 3 to 6 | 1 to 2, equal |
+
 The netlists of `ibex-small` and `cdc-fifo-gray` (`bench synth-area`) are byte-identical with and without these steps.
 
 No maintained crate does simulation and SAT sweeping over a graph with complemented edges and registers, cells and instances as cut points. An AND is encoded as 3 clauses and an XOR as 4, and the sweep follows SAT sweeping [@kuehlmann02] and the simulation classes of functionally reduced graphs [@mishchenko05], so `sc-check` is built on `sc-sat` directly.
