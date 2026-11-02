@@ -139,6 +139,16 @@ its selection guard rejects. Its one displayed page is then the only retained
 net-page owner, so continuation and selection changes refund the old page
 without waiting for cache pressure.
 
+The native scene consumer also releases completed tile cache ownership before
+checking its current viewport guard. Its scene and acceptance proof retain the
+incumbent tile's credit; rejected completions retain no cache entry. This keeps
+viewport replacement bounded without relying on request-side FIFO eviction to
+make room for the larger response admission. A live managed-session measurement
+using the detailed Ibex checkpoint and default limits retains 35,668,704 to
+35,668,736 bytes across sixteen successive 65,536-record full-die viewport
+replies. Inspection and the complete displayed key remain valid. Reconsider this
+ownership boundary if the GUI needs to retain more than one accepted viewport.
+
 Command reports and registry descriptions use a separate raw response ledger. The retained owner is the original exact payload capacity plus the actual immutable wrapper, credit allocation and Arc headers. The decoder prepays bounded borrowed-parser scratch separately and releases that scratch after validation. Output/schema nodes are skipped as raw JSON; required metric rows are validated one at a time with fixed witnesses. Escaped text uses reusable parser scratch and is discarded. The existing scratch reserve is 5P+4,096 bytes for a P-byte command payload, covering parser growth, field text and error formatting; it is not an estimate of an arbitrary output tree. Explicit `decode_report` or descriptor decoding materializes caller-owned allocations. Engine execution and trusted one-command bootstrap schema construction remain separate domains. Session status, registry discovery, command cancellation and terminal command delivery survive display changes; query display generations remain enforced. Query deadlines do not apply to engine commands, and cancelling a command preserves its eventual terminal outcome.
 
 The JSON 1.7 writer routes registry commands, undo and redo through one worker, active slot and ticket family. Actions retain the original framed input and prepaid terminal; they use exact logical command-state authority at admission and execution. Required nullable command-state tokens survive report-unavailable fallback. Live undo/redo capabilities mean method support, including Busy and empty history. Checkpoint and ended owners advertise false. Pending disconnect drops unstarted input and output owners; a started action remains active and non-cancellable through actual completion. Session terminals survive display changes and do not promote geometry. Native and shell action controls and execution replay export remain unavailable.
@@ -151,7 +161,7 @@ Always-on real-worker tests exercise net replies through a Unix stream and the
 actual poll/cache path, including final-owner refunds. The opt-in native session
 ownership test uses explicit checkpoint and service paths to inspect the real
 clock net over two-row pages. It checks continuation, endpoint selection, changed
-selection and rejected replies while preserving cached and externally held scene
+selection and rejected replies while preserving externally held scene
 handles.
 
 ## Dependency choice

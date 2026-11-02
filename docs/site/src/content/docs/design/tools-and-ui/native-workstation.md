@@ -122,7 +122,9 @@ One desired viewport and effective layer filter replace superseded pending reque
 Layer-control edits and the start of each session poll synchronize the filter,
 including direct public visibility edits. Complete correlated
 tiles are validated by the client and renderer before promotion; scene data
-is retained through charged handles. A failed open keeps the displayed scene.
+is retained through charged handles. Completed viewport replies lose their
+client-cache owner before acceptance, including stale replies. Scene and proof
+handles keep the displayed tile charged until replacement. A failed open keeps the displayed scene.
 Disconnect or lease expiry keeps explicitly stale geometry with inspection
 actions disabled. The displayed lease renews through sc-view. There is no remote GUI target.
 

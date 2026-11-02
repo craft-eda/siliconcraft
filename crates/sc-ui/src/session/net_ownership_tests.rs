@@ -153,8 +153,8 @@ fn real_checkpoint_ownership(workers: &crate::SessionWorkers) {
     );
     let client = session.client.as_ref().unwrap();
     assert!(
-        client.cached(tile_request).is_some(),
-        "net ownership transfer evicted the scene reply"
+        client.cached(tile_request).is_none(),
+        "scene reply retained a second cache owner"
     );
     assert_eq!(scene.key(), net.key);
     let (id, proof) = session.proof.as_ref().unwrap();

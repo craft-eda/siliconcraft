@@ -1232,10 +1232,12 @@ impl Session {
             }
             return;
         }
-        // Inspection owns its charged pages. Release the completed
+        // Scene and inspection retain their charged replies. Release the completed
         // cache clone even when this reply is stale or no longer selected.
-        if matches!(reply, ViewReply::Net(_) | ViewReply::Properties(_))
-            && let Some(client) = self.client.as_mut()
+        if matches!(
+            reply,
+            ViewReply::Tile(_) | ViewReply::Net(_) | ViewReply::Properties(_)
+        ) && let Some(client) = self.client.as_mut()
         {
             client.release_completed(id);
         }

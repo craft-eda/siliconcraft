@@ -2,6 +2,102 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[test]
+#[ignore = "requires SC_UI_LIVE_CHECKPOINT, SC_UI_LIVE_SC and persistent SC_UI_LIVE_WORK_ROOT"]
+fn repeated_live_viewport_tiles_release_replaced_reply_credit() {
+    let input = |name| {
+        PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("explicit {name} required")))
+    };
+    crate::with_local_shutdown(|workers| {
+        let options = LocalOpenOptions {
+            checkpoint: input("SC_UI_LIVE_CHECKPOINT"),
+            executable: Some(input("SC_UI_LIVE_SC")),
+            mode: LocalMode::Live {
+                command_run: input("SC_UI_LIVE_WORK_ROOT")
+                    .join(format!("repeated-viewport-{}", std::process::id())),
+            },
+            limits: LimitConfig::default(),
+        };
+        let mut session = Session::open_configured(options, Some(&workers)).unwrap();
+        await_session(&mut session, Session::ready);
+        let key = session.displayed_key().unwrap();
+        let die = session.die.expect("source must have physical die bounds");
+        let initial_bytes = session.client.as_ref().unwrap().retained_bytes();
+        for round in 1..=16 {
+            let mut bounds = die;
+            bounds.width += f64::from(round);
+            let previous = session.proof.as_ref().unwrap().0;
+            session.request_view(bounds);
+            await_session(&mut session, |s| {
+                s.proof.as_ref().is_some_and(|(id, _)| *id != previous)
+                    && s.tile_request.0.is_none()
+                    && s.wanted == s.requested
+            });
+            assert_eq!(session.displayed_key(), Some(key));
+            assert!(session.inspection_available());
+            assert_eq!(
+                session.scene.as_ref().unwrap().records().len() as u64,
+                session.limits.tile_records,
+                "regression requires a source large enough to fill the tile cap"
+            );
+            eprintln!(
+                "live viewport round={round} retained_bytes={} records={}",
+                session.client.as_ref().unwrap().retained_bytes(),
+                session.scene.as_ref().unwrap().records().len()
+            );
+        }
+        let (id, proof) = session.proof.as_ref().unwrap();
+        let client = session.client.as_ref().unwrap();
+        assert!(
+            client.cached(*id).is_none(),
+            "displayed tile retained a second cache owner"
+        );
+        assert!(client.accept(session.display.as_ref().unwrap(), *id, proof));
+        assert!(
+            client.retained_bytes() <= initial_bytes + 1_048_576,
+            "replaced viewport replies retained credit: initial={initial_bytes}, final={}",
+            client.retained_bytes()
+        );
+        // A decoded viewport can become stale between Client::poll and application.
+        let incumbent = *id;
+        let mut bounds = die;
+        bounds.width += 17.0;
+        session.request_view(bounds);
+        session.drive();
+        let stale = session.tile_request.0.expect("next viewport submitted");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let reply = loop {
+            let events = session.client.as_mut().unwrap().poll();
+            let mut completed = None;
+            for event in events {
+                let ClientEvent::Response { request, reply } = event else {
+                    panic!("unexpected transport disconnect");
+                };
+                if request == stale {
+                    completed = Some(reply.unwrap());
+                } else if !session.route_consumers(request, reply.clone()) {
+                    session.apply(request, reply.unwrap());
+                }
+            }
+            if let Some(reply) = completed {
+                break reply;
+            }
+            assert!(Instant::now() < deadline, "missing completed viewport");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(session.client.as_ref().unwrap().cached(stale).is_some());
+        session.tile_request = LatestRequest::default();
+        session.apply(stale, reply.clone());
+        let client = session.client.as_ref().unwrap();
+        assert!(
+            client.cached(stale).is_none(),
+            "stale tile retained cache ownership"
+        );
+        assert_eq!(session.proof.as_ref().unwrap().0, incumbent);
+        assert!(client.accept(session.display.as_ref().unwrap(), stale, &reply));
+    });
+}
+
+#[test]
 fn configured_live_policy_preserves_explicit_limits_and_literal_argv() {
     let mut options = LocalOpenOptions {
         checkpoint: "--source a';$().sckpt".into(),
