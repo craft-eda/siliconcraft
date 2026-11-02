@@ -62,6 +62,12 @@ pub struct TapPlan {
     pub notes: Vec<Diagnostic>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The pairs of a cover and a row that [`tapcells`] compares, in the test build.
+    pub(crate) static COVER_ROW_PAIRS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn bad(msg: String) -> Diagnostic {
     Diagnostic::new(codes::TAP_PARAM, msg)
 }
@@ -89,9 +95,24 @@ fn master<'a>(
     Ok((c, libs.master(c)))
 }
 
-/// Free intervals: whether `[lo, hi)` overlaps none of `busy`.
-fn free(busy: &[(Dbu, Dbu)], lo: Dbu, hi: Dbu) -> bool {
-    busy.iter().all(|&(a, b)| b <= lo || a >= hi)
+/// The intervals sorted and merged where they overlap or touch: sorted and disjoint.
+fn merged(mut v: Vec<(Dbu, Dbu)>) -> Vec<(Dbu, Dbu)> {
+    v.sort_unstable();
+    let mut out: Vec<(Dbu, Dbu)> = Vec::with_capacity(v.len());
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// The end of the first interval of `busy` (sorted and disjoint) that overlaps `[lo, hi)`, or
+/// `None` when it is free. A binary search.
+fn blocker(busy: &[(Dbu, Dbu)], lo: Dbu, hi: Dbu) -> Option<Dbu> {
+    let i = busy.partition_point(|&(_, b)| b <= lo);
+    busy.get(i).filter(|&&(a, _)| a < hi).map(|&(_, b)| b)
 }
 
 /// Plans the tap cells and end caps. Nothing changes the design.
@@ -223,22 +244,41 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
         endcaps_skipped: 0,
         notes: Vec::new(),
     };
+    // Each cover goes to the rows it meets: the rows are sorted by their lower edge, so the
+    // rows whose lower edge lies within one row height below the cover's top are found by a
+    // binary search. The cost is the covers times the rows they meet, not all the rows.
+    let max_h = rows
+        .iter()
+        .map(|(r, ..)| i64::from(r.hi.y) - i64::from(r.lo.y))
+        .max()
+        .unwrap_or(0);
+    let mut row_busy: Vec<Vec<(Dbu, Dbu)>> = vec![Vec::new(); rows.len()];
+    for c in &covers {
+        let from = rows.partition_point(|(r, ..)| i64::from(r.lo.y) + max_h <= i64::from(c.lo.y));
+        let to = rows.partition_point(|(r, ..)| r.lo.y < c.hi.y);
+        for (k, (r, ..)) in rows.iter().enumerate().take(to).skip(from) {
+            #[cfg(test)]
+            COVER_ROW_PAIRS.with(|n| n.set(n.get() + 1));
+            if let Some(o) = overlap(c, r) {
+                row_busy[k].push((o.lo.x, o.hi.x));
+            }
+        }
+    }
+    drop(covers);
+
     let mut skipped = 0u64;
-    for (r, o, site, rname) in &rows {
+    for ((r, o, site, rname), busy) in rows.iter().zip(row_busy) {
         let sw = libs
             .site(site)
             .map_or(1, |s| libs.sites()[s.index()].size.x.max(1));
         let (llx, urx) = (r.lo.x, r.hi.x);
-        let mut busy: Vec<(Dbu, Dbu)> = covers
-            .iter()
-            .filter_map(|c| overlap(c, r))
-            .map(|c| (c.lo.x, c.hi.x))
-            .collect();
+        let mut busy = merged(busy);
         if let Some((ec, em)) = endcap {
             let ew = em.size.x;
             for (side, x) in [("L", llx), ("R", urx - ew)] {
-                if x >= llx && x + ew <= urx && free(&busy, x, x + ew) {
-                    busy.push((x, x + ew));
+                if x >= llx && x + ew <= urx && blocker(&busy, x, x + ew).is_none() {
+                    let at = busy.partition_point(|&(a, _)| a < x);
+                    busy.insert(at, (x, x + ew));
                     plan.insts.push(TapInst {
                         name: format!("ENDCAP_{rname}_{side}"),
                         cell: ec,
@@ -261,24 +301,28 @@ pub fn tapcells(snap: &Snapshot, p: &TapParams) -> Result<TapPlan, Diagnostic> {
         };
         let (llx64, urx64, sw64, tw64) =
             (i64::from(llx), i64::from(urx), i64::from(sw), i64::from(tw));
+        let snap_up = |v: i64| llx64 + (v - llx64 + sw64 - 1).div_euclid(sw64) * sw64;
         let mut x = llx64 + offset;
         let mut k = 0u32;
+        // The taps of a row are not added to `busy`: the next position is at least one pitch,
+        // and so one tap width, after the last tap.
         while x < urx64 {
-            let snapped = llx64 + (x - llx64 + sw64 - 1).div_euclid(sw64) * sw64;
+            let snapped = snap_up(x);
             let mut cand = snapped;
             let mut found = None;
             while cand < snapped + pitch.max(sw64) && cand + tw64 <= urx64 {
-                if let Ok(c) = Dbu::try_from(cand)
-                    && free(&busy, c, c + tw)
-                {
-                    found = Some(c);
-                    break;
+                let Ok(c) = Dbu::try_from(cand) else { break };
+                match blocker(&busy, c, c + tw) {
+                    None => {
+                        found = Some(c);
+                        break;
+                    }
+                    // Every site before the end of the cover overlaps it too.
+                    Some(end) => cand = snap_up(i64::from(end)),
                 }
-                cand += sw64;
             }
             match found {
                 Some(c) => {
-                    busy.push((c, c + tw));
                     plan.insts.push(TapInst {
                         name: format!("TAP_{rname}_{k}"),
                         cell: tap,

@@ -1161,6 +1161,42 @@ fn tap_parameters_and_names_are_checked() {
 }
 
 #[test]
+fn tap_covers_are_matched_to_the_rows_they_meet_only() {
+    // 12 cells in row 0, a cell in row 2 at x 600, and a blockage over rows 1 and 2 at x 2000.
+    let mut db = design(12);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let u = t
+        .add_inst("x", top, MasterRef::LibCell(libs.cell("c").unwrap()))
+        .unwrap();
+    t.place(u, p(600, 2000), Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    t.add_blockage(BlockageKind::Placement, r(2000, 1500, 2300, 2500), 0.0, None)
+        .unwrap();
+    let _ = t.commit("x");
+    crate::tap::COVER_ROW_PAIRS.with(|c| c.set(0));
+    let plan = taps(&db, &tap_params(1.0, false));
+    // Each cell meets one row, the blockage two: 15 pairs, not 4 rows times 14 covers.
+    assert_eq!(crate::tap::COVER_ROW_PAIRS.with(std::cell::Cell::get), 15);
+    let at = |y: i32| -> Vec<i32> {
+        plan.insts
+            .iter()
+            .filter(|i| i.at.y == y)
+            .map(|i| i.at.x)
+            .collect()
+    };
+    // Row 0 (edge, pitch 1000 from 1000): the cells cover 200 of every 400 from 0 to 4600;
+    // 1000 is free, 2000, 3200 and 4400 are covered and move to the next free site.
+    assert_eq!(at(0), [1000, 2200, 3400, 4600]);
+    // Row 1 (FS, pitch 2000 from 2000): the blockage covers 2000 to 2300.
+    assert_eq!(at(1000), [2300, 4300]);
+    // Row 2 (N, pitch 2000 from 1000): the cell at 600 to 800 is not in the way; the second
+    // position, 3000, is free.
+    assert_eq!(at(2000), [1000, 3000]);
+}
+
+#[test]
 fn a_covered_row_skips_tap_positions() {
     let mut db = design(0);
     let mut t = db.begin();
