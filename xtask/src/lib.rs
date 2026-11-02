@@ -75,13 +75,20 @@ pub enum Command {
     /// Land a batch of green branches on `main` with about one CI run: cherry-pick them on
     /// `origin/main` in the merge worktree, run `ci` once (bisecting on a failure), push with
     /// `[skip ci]` when `origin/main` did not move, and fast-forward a clean main checkout.
+    /// One merge runs at a time: a second one waits for the first (`--no-wait` fails instead).
     Merge {
         /// The branches to land (local or `origin/` names), in stacking order.
-        #[arg(required = true)]
+        #[arg(required_unless_present = "status")]
         branches: Vec<String>,
         /// Stack and test, but do not push.
         #[arg(long)]
         dry_run: bool,
+        /// Fail at once, naming the holder, if another merge is running (default: wait for it).
+        #[arg(long, conflicts_with = "status")]
+        no_wait: bool,
+        /// Print the merge that is running (branches, pid, start time) or `free`, and exit.
+        #[arg(long, conflicts_with_all = ["branches", "dry_run"])]
+        status: bool,
     },
     /// Print the parser coverage per format. Fails if an inventory entry has no construct row
     /// or a construct row has no inventory entry.
@@ -205,8 +212,18 @@ pub fn run(cli: Cli) -> Result<()> {
             },
             !no_test_cache,
         ),
-        Command::Merge { branches, dry_run } => {
-            merge::run(&std::env::current_dir()?, branches, dry_run)
+        Command::Merge {
+            branches,
+            dry_run,
+            no_wait,
+            status,
+        } => {
+            let here = std::env::current_dir()?;
+            if status {
+                merge::print_status(&here)
+            } else {
+                merge::run(&here, branches, dry_run, !no_wait)
+            }
         }
         Command::UiReview(f) => stack::forward("ui-review", &f.args),
         Command::Layers => layers::check(&workspace_root()),

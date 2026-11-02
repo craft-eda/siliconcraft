@@ -9,9 +9,17 @@
 //! commit gets `[skip ci]` (the tree is the tested tree) and is pushed; otherwise the stack is
 //! rebuilt on the new `origin/main` and tested again, a bounded number of times.
 //!
+//! One merge runs at a time per repository. The run takes an exclusive `File::lock` on
+//! `sc-merge.lock` in the common git directory (every worktree of the repository, the merge
+//! worktree included, shares it, whatever `sc.mergeWorktree` says). A second run prints who holds
+//! it and blocks until the kernel releases the lock (also on a crash), or fails with `--no-wait`.
+//! `sc-merge.info` (branches, pid, start time) is only for the message.
+//!
 //! The CI step is injected ([`Ci`]) so the tests do not run real CI. Commit messages are kept as
 //! the agents wrote them.
 
+use std::fs::{File, TryLockError};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -30,6 +38,8 @@ pub struct Options {
     pub branches: Vec<String>,
     /// Stack and test, but neither push nor touch the main checkout.
     pub dry_run: bool,
+    /// Block while another merge runs; if false, fail at once naming the holder.
+    pub wait: bool,
 }
 
 /// The outcome.
@@ -112,6 +122,147 @@ fn worktree_path(repo: &Git) -> PathBuf {
         }
         _ => repo.dir.join(".claude/worktrees/merge"),
     }
+}
+
+/// Who holds the merge lock, from the info file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    pid: u32,
+    /// `hh:mm:ss`, UTC.
+    started: String,
+    branches: Vec<String>,
+}
+
+impl std::fmt::Display for Holder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} (pid {}, started {} UTC)",
+            self.branches.join(" "),
+            self.pid,
+            self.started
+        )
+    }
+}
+
+impl Holder {
+    fn parse(text: &str) -> Option<Self> {
+        let mut l = text.lines();
+        Some(Self {
+            pid: l.next()?.parse().ok()?,
+            started: l.next()?.to_owned(),
+            branches: l.next()?.split(' ').map(str::to_owned).collect(),
+        })
+    }
+}
+
+/// The start time is only shown to a waiting run; it never reaches a result.
+#[allow(clippy::disallowed_methods)]
+fn now_hms() -> String {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        % 86400;
+    format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
+}
+
+/// Held while a merge runs; the OS releases the lock when the process ends.
+#[derive(Debug)]
+pub struct MergeLock {
+    _file: File,
+    info: PathBuf,
+}
+
+impl Drop for MergeLock {
+    fn drop(&mut self) {
+        // Best effort, and before the file closes (and so before the lock goes).
+        let _ = std::fs::remove_file(&self.info);
+    }
+}
+
+fn lock_files(git_dir: &Path) -> (PathBuf, PathBuf) {
+    (git_dir.join("sc-merge.lock"), git_dir.join("sc-merge.info"))
+}
+
+fn open_lock(path: &Path) -> Result<File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("cannot open {}", path.display()))
+}
+
+/// The holder from the info file; `None` while it is missing or unreadable (the holder has the
+/// lock but has not written it yet).
+fn read_holder(info: &Path) -> Option<Holder> {
+    Holder::parse(&std::fs::read_to_string(info).ok()?)
+}
+
+fn describe(h: Option<&Holder>) -> String {
+    h.map_or_else(|| "another merge".to_owned(), ToString::to_string)
+}
+
+/// Takes the exclusive merge lock in `git_dir`. If another run holds it, `on_wait` is called with
+/// the holder and then the call blocks until the lock is free; with `wait` false it fails instead.
+fn acquire(
+    git_dir: &Path,
+    branches: &[String],
+    wait: bool,
+    on_wait: &mut dyn FnMut(Option<&Holder>),
+) -> Result<MergeLock> {
+    let (lock, info) = lock_files(git_dir);
+    let file = open_lock(&lock)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            let holder = read_holder(&info);
+            if !wait {
+                bail!("a merge is already running: {}", describe(holder.as_ref()));
+            }
+            on_wait(holder.as_ref());
+            file.lock().context("cannot lock the merge lock")?;
+        }
+        Err(TryLockError::Error(e)) => return Err(e).context("cannot lock the merge lock"),
+    }
+    // Write the info file whole (temporary file, then rename) so a reader never sees half of it.
+    let tmp = info.with_extension("tmp");
+    let mut f = File::create(&tmp)?;
+    writeln!(
+        f,
+        "{}\n{}\n{}",
+        std::process::id(),
+        now_hms(),
+        branches.join(" ")
+    )?;
+    std::fs::rename(&tmp, &info)?;
+    Ok(MergeLock { _file: file, info })
+}
+
+/// Whether a merge holds the lock.
+#[derive(Debug, PartialEq, Eq)]
+enum Status {
+    Free,
+    /// The holder; `None` while its info is not written yet.
+    Held(Option<Holder>),
+}
+
+fn status(git_dir: &Path) -> Result<Status> {
+    let (lock, info) = lock_files(git_dir);
+    let file = open_lock(&lock)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Status::Free),
+        Err(TryLockError::WouldBlock) => Ok(Status::Held(read_holder(&info))),
+        Err(TryLockError::Error(e)) => Err(e).context("cannot test the merge lock"),
+    }
+}
+
+fn common_git_dir(repo: &Git) -> Result<PathBuf> {
+    Ok(PathBuf::from(repo.out(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+    ])?))
 }
 
 struct Merger<'a> {
@@ -256,6 +407,14 @@ pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
     let repo = Git {
         dir: opts.repo.clone(),
     };
+    let _lock = acquire(
+        &common_git_dir(&repo)?,
+        &opts.branches,
+        opts.wait,
+        &mut |h| {
+            eprintln!("merge: waiting for the merge of {}", describe(h));
+        },
+    )?;
     let wt_path = worktree_path(&repo);
     repo.out(&["fetch", "-q", "origin"])?;
     if !wt_path.join(".git").exists() {
@@ -439,15 +598,31 @@ fn real_ci(dir: &Path) -> Result<bool> {
     Ok(s.success())
 }
 
+/// `cargo xtask merge --status`: prints the holder of the merge lock, or `free`.
+///
+/// # Errors
+/// Git or the lock file fails.
+pub fn print_status(from: &Path) -> Result<()> {
+    let repo = Git {
+        dir: main_checkout(from)?,
+    };
+    match status(&common_git_dir(&repo)?)? {
+        Status::Free => println!("free"),
+        Status::Held(h) => println!("{}", describe(h.as_ref())),
+    }
+    Ok(())
+}
+
 /// The command: prints one line per branch and the pushed commit.
 ///
 /// # Errors
 /// See [`merge`].
-pub fn run(from: &Path, branches: Vec<String>, dry_run: bool) -> Result<()> {
+pub fn run(from: &Path, branches: Vec<String>, dry_run: bool, wait: bool) -> Result<()> {
     let opts = Options {
         repo: main_checkout(from)?,
         branches,
         dry_run,
+        wait,
     };
     let r = merge(&opts, &mut real_ci)?;
     for b in &r.landed {
@@ -540,6 +715,7 @@ mod tests {
                 repo: self.work.clone(),
                 branches: branches.iter().map(|s| (*s).to_owned()).collect(),
                 dry_run,
+                wait: true,
             }
         }
 
@@ -698,6 +874,91 @@ mod tests {
         assert_eq!(r.dropped.len(), 2);
         assert_eq!(r.ci_runs, 0);
         assert!(r.pushed.is_none());
+    }
+
+    fn branches(b: &[&str]) -> Vec<String> {
+        b.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // scoped thread: the test joins it, order is by lock
+    fn second_lock_blocks_until_the_first_is_released() {
+        use std::sync::mpsc::{TryRecvError, channel};
+        use std::time::Duration;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_owned();
+        let first = acquire(&dir, &branches(&["a", "b"]), true, &mut |_| {
+            panic!("free lock")
+        })
+        .unwrap();
+        let (waiting_tx, waiting_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                let l = acquire(&dir, &branches(&["c"]), true, &mut |h| {
+                    waiting_tx.send(h.cloned()).unwrap();
+                })
+                .unwrap();
+                done_tx.send(()).unwrap();
+                drop(l);
+            });
+            // The second run reports the holder before it blocks (the timeout only bounds a
+            // failure).
+            let h = waiting_rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the second run did not wait")
+                .expect("holder missing");
+            assert_eq!(h.branches, ["a", "b"]);
+            assert_eq!(h.pid, std::process::id());
+            // Still blocked: only the lock can release it.
+            assert_eq!(done_rx.try_recv().unwrap_err(), TryRecvError::Empty);
+            drop(first);
+            done_rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the second run did not get the lock");
+        });
+    }
+
+    #[test]
+    fn no_wait_fails_naming_the_holder() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        let git_dir = common_git_dir(&Git {
+            dir: f.work.clone(),
+        })
+        .unwrap();
+        let held = acquire(&git_dir, &branches(&["x", "y"]), true, &mut |_| {}).unwrap();
+        let mut o = f.opts(&["one"], false);
+        o.wait = false;
+        let e = merge(&o, &mut |_| panic!("ci must not run")).unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("already running"), "{msg}");
+        assert!(msg.contains("x y"), "{msg}");
+        assert!(
+            msg.contains(&format!("pid {}", std::process::id())),
+            "{msg}"
+        );
+        // Nothing was fetched, picked or pushed.
+        assert!(!f.root.join("mwt").exists());
+        drop(held);
+        // Once free, the same call lands the branch.
+        let r = merge(&o, &mut |_| Ok(true)).unwrap();
+        assert_eq!(r.landed, ["one"]);
+    }
+
+    #[test]
+    fn status_shows_the_holder_then_free() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(status(tmp.path()).unwrap(), Status::Free);
+        let l = acquire(tmp.path(), &branches(&["one", "two"]), true, &mut |_| {}).unwrap();
+        let Status::Held(Some(h)) = status(tmp.path()).unwrap() else {
+            panic!("not held")
+        };
+        assert_eq!(h.branches, ["one", "two"]);
+        assert_eq!(h.pid, std::process::id());
+        assert_eq!(h.started.len(), 8);
+        drop(l);
+        assert_eq!(status(tmp.path()).unwrap(), Status::Free);
     }
 
     #[test]
