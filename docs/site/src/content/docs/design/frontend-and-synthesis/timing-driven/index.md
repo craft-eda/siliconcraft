@@ -39,7 +39,7 @@ flowchart TD
   buf -.->|"refresh"| wire
 ```
 
-Every stage from S1 on is judged on placed and routed timing, on sky130 and on the open predictive kits ASAP7 and ASAP5 [@asap7-16; @asap5-22].
+Every stage from S1 on is judged on placed and routed timing, on sky130 and on the open predictive kits GT2N and ASAP7 [@gt2n; @asap7-16].
 
 ## Crates
 

@@ -98,7 +98,7 @@ The coarse stop needs no change: `place.global.overflow_stop` and `place.global.
 
 ## The correlation gate
 
-For each technology, each wire model and each delay mode: the rank correlation (Spearman) of endpoint slack before placement against slack after OpenROAD placement, routing and extraction, timed by OpenSTA on our netlist. The model with the best correlation is the default for that technology (`synth.wire.model`). The gate runs on sky130 and on the open predictive kits ASAP7 and ASAP5 [@asap7-16; @asap5-22].
+For each technology, each wire model and each delay mode: the rank correlation (Spearman) of endpoint slack before placement against slack after OpenROAD placement, routing and extraction, timed by OpenSTA on our netlist. The model with the best correlation is the default for that technology (`synth.wire.model`). The gate runs on sky130 and on the open predictive kits GT2N and ASAP7 [@gt2n; @asap7-16].
 
 ## Evidence
 

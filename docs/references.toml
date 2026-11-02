@@ -754,15 +754,21 @@ pages = "105-115"
 year = 2016
 doi = "10.1016/j.mejo.2016.04.006"
 
-[asap5-22]
-authors = ["Vinay Vashishtha", "Lawrence T. Clark"]
-title = "ASAP5: A Predictive PDK for the 5 nm Node"
-venue = "Microelectronics Journal"
-volume = "126"
-pages = "105481"
-year = 2022
-doi = "10.1016/j.mejo.2022.105481"
-note = "Article number 105481."
+[gt2n]
+authors = [
+  "D. Jang",
+  "P. Kumar",
+  "M. N. H. Shazon",
+  "S. J. Ram",
+  "A. Svizhenko",
+  "V. Moroz",
+  "A. Ceyhan",
+  "N. A. Radhakrishn",
+  "A. Naeemi",
+]
+title = "GT2N: An Open-Source 2nm Nanosheet PDK Enabling Multi-Width/VT Benchmarking"
+year = 2026
+url = "https://ieeexplore.ieee.org/document/11562058"
 
 # SRAM macros and generators
 

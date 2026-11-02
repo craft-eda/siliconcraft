@@ -28,7 +28,7 @@ OpenROAD [@ajayi19] and OpenSTA are pinned in the `ref` shell. Command names and
 |---|---|
 | sky130 hd | The mature open kit of the existing benchmarks |
 | ASAP7 [@asap7-16] | An open predictive FinFET kit, wire-dominated |
-| ASAP5 [@asap5-22] | An open predictive kit for the 5 nm node |
+| GT2N [@gt2n] | An open predictive 2 nm nanosheet kit with backside power delivery, wire-dominated |
 
 Every open kit is required before the first release candidate. A commercial-grade kit comes later; the wire models and the delay modes are compared again on it.
 
@@ -62,7 +62,7 @@ Thresholds marked `proposed` are set at each gate review.
 | S3 | At equal area (±1 %, `proposed`), worst or total negative slack better than S1 alone on designs with critical jobs; logic optimisation CPU time at most 1.5 times recipe A alone (`proposed`) |
 | S4 | On arithmetic designs, best delay better than the default candidates; area at 1.5 `D_ref` no worse than +2 %; boundary area loss recorded |
 
-Timing in S1 to S4 is placed and routed timing, on sky130, ASAP7 and ASAP5.
+Timing in S1 to S4 is placed and routed timing, on sky130, GT2N and ASAP7.
 
 ### Determinism and tests
 
