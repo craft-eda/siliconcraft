@@ -790,12 +790,17 @@ fn run_parallel<T: Send>(
         .unwrap_or_default()
 }
 
-/// Runs the sweep and writes the result file.
+/// The commit and whether the tree has changes, from `git` run with the given arguments.
+fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
+    let dirty = !git(&["status", "--porcelain"]).is_empty();
+    (git(&["rev-parse", "HEAD"]), dirty)
+}
+
+/// Runs the sweep and returns the folder of its logs.
 #[allow(
     clippy::disallowed_methods,
     reason = "the sweep id is the UTC start time"
 )]
-/// Runs the sweep and returns the folder of its logs.
 pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let pkg = super::package()?;
     let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
@@ -819,6 +824,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?
         .dont_use
         .clone();
+    // Read before `sc` is built: a commit made during the sweep is not the one that was built.
+    let (commit, dirty) = source_state(|args| git(root, args));
     let plain_sc = crate::ref_designs::sc_binary(root)?;
     let sclib = crate::ref_designs::build_sclib(root, &hd, &plain_sc)?;
     let sc = o.profile.as_ref().map_or(plain_sc, |p| p.sc.clone());
@@ -866,7 +873,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             }
         },
     );
-    let dirty = !git(root, &["status", "--porcelain"]).is_empty();
     let sweep = Sweep {
         schema_version: SCHEMA_VERSION,
         id: sweep_id,
@@ -874,7 +880,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         corpus_version: version,
         corpus_commit: read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
         corpus_path: pkg.to_string_lossy().into_owned(),
-        siliconcraft_commit: git(root, &["rev-parse", "HEAD"]),
+        siliconcraft_commit: commit,
         siliconcraft_dirty: dirty,
         flake_lock_sha256: sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default()),
         tool_version: format!("workers {workers}"),
@@ -940,6 +946,19 @@ mod tests {
             loadavg_end: "1.10 2.00 3.00".into(),
             log_dir: "out/corpus/pulp/x/a.x".into(),
         }
+    }
+
+    #[test]
+    fn source_state_reads_the_commit_and_the_dirty_flag() {
+        let fake = |dirty: &'static str| {
+            move |args: &[&str]| match args {
+                ["status", "--porcelain"] => dirty.to_owned(),
+                ["rev-parse", "HEAD"] => "abc123".to_owned(),
+                _ => panic!("unexpected git call {args:?}"),
+            }
+        };
+        assert_eq!(source_state(fake("")), ("abc123".to_owned(), false));
+        assert_eq!(source_state(fake(" M a.rs")), ("abc123".to_owned(), true));
     }
 
     fn sweep() -> Sweep {
