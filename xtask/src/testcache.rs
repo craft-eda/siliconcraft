@@ -716,4 +716,21 @@ mod tests {
         let saved = Store::load(&path);
         assert!(saved.contains("k1") && !saved.contains("k2") && !saved.contains("changed"));
     }
+
+    /// The tests that read the format page name it, and the one that starts the fake slang
+    /// worker names it, in the real workspace.
+    #[test]
+    fn real_workspace_inputs() {
+        let root = crate::workspace_root();
+        let ws = affected::load(&root).unwrap();
+        let mut fx = Fixtures::new(&root, &ws);
+        let page = "docs/site/src/content/docs/formats/word-text.md";
+        assert!(fx.references("sc-word", true).files.contains(page));
+        assert!(fx.references("sc-equiv-word", true).files.contains(page));
+        assert!(
+            fx.references("sc-frontend", true)
+                .bins
+                .contains("sc-fake-slang")
+        );
+    }
 }
