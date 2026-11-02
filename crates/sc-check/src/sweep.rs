@@ -517,10 +517,14 @@ impl Classes {
     /// Splits the classes by one more word of values: the nodes of the first circuit, and
     /// the nodes `rest` of the second that may still be asked (the class of any other node of
     /// the second is stale afterwards and is never read).
+    ///
+    /// The new classes of an old class are found from its index, each with its word: a class
+    /// splits into a few, so a short list per old class (linked in one table) is searched
+    /// instead of an ordered map of all of them. The new classes are numbered in the order of
+    /// their first member.
     fn refine(&mut self, wa: &Values, wb: &Values, ta: &[NodeId], rest: &[NodeId]) {
-        let mut ids: std::collections::BTreeMap<(u32, u64), u32> =
-            std::collections::BTreeMap::new();
-        ids.insert((0, 0), 0);
+        let mut split = Split::new(self.members.len());
+        split.add(0, 0, 0);
         let mut members = vec![vec![Lit::FALSE]];
         for &n in ta {
             let Some(i) = self.a(n) else { continue };
@@ -532,11 +536,15 @@ impl Classes {
                 self.class_a[i] = NONE;
                 continue;
             };
-            let next = u32::try_from(members.len()).unwrap_or(NONE);
-            let id = *ids.entry((self.class_a[i], w)).or_insert(next);
-            if id == next {
+            let c = self.class_a[i];
+            let id = if let Some(id) = split.find(c, w) {
+                id
+            } else {
+                let next = u32::try_from(members.len()).unwrap_or(NONE);
+                split.add(c, w, next);
                 members.push(Vec::new());
-            }
+                next
+            };
             members[id as usize].push(l);
             self.class_a[i] = id;
         }
@@ -547,10 +555,50 @@ impl Classes {
             }
             let w = wb.word(Lit::new(n, self.flip_b[i]), 0);
             self.class_b[i] = w
-                .and_then(|w| ids.get(&(self.class_b[i], w)).copied())
+                .and_then(|w| split.find(self.class_b[i], w))
                 .unwrap_or(NONE);
         }
         self.members = members;
+    }
+}
+
+/// The new classes of each old class in a refinement: per old class the head of a list of
+/// (word, new class) entries in one table.
+struct Split {
+    head: Vec<u32>,
+    /// The entries: word, new class, next entry of the same old class (`NONE` ends a list).
+    entries: Vec<(u64, u32, u32)>,
+}
+
+impl Split {
+    fn new(classes: usize) -> Split {
+        Split {
+            head: vec![NONE; classes],
+            entries: Vec::new(),
+        }
+    }
+
+    /// The new class of the members of old class `c` with word `w`.
+    fn find(&self, c: u32, w: u64) -> Option<u32> {
+        let mut e = *self.head.get(c as usize)?;
+        while e != NONE {
+            let (word, id, next) = self.entries[e as usize];
+            if word == w {
+                return Some(id);
+            }
+            e = next;
+        }
+        None
+    }
+
+    /// Records new class `id` for the members of old class `c` with word `w`.
+    fn add(&mut self, c: u32, w: u64, id: u32) {
+        let Some(h) = self.head.get_mut(c as usize) else {
+            return;
+        };
+        let e = u32::try_from(self.entries.len()).unwrap_or(NONE);
+        self.entries.push((w, id, *h));
+        *h = e;
     }
 }
 
