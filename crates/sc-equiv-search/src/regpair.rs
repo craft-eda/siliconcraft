@@ -228,8 +228,8 @@ pub struct Seeds {
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
     /// How many of `candidates` come first: the name and register pairs, the x latches of the
-    /// paired gold bits at 0 and the simulation classes of two register bits. The other
-    /// simulation candidates follow.
+    /// paired gold bits at 0, the simulation classes of two register bits and the x guards. The
+    /// other simulation candidates follow.
     pub paired: usize,
     /// The simulation candidates without repeats among themselves (a repeat of a pair stays).
     pub simulated: Vec<Candidate>,
@@ -237,7 +237,7 @@ pub struct Seeds {
 
 /// The candidate lemma set that `induct` starts from: the exact name pairs, the register
 /// pairs by name (the polarity from the name table), the x latch of each paired gold bit at 0,
-/// the simulation classes of two register bits, then the other simulation candidates. Duplicates are dropped
+/// the simulation classes of two register bits, the x guards, then the other simulation candidates. Duplicates are dropped
 /// (the first occurrence stays), so the order is deterministic. `sim` is the rounds, steps and
 /// seed of the simulation candidates.
 #[must_use]
@@ -347,7 +347,7 @@ pub fn x_guards(aig: &Aig, rails: &RailMap, simulated: &[Candidate]) -> Vec<Cand
     let n = aig.num_vars() as usize + 1;
     let mut x_latch = vec![false; n];
     for (_, x) in rails.iter() {
-        if matches!(aig.node(x.var()), Some(Node::Latch(_))) {
+        if !x.is_negated() && matches!(aig.node(x.var()), Some(Node::Latch(_))) {
             x_latch[x.var() as usize] = true;
         }
     }
@@ -725,8 +725,15 @@ mod tests {
         let np = b_and(&mut b, inc, !pl, !ql);
         b.set_next(p, np);
         b.set_next(q, pl);
+        // `r` follows `p` like `q`, so `p & r` is a simulation constant too, on the side that
+        // gates the source: it explains nothing and must not become a guard.
+        let r = b.latch("r", Init::Zero);
+        b.set_next(r, pl);
+        let rl = b.latch_lit(r);
+        let pr = b.and(pl, rl);
         let both = b.and(pl, ql);
-        let gated = b.and(inc, both);
+        let gate = b.and(inc, !pr);
+        let gated = b.and(gate, both);
         b.set_next(dx, gated);
         b.set_next(d, inc);
         b.bad("never", Lit::FALSE);
@@ -735,6 +742,7 @@ mod tests {
         rails.insert(dl, dxl);
         let sim = crate::sim::candidates_in(&aig, &rails, 8, 16, 7, SimScope::Cones);
         assert!(sim.contains(&Candidate::Const(gated, false)), "{sim:?}");
+        assert!(sim.contains(&Candidate::Const(pr, false)), "{sim:?}");
         assert_eq!(
             x_guards(&aig, &rails, &sim),
             vec![
