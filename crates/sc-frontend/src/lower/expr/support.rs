@@ -116,6 +116,7 @@ fn kids(e: &Expr) -> Option<Vec<u32>> {
         Expr::Unary { a, .. }
         | Expr::Repl { a, .. }
         | Expr::Conv { a, .. }
+        | Expr::Reorder { a, .. }
         | Expr::Member { base: a, .. } => vec![*a],
         Expr::Binary { op, a, b, .. } => match op {
             BinOp::Pow | BinOp::Ceq | BinOp::Cne | BinOp::Weq | BinOp::Wne => return None,
@@ -143,6 +144,7 @@ pub(crate) fn kval(cx: &Cx<'_>, e: u32) -> R<Option<KConst>> {
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter(i) => match node(cx, i)? {
+                _ if cx.known_expr.contains_key(&i) => vals.push(cx.known_expr[&i]),
                 Expr::Const { .. } => match cval(cx, i)?.as_ref().and_then(from_cval) {
                     Some(k) => vals.push(k),
                     None => return Ok(None),
@@ -184,6 +186,153 @@ pub(crate) fn kval(cx: &Cx<'_>, e: u32) -> R<Option<KConst>> {
         }
     }
     Ok(vals.pop())
+}
+
+/// What the static part of a loop condition says about its iterations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoopBound {
+    /// A conjunct is false whatever the other conjuncts are: the loop runs no further.
+    Over,
+    /// A conjunct is a constant or limits a loop variable by a value of known range, so the
+    /// loop ends when that conjunct is false, as the unroll limit allows.
+    Bounded,
+    /// No conjunct bounds the loop.
+    Unbounded,
+}
+
+/// The number of low bits of `e` that can be set: the bits above them are zero because `e`
+/// is an unsigned value that was extended to its width.
+fn live_bits(cx: &Cx<'_>, e: u32) -> R<u32> {
+    let mut n = ty_of(cx, e)?.width;
+    let mut cur = e;
+    while let Expr::Conv { kind, a, .. } = node(cx, cur)? {
+        let (to, from) = (ty_of(cx, cur)?, ty_of(cx, *a)?);
+        match kind {
+            ConvKind::Keep => {}
+            ConvKind::Resize => {
+                if from.signed || from.width > to.width {
+                    break;
+                }
+                n = n.min(from.width);
+            }
+        }
+        cur = *a;
+    }
+    Ok(n)
+}
+
+/// Whether the compare `e` of a constant and a value of limited range is false for every
+/// value in that range (`Some(true)`), or is such a compare at all (`Some(false)`).
+fn range_compare(cx: &Cx<'_>, e: u32) -> R<Option<bool>> {
+    let Expr::Binary { op, a, b, .. } = node(cx, e)? else {
+        return Ok(None);
+    };
+    if !matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+        return Ok(None);
+    }
+    let (ka, kb) = (kval(cx, *a)?, kval(cx, *b)?);
+    // `x op c` with the dynamic operand `x`; a constant on the left swaps the compare.
+    let (x, k, op) = match (ka, kb) {
+        (None, Some(k)) => (*a, k, *op),
+        (Some(k), None) => (
+            *b,
+            k,
+            match op {
+                BinOp::Lt => BinOp::Gt,
+                BinOp::Le => BinOp::Ge,
+                BinOp::Gt => BinOp::Lt,
+                _ => BinOp::Le,
+            },
+        ),
+        _ => return Ok(None),
+    };
+    let width = ty_of(cx, x)?.width;
+    let n = live_bits(cx, x)?;
+    if n >= width || n > 120 || width >= WIDE {
+        return Ok(None);
+    }
+    let both = ty_of(cx, *a)?.signed && ty_of(cx, *b)?.signed;
+    let c = if both {
+        sx(k.bits, k.width)
+    } else {
+        match i128::try_from(k.bits) {
+            Ok(v) => v,
+            Err(_) => return Ok(None),
+        }
+    };
+    let max = (1i128 << n) - 1;
+    Ok(Some(match op {
+        BinOp::Lt => c <= 0,
+        BinOp::Le => c < 0,
+        BinOp::Gt => max <= c,
+        _ => max < c,
+    }))
+}
+
+/// Whether expression `e` reads a variable of `Cx::known`.
+fn reads_known(cx: &Cx<'_>, e: u32) -> R<bool> {
+    let mut todo = vec![e];
+    while let Some(i) = todo.pop() {
+        let n = node(cx, i)?;
+        if let Expr::Ref { var, .. } = n
+            && cx.known.contains_key(var)
+        {
+            return Ok(true);
+        }
+        todo.extend(expr_kids(cx, n));
+    }
+    Ok(false)
+}
+
+/// What the conjuncts of loop condition `e` say about the end of the loop, with the variables
+/// of `Cx::known` as constants. A conjunct that reads such a variable and is a constant, or that
+/// compares a constant with a value narrower than the compare (a bound whose static maximum is
+/// the largest value of those bits), limits the loop; one that is false for every such value
+/// ends it.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn loop_bound(cx: &Cx<'_>, e: u32) -> R<LoopBound> {
+    let mut bounded = false;
+    let mut todo = vec![e];
+    while let Some(i) = todo.pop() {
+        match node(cx, i)? {
+            Expr::Binary {
+                op: BinOp::Land,
+                a,
+                b,
+                ..
+            } => {
+                todo.push(*b);
+                todo.push(*a);
+                continue;
+            }
+            Expr::Conv { a, .. } if ty_of(cx, *a)?.width <= ty_of(cx, i)?.width => {
+                todo.push(*a);
+                continue;
+            }
+            _ => {}
+        }
+        // A conjunct bounds the loop only when it reads a variable that the loop itself
+        // keeps constant: one that no iteration changes never ends the loop.
+        if let Some(k) = kval(cx, i)? {
+            if k.bits == 0 {
+                return Ok(LoopBound::Over);
+            }
+            bounded |= reads_known(cx, i)?;
+        } else {
+            match range_compare(cx, i)? {
+                Some(true) => return Ok(LoopBound::Over),
+                Some(false) => bounded |= reads_known(cx, i)?,
+                None => {}
+            }
+        }
+    }
+    Ok(if bounded {
+        LoopBound::Bounded
+    } else {
+        LoopBound::Unbounded
+    })
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per kind of node")]
@@ -335,6 +484,29 @@ fn fold(cx: &Cx<'_>, i: u32, args: &[KConst]) -> R<Option<KConst>> {
             };
             resized(&args[0], to, from.signed, t.signed)
         }
+        Expr::Reorder { block, .. } => {
+            // Blocks of `block` bits from the right, written in reverse order (IEEE 1800-2023
+            // 11.4.14.2): the right-most block becomes the most significant one.
+            let a = args[0];
+            let (n, block) = (a.width, *block);
+            if block == 0 || block >= n {
+                return Ok(Some(a));
+            }
+            let mut v = 0u128;
+            let mut low = 0;
+            while low < n {
+                let w = block.min(n - low);
+                let part = a.bits >> low
+                    & if w >= WIDE {
+                        u128::MAX
+                    } else {
+                        (1u128 << w) - 1
+                    };
+                v = if w >= WIDE { 0 } else { v << w } | part;
+                low += w;
+            }
+            k(v)
+        }
         Expr::Member { lo, .. } => {
             if *lo >= WIDE {
                 return Ok(None);
@@ -400,7 +572,7 @@ fn match_const(kind: CaseKind, s: &CVal, c: &CVal) -> bool {
 /// A diagnostic when the exchange is malformed.
 pub(crate) fn static_hit(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<Option<bool>> {
     let Some(s) = kval(cx, sel)? else {
-        return Ok(None);
+        return case_equal(cx, kind, sel, item);
     };
     let c = match cval(cx, item)? {
         Some(c) => c,
@@ -410,6 +582,63 @@ pub(crate) fn static_hit(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<
         },
     };
     Ok(Some(match_const(kind, &cval_of(&s), &c)))
+}
+
+/// A plain `case` with a constant selector that has an x or z bit compares by case equality
+/// (IEEE 1800-2023 12.5): an item matches only with the same value, x and z bits, so with no
+/// such item the default is taken; an item that is not a constant never matches. `None` for
+/// any other selector or kind of `case`.
+fn case_equal(cx: &Cx<'_>, kind: CaseKind, sel: u32, item: u32) -> R<Option<bool>> {
+    if kind != CaseKind::Case {
+        return Ok(None);
+    }
+    let Some(s) = cval(cx, sel)?.filter(CVal::has_xz) else {
+        return Ok(None);
+    };
+    let c = match cval(cx, item)? {
+        Some(c) => c,
+        None => match kval(cx, item)? {
+            Some(k) => cval_of(&k),
+            // A signal is two-valued, so case equality with the unknown selector never holds.
+            None => return Ok(Some(false)),
+        },
+    };
+    let w = s.width.max(c.width);
+    let sgn = s.signed && c.signed;
+    let (s, c) = (s.resized(w, sgn, sgn), c.resized(w, sgn, sgn));
+    Ok(Some(s.v == c.v && s.x == c.x && s.z == c.z))
+}
+
+/// The one selector value that a constant item of a plain `case` matches, as the words of a
+/// value of the selector's width; `None` for an item that matches no selector value.
+pub(crate) type CaseKey = Option<Vec<u32>>;
+
+/// The [`CaseKey`] of item `item` against selector `sel` of a plain `case`, or `None` when the
+/// item is not a constant or has an x or z bit (IEEE 1800-2023 12.5).
+///
+/// The item and the selector are compared in the width of the wider one, sign-extended only
+/// when both are signed, as [`case_hit`] compares them. An item matches the selector value
+/// that is its low bits when that value, extended back, gives the item again; else no value.
+/// Two items with different keys can never match the same selector value.
+///
+/// # Errors
+/// A diagnostic when the exchange is malformed.
+pub(crate) fn case_key(cx: &Cx<'_>, sel: u32, item: u32) -> R<Option<CaseKey>> {
+    let c = match cval(cx, item)? {
+        Some(c) if c.has_xz() => return Ok(None),
+        Some(c) => c,
+        None => match kval(cx, item)? {
+            Some(k) => cval_of(&k),
+            None => return Ok(None),
+        },
+    };
+    let t = ty_of(cx, sel)?;
+    let w = t.width.max(c.width);
+    let sgn = t.signed && c.signed;
+    let full = c.resized(w, sgn, sgn);
+    let low = full.resized(t.width, false, sgn);
+    let back = low.resized(w, sgn, sgn);
+    Ok(Some((back.v == full.v).then_some(low.v)))
 }
 
 /// The widest selector whose values [`covers_all`] enumerates, in bits.
@@ -725,6 +954,66 @@ pub(crate) fn const_cone(cx: &Cx<'_>, v: ValueId) -> Option<(u32, u128)> {
     vals.get(&v).copied()
 }
 
+/// Bits `lo` to `lo + width` (at most 128) of value `v` when they come from one constant of any
+/// width: the value is looked through slices, extensions and the parts of a concatenation. The
+/// constant struct that a subroutine takes as an argument is such a value.
+pub(crate) fn const_slice(cx: &Cx<'_>, v: ValueId, lo: u32, width: u32) -> Option<u128> {
+    if width > WIDE {
+        return None;
+    }
+    let ir = &*cx.ir;
+    let (mut cur, mut lo) = (v, lo);
+    loop {
+        // The bits must be inside the value: neighbouring bits are never read.
+        if u64::from(lo) + u64::from(width) > u64::from(ir.value_width(cur)) {
+            return None;
+        }
+        let op = ir.value_op(cur);
+        let args = ir.op_args(op);
+        match ir.op_kind(op) {
+            OpKind::Const => {
+                let bits = ir.const_bits(op);
+                let mut out = 0u128;
+                for j in 0..width {
+                    if bits.bit(lo + j) {
+                        out |= 1u128 << j;
+                    }
+                }
+                return Some(out);
+            }
+            OpKind::Slice => {
+                lo += ir.op_attr(op)[0];
+                cur = *args.first()?;
+            }
+            OpKind::Zext => {
+                let a = *args.first()?;
+                if u64::from(lo) + u64::from(width) > u64::from(ir.value_width(a)) {
+                    return None;
+                }
+                cur = a;
+            }
+            OpKind::Concat => {
+                // The first operand is the most significant.
+                let mut at = 0u32;
+                let mut found = None;
+                for a in args.iter().rev() {
+                    let w = ir.value_width(*a);
+                    if lo >= at && u64::from(lo) + u64::from(width) <= u64::from(at) + u64::from(w)
+                    {
+                        found = Some((*a, lo - at));
+                        break;
+                    }
+                    at += w;
+                }
+                let (a, l) = found?;
+                cur = a;
+                lo = l;
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// A constant of `width` bits, wrapped.
 ///
 /// # Errors
@@ -958,12 +1247,16 @@ pub(crate) fn expr_span(e: &Expr) -> Span {
 }
 
 /// Every operand of an expression node, in evaluation order.
-pub(crate) fn expr_kids(e: &Expr) -> Vec<u32> {
+///
+/// A conditional with a constant condition without x or z bits has only the operand it takes
+/// (see [`taken_arm`]); the dead operand is no read.
+pub(crate) fn expr_kids(cx: &Cx<'_>, e: &Expr) -> Vec<u32> {
     match e {
         Expr::Const { .. } | Expr::Ref { .. } | Expr::Unsupported { .. } => Vec::new(),
         Expr::Unary { a, .. }
         | Expr::Repl { a, .. }
         | Expr::Conv { a, .. }
+        | Expr::Reorder { a, .. }
         | Expr::Range { base: a, .. }
         | Expr::Member { base: a, .. }
         | Expr::Field { base: a, .. } => vec![*a],
@@ -975,7 +1268,10 @@ pub(crate) fn expr_kids(e: &Expr) -> Vec<u32> {
             base: a, start: b, ..
         }
         | Expr::Assign { lhs: a, rhs: b, .. } => vec![*a, *b],
-        Expr::Cond { c, a, b, .. } => vec![*c, *a, *b],
+        Expr::Cond { c, a, b, .. } => match taken_arm(cx, *c, *a, *b) {
+            Some(arm) => vec![arm],
+            None => vec![*c, *a, *b],
+        },
         Expr::Inside { a, items, .. } => {
             let mut v = vec![*a];
             for it in items {
@@ -987,4 +1283,51 @@ pub(crate) fn expr_kids(e: &Expr) -> Vec<u32> {
         Expr::Concat { items, .. } | Expr::Pattern { items, .. } => items.clone(),
         Expr::Call { args, .. } | Expr::Sys { args, .. } => args.clone(),
     }
+}
+
+/// The operand that a conditional with the condition `c` takes when `c` is a constant without x
+/// or z bits (IEEE 1800-2023 11.4.11), else `None`.
+pub(crate) fn taken_arm(cx: &Cx<'_>, c: u32, a: u32, b: u32) -> Option<u32> {
+    match super::cval(cx, c) {
+        Ok(Some(k)) if !k.has_xz() => Some(if super::any_set(&k.v) { a } else { b }),
+        _ => None,
+    }
+}
+
+/// A constant with an x or z bit, as the three-valued evaluation of a condition needs it.
+pub(crate) struct XzConst {
+    /// Whether a known bit is 1: the constant is true as a condition.
+    pub known_one: bool,
+    /// The width in bits.
+    pub width: u32,
+    /// The value bits; the x and z bits are 0.
+    pub value: Vec<u32>,
+    /// The mask of the bits that are neither x nor z.
+    pub known: Vec<u32>,
+}
+
+/// The constant that expression `e` is when it has an x or z bit; `None` for anything else.
+///
+/// # Errors
+/// The errors of reading a constant.
+pub(crate) fn xz_const(cx: &Cx<'_>, e: u32) -> R<Option<XzConst>> {
+    let Some(c) = cval(cx, e)? else {
+        return Ok(None);
+    };
+    if !c.has_xz() {
+        return Ok(None);
+    }
+    let mut known: Vec<u32> = c.x.iter().zip(&c.z).map(|(x, z)| !(x | z)).collect();
+    if !c.width.is_multiple_of(32)
+        && let Some(last) = known.last_mut()
+    {
+        *last &= (1u32 << (c.width % 32)) - 1;
+    }
+    let value: Vec<u32> = c.v.iter().zip(&known).map(|(v, k)| v & k).collect();
+    Ok(Some(XzConst {
+        known_one: value.iter().any(|v| *v != 0),
+        width: c.width,
+        value,
+        known,
+    }))
 }

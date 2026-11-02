@@ -114,6 +114,9 @@ pub struct CellRec {
     /// Whether the cell is an integrated clock gate (`SeqKind::ClockGate`). Its enable pin is
     /// an endpoint of its own kind.
     pub clock_gate: bool,
+    /// Whether the cell is an abstract estimated view (`Master::estimated`). Reports mark paths
+    /// through it.
+    pub estimated: bool,
 }
 
 /// A timing arc of a packed library.
@@ -172,6 +175,9 @@ pub struct PackedLib {
     pub arcs: Vec<ArcRec>,
     /// The distinct fits. Arcs that share a fit in the library share the entry.
     pub fits: Vec<FittedDelay>,
+    /// The target gain and the reference buffer of gain mode; `None` in the other modes.
+    /// The timer sets it once, right after the build.
+    pub gain: Option<super::gain::GainModel>,
 }
 
 /// The six tables of an `Nldm` after packing: `cell_rise`, `cell_fall`, `rise_transition`,
@@ -313,6 +319,7 @@ impl PackedLib {
                     pins: pin_start..to_u32(p.pins.len())?,
                     latch: m.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Latch),
                     clock_gate: m.seq.as_ref().is_some_and(|s| s.kind == SeqKind::ClockGate),
+                    estimated: m.estimated,
                 });
             }
         }

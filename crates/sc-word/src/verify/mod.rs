@@ -12,12 +12,13 @@ use sc_db::tables::DpRegionTable;
 
 use crate::codes::{
     WRD0101, WRD0102, WRD0103, WRD0105, WRD0106, WRD0107, WRD0108, WRD0109, WRD0112, WRD0113,
-    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120,
+    WRD0116, WRD0117, WRD0118, WRD0119, WRD0120, WRD0121,
 };
 use crate::ids::{MAX_WIDTH, OpId, StrId};
 use crate::ir::{Role, WordIr, check_reg_flags};
 use crate::op::{OpKind, Pred};
 
+mod bitcycle;
 mod cycle;
 mod onehot;
 
@@ -249,6 +250,7 @@ pub fn verify(ir: &WordIr, dp_regions: &DpRegionTable, opts: &VerifyOptions<'_>)
         }
     }
     check_ports(&ctx, &mut sink);
+    check_seq_names(&ctx, &mut sink);
     check_library(&ctx, &mut sink);
     check_regions(&ctx, dp_regions, &mut sink);
     cycle::check(&ctx, &mut sink);
@@ -457,6 +459,59 @@ fn check_ports(ctx: &Ctx<'_>, sink: &mut Sink) {
                 );
             } else {
                 seen.insert(name, o);
+            }
+        }
+    }
+}
+
+/// The registers, latches and clock gates of one module have names that name exactly their
+/// bits, and no two of them name the same bit.
+fn check_seq_names(ctx: &Ctx<'_>, sink: &mut Sink) {
+    let ir = ctx.ir;
+    for m in 0..ctx.mods {
+        let mut seen = crate::seqname::Overlaps::new();
+        for &o in &ctx.ops_by_module[m as usize] {
+            if !matches!(
+                *ir.ops_kind.get(o),
+                OpKind::Reg | OpKind::Latch | OpKind::ClockGate
+            ) {
+                continue;
+            }
+            let s = ir.ops_attr.get(o)[1];
+            if s >= ir.strings.len() {
+                ctx.fault(
+                    sink,
+                    o,
+                    WRD0121,
+                    format!("the name of wop#{o} is not a string of the pool"),
+                );
+                continue;
+            }
+            let name = ir.str(StrId::new(s));
+            let [first, _] = *ir.ops_results.get(o);
+            let width = if first < ir.values_width.len() {
+                *ir.values_width.get(first)
+            } else {
+                0
+            };
+            if name.is_empty() {
+                ctx.fault(sink, o, WRD0121, format!("wop#{o} has no name"));
+            } else if width != 0 && crate::seqname::bit_count(name) != Some(u64::from(width)) {
+                ctx.fault(
+                    sink,
+                    o,
+                    WRD0121,
+                    format!("the name {name:?} of wop#{o} does not name its {width} bits"),
+                );
+            } else if let Some(first) = seen.add(name, o) {
+                ctx.fault(
+                    sink,
+                    o,
+                    WRD0121,
+                    format!(
+                        "the name {name:?} of wop#{o} names a bit that the name of wop#{first} names too"
+                    ),
+                );
             }
         }
     }

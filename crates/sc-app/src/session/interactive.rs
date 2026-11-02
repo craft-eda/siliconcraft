@@ -512,6 +512,8 @@ impl Session {
                 return Err(d.into());
             }
         };
+        let live = self.live_for(&flow, 0);
+        live.step_begin(&step.command);
         let mut execution = self.checked_execution(
             &cx,
             &flow,
@@ -525,6 +527,7 @@ impl Session {
             &scratch,
             entry.seed.origin.as_ref(),
             access,
+            &live,
         );
         let (disposition, recovery) = if execution.failed {
             execution.output = None;
@@ -656,13 +659,13 @@ impl Session {
             .collect();
         let mut sink_error = None;
         for sink in sinks {
-            if let Err(d) = sink
-                .events(&out.events)
-                .and_then(|()| sink.metrics(&out.metrics))
-            {
-                self.observe_boundary(&d);
-                sink_error = Some(d);
-                break;
+            for result in [sink.events(&out.events), sink.metrics(&out.metrics)] {
+                if let Err(d) = result {
+                    self.observe_boundary(&d);
+                    if sink_error.is_none() {
+                        sink_error = Some(d);
+                    }
+                }
             }
         }
         let state = self.interactive_state();
@@ -847,6 +850,7 @@ mod tests {
         Compact,
         Reserve,
         Query,
+        Observed,
     }
     #[derive(serde::Deserialize, schemars::JsonSchema)]
     struct ReadonlyParams {
@@ -867,6 +871,7 @@ mod tests {
                 &[],
             )
             .with_stub_help()
+            .with_optional_phases(&["integration"])
         }
         fn run(&self, ctx: &mut sc_kernel::Ctx, params: ReadonlyParams) -> Result<u32, Diagnostic> {
             match params.action {
@@ -883,11 +888,19 @@ mod tests {
                     ctx.db.begin().add_module("reserved");
                 }
                 ReadonlyAction::Query => (),
+                ReadonlyAction::Observed => {
+                    let _phase = ctx.env.live.phase("integration");
+                    ctx.env.events.metric(None, "integration.value", 7.0);
+                    ctx.env.emit(Diagnostic::new(
+                        sc_api::diag::API0005,
+                        "integration observation",
+                    ));
+                }
             }
             Ok(ctx.db.snapshot().design.modules.len())
         }
     }
-    fn readonly_fixture() -> (
+    pub(super) fn readonly_fixture() -> (
         Session,
         crate::view::ViewCatalog,
         RunOptions,
@@ -941,7 +954,7 @@ mod tests {
             .unwrap();
         (session, catalog, options, dir)
     }
-    fn readonly_step(action: &str) -> Step {
+    pub(super) fn readonly_step(action: &str) -> Step {
         Step {
             path: StepPath::parse("command").unwrap(),
             command: "test.readonly".into(),
@@ -2022,5 +2035,150 @@ mod tests {
                     .exists()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod integration_live_tests {
+    use super::tests::{readonly_fixture, readonly_step};
+    use sc_api::live::{LiveEvent, LiveListener};
+    use sc_view::observation::{ObservationBody, ObservationsQuery, ObservedStepState};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Collect(Mutex<Vec<LiveEvent>>);
+    impl LiveListener for Collect {
+        fn live(&self, event: &LiveEvent) {
+            self.0.lock().unwrap().push(event.clone());
+        }
+    }
+
+    #[test]
+    fn serialized_command_keeps_live_events_observations_and_final_metrics() {
+        let (session, catalog, options, _dir) = readonly_fixture();
+        let events = Arc::new(Collect::default());
+        let mut session = session.with_live(events.clone());
+        let limits = sc_view::limits::Limits::default();
+        let identity = session.view_session().unwrap();
+        let (writer, reader) = crate::view::telemetry::Telemetry::new(
+            identity,
+            Arc::clone(&session.reg),
+            &limits,
+            &catalog.budget(),
+        )
+        .unwrap();
+        session.attach_observations(writer);
+        let key = session.canonical_command_key().unwrap();
+        let result = session
+            .run_interactive(key, readonly_step("observed"), &options, &mut [])
+            .unwrap();
+        assert_eq!(result.disposition, super::InteractiveDisposition::Accepted);
+        assert_eq!(result.metrics.len(), 1);
+        assert_eq!(result.metrics[0].name, "integration.value");
+        assert_eq!(result.metrics[0].value.to_bits(), 7.0f64.to_bits());
+        let live = events.0.lock().unwrap();
+        assert_eq!(live.len(), 4, "{live:?}");
+        assert!(
+            matches!(&live[0], LiveEvent::StepBegin { command, .. } if command == "test.readonly")
+        );
+        assert!(
+            matches!(&live[1], LiveEvent::Phase { path, begin: true, .. } if path == &["integration"])
+        );
+        assert!(
+            matches!(&live[2], LiveEvent::Metric(metric) if metric.name == "integration.value" && metric.value.to_bits() == 7.0f64.to_bits())
+        );
+        assert!(
+            matches!(&live[3], LiveEvent::Phase { path, begin: false, .. } if path == &["integration"])
+        );
+        let page = reader
+            .query(
+                &ObservationsQuery {
+                    session: identity,
+                    after: 0,
+                    limit: 100,
+                },
+                &limits,
+                &sc_kernel::Job::default(),
+            )
+            .unwrap();
+        let page: sc_view::observation::ObservationPage =
+            serde_json::from_slice(&serde_json::to_vec(&page).unwrap()).unwrap();
+        assert_eq!(page.current.state, ObservedStepState::Ok);
+        assert_eq!(page.current.key, result.key);
+        assert!(page.records.iter().any(|record| matches!(&record.body,
+            ObservationBody::DiagnosticPreview { diagnostic } if diagnostic.code == "API0005")));
+        assert!(page.records.iter().any(|record| matches!(&record.body,
+            ObservationBody::AcceptedDiagnostic { diagnostic, .. } if diagnostic.code == "API0005")));
+    }
+}
+
+#[cfg(test)]
+mod integration_sink_tests {
+    use super::tests::{readonly_fixture, readonly_step};
+    use crate::sink::Sink;
+    use sc_api::diag::Diagnostic;
+    use sc_api::event::{Event, Metric};
+    use std::sync::{Arc, Mutex};
+
+    struct Delivery {
+        id: usize,
+        calls: Arc<Mutex<Vec<(usize, &'static str)>>>,
+    }
+    impl Sink for Delivery {
+        fn events(&mut self, events: &[Event]) -> Result<(), Diagnostic> {
+            assert_ne!(events, &[]);
+            self.calls.lock().unwrap().push((self.id, "events"));
+            if self.id == 0 {
+                return Err(Diagnostic::new(sc_io::IO0002, "first events"));
+            }
+            Ok(())
+        }
+        fn metrics(&mut self, metrics: &[Metric]) -> Result<(), Diagnostic> {
+            assert_eq!(metrics.len(), 1);
+            assert_eq!(metrics[0].name, "integration.value");
+            assert_eq!(metrics[0].value.to_bits(), 7.0f64.to_bits());
+            self.calls.lock().unwrap().push((self.id, "metrics"));
+            if self.id == 0 {
+                return Err(Diagnostic::new(sc_io::IO0002, "first metrics"));
+            }
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<(), Diagnostic> {
+            self.calls.lock().unwrap().push((self.id, "finish"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn serialized_command_delivers_every_sink_and_metrics_before_returning_first_error() {
+        let (mut session, _catalog, options, _dir) = readonly_fixture();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut sinks: Vec<Box<dyn Sink>> = (0..2)
+            .map(|id| {
+                Box::new(Delivery {
+                    id,
+                    calls: Arc::clone(&calls),
+                }) as Box<dyn Sink>
+            })
+            .collect();
+        let key = session.canonical_command_key().unwrap();
+        let result = session
+            .run_interactive(key, readonly_step("observed"), &options, &mut sinks)
+            .unwrap();
+        assert_eq!(result.disposition, super::InteractiveDisposition::Accepted);
+        let error = result.sink_error.unwrap();
+        assert_eq!(error.code(), sc_io::IO0002);
+        assert_eq!(error.message, "first events");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                (0, "events"),
+                (0, "metrics"),
+                (1, "events"),
+                (1, "metrics"),
+                (0, "finish"),
+                (1, "finish"),
+            ]
+        );
     }
 }

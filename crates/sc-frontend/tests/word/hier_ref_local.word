@@ -1,0 +1,7 @@
+sc.word 1
+module "hier_ref_local" {
+  %0 = input "a" : i1 loc "hier_ref_local.sv" 259..260
+  output "y" %0 loc "hier_ref_local.sv" 279..280
+  output "z" %0 loc "hier_ref_local.sv" 299..300
+  output "w" %0 loc "hier_ref_local.sv" 319..320
+}

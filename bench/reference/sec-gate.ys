@@ -1,0 +1,31 @@
+# The gate side of the sign-off equivalence check (`cargo xtask bench sec`), second part: the flat
+# netlist of sec-gate-flat.ys with the register wires that the command added. Design page:
+# design/frontend-and-synthesis/equivalence. The command fills every {field} and runs the script
+# with the pinned Yosys.
+#
+#  - `{flat_il}` is `gate-flat.il` of sec-gate-flat.ys with, for each register of the RTL whose
+#    bits the netlist keeps in flops named `<register>_reg[<bit>]`, a wire of the name, range and
+#    bit order of the RTL register, wired to the Q nets of those flops (`model::register_wires`).
+#  - Every flop and latch without reset starts at a free value (`formalff -ff2anyinit`,
+#    `{gate_init}`), independent of the other side. The classification run starts them at 0
+#    (`setundef -zero -init`).
+#  - The netlist is not x-propagated: it has no x.
+#  - The Q nets of its flops and latches that carry a name of the RTL ({probe_select}) and the
+#    register wires are made outputs, to be paired with the registers of gold (see sec-gold.ys).
+#    `gate_outputs` lists the outputs of the netlist before that. A bit of such a wire that
+#    nothing drives stays a free value (`setundef -undriven -anyseq`), never 0: a probe must not
+#    change the model.
+read_rtlil {flat_il}
+{clocking}
+{gate_init}
+chformal -assume -remove
+opt_clean
+tee -q -o {gate_outputs} select -list o:*
+select -set sc_probe {probe_select}
+select -set sc_probe @sc_probe o:* %d
+expose @sc_probe
+setundef -undriven -anyseq @sc_probe
+select -clear
+opt_clean
+rename {top} gate
+write_rtlil {gate_il}

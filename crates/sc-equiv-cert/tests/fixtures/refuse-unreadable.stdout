@@ -1,0 +1,7 @@
+.check-wrapped: safe
+.check_unsat-wrapped: Checking with SAT solver cadical  --quiet --unsat
+.check_unsat-wrapped: Checking proofs with lrat-trim
+.check_unsat-wrapped: size model model.aag 5 lines 30 bytes aag 3 1 1 0 1 1
+.check_unsat-wrapped: size witness unreadable.aag 1 lines 6 bytes hello
+.check_unsat-wrapped: Checking witness circuit unreadable.aag
+t_generation: 0.027171519

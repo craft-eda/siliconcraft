@@ -32,10 +32,14 @@
 //! every step of `sc` for a measurement; the limits are then not checked. Every tool runs as a
 //! separate process. Not part of CI.
 
+pub mod bench;
 pub mod correlate;
+pub mod design;
 pub mod extract;
 pub mod stages;
 pub mod stats;
+pub mod steiner;
+pub mod trace;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -279,7 +283,7 @@ fn run_tcl(bin: &Path, dir: &Path, tag: &str, text: &str) -> Result<String> {
 /// Runs the flow of `sc` in `work`.
 fn run_sc(t: &Tools, work: &Path) -> Result<()> {
     let out = Command::new(&t.sc)
-        .args(["flow", "run"])
+        .args(["run"])
         .arg(t.root.join(FLOW))
         .args(["--run-dir", "run", "--color", "never"])
         .args(t.set.iter().flat_map(|k| ["--set", k.as_str()]))
@@ -927,7 +931,7 @@ mod tests {
 
     #[test]
     fn limits_file_is_read() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = crate::xtask_dir().join("..");
         let text = std::fs::read_to_string(root.join(LIMITS)).unwrap();
         let f: LimitsFile = toml::from_str(&text).unwrap();
         let names: Vec<&str> = f.design.iter().map(|d| d.name.as_str()).collect();

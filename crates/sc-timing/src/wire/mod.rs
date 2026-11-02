@@ -1,6 +1,6 @@
 //! Net wiring: the trees that the wire model measures and the models built on them.
 //!
-//! - `steiner`: Steiner trees (FLUTE and Prim-Dijkstra).
+//! - Steiner trees (FLUTE and Prim-Dijkstra) come from the crate `sc-steiner`.
 //! - `unit_rc`: the unit resistance and capacitance of the two routing directions.
 //! - `elmore`: the RC tree of a net and its Elmore delays.
 //! - `pi`: the pi model of the driving-point admittance of an RC tree.
@@ -15,7 +15,6 @@ pub mod ceff;
 pub mod elmore;
 pub mod pi;
 pub mod sink;
-pub mod steiner;
 pub mod unit_rc;
 
 use sc_api::diag::Diagnostic;
@@ -165,7 +164,16 @@ pub fn require_placed(placed: bool) -> Result<(), Diagnostic> {
     }
 }
 
-/// The located pins of net `net` for [`steiner::steiner`], the driver first.
+/// The tree builder parameters of the timing knobs.
+#[must_use]
+pub fn steiner_knobs(k: &crate::TimingKnobs) -> sc_steiner::SteinerKnobs {
+    sc_steiner::SteinerKnobs::new(
+        usize::try_from(k.pd_degree).unwrap_or(usize::MAX),
+        k.pd_alpha,
+    )
+}
+
+/// The located pins of net `net` for [`sc_steiner::steiner`], the driver first.
 ///
 /// # Errors
 /// `TIM0401` naming the first pin without a location.
@@ -237,6 +245,34 @@ mod tests {
         );
         // It is not the note of a solve that could not run.
         assert_eq!(log.count(Fallback::Ceff), 0);
+    }
+
+    #[test]
+    fn a_sink_waveform_that_is_not_finite_is_tim0407_with_the_net_named() {
+        use crate::Rf;
+        use crate::delay::PinThr;
+        let thr = PinThr {
+            input: [50.0; 2],
+            output: [50.0; 2],
+            slew_lower: [20.0; 2],
+            slew_upper: [80.0; 2],
+            derate: 1.0,
+        };
+        // A NaN Elmore delay is not below the limits of the shortcut, so the waveform is
+        // solved and refused: the sink keeps its Elmore delay and the driver slew.
+        let o = sink::sink_ceff(f64::NAN, 30.0, &thr, &thr, Rf::Rise);
+        assert_eq!(o.fallback, Some(Fallback::Sink));
+        let mut log = FallbackLog::default();
+        log.record(o.fallback.unwrap(), "net_a");
+        log.record(Fallback::Sink, "net_b");
+        let notes = log.notes();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code().as_str(), "TIM0407");
+        assert_eq!(
+            notes[0].message,
+            "2 nets have a sink waveform that is not usable and were timed at their Elmore \
+             delay; first: net_a, net_b"
+        );
     }
 
     #[test]

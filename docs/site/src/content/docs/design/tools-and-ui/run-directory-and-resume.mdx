@@ -51,7 +51,7 @@ The figure lets you change one thing since the earlier run and pick the step to 
 
 <ResumeCheck client:visible />
 
-A run without a run directory keeps its checkpoints in a temporary folder and still reads the input run. An input run that the run does not read is a note (`APP0502`). Run-start notes (`APP0502`, `APP0503` and the unknown build id note `APP0302` of the CLI) go through `diag.policy`: `allow` drops one, `deny` refuses the run before the run directory exists.
+`sc run` without `--run-dir` writes the next numbered run directory under `./.sc/runs/` (`001`, `002`, ...; one past the highest number there, claimed with `create_dir`); a run refused by its checks removes that empty folder again. `sc <command>` writes a run directory only with `--run-dir`. A run without a run directory keeps its checkpoints in a temporary folder and still reads the input run. An input run that the run does not read is a note (`APP0502`). Run-start notes (`APP0502`, `APP0503` and the unknown build id note `APP0302` of the CLI) go through `diag.policy`: `allow` drops one, `deny` refuses the run before the run directory exists.
 
 Every check that can fail before a step runs fails before the directory exists, so a refused resume leaves nothing on disk. A resumed run always writes a new run directory. It never writes the input run.
 

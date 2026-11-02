@@ -19,6 +19,7 @@ sc-core = { path = "../sc-core", features = ["serde", "schemars"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
+tracing = "0.1.44"
 
 [dev-dependencies]
 toml = "1.1.7"

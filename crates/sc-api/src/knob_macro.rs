@@ -158,6 +158,26 @@ impl KnobField for BTreeMap<String, String> {
     }
 }
 
+impl KnobField for Vec<String> {
+    fn knob_type(c: Constraint) -> KnobType {
+        match c {
+            Constraint::Any => KnobType::List,
+            _ => unsupported(),
+        }
+    }
+
+    fn to_value(&self) -> KnobValue {
+        KnobValue::List(self.clone())
+    }
+
+    fn from_value(v: &KnobValue) -> Option<Self> {
+        match v {
+            KnobValue::List(l) => Some(l.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// Joins doc lines into one line.
 #[doc(hidden)]
 #[must_use]

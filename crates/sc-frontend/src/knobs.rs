@@ -80,8 +80,12 @@ mod tests {
         assert_eq!((o.array_warn_bits, o.unroll_limit), (4096, 65536));
     }
 
+    /// The defaults with `array` and `unroll` set.
     fn values(array: i64, unroll: i64) -> KnobValues {
         let mut v = KnobValues::new();
+        for d in FrontendKnobs::defs() {
+            v.insert(d.name.clone(), d.default.clone());
+        }
         v.insert("frontend.array_warn_bits".into(), KnobValue::Int(array));
         v.insert("frontend.unroll_limit".into(), KnobValue::Int(unroll));
         v

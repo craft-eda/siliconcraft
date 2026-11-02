@@ -57,7 +57,7 @@ Request parseRequest(std::string_view bytes) {
     if (need(doc, "format", Json::Kind::String, "a string").s != "sc-slang-request")
         throw RequestError("the request format is not sc-slang-request");
     const Json& ver = need(doc, "version", Json::Kind::Number, "a number");
-    if (!ver.isUint || ver.u != 1) throw RequestError("the request version is not 1");
+    if (!ver.isUint || ver.u != 2) throw RequestError("the request version is not 2");
 
     Request r;
     const std::string& unit = need(doc, "unit", Json::Kind::String, "a string").s;
@@ -105,6 +105,50 @@ Request parseRequest(std::string_view bytes) {
     r.limits.maxRecursiveClassSpecialization =
         static_cast<uint32_t>(number(lim, "max_recursive_class_specialization", u32));
     r.limits.errorLimit = static_cast<uint32_t>(number(lim, "error_limit", u32));
+    const Json& opt = need(doc, "options", Json::Kind::Object, "an object");
+    const std::string& compat = need(opt, "compat", Json::Kind::String, "a string").s;
+    if (compat == "default") r.options.compatVcs = false;
+    else if (compat == "vcs") r.options.compatVcs = true;
+    else throw RequestError("option `compat` is neither `default` nor `vcs`");
+    r.options.allowUseBeforeDeclare =
+        need(opt, "allow_use_before_declare", Json::Kind::Bool, "a boolean").b;
+    const Json* ts = opt.get("default_timescale");
+    if (!ts) throw RequestError("the request has no option `default_timescale`");
+    if (ts->kind == Json::Kind::String) r.options.defaultTimescale = ts->s;
+    else if (ts->kind != Json::Kind::Null)
+        throw RequestError("option `default_timescale` is not a string or null");
+    r.options.translateOff = need(opt, "translate_off", Json::Kind::Bool, "a boolean").b;
+    r.options.synthesisDefine = need(opt, "synthesis_define", Json::Kind::Bool, "a boolean").b;
+    const Json& set = need(doc, "settings", Json::Kind::Object, "an object");
+    const std::string& lang = need(set, "language_version", Json::Kind::String, "a string").s;
+    bool known = false;
+    for (auto v : {slang::LanguageVersion::v1364_2005, slang::LanguageVersion::v1800_2017,
+                   slang::LanguageVersion::v1800_2023}) {
+        if (slang::toString(v) == lang) {
+            r.settings.languageVersion = v;
+            known = true;
+        }
+    }
+    if (!known) throw RequestError("`language_version` is not a version of slang");
+    r.settings.ignoreUnknownModules =
+        need(set, "ignore_unknown_modules", Json::Kind::Bool, "a boolean").b;
+    for (auto& f : need(set, "translate_off_formats", Json::Kind::Array, "an array").items) {
+        if (f.kind != Json::Kind::String)
+            throw RequestError("an entry of `translate_off_formats` is not a string");
+        size_t a = f.s.find(',');
+        size_t b = a == std::string::npos ? a : f.s.find(',', a + 1);
+        if (b == std::string::npos || f.s.find(',', b + 1) != std::string::npos)
+            throw RequestError("a translate-off format is not `common,start,end`");
+        r.settings.translateOffFormats.push_back(
+            {f.s.substr(0, a), f.s.substr(a + 1, b - a - 1), f.s.substr(b + 1)});
+    }
+    r.settings.synthesisMacro = need(set, "synthesis_macro", Json::Kind::String, "a string").s;
+    r.settings.synthesisName =
+        r.settings.synthesisMacro.substr(0, r.settings.synthesisMacro.find('='));
+    if (r.settings.synthesisName.empty() || r.settings.synthesisName.size() == r.settings.synthesisMacro.size())
+        throw RequestError("`synthesis_macro` is not `NAME=VALUE`");
+    if (need(set, "analysis", Json::Kind::Bool, "a boolean").b)
+        throw RequestError("`analysis` is true; the worker runs no analysis");
     return r;
 }
 

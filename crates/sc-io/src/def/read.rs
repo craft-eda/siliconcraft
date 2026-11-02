@@ -5,7 +5,7 @@
 //! into option groups; each group is classified by the construct table. The reader never
 //! allocates from a declared count.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
 use sc_api::diag::{Code, Diagnostic, Severity};
@@ -14,6 +14,7 @@ use crate::codes::{
     DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010, DEF0011,
     DEF0012, DEF0013, DEF0014,
 };
+pub(crate) use crate::coverage::Folds;
 use crate::coverage::{Support, Tally};
 use crate::def::constructs::{self, Version, introduced};
 use crate::def::model::{
@@ -23,18 +24,19 @@ use crate::def::model::{
 use crate::def::scan::{Kind, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, check_len, num};
 
+#[path = "wiring.rs"]
+mod wiring;
+
 /// The longest construct name kept in a folded warning.
 const MAX_NAME: usize = 64;
 
 /// Sections that end with `END name` and are skipped as a whole.
 const SKIPPED_SECTIONS: &[&str] = &[
-    "VIAS",
     "STYLES",
     "NONDEFAULTRULES",
     "PINPROPERTIES",
     "SLOTS",
     "FILLS",
-    "SPECIALNETS",
     "SCANCHAINS",
     "ASSERTIONS",
     "CONSTRAINTS",
@@ -138,62 +140,6 @@ fn name_bit(raw: &[u8], bits: (char, char)) -> Result<NameBit, ()> {
         name: plain(n),
         bit: None,
     })
-}
-
-/// Folded notes and warnings, one diagnostic per (code, context, name).
-#[derive(Default)]
-pub(crate) struct Folds {
-    rows: BTreeMap<(String, String, String), Fold>,
-}
-
-struct Fold {
-    code: Code,
-    first: Span,
-    count: u64,
-    msg: String,
-}
-
-impl Folds {
-    pub(crate) fn add(
-        &mut self,
-        code: Code,
-        context: &str,
-        name: &str,
-        span: Span,
-        msg: impl FnOnce() -> String,
-    ) {
-        let key = (
-            code.as_str().to_owned(),
-            context.to_owned(),
-            name.to_owned(),
-        );
-        self.rows
-            .entry(key)
-            .and_modify(|f| f.count += 1)
-            .or_insert_with(|| Fold {
-                code,
-                first: span,
-                count: 1,
-                msg: msg(),
-            });
-    }
-
-    pub(crate) fn finish(self, file: &str) -> Vec<Diagnostic> {
-        let mut rows: Vec<_> = self.rows.into_iter().collect();
-        rows.sort_by_key(|(_, f)| (f.first.start, f.first.end));
-        rows.into_iter()
-            .map(|((_, context, name), f)| {
-                let msg = format!("{} ({})", f.msg, crate::coverage::times(f.count));
-                Diagnostic::new(f.code, msg)
-                    .at(f.first.loc(file))
-                    .with_payload(serde_json::json!({
-                        "count": f.count,
-                        "context": context,
-                        "construct": name,
-                    }))
-            })
-            .collect()
-    }
 }
 
 /// A cursor over the tokens of one statement or option group.
@@ -423,6 +369,9 @@ struct Reader<'a> {
     regions: Vec<Region>,
     groups: Vec<Group>,
     special: HashSet<(String, Option<i32>)>,
+    special_wiring: Vec<crate::def::model::SpecialNet>,
+    vias: Vec<crate::def::model::DefVia>,
+    gcell_grid: Vec<Spanned<crate::def::model::GcellLine>>,
     sections: HashSet<&'static str>,
     /// The Supported rows of the construct table that the text used, as (context, name).
     met: BTreeSet<(&'static str, &'static str)>,
@@ -484,6 +433,9 @@ impl<'a> Reader<'a> {
             regions: Vec::new(),
             groups: Vec::new(),
             special: HashSet::new(),
+            special_wiring: Vec::new(),
+            vias: Vec::new(),
+            gcell_grid: Vec::new(),
             sections: HashSet::new(),
             met: BTreeSet::new(),
             done: false,
@@ -541,19 +493,11 @@ impl<'a> Reader<'a> {
         let Some((first, removed)) = introduced(ctx, kw) else {
             return;
         };
-        if declared < first {
+        if let Some((why, limit)) = crate::lefdef::outside(declared, first, removed) {
             self.folds.add(DEF0008, ctx, kw, span, || {
                 format!(
-                    "`{kw}` in `{ctx}` is defined from DEF {} but the file declares VERSION {}",
-                    first.as_str(),
-                    declared.as_str()
-                )
-            });
-        } else if let Some(r) = removed.filter(|r| declared >= *r) {
-            self.folds.add(DEF0008, ctx, kw, span, || {
-                format!(
-                    "`{kw}` in `{ctx}` is removed in DEF {} but the file declares VERSION {}",
-                    r.as_str(),
+                    "`{kw}` in `{ctx}` is {why} DEF {} but the file declares VERSION {}",
+                    limit.as_str(),
                     declared.as_str()
                 )
             });
@@ -678,6 +622,9 @@ impl<'a> Reader<'a> {
                     "BLOCKAGES" => self.section(k, "BLOCKAGES", Self::blockage),
                     "REGIONS" => self.section(k, "REGIONS", Self::region),
                     "GROUPS" => self.section(k, "GROUPS", Self::group),
+                    "VIAS" => self.section(k, "VIAS", Self::via_entry),
+                    "SPECIALNETS" => self.section(k, "SPECIALNETS", Self::special_net),
+                    "GCELLGRID" => self.gcellgrid(k),
                     _ => self.skip_stmt(k).map(|_| ()),
                 }
             }
@@ -855,11 +802,9 @@ impl<'a> Reader<'a> {
                     self.report(dup("VERSION is given twice", span));
                 } else {
                     self.version_seen = true;
-                    match text.as_str() {
-                        "5.7" => self.set_version(Version::V5_7, span),
-                        "5.8" => self.set_version(Version::V5_8, span),
-                        "6.0" => self.set_version(Version::V6_0, span),
-                        _ => {
+                    match Version::parse(&text) {
+                        Some(version) => self.set_version(version, span),
+                        None => {
                             self.diags.push(
                                 Diagnostic::new(
                                     DEF0011,
@@ -1569,10 +1514,19 @@ impl<'a> Reader<'a> {
             let kw = String::from_utf8_lossy(c.text(t)).into_owned();
             let args = match kw.as_str() {
                 "MASK" | "SPACING" | "DESIGNRULEWIDTH" => 1,
-                "PROPERTY" => 2,
                 _ => 0,
             };
             self.classify("PINS PORT", &kw, t.span());
+            if kw == "PROPERTY" {
+                // `PROPERTY propName propVal`: the value may be a quoted string.
+                c.word("a property name")?;
+                match c.next() {
+                    Some(v) if !c.is(v, "(") && !c.is(v, ")") => {}
+                    Some(v) => return Err(bad("expected a property value", v.span())),
+                    None => return Err(bad("expected a property value", c.end_span())),
+                }
+                continue;
+            }
             for _ in 0..args {
                 c.word("a value")?;
             }
@@ -1615,12 +1569,19 @@ impl<'a> Reader<'a> {
             }
         }
         let mut use_ = None;
+        let mut wiring = Vec::new();
+        let mut ndr = false;
         for g in &groups {
             let kw = self.kw(toks[g.start]);
             let gspan = group_span(&toks, g);
             let class = self.classify("NETS", &kw, gspan);
             match class {
                 Class::Error => failed = true,
+                Class::Supported if wiring::status_of(kw.as_bytes()).is_some() => {
+                    let r = self.regular_wiring(&toks[g.start..g.end], gspan, &mut wiring);
+                    failed |= !self.taken(r);
+                }
+                Class::Ignored if kw == "NONDEFAULTRULE" => ndr = true,
                 Class::Supported => {
                     let mut gc = Cur::new(src, &toks[g.range()], gspan);
                     let r = Self::use_value(&mut gc, "NETS USE");
@@ -1633,11 +1594,6 @@ impl<'a> Reader<'a> {
                         None => failed = true,
                     }
                 }
-                Class::Ignored
-                    if matches!(kw.as_str(), "COVER" | "FIXED" | "ROUTED" | "NOSHIELD") =>
-                {
-                    self.wiring_versions("NETS wiring", &toks[g.range()]);
-                }
                 _ => {}
             }
         }
@@ -1647,26 +1603,11 @@ impl<'a> Reader<'a> {
                 conns,
                 use_,
                 special: false,
+                wiring,
+                ndr,
             });
         }
         Ok(())
-    }
-
-    /// Checks the words of skipped wiring against the declared version.
-    fn wiring_versions(&mut self, ctx: &'static str, toks: &[Tok]) {
-        if self.checked.is_none() {
-            return;
-        }
-        for t in toks {
-            if t.kind != Kind::Word {
-                continue;
-            }
-            let b = self.sc.bytes(*t);
-            if b.first().is_some_and(u8::is_ascii_uppercase) {
-                let w = short(b);
-                self.version_check(ctx, &w, t.span());
-            }
-        }
     }
 
     /// Skips the rest of a connection after an error.
@@ -2192,6 +2133,7 @@ impl Reader<'_> {
             );
         }
         let mut def = Def::new(design, self.file);
+        def.bytes = self.sc.len() as u64;
         self.meet_orients();
         def.version.clone_from(&self.checked);
         def.divider = self
@@ -2218,6 +2160,9 @@ impl Reader<'_> {
             .into_iter()
             .map(|(name, bit)| NameBit { name, bit })
             .collect();
+        def.special_wiring = std::mem::take(&mut self.special_wiring);
+        def.vias = std::mem::take(&mut self.vias);
+        def.gcell_grid = std::mem::take(&mut self.gcell_grid);
         def.blockages = std::mem::take(&mut self.blockages);
         def.regions = std::mem::take(&mut self.regions);
         def.groups = std::mem::take(&mut self.groups);
@@ -2701,14 +2646,23 @@ NETS 2 ;
 END NETS
 ";
         let (d, diags) = ok(&def(body));
-        assert_eq!(folded(&diags, &DEF0003, "SPECIALNETS"), 2);
-        assert_eq!(folded(&diags, &DEF0003, "VIAS"), 1);
+        // The special nets, the vias and the wiring are read; their other options are noted.
+        for read_now in ["SPECIALNETS", "VIAS", "ROUTED", "FIXED"] {
+            assert!(
+                !diags
+                    .iter()
+                    .any(|x| x.code() == DEF0003 && x.payload["construct"] == read_now),
+                "{read_now}: {diags:#?}"
+            );
+        }
+        assert_eq!(folded(&diags, &DEF0003, "USE"), 2);
         assert_eq!(folded(&diags, &DEF0003, "PROPERTYDEFINITIONS"), 1);
         assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 3);
-        assert_eq!(folded(&diags, &DEF0003, "ROUTED"), 1);
-        assert_eq!(folded(&diags, &DEF0003, "FIXED"), 1);
-        // Routes are not in the model; the net is.
-        let n = d.nets.unwrap();
+        assert_eq!(d.special_wiring.len(), 1);
+        assert_eq!(d.vias.len(), 1);
+        let n = d.nets.clone().unwrap();
+        assert_eq!(n[0].wiring.len(), 2);
+        assert_eq!(n[1].wiring.len(), 1);
         assert_eq!(n[0].conns.len(), 1);
         assert_eq!(n[1].use_, Some(NetUse::Power));
         // A net that SPECIALNETS also declares is marked.
@@ -2789,6 +2743,38 @@ END NETS
                 "GROUPS 1 ;\n - g u + REGION ( 0 0 ) ( 1 1 ) ;\nEND GROUPS\n",
                 "REGION ( 0 0 ) ( 1 1 )",
             ),
+            ("NETS wiring", "MASK") => (
+                "NETS 1 ;\n - n + ROUTED m ( 0 0 ) MASK 1 ( 1 0 ) ;\nEND NETS\n",
+                "MASK",
+            ),
+            ("NETS wiring", "STYLE") => (
+                "NETS 1 ;\n - n + ROUTED m STYLE 1 ( 0 0 ) ( 1 0 ) ;\nEND NETS\n",
+                "STYLE",
+            ),
+            ("SPECIALNETS", "SHIELD") => (
+                "SPECIALNETS 1 ;\n - v + SHIELD n m 10 ( 0 0 ) ( 1 0 ) ;\nEND SPECIALNETS\n",
+                "SHIELD n m 10 ( 0 0 ) ( 1 0 )",
+            ),
+            ("SPECIALNETS wiring", "MASK") => (
+                "SPECIALNETS 1 ;\n - v + ROUTED + MASK 1 + RECT m ( 0 0 ) ( 1 1 ) ;\nEND SPECIALNETS\n",
+                "MASK 1",
+            ),
+            ("SPECIALNETS wiring", "POLYGON") => (
+                "SPECIALNETS 1 ;\n - v + POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND SPECIALNETS\n",
+                "POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 )",
+            ),
+            ("SPECIALNETS wiring", "STYLE") => (
+                "SPECIALNETS 1 ;\n - v + ROUTED m 10 + STYLE 1 ( 0 0 ) ( 1 0 ) ;\nEND SPECIALNETS\n",
+                "STYLE 1 ( 0 0 ) ( 1 0 )",
+            ),
+            ("VIAS", "POLYGON") => (
+                "VIAS 1 ;\n - v + POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND VIAS\n",
+                "POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 )",
+            ),
+            ("VIAS", "MASK") => (
+                "VIAS 1 ;\n - v + RECT m ( 0 0 ) ( 1 1 ) + MASK 1 ;\nEND VIAS\n",
+                "MASK 1",
+            ),
             _ => return None,
         })
     }
@@ -2833,6 +2819,136 @@ END NETS
         assert_eq!((d.rows[0].do_x, d.rows[0].do_y), (4, 3));
         let e = err(&def("ROW r unit 0 0 N DO 0 BY 1 ;\n"));
         assert_eq!(with_code(&e, &DEF0005).len(), 1);
+    }
+
+    /// The `(context, construct)` of every diagnostic with `code`, from the payload.
+    fn constructs_of(d: &[Diagnostic], code: &Code) -> Vec<(String, String)> {
+        d.iter()
+            .filter(|x| x.code() == *code)
+            .map(|x| {
+                (
+                    x.payload["context"].as_str().unwrap_or_default().to_owned(),
+                    x.payload["construct"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hand_written_6_0_design_reads() {
+        let src = crate::testdata::SKY130_60_DEF;
+        let (d, diags) = ok(src);
+        assert_eq!(d.version.map(|v| v.value), Some(Version::V6_0));
+        assert!(
+            diags.iter().all(|x| x.severity() == Severity::Note),
+            "{diags:#?}"
+        );
+        assert_eq!(constructs_of(&diags, &DEF0008), vec![]);
+        // Absolute pin shapes: the pin sits at the low corner of its shape.
+        assert_eq!(
+            d.pins[0].place,
+            Placement::Fixed(Pt { x: 160, y: 0 }, DefOrient::N)
+        );
+        assert_eq!(
+            d.pins[1].place,
+            Placement::Placed(Pt { x: 1080, y: 0 }, DefOrient::N)
+        );
+        let (_, a, b) = d.pins[0].layer.clone().unwrap();
+        assert_eq!(((a.x, a.y), (b.x, b.y)), ((0, 0), (140, 140)));
+        assert_eq!(d.components.len(), 3);
+        assert_eq!(d.nets.as_ref().map(Vec::len), Some(3));
+        assert_eq!(d.blockages.len(), 2);
+        assert_eq!(d.blockages[1].max_density, 50.0);
+        let g = &d.groups[0];
+        assert_eq!(
+            g.members
+                .iter()
+                .map(|m| m.value.as_str())
+                .collect::<Vec<_>>(),
+            ["i1"]
+        );
+        assert_eq!(g.region.as_ref().map(|r| r.value.as_str()), Some("r0"));
+        let ignored = constructs_of(&diags, &DEF0003);
+        for want in [
+            ("top", "PROPERTYDEFINITIONS"),
+            ("TRACKS", "PROPERTY"),
+            ("TRACKS", "WIDTH"),
+            ("VIAS", "PROPERTY"),
+            ("COMPONENTS", "PHYSICAL"),
+            ("COMPONENTS", "PINPROPERTY"),
+            ("PINS", "PROPERTY"),
+            ("PINS PORT", "PROPERTY"),
+            ("BLOCKAGES", "ONLYPGNET"),
+            ("BLOCKAGES", "NAME"),
+            ("BLOCKAGES", "PROPERTY"),
+            ("top", "FILLS"),
+            ("SPECIALNETS wiring", "PROPERTY"),
+            ("SPECIALNETS", "USE"),
+            ("NETS wiring", "PROPERTY"),
+            ("NETS wiring", "SHIELD"),
+            ("top", "SCANCHAINS"),
+            ("GROUPS", "POWERDOMAIN"),
+        ] {
+            assert!(
+                ignored.contains(&(want.0.to_owned(), want.1.to_owned())),
+                "{want:?} not noted: {ignored:?}"
+            );
+        }
+        // Declared as 5.8, the 6.0 constructs of the sections the reader parses are warned.
+        let older = src.replacen("VERSION 6.0", "VERSION 5.8", 1);
+        let (_, diags) = read(older.as_bytes(), "t.def").unwrap_or_else(|d| panic!("{d:#?}"));
+        let mut warned = constructs_of(&diags, &DEF0008);
+        warned.sort();
+        let mut want: Vec<_> = [
+            ("TRACKS", "PROPERTY"),
+            ("TRACKS", "WIDTH"),
+            ("COMPONENTS", "PHYSICAL"),
+            ("COMPONENTS", "PINPROPERTY"),
+            ("PINS", "PROPERTY"),
+            ("PINS PORT", "PROPERTY"),
+            ("PINS PORT", "FIXED"),
+            ("PINS PORT", "PLACED"),
+            ("BLOCKAGES", "ONLYPGNET"),
+            ("BLOCKAGES", "NAME"),
+            ("BLOCKAGES", "PROPERTY"),
+            ("NETS wiring", "PROPERTY"),
+            ("NETS wiring", "WIDTH"),
+            ("NETS wiring", "SHIELD"),
+            ("SPECIALNETS wiring", "PROPERTY"),
+            ("VIAS", "PROPERTY"),
+            ("GROUPS", "POWERDOMAIN"),
+            ("GROUPS", "COMPONENTS"),
+        ]
+        .iter()
+        .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
+        .collect();
+        want.sort();
+        assert_eq!(warned, want);
+    }
+
+    #[test]
+    fn pin_shape_property_value_may_be_a_string() {
+        let src = "VERSION 6.0 ;\nDESIGN t ;\nUNITS DISTANCE MICRONS 1000 ;\nPINS 1 ;\n - p + NET n + LAYER m PROPERTY k \"a b ;\" ( 10 20 ) ( 30 40 ) + FIXED ;\nEND PINS\nEND DESIGN\n";
+        let (d, diags) = ok(src);
+        assert_eq!(
+            d.pins[0].place,
+            Placement::Fixed(Pt { x: 10, y: 20 }, DefOrient::N)
+        );
+        assert_eq!(folded(&diags, &DEF0003, "PROPERTY"), 1);
+        // A property needs its value: a point or a `+` is none.
+        for cut in [" \"a b ;\"", " \"a b ;\" ( 10 20 ) ( 30 40 )"] {
+            let bad_src = src.replace(cut, "");
+            let e = err(&bad_src);
+            let hits = with_code(&e, &DEF0005);
+            assert_eq!(hits.len(), 1, "{e:#?}");
+            assert!(
+                hits[0].message.contains("expected a property value"),
+                "{e:#?}"
+            );
+        }
     }
 
     #[test]

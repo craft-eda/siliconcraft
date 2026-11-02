@@ -1,0 +1,276 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "init_nonconst_rd_reg",
+"kind": "Instance",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "init_nonconst_rd_reg",
+"kind": "InstanceBody",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk",
+"kind": "Port",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 42,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 clk"
+},
+{
+"name": "clk",
+"kind": "Net",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 42,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "a",
+"kind": "Port",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 65,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "11 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 65,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "q",
+"kind": "Port",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 87,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "13 q"
+},
+{
+"name": "q",
+"kind": "Variable",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 87,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "v",
+"kind": "Variable",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 3,
+"source_column": 15,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"initializer": {
+"source_file_start": "init_nonconst_rd_reg.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "11 a"
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 4,
+"source_column": 3,
+"addr": 15,
+"procedureKind": "AlwaysFF",
+"body": {
+"source_file_start": "init_nonconst_rd_reg.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 13,
+"source_column_end": 35,
+"kind": "Timed",
+"timing": {
+"source_file_start": "init_nonconst_rd_reg.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 15,
+"source_column_end": 26,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "init_nonconst_rd_reg.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 23,
+"source_column_end": 26,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk"
+},
+"edge": "PosEdge"
+},
+"stmt": {
+"source_file_start": "init_nonconst_rd_reg.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 28,
+"source_column_end": 35,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "init_nonconst_rd_reg.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 28,
+"source_column_end": 34,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "init_nonconst_rd_reg.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 28,
+"source_column_end": 29,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "13 q"
+},
+"right": {
+"source_file_start": "init_nonconst_rd_reg.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 33,
+"source_column_end": 34,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "14 v"
+},
+"isNonBlocking": true
+}
+}
+}
+}
+],
+"definition": "16 init_nonconst_rd_reg"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "init_nonconst_rd_reg",
+"kind": "Definition",
+"source_file": "init_nonconst_rd_reg.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 16,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

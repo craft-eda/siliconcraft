@@ -797,9 +797,23 @@ fn load_with(
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
-    let plan = match l.check(opts, netlist) {
+    let mut plan = match l.check(opts, netlist) {
         Ok(p) => p,
         Err(Bail) => return Err(l.diags),
+    };
+    if !annotating {
+        // A net that only SPECIALNETS declares and that has wiring is a net of the design.
+        for sn in &def.special_wiring {
+            let k = key(&sn.name.value);
+            if !plan.net_index.contains_key(&k) {
+                plan.net_index.insert(k.clone(), plan.nets.len());
+                plan.nets.push(k);
+            }
+        }
+    }
+    let future = Loader::future_nets(&plan, netlist);
+    let Ok(route) = l.check_routes(&|k| future.contains(k), annotating) else {
+        return Err(l.diags);
     };
     if !annotating {
         l.divider_notes();
@@ -809,6 +823,7 @@ fn load_with(
     } else {
         l.build(&plan, txn)
     };
+    let built = built.and_then(|summary| l.add_routes(&route, txn).map(|()| summary));
     match built {
         Ok(summary) => {
             let mut diags = l.diags;
@@ -1144,8 +1159,11 @@ pub(in crate::def) mod tests {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: Vec::new(),
             has_liberty: false,
             liberty_footprint: None,
+            estimated: false,
+            buses: Vec::new(),
             pins: vec![
                 pin("A", PinDirection::Input),
                 pin("Y", PinDirection::Output),
@@ -1183,7 +1201,8 @@ pub(in crate::def) mod tests {
         m
     }
 
-    /// A library set with site `core` (460 by 2720), layers `M1` and `M2`, 2000 database
+    /// A library set with site `core` (460 by 2720), layers `M1`, `M2` and the cut layer
+    /// `V12` with the library via `VIA12` between `M1` and `M2`, 2000 database
     /// units per micron, and the cells `BUF`, `INV`, `PWRBUF` (a signal cell with a supply
     /// pin), `DECAP` (a supply pin only), `FILL` (class `CoreSpacer`, no pin) and `TAPCELL`
     /// (class `CoreWelltap`, a supply pin).
@@ -1200,6 +1219,19 @@ pub(in crate::def) mod tests {
             via_r_kohm: None,
         };
         let lib = Library {
+            route: sc_db::library::RouteRules {
+                vias: vec![sc_db::library::ViaDef {
+                    name: "VIA12".to_owned(),
+                    default: true,
+                    bottom: sc_core::id::LayerId::new(0),
+                    cut: sc_core::id::LayerId::new(2),
+                    top: sc_core::id::LayerId::new(1),
+                    shapes: Vec::new(),
+                    r_kohm: None,
+                    generated: None,
+                }],
+                ..sc_db::library::RouteRules::default()
+            },
             name: "t".to_owned(),
             dbu_per_micron: 2000,
             manufacturing_grid: 5,
@@ -1208,7 +1240,15 @@ pub(in crate::def) mod tests {
             thresholds: sc_db::library::Thresholds::default(),
             source_units: None,
             inputs: vec![],
-            layers: vec![layer("M1"), layer("M2")],
+            layers: vec![
+                layer("M1"),
+                layer("M2"),
+                Layer {
+                    kind: LayerKind::Cut,
+                    direction: None,
+                    ..layer("V12")
+                },
+            ],
             sites: vec![Site {
                 name: "core".to_owned(),
                 class: SiteClass::Core,

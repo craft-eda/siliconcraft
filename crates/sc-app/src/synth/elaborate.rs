@@ -6,10 +6,12 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_frontend::codes::{NO_RTL, NO_TOP, PARAM_OVERRIDE};
+use sc_frontend::elab_bundle::ElabBundle;
 use sc_frontend::lower::{LowerOptions, lower_checked};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
 use sc_kernel::Ctx;
+use sc_synth::{NarrowDivisions, TakeControls, WordRefinement, WordSubject, run_pass};
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
@@ -57,12 +59,15 @@ impl Command<Ctx> for ElaborateCmd {
             "Elaborate the RTL and lower it to the Word IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["frontend", "worker", "word"],
+            &["frontend", "worker", "word", "synth"],
             &[],
         )
         .with_description(
             "Elaborates the RTL of the design with the slang worker, checks the exchange and lowers it to the Word IR: modules with their drivers, registers, latches and instances. Unpacked arrays become registers and multiplexers.\n\n\
             Name at least one top module. `parameters` overrides parameters of the top modules, each as `NAME=VALUE`. Instances of modules that the RTL does not define call library cells of the loaded library set.\n\n\
+            Five knobs give slang the options that synthesis flows rely on. Three are off by default: `frontend.compat` (`vcs` is the compatibility mode of slang, `RTL0411`), `frontend.allow_use_before_declare` (`RTL0412`) and `frontend.default_timescale` (`RTL0413`). Two are on by default, as in a synthesis read: `frontend.translate_off` skips the text between `translate_off` and `translate_on` comments (`RTL0414` counts the regions) and `frontend.synthesis_define` defines the macro `SYNTHESIS` (`RTL0415` lists the defines). Each one that is on is reported in a note, because it changes what is read. The loop limit of a procedure is `frontend.unroll_limit`.\n\n\
+            After the lowering, the hold multiplexers of each register (`mux(s, x, q)` with `q` the register itself) become its enable and a branch to a constant its synchronous reset, in the priority the multiplexers give (`rst sync` when the reset wins, `rst sync_en` when the enable wins), and the multiplexers that nothing reads any more are removed. This step runs through the pass runner: with `synth.self_check` on, which is the default, every register is compared by its next state, and every output and instance pin, with the Word IR before the step on random patterns (`SYN0002` for a difference). Whatever that knob says, every register the step changes is also checked exactly over every value of its one-bit selects: by trying each value for at most 8 selects, by a SAT proof for more (`SYN0114` for a difference, `SYN0116` for a model of the proof that is not one). The check of one register reads at most 10000 multiplexers and control ops and the proof uses at most 10000 conflicts; a register whose check does not finish within that keeps its multiplexers as data (note `SYN0115`). Then a hold that the data of a register already makes is removed: a hold multiplexer on top of the data, or the enable, when the data is the register itself on every bit wherever the hold does not load, as a memory written by rows under the same condition as its load enable is. That is proved per register over the atoms of the selects, run by run of bits, with the same bounds, and the register is checked again after the change (`SYN0117` for a difference, `SYN0119` for a model of the proof that is not one); a register whose proof does not finish keeps the hold (note `SYN0118`). The metrics `synth.elaborate.controls.*` count what it did.\n\n\
+            On success the design holds the Word IR (`word`), a frozen copy of it (`word.golden`) and the request that was sent to the worker (`slang.bundle`), all set in one step. `equiv.frontend` checks the frozen copy against the RTL by running the worker on that recorded request. Only this command writes the copy. Running the command again replaces both.\n\n\
             Any error fails the command and leaves the design as it was. Warnings and notes are reported. The command needs the pinned slang worker (`SC_WORKERS`).",
         )
         .with_examples(const { &[
@@ -86,7 +91,7 @@ params = { top = ["mac4"] }
             ).with_worker(),
         ]})
         .with_see_also(&["rtl.read", "lib.load"])
-        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0401", "RTL0302", "WRK0101"])
+        .with_diagnostics(&["RTL0008", "RTL0009", "RTL0010", "RTL0110", "RTL0401", "RTL0302", "RTL0411", "RTL0412", "RTL0413", "RTL0414", "RTL0415", "RTL0416", "RTL0417", "RTL0418", "RTL0419", "RTL0420", "RTL0421", "RTL0422", "RTL0423", "RTL0424", "WRK0101", "SYN0001", "SYN0002", "SYN0003", "SYN0004", "SYN0005", "SYN0006", "SYN0114", "SYN0115", "SYN0116"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
@@ -130,14 +135,16 @@ params = { top = ["mac4"] }
                 "the design holds no RTL sources: run `rtl.read` first",
             ));
         };
+        let options = sc_frontend::exchange::bundle::SlangOptions::from_knobs(&ctx.env.knobs)?;
         let wenv = WorkerEnv::of(&ctx.env)?;
-        let done = slang::elaborate(&wenv, rtl, &p.top, &params);
+        let bundle = slang::request(rtl, &p.top, &params, &options);
+        let done = slang::elaborate_bundle(&wenv, bundle.clone());
         let done = match done {
             Ok(d) => d,
             Err(d) => return Err(fail(ctx, d, "elaborating")),
         };
         let job = ctx.env.job.clone();
-        finish(ctx, done, &|| job.check())
+        finish(ctx, done, &bundle, &|| job.check())
     }
 }
 
@@ -147,6 +154,7 @@ params = { top = ["mac4"] }
 fn finish(
     ctx: &mut Ctx,
     done: slang::Elaborated,
+    bundle: &[u8],
     check: &dyn Fn() -> Result<(), Diagnostic>,
 ) -> Result<Elaborated, Diagnostic> {
     let snap = ctx.db.snapshot();
@@ -175,7 +183,47 @@ fn finish(
         return Err(fail(ctx, diags, "elaborating"));
     }
     check()?;
-    let ir = lowered.ir;
+    // The hold multiplexers and constant reset branches become register controls, checked by
+    // the runner against the Word IR of the frontend, before the copy is frozen.
+    let mut subject = WordSubject {
+        ir: lowered.ir,
+        regions: design.dp_regions.clone(),
+        onehot_conflicts: onehot,
+    };
+    let mut pass = TakeControls::default();
+    if let Err(e) = run_pass(&mut ctx.env, &mut pass, &mut subject, &WordRefinement) {
+        diags.push(e);
+        return Err(fail(ctx, diags, "taking the register controls"));
+    }
+    for (name, v) in [
+        ("registers", pass.counts.registers),
+        ("holds", pass.counts.holds),
+        ("resets", pass.counts.resets),
+        ("resets_under_enable", pass.counts.resets_under_enable),
+        ("unproven", pass.counts.unproven),
+        ("folded", pass.counts.folded),
+        ("fold_unproven", pass.counts.fold_unproven),
+    ] {
+        ctx.env.events.metric(
+            None,
+            &format!("synth.elaborate.controls.{name}"),
+            f64::from(v),
+        );
+    }
+    diags.append(&mut pass.notes);
+    // Divisions whose result only a guard lets through get a dividend of the width the guard
+    // allows, checked by the runner like the controls.
+    let mut narrow = NarrowDivisions::default();
+    if let Err(e) = run_pass(&mut ctx.env, &mut narrow, &mut subject, &WordRefinement) {
+        diags.push(e);
+        return Err(fail(ctx, diags, "narrowing the divisions"));
+    }
+    ctx.env.events.metric(
+        None,
+        "synth.elaborate.narrow.divisions",
+        f64::from(narrow.counts.divisions),
+    );
+    let ir = subject.ir;
     let modules = ir.modules();
     let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();
     let tops = lowered
@@ -188,8 +236,15 @@ fn finish(
         ops: u32::try_from(op_total).unwrap_or(u32::MAX),
         tops,
     };
+    // The frozen copy shares the columns of the working value. This is the only place that
+    // writes `word.golden`; the later sign-off checks a netlist against it.
+    let golden = ir.golden();
     let mut t = ctx.db.begin();
-    if let Err(e) = t.set_extension(Arc::new(ir)) {
+    let set = t
+        .set_extension(Arc::new(ir))
+        .and_then(|()| t.set_extension(Arc::new(golden)))
+        .and_then(|()| t.set_extension(Arc::new(ElabBundle::new(bundle))));
+    if let Err(e) = set {
         drop(t);
         return Err(Diagnostic::from(e));
     }
@@ -214,17 +269,22 @@ mod tests {
     use std::cell::Cell;
 
     use sc_db::Db;
-    use sc_frontend::FrontendKnobs;
     use sc_frontend::exchange::build::ExBuilder;
+    use sc_frontend::{FrontendKnobs, SlangKnobs};
     use sc_kernel::{Ctx, Job};
-    use sc_word::{WORD, WordIr, WordKnobs};
+    use sc_word::{Role, WORD, WORD_GOLDEN, WordIr, WordKnobs};
 
     use super::*;
 
     /// A context with the knobs of the frontend and the Word IR at their defaults.
     fn ctx() -> Ctx {
         let mut c = Ctx::new(Db::new());
-        for d in FrontendKnobs::defs().into_iter().chain(WordKnobs::defs()) {
+        for d in FrontendKnobs::defs()
+            .into_iter()
+            .chain(SlangKnobs::defs())
+            .chain(WordKnobs::defs())
+            .chain(sc_synth::SynthKnobs::defs())
+        {
             c.env.knobs.insert(d.name, d.default);
         }
         c
@@ -251,12 +311,25 @@ mod tests {
     }
 
     #[test]
+    fn the_help_gives_the_bounds_of_the_controls_check() {
+        let b = sc_synth::ProofBudget::DEFAULT;
+        let text = ElaborateCmd.meta().description;
+        for want in [
+            format!("at most {} selects", b.enumerate),
+            format!("at most {} multiplexers", b.ops),
+            format!("at most {} conflicts", b.conflicts),
+        ] {
+            assert!(text.contains(&want), "{want}");
+        }
+    }
+
+    #[test]
     fn cancel_during_lowering_gives_the_cancel_code_and_commits_nothing() {
         // The checks run before the lowering, before each module, assignment, procedure,
         // instance and resolve, after the modules, before the verifier and before the commit: a
         // cancel at any of them fails the command with `KRN0003`.
         let total = Cell::new(0u32);
-        finish(&mut ctx(), done(), &|| {
+        finish(&mut ctx(), done(), b"bundle", &|| {
             total.set(total.get() + 1);
             Ok(())
         })
@@ -274,7 +347,7 @@ mod tests {
                 }
                 job.check()
             };
-            let d = finish(&mut c, done(), &check).unwrap_err();
+            let d = finish(&mut c, done(), b"bundle", &check).unwrap_err();
             assert_eq!(d.code().as_str(), "KRN0003", "cancel at check {at}");
             assert_eq!(calls.get(), at, "the command went on after the cancel");
             assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_none());
@@ -282,8 +355,271 @@ mod tests {
         }
         // Without a cancel the same exchange commits the Word IR.
         let mut c = ctx();
-        let out = finish(&mut c, done(), &|| Ok(())).unwrap();
+        let out = finish(&mut c, done(), b"bundle", &|| Ok(())).unwrap();
         assert_eq!(out.tops, ["top"]);
         assert!(c.db.snapshot().design.ext::<WordIr>(&WORD).is_some());
+    }
+
+    #[test]
+    fn elaborate_writes_word_golden() {
+        let mut c = ctx();
+        finish(&mut c, done(), b"bundle", &|| Ok(())).unwrap();
+        let d = c.db.snapshot().design;
+        let work = d.ext::<WordIr>(&WORD).unwrap();
+        let golden = d.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+        assert_eq!(work.role(), Role::Working);
+        assert_eq!(golden.role(), Role::Golden);
+        assert!(golden.content_eq(&work.golden()));
+        assert_eq!(golden.modules().len(), 2);
+        // One undo removes both.
+        c.db.undo().unwrap();
+        let d = c.db.snapshot().design;
+        assert!(d.ext::<WordIr>(&WORD).is_none());
+        assert!(d.ext::<WordIr>(&WORD_GOLDEN).is_none());
+    }
+
+    /// The code of a source text: comments and the contents of string and char literals become
+    /// spaces, so prose and messages do not count. Newlines stay.
+    fn code_of(src: &str) -> String {
+        let c: Vec<char> = src.chars().collect();
+        let mut out = String::with_capacity(src.len());
+        let blank = |ch: char| if ch == '\n' { '\n' } else { ' ' };
+        let mut i = 0;
+        while i < c.len() {
+            let next = c.get(i + 1).copied();
+            if c[i] == '/' && next == Some('/') {
+                while i < c.len() && c[i] != '\n' {
+                    out.push(' ');
+                    i += 1;
+                }
+            } else if c[i] == '/' && next == Some('*') {
+                let mut depth = 0;
+                while i < c.len() {
+                    if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        out.push_str("  ");
+                        i += 2;
+                    } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        out.push_str("  ");
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        out.push(blank(c[i]));
+                        i += 1;
+                    }
+                }
+            } else if c[i] == '"' || (c[i] == 'r' && matches!(next, Some('"' | '#'))) {
+                // A string, possibly raw with `#` marks.
+                let raw = c[i] == 'r';
+                let mut j = i + usize::from(raw);
+                let mut hashes = 0;
+                while raw && c.get(j) == Some(&'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if c.get(j) != Some(&'"') {
+                    out.push(c[i]);
+                    i += 1;
+                    continue;
+                }
+                out.extend(std::iter::repeat_n(' ', j + 1 - i));
+                j += 1;
+                while j < c.len() {
+                    let closes = c[j] == '"' && (0..hashes).all(|k| c.get(j + 1 + k) == Some(&'#'));
+                    if closes {
+                        out.extend(std::iter::repeat_n(' ', 1 + hashes));
+                        j += 1 + hashes;
+                        break;
+                    }
+                    if !raw && c[j] == '\\' && j + 1 < c.len() {
+                        out.push(' ');
+                        out.push(blank(c[j + 1]));
+                        j += 2;
+                    } else {
+                        out.push(blank(c[j]));
+                        j += 1;
+                    }
+                }
+                i = j;
+            } else if c[i] == '\'' {
+                // A char literal (`'x'`, `'\n'`); a lifetime has no closing quote.
+                let end = if next == Some('\\') {
+                    (i + 3..(i + 12).min(c.len())).find(|&k| c[k] == '\'')
+                } else {
+                    Some(i + 2).filter(|&k| c.get(k) == Some(&'\''))
+                };
+                if let Some(e) = end {
+                    out.extend(std::iter::repeat_n(' ', e + 1 - i));
+                    i = e + 1;
+                } else {
+                    out.push('\'');
+                    i += 1;
+                }
+            } else {
+                out.push(c[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// `code` without the items marked `#[cfg(test)]`: from the attribute to the end of the
+    /// brace-matched body, or to the `;` of an item without a body.
+    fn without_test_items(code: &str) -> String {
+        const ATTR: &str = "#[cfg(test)]";
+        let mut out = String::new();
+        let mut rest = code;
+        while let Some(at) = rest.find(ATTR) {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + ATTR.len()..];
+            let Some(stop) = after.find(['{', ';']) else {
+                return out;
+            };
+            let mut end = stop + 1;
+            if after.as_bytes()[stop] == b'{' {
+                let mut depth = 1;
+                for (k, ch) in after[end..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        end += k + 1;
+                        break;
+                    }
+                }
+            }
+            rest = &after[end.min(after.len())..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Whether `path` is a file of tests: under a `tests` directory, `tests.rs` or `*_tests.rs`.
+    fn is_test_file(path: &std::path::Path) -> bool {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        name == "tests.rs"
+            || name.ends_with("_tests.rs")
+            || path.components().any(|c| c.as_os_str() == "tests")
+    }
+
+    /// The files under `crates/*/src` whose shipped code makes or names the frozen copy of the
+    /// Word IR (`.golden()`, `Role::Golden` or `WORD_GOLDEN`), in sorted order. Such a use can
+    /// be a write however it is split over lines or wrapped in a helper, so every use counts.
+    /// The checkpoint loader of `sc-word` is outside it, and so is the entry that lists the
+    /// definition in the section registry of `sc-app`.
+    fn golden_users(root: &std::path::Path, tokens: &[&str]) -> Vec<String> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|e| e == "rs") && !is_test_file(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        let mut crates: Vec<_> = std::fs::read_dir(root.join("crates"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        crates.sort();
+        for c in crates {
+            if c.join("src").is_dir() {
+                walk(&c.join("src"), &mut files);
+            }
+        }
+        let mut hits = Vec::new();
+        for f in files {
+            let rel = f.strip_prefix(root).unwrap().display().to_string();
+            if rel.starts_with("crates/sc-word/src/") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            let code = without_test_items(&code_of(&text)).replace("&sc_word::WORD_GOLDEN,", "");
+            if tokens.iter().any(|t| code.contains(t)) {
+                hits.push(rel);
+            }
+        }
+        hits
+    }
+
+    fn root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// Only `synth.elaborate` makes the frozen copy.
+    #[test]
+    fn only_elaborate_writes_golden() {
+        assert_eq!(
+            golden_users(&root(), &[".golden()", "Role::Golden"]),
+            ["crates/sc-app/src/synth/elaborate.rs"]
+        );
+    }
+
+    /// Only `synth.check` and `equiv.frontend` name the extension in shipped code
+    /// (`synth.elaborate` makes the golden value with `.golden()`), and they only read it: they
+    /// never open a transaction, set an extension or make a golden value.
+    #[test]
+    fn only_check_reads_golden_and_never_writes_it() {
+        assert_eq!(
+            golden_users(&root(), &["WORD_GOLDEN"]),
+            [
+                "crates/sc-app/src/equiv/frontend.rs",
+                "crates/sc-app/src/synth/check.rs"
+            ]
+        );
+        for file in [
+            "crates/sc-app/src/synth/check.rs",
+            "crates/sc-app/src/equiv/frontend.rs",
+        ] {
+            let text = std::fs::read_to_string(root().join(file)).unwrap();
+            let code = without_test_items(&code_of(&text));
+            for banned in [
+                "set_extension",
+                ".begin()",
+                "commit(",
+                ".golden()",
+                "Role::Golden",
+                "Txn",
+            ] {
+                assert!(!code.contains(banned), "{file} uses {banned}");
+            }
+        }
+    }
+
+    /// The request that the worker got is kept next to the frozen Word IR, byte for byte.
+    #[test]
+    fn the_request_bundle_is_recorded_with_the_golden() {
+        let mut c = ctx();
+        let bundle = b"{ \"z\": 1,\n \"a\": [2] }\n";
+        finish(&mut c, done(), bundle, &|| Ok(())).unwrap();
+        let snap = c.db.snapshot();
+        let rec = snap
+            .design
+            .ext::<ElabBundle>(&sc_frontend::elab_bundle::ELAB_BUNDLE)
+            .unwrap();
+        assert_eq!(rec.bytes(), bundle);
+    }
+
+    #[test]
+    fn the_golden_scan_reads_code_only() {
+        let src = "// WORD_GOLDEN\nlet a = \".golden()\"; let b = '\"'; /* Role::Golden */\n\
+                   #[cfg(test)]\nmod t { fn f() { x.golden(); } }\nfn g() { y.golden() }\n";
+        let code = without_test_items(&code_of(src));
+        assert_eq!(code.matches(".golden()").count(), 1, "{code}");
+        assert!(!code.contains("WORD_GOLDEN") && !code.contains("Role::Golden"));
     }
 }

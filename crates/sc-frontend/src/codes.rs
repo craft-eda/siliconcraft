@@ -87,6 +87,8 @@ pub const FIELD_INIT: Code = Code::error("RTL0132");
 pub const CASE_RANGE_KIND: Code = Code::error("RTL0133");
 /// A `range` expression on an unpacked array does not match its base.
 pub const SLICE_SELECT: Code = Code::error("RTL0134");
+/// A `reorder` expression has a block of 0 bits.
+pub const REORDER_BLOCK: Code = Code::error("RTL0135");
 /// The slang worker failed.
 pub const SLANG_FAILED: Code = Code::error("RTL0110");
 /// A `sys` node names a function that the exchange does not carry.
@@ -129,8 +131,6 @@ pub const RTL0218: Code = Code::error("RTL0218");
 pub const RTL0219: Code = Code::error("RTL0219");
 /// The reset test does not match the edge of the asynchronous control.
 pub const RTL0220: Code = Code::error("RTL0220");
-/// A reset branch is not straight-line constant assignments.
-pub const RTL0221: Code = Code::error("RTL0221");
 /// A variable has more storage than one Word IR value holds.
 pub const RTL0222: Code = Code::error("RTL0222");
 /// A form is not a value or a target that the expression lowering accepts.
@@ -197,8 +197,6 @@ pub const RTL0253: Code = Code::note("RTL0253");
 pub const RTL0254: Code = Code::note("RTL0254");
 /// A left side is not a variable or a select of one.
 pub const RTL0255: Code = Code::error("RTL0255");
-/// A select of a left side is above a select with a computed start.
-pub const RTL0256: Code = Code::error("RTL0256");
 /// A constant select sticks out of an element that a computed index selects.
 pub const RTL0257: Code = Code::error("RTL0257");
 /// A static variable of a subroutine is read before the call writes it.
@@ -210,12 +208,22 @@ pub const RTL0260: Code = Code::note("RTL0260");
 /// The data of a tri-state output of an instance, merged with other drivers, reads an input
 /// port whose connection reads a net that can be z.
 pub const RTL0261: Code = Code::error("RTL0261");
+/// The reset branch of a register assigns a variable on some paths only.
+pub const RTL0262: Code = Code::error("RTL0262");
+/// A slice of an unpacked array that sticks out of its dimension is selected again.
+pub const RTL0263: Code = Code::error("RTL0263");
+/// The replacements of a constant fold form a loop.
+pub const RTL0264: Code = Code::error("RTL0264");
+/// Continuous assignments drive the same bits of a variable with the same constant.
+pub const RTL0265: Code = Code::warning("RTL0265");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
 pub const RTL0302: Code = Code::error("RTL0302");
 /// A construct record disagrees with the construct table.
 pub const RTL0303: Code = Code::error("RTL0303");
+/// String-only logic is dropped, folded per construct.
+pub const RTL0304: Code = Code::note("RTL0304");
 /// An error reported by slang.
 pub const SLANG_ERROR: Code = Code::error("RTL0401");
 /// A warning reported by slang.
@@ -236,6 +244,34 @@ pub const WORKER_CANNOT: Code = Code::error("RTL0408");
 pub const NO_SANDBOX: Code = Code::error("RTL0409");
 /// A chain of includes is longer than the worker follows.
 pub const INCLUDE_CHAIN: Code = Code::error("RTL0410");
+/// Compat mode `vcs` is on.
+pub const COMPAT_APPLIED: Code = Code::note("RTL0411");
+/// A name may be used before its declaration.
+pub const USE_BEFORE_DECLARE: Code = Code::note("RTL0412");
+/// Design elements without a time scale have a default one.
+pub const TIMESCALE_APPLIED: Code = Code::note("RTL0413");
+/// Comment regions between `translate_off` and `translate_on` are skipped.
+pub const TRANSLATE_OFF_APPLIED: Code = Code::note("RTL0414");
+/// The macro `SYNTHESIS` is defined.
+pub const SYNTHESIS_DEFINE_APPLIED: Code = Code::note("RTL0415");
+/// A hierarchical reference in logic that is synthesised.
+pub const HIER_REF: Code = Code::error("RTL0416");
+/// An interface port has no modport, so its signals have no direction.
+pub const IFACE_NO_MODPORT: Code = Code::error("RTL0417");
+/// An interface port is generic.
+pub const IFACE_GENERIC: Code = Code::error("RTL0418");
+/// Two interface ports of one module reach the same signal of an interface instance.
+pub const IFACE_ALIAS: Code = Code::error("RTL0419");
+/// An interface has an interface port.
+pub const IFACE_OF_IFACE: Code = Code::error("RTL0420");
+/// An interface instance is declared inside an interface.
+pub const IFACE_IN_IFACE: Code = Code::error("RTL0421");
+/// A condition reads a constant with x or z bits.
+pub const COND_UNKNOWN: Code = Code::warning("RTL0422");
+/// A value with x or z bits is converted to a two-state type.
+pub const UNKNOWN_TWO_STATE: Code = Code::warning("RTL0423");
+/// The selector of a `case` is a constant with x or z bits.
+pub const UNKNOWN_CASE: Code = Code::warning("RTL0424");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -556,7 +592,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0206,
         summary: "asynchronous reset value not constant",
-        explanation: "The reset branch of an edge-sensitive procedure assigns a value that is not a constant. The asynchronous reset of a Word IR register has a constant value, so the value must be known when the register is built. The message names the variable. Assign a constant in the reset branch, or make the reset synchronous. Severity: error.",
+        explanation: "The reset branch of an edge-sensitive procedure assigns a value that is not a constant, once the branch has run: it reads a signal or a register, or an `if` or `case` on a signal gives the variable different constants on different paths. The branch may hold `if`, `case`, loops and calls; they run, and a condition or bound that is a constant or a parameter is folded. Bits that exactly one continuous assignment drives are the value of that assignment, also through a chain of such reads, so they are constants when that value is; bits that a procedure, a port, an instance output or tri-state drivers drive, or that assignments drive in a loop, are not, and a read of a variable with such bits among others is not a constant either. The asynchronous reset of a Word IR register has a constant value, so the value must be known when the register is built. The message names the variable. Assign a constant in the reset branch, or make the reset synchronous. Severity: error.",
     },
     CodeInfo {
         code: RTL0207,
@@ -576,7 +612,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0210,
         summary: "loop bound not constant",
-        explanation: "The condition or the count of a loop is not a constant after the lowering has propagated the constants of the loop variables, so the loop cannot be unrolled. The message names the loop. Make the bound depend only on constants and on loop variables that the loop itself updates with constants. Severity: error.",
+        explanation: "The condition or the count of a loop is not a constant after the lowering has propagated the constants of the loop variables, so the loop cannot be unrolled, and no conjunct of the condition bounds it: a `for`, `while` or `do while` loop whose condition is a conjunction is unrolled with the data dependent part as a guard when one conjunct reads a loop variable and is a constant, or compares a constant with a value narrower than the compare. The message names the loop. Make the bound depend only on constants and on loop variables that the loop itself updates with constants, or add a conjunct that bounds the loop. Severity: error.",
     },
     CodeInfo {
         code: RTL0211,
@@ -591,7 +627,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0213,
         summary: "operand must be constant here",
-        explanation: "An operator needs a constant operand where the RTL gives a computed one: the right side of `==?` and `!=?`, and the exponent of `**` unless the base is the constant 2 and the exponent is unsigned. The message names the operator and what is missing. Rewrite the expression so that the operand is a constant, or shift by the exponent. Severity: error.",
+        explanation: "The right side of `==?` and `!=?` is computed where the RTL needs a constant, because the x and z bits of the constant are the wildcards. The message names the operator. Rewrite the expression so that the right side is a constant. The operator `**` never raises this code: a computed exponent of any width is lowered, and base 2 with an unsigned exponent of any width is a shift. Severity: error.",
     },
     CodeInfo {
         code: RTL0215,
@@ -624,11 +660,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A register has an asynchronous control in its event list, and the outer `if` of the body does not test that signal as a plain test with the level of its edge. `negedge rst_n` needs `if (!rst_n)` or `if (rst_n == 0)`, and `posedge rst` needs `if (rst)`. The message says what the test does. Write the reset test first, with the level of the edge. Severity: error.",
     },
     CodeInfo {
-        code: RTL0221,
-        summary: "reset branch is not straight-line constant assignments",
-        explanation: "The reset branch of a register (the first branch of its outer `if`) holds something other than assignments of values to variables or constant selects of them: an `if`, a `case`, a loop, a call, a compound assignment or a computed index. The asynchronous reset of a Word IR register has a fixed value per bit, so the branch must be a list of plain assignments. The message names the construct. Write the reset branch as plain assignments, and move the logic to the other branch. Severity: error.",
-    },
-    CodeInfo {
         code: RTL0222,
         summary: "storage above the Word IR value width",
         explanation: "A variable of an unpacked array or struct type has more storage than the largest Word IR value, 16777216 bits. It is stored as one packed leaf per element or field, and the leaves together must fit one value. The size comes from the declared ranges in 64 bits, so nothing is allocated for an array that is too large. The message names the variable and its bits. Use a smaller array. Severity: error.",
@@ -657,11 +688,6 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0255,
         summary: "left side is not a variable or a select of one",
         explanation: "The left side of an assignment, an output or inout argument, or an output connection of an instance is a form that cannot be written: not a variable, a select of a variable, or a concatenation of those. The message names the form. Severity: error.",
-    },
-    CodeInfo {
-        code: RTL0256,
-        summary: "select above a select with a computed start",
-        explanation: "A left side selects from a select whose start is computed, as in `x[i +: 4][1] = d;` or `mem[i][j][0] <= d;` with `j` computed. The lowering writes a select with a computed start as one window, and does not follow a second select inside that window. The message names the select. Write the bits with one select from the variable or the element, such as `x[i + 1] = d;`. Severity: error.",
     },
     CodeInfo {
         code: RTL0257,
@@ -804,6 +830,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "One of several tri-state drivers of a net is an output of an instance whose module exports its enable (see `RTL0246`), and the data of that output, through the continuous assignments of the module, reads an input port whose connection reads a net that can be z: a net with undriven bits, a tri-state driver, or an assignment that reads such a net. Where that driver is enabled it drives z, which Table 6-2 of IEEE 1800-2023 treats as no driver, and the two-state data of the merge cannot say so. The enable of the output and the inputs that reach the data only through a procedure or a variable are not checked. The message names the instance, the net it drives, the input port and the net that its connection reads. Connect the port to a net that is never z, or read it through a variable in the module. Severity: error.",
     },
     CodeInfo {
+        code: RTL0262,
+        summary: "reset branch assigns a variable on some paths only",
+        explanation: "The reset branch of a register with an asynchronous control assigns a variable on some paths of an `if`, `case` or loop that depend on a signal, and not on the others: `if (!rst_n) begin if (en) q <= 0; end`. IEEE 1800-2023 says that the process runs when an event of its list occurs (9.4.2, page 232) and that a nonblocking assignment that does not run leaves the variable as it was (10.4.2, page 252, 12.4, page 315), so `q` resets to 0 at an event where `en` is 1 and holds where it is 0. A Word IR register resets to a constant whenever its asynchronous control is active, with no condition, and a hold under a condition in front of the register would act at clock edges only. The tool does not lower a register whose reset depends on a signal in that way. Conditions that are constants or parameters fold, and a variable that the folded branch does not assign is a register that holds while the reset is active. The message names the variable and its bits. Assign the variable on every path of the reset branch, or move the condition out of the reset branch. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0263,
+        summary: "slice of an unpacked array that sticks out of its dimension is selected again",
+        explanation: "A left side selects from a slice of an unpacked array whose bounds are partly outside the dimension, as in `u[0:3][k]` on `logic [7:0] u [0:2]`. IEEE 1800-2023 7.4.5 defines only an invalid index, and the lowering reads a slice that sticks out by analogy with 11.5.1 only when nothing selects from it. The message names the slice. Select the elements that are inside the dimension. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0241,
         summary: "clock cannot be told from a reset",
         explanation: "An edge-sensitive procedure has two events and the outer `if` of its body tests neither of them as a reset, so either could be the clock. The message names the events. Test the reset signal in the outer `if`. Severity: error.",
@@ -824,6 +860,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A parameter or localparam of an unpacked array or structure type (a ROM or lookup table such as `localparam logic [7:0] ROM [0:15] = '{...}`) is read with an index that is not constant, and its value has more bits than `frontend.array_warn_bits`. The read is a tree of `mux` ops over the elements (IEEE 1800-2023 6.20.2, 7.4.5), so its size grows with the table. The message gives the bits and the knob. Raise the knob, or shrink the table. Severity: warning.",
     },
     CodeInfo {
+        code: RTL0264,
+        summary: "the replacements of a constant fold come back to themselves",
+        explanation: "The fold that runs after the drivers of a module are resolved replaces an op by a value, and following the replacements of an operand never ends. This is a fault of the tool, not of the design: a replacement is never a value that has one. The message names the value. Report it with the design that raised it. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0265,
+        summary: "identical constant drivers merged",
+        explanation: "Two or more continuous assignments drive the same bits of one variable with the same defined constant, such as `assign a = '0;` in every iteration of a generate loop. IEEE 1800-2023 6.5 forbids multiple continuous assignments to a variable. The drivers are merged into one driver of the constant, which gives the value that every one of them gives. Every driver must write the same range of the variable with the same constant: a constant with an x or z bit, another constant, a value that is not a constant, a range that only overlaps another, a procedural driver and any driver of a net are `RTL0202`. The message names the variable, the bits and every driver with its location. Drive the bits from one assignment. Severity: warning.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -837,6 +883,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0303,
         summary: "construct record disagrees with the table",
         explanation: "A construct record names a construct that the construct table does not have, or one that the table marks as supported. The worker and the table disagree, so this is a bug in the tool and not in the RTL. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0304,
+        summary: "string-only logic dropped",
+        explanation: "The RTL declares a `string` variable, assigns it, or formats into it with `$sformat` or `$swrite`, and nothing else reads it (IEEE 1800-2023 6.16, 21.3.3). Strings are not hardware, so the declaration and the statements that only write it are dropped. A string literal used as a packed value is not dropped: it is lowered as its bit value (5.9). A read of a string variable as an operand, or a string value that reaches a register, an output or a port that is read, is `RTL0302`. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
     },
     CodeInfo {
         code: SLANG_ERROR,
@@ -898,6 +949,76 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An `include` has a spelling that slang does not hold (such as `../inc/x.svh` from `inc/y.svh`), though it names a file of the request once normalised. The worker registers the file under that spelling and parses again, at most 8 times, one level of nested includes per parse. This include is on a level beyond that, so it is not followed and its text is missing from the design. The message names the path. Include the file by a spelling that needs no normalising (a name found through the include directories), or flatten the chain. Severity: error.",
     },
     CodeInfo {
+        code: COMPAT_APPLIED,
+        summary: "compat mode vcs is on",
+        explanation: "The knob `frontend.compat` is `vcs`, so the worker gives slang the settings of its `--compat=vcs`: twelve compilation flags, the severities of some diagnostics, a space after the backslash of a macro line continuation, and the search of the include directories before the directory of the including file. The flags let slang accept what other tools accept and IEEE 1800-2023 does not, such as an implicit conversion of an integral value to an enum type, a use of a name before its declaration or a hierarchical name in a constant expression. The message names every flag. A design that the standard rejects is read as the other tool reads it; check that the meaning is the intended one. Severity: note.",
+    },
+    CodeInfo {
+        code: USE_BEFORE_DECLARE,
+        summary: "a name may be used before its declaration",
+        explanation: "The knob `frontend.allow_use_before_declare` is on, so slang does not report an error for a name that is used before its declaration, which IEEE 1800-2023 does not allow. The name binds to the declaration that follows in the same scope, also when an outer scope declares the same name, so a use that meant the outer name now reads the inner one; check such names. The note is not raised when `frontend.compat` is `vcs`, which sets the same flag and says so in `RTL0411`. Severity: note.",
+    },
+    CodeInfo {
+        code: TIMESCALE_APPLIED,
+        summary: "design elements without a time scale have a default one",
+        explanation: "The knob `frontend.default_timescale` is not `none`, so a design element that has no `timescale` directive and no time unit declaration has the time scale of the knob. Without it, slang reports `MissingTimeScale` (`RTL0401`) for an element without a time scale when another element has one. A time scale gives the unit of delays, which the lowering ignores, so the synthesised logic does not change. Severity: note.",
+    },
+    CodeInfo {
+        code: TRANSLATE_OFF_APPLIED,
+        summary: "text between translate_off and translate_on is skipped",
+        explanation: "The knob `frontend.translate_off` is on, so slang skips the text between a comment that starts a region (`// pragma translate_off`, `// pragma synthesis_off`, `// synopsys translate_off`, `// synopsys synthesis_off`, `// synthesis translate_off` or `// xilinx translate_off`) and the comment that ends it (the same word with `_on`), as if it had been commented out. The text is not read, so a construct in it raises nothing and drives nothing. These are the formats that `read_slang` of Yosys reads by default. The message lists them and counts the regions skipped, an included file once for each inclusion. A start comment with no end comment is slang's error `UnclosedTranslateOff` (`RTL0401`): the region reaches the end of the file. A start comment inside a region is skipped text, and the region ends at the first end comment. Switch the knob off to read the regions. Severity: note.",
+    },
+    CodeInfo {
+        code: SYNTHESIS_DEFINE_APPLIED,
+        summary: "the macro SYNTHESIS is defined",
+        explanation: "The knob `frontend.synthesis_define` is on, so the macro `SYNTHESIS` has the value `1`, as in a synthesis flow (`read_slang` of Yosys defines it unless told not to). Code under `` `ifdef SYNTHESIS `` is read and code under `` `ifndef SYNTHESIS `` is not. A define of the same name in the request wins and the macro is not defined again. The message lists the defines in effect. Switch the knob off to leave the macro undefined. Severity: note.",
+    },
+    CodeInfo {
+        code: HIER_REF,
+        summary: "hierarchical reference in synthesised logic is not supported",
+        explanation: "A synthesised expression reads or writes a signal by a hierarchical name that reaches into another instance: a signal inside an instance (`u.sig`, `u.v[3].sig`), a signal of an enclosing instance or a signal reached from the root (IEEE 1800-2023 23.6 to 23.8). Hierarchical references are not synthesisable hardware, and the lowering works on one module and its ports, so the reference is refused. The message names the path as slang resolved it. Connect the signal through a port of the instance. A path that stays inside the module (a label of a generate block, an element of a loop generate, the name of the module itself) is a local name and raises nothing. A reference inside an assertion, an `initial` or `final` procedure, a system task call or a region that is not read (`translate_off`) raises nothing. A name through an interface port or an interface instance to a signal of the interface is that signal, not a hierarchical reference. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_NO_MODPORT,
+        summary: "interface port without a modport",
+        explanation: "An interface port has no modport, neither in its declaration (`bus_if p`) nor in the connection (`.p(i.m)`). The frontend flattens an interface port into one port per signal, and the modport lists the signals and gives each its direction (IEEE 1800-2023 25.5, page 786), so a port without one has signals with no direction: without a modport every net and variable of the interface is accessible as `inout` or `ref` (25.5, page 788), and flattening cannot give a signal one driving side. The message names the port. Name a modport in the port declaration or in the connection. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_GENERIC,
+        summary: "generic interface port",
+        explanation: "A port is declared with the keyword `interface` and not with the name of an interface (IEEE 1800-2023 25.3.3, page 784), so it takes any interface and its declaration does not say which signals it has. The frontend flattens an interface port into one port per signal of the modport, from the declaration of the port. The message names the port. Name the interface in the port declaration. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_ALIAS,
+        summary: "two interface ports reach one signal",
+        explanation: "Two interface ports of one module are connected to the same interface instance, so a signal of the instance would be two ports of the module. The frontend gives each signal of an interface instance one port. The message names the second port. Connect the instance to one port of the module, or give the second port a different instance. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_OF_IFACE,
+        summary: "interface with an interface port",
+        explanation: "An interface has an interface port, so it is connected to another interface (IEEE 1800-2023 25.4, page 785). An interface is part of the module that declares it, and its signals are variables of that module, so an interface port of an interface has no module to cross. The message names the interface and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: IFACE_IN_IFACE,
+        summary: "interface instance inside an interface",
+        explanation: "An interface declares an instance of another interface (IEEE 1800-2023 25.3, page 781). An interface instance is part of the module that declares it, with the signals of the interface as variables named after the instance; an interface inside an interface would need those names to nest, which the frontend does not do. The message names the outer interface and the inner instance. Declare both interfaces in the module. Severity: error.",
+    },
+    CodeInfo {
+        code: COND_UNKNOWN,
+        summary: "condition reads an x or z",
+        explanation: "The condition of an `if` statement or of a generate `if` reads a constant with x or z bits, as a parameter set to `1'bx` has, and is unknown where no known bit is 1. IEEE 1800-2023 takes an unknown condition as false (12.4 for a statement, 27.5 for a generate construct), so the branch is taken only where the condition is a known 1, and the frontend does the same. A condition that is a constant takes the `else` branch. A condition that also reads signals is evaluated with only the bits of the constants unknown, through `&&`, `||`, `!`, `==` and `!=`: `en && P` never takes the branch and `en || P` takes it where `en` is 1. The conditions of `&&&` are joined by a logical and first, so a condition that another one decides (`1'b0 &&& P`) raises nothing. Each constant subexpression is judged by its own value, so a known select of an unknown parameter (`P[3]`), `P === 1'bx` and `1'b0 && P` raise nothing, a value with a known 1 bit is true as an operand of `&&`, and the x and z bits on the right of `==?` and `!=?` and in the set of `inside` are wildcards (11.4.6, 11.4.13). The check does not weigh the other operands, so a part that a signal decides (`P | a`) is warned too. Not covered: a constant that reaches the condition through an operator other than those above, through a variable or through a function argument, a generate `case` and a loop condition; there the condition is lowered with the unknown bits as don't-cares. The message names the part, the condition and the kind of `if`; the location is the condition. A conditional expression `c ? a : b` with an unknown condition is another rule (11.4.11 merges the two operands) and raises nothing. Give the parameter a defined value. Severity: warning.",
+    },
+    CodeInfo {
+        code: UNKNOWN_TWO_STATE,
+        summary: "unknown value converted to a two-state type",
+        explanation: "A constant value with x or z bits is converted to a two-state type (`bit`, `int`, `byte`, `shortint`, `longint`), as in `localparam bit P = 1'bx;`. IEEE 1800-2023 6.11.2 converts the unknown bits to 0, so the object is defined and a later condition on it is not unknown. The worker raises it for the declaration of a parameter or variable in a module, package or compilation unit (an override of a parameter included) and for an assignment, with the object, the original value and what it is (a parameter, an overridden parameter, a variable or an assignment); and for any other conversion of a constant in an expression that the worker sends: an explicit cast (`int'(4'bx)`), a port connection to a two-state port, the argument of a call, a returned value, a local variable of a procedure with an initial value (`bit b = 1'bx;`) and the right side of a declaration whose object is four-state. That message names the conversion, the value and the type. The location is the value. Not detected: a value that is not a constant (a variable or net that holds x only at run time) and an expression that the worker evaluates and does not send (a generate condition, a parameter expression other than the initial value of the declaration, a constant function call). A parameter or variable of a four-state type (`logic`, `reg`, `integer`) keeps the unknown value and raises nothing here. Declare the object four-state, or give it a defined value. Severity: warning.",
+    },
+    CodeInfo {
+        code: UNKNOWN_CASE,
+        summary: "selector of a case has x or z bits",
+        explanation: "The selector of a `case` statement (not `casez`, `casex` or `case inside`) is a constant with x or z bits, as a parameter set to `4'bx1xx` has. IEEE 1800-2023 12.5 compares the selector with each item by case equality, which includes the x and z bits, so an item matches only with the same value and the same x and z bits, and with no such item the `default` branch is taken. The frontend does the same and takes the `default` when no item has the bits of the selector. The message names the selector and its value; the location is the selector. A selector that reaches the `case` through a variable or a function argument is not detected, and the lowering treats its unknown bits as don't-cares. Give the parameter a defined value. Severity: warning.",
+    },
+    CodeInfo {
         code: DUP_VAR_NAME,
         summary: "two variables of a module have one name",
         explanation: "Two variables of a module that are not of kind `local` have the same name, so a name would stand for two different things. The worker names a variable by the path of its blocks and escapes the characters of an identifier that could be mistaken for the path, so this is a bug of the worker. The message names the variable. Severity: error.",
@@ -916,6 +1037,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SLICE_SELECT,
         summary: "exchange slice of an unpacked array does not match its base",
         explanation: "A `range` expression of the slang exchange has an unpacked array as its base, and its result is not an unpacked array of the element type of the base whose `left` equals `msb` and whose `right` equals `lsb`, so it has `|msb - lsb| + 1` elements, and that goes the way the base dimension goes (IEEE 1800-2023 7.4.5, page 156: a slice name of an unpacked array is an unpacked array; 7.6, page 160: elements correspond left to right). The message gives the numbers. Severity: error.",
+    },
+    CodeInfo {
+        code: REORDER_BLOCK,
+        summary: "exchange reorder has a block of 0 bits",
+        explanation: "A `reorder` expression of the slang exchange has `block` 0. A stream is cut into blocks of `block` bits (IEEE 1800-2023 11.4.14.2, page 292), and the slice size of a streaming operator is at least 1. The message names the expression. Severity: error.",
     },
 ];
 
@@ -1003,7 +1129,6 @@ mod tests {
             (RTL0218, "error"),
             (RTL0219, "error"),
             (RTL0220, "error"),
-            (RTL0221, "error"),
             (RTL0222, "error"),
             (RTL0223, "error"),
             (RTL0224, "error"),
@@ -1037,12 +1162,15 @@ mod tests {
             (RTL0253, "note"),
             (RTL0254, "note"),
             (RTL0255, "error"),
-            (RTL0256, "error"),
             (RTL0257, "error"),
             (RTL0258, "error"),
             (RTL0259, "note"),
             (RTL0260, "note"),
             (RTL0261, "error"),
+            (RTL0262, "error"),
+            (RTL0263, "error"),
+            (RTL0264, "error"),
+            (RTL0265, "warning"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),
@@ -1053,10 +1181,25 @@ mod tests {
             (WORKER_CANNOT, "error"),
             (NO_SANDBOX, "error"),
             (INCLUDE_CHAIN, "error"),
+            (COMPAT_APPLIED, "note"),
+            (USE_BEFORE_DECLARE, "note"),
+            (TIMESCALE_APPLIED, "note"),
+            (TRANSLATE_OFF_APPLIED, "note"),
+            (SYNTHESIS_DEFINE_APPLIED, "note"),
+            (HIER_REF, "error"),
+            (IFACE_NO_MODPORT, "error"),
+            (IFACE_GENERIC, "error"),
+            (IFACE_ALIAS, "error"),
+            (IFACE_OF_IFACE, "error"),
+            (IFACE_IN_IFACE, "error"),
+            (COND_UNKNOWN, "warning"),
+            (UNKNOWN_TWO_STATE, "warning"),
+            (UNKNOWN_CASE, "warning"),
             (DUP_VAR_NAME, "error"),
             (FIELD_INIT, "error"),
             (CASE_RANGE_KIND, "error"),
             (SLICE_SELECT, "error"),
+            (REORDER_BLOCK, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

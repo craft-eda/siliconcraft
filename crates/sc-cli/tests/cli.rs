@@ -239,7 +239,7 @@ command = "db.stats"
 fn help_lists_commands() {
     let (code, out, _) = go(&["--help"]);
     assert_eq!(code, 0);
-    for word in ["flow", "explain", "db"] {
+    for word in ["run", "explain", "db"] {
         assert!(out.contains(word), "{word} missing in:\n{out}");
     }
 }
@@ -279,40 +279,124 @@ fn watch_without_terminal_is_app0405() {
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
 }
 
-/// The test harness has no terminal, so `sc shell` refuses with `APP0405`.
-#[cfg(feature = "shell")]
+/// The test harness has no terminal, so `sc run` without a flow and `sc run -i` refuse with
+/// `APP0405`, before they claim a run directory. The run options are accepted (no
+/// `APP0413`, which is retired).
+#[cfg(feature = "tui")]
 #[test]
-fn shell_without_terminal_is_app0406() {
-    let (code, out, err) = go(&["shell"]);
-    assert_eq!(code, 1, "{err}");
-    assert!(out.is_empty(), "{out}");
-    assert!(err.contains("APP0405"), "{err}");
-}
-
-/// `sc shell` refuses the options of `sc` that it would ignore, with `APP0413`, before it
-/// looks at the terminal.
-#[cfg(feature = "shell")]
-#[test]
-fn shell_refuses_options_it_would_ignore() {
+fn run_without_flow_and_terminal_is_app0405() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let run = d.path().join("run");
+    let run = run.to_str().unwrap();
     for args in [
-        &["--hermetic", "shell"][..],
-        &["--set", "run.seed=1", "shell"],
-        &["--run-dir", "x", "shell"],
-        &["--sarif", "x", "shell"],
+        &["run"][..],
+        &["run", "-i", &flow],
+        &["--hermetic", "run"],
+        &["--set", "run.seed=1", "run"],
+        &["--run-dir", run, "run"],
+        &["--sarif", "x.sarif", "run"],
     ] {
         let (code, out, err) = go(args);
         assert_eq!(code, 1, "{args:?}: {err}");
         assert!(out.is_empty(), "{out}");
-        assert!(err.contains("APP0413"), "{args:?}: {err}");
-        assert!(!err.contains("APP0405"), "{err}");
+        assert!(err.contains("APP0405"), "{args:?}: {err}");
+        assert!(!err.contains("APP0413"), "{err}");
+    }
+    assert!(!Path::new(run).exists());
+}
+
+/// The subcommands `sc flow run` and `sc shell` are gone, without aliases.
+#[test]
+fn flow_run_and_shell_subcommands_are_gone() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    for args in [&["flow", "run", &flow][..], &["shell"], &["flow"]] {
+        let (code, _, err) = go(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains("unrecognized subcommand"), "{args:?}: {err}");
     }
 }
 
-#[cfg(feature = "shell")]
+/// Without the terminal UI `sc run` needs a flow.
+#[cfg(not(feature = "tui"))]
 #[test]
-fn shell_history_options_conflict() {
-    let (code, _, err) = go(&["shell", "--no-history", "--history", "x"]);
+fn run_without_the_terminal_ui_needs_a_flow() {
+    let (code, _, err) = go(&["run"]);
     assert_eq!(code, 2, "{err}");
+}
+
+/// `SC_LOG` alone is read only by a run with a run directory: `sc db stats` without one
+/// ignores it, also a malformed one, and writes no trace; with `--run-dir` a malformed one
+/// is `APP0415` and a good one writes `trace.log`.
+#[test]
+fn sc_log_without_a_run_directory_is_ignored() {
+    let d = tempfile::tempdir().unwrap();
+    let sc = |log: &str, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+            .args(args)
+            .current_dir(d.path())
+            .env("SC_LOG", log)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for log in ["sc_app=debug", "x=notalevel"] {
+        let out = sc(log, &["db", "stats"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{log}: {err}");
+        assert!(
+            !err.contains("APP0417") && !err.contains("APP0415"),
+            "{err}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "no file");
+    let run = d.path().join("run");
+    let run = run.to_str().unwrap();
+    let out = sc("x=notalevel", &["--run-dir", run, "db", "stats"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("APP0415"));
+    let out = sc("sc_app=debug", &["--run-dir", run, "db", "stats"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(Path::new(run).join("trace.log").is_file());
+}
+
+/// `sc run FLOW` with a flow file that has no step is `APP0419`, before a run directory is
+/// claimed.
+#[test]
+fn a_flow_without_steps_is_app0419() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "empty.toml", "");
+    let run = d.path().join("run");
+    let (code, out, err) = go(&["--run-dir", run.to_str().unwrap(), "run", &flow]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("APP0419") && err.contains("empty.toml"),
+        "{err}"
+    );
+    assert!(!run.exists());
+    // The real binary without `--run-dir` would number one under `./.sc/runs`: none is made.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+        .args(["run", "empty.toml"])
+        .current_dir(d.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("APP0419"));
+    assert!(!d.path().join(".sc").exists());
+}
+
+/// `--trace` with `sc <command>` needs `--run-dir`; a bad filter is `APP0415` first.
+#[test]
+fn trace_needs_a_run_dir_and_a_good_filter() {
+    let (code, _, err) = go(&["--trace", "x=debug", "db", "stats"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("APP0417"), "{err}");
+    let (code, _, err) = go(&["--trace", "x=notalevel", "db", "stats"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("APP0415"), "{err}");
 }
 
 #[cfg(feature = "tui")]
@@ -322,12 +406,65 @@ fn watch_needs_a_run_argument() {
     assert_eq!(code, 2, "{err}");
 }
 
+/// The real binary without a terminal and without `--run-dir` writes `./.sc/runs/001`, then
+/// `002`, with the record, the metrics, the step checkpoints and `live.jsonl`, and prints
+/// plain lines on standard error only.
+#[test]
+fn run_flow_writes_the_run_directory() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "f.toml", TWO_STATS);
+    let sc = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+            .args(["run", "f.toml"])
+            .current_dir(d.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let out = sc();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+    assert!(
+        err.contains("\u{2713} a") && err.contains("\u{2713} b"),
+        "{err}"
+    );
+    assert!(!err.contains('\x1b'), "{err:?}");
+    let run = d.path().join(".sc/runs/001");
+    for f in [
+        "config.lock",
+        "events.jsonl",
+        "metrics.parquet",
+        "live.jsonl",
+        "checkpoints",
+    ] {
+        assert!(run.join(f).exists(), "{f} in {}", run.display());
+    }
+    let ckpts: Vec<String> = std::fs::read_dir(run.join("checkpoints"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(ckpts.iter().any(|n| n.starts_with("a.")), "{ckpts:?}");
+    let live = std::fs::read_to_string(run.join("live.jsonl")).unwrap();
+    assert!(live.contains("step_end"), "{live}");
+    assert_eq!(sc().status.code(), Some(0));
+    assert!(d.path().join(".sc/runs/002/events.jsonl").is_file());
+    // A run that fails its check leaves no numbered directory behind.
+    write(
+        d.path(),
+        "f.toml",
+        "[[step]]\npath = \"a\"\ncommand = \"design.uniquify\"\n",
+    );
+    assert_eq!(sc().status.code(), Some(1));
+    assert!(!d.path().join(".sc/runs/003").exists());
+}
+
 #[test]
 fn flow_run_writes_run_dir() {
     let d = tempfile::tempdir().unwrap();
     let flow = write(d.path(), "f.toml", TWO_STATS);
     let run = d.path().join("run");
-    let (code, _, err) = go(&["--run-dir", run.to_str().unwrap(), "flow", "run", &flow]);
+    let (code, _, err) = go(&["--run-dir", run.to_str().unwrap(), "run", &flow]);
     assert_eq!(code, 0, "{err}");
     for f in [
         "config.lock",
@@ -370,7 +507,7 @@ fn bad_worker_manifest_fails_the_run_with_wrk0002() {
     let run = d.path().join("run");
     let (code, err) = go_workers(
         workers.clone(),
-        &["--run-dir", run.to_str().unwrap(), "flow", "run", &flow],
+        &["--run-dir", run.to_str().unwrap(), "run", &flow],
     );
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("WRK0002"), "{err}");
@@ -397,10 +534,7 @@ fn worker_pins_reach_config_lock() {
     let workers = sc_worker::Workers::from_manifest(std::path::Path::new(&manifest));
     let flow = write(d.path(), "f.toml", TWO_STATS);
     let run = d.path().join("run");
-    let (code, err) = go_workers(
-        workers,
-        &["--run-dir", run.to_str().unwrap(), "flow", "run", &flow],
-    );
+    let (code, err) = go_workers(workers, &["--run-dir", run.to_str().unwrap(), "run", &flow]);
     assert_eq!(code, 0, "{err}");
     let lock: serde_json::Value =
         serde_json::from_slice(&std::fs::read(run.join("config.lock")).unwrap()).unwrap();
@@ -423,7 +557,6 @@ fn hermetic_rejects_python_hook() {
         "--hermetic",
         "--run-dir",
         run.to_str().unwrap(),
-        "flow",
         "run",
         &flow,
     ]);
@@ -441,7 +574,7 @@ fn python_hook_without_hermetic() {
         "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\npre = [{ python = \"m:f\" }]\n",
     );
     let run = d.path().join("run");
-    let (code, _, err) = go(&["--run-dir", run.to_str().unwrap(), "flow", "run", &flow]);
+    let (code, _, err) = go(&["--run-dir", run.to_str().unwrap(), "run", &flow]);
     assert_eq!(code, 1);
     assert!(err.contains("APP0404"), "{err}");
     assert!(!run.exists());
@@ -525,7 +658,7 @@ fn bad_json_param_exits_two() {
 
 #[test]
 fn unreadable_flow_file() {
-    let (code, _, err) = go(&["flow", "run", "/no/such/dir/flow.toml"]);
+    let (code, _, err) = go(&["run", "/no/such/dir/flow.toml"]);
     assert_eq!(code, 1);
     assert!(err.contains("IO0002"), "{err}");
 }
@@ -590,17 +723,16 @@ command = "db.stats"
 "#;
 
 #[test]
-fn resume_from_input_run() {
+fn from_to_and_input_run_still_work() {
     let d = tempfile::tempdir().unwrap();
     let flow = write(d.path(), "f.toml", TWO_STATS);
     let (a, b) = (d.path().join("a"), d.path().join("b"));
-    let (code, _, err) = go(&["--run-dir", a.to_str().unwrap(), "flow", "run", &flow]);
+    let (code, _, err) = go(&["--run-dir", a.to_str().unwrap(), "run", &flow]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(ran(&a), ["a", "b"]);
     let (code, _, err) = go(&[
         "--run-dir",
         b.to_str().unwrap(),
-        "flow",
         "run",
         &flow,
         "--from",
@@ -622,7 +754,6 @@ fn to_stops_after_step() {
     let (code, _, err) = go(&[
         "--run-dir",
         run.to_str().unwrap(),
-        "flow",
         "run",
         &flow,
         "--to",
@@ -641,7 +772,6 @@ fn from_root_without_input_run() {
     let (code, _, err) = go(&[
         "--run-dir",
         run.to_str().unwrap(),
-        "flow",
         "run",
         &flow,
         "--from",
@@ -659,7 +789,7 @@ fn failing_flow_exits_one() {
         "f.toml",
         "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\nparams = { x = 1 }\n",
     );
-    let (code, _, err) = go(&["flow", "run", &flow]);
+    let (code, _, err) = go(&["run", &flow]);
     assert_eq!(code, 1);
     assert!(err.contains("API0001"), "{err}");
 }
@@ -708,6 +838,49 @@ fn explain_has_help_text() {
     let (code, out, _) = go(&["explain", "--help"]);
     assert_eq!(code, 0);
     assert!(out.contains("diagnostic code"), "{out}");
+}
+
+#[test]
+fn flow_without_terminal_prints_plain_lines() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let (code, out, err) = go(&["run", &flow]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "");
+    assert_eq!(err, "\u{2713} a\n\u{2713} b\n");
+
+    let bad = write(
+        d.path(),
+        "bad.toml",
+        "[[step]]\npath = \"a\"\ncommand = \"db.stats\"\nparams = { x = 1 }\n",
+    );
+    let (code, _, err) = go(&["run", &bad]);
+    assert_eq!(code, 1);
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines[0], "\u{2717} a  failed", "{err}");
+    assert!(lines[1].starts_with("error[API0001]: "), "{err}");
+}
+
+#[test]
+fn stdout_to_file_has_no_escape_codes() {
+    // The caller says the error stream is not a terminal: no escape byte anywhere.
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let (code, out, err) = go_color(known(), false, &["run", &flow]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains('\x1b') && !err.contains('\x1b'), "{err:?}");
+}
+
+#[test]
+fn plain_output_is_the_same_twice() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let a = go(&["run", &flow]);
+    let b = go(&["run", &flow]);
+    assert_eq!(a, b);
+    for word in ["ms", " s\n", "thread", "0.0.0"] {
+        assert!(!a.2.contains(word), "{word}: {}", a.2);
+    }
 }
 
 const ESC: &str = "\x1b[";
@@ -1151,9 +1324,12 @@ fn help_knob_prints_type_default_and_provenance() {
 
 #[test]
 fn help_for_a_built_in_or_a_group_uses_the_command_tree() {
-    let (code, out, _) = go(&["help", "flow"]);
+    let (code, out, _) = go(&["help", "run"]);
     assert_eq!(code, 0);
-    assert!(out.contains("run"), "{out}");
+    assert!(
+        out.contains("--print-output") && out.contains("--input-run"),
+        "{out}"
+    );
     let (code, out, _) = go(&["help", "place"]);
     assert_eq!(code, 0);
     assert!(out.contains("legalize") && out.contains("global"), "{out}");
@@ -1174,10 +1350,10 @@ fn help_for_an_unknown_topic_is_app0414() {
 fn flow_run_prints_the_last_output_only_with_print_output() {
     let d = tempfile::tempdir().unwrap();
     let flow = write(d.path(), "f.toml", TWO_STATS);
-    let (code, out, err) = go(&["flow", "run", &flow]);
+    let (code, out, err) = go(&["run", &flow]);
     assert_eq!(code, 0, "{err}");
     assert!(out.is_empty(), "{out}");
-    let (code, out, err) = go(&["flow", "run", &flow, "--print-output"]);
+    let (code, out, err) = go(&["run", &flow, "--print-output"]);
     assert_eq!(code, 0, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["modules"], 0, "{out}");
@@ -1189,11 +1365,11 @@ fn flow_run_prints_the_last_output_only_with_print_output() {
             "{TWO_STATS}\n[[step]]\npath = \"c\"\ncommand = \"db.migrate\"\nparams = {{ path = \"/no/such.sckpt\", out = \"/no/out.sckpt\" }}\n"
         ),
     );
-    let (code, out, err) = go(&["flow", "run", &bad, "--print-output"]);
+    let (code, out, err) = go(&["run", &bad, "--print-output"]);
     assert_eq!(code, 1, "{err}");
     assert!(out.is_empty(), "{out}");
     // `--to` ends the run at a step: its output is the one printed.
-    let (code, out, err) = go(&["flow", "run", &flow, "--to", "a", "--print-output"]);
+    let (code, out, err) = go(&["run", &flow, "--to", "a", "--print-output"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("\"modules\""), "{out}");
     // A disabled last step produced no output: the output of step `b` is not printed for it.
@@ -1202,7 +1378,7 @@ fn flow_run_prints_the_last_output_only_with_print_output() {
         "off.toml",
         &format!("{TWO_STATS}\n[[step]]\npath = \"c\"\ncommand = \"db.stats\"\nenabled = false\n"),
     );
-    let (code, out, err) = go(&["flow", "run", &off, "--print-output"]);
+    let (code, out, err) = go(&["run", &off, "--print-output"]);
     assert_eq!(code, 0, "{err}");
     assert!(out.is_empty(), "{out}");
 }

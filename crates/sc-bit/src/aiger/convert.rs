@@ -9,14 +9,14 @@ use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 
-use super::model::{Aig, AigAnd, SymKind, Symbol};
 use crate::codes::{BIT0302, BIT0303};
 use crate::ids::{BModuleId, BStrId, NodeId};
 use crate::ir::BitIr;
 use crate::kind::{BitPortDir, NodeKind};
 use crate::lit::Lit;
+use sc_aiger::{Aig, AigAnd, SymKind, Symbol};
 
-fn not_convertible(msg: impl Into<String>) -> Diagnostic {
+pub(super) fn not_convertible(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::new(BIT0302, msg)
 }
 
@@ -49,13 +49,13 @@ fn parse_port(sym: &str) -> (String, u32) {
 }
 
 /// Builds the AND gates of a module while it walks the logic of the outputs.
-struct Export<'a> {
-    ir: &'a BitIr,
-    m: BModuleId,
+pub(super) struct Export<'a> {
+    pub(super) ir: &'a BitIr,
+    pub(super) m: BModuleId,
     /// The AIG literal of each node reached so far.
-    lit_of: HashMap<u32, u32>,
-    ands: Vec<AigAnd>,
-    next_var: u32,
+    pub(super) lit_of: HashMap<u32, u32>,
+    pub(super) ands: Vec<AigAnd>,
+    pub(super) next_var: u32,
 }
 
 impl Export<'_> {
@@ -76,7 +76,7 @@ impl Export<'_> {
 
     /// Walks the fanin cone of `root` with an explicit stack, children first, and returns the
     /// AIG literal of `root`.
-    fn export(&mut self, root: Lit) -> Result<u32, Diagnostic> {
+    pub(super) fn export(&mut self, root: Lit) -> Result<u32, Diagnostic> {
         let mut stack: Vec<NodeId> = Vec::new();
         let mut open: HashSet<u32> = HashSet::new();
         if self.done(root).is_none() {

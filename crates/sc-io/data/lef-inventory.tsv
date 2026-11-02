@@ -1,41 +1,41 @@
 # LEF inventory: the constructs of the published LEF references, one per line, tab separated.
 # name: the first keyword of the statement, block or clause; a name ending in * is a prefix.
 # context: the enclosing block in the names of the construct table (sc_io::lef::CONSTRUCTS); `top` is the file level.
-# version: the document that lists it (5.7, 5.8 or 6.0), or `extra` for a row the table keeps on purpose.
-# reference: document, printed page and section. 5.7, 5.8 and 6.0 are the LEF/DEF Language Reference 5.7 (November 2009), 5.8 (Si2, March 2020) and 6.0 (Si2, April 2023). Removals of 6.0 cite the 6.0 What's New document, where the Language Reference has no text. A parser only entry cites the Si2 5.8 parser grammar (lef.y, Apache-2.0) by rule name, because the Language References do not describe it.
-# note: `parser only` = in the Si2 5.8 parser grammar but not in the 5.7, 5.8 or 6.0 reference text. A note that starts with `context` is counted as a context not shown in the reference: `context not in reference` = the reference does not show the construct in that context. `renamed from`, `new in` and `removed in` give the change of 6.0.
-# END terminators and value keywords (such as NWELL or INPUT) are not listed.
+# version: the Language Reference that has the construct: 6.0, or 5.8 for a construct that the 6.0 reference does not have; `extra` for a row the table keeps on purpose. The reader accepts VERSION 5.7, 5.8 and 6.0. The 5.8 What's New lists only additions since 5.7, so a 5.7 file is read with the 5.8 rules without them.
+# reference: documents, printed pages and section headings, separated by `; `. LEF/DEF 6.0 and LEF/DEF 5.8 are the LEF/DEF Language Reference 6.0 (April 2023) and 5.8 (March 2020); LEF/DEF 6.0 What's New and LEF/DEF 5.8 What's New are What's New in LEF/DEF 6.0 (January 2023) and 5.8 (March 2020). A parser only entry cites the Si2 5.8 parser grammar (lef.y, Apache-2.0) by rule name, because the Language References do not describe it.
+# note: `new in 5.8` and `new in 6.0` name the version that adds the construct and `removed in 6.0` marks one that 6.0 removes, each with its What's New page; sc_io::lef::constructs::INTRODUCED holds the same ranges. `not in the 6.0 reference` marks a 5.8 construct that the 6.0 reference leaves out without a What's New entry. `parser only` = in the Si2 5.8 parser grammar but not in the 5.8 or 6.0 reference text. A note that starts with `context` is counted as a context not shown in the reference. `renamed from` gives the 5.8 name of a property.
+# END terminators and value keywords (such as NWELL or INPUT) are not listed. The rules inside LEF_CDN_ and LEF58_ property strings are not listed; the two prefix entries cover them.
 name	context	version	reference	note
-VERSION	top	5.7	LEF/DEF 5.7 p214, Version	
-BUSBITCHARS	top	5.7	LEF/DEF 5.7 p14, Bus Bit Characters	
-DIVIDERCHAR	top	5.7	LEF/DEF 5.7 p15, Divider Character	
-UNITS	top	5.7	LEF/DEF 5.7 p211, Units	
-MANUFACTURINGGRID	top	5.7	LEF/DEF 5.7 p202, Manufacturing Grid	
-USEMINSPACING	top	5.7	LEF/DEF 5.7 p214, Use Min Spacing	
-CLEARANCEMEASURE	top	5.7	LEF/DEF 5.7 p15, Clearance Measure	
-PROPERTYDEFINITIONS	top	5.7	LEF/DEF 5.7 p207, Property Definitions	
-LAYER	top	5.7	LEF/DEF 5.7 p16, Layer (Cut)/(Implant)/(Masterslice or Overlap)/(Routing)	
-MAXVIASTACK	top	5.7	LEF/DEF 5.7 p202, Maximum Via Stack	
-VIA	top	5.7	LEF/DEF 5.7 p215, Via	
-VIARULE	top	5.7	LEF/DEF 5.7 p220, Via Rule	
-NONDEFAULTRULE	top	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-SITE	top	5.7	LEF/DEF 5.7 p209, Site	
-MACRO	top	5.7	LEF/DEF 5.7 p172, Macro	
-BEGINEXT	top	5.7	LEF/DEF 5.7 p15, Extensions	
-&ALIAS	top	5.7	LEF/DEF 5.7 p227, ALIAS Statements (chapter 2)	
-&CREATEFILE	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
-&OPENFILE	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
-&CLOSEFILE	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
-&MESSAGE	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
-&WARNING	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
-&ERROR	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
-&FATALERROR	top	5.7	LEF/DEF 5.7 p233, Error Checking (chapter 3)	
+VERSION	top	6.0	LEF/DEF 6.0 p88, Version	
+BUSBITCHARS	top	6.0	LEF/DEF 6.0 p13, Bus Bit Characters	
+DIVIDERCHAR	top	6.0	LEF/DEF 6.0 p13, Divider Character	
+UNITS	top	6.0	LEF/DEF 6.0 p84, Units	
+MANUFACTURINGGRID	top	6.0	LEF/DEF 6.0 p74, Manufacturing Grid	
+USEMINSPACING	top	6.0	LEF/DEF 6.0 p87, Use Min Spacing	
+CLEARANCEMEASURE	top	6.0	LEF/DEF 6.0 p13, Clearance Measure	
+PROPERTYDEFINITIONS	top	6.0	LEF/DEF 6.0 p80, Property Definitions	
+LAYER	top	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+MAXVIASTACK	top	6.0	LEF/DEF 6.0 p75, Maximum Via Stack	
+VIA	top	6.0	LEF/DEF 6.0 p88, Via	
+VIARULE	top	6.0	LEF/DEF 6.0 p99, Via Rule	
+NONDEFAULTRULE	top	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+SITE	top	6.0	LEF/DEF 6.0 p81, Site	
+MACRO	top	6.0	LEF/DEF 6.0 p23, Macro	
+BEGINEXT	top	6.0	LEF/DEF 6.0 p14, Extensions	
+&ALIAS	top	5.8	LEF/DEF 5.8 p523, ALIAS Statements; LEF/DEF 6.0 What's New p35, ALIAS Statement Removed	removed in 6.0
+&CREATEFILE	top	5.8	LEF/DEF 5.8 p529, Message Facility	not in the 6.0 reference
+&OPENFILE	top	5.8	LEF/DEF 5.8 p529, Message Facility	not in the 6.0 reference
+&CLOSEFILE	top	5.8	LEF/DEF 5.8 p529, Message Facility	not in the 6.0 reference
+&MESSAGE	top	5.8	LEF/DEF 5.8 p529, Message Facility	not in the 6.0 reference
+&WARNING	top	5.8	LEF/DEF 5.8 p529, Message Facility	not in the 6.0 reference
+&ERROR	top	5.8	LEF/DEF 5.8 p529, Message Facility	not in the 6.0 reference
+&FATALERROR	top	5.8	LEF/DEF 5.8 p529, Message Facility	not in the 6.0 reference
 NAMESCASESENSITIVE	top	5.8	Si2 lef.y 5.8, rule case_sensitivity	parser only
 SPACING	top	5.8	Si2 lef.y 5.8, rule end_spacing, start_spacing	parser only
 NOWIREEXTENSIONATPIN	top	5.8	Si2 lef.y 5.8, rule wireextension	parser only
 &DEFINE	top	5.8	Si2 lef.y 5.8, rule def_statement	parser only
 &DEFINEB	top	5.8	Si2 lef.y 5.8, rule def_statement	parser only
-&DEFINES	top	5.8	Si2 lef.y 5.8, rule def_statement	parser only
+&DEFINES	top	5.8	LEF/DEF 5.8 p529, Message Facility	not in the 6.0 reference
 ARRAY	top	5.8	Si2 lef.y 5.8, rule start_array	parser only
 IRDROP	top	5.8	Si2 lef.y 5.8, rule end_irdrop, start_irdrop	parser only
 NOISETABLE	top	5.8	Si2 lef.y 5.8, rule end_noisetable, noisetable	parser only
@@ -52,74 +52,74 @@ INOUTPINANTENNASIZE	top	5.8	Si2 lef.y 5.8, rule inout_antenna	parser only
 ANTENNAINPUTGATEAREA	top	5.8	Si2 lef.y 5.8, rule antenna_input	parser only
 ANTENNAINOUTDIFFAREA	top	5.8	Si2 lef.y 5.8, rule antenna_inout	parser only
 ANTENNAOUTPUTDIFFAREA	top	5.8	Si2 lef.y 5.8, rule antenna_output	parser only
-FIXEDMASK	top	5.8	LEF/DEF 5.8 p16, FIXEDMASK	
-TIME	UNITS	5.7	LEF/DEF 5.7 p211, Units	
-CAPACITANCE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
-RESISTANCE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
-POWER	UNITS	5.7	LEF/DEF 5.7 p211, Units	
-CURRENT	UNITS	5.7	LEF/DEF 5.7 p211, Units	
-VOLTAGE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
-DATABASE	UNITS	5.7	LEF/DEF 5.7 p211, Units	
-FREQUENCY	UNITS	5.7	LEF/DEF 5.7 p211, Units	
-CLASS	SITE	5.7	LEF/DEF 5.7 p209, Site	
-SYMMETRY	SITE	5.7	LEF/DEF 5.7 p209, Site	
-ROWPATTERN	SITE	5.7	LEF/DEF 5.7 p209, Site	
-SIZE	SITE	5.7	LEF/DEF 5.7 p209, Site	
-PROPERTY	SITE	6.0	LEF/DEF 6.0 p81, Site	
-PROPERTY	LAYER	5.7	LEF/DEF 5.7 p17, Property Definitions / owning object	
-TYPE	LAYER	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-SPACING	LAYER	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-SPACINGTABLE	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-ARRAYSPACING	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-WIDTH	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-ENCLOSURE	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-PREFERENCLOSURE	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-RESISTANCE	LAYER	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-ACCURRENTDENSITY	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-DCCURRENTDENSITY	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNAMODEL	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNAAREARATIO	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNADIFFAREARATIO	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNACUMAREARATIO	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNACUMDIFFAREARATIO	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNAAREAFACTOR	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNACUMROUTINGPLUSCUT	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNAGATEPLUSDIFF	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNAAREAMINUSDIFF	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-ANTENNAAREADIFFREDUCEPWL	LAYER	5.7	LEF/DEF 5.7 p18, Layer (Cut)	
-DIRECTION	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-PITCH	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-DIAGPITCH	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-DIAGWIDTH	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-DIAGSPACING	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-DIAGMINEDGELENGTH	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-OFFSET	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-AREA	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-MINSIZE	LAYER	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-WIREEXTENSION	LAYER	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-MINIMUMCUT	LAYER	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-MAXWIDTH	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-MINWIDTH	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-MINSTEP	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-MINENCLOSEDAREA	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-PROTRUSIONWIDTH	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-CAPACITANCE	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-HEIGHT	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-THICKNESS	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-SHRINKAGE	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-CAPMULTIPLIER	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-EDGECAPACITANCE	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-MINIMUMDENSITY	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-MAXIMUMDENSITY	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-DENSITYCHECKWINDOW	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-DENSITYCHECKSTEP	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-FILLACTIVESPACING	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-ANTENNASIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-ANTENNADIFFSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-ANTENNACUMSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-ANTENNACUMDIFFSIDEAREARATIO	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-ANTENNASIDEAREAFACTOR	LAYER	5.7	LEF/DEF 5.7 p81, Layer (Routing)	
-TABLEENTRIES	LAYER	5.8	LEF/DEF 5.8 p100, Layer (Cut)	
+FIXEDMASK	top	6.0	LEF/DEF 6.0 p14, FIXEDMASK; LEF/DEF 5.8 What's New p9, Fixed Masks for Layers and Macros	new in 5.8
+TIME	UNITS	6.0	LEF/DEF 6.0 p84, Units	
+CAPACITANCE	UNITS	6.0	LEF/DEF 6.0 p84, Units	
+RESISTANCE	UNITS	6.0	LEF/DEF 6.0 p84, Units	
+POWER	UNITS	6.0	LEF/DEF 6.0 p84, Units	
+CURRENT	UNITS	6.0	LEF/DEF 6.0 p84, Units	
+VOLTAGE	UNITS	6.0	LEF/DEF 6.0 p84, Units	
+DATABASE	UNITS	6.0	LEF/DEF 6.0 p84, Units	
+FREQUENCY	UNITS	6.0	LEF/DEF 6.0 p84, Units	
+CLASS	SITE	6.0	LEF/DEF 6.0 p81, Site	
+SYMMETRY	SITE	6.0	LEF/DEF 6.0 p81, Site	
+ROWPATTERN	SITE	6.0	LEF/DEF 6.0 p81, Site	
+SIZE	SITE	6.0	LEF/DEF 6.0 p81, Site	
+PROPERTY	SITE	6.0	LEF/DEF 6.0 p81, Site; LEF/DEF 6.0 What's New p11, New PROPERTY Statement in SITE	new in 6.0
+PROPERTY	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+TYPE	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+SPACING	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+SPACINGTABLE	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ARRAYSPACING	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+WIDTH	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ENCLOSURE	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+PREFERENCLOSURE	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+RESISTANCE	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ACCURRENTDENSITY	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+DCCURRENTDENSITY	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ANTENNAMODEL	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ANTENNAAREARATIO	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ANTENNADIFFAREARATIO	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ANTENNACUMAREARATIO	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ANTENNACUMDIFFAREARATIO	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ANTENNAAREAFACTOR	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ANTENNACUMROUTINGPLUSCUT	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ANTENNAGATEPLUSDIFF	LAYER	6.0	LEF/DEF 6.0 p109, Layer (Cut)	
+ANTENNAAREAMINUSDIFF	LAYER	6.0	LEF/DEF 6.0 p109, Layer (Cut)	
+ANTENNAAREADIFFREDUCEPWL	LAYER	6.0	LEF/DEF 6.0 p109, Layer (Cut)	
+DIRECTION	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+PITCH	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+DIAGPITCH	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+DIAGWIDTH	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+DIAGSPACING	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+DIAGMINEDGELENGTH	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+OFFSET	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+AREA	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+MINSIZE	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+WIREEXTENSION	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+MINIMUMCUT	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+MAXWIDTH	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+MINWIDTH	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+MINSTEP	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+MINENCLOSEDAREA	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+PROTRUSIONWIDTH	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+CAPACITANCE	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+HEIGHT	LAYER	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+THICKNESS	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+SHRINKAGE	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+CAPMULTIPLIER	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+EDGECAPACITANCE	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+MINIMUMDENSITY	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+MAXIMUMDENSITY	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+DENSITYCHECKWINDOW	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+DENSITYCHECKSTEP	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+FILLACTIVESPACING	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+ANTENNASIDEAREARATIO	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+ANTENNADIFFSIDEAREARATIO	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+ANTENNACUMSIDEAREARATIO	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+ANTENNACUMDIFFSIDEAREARATIO	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+ANTENNASIDEAREAFACTOR	LAYER	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
+TABLEENTRIES	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
 MAXADJACENTSLOTSPACING	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
 MAXCOAXIALSLOTSPACING	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
 MAXEDGESLOTSPACING	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
@@ -128,87 +128,90 @@ SLOTWIDTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
 SLOTWIREWIDTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
 SLOTWIRELENGTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
 SPLITWIREWIDTH	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
-MASK	LAYER	5.8	LEF/DEF 5.8 p100, Layer (Cut)	
-MANUFACTURINGGRID	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+MASK	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut); LEF/DEF 5.8 What's New p9, LEF Layers Support Masks	new in 5.8
+MANUFACTURINGGRID	LAYER	6.0	LEF/DEF 6.0 p108, Layer (Cut); LEF/DEF 6.0 What's New p9, MANUFACTURINGGRID Added to All Layer Types	new in 6.0
 ANTENNALENGTHFACTOR	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
 CURRENTDEN	LAYER	5.8	Si2 lef.y 5.8, rule layer_option	parser only
-CENTERTOCENTER	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-SAMENET	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-LAYER	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-STACK	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-ADJACENTCUTS	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-EXCEPTSAMEPGNET	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-PARALLELOVERLAP	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-AREA	LAYER SPACING	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-RANGE	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-USELENGTHTHRESHOLD	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-INFLUENCE	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-LENGTHTHRESHOLD	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-ENDOFLINE	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-WITHIN	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-PARALLELEDGE	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-TWOEDGES	LAYER SPACING	5.7	LEF/DEF 5.7 p79, Layer (Routing)	
-PGONLY	LAYER SPACING	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-NOTCHLENGTH	LAYER SPACING	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-ENDOFNOTCHWIDTH	LAYER SPACING	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-NOTCHSPACING	LAYER SPACING	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-PARALLELRUNLENGTH	LAYER SPACINGTABLE	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-INFLUENCE	LAYER SPACINGTABLE	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-TWOWIDTHS	LAYER SPACINGTABLE	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-PRL	LAYER SPACINGTABLE	5.7	LEF/DEF 5.7 p80, Layer (Routing)	
-LONGARRAY	LAYER ARRAYSPACING	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-WIDTH	LAYER ARRAYSPACING	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-CUTSPACING	LAYER ARRAYSPACING	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-ARRAYCUTS	LAYER ARRAYSPACING	5.7	LEF/DEF 5.7 p17, Layer (Cut)	
-PROPERTY	VIA	5.7	LEF/DEF 5.7 p215, Property Definitions / owning object	
-DEFAULT	VIA	5.7	LEF/DEF 5.7 p215, Via	
-VIARULE	VIA	5.7	LEF/DEF 5.7 p215, Via	
-CUTSIZE	VIA	5.7	LEF/DEF 5.7 p215, Via	
-LAYERS	VIA	5.7	LEF/DEF 5.7 p215, Via	
-CUTSPACING	VIA	5.7	LEF/DEF 5.7 p215, Via	
-ENCLOSURE	VIA	5.7	LEF/DEF 5.7 p215, Via	
-ROWCOL	VIA	5.7	LEF/DEF 5.7 p215, Via	
-ORIGIN	VIA	5.7	LEF/DEF 5.7 p215, Via	
-OFFSET	VIA	5.7	LEF/DEF 5.7 p215, Via	
-PATTERN	VIA	5.7	LEF/DEF 5.7 p215, Via	
-RESISTANCE	VIA	5.7	LEF/DEF 5.7 p215, Via	
-LAYER	VIA	5.7	LEF/DEF 5.7 p215, Via	
-RECT	VIA	5.7	LEF/DEF 5.7 p215, Via	
-POLYGON	VIA	5.7	LEF/DEF 5.7 p215, Via	
-PROPERTY	VIARULE	5.7	LEF/DEF 5.7 p220, Property Definitions / owning object	
-LAYER	VIARULE	5.7	LEF/DEF 5.7 p220, Via Rule	
-VIA	VIARULE	5.7	LEF/DEF 5.7 p220, Via Rule	
-DIRECTION	VIARULE LAYER	5.7	LEF/DEF 5.7 p220, Via Rule	
-WIDTH	VIARULE LAYER	5.7	LEF/DEF 5.7 p220, Via Rule	
-DEFAULT	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
-LAYER	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
-ENCLOSURE	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
-WIDTH	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
-RECT	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
-SPACING	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
-RESISTANCE	VIARULE GENERATE	5.7	LEF/DEF 5.7 p221, Via Rule Generate	
-PROPERTY	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Property Definitions / owning object	
-HARDSPACING	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-LAYER	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-VIA	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-USEVIA	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-USEVIARULE	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-MINCUTS	NONDEFAULTRULE	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-WIDTH	NONDEFAULTRULE LAYER	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-DIAGWIDTH	NONDEFAULTRULE LAYER	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-SPACING	NONDEFAULTRULE LAYER	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-WIREEXTENSION	NONDEFAULTRULE LAYER	5.7	LEF/DEF 5.7 p203, Nondefault Rule	
-PROPERTY	MACRO	5.7	LEF/DEF 5.7 p172, Property Definitions / owning object	
-CLASS	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-FOREIGN	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-ORIGIN	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-EEQ	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-SIZE	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-SYMMETRY	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-SITE	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-PIN	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-OBS	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
-DENSITY	MACRO	5.7	LEF/DEF 5.7 p172, Macro	
+CENTERTOCENTER	LAYER SPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+SAMENET	LAYER SPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+LAYER	LAYER SPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+STACK	LAYER SPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ADJACENTCUTS	LAYER SPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+EXCEPTSAMEPGNET	LAYER SPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+PARALLELOVERLAP	LAYER SPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+AREA	LAYER SPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+RANGE	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+USELENGTHTHRESHOLD	LAYER SPACING	5.8	LEF/DEF 5.8 p318, Layer (Routing)	not in the 6.0 reference
+INFLUENCE	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+LENGTHTHRESHOLD	LAYER SPACING	5.8	LEF/DEF 5.8 p318, Layer (Routing)	not in the 6.0 reference
+ENDOFLINE	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+WITHIN	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+PARALLELEDGE	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+TWOEDGES	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+PGONLY	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+NOTCHLENGTH	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+ENDOFNOTCHWIDTH	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+NOTCHSPACING	LAYER SPACING	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+PARALLELRUNLENGTH	LAYER SPACINGTABLE	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+INFLUENCE	LAYER SPACINGTABLE	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+TWOWIDTHS	LAYER SPACINGTABLE	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+PRL	LAYER SPACINGTABLE	6.0	LEF/DEF 6.0 p332, Layer (Routing)	
+ORTHOGONAL	LAYER SPACINGTABLE	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+LONGARRAY	LAYER ARRAYSPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+WIDTH	LAYER ARRAYSPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+CUTSPACING	LAYER ARRAYSPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+ARRAYCUTS	LAYER ARRAYSPACING	6.0	LEF/DEF 6.0 p108, Layer (Cut)	
+PROPERTY	VIA	6.0	LEF/DEF 6.0 p88, Via	
+DEFAULT	VIA	6.0	LEF/DEF 6.0 p88, Via	
+VIARULE	VIA	6.0	LEF/DEF 6.0 p88, Via	
+CUTSIZE	VIA	6.0	LEF/DEF 6.0 p88, Via	
+LAYERS	VIA	6.0	LEF/DEF 6.0 p88, Via	
+CUTSPACING	VIA	6.0	LEF/DEF 6.0 p88, Via	
+ENCLOSURE	VIA	6.0	LEF/DEF 6.0 p88, Via	
+ROWCOL	VIA	6.0	LEF/DEF 6.0 p88, Via	
+ORIGIN	VIA	6.0	LEF/DEF 6.0 p88, Via	
+OFFSET	VIA	6.0	LEF/DEF 6.0 p88, Via	
+PATTERN	VIA	6.0	LEF/DEF 6.0 p88, Via	
+RESISTANCE	VIA	6.0	LEF/DEF 6.0 p88, Via	
+LAYER	VIA	6.0	LEF/DEF 6.0 p88, Via	
+RECT	VIA	6.0	LEF/DEF 6.0 p88, Via	
+POLYGON	VIA	6.0	LEF/DEF 6.0 p88, Via	
+RECT MASK	VIA	6.0	LEF/DEF 6.0 p88, Via; LEF/DEF 5.8 What's New p10, LEF Via Adds Masks for Fixed Vias	new in 5.8
+POLYGON MASK	VIA	6.0	LEF/DEF 6.0 p88, Via; LEF/DEF 5.8 What's New p10, LEF Via Adds Masks for Fixed Vias	new in 5.8
+PROPERTY	VIARULE	6.0	LEF/DEF 6.0 p99, Via Rule	
+LAYER	VIARULE	6.0	LEF/DEF 6.0 p99, Via Rule	
+VIA	VIARULE	6.0	LEF/DEF 6.0 p99, Via Rule	
+DIRECTION	VIARULE LAYER	6.0	LEF/DEF 6.0 p99, Via Rule	
+WIDTH	VIARULE LAYER	6.0	LEF/DEF 6.0 p99, Via Rule	
+DEFAULT	VIARULE GENERATE	6.0	LEF/DEF 6.0 p101, Via Rule Generate	
+LAYER	VIARULE GENERATE	6.0	LEF/DEF 6.0 p101, Via Rule Generate	
+ENCLOSURE	VIARULE GENERATE	6.0	LEF/DEF 6.0 p101, Via Rule Generate	
+WIDTH	VIARULE GENERATE	6.0	LEF/DEF 6.0 p101, Via Rule Generate	
+RECT	VIARULE GENERATE	6.0	LEF/DEF 6.0 p101, Via Rule Generate	
+SPACING	VIARULE GENERATE	6.0	LEF/DEF 6.0 p101, Via Rule Generate	
+RESISTANCE	VIARULE GENERATE	6.0	LEF/DEF 6.0 p101, Via Rule Generate	
+PROPERTY	NONDEFAULTRULE	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+HARDSPACING	NONDEFAULTRULE	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+LAYER	NONDEFAULTRULE	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+VIA	NONDEFAULTRULE	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+USEVIA	NONDEFAULTRULE	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+USEVIARULE	NONDEFAULTRULE	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+MINCUTS	NONDEFAULTRULE	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+WIDTH	NONDEFAULTRULE LAYER	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+DIAGWIDTH	NONDEFAULTRULE LAYER	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+SPACING	NONDEFAULTRULE LAYER	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+WIREEXTENSION	NONDEFAULTRULE LAYER	6.0	LEF/DEF 6.0 p76, Nondefault Rule	
+PROPERTY	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+CLASS	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+FOREIGN	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+ORIGIN	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+EEQ	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+SIZE	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+SYMMETRY	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+SITE	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+PIN	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+OBS	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
+DENSITY	MACRO	6.0	LEF/DEF 6.0 p23, Macro	
 SOURCE	MACRO	5.8	Si2 lef.y 5.8, rule macro_source	parser only
 BUFFER	MACRO	5.8	Si2 lef.y 5.8, rule macro_option	parser only
 INVERTER	MACRO	5.8	Si2 lef.y 5.8, rule macro_option	parser only
@@ -216,30 +219,30 @@ FUNCTION	MACRO	5.8	Si2 lef.y 5.8, rule macro_option	parser only
 GENERATE	MACRO	5.8	Si2 lef.y 5.8, rule macro_generate, macro_source	parser only
 GENERATOR	MACRO	5.8	Si2 lef.y 5.8, rule macro_generator	parser only
 CLOCKTYPE	MACRO	5.8	Si2 lef.y 5.8, rule macro_clocktype	parser only
-FIXEDMASK	MACRO	5.8	LEF/DEF 5.8 p25, Macro	
-OBSSPACING	MACRO	6.0	LEF/DEF 6.0 p31, Macro	
+FIXEDMASK	MACRO	6.0	LEF/DEF 6.0 p23, Macro; LEF/DEF 5.8 What's New p9, Fixed Masks for Layers and Macros	new in 5.8
+OBSSPACING	MACRO	6.0	LEF/DEF 6.0 p23, Macro; LEF/DEF 6.0 What's New p10, New OBSSPACING Statement in MACRO	new in 6.0
 LEQ	MACRO	5.8	Si2 lef.y 5.8, rule macro_leq	parser only
 TIMING	MACRO	5.8	Si2 lef.y 5.8, rule end_timing, start_timing	parser only
 SITE pattern	MACRO	extra	the pattern clause of MACRO SITE, kept as its own row	
-PROPERTY	PIN	5.7	LEF/DEF 5.7 p193, Property Definitions / owning object	
-TAPERRULE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-DIRECTION	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-USE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-NETEXPR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	removed in 6.0
-SUPPLYSENSITIVITY	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-GROUNDSENSITIVITY	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-MUSTJOIN	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-SHAPE	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-PORT	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNAPARTIALMETALAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNAPARTIALMETALSIDEAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNAPARTIALCUTAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNADIFFAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNAMODEL	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNAGATEAREA	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNAMAXAREACAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNAMAXSIDEAREACAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-ANTENNAMAXCUTCAR	PIN	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
+PROPERTY	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+TAPERRULE	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+DIRECTION	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+USE	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+NETEXPR	PIN	5.8	LEF/DEF 5.8 p55, Macro; LEF/DEF 6.0 What's New p13, NETEXPR Removed from LEF MACRO PIN	removed in 6.0
+SUPPLYSENSITIVITY	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+GROUNDSENSITIVITY	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+MUSTJOIN	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+SHAPE	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+PORT	PIN	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+ANTENNAPARTIALMETALAREA	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+ANTENNAPARTIALMETALSIDEAREA	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+ANTENNAPARTIALCUTAREA	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+ANTENNADIFFAREA	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+ANTENNAMODEL	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+ANTENNAGATEAREA	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+ANTENNAMAXAREACAR	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+ANTENNAMAXSIDEAREACAR	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+ANTENNAMAXCUTCAR	PIN	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
 CURRENTSOURCE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
 IV_TABLES	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
 LEAKAGE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
@@ -267,75 +270,50 @@ LEQ	PIN	5.8	Si2 lef.y 5.8, rule macro_leq, macro_pin_option	parser only
 ANTENNASIZE	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
 ANTENNAMETALAREA	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
 ANTENNAMETALLENGTH	PIN	5.8	Si2 lef.y 5.8, rule macro_pin_option	parser only
-LAYER	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-WIDTH	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-PATH	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-PATH ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-RECT	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-RECT ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-POLYGON	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-POLYGON ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-VIA	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-VIA ITERATE	PORT	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-CLASS	PORT	5.7	LEF/DEF 5.7 p193, Macro Pin Statement	
-RECT MASK	PORT	5.8	LEF/DEF 5.8 p46, Layer Geometries	
-EXCEPTPGNET	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-SPACING	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-DESIGNRULEWIDTH	PORT LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-PROPERTY	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
-MASK	PORT LAYER	5.8	LEF/DEF 5.8 p46, Layer Geometries	
-LAYER	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-WIDTH	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-PATH	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-PATH ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-RECT	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-RECT ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-POLYGON	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-POLYGON ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-VIA	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-VIA ITERATE	OBS	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-RECT MASK	OBS	5.8	LEF/DEF 5.8 p46, Layer Geometries	
-EXCEPTPGNET	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-SPACING	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-DESIGNRULEWIDTH	OBS LAYER	5.7	LEF/DEF 5.7 p187, Layer Geometries	
-PROPERTY	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
-REAL	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
-ABSTRACT	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
-NOROUTE	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
-MASK	OBS LAYER	5.8	LEF/DEF 5.8 p46, Layer Geometries	
-LAYER	MACRO DENSITY	5.7	LEF/DEF 5.7 p178, Macro	
-RECT	MACRO DENSITY	5.7	LEF/DEF 5.7 p178, Macro	
-LEF58_TYPE	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	
-LEF58_BACKSIDE	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	not in the 5.8 text
-LEF58_CUTCLASS	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	not in the 5.8 text
-LEF58_SPACING	PROPERTY	5.7	LEF/DEF 5.7 p16, Layer (Cut)	not in the 5.8 text
-LEF58_SPACINGTABLE	PROPERTY	5.7	LEF/DEF 5.7 p17, Layer (Cut)	not in the 5.8 text
-LEF58_ARRAYSPACING	PROPERTY	5.7	LEF/DEF 5.7 p17, Layer (Cut)	not in the 5.8 text
-LEF58_ENCLOSURE	PROPERTY	5.7	LEF/DEF 5.7 p17, Layer (Cut)	not in the 5.8 text
-LEF58_ENCLOSUREEDGE	PROPERTY	5.7	LEF/DEF 5.7 p17, Layer (Cut)	not in the 5.8 text
-LEF58_WIDTH	PROPERTY	5.7	LEF/DEF 5.7 p76, Layer (Masterslice or Overlap)	
-LEF58_AREA	PROPERTY	5.7	LEF/DEF 5.7 p79, Layer (Routing)	not in the 5.8 text
-LEF58_FILLTOFILLSPACING	PROPERTY	5.7	LEF/DEF 5.7 p80, Layer (Routing)	not in the 5.8 text
-LEF58_OPPOSITEEOLSPACING	PROPERTY	5.7	LEF/DEF 5.7 p80, Layer (Routing)	not in the 5.8 text
-LEF58_MINIMUMCUT	PROPERTY	5.7	LEF/DEF 5.7 p81, Layer (Routing)	not in the 5.8 text
-LEF58_MINSTEP	PROPERTY	5.7	LEF/DEF 5.7 p81, Layer (Routing)	not in the 5.8 text
-LEF58_EOLEXTENSIONSPACING	PROPERTY	5.7	LEF/DEF 5.7 p81, Layer (Routing)	not in the 5.8 text
-LEF58_MAXFLOATINGAREA	PROPERTY	5.7	LEF/DEF 5.7 p148, Layer (Routing)	not in the 5.8 text
-LEF58_MAXVIASTACK	PROPERTY	5.7	LEF/DEF 5.7 p154, Layer (Routing)	not in the 5.8 text
+LAYER	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+WIDTH	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+PATH	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+PATH ITERATE	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+RECT	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+RECT ITERATE	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+POLYGON	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+POLYGON ITERATE	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+VIA	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+VIA ITERATE	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+CLASS	PORT	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	
+RECT MASK	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
+POLYGON MASK	PORT	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
+EXCEPTPGNET	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+SPACING	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+DESIGNRULEWIDTH	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+PROPERTY	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	new in 6.0
+MASK	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	context not in reference: MASK is a clause of the shapes; new in 5.8
+LAYER	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+WIDTH	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+PATH	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+PATH ITERATE	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+RECT	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+RECT ITERATE	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+POLYGON	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+POLYGON ITERATE	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+VIA	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+VIA ITERATE	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+RECT MASK	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
+POLYGON MASK	OBS	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
+EXCEPTPGNET	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+SPACING	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+DESIGNRULEWIDTH	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries	
+PROPERTY	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	new in 6.0
+REAL	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
+ABSTRACT	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
+NOROUTE	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
+MASK	OBS LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	context not in reference: MASK is a clause of the shapes; new in 5.8
+LAYER	MACRO DENSITY	6.0	LEF/DEF 6.0 p23, Macro	
+RECT	MACRO DENSITY	6.0	LEF/DEF 6.0 p26, Macro	
 LEF_CDN_*	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	
-LEF58_CELLEDGESPACINGTABLE	PROPERTY	5.8	LEF/DEF 5.8 p18, Library	
-LEF58_LAYERMASKSHIFT	PROPERTY	5.8	LEF/DEF 5.8 p18, Library	
-LEF58_OALAYERMAP	PROPERTY	5.8	LEF/DEF 5.8 p18, Library	
-LEF58_EDGETYPE	PROPERTY	5.8	LEF/DEF 5.8 p37, Macro	
-LEF58_MUSTJOINALLPORTS	PROPERTY	5.8	LEF/DEF 5.8 p56, Macro	
-LEF58_VIAINPINONLY	PROPERTY	5.8	LEF/DEF 5.8 p56, Macro	
-LEF58_TRIMMEDMETAL	PROPERTY	5.8	LEF/DEF 5.8 p312, Layer (Masterslice or Overlap)	
-LEF58_SPANLENGTHTABLE	PROPERTY	5.8	LEF/DEF 5.8 p319, Layer (Routing)	
-LEF58_WIDTHTABLE	PROPERTY	5.8	LEF/DEF 5.8 p320, Layer (Routing)	
-LEF58_RECTONLY	PROPERTY	5.8	LEF/DEF 5.8 p373, Layer (Routing)	
-ENDEXT	BEGINEXT	5.7	LEF/DEF 5.7 p15, Extensions	
-DO	OBS ITERATE	5.7	LEF/DEF 5.7 p188, Layer Geometries	
-DO	PORT ITERATE	5.7	LEF/DEF 5.7 p188, Layer Geometries	
+ENDEXT	BEGINEXT	6.0	LEF/DEF 6.0 p14, Extensions	
+DO	OBS ITERATE	6.0	LEF/DEF 6.0 p50, Macro Port or Obs Layer Geometries	
+DO	PORT ITERATE	6.0	LEF/DEF 6.0 p50, Macro Port or Obs Layer Geometries	
 CANPLACE	ARRAY	5.8	Si2 lef.y 5.8, rule array_rule, floorplan_element	parser only
 CANNOTOCCUPY	ARRAY	5.8	Si2 lef.y 5.8, rule array_rule, floorplan_element	parser only
 TRACKS	ARRAY	5.8	Si2 lef.y 5.8, rule array_rule	parser only
@@ -382,8 +360,30 @@ LEF_CDN_WIDTHTABLE	PROPERTY	6.0	LEF/DEF 6.0 p334, Layer (Routing)	renamed from L
 LEF_CDN_RECTONLY	PROPERTY	6.0	LEF/DEF 6.0 p386, Layer (Routing)	renamed from LEF58_RECTONLY in 6.0
 LEF_CDN_TYPE	PROPERTY	6.0	LEF/DEF 6.0 p109, Layer (Cut)	renamed from LEF58_TYPE in 6.0
 LEF_CDN_WIDTH	PROPERTY	6.0	LEF/DEF 6.0 p314, Layer (Implant)	renamed from LEF58_WIDTH in 6.0
-LEF_CDN_CLASS	PROPERTY	6.0	LEF/DEF 6.0 p36, Macro	new in 6.0
-LEF_CDN_REQ	PROPERTY	6.0	LEF/DEF 6.0 p23, Macro	new in 6.0
-LEF58_SHORTEDPINGROUP	PROPERTY	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	new in 6.0, keeps the LEF58 prefix
-LEF58_OBSSPACING	PROPERTY	6.0	LEF/DEF 6.0 What's New p13, LEF58_OBSSPACING Property Removed; replaced by MACRO OBSSPACING (LEF/DEF 6.0 p31, Macro)	removed in 6.0
-LEF58_MANUFACTURINGGRID	PROPERTY	6.0	LEF/DEF 6.0 What's New p13, LEF58_MANUFACTURINGGRID Property Removed; replaced by LAYER MANUFACTURINGGRID (LEF/DEF 6.0 p108, Layer (Cut))	removed in 6.0
+LEF_CDN_CLASS	PROPERTY	6.0	LEF/DEF 6.0 p36, Macro	
+LEF_CDN_REQ	PROPERTY	6.0	LEF/DEF 6.0 p23, Macro	
+LEF58_SHORTEDPINGROUP	PROPERTY	6.0	LEF/DEF 6.0 p64, Macro Pin Statement	keeps the LEF58_ prefix in 6.0
+LEF58_OBSSPACING	PROPERTY	5.8	LEF/DEF 6.0 What's New p13, LEF58_OBSSPACING Property Removed	removed in 6.0, replaced by MACRO OBSSPACING
+LEF58_MANUFACTURINGGRID	PROPERTY	5.8	LEF/DEF 6.0 What's New p13, LEF58_MANUFACTURINGGRID Property Removed	removed in 6.0, replaced by LAYER MANUFACTURINGGRID
+REAL	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
+ABSTRACT	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
+NOROUTE	PORT LAYER	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p11, New Keywords in Layer Geometries in MACRO for OBS Shapes	new in 6.0
+MASK	PORT VIA	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
+PROPERTY	PORT VIA	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	new in 6.0
+MASK	OBS VIA	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks	new in 5.8
+PROPERTY	OBS VIA	6.0	LEF/DEF 6.0 p49, Macro Port or Obs Layer Geometries; LEF/DEF 6.0 What's New p10, New PROPERTY Statement in Layer Geometries in MACRO	new in 6.0
+LIBRARY	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions	
+LAYER	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions	
+VIA	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p81, Property Definitions	
+VIARULE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p81, Property Definitions	
+NONDEFAULTRULE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions	
+MACRO	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions	
+PIN	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions	
+INTEGER	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p81, Property Definitions	
+REAL	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p81, Property Definitions	
+STRING	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p81, Property Definitions	
+RANGE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions	
+PORTOBS	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions; LEF/DEF 6.0 What's New p9, New objectTypes in PROPERTYDEFINITIONS	new in 6.0
+SITE	PROPERTYDEFINITIONS	6.0	LEF/DEF 6.0 p80, Property Definitions; LEF/DEF 6.0 What's New p9, New objectTypes in PROPERTYDEFINITIONS	new in 6.0
+LEF58_*	PROPERTY	6.0	LEF/DEF 6.0 p16, Library; LEF/DEF 6.0 What's New p9, Property Name Prefixes Changed to LEF_CDN_xxx	the 5.8 prefix of the LEF_CDN_ properties
+sc_abstract	PROPERTY	extra	the MACRO property that marks an abstract, estimated view (design page sram-abstract-views); custom property names are free text in the reference, this one the reader gives a meaning	

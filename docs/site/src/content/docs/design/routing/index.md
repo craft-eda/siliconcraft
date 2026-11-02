@@ -1,0 +1,137 @@
+---
+title: Routing
+description: Global routing, pin access, detailed routing, repair and how they are verified.
+---
+
+This group covers the routing design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other strategies possible. Nothing of the routing engine is built yet. The pages state the design the code follows; the [capability matrix](/overview/capabilities/) holds the status of each part.
+
+Routing turns a legal placement into wires and vias. It has two jobs. As an estimator it gives placement and timing a congestion map and per-net layer lengths in seconds. As a router it produces routed, rule-clean wiring that an external checker accepts.
+
+## Stages
+
+| Stage | Delivers |
+|---|---|
+| Data | Vias, via rules and routing rules in the library; via tables, segment extensions and the GCell grid table in the database; DEF wiring and guide readers and writers; tracks from `floorplan.init`; the power grid commands |
+| Estimate | The GCell grid with its capacity model, Steiner topology and 3D pattern routing; `route.estimate`; the congestion map and per-net layer lengths |
+| Global | Maze rip-up and reroute under negotiated congestion, batch-parallel, best-state restore, guides; `route.global` |
+| Pin access | Access points per unique instance and pattern selection per cell cluster; `route.pin_access` |
+| Detailed | Track assignment, windowed detailed routing, the rule checker; `route.detailed`, `route.check` |
+| Repair | Antenna check and repair, ECO routing of changed nets, redundant vias |
+
+```mermaid
+flowchart TD
+  lib["Library: vias and rules"] --> data["Route data in the database"]
+  def["DEF wiring, guides"] --> data
+  data --> est["Estimate: topology, pattern routing"]
+  est -->|"congestion map"| plc["Placement"]
+  est -->|"layer lengths"| tim["Timing"]
+  est --> glb["Global routing: rip-up and reroute"]
+  glb -->|"groute extension"| gs["Guide source"]
+  pa["Pin access"] --> dr
+  gs --> dr["Track assignment and detailed routing"]
+  drc["sc-drc: checks and rule queries"] --> dr
+  dr -->|"segments and vias"| rep["Repair: antenna, ECO, redundant vias"]
+  rep --> ver["External verdicts"]
+```
+
+Placement and timing read the estimate; the detailed router reads the global route through its guides.
+
+## Crates
+
+| Crate | Layer | Holds |
+|---|---|---|
+| `sc-steiner` | L2 | The FLUTE port, Prim-Dijkstra trees and the Steiner oracle, shared by timing and routing |
+| `sc-drc` | L3 | The design-rule checks and the rule queries; usable without the router |
+| `sc-route` | L3 | The GCell grid, global routing, pin access, track assignment, detailed routing, repair; depends on `sc-drc` and `sc-steiner`, not on `sc-timing` |
+
+`sc-route` reaches the timer through a criticality provider trait that `sc-app` implements, the same way placement does.
+
+## Commands and facts
+
+| Command | Kind | Requires | Provides | Invalidates |
+|---|---|---|---|---|
+| `floorplan.tracks` | mutation | library, floorplan | tracks in the track table | global_routed, routed |
+| `route.estimate` | query, cancellable | library, netlist, floorplan, placed | | |
+| `route.global` | mutation, cancellable | library, netlist, floorplan, legal | global_routed | routed, parasitics |
+| `route.pin_access` | query, cancellable | library, netlist, floorplan, legal | | |
+| `route.detailed` | mutation, cancellable | as `route.global`, plus global_routed | routed | parasitics |
+| `route.check` | query, cancellable | library, netlist, floorplan | | |
+| `route.antenna` | mutation | routed | | parasitics |
+| `route.diodes` | mutation | routed, legal | | routed, parasitics |
+| `route.eco` | mutation | global_routed | routed | parasitics |
+| `io.write_guides` | query | global_routed | | |
+
+The power grid is a floorplan step; its commands are on the [power grid](/design/floorplan/power-grid/) page of the Floorplan group. The routers treat its special wiring as fixed obstacles.
+
+- The facts `GlobalRouted` and `Routed` are new. Every command that moves or resizes a cell, or changes a net, invalidates both.
+- `route.detailed` without `global_routed` is a contract error. There is no implicit global route.
+- A routing layer in range with no tracks is a coded error at the start of the route commands, naming the layer. Zero capacity would otherwise route nothing there without a word.
+- `route.global` and `route.detailed` accept a net subset, `nets`. With `nets=clock` they route the clock nets of the `ctree` extension first, with their routing rules, between CTS refinement and data optimisation; a later call without `nets` routes the rest around them. A subset call does not provide `global_routed` or `routed`. See [clock-first routing](/design/routing/global-routing/#clock-first-routing).
+- `route.estimate` is a query. It returns the congestion map and metrics and changes nothing. A mutation commits once, so undo restores the old chunks; engines never commit per iteration.
+- `route.diodes` adds instances and connections and legalises them, so the equivalence and LVS gates run after it. It leaves the affected nets to `route.eco`.
+
+## Pages, in reading order
+
+1. [Global routing](/design/routing/global-routing/): the grid, capacity, pattern routing, the maze, determinism, estimate mode, guides and clock-first routing.
+2. [Detailed routing](/design/routing/detailed-routing/): pin access, track assignment, windows, the rule checker and repair.
+3. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
+4. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
+
+## Data model
+
+The library gains via definitions, via rules and per-layer routing rules from the technology LEF [@lefdef58; @lefdef60]. Each rule is classified in the construct table; a rule the router does not honour is a warning at the start of a route command that names the rule and the layer.
+
+| Table | Content |
+|---|---|
+| Segment table (extended) | net, layer, end points, width, plus end extensions, a kind (regular or special), a status (routed, fixed, cover) and the DEF special shape |
+| Via definition table | design-level vias: DEF `VIAS` and vias generated from via rules; library vias are referenced, not copied |
+| Via table | one row per via instance: net, via reference, point, kind, status |
+| GCell grid table | the DEF `GCELLGRID`, read and written |
+
+The new tables follow the rules of the existing ones: IDs in creation order, tombstones, content equality over every column, compaction that remaps them, and loaders that never allocate by a count read from a file. The per-layer segment arrays stay derived.
+
+**Decision: connectivity is derived, not stored.** Segments and vias are a set of shapes per net. Opens, shorts and extraction derive connectivity with a union-find over shapes that touch on a layer or through a via. Evidence: storing a tree needs a writer discipline for every edit; deriving it is one pass over a net's shapes. Revisit when: a consumer needs connectivity faster than one pass per net.
+
+**Decision: the new tables stay in checkpoint schema version 1.** The format is unstable, so new sections change the golden bytes and do not bump the version. Revisit when: the format is declared stable.
+
+DEF wiring is read and written from these tables: `ROUTED`, `FIXED`, `COVER`, `NOSHIELD`, points with `*`, `EXT`, vias with orientation, `SHAPE`, the `VIAS` section and `GCELLGRID`. Non-Manhattan `STYLE` and `MASK` are errors. The round trip is exact for routed designs: read, write, read gives an equal design. The ISPD 2018 guide format is read and written, and the ISPD 2008 global routing input and output formats are read and written [@ispd18dr; @ispd08gr]. Each is a format reader with a construct table; contest files are inputs and outputs only, never authoritative.
+
+## Decisions
+
+Every decision below has its evidence and its revisit condition on the page named in the last column, or here.
+
+| Decision | Evidence | Revisit when | Page |
+|---|---|---|---|
+| The estimate ships before the full global router | It gives placement and the optimisation loop a congestion map early and builds the grid, capacity model and topology that the router needs | The estimate and the router cannot share the grid | [Global routing](/design/routing/global-routing/) |
+| Global routing is 3D with layer assignment by dynamic programming | CUGR [@cugr20]: layer choice drives RC, and detailed-routability-aware 3D routing gave the best guides on ISPD 2018 and 2019 | The 2D plus layer assignment comparison wins on the pinned designs | [Global routing](/design/routing/global-routing/) |
+| The global route is stored as a checkpointed extension | Resume and the GUI need it; its size is bounded (about 128 bytes per net) | Recomputing costs less than storing at scale | [Global routing](/design/routing/global-routing/) |
+| Steiner code moves to `sc-steiner` | Routing must not depend on the timer; placement may need the trees | A second crate edge costs less than the move | This page |
+| Via, via definition and GCell grid tables live in the database, within schema version 1 | The route data must round-trip through DEF and checkpoints | The format is declared stable | This page |
+| The rule checker is its own crate, `sc-drc` | Used by `route.check`, extraction tests and ECO without the router | The two never diverge in use | [Detailed routing](/design/routing/detailed-routing/) |
+| ISPD 2018 and 2019 violation counts are not compared with published counts | The contests counted violations with a tool we cannot run; we gate on zero violations from our external checker and compare wirelength and vias only | A published count from the external checker appears | [Verification](/design/routing/verification/) |
+| Benchmarks: ISPD 2007 and 2008 global, ISPD 2018 and 2019 detailed, ISPD 2024 for scale, sky130 designs for a real PDK | Each set has published tables to pin or an external verdict | A set becomes unavailable | [Verification](/design/routing/verification/) |
+| The GCell size comes from the DEF grid, else is measured | No published default exists for our sky130 floorplans | The measurement on the pinned sky130 design | [Global routing](/design/routing/global-routing/) |
+| The power grid is a minimal generator with plan and execution apart | Rings, macros and IR-driven grids become new data, not new commands | A flow needs a pattern the executor cannot express | [Power grid](/design/floorplan/power-grid/) |
+| sky130 routes `met1` to `met5`; `li1` serves pin access | The cell pins sit on `li1`; `li1` routing stays a knob | Measurement shows gain from `li1` routing | [Detailed routing](/design/routing/detailed-routing/) |
+| Clock nets route first, by a net subset on `route.global` and `route.detailed` | Clock skew depends on the wires clock nets get; routing them first with their rules keeps the routed tree close to the planned one, with no new command | Post-route skew shows no gain from clock-first routing | [Global routing](/design/routing/global-routing/) |
+| The optimisation loop calls the router through an engine API and a trait | No command per loop iteration | The loop needs a different cut | [Global routing](/design/routing/global-routing/) |
+| GPU kernels wait until the CPU gates pass; the kernel trait exists from the first stage | The CPU result is the reference; integer costs make a GPU backend bit-identical | The CPU gates pass | [Global routing](/design/routing/global-routing/) |
+| Time and memory figures are targets, not gates | They are sizes and estimates, not measurements of our code | A budget gate sets numbers from measurements | [Verification](/design/routing/verification/) |
+| Verdicts come from external tools run by `cargo xtask` | Independent code from ours: the OpenROAD checkers, Magic and Netgen | A packaging problem blocks a tool | [Verification](/design/routing/verification/) |
+| Parts with no published source use simple engineering choices with measured defaults | The method is published where a source exists; the rest (stuck-violation escalation, hotspot windows, best-state restore) carry no numbers from unpublished sources | A published method appears | [Detailed routing](/design/routing/detailed-routing/) |
+| The global routing verdict uses the contest definitions in an `xtask` evaluator when no archived script is found | The contest page is offline and the script was not found; the definitions are published [@ispd08gr] | An archived script turns up | [Verification](/design/routing/verification/) |
+
+## Memory budgets
+
+Two reference designs give the sizes. Design S is a large sky130 design: 5 million instances and nets, 18 million pins, a core of about 7 mm by 7 mm, about 1.9 million GCells of 15 `met1` pitches, 6 layers and 11 million 3D edges. Design A is a large advanced design: 10 million nets, 10 layers, 4000 by 4000 GCells and 160 million 3D edges. The figures are sizes, not measurements of our code.
+
+| Data | Bound | S | A |
+|---|---|---|---|
+| GCell grid | at most 16 bytes per 3D edge | 0.2 GB | 2.6 GB |
+| Maze search arrays | per thread, capped at a node count times 12 bytes | 0.8 GB at 16 threads | same |
+| Global routes | at most 128 bytes per net on average | 0.7 GB | 1.4 GB |
+| Detailed routes in the database | about 40 bytes per segment, 20 per via | 2.8 GB | 5.6 GB |
+| Static shape index | about 50 bytes per rectangle | 2.5 GB | about 5 GB |
+| Derived arrays and union-find | 4 bytes per segment or via each, 8 per shape | 0.6 GB | 1.2 GB |
+
+Peak for `route.detailed` is the snapshot, the new route columns, the static shape index and one window per thread. The engine never builds a second full copy of the routes. That is about 7 GB beyond the netlist on design S and about 15 GB on design A; the figures assume a server.

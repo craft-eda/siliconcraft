@@ -22,19 +22,22 @@ struct FileTable {
     std::unordered_map<uint32_t, uint32_t> byBuffer;
 };
 
-// An error diagnostic that the worker raised before the emitter ran.
+// A diagnostic that the worker raised before the emitter ran: an error, or a note for an option
+// that changes what is read.
 struct WorkerDiag {
     std::string name;
     std::string msg;
+    const char* sev = "error";
     bool hasSpan = false;
     uint32_t file = 0, start = 0, end = 0;
 };
 
 // Writes the exchange for the compilation `compilation`. `errorLimit` is the limit that the
-// compilation was given; `extra` are the diagnostics of the worker. A slang diagnostic
+// compilation was given; `extra` are the diagnostics of the worker; `compatVcs` sets the
+// diagnostic severities of slang's `--compat=vcs`. A slang diagnostic
 // `CouldNotOpenIncludeFile` at a location of `suppressed` is left out.
 std::string emitExchange(slang::ast::Compilation& compilation, slang::SourceManager& sm,
-                         const FileTable& files, std::string_view version, uint32_t errorLimit,
+                         const FileTable& files, std::string_view version, uint32_t errorLimit, bool compatVcs,
                          const std::vector<WorkerDiag>& extra,
                          const std::vector<slang::SourceLocation>& suppressed);
 

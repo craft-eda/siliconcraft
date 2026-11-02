@@ -32,8 +32,9 @@ use crate::codes::{
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{ClockCx, Resolved, pin_recs, resolve};
+use crate::delay::gain::{gain_model, reference_buffer};
 use crate::delay::{ArcModel, DelayCalc, DelayMode, PackedLib, calc, out_of_range_note};
-use crate::graph::{ArcKind, Graph, NONE, Values};
+use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
 use crate::incr::{IncrStats, Pending};
 use crate::knobs::{TimingKnobs, WireKnobs};
 use crate::path::{Acc, TNS_SCALE};
@@ -45,15 +46,22 @@ use crate::prop::{ArcDelay, Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, PinKind, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
-use crate::wire::steiner::{Lut, SteinerKnobs};
 use crate::wire::unit_rc::UnitRc;
 use crate::wire::{FallbackLog, require_placed};
+use sc_steiner::Lut;
 
 /// Values by tag: `[el][rf]` for each tag that reaches a vertex.
 pub type PerTag = Vec<(TagId, Arr)>;
 
 /// The most endpoint names a note lists.
 pub(crate) const LISTED: usize = 10;
+
+/// What a spare slot of the graph is: nothing, held as an input pin of no cell.
+pub(crate) const SPARE_INFO: VInfo = VInfo {
+    kind: PinKind::CellIn,
+    cell: None,
+    pin: 0,
+};
 
 /// What the time borrowing iteration of latches does after a round.
 pub(crate) enum Step {
@@ -137,6 +145,12 @@ pub struct Timer {
     pub(crate) latch_cap: u32,
     /// The full updates run so far, so that an incremental update sees one run inside it.
     pub(crate) full_runs: u64,
+    /// The moves evaluated since the last sync, with their answers (`incr::cone`).
+    pub(crate) last_eval: BTreeMap<crate::incr::cone::Move, crate::incr::cone::Evaluated>,
+    /// How the evaluated moves compared with their commits.
+    pub(crate) cone_stats: crate::incr::cone::ConeStats,
+    /// The comparison of the one move a sync saw committed, made when the update ends.
+    pub(crate) cone_check: Option<crate::incr::cone::ConeCheck>,
 }
 
 pub(crate) fn invariant(msg: impl Into<String>) -> Diagnostic {
@@ -152,6 +166,44 @@ pub(crate) fn check_scenario(sc: Scenario) -> Result<(), Diagnostic> {
             sc.0
         )))
     }
+}
+
+/// The estimated masters (abstract cell views) the design instantiates, with the number of
+/// instances of each, sorted by name.
+#[must_use]
+pub fn estimated_instances(d: &sc_db::Design, libs: &LibSet) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for i in 0..d.insts.len() {
+        if !*d.insts.alive.get(i) {
+            continue;
+        }
+        if let sc_db::MasterRef::LibCell(c) = *d.insts.master.get(i) {
+            let m = libs.master(c);
+            if m.estimated {
+                match out.iter_mut().find(|e| e.0 == m.name) {
+                    Some(e) => e.1 += 1,
+                    None => out.push((m.name.clone(), 1)),
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `TIM0707` when the design has instances of estimated masters.
+fn estimated_note(d: &sc_db::Design, libs: &LibSet) -> Option<Diagnostic> {
+    let est = estimated_instances(d, libs);
+    let count: usize = est.iter().map(|e| e.1).sum();
+    (count > 0).then(|| {
+        Diagnostic::new(
+            crate::codes::ESTIMATED_TIMING,
+            format!(
+                "timing through estimated macro views: {count} instances of {}; their timing is a model estimate",
+                est.iter().map(|e| e.0.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+        )
+    })
 }
 
 impl Timer {
@@ -173,14 +225,16 @@ impl Timer {
             .libs
             .clone()
             .ok_or_else(|| Diagnostic::new(NO_LIBRARY, "the design has no library set"))?;
-        Timer::with_source(
+        let (t, mut notes) = Timer::with_source(
             Box::new(src),
             &libs,
             &snap.design.constraints,
             knobs,
             wire,
             job,
-        )
+        )?;
+        notes.extend(estimated_note(&snap.design, &libs));
+        Ok((t, notes))
     }
 
     /// A timer for any source of timing graphs.
@@ -191,7 +245,8 @@ impl Timer {
     /// # Errors
     /// The first error of constraint resolution; `TIM0270` and `TIM0271` for a generated clock
     /// without one master that reaches its source; `TIM0277` and `TIM0278` for a clock that
-    /// cannot be used; `TIM0109` for a cell arc given as a line in gain; `TIM0404` and `TIM0401` for
+    /// cannot be used; `TIM0308` for gain mode without a reference buffer; `TIM0109` for a
+    /// cell arc given as a line in gain; `TIM0404` and `TIM0401` for
     /// `timing.wire = steiner` on a design that is not placed; the errors of the graph build
     /// and of the source.
     #[allow(clippy::too_many_lines, reason = "one step per table the passes read")]
@@ -205,12 +260,17 @@ impl Timer {
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         let mode = DelayMode::from_knob(&knobs.delay_calc)
             .ok_or_else(|| invariant(format!("unknown delay mode `{}`", knobs.delay_calc)))?;
-        let (lib, mut diags) = PackedLib::build_with_job(libs, job)?;
-        if mode == DelayMode::Estimate {
+        let (mut lib, mut diags) = PackedLib::build_with_job(libs, job)?;
+        if matches!(mode, DelayMode::Estimate | DelayMode::Gain) {
             diags.extend(lib.estimate_fallback_note());
         }
+        if mode == DelayMode::Gain {
+            let (buffer, note) = reference_buffer(libs, "")?;
+            diags.extend(note);
+            lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
+        }
         let input = src.input(&lib, job)?;
-        let (graph, gd) = Graph::build(&input, &lib, job, src.names())?;
+        let (graph, gd) = Graph::build_with(&input, &lib, job, src.names(), knobs.level_spare)?;
         diags.extend(gd);
         let lines = graph
             .models
@@ -224,7 +284,10 @@ impl Timer {
             ));
         }
         let vertex_pins = pin_recs(&input, &graph);
-        let kinds: Vec<PinKind> = vertex_pins.iter().map(|r| r.kind).collect();
+        let kinds: Vec<PinKind> = vertex_pins
+            .iter()
+            .map(|r| r.map_or(SPARE_INFO.kind, |r| r.kind))
+            .collect();
         let clk_cx = ClockCx {
             names: src.names(),
             kinds: &kinds,
@@ -237,6 +300,11 @@ impl Timer {
         let nv = graph.vertices();
         let mut info = Vec::with_capacity(nv);
         for rec in vertex_pins {
+            let Some(rec) = rec else {
+                // A spare slot.
+                info.push(SPARE_INFO);
+                continue;
+            };
             let cell = rec.cell.and_then(|c| match input.cells[c as usize].model {
                 CellModel::Lib(id) => Some(id),
                 CellModel::Arcs(_) => None,
@@ -297,47 +365,7 @@ impl Timer {
         }
 
         // Endpoints, in vertex order.
-        let mut endpoints = Vec::new();
-        for (v, vinfo) in info.iter().enumerate() {
-            let vid = VertexId(u32::try_from(v).unwrap_or(NONE));
-            if clk.is_member(vid) {
-                continue;
-            }
-            let check: Vec<ArcId> = graph
-                .fanin
-                .row(v)
-                .iter()
-                .copied()
-                .filter(|a| {
-                    !graph.arcs.disabled[a.0 as usize]
-                        && matches!(graph.arcs.kind[a.0 as usize], ArcKind::Check(_))
-                })
-                .collect();
-            if !check.is_empty() {
-                let kind = match vinfo.cell {
-                    Some(c) if lib.cell(c).clock_gate => EndKind::IcgEnable,
-                    Some(c) if lib.cell(c).latch => EndKind::LatchD,
-                    _ => EndKind::FlopD,
-                };
-                endpoints.push(Endpoint {
-                    vertex: vid,
-                    kind,
-                    check,
-                });
-            } else if matches!(vinfo.kind, PinKind::OutPort | PinKind::InOutPort)
-                && graph
-                    .fanin
-                    .row(v)
-                    .iter()
-                    .any(|a| matches!(graph.arcs.kind[a.0 as usize], ArcKind::Net(_)))
-            {
-                endpoints.push(Endpoint {
-                    vertex: vid,
-                    kind: EndKind::Output,
-                    check: Vec::new(),
-                });
-            }
-        }
+        let endpoints = endpoints_of(&graph, &lib, &clk, &info);
         // Endpoints that only constant nets reach are not timed (`TIM0275`), and the others
         // without a capture clock neither (`TIM0501`).
         let tied = crate::constants::tied_vertices(&graph, &clk);
@@ -362,16 +390,7 @@ impl Timer {
                 ),
             ));
         }
-        let constrained: Vec<bool> = endpoints
-            .iter()
-            .map(|e| {
-                !tied[e.vertex.0 as usize]
-                    && (has_capture_clock(&graph, &clk, &out_delays, e)
-                        || (e.kind == EndKind::Output
-                            && !out_delays.contains_key(&e.vertex)
-                            && res.exc_index.max_may_end(e.vertex)))
-            })
-            .collect();
+        let constrained = constrained_of(&graph, &clk, &out_delays, &res, &endpoints, &tied);
         let loose: Vec<String> = endpoints
             .iter()
             .zip(&constrained)
@@ -426,7 +445,7 @@ impl Timer {
             let ctx = WireCtx {
                 unit,
                 dbu_per_um: f64::from(first.dbu_per_micron),
-                knobs: SteinerKnobs::from_knobs(knobs),
+                knobs: crate::wire::steiner_knobs(knobs),
             };
             wire_ctx = Some(ctx);
             Some(build(&WireIn {
@@ -497,22 +516,41 @@ impl Timer {
                 .unwrap_or(u32::MAX)
                 .saturating_add(u32::try_from(n_latches).unwrap_or(u32::MAX)),
             full_runs: 0,
+            last_eval: BTreeMap::new(),
+            cone_stats: crate::incr::cone::ConeStats::default(),
+            cone_check: None,
         };
         Ok((timer, diags))
     }
 
     /// Runs the forward and the backward pass over the whole graph.
     ///
-    /// One charge of `job` per level and pass. The notes of the run (`TIM0303`, the wire
-    /// fallbacks, `TIM0505`, `TIM0507`) are in [`Timer::notes`] afterwards.
+    /// A graph that topology edits left with vertices in overflow lists is renumbered first:
+    /// the timer is built again from its design (`incr::edit`), so the vertex IDs a caller
+    /// held before may name other pins after it. One charge of `job` per level and pass. The
+    /// notes of the run (`TIM0303`, the wire fallbacks, `TIM0505`, `TIM0507`) are in
+    /// [`Timer::notes`] afterwards.
     ///
     /// # Errors
-    /// `KRN0002` or `KRN0003` from the job; `TIM0001` when the arrays outgrow 32 bits.
+    /// `KRN0002` or `KRN0003` from the job; `TIM0001` when the arrays outgrow 32 bits; the
+    /// errors of [`Timer::new`] when the graph is renumbered.
+    pub fn update_full(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        if self.graph.overflow_len() > 0 {
+            self.renumber(job)?;
+        }
+        self.update_values(job)?;
+        self.settle_cone_check(job)
+    }
+
+    /// Runs the forward and the backward pass over the whole graph as it is laid out.
+    ///
+    /// # Errors
+    /// As [`Timer::update_full`], without the renumbering.
     #[allow(
         clippy::too_many_lines,
         reason = "the passes, then one note per finding"
     )]
-    pub fn update_full(&mut self, job: &Job) -> Result<(), Diagnostic> {
+    pub(crate) fn update_values(&mut self, job: &Job) -> Result<(), Diagnostic> {
         // Stale until the end: an error on the way leaves the arrays empty.
         self.stale = true;
         self.full_runs += 1;
@@ -653,11 +691,22 @@ impl Timer {
 
     /// The notes of the values as they are: `TIM0303`, the wire fallbacks, `TIM0503`,
     /// `TIM0504`, `TIM0505`, `TIM0507`, `TIM0508`, `TIM0510`, `TIM0511` and `TIM0513`. Built
-    /// from what each vertex found, in vertex order, so an incremental update gives the notes
-    /// of a full one.
+    /// from what each vertex found, in the order of `Graph::key` (the vertex order of a graph
+    /// as built), so an incremental update gives the notes of a full one.
     #[allow(clippy::too_many_lines, reason = "one note per finding")]
     pub(crate) fn make_notes(&mut self) {
         let names = self.src.names();
+        // The vertices and the endpoints in the order of a graph as built.
+        let moved = self.graph.edited;
+        let order: Vec<u32> = if moved {
+            self.graph.canonical()
+        } else {
+            Vec::new()
+        };
+        let mut ends: Vec<usize> = (0..self.endpoints.len()).collect();
+        if moved {
+            ends.sort_by_key(|&i| self.graph.key(self.endpoints[i].vertex.0));
+        }
         let mut log = FallbackLog::default();
         if let Some(w) = &self.wire {
             let mut done = BTreeSet::new();
@@ -668,7 +717,15 @@ impl Timer {
             }
         }
         let mut seen: BTreeSet<(usize, u32)> = BTreeSet::new();
-        for fbs in self.v_fallbacks.values() {
+        let fbs_in_order: Vec<&VFallbacks> = if moved {
+            order
+                .iter()
+                .filter_map(|v| self.v_fallbacks.get(v))
+                .collect()
+        } else {
+            self.v_fallbacks.values().collect()
+        };
+        for fbs in fbs_in_order {
             for &(f, net, resid) in fbs {
                 if seen.insert((f as usize, net)) {
                     let name = names.net(self.graph.nets.name_id[net as usize]);
@@ -705,7 +762,7 @@ impl Timer {
         let (mut unreached, mut grouped, mut falsed): (Vec<String>, Vec<String>, Vec<String>) =
             (Vec::new(), Vec::new(), Vec::new());
         let mut loose: Vec<String> = Vec::new();
-        for i in (0..self.endpoints.len()).filter(|&i| timed(i)) {
+        for i in ends.iter().copied().filter(|&i| timed(i)) {
             let v = self.endpoints[i].vertex;
             if El::ALL.iter().any(|&el| self.slack_of(v, el).is_some()) {
                 continue;
@@ -730,7 +787,9 @@ impl Timer {
             (El::Late, "setup", El::Early),
             (El::Early, "hold", El::Late),
         ] {
-            let missing: Vec<String> = (0..self.endpoints.len())
+            let missing: Vec<String> = ends
+                .iter()
+                .copied()
                 .filter(|&i| timed(i))
                 .filter(|&i| {
                     let v = self.endpoints[i].vertex;
@@ -761,8 +820,14 @@ impl Timer {
                 ));
             }
         }
-        let ports: Vec<String> = (0..self.v_dropped.len())
-            .filter(|&v| self.v_dropped[v])
+        let dropped: Vec<usize> = if moved {
+            order.iter().map(|&v| v as usize).collect()
+        } else {
+            (0..self.v_dropped.len()).collect()
+        };
+        let ports: Vec<String> = dropped
+            .into_iter()
+            .filter(|&v| self.v_dropped.get(v).copied().unwrap_or(false))
             .map(|v| format!("`{}`", names.pin(self.graph.vertex_src[v])))
             .collect();
         if !ports.is_empty() {
@@ -1025,14 +1090,17 @@ impl Timer {
         self.graph
             .vertex_src
             .iter()
-            .position(|&p| names.pin(p) == name)
+            .position(|&p| p != NO_PIN && names.pin(p) == name)
             .map(|v| VertexId(u32::try_from(v).unwrap_or(NONE)))
     }
 
-    /// The name of vertex `v`.
+    /// The name of vertex `v`; empty for a spare slot.
     #[must_use]
     pub fn name(&self, v: VertexId) -> String {
-        self.src.names().pin(self.graph.vertex_src[v.0 as usize])
+        match self.graph.vertex_src[v.0 as usize] {
+            NO_PIN => String::new(),
+            p => self.src.names().pin(p),
+        }
     }
 
     /// The wiring of every net of the Steiner wire model, as it times them: the tree, its RC
@@ -1041,7 +1109,7 @@ impl Timer {
     /// (`timing.wire = none`).
     ///
     /// # Errors
-    /// `TIM0402` for FLUTE tables that cannot be read; `TIM0401` for a pin without a location.
+    /// `STN0001` for FLUTE tables that cannot be read; `TIM0401` for a pin without a location.
     pub fn net_parasitics(&self) -> Result<Option<Parasitics>, Diagnostic> {
         let Some(ctx) = self.wire_ctx else {
             return Ok(None);
@@ -1065,6 +1133,14 @@ impl Timer {
             dbu_per_um: ctx.dbu_per_um,
             nets,
         }))
+    }
+
+    /// The net of the graph (an index of [`Graph::nets`]) that design net `net` joins in the
+    /// flat netlist, for a timer on the netlist of the database; `None` for another source, a
+    /// dead net or a net outside the hierarchy below the top.
+    #[must_use]
+    pub fn graph_net(&self, net: sc_core::id::NetId) -> Option<u32> {
+        self.src.as_netlist()?.flat_net_of(net)
     }
 
     /// The name of net `n`.
@@ -1095,7 +1171,7 @@ impl Timer {
     }
 
     pub(crate) fn slots(&self, v: VertexId) -> Range<usize> {
-        self.vals.tag_off[v.0 as usize] as usize..self.vals.tag_off[v.0 as usize + 1] as usize
+        self.vals.slots(v.0 as usize)
     }
 
     pub(crate) fn slack_of(&self, v: VertexId, el: El) -> Option<[f64; 2]> {
@@ -1233,6 +1309,80 @@ impl Timer {
     }
 }
 
+/// The endpoints of `graph`, in vertex order: the pins with a check arc in (flop, latch and
+/// clock gate data pins) outside the clock network, and the output ports a net arc reaches.
+pub(crate) fn endpoints_of(
+    graph: &Graph,
+    lib: &PackedLib,
+    clk: &ClockNet,
+    info: &[VInfo],
+) -> Vec<Endpoint> {
+    let mut endpoints = Vec::new();
+    for (v, vinfo) in info.iter().enumerate() {
+        let vid = VertexId(u32::try_from(v).unwrap_or(NONE));
+        if clk.is_member(vid) || !graph.is_live(vid.0) {
+            continue;
+        }
+        let check: Vec<ArcId> = graph
+            .fanin
+            .row(v)
+            .iter()
+            .copied()
+            .filter(|a| {
+                !graph.arcs.disabled[a.0 as usize]
+                    && matches!(graph.arcs.kind[a.0 as usize], ArcKind::Check(_))
+            })
+            .collect();
+        if !check.is_empty() {
+            let kind = match vinfo.cell {
+                Some(c) if lib.cell(c).clock_gate => EndKind::IcgEnable,
+                Some(c) if lib.cell(c).latch => EndKind::LatchD,
+                _ => EndKind::FlopD,
+            };
+            endpoints.push(Endpoint {
+                vertex: vid,
+                kind,
+                check,
+            });
+        } else if matches!(vinfo.kind, PinKind::OutPort | PinKind::InOutPort)
+            && graph
+                .fanin
+                .row(v)
+                .iter()
+                .any(|a| matches!(graph.arcs.kind[a.0 as usize], ArcKind::Net(_)))
+        {
+            endpoints.push(Endpoint {
+                vertex: vid,
+                kind: EndKind::Output,
+                check: Vec::new(),
+            });
+        }
+    }
+    endpoints
+}
+
+/// Whether each endpoint is timed: not reached only from constant nets (`tied`) and with a
+/// capture clock, or an output port without an output delay that a maximum delay may end at.
+pub(crate) fn constrained_of(
+    graph: &Graph,
+    clk: &ClockNet,
+    out_delays: &BTreeMap<VertexId, Range<usize>>,
+    res: &Resolved,
+    endpoints: &[Endpoint],
+    tied: &[bool],
+) -> Vec<bool> {
+    endpoints
+        .iter()
+        .map(|e| {
+            !tied[e.vertex.0 as usize]
+                && (has_capture_clock(graph, clk, out_delays, e)
+                    || (e.kind == EndKind::Output
+                        && !out_delays.contains_key(&e.vertex)
+                        && res.exc_index.max_may_end(e.vertex)))
+        })
+        .collect()
+}
+
 /// The load the sinks of net `n` put on it: the input capacitances of the sink pins by edge,
 /// and the loads of the output ports by analysis kind, each summed in sink order.
 pub(crate) fn net_load(
@@ -1242,8 +1392,26 @@ pub(crate) fn net_load(
     info: &[VInfo],
     n: usize,
 ) -> NetLoad {
+    sinks_load(
+        lib,
+        res,
+        info,
+        graph.nets.sinks.row(n).iter().copied(),
+        None,
+    )
+}
+
+/// The load of the sink vertices `sinks`, in that order, and then of one more input pin
+/// `extra` (its capacitance by edge): as [`net_load`] for a net with those sinks.
+pub(crate) fn sinks_load(
+    lib: &PackedLib,
+    res: &Resolved,
+    info: &[VInfo],
+    sinks: impl Iterator<Item = u32>,
+    extra: Option<[f64; 2]>,
+) -> NetLoad {
     let mut load = NetLoad::default();
-    for &s in graph.nets.sinks.row(n) {
+    for s in sinks {
         let i = &info[s as usize];
         if let Some(c) = i.cell {
             for rf in Rf::ALL {
@@ -1253,6 +1421,11 @@ pub(crate) fn net_load(
             for el in El::ALL {
                 load.port[el.idx()] += res.out_load[k].1[el.idx()];
             }
+        }
+    }
+    if let Some(cap) = extra {
+        for rf in Rf::ALL {
+            load.pin[rf.idx()] += cap[rf.idx()];
         }
     }
     load

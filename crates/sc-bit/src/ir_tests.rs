@@ -67,10 +67,15 @@ fn codes_are_pinned() {
     for (k, c, i, o) in cells {
         assert_eq!(k.code(), c);
         assert_eq!(CellKind::from_code(c), Some(k));
-        assert_eq!((k.input_count(), k.output_count()), (i, o));
+        assert_eq!((k.input_count(), k.output_count()), (Some(i), Some(o)));
     }
+    // A fixed cell has the pin counts it was built with.
+    assert_eq!(CellKind::Fixed.code(), 4);
+    assert_eq!(CellKind::from_code(4), Some(CellKind::Fixed));
+    assert_eq!(CellKind::Fixed.input_count(), None);
+    assert_eq!(CellKind::Fixed.output_count(), None);
     assert_eq!(CellKind::from_code(0), None);
-    assert_eq!(CellKind::from_code(4), None);
+    assert_eq!(CellKind::from_code(5), None);
 
     assert_eq!((ASYNC_SETS, SYNC_SETS), (1, 2));
     assert_eq!(NONE, u32::MAX);
@@ -182,7 +187,7 @@ fn dff_spec_is_stored() {
         async_ctrl: Some((rst.not(), SetReset::Set)),
         sync_ctrl: Some((srst, SetReset::Reset)),
     };
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     assert_eq!(ir.node_kind(q.node()), NodeKind::Dff);
     assert_eq!(*ir.seqs.ctrl.get(seq.raw()), [clk.raw(), en.raw()]);
     assert_eq!(*ir.seqs.data.get(seq.raw()), d.raw());
@@ -206,18 +211,18 @@ fn dff_spec_is_stored() {
         async_ctrl: None,
         sync_ctrl: Some((srst, SetReset::Set)),
     };
-    let (s2, _) = ir.dff(m, spec, None).unwrap();
+    let (s2, _) = ir.dff(m, spec, "r", None).unwrap();
     assert_eq!(*ir.seqs.ctrl.get(s2.raw()), [clk.raw(), NONE]);
     assert_eq!(*ir.seqs.async_.get(s2.raw()), NONE);
     assert_eq!(*ir.seqs.flags.get(s2.raw()), 0b10);
 
     // Latch and clock gate.
-    let (l, q) = ir.latch(m, en, d, None).unwrap();
+    let (l, q) = ir.latch(m, en, d, "l", None).unwrap();
     assert_eq!(ir.node_kind(q.node()), NodeKind::Latch);
     assert_eq!(*ir.seqs.ctrl.get(l.raw()), [en.raw(), NONE]);
     assert_eq!(ir.seq_info(l).clk, None);
     let te = ir.add_input(m, "te", 0).unwrap();
-    let (g, q) = ir.clock_gate(m, clk, en, te, None).unwrap();
+    let (g, q) = ir.clock_gate(m, clk, en, te, "g", None).unwrap();
     assert_eq!(ir.node_kind(q.node()), NodeKind::ClockGate);
     assert_eq!(*ir.seqs.ctrl.get(g.raw()), [clk.raw(), en.raw()]);
     assert_eq!(*ir.seqs.data.get(g.raw()), te.raw());
@@ -233,7 +238,7 @@ fn set_seq_data_closes_feedback() {
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     ir.set_seq_data(seq, q.not()).unwrap();
     assert_eq!(*ir.seqs.data.get(seq.raw()), q.not().raw());
     let (other, _) = {
@@ -509,6 +514,117 @@ fn replace_uses_handles_both_operands_of_a_row() {
     assert_eq!(ir.fanins(y.node()), [nn, nn.not()]);
 }
 
+/// Every row of the gates and the port drivers, to compare two edit orders.
+fn dump(ir: &BitIr) -> Vec<(bool, [Lit; 2], u32)> {
+    (0..ir.node_count())
+        .map(|i| {
+            let n = NodeId::new(i);
+            let gate = matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor);
+            (
+                ir.is_alive(n),
+                if gate { ir.fanins(n) } else { [Lit::FALSE; 2] },
+                0,
+            )
+        })
+        .chain((0..ir.ports.driver.len()).map(|p| (true, [Lit::FALSE; 2], *ir.ports.driver.get(p))))
+        .collect()
+}
+
+/// Gates `g1..g3` that other gates, an output and each other read, and replacements for them.
+fn many_base() -> (BitIr, BModuleId, [Lit; 3], [Lit; 3]) {
+    let (mut ir, m, [a, b, c]) = base();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let g1 = ir.and(m, a, b, None).unwrap();
+    let g2 = ir.xor(m, b, c, None).unwrap();
+    let g3 = ir.and(m, g1, g2.not(), None).unwrap();
+    let n1 = ir.and(m, c, d, None).unwrap();
+    let n2 = ir.and(m, a, d.not(), None).unwrap();
+    let n3 = ir.and(m, n1, n2, None).unwrap();
+    let u = ir.and(m, g1.not(), g3, None).unwrap();
+    let _ = ir.xor(m, g2, g3, None).unwrap();
+    ir.add_output(m, "o1", 0, u).unwrap();
+    ir.add_output(m, "o2", 0, g3.not()).unwrap();
+    ir.add_output(m, "o3", 0, g2).unwrap();
+    (ir, m, [g1, g2, g3], [n1.not(), n2, n3])
+}
+
+#[test]
+fn replace_uses_many_equals_the_sequence() {
+    let (ir, _, olds, news) = many_base();
+    let pairs: Vec<(Lit, Lit)> = olds.iter().copied().zip(news.iter().copied()).collect();
+    let mut seq = ir.clone();
+    let mut want = 0;
+    for &(o, n) in &pairs {
+        want += seq.replace_uses(o, n).unwrap();
+    }
+    let mut many = ir.clone();
+    assert_eq!(many.replace_uses_many(&pairs).unwrap(), want);
+    assert!(want >= 8);
+    assert_eq!(dump(&many), dump(&seq));
+    // A pair that maps a literal to itself changes nothing.
+    let mut same = ir.clone();
+    assert_eq!(same.replace_uses_many(&[(olds[0], olds[0])]).unwrap(), 0);
+    assert_eq!(dump(&same), dump(&ir));
+}
+
+#[test]
+fn replace_uses_many_refuses_what_it_cannot_do_in_one_pass() {
+    let (mut ir, _, olds, news) = many_base();
+    let before = dump(&ir);
+    // A replacement that is another pair's old node would chain.
+    let e = ir
+        .replace_uses_many(&[(olds[0], olds[1]), (olds[1], news[0])])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    // The same old node twice.
+    let e = ir
+        .replace_uses_many(&[(olds[0], news[0]), (olds[0].not(), news[1])])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    // The same node with another polarity, and the constant.
+    let e = ir
+        .replace_uses_many(&[(olds[0], olds[0].not())])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    let e = ir.replace_uses_many(&[(Lit::FALSE, news[0])]).unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    assert_eq!(dump(&ir), before, "an error edits nothing");
+}
+
+#[test]
+fn kill_unused_gates_equals_the_sequence() {
+    let (mut ir, m, [a, b, c]) = base();
+    // A chain nobody reads, a gate that an output reads and a gate that only a dead gate read.
+    let y1 = ir.and(m, a, b, None).unwrap();
+    let y2 = ir.and(m, y1, c, None).unwrap();
+    let y3 = ir.xor(m, y2, y1, None).unwrap();
+    let keep = ir.and(m, b, c, None).unwrap();
+    let under = ir.and(m, keep, a, None).unwrap();
+    let held = ir.and(m, y1, keep, None).unwrap();
+    ir.add_output(m, "o", 0, held).unwrap();
+    // Children before users, the order of a cone; `under` is read by nothing.
+    let list: Vec<NodeId> = [keep, y1, y2, y3, under, held]
+        .iter()
+        .map(|l| l.node())
+        .collect();
+    let mut seq = ir.clone();
+    let mut want = 0;
+    for &n in list.iter().rev() {
+        match seq.kill_node(n) {
+            Ok(()) => want += 1,
+            Err(d) => assert_eq!(code(&d), "BIT0001"),
+        }
+    }
+    let mut many = ir.clone();
+    assert_eq!(many.kill_unused_gates(&list).unwrap(), want);
+    // `y3`, `y2` and `under` go; `y1`, `keep` and `held` stay because `held` is read.
+    assert_eq!(want, 3);
+    assert_eq!(dump(&many), dump(&seq));
+    // A dead node in the list is an error as in `kill_node`.
+    let e = many.kill_unused_gates(&[y3.node()]).unwrap_err();
+    assert_eq!(code(&e), "DB0001");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -573,7 +689,7 @@ fn replace_uses_skips_rows_owned_by_new() {
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     let users = ir.and(m, x, c, None).unwrap();
     assert_eq!(ir.replace_uses(x, q).unwrap(), 1);
     assert_eq!(ir.seq_info(seq).data, x);
@@ -610,7 +726,7 @@ fn kill_node_refuses_nodes_defined_by_other_rows() {
     let (_, io) = ir.inst(m, leaf, "u", &[c]).unwrap();
     for l in [a, outs[0], io[0]] {
         let e = ir.kill_node(l.node()).unwrap_err();
-        assert_eq!(code(&e), "BIT0001");
+        assert_eq!(code(&e), "BIT0005");
         assert!(
             e.message.contains("kill_cell") || e.message.contains("input"),
             "{}",
@@ -660,12 +776,12 @@ fn self_loop_dff_can_be_killed() {
         async_ctrl: None,
         sync_ctrl: None,
     };
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     ir.set_seq_data(seq, q.not()).unwrap();
     ir.kill_node(q.node()).unwrap();
     assert!(!ir.is_alive(q.node()));
     // Another reader keeps it alive.
-    let (seq, q) = ir.dff(m, spec, None).unwrap();
+    let (seq, q) = ir.dff(m, spec, "r", None).unwrap();
     ir.set_seq_data(seq, q.not()).unwrap();
     let r = ir.and(m, q, clk, None).unwrap();
     assert_eq!(code(&ir.kill_node(q.node()).unwrap_err()), "BIT0001");
@@ -731,7 +847,7 @@ proptest! {
                         async_ctrl: None,
                         sync_ctrl: None,
                     };
-                    if ir.dff(m, spec, reg(r)).is_ok() { model.push(r); }
+                    if ir.dff(m, spec, "r", reg(r)).is_ok() { model.push(r); }
                 }
                 Step::Kill(n) => {
                     let n = lit(&ir, n, false).node();
@@ -775,4 +891,502 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn fixed_cell_keeps_master_pins() {
+    let (mut ir, m, [a, b, c]) = base();
+    let (id, outs) = ir
+        .fixed_cell(m, lc(9), "u_cg", &[(5, a), (1, b), (2, c)], &[7, 3], None)
+        .unwrap();
+    assert_eq!(outs.len(), 2);
+    assert_eq!(outs[1].node().raw(), outs[0].node().raw() + 1);
+    for (pin, o) in outs.iter().enumerate() {
+        assert_eq!(ir.node_kind(o.node()), NodeKind::CellOut);
+        assert_eq!(
+            *ir.nodes.fanin.get(o.node().raw()),
+            [id.raw(), u32::try_from(pin).unwrap()]
+        );
+    }
+    assert_eq!(ir.cell_kind(id), CellKind::Fixed);
+    assert_eq!(ir.cell_libcell(id), lc(9));
+    assert_eq!(ir.cell_inputs(id), vec![a, b, c]);
+    assert_eq!(ir.cell_output_count(id), 2);
+    assert_eq!(ir.cell_master_pins(id), (vec![5, 1, 2], vec![7, 3]));
+    assert_eq!(ir.str(ir.cell_name(id)), "u_cg");
+    // A second fixed cell starts after the first one's rows.
+    let (id2, _) = ir
+        .fixed_cell(m, lc(9), "u2", &[(0, a)], &[1], None)
+        .unwrap();
+    assert_eq!(ir.cell_master_pins(id2), (vec![0], vec![1]));
+    assert_eq!(ir.cell_master_pins(id), (vec![5, 1, 2], vec![7, 3]));
+    // A cell that is not fixed has no master pins.
+    let (fa, _) = ir
+        .cell(m, CellKind::FullAdder, lc(1), &[a, b, c], None)
+        .unwrap();
+    assert_eq!(ir.cell_master_pins(fa), (Vec::new(), Vec::new()));
+    assert_eq!(ir.str(ir.cell_name(fa)), "");
+    // `cell` does not take a fixed cell.
+    let err = ir.cell(m, CellKind::Fixed, lc(1), &[a], None).unwrap_err();
+    assert_eq!(code(&err), "BIT0106");
+    assert!(err.message.contains("fixed_cell"), "{}", err.message);
+    // A bad input literal changes nothing.
+    let other = ir.add_module("o");
+    let x = ir.add_input(other, "x", 0).unwrap();
+    let (nodes, rows) = (ir.node_count(), ir.cells.master_pin.len());
+    let err = ir
+        .fixed_cell(m, lc(9), "bad", &[(0, x)], &[1], None)
+        .unwrap_err();
+    assert_eq!(code(&err), "BIT0101");
+    assert_eq!((ir.node_count(), ir.cells.master_pin.len()), (nodes, rows));
+    // A fixed cell with no output.
+    let (sink, outs) = ir
+        .fixed_cell(m, lc(9), "sink", &[(0, a)], &[], None)
+        .unwrap();
+    assert_eq!(outs.len(), 0);
+    assert_eq!(ir.cell_master_pins(sink), (vec![0], Vec::new()));
+}
+
+#[test]
+fn seq_names_are_stored() {
+    let (mut ir, m, [clk, d, en]) = base();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (s, _) = ir.dff(m, spec, "cnt[0]", None).unwrap();
+    let (l, _) = ir.latch(m, en, d, "hold[3]", None).unwrap();
+    let (g, _) = ir.clock_gate(m, clk, en, d, "icg", None).unwrap();
+    assert_eq!(ir.str(ir.seq_name(s)), "cnt[0]");
+    assert_eq!(ir.str(ir.seq_name(l)), "hold[3]");
+    assert_eq!(ir.str(ir.seq_name(g)), "icg");
+}
+
+#[test]
+fn resolve_placeholders_reaches_the_defining_row() {
+    // A flop whose enable is its own complement: the placeholder of the enable is replaced by
+    // `!q`, a literal of the row that reads it. `replace_uses` would skip that row.
+    let (mut ir, m, [clk, d, _]) = base();
+    let holder = ir.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: Some(holder),
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (seq, q) = ir.dff(m, spec, "q", None).unwrap();
+    // A gate that reads the complemented placeholder.
+    let g = ir.and(m, holder.not(), d, None).unwrap();
+    ir.add_output(m, "g", 0, g).unwrap();
+    let n = ir
+        .resolve_placeholders(&[(holder.node(), q.not())])
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(ir.seq_info(seq).en, Some(q.not()));
+    assert!(!ir.is_alive(holder.node()));
+    // `!holder` became `q`; the fanins stay sorted.
+    let [x, y] = ir.fanins(g.node());
+    assert!(x <= y && (x == q || y == q));
+}
+
+#[test]
+fn resolve_placeholders_since_reads_only_the_rows_after_the_mark() {
+    // Module `old` is built first; module `new` has a placeholder with readers in every kind
+    // of row, so a wrong start of any table of the scan misses one of them.
+    let (mut ir, old, [a, b, _]) = base();
+    let g_old = ir.and(old, a, b, None).unwrap();
+    ir.add_output(old, "o", 0, g_old).unwrap();
+    let total_before = ir.slot_count_from(BitMark::default());
+    let mark = ir.mark();
+    let new = ir.add_module("new");
+    let x = ir.add_input(new, "x", 0).unwrap();
+    let y = ir.add_input(new, "y", 0).unwrap();
+    let holder = ir.and(new, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let r1 = ir.and(new, holder, x, None).unwrap();
+    let r2 = ir.and(new, holder.not(), y, None).unwrap();
+    ir.add_output(new, "r", 0, r1).unwrap();
+    ir.add_output(new, "s", 0, r2).unwrap();
+    let spec = DffSpec {
+        clk: x,
+        d: holder,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (seq, _) = ir.dff(new, spec, "q", None).unwrap();
+    let (cell, _) = ir
+        .cell(new, CellKind::FullAdder, lc(7), &[x, y, holder], None)
+        .unwrap();
+    let (inst, _) = ir.inst(new, old, "u", &[x, y, holder]).unwrap();
+    ir.add_tri_output(new, "t", 0, holder, y, lc(5)).unwrap();
+    // The scan starts after the old module: it sees none of its slots and all of the new.
+    let from_mark = ir.slot_count_from(mark);
+    let all = ir.slot_count_from(BitMark::default());
+    assert_eq!(all - from_mark, total_before);
+    assert!(from_mark < all && from_mark > 0);
+    // A placeholder in a module that is older than a later mark is refused.
+    let e = ir
+        .resolve_placeholders_since(ir.mark(), &[(holder.node(), x)])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0114");
+    // Nothing to resolve: nothing changes.
+    assert_eq!(ir.resolve_placeholders_since(mark, &[]).unwrap(), 0);
+    // The same result as the full scan: six uses replaced, the readers sorted.
+    let mut full = ir.clone();
+    let n = ir
+        .resolve_placeholders_since(mark, &[(holder.node(), x.not())])
+        .unwrap();
+    let nf = full
+        .resolve_placeholders(&[(holder.node(), x.not())])
+        .unwrap();
+    assert_eq!((n, nf), (6, 6));
+    assert!(!ir.is_alive(holder.node()));
+    assert_eq!(ir.fanins(r1.node()), full.fanins(r1.node()));
+    assert_eq!(ir.fanins(r2.node()), full.fanins(r2.node()));
+    assert_eq!(ir.seq_info(seq).data, x.not());
+    assert_eq!(ir.cell_inputs(cell)[2], x.not());
+    assert_eq!(ir.inst_inputs(inst)[2], x.not());
+    assert!(ir.content_eq(&full));
+}
+
+#[test]
+fn resolve_placeholders_since_refuses_a_placeholder_of_an_older_module() {
+    // A placeholder made after the mark in a module from before it: a row before the mark
+    // reads it, and the scan would skip that row and leave it reading a dead node.
+    let (mut ir, old, [a, b, _]) = base();
+    let g = ir.and(old, a, b, None).unwrap();
+    ir.add_output(old, "o", 0, g).unwrap();
+    let mark = ir.mark();
+    let h = ir.and(old, Lit::TRUE, Lit::TRUE, None).unwrap();
+    ir.set_fanin(g.node(), 0, h).unwrap();
+    let before = ir.clone();
+    let e = ir
+        .resolve_placeholders_since(mark, &[(h.node(), a)])
+        .unwrap_err();
+    assert_eq!(code(&e), "BIT0114");
+    assert!(ir.is_alive(h.node()));
+    assert!(ir.content_eq(&before));
+}
+
+#[test]
+fn resolve_placeholders_refuses_what_is_not_a_placeholder() {
+    let (mut ir, m, [a, b, _]) = base();
+    let gate = ir.and(m, a, b, None).unwrap();
+    let e = ir.resolve_placeholders(&[(gate.node(), a)]).unwrap_err();
+    assert_eq!(code(&e), "BIT0101");
+    assert!(e.message.contains("not a placeholder"), "{}", e.message);
+    let h = ir.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let e = ir
+        .resolve_placeholders(&[(h.node(), a), (h.node(), b)])
+        .unwrap_err();
+    assert!(e.message.contains("listed twice"), "{}", e.message);
+    // Two placeholders that point at each other.
+    let h2 = ir.and(m, Lit::TRUE, Lit::TRUE, None).unwrap();
+    let e = ir
+        .resolve_placeholders(&[(h.node(), h2), (h2.node(), h)])
+        .unwrap_err();
+    assert!(e.message.contains("cycle"), "{}", e.message);
+    // Nothing changed.
+    assert!(ir.is_alive(h.node()) && ir.is_alive(h2.node()));
+    // A chain resolves to the end of it.
+    let n = ir.and(m, h, a, None).unwrap();
+    ir.resolve_placeholders(&[(h.node(), h2.not()), (h2.node(), b)])
+        .unwrap();
+    let [x, y] = ir.fanins(n.node());
+    assert!([x, y].contains(&b.not()) && [x, y].contains(&a));
+}
+
+/// Every slot that holds a literal of the register, instance and tri-state rows, to compare two
+/// edit orders next to `dump`.
+fn pins(ir: &BitIr) -> Vec<u32> {
+    let mut v = Vec::new();
+    for s in 0..ir.seqs.node.len() {
+        v.extend(ir.seqs.ctrl.get(s));
+        v.push(*ir.seqs.data.get(s));
+        v.push(*ir.seqs.async_.get(s));
+        v.push(*ir.seqs.sync.get(s));
+    }
+    for i in 0..ir.insts.pin_lit.len() {
+        v.push(*ir.insts.pin_lit.get(i));
+    }
+    for t in 0..ir.tris.en.len() {
+        v.push(*ir.tris.en.get(t));
+        v.push(*ir.tris.data.get(t));
+    }
+    v
+}
+
+fn same_as_sequence(ir: &BitIr, pairs: &[(Lit, Lit)]) -> u32 {
+    let mut seq = ir.clone();
+    let mut want = 0;
+    for &(o, n) in pairs {
+        want += seq.replace_uses(o, n).unwrap();
+    }
+    let mut many = ir.clone();
+    assert_eq!(many.replace_uses_many(pairs).unwrap(), want);
+    assert_eq!(dump(&many), dump(&seq));
+    assert_eq!(pins(&many), pins(&seq));
+    assert_ne!(pins(&many), pins(ir), "the pins changed");
+    want
+}
+
+#[test]
+fn replace_uses_many_leaves_the_row_that_defines_the_new_node_alone() {
+    let (mut ir, m, [a, b, c]) = base();
+    let old = ir.and(m, a, b, None).unwrap();
+    // `new` reads `old`: its own operand is not a use to replace, or it would read itself.
+    let new = ir.and(m, old, c, None).unwrap();
+    let other = ir.and(m, old.not(), c, None).unwrap();
+    ir.add_output(m, "o", 0, other).unwrap();
+    let mut many = ir.clone();
+    assert_eq!(many.replace_uses_many(&[(old, new)]).unwrap(), 1);
+    assert!(many.fanins(new.node()).contains(&old));
+    assert!(many.fanins(other.node()).contains(&new.not()));
+    let mut seq = ir.clone();
+    assert_eq!(seq.replace_uses(old, new).unwrap(), 1);
+    assert_eq!(dump(&many), dump(&seq));
+}
+
+#[test]
+fn replace_uses_many_leaves_the_control_of_the_register_that_defines_the_new_node() {
+    let (mut ir, m, [clk, d, en]) = base();
+    let old = ir.and(m, d, en, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: Some(old),
+        async_ctrl: Some((old.not(), SetReset::Set)),
+        sync_ctrl: Some((old, SetReset::Reset)),
+    };
+    let (_, q) = ir.dff(m, spec, "r", None).unwrap();
+    // A second register reads `old` too, and `q` replaces it.
+    let spec2 = DffSpec {
+        clk,
+        d: old,
+        en: None,
+        async_ctrl: Some((old, SetReset::Reset)),
+        sync_ctrl: None,
+    };
+    ir.dff(m, spec2, "s", None).unwrap();
+    let mut many = ir.clone();
+    let mut seq = ir.clone();
+    let n = many.replace_uses_many(&[(old, q)]).unwrap();
+    assert_eq!(n, seq.replace_uses(old, q).unwrap());
+    assert_eq!(n, 2, "only the second register changes (d and async)");
+    assert_eq!(pins(&many), pins(&seq));
+    assert_eq!(dump(&many), dump(&seq));
+    // The first register still reads `old` in all three controls.
+    assert_eq!(many.seqs.ctrl.get(0)[1], old.raw());
+    assert_eq!(*many.seqs.async_.get(0), old.not().raw());
+    assert_eq!(*many.seqs.sync.get(0), old.raw());
+}
+
+#[test]
+fn replace_uses_many_reaches_register_controls_instance_pins_and_port_drivers() {
+    let (mut ir, m, [clk, d, en]) = base();
+    let sub = ir.add_module("sub");
+    let x = ir.add_input(sub, "x", 0).unwrap();
+    ir.add_output(sub, "o", 0, x.not()).unwrap();
+    let g1 = ir.and(m, d, en, None).unwrap();
+    let g2 = ir.xor(m, d, en, None).unwrap();
+    let n1 = ir.and(m, clk, d, None).unwrap();
+    let n2 = ir.and(m, clk, en, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: g1,
+        en: Some(g2),
+        async_ctrl: Some((g1.not(), SetReset::Set)),
+        sync_ctrl: Some((g2, SetReset::Reset)),
+    };
+    let (_, q) = ir.dff(m, spec, "r", None).unwrap();
+    let (_, outs) = ir.inst(m, sub, "u", &[g1]).unwrap();
+    ir.add_output(m, "p", 0, g2.not()).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir.add_output(m, "i", 0, outs[0]).unwrap();
+    let n = same_as_sequence(&ir, &[(g1, n1), (g2, n2.not())]);
+    assert_eq!(n, 6, "d, async, instance pin; en, sync, port driver");
+}
+
+#[test]
+fn replace_uses_many_reaches_tri_state_pins() {
+    let (mut ir, m, [a, b, c]) = base();
+    let g1 = ir.and(m, a, b, None).unwrap();
+    let g2 = ir.xor(m, b, c, None).unwrap();
+    let n1 = ir.and(m, a, c, None).unwrap();
+    let n2 = ir.and(m, b, c, None).unwrap();
+    ir.add_tri_output(m, "pad", 0, g1, g2.not(), lc(5)).unwrap();
+    let n = same_as_sequence(&ir, &[(g1, n1.not()), (g2, n2)]);
+    assert_eq!(n, 2, "the enable and the data");
+}
+
+/// The per-module rows of `m` by a scan of every row of the design.
+type Rows = (
+    Vec<NodeId>,
+    Vec<BPortId>,
+    Vec<CellId>,
+    Vec<BInstId>,
+    Vec<TriId>,
+);
+
+fn scan_of(ir: &BitIr, m: BModuleId) -> Rows {
+    let n = (0..ir.nodes.alive.len())
+        .filter(|&i| *ir.nodes.alive.get(i) && *ir.nodes.module.get(i) == m.raw())
+        .map(NodeId::new)
+        .collect();
+    let p = (0..ir.ports.module.len())
+        .filter(|&i| *ir.ports.module.get(i) == m.raw())
+        .map(BPortId::new)
+        .collect();
+    let c = (0..ir.cells.alive.len())
+        .filter(|&i| *ir.cells.alive.get(i) && *ir.cells.module.get(i) == m.raw())
+        .map(CellId::new)
+        .collect();
+    let i = (0..ir.insts.alive.len())
+        .filter(|&i| *ir.insts.alive.get(i) && *ir.insts.module.get(i) == m.raw())
+        .map(BInstId::new)
+        .collect();
+    let t = (0..ir.tris.alive.len())
+        .filter(|&i| *ir.tris.alive.get(i) && *ir.tris.module.get(i) == m.raw())
+        .map(TriId::new)
+        .collect();
+    (n, p, c, i, t)
+}
+
+fn query_of(ir: &BitIr, m: BModuleId) -> Rows {
+    (
+        ir.nodes_of(m),
+        ir.ports_of(m),
+        ir.cells_of(m),
+        ir.insts_of(m),
+        ir.tris_of(m),
+    )
+}
+
+/// Every module's queries agree with a scan of the design, and so do those of the value
+/// rebuilt from its tables, as the checkpoint loader rebuilds it.
+fn assert_rows_agree(ir: &BitIr) {
+    let loaded = BitIr::from_tables(
+        ir.modules.clone(),
+        ir.nodes.clone(),
+        ir.ports.clone(),
+        ir.seqs.clone(),
+        ir.cells.clone(),
+        ir.insts.clone(),
+        ir.tris.clone(),
+        ir.strings.clone(),
+    );
+    for m in ir.modules() {
+        let want = scan_of(ir, m);
+        assert_eq!(query_of(ir, m), want, "{m}");
+        assert_eq!(query_of(&loaded, m), want, "{m} after a load");
+    }
+}
+
+#[test]
+fn per_module_rows_follow_appends_kills_and_loads() {
+    // Rows of two modules are added in turns, so neither module is one run of IDs.
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let top = ir.add_module("top");
+    let la = ir.add_input(leaf, "a", 0).unwrap();
+    let ta = ir.add_input(top, "a", 0).unwrap();
+    let lb = ir.add_input(leaf, "b", 0).unwrap();
+    let tb = ir.add_input(top, "b", 0).unwrap();
+    let lg = ir.and(leaf, la, lb, None).unwrap();
+    let tg = ir.and(top, ta, tb, None).unwrap();
+    ir.add_output(leaf, "y", 0, lg).unwrap();
+    let (cell, _) = ir
+        .cell(leaf, CellKind::FullAdder, lc(1), &[la, lb, lg], None)
+        .unwrap();
+    let (tcell, touts) = ir
+        .cell(top, CellKind::FullAdder, lc(1), &[ta, tb, tg], None)
+        .unwrap();
+    ir.add_tri_output(top, "t", 0, ta, tg, lc(2)).unwrap();
+    let (inst, iouts) = ir.inst(top, leaf, "u", &[ta, tb]).unwrap();
+    let (inst2, _) = ir.inst(top, leaf, "v", &[tg, tb]).unwrap();
+    let lx = ir.xor(leaf, lg, la, None).unwrap();
+    let ty = ir.xor(top, iouts[0], touts[0], None).unwrap();
+    ir.add_output(top, "y", 0, ty).unwrap();
+    assert_rows_agree(&ir);
+    assert_eq!(ir.cells_of(leaf), vec![cell]);
+    assert_eq!(ir.insts_of(top), vec![inst, inst2]);
+    // Kills: one node, a set, a cell, an instance.
+    ir.kill_node(lx.node()).unwrap();
+    assert_rows_agree(&ir);
+    ir.kill_inst(inst2).unwrap();
+    assert_rows_agree(&ir);
+    ir.kill_cell(cell).unwrap();
+    assert_rows_agree(&ir);
+    let dead = ir.and(top, ta, tb.not(), None).unwrap();
+    let dead2 = ir.and(top, dead, ta, None).unwrap();
+    ir.kill_nodes(&[dead.node(), dead2.node()]).unwrap();
+    assert_rows_agree(&ir);
+    assert_eq!(ir.insts_of(top), vec![inst]);
+    assert_eq!(ir.cells_of(leaf), Vec::<CellId>::new());
+    assert_eq!(ir.cells_of(top), vec![tcell]);
+    // A module added after the kills, and more rows for an old one.
+    let late = ir.add_module("late");
+    let z = ir.add_input(late, "z", 0).unwrap();
+    ir.add_output(late, "z", 0, z).unwrap();
+    ir.and(top, ta, tg, None).unwrap();
+    assert_rows_agree(&ir);
+}
+
+#[test]
+fn per_module_queries_visit_the_rows_of_their_module_only() {
+    // A big module first, then a small one: the queries of the small one must not visit the
+    // rows of the big one.
+    let mut ir = BitIr::new();
+    let big = ir.add_module("big");
+    let a = ir.add_input(big, "a", 0).unwrap();
+    let mut g = a;
+    for k in 0..1000 {
+        g = ir.and(big, g, a.not(), None).unwrap();
+        ir.add_output(big, "o", k, g).unwrap();
+    }
+    for _ in 0..50 {
+        ir.cell(big, CellKind::FullAdder, lc(1), &[a, g, a], None)
+            .unwrap();
+    }
+    for k in 0..50 {
+        ir.add_tri_output(big, "t", k, a, g, lc(2)).unwrap();
+    }
+    let small = ir.add_module("small");
+    let x = ir.add_input(small, "x", 0).unwrap();
+    let y = ir.add_input(small, "y", 0).unwrap();
+    let z = ir.and(small, x, y, None).unwrap();
+    ir.add_output(small, "z", 0, z).unwrap();
+    ir.cell(small, CellKind::FullAdder, lc(1), &[x, y, z], None)
+        .unwrap();
+    ir.add_tri_output(small, "t", 0, x, z, lc(2)).unwrap();
+    let leaf = ir.add_module("leaf");
+    let la = ir.add_input(leaf, "a", 0).unwrap();
+    ir.add_output(leaf, "a", 0, la).unwrap();
+    ir.inst(small, leaf, "u", &[z]).unwrap();
+    for _ in 0..50 {
+        ir.inst(big, leaf, "u", &[a]).unwrap();
+    }
+    // The rows of `small`: 3 inputs and gates, 2 cell outputs, 1 instance output (nodes), 4
+    // ports, 1 cell, 1 instance, 1 tri-state node.
+    assert_eq!(ir.module_rows(small), 6 + 4 + 1 + 1 + 1);
+    let before = crate::ir::rows_visited();
+    let got = query_of(&ir, small);
+    assert_eq!(crate::ir::rows_visited() - before, ir.module_rows(small));
+    assert_eq!(got, scan_of(&ir, small));
+    // The name key of a module visits its ports once.
+    let before = crate::ir::rows_visited();
+    let key = name_key(&ir, small);
+    assert_eq!(crate::ir::rows_visited() - before, 4);
+    assert_eq!(
+        key(&CutPoint::Tri {
+            tri: ir.tris_of(small)[0],
+            pin: TriPin::En,
+        })
+        .as_deref(),
+        Some("t[0]#tri_en")
+    );
 }

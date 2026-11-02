@@ -1,0 +1,1222 @@
+# Rung F0 of the frontend check: the frontend corpus, classified by hand.
+#
+# One entry per top-level golden of `crates/sc-frontend/tests/word` (86) and `mac4`. The five
+# goldens under `crates/sc-frontend/tests/word/built` (`assign_add`, `cond_mux`, `ff_async_reset`,
+# `tristate_instances`, `tristate_merge3`) are not here: the exchange builder made them and they
+# have no RTL.
+#
+# Reading an entry
+# - `dir` (below) holds the files of every case except `mac4`. A case reads exactly what the
+#   frontend test (`tests/lower.rs`, `tests/fixtures.rs`, `xtask frontend record`) reads: the case
+#   file `<name>.sv`, its sidecar sources `<name>.<part>.sv`, its headers `inc/<name>.<part>.svh`
+#   (`include_dirs = ["inc"]` when it has headers), no defines, no parameter overrides, one
+#   compilation unit per file, the case as top. The file names are the logical paths of the
+#   request. An entry can set its own `dir` and `compilation_unit` (`mac4` does).
+# - `knobs` are the `rtl.read` and `synth.elaborate` options of the slang read:
+#   `frontend.compat`, `frontend.allow_use_before_declare`, `frontend.default_timescale`,
+#   `frontend.translate_off` and `frontend.synthesis_define`. A case without `knobs` is read with
+#   the knobs of `[corpus.knobs]`. The sidecar `<name>.options.json` of a case is its `knobs`.
+# - No case instantiates a library cell, so no entry holds a Liberty file.
+# - `clock` is `"none"` (no register in the design) or the clock port and its edge. `resets` are
+#   the reset ports with their active level and kind. Reset ports are active in step 0.
+# - `mapping` names the `sc-equiv-rtl` mapping modules that the case needs, each with its task:
+#   `expr:22a`, `hier:22b`, `proc_comb:26a`, `proc_ff:26b`, `proc_loop:26c`, `subprog:26d`,
+#   `iface:31`, `stream:32`, `array:33`, `init:34`, `tristate:36`, `cells:37`. `proc_comb` is
+#   listed for every case with a procedural block or a function body, because `lower_stmts`
+#   lives there. `model_rules` names a task that is not a mapping module and fixes the verdict
+#   (`35`: the z rules of the model).
+# - `equivalent` and `vacuous` list the output ports as `<port>:<width>`, in the order of the
+#   Word IR; the verdict holds for every bit of the port. Unpacked array ports are one port per
+#   element (`mem[0]`). `vacuous` is an output that stays gold x in every step of every run, so
+#   its cover target cannot be reached; every other output bit is defined in gold at some step
+#   after step 0 for some inputs and is expected `equivalent`. `enable_bads` lists the ports
+#   that can be z on either side: they have the second bad `<port>.en`, expected `equivalent`
+#   as well.
+# - `parked` is a case in the mode of a later slice (several clocks, a latch that is not a
+#   clock gate, a falling clock edge, or a register clocked by a signal). Its other fields are
+#   filled as far as they apply; its verdict lists stay empty, since the rung does not run it.
+#
+# Constructs the mapping tasks cover on purpose, with the cases that need them: `do ... while`
+# (`loops`, Task 26c); `$countones`, `$onehot`, `$onehot0`, `$signed`, `$unsigned` and zero
+# replication (`ops_logic`, `ops_arith`, `zero_repl`, Task 22a); a complete `case` without
+# `default` (`case_inside_value_range`, `static_case_decoder`, Task 26a); a constant `?:` or `if`
+# with a dead arm (`cond_const_arms`, `cond_dead_arm`, Tasks 22a and 26a); `unique` forms in a
+# reset branch (`ff_reset_unique_equal`, Task 26b); unpacked array ports of the top module
+# (`loops`, `seq_names`, `stream_select`, Task 33); processes, ports and statics in interfaces
+# (`iface_pass`, `iface_ports`, `iface_static`, Task 31); references inside ignored constructs
+# (`hier_ref_ignored`, Task 22b).
+
+[corpus]
+dir = "crates/sc-frontend/tests/rtl"
+compilation_unit = "per_file"
+
+[corpus.knobs]
+compat = "default"
+allow_use_before_declare = false
+default_timescale = "none"
+translate_off = true
+synthesis_define = true
+
+[[case]]
+name = "arrays"
+top = "arrays"
+sources = ["arrays.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "array:33", "init:34"]
+equivalent = ["rdata:8", "init_sel:8"]
+vacuous = []
+
+[[case]]
+name = "case_inside_value_range"
+top = "case_inside_value_range"
+sources = ["case_inside_value_range.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a"]
+equivalent = [
+  "cls:2",
+  "open_lo:2",
+  "open_hi:2",
+  "neg:2",
+  "mixed:2",
+  "full:2",
+  "in_open:1",
+  "in_signed:1",
+]
+vacuous = []
+
+[[case]]
+name = "casez_casex_inside"
+top = "casez_casex_inside"
+sources = ["casez_casex_inside.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a"]
+equivalent = ["z_enc:2", "x_enc:2", "in_case:1", "in_expr:1", "in_range:1"]
+vacuous = []
+
+[[case]]
+name = "comb_if_case"
+top = "comb_if_case"
+sources = ["comb_if_case.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a"]
+equivalent = ["y_if:4", "y_case:4", "y_unique:4", "y_prio:4"]
+vacuous = []
+
+[[case]]
+name = "concat_repl"
+top = "concat_repl"
+sources = ["concat_repl.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["cat2:8", "cat3:9", "repl:16", "mixed:12", "nested:8"]
+vacuous = []
+
+[[case]]
+name = "cond_const_arms"
+top = "cond_const_arms"
+sources = ["cond_const_arms.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a"]
+equivalent = ["y_false:4", "y_proc:4", "y_x:4", "y_t:4"]
+vacuous = []
+
+[[case]]
+name = "cond_dead_arm"
+top = "cond_dead_arm"
+sources = ["cond_dead_arm.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:4", "z:1"]
+vacuous = []
+
+[[case]]
+name = "ff_async_reset"
+top = "ff_async_reset"
+sources = ["ff_async_reset.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b"]
+parked = "q_neg is a register on the falling edge of clk with the asynchronous set `en`"
+equivalent = []
+vacuous = []
+
+[[case]]
+name = "ff_reset_flow"
+top = "ff_reset_flow"
+sources = ["ff_reset_flow.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "proc_loop:26c", "array:33"]
+equivalent = ["t:4", "q:4", "m0:4", "m1:4", "m2:4", "n_o:4"]
+vacuous = []
+
+[[case]]
+name = "ff_reset_for_array"
+top = "ff_reset_for_array"
+sources = ["ff_reset_for_array.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "proc_loop:26c", "array:33"]
+equivalent = ["mem_o:32", "wide_q:70", "sh_q:70"]
+vacuous = []
+
+[[case]]
+name = "ff_reset_if_param"
+top = "ff_reset_if_param"
+sources = ["ff_reset_if_param.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b"]
+equivalent = ["a0:8", "b0:8", "c0:8", "a1:8", "b1:8", "c1:8"]
+vacuous = []
+
+[[case]]
+name = "ff_reset_if_same"
+top = "ff_reset_if_same"
+sources = ["ff_reset_if_same.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b"]
+equivalent = ["a_q:8", "b_q:8"]
+vacuous = []
+
+[[case]]
+name = "ff_reset_nested"
+top = "ff_reset_nested"
+sources = ["ff_reset_nested.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b"]
+equivalent = ["x_q:4", "y_q:4", "z_q:4", "v_q:4"]
+vacuous = []
+
+[[case]]
+name = "ff_reset_partial_hold"
+top = "ff_reset_partial_hold"
+sources = ["ff_reset_partial_hold.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b"]
+equivalent = ["lo_q:4", "hi_q:4", "w_q:8", "k_q:4"]
+vacuous = []
+
+[[case]]
+name = "ff_reset_sync_forms"
+top = "ff_reset_sync_forms"
+sources = ["ff_reset_sync_forms.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [
+  { port = "rst_n", active = "low", kind = "sync" },
+  { port = "rst", active = "high", kind = "async" },
+]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "proc_loop:26c", "array:33"]
+equivalent = ["s_q:8", "h_q:8", "arr_o:16", "a_q:8", "aarr_o:16"]
+vacuous = []
+
+[[case]]
+name = "ff_reset_unique_equal"
+top = "ff_reset_unique_equal"
+sources = ["ff_reset_unique_equal.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b"]
+equivalent = ["q:4", "b:4"]
+vacuous = []
+
+[[case]]
+name = "ff_sync_reset"
+top = "ff_sync_reset"
+sources = ["ff_sync_reset.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst", active = "high", kind = "sync" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b"]
+equivalent = ["q:8", "count:4", "stage2:8"]
+vacuous = []
+
+[[case]]
+name = "functions"
+top = "functions"
+sources = ["functions.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_loop:26c", "subprog:26d"]
+equivalent = ["big:8", "pop:4", "swapped:8", "tab_sel:8"]
+vacuous = []
+
+[[case]]
+name = "gen_names"
+top = "gen_names"
+sources = ["gen_names.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:4"]
+vacuous = []
+
+[[case]]
+name = "hier_ref_block"
+top = "hier_ref_block"
+sources = ["hier_ref_block.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "subprog:26d"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "hier_ref_ignored"
+top = "hier_ref_ignored"
+sources = ["hier_ref_ignored.sv", "hier_ref_ignored.leaf.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "init:34"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "hier_ref_interface"
+top = "hier_ref_interface"
+sources = ["hier_ref_interface.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "iface:31"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "hier_ref_local"
+top = "hier_ref_local"
+sources = ["hier_ref_local.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1", "z:1", "w:1"]
+vacuous = []
+
+[[case]]
+name = "hier_uniquify"
+top = "hier_uniquify"
+sources = ["hier_uniquify.sv", "hier_uniquify.leaf.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y8a:8", "y8b:8", "y4:4"]
+vacuous = []
+
+[[case]]
+name = "iface_array"
+top = "iface_array"
+sources = ["iface_array.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "iface:31"]
+equivalent = ["sum:4"]
+vacuous = []
+
+[[case]]
+name = "iface_array2d"
+top = "iface_array2d"
+sources = ["iface_array2d.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "iface:31"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "iface_basic"
+top = "iface_basic"
+sources = ["iface_basic.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "iface:31"]
+equivalent = ["q:8", "got:1"]
+vacuous = []
+
+[[case]]
+name = "iface_desc"
+top = "iface_desc"
+sources = ["iface_desc.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "iface:31", "array:33"]
+equivalent = ["y:4", "w:2", "z:1"]
+vacuous = []
+
+[[case]]
+name = "iface_escape"
+top = "iface_escape"
+sources = ["iface_escape.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "iface:31"]
+equivalent = ["y:1", "z:1"]
+vacuous = []
+
+[[case]]
+name = "iface_func_unused"
+top = "iface_func_unused"
+sources = ["iface_func_unused.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "iface:31"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "iface_pass"
+top = "iface_pass"
+sources = ["iface_pass.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "iface:31"]
+equivalent = ["y4:8", "y6:8"]
+vacuous = []
+
+# `o` is the output of `q <= ~q` with `q` unreset: x in every step.
+[[case]]
+name = "iface_ports"
+top = "iface_ports"
+sources = ["iface_ports.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "iface:31"]
+equivalent = ["y:1"]
+vacuous = ["o:1"]
+
+[[case]]
+name = "iface_static"
+top = "iface_static"
+sources = ["iface_static.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "subprog:26d", "iface:31"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "ignored_blocks"
+top = "ignored_blocks"
+sources = ["ignored_blocks.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "init:34"]
+equivalent = ["y:1", "z:1"]
+vacuous = []
+
+[[case]]
+name = "include_define"
+top = "include_define"
+sources = ["include_define.sv"]
+headers = ["inc/include_define.a.svh"]
+include_dirs = ["inc"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:5"]
+vacuous = []
+
+[[case]]
+name = "include_dotdot"
+top = "include_dotdot"
+sources = ["include_dotdot.sv"]
+headers = ["inc/include_dotdot.a.svh", "inc/include_dotdot.b.svh"]
+include_dirs = ["inc"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:6"]
+vacuous = []
+
+[[case]]
+name = "increment_stmt"
+top = "increment_stmt"
+sources = ["increment_stmt.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_loop:26c"]
+equivalent = ["y:4"]
+vacuous = []
+
+[[case]]
+name = "instance_array"
+top = "instance_array"
+sources = ["instance_array.sv", "instance_array.inv1.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "array:33"]
+equivalent = ["y:4"]
+vacuous = []
+
+[[case]]
+name = "latch"
+top = "latch"
+sources = ["latch.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a"]
+parked = "q and q_clr are latches that are not a clock gate"
+equivalent = []
+vacuous = []
+
+[[case]]
+name = "loops"
+top = "loops"
+sources = ["loops.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_loop:26c", "array:33"]
+equivalent = ["ones:4", "first:4", "sum_while:8", "sum_do:8", "rep:8", "total:10"]
+vacuous = []
+
+[[case]]
+name = "ops_arith"
+top = "ops_arith"
+sources = ["ops_arith.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = [
+  "sum:8",
+  "diff:8",
+  "prod:8",
+  "quo:8",
+  "rem:8",
+  "ssum:9",
+  "sprod:8",
+  "neg:8",
+  "plus:8",
+  "wide:16",
+  "pw:8",
+  "sgn:9",
+  "uns:8",
+]
+vacuous = []
+
+[[case]]
+name = "ops_compare"
+top = "ops_compare"
+sources = ["ops_compare.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = [
+  "eq:1",
+  "ne:1",
+  "lt:1",
+  "le:1",
+  "gt:1",
+  "ge:1",
+  "slt:1",
+  "sge:1",
+  "weq:1",
+  "wne:1",
+  "pick:8",
+]
+vacuous = []
+
+[[case]]
+name = "ops_logic"
+top = "ops_logic"
+sources = ["ops_logic.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = [
+  "and_o:4",
+  "or_o:4",
+  "xor_o:4",
+  "xnor_o:4",
+  "not_o:4",
+  "red_and:1",
+  "red_or:1",
+  "red_xor:1",
+  "red_nand:1",
+  "red_nor:1",
+  "red_xnor:1",
+  "land:1",
+  "lor:1",
+  "lnot:1",
+  "limp:1",
+  "leqv:1",
+  "cnt:3",
+  "onehot:1",
+  "onehot0:1",
+]
+vacuous = []
+
+[[case]]
+name = "ops_shift"
+top = "ops_shift"
+sources = ["ops_shift.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["shl_c:8", "shr_c:8", "shl_v:8", "shr_v:8", "ashl_c:8", "ashr_c:8", "ashr_v:8"]
+vacuous = []
+
+[[case]]
+name = "opt_enum_conv_vcs"
+top = "opt_enum_conv_vcs"
+sources = ["opt_enum_conv_vcs.sv"]
+knobs = { compat = "vcs", allow_use_before_declare = false, default_timescale = "none", translate_off = true, synthesis_define = true }
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:2"]
+vacuous = []
+
+[[case]]
+name = "opt_synthesis_define_off"
+top = "opt_synthesis_define_off"
+sources = ["opt_synthesis_define_off.sv"]
+knobs = { compat = "default", allow_use_before_declare = false, default_timescale = "none", translate_off = true, synthesis_define = false }
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "opt_timescale_default"
+top = "opt_timescale_default"
+sources = ["opt_timescale_default.sv", "opt_timescale_default.leaf.sv"]
+knobs = { compat = "default", allow_use_before_declare = false, default_timescale = "1ns/1ns", translate_off = true, synthesis_define = true }
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "opt_translate_off_ifdef_nosyn"
+top = "opt_translate_off_ifdef_nosyn"
+sources = ["opt_translate_off_ifdef_nosyn.sv"]
+knobs = { compat = "default", allow_use_before_declare = false, default_timescale = "none", translate_off = true, synthesis_define = false }
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "opt_use_before_decl_allowed"
+top = "opt_use_before_decl_allowed"
+sources = ["opt_use_before_decl_allowed.sv"]
+knobs = { compat = "default", allow_use_before_declare = true, default_timescale = "none", translate_off = true, synthesis_define = true }
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "opt_use_before_decl_outer"
+top = "opt_use_before_decl_outer"
+sources = ["opt_use_before_decl_outer.sv"]
+knobs = { compat = "default", allow_use_before_declare = true, default_timescale = "none", translate_off = true, synthesis_define = true }
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "packages_structs"
+top = "packages_structs"
+sources = ["packages_structs.sv"]
+headers = ["inc/packages_structs.defs.svh"]
+include_dirs = ["inc"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "subprog:26d", "init:34"]
+equivalent = ["st:8", "at_limit:1", "twice:8"]
+vacuous = []
+
+[[case]]
+name = "params_generate"
+top = "params_generate"
+sources = ["params_generate.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:4", "g:4", "depth:2", "chosen:4"]
+vacuous = []
+
+[[case]]
+name = "rom_param"
+top = "rom_param"
+sources = ["rom_param.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_loop:26c", "array:33"]
+equivalent = ["y:8", "k:8", "s:8"]
+vacuous = []
+
+[[case]]
+name = "rom_param_shapes"
+top = "rom_param_shapes"
+sources = ["rom_param_shapes.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "array:33"]
+equivalent = ["sa:8", "sb:4", "t2:4", "xv:4", "dv:8", "gv:12"]
+vacuous = []
+
+[[case]]
+name = "selects"
+top = "selects"
+sources = ["selects.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "array:33"]
+equivalent = [
+  "bit_c:1",
+  "bit_v:1",
+  "part_c:4",
+  "up_v:4",
+  "down_v:4",
+  "byte_sel:8",
+  "field_lo:6",
+  "field_hi:2",
+  "elem:8",
+]
+vacuous = []
+
+[[case]]
+name = "seq_names"
+top = "seq_names"
+sources = ["seq_names.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "array:33"]
+equivalent = ["q:8", "qa:8", "qb:8", "qm:32", "mem[0]:8", "mem[1]:8", "mem[2]:8", "mem[3]:8"]
+vacuous = []
+
+[[case]]
+name = "static_case_decoder"
+top = "static_case_decoder"
+sources = ["static_case_decoder.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "subprog:26d"]
+equivalent = ["y:4"]
+vacuous = []
+
+# The static block variable `c` is read before it is written and starts at x, so `c + 1` is x
+# in every step.
+[[case]]
+name = "static_generate"
+top = "static_generate"
+sources = ["static_generate.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "subprog:26d"]
+equivalent = []
+vacuous = ["q:8"]
+
+# `c` has no initialiser and `d` has one that is ignored for a register (Task 34): both start at
+# x, so `q` and `r` are x in every step.
+[[case]]
+name = "static_local"
+top = "static_local"
+sources = ["static_local.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "subprog:26d", "init:34"]
+equivalent = []
+vacuous = ["q:4", "r:4"]
+
+[[case]]
+name = "static_subroutines"
+top = "static_subroutines"
+sources = ["static_subroutines.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "subprog:26d"]
+equivalent = ["y:4", "z:4"]
+vacuous = []
+
+# `q <= inc(q)` adds 1 to an unreset register: x in every step. `p` and `r` read only `a`.
+[[case]]
+name = "static_three_contexts"
+top = "static_three_contexts"
+sources = ["static_three_contexts.sv"]
+clock = { port = "clk", edge = "pos" }
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b", "subprog:26d"]
+equivalent = ["p:4", "r:4"]
+vacuous = ["q:4"]
+
+[[case]]
+name = "stream_nested"
+top = "stream_nested"
+sources = ["stream_nested.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "stream:32"]
+equivalent = ["std:4", "var2:4", "cat:12"]
+vacuous = []
+
+[[case]]
+name = "stream_operands"
+top = "stream_operands"
+sources = ["stream_operands.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "stream:32"]
+equivalent = [
+  "mix_right:13",
+  "mix_left:13",
+  "by_byte:16",
+  "by_typedef:16",
+  "by_param:16",
+  "by_expr:16",
+  "by_enum:10",
+  "ignored:8",
+  "by_array:16",
+]
+vacuous = []
+
+[[case]]
+name = "stream_oracle"
+top = "stream_oracle"
+sources = ["stream_oracle.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "stream:32"]
+equivalent = [
+  "ref_16_1:16",
+  "dut_16_1:16",
+  "ref_16_3:16",
+  "dut_16_3:16",
+  "ref_16_4:16",
+  "dut_16_4:16",
+  "ref_16_8:16",
+  "dut_16_8:16",
+  "ref_13_4:13",
+  "dut_13_4:13",
+  "ref_13_5:13",
+  "dut_13_5:13",
+  "ref_10_3:10",
+  "dut_10_3:10",
+  "ref_24_8:24",
+  "dut_24_8:24",
+  "ref_7_2:7",
+  "dut_7_2:7",
+  "ref_m4:13",
+  "dut_m4:13",
+  "ref_m3:13",
+  "dut_m3:13",
+  "ref_n2:4",
+  "dut_n2:4",
+  "ref_n3:12",
+  "dut_n3:12",
+  "ref_u16_1:16",
+  "dut_u16_1:16",
+  "ref_u16_4:16",
+  "dut_u16_4:16",
+  "ref_u10_4:10",
+  "dut_u10_4:10",
+  "ref_u13_5:13",
+  "dut_u13_5:13",
+  "ref_um3:10",
+  "dut_um3:10",
+  "ref_un:10",
+  "dut_un:10",
+]
+vacuous = []
+
+[[case]]
+name = "stream_oracle_b"
+top = "stream_oracle_b"
+sources = ["stream_oracle_b.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "stream:32"]
+equivalent = [
+  "ref_16_1:16",
+  "dut_16_1:16",
+  "ref_16_3:16",
+  "dut_16_3:16",
+  "ref_16_4:16",
+  "dut_16_4:16",
+  "ref_16_8:16",
+  "dut_16_8:16",
+  "ref_13_4:13",
+  "dut_13_4:13",
+  "ref_13_5:13",
+  "dut_13_5:13",
+  "ref_10_3:10",
+  "dut_10_3:10",
+  "ref_24_8:24",
+  "dut_24_8:24",
+  "ref_7_2:7",
+  "dut_7_2:7",
+  "ref_m4:13",
+  "dut_m4:13",
+  "ref_m3:13",
+  "dut_m3:13",
+  "ref_n2:4",
+  "dut_n2:4",
+  "ref_n3:12",
+  "dut_n3:12",
+  "ref_u16_1:16",
+  "dut_u16_1:16",
+  "ref_u16_4:16",
+  "dut_u16_4:16",
+  "ref_u10_4:10",
+  "dut_u10_4:10",
+  "ref_u13_5:13",
+  "dut_u13_5:13",
+  "ref_um3:10",
+  "dut_um3:10",
+  "ref_un:10",
+  "dut_un:10",
+]
+vacuous = []
+
+[[case]]
+name = "stream_oracle_c"
+top = "stream_oracle_c"
+sources = ["stream_oracle_c.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "stream:32"]
+equivalent = [
+  "ref_16_1:16",
+  "dut_16_1:16",
+  "ref_16_3:16",
+  "dut_16_3:16",
+  "ref_16_4:16",
+  "dut_16_4:16",
+  "ref_16_8:16",
+  "dut_16_8:16",
+  "ref_13_4:13",
+  "dut_13_4:13",
+  "ref_13_5:13",
+  "dut_13_5:13",
+  "ref_10_3:10",
+  "dut_10_3:10",
+  "ref_24_8:24",
+  "dut_24_8:24",
+  "ref_7_2:7",
+  "dut_7_2:7",
+  "ref_m4:13",
+  "dut_m4:13",
+  "ref_m3:13",
+  "dut_m3:13",
+  "ref_n2:4",
+  "dut_n2:4",
+  "ref_n3:12",
+  "dut_n3:12",
+  "ref_u16_1:16",
+  "dut_u16_1:16",
+  "ref_u16_4:16",
+  "dut_u16_4:16",
+  "ref_u10_4:10",
+  "dut_u10_4:10",
+  "ref_u13_5:13",
+  "dut_u13_5:13",
+  "ref_um3:10",
+  "dut_um3:10",
+  "ref_un:10",
+  "dut_un:10",
+]
+vacuous = []
+
+[[case]]
+name = "stream_pack"
+top = "stream_pack"
+sources = ["stream_pack.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "stream:32"]
+equivalent = ["right:16", "left1:16", "left4:16", "left8:16", "odd4:6", "odd3:10", "whole:16"]
+vacuous = []
+
+[[case]]
+name = "stream_ports"
+top = "stream_ports"
+sources = ["stream_ports.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "subprog:26d", "stream:32"]
+equivalent = [
+  "y_left:8",
+  "y_right:8",
+  "p:4",
+  "q:4",
+  "z:8",
+  "in_left:16",
+  "in_wide:16",
+  "in_fn:16",
+  "plus:16",
+  "shifted:16",
+]
+vacuous = []
+
+[[case]]
+name = "stream_select"
+top = "stream_select"
+sources = ["stream_select.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_loop:26c", "stream:32", "array:33"]
+equivalent = [
+  "w:16",
+  "w_down:16",
+  "w_whole:16",
+  "w_four:16",
+  "v:64",
+  "v61:16",
+  "v62:16",
+  "m[0]:8",
+  "m[1]:8",
+  "m[2]:8",
+  "m[3]:8",
+]
+vacuous = []
+
+[[case]]
+name = "stream_stream"
+top = "stream_stream"
+sources = ["stream_stream.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "stream:32"]
+equivalent = ["hi:8", "lo:8", "n0:4", "n1:4", "n2:4", "n3:4"]
+vacuous = []
+
+[[case]]
+name = "stream_unpack"
+top = "stream_unpack"
+sources = ["stream_unpack.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "stream:32"]
+equivalent = [
+  "u_right:16",
+  "u_left1:16",
+  "u_left4:16",
+  "u_left8:16",
+  "p:4",
+  "q:8",
+  "r:4",
+  "u_odd:10",
+  "m:4",
+  "n:6",
+  "k:8",
+  "l:8",
+  "sel:8",
+  "seq:4",
+]
+vacuous = []
+
+[[case]]
+name = "stream_widen"
+top = "stream_widen"
+sources = ["stream_widen.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "stream:32"]
+equivalent = [
+  "pad_left:20",
+  "pad_right:20",
+  "pad_signed:20",
+  "pad_two:20",
+  "pad_two_from:24",
+  "cast_type:16",
+]
+vacuous = []
+
+[[case]]
+name = "struct_init"
+top = "struct_init"
+sources = ["struct_init.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "init:34"]
+equivalent = ["y:4"]
+vacuous = []
+
+[[case]]
+name = "struct_member_init"
+top = "struct_member_init"
+sources = ["struct_member_init.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "array:33", "init:34"]
+equivalent = [
+  "a_out:8",
+  "b_out:8",
+  "c_out:8",
+  "d_out:8",
+  "ua_out:8",
+  "ub_out:8",
+  "uc_out:8",
+  "e0_out:8",
+  "e1_out:8",
+]
+vacuous = []
+
+[[case]]
+name = "synthesis_define"
+top = "synthesis_define"
+sources = ["synthesis_define.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "translate_off_ifdef"
+top = "translate_off_ifdef"
+sources = ["translate_off_ifdef.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "translate_off_ifdef_col0"
+top = "translate_off_ifdef_col0"
+sources = ["translate_off_ifdef_col0.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "translate_off_nested"
+top = "translate_off_nested"
+sources = ["translate_off_nested.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+[[case]]
+name = "translate_off_regions"
+top = "translate_off_regions"
+sources = ["translate_off_regions.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:1"]
+vacuous = []
+
+# `bus` is a net that is z when `en` is 0. `rd` is an `output logic` copy of `bus`; a variable
+# assigned continuously from a net keeps the net's drive and enable (Task 35), so `rd.en` is
+# `equivalent`.
+[[case]]
+name = "tristate"
+top = "tristate"
+sources = ["tristate.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "tristate:36"]
+model_rules = ["35"]
+equivalent = ["bus:4", "rd:4"]
+vacuous = []
+enable_bads = ["bus:4", "rd:4"]
+
+# `q` copies the undriven wire `b`, which reads x (not z). Gold `bus` is z when `ea` and `eb` are
+# 0, x when `ea` is 1 (the data is x, or the two drivers differ), and the input `x` when only
+# `eb` is 1.
+[[case]]
+name = "tristate_var_plain"
+top = "tristate_var_plain"
+sources = ["tristate_var_plain.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "init:34", "tristate:36"]
+model_rules = ["35"]
+equivalent = ["bus:4"]
+vacuous = []
+enable_bads = ["bus:4"]
+
+[[case]]
+name = "type_param_nested"
+top = "type_param_nested"
+sources = ["type_param_nested.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y4:8", "z4:8", "y8:16", "z8:16"]
+vacuous = []
+
+[[case]]
+name = "type_param_structs"
+top = "type_param_structs"
+sources = ["type_param_structs.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["ya:4", "yb:8"]
+vacuous = []
+
+[[case]]
+name = "type_param_widths"
+top = "type_param_widths"
+sources = ["type_param_widths.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y8:8", "y4:4", "y16:16"]
+vacuous = []
+
+[[case]]
+name = "unpacked_array_slice"
+top = "unpacked_array_slice"
+sources = ["unpacked_array_slice.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "array:33"]
+equivalent = [
+  "up_lo:8",
+  "up_hi:8",
+  "dn_lo:8",
+  "dn_hi:8",
+  "wr0:8",
+  "wr1:8",
+  "wr2:8",
+  "wr3:8",
+  "row_a:8",
+  "row_b:8",
+]
+vacuous = []
+
+[[case]]
+name = "zero_repl"
+top = "zero_repl"
+sources = ["zero_repl.sv"]
+clock = "none"
+resets = []
+mapping = ["expr:22a", "hier:22b"]
+equivalent = ["y:4"]
+vacuous = []
+
+# The reference smoke design of `cargo xtask bench ref-synth`: one clock, an asynchronous reset.
+[[case]]
+name = "mac4"
+top = "mac4"
+dir = "bench/reference/smoke"
+sources = ["mac4.sv"]
+compilation_unit = "single"
+clock = { port = "clk", edge = "pos" }
+resets = [{ port = "rst_n", active = "low", kind = "async" }]
+mapping = ["expr:22a", "hier:22b", "proc_comb:26a", "proc_ff:26b"]
+equivalent = ["acc:12"]
+vacuous = []

@@ -84,7 +84,7 @@ need = "Hierarchical design with module-level views"
 reference = "odb dbModule (hierarchical netlist)"
 status = "done"
 issues = []
-note = "`design.uniquify`; `sc-db::hier` flat reading"
+note = "`design.uniquify` (records the module each copy was made from), `design.flatten` (flat cells and nets with `/` paths, instance tree, ports, pins and nets of each level and the definition of each instance in the `hier` extension), `design.keep` (block and multiply instantiated block markers, edits inside a MIB refused), `sc-db::unflatten` (hierarchical netlist from the flat design), `sc-db::hier` flat reading"
 
 [[capability]]
 area = "Data model and checkpoints"
@@ -121,11 +121,29 @@ note = "sc-io `liberty/`; construct inventory and coverage page"
 
 [[capability]]
 area = "Formats"
-name = "Liberty buses, 3D tables, CCS and ECSM, OCV tables, include_file"
+name = "Liberty buses and bundles"
+need = "Read the bus pins of memories and multibit cells"
+reference = "OpenSTA liberty reader"
+status = "done"
+issues = [486]
+note = "sc-io reads `type`, `bus` and `bundle` groups; sc-libbuild expands the members to bit pins"
+
+[[capability]]
+area = "Formats"
+name = "Liberty 3D tables, CCS and ECSM, OCV tables, include_file"
 need = "Current-source models and variation tables"
 reference = "OpenSTA (CCS, OCV tables)"
 status = "planned"
 issues = [36]
+
+[[capability]]
+area = "Formats"
+name = "Abstract black-box SRAM views (generated LEF and Liberty)"
+need = "Place and time a design for a process with no memory macro"
+reference = "bsg_fakeram, FakeRAM2.0, OpenRAM"
+status = "in-progress"
+issues = [402, 483, 484, 485]
+note = "`cargo xtask sram`: sky130 model fitted to OpenRAM macros, views marked as estimated in the reports; one corner, error bounds on the design page"
 
 [[capability]]
 area = "Formats"
@@ -134,15 +152,16 @@ need = "Read technology and abstract cell geometry"
 reference = "odb lefin"
 status = "done"
 issues = [45]
-note = "sc-io `lef/`, versions 5.7 to 6.0"
+note = "sc-io `lef/`, LEF/DEF 6.0 reference, reads versions 5.7 to 6.0 with version checks"
 
 [[capability]]
 area = "Formats"
 name = "LEF polygons, vias, via rules, via resistance, masks"
 need = "Full via and shape detail for routing and extraction"
 reference = "odb lefin"
-status = "planned"
+status = "in-progress"
 issues = [35]
+note = "Vias (fixed and generated, polygons as rectangles), via rules, via resistance, the layer routing rules and the pin and obstruction polygons (as rectangles) are in .sclib; masks are errors"
 
 [[capability]]
 area = "Formats"
@@ -158,8 +177,9 @@ area = "Formats"
 name = "DEF routing shapes in and out"
 need = "Routed shapes exchange"
 reference = "odb defin/defout"
-status = "planned"
+status = "in-progress"
 issues = [149]
+note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design on hand-written files. The round trip of a routed OpenROAD design is not measured"
 
 [[capability]]
 area = "Formats"
@@ -261,7 +281,7 @@ need = "Elaborate RTL with parameters, generate, interfaces"
 reference = "Yosys read_verilog (yosys-slang optional)"
 status = "done"
 issues = [66]
-note = "`rtl.read`, `synth.elaborate`; pinned slang worker, sc-frontend lowering to the Word IR"
+note = "`rtl.read`, `synth.elaborate`; pinned slang worker, sc-frontend lowering to the Word IR; interface instances and ports are flattened into their signals at the port boundary"
 
 [[capability]]
 area = "RTL frontend and elaboration"
@@ -347,9 +367,18 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Technology-independent logic optimisation"
 need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
-status = "planned"
+status = "in-progress"
 issues = [68, 101, 113]
-note = "ABC behind a trait, out of process"
+note = "`synth.logic_opt`: one recipe in the pinned ABC worker, run per job, each answer proved equal by the self-check and spliced when the estimated area is smaller. No second worker."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Removal of registers that nothing reads"
+need = "Delete flops, latches and clock gates whose output reaches no port, instance input, cell input or tri-state pin, with the logic that feeds only them."
+reference = "Yosys opt_clean"
+status = "in-progress"
+issues = [640]
+note = "`synth.remove_unread`: backward reachability on the Bit IR after `synth.lower`, one pass per design, with a self-check by node ID and a note for each module with the bits removed. Local to a module: an output port bit and an instance input count as read, so a register that is unread only after flattening stays. `synth.check` leaves the removed registers out of the pairing after showing on the lowered Word IR that nothing reads them."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -365,17 +394,27 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Cut-based technology mapping with timing and area cost"
 need = "Map to library cells under delay and area cost"
 reference = "Yosys abc -liberty"
-status = "planned"
+status = "in-progress"
 issues = [68, 102]
+note = "`synth.map`: priority cuts, an area-flow pass and two exact-area passes over the usable cells, and the netlist written with the hierarchy kept, then read back as a Bit IR from the Liberty data of its cells and compared with the Bit IR it came from (a self-check, not sign-off). Area only: no delay model yet."
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Timing for synthesis: boundary times and slack of a mapped netlist"
+need = "Arrival and required times at the cut points of each module, slack per cover root and per datapath region, from the real timer, in a delay mode that ignores unbuffered fanout and with a wire model"
+reference = "ABC with a timing-driven mapper; OpenROAD repair_timing estimates"
+status = "in-progress"
+issues = [117, 738, 336]
+note = "`TimingProvider` (sc-synth) on the netlist timer (sc-app `NetlistTiming`): boundary times per module, slack per literal, region times, delay modes `nldm` and `gain` (the timer's gain mode with an ideal buffer tree); `nldm_drc` refuses to run without design-rule buffering; the wire model `none` only. The literal table comes back from `map_design` in memory; no command reads the provider yet."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Sequential mapping onto library flops"
 need = "Match register cones to flop variants; match register cells by canonical Boolean form and absorb enable, set and reset logic into them"
 reference = "Yosys dfflibmap"
-status = "planned"
+status = "in-progress"
 issues = [99]
-note = "Expected impact: high. Published source: Benini and De Micheli TODAES 1997 (matches)."
+note = "Registers keep their enable and synchronous set or reset (both priorities) from the Word IR to the Bit IR; `synth.map` reads each library flop by its next-state function and builds each register with the control on a pin or as logic on the data, by area and data-path delay, and writes the flops, latches and clock gates as library cells named `<name>_reg`. Expected impact: high. Published source: Benini and De Micheli TODAES 1997 (matches)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -399,9 +438,9 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Boundary optimisation and ungrouping rules"
 need = "Hierarchy flattening and boundary optimisation; decide which hierarchy to ungroup by cost and uniquify selectively"
 reference = "Yosys flatten, hierarchy"
-status = "planned"
-issues = [104]
-note = "Expected impact: medium. Own design."
+status = "in-progress"
+issues = [104, 625]
+note = "`design.flatten` expands every module instance into the top module, records the tree, and leaves instances of kept definitions (`design.keep`) alone. The cost rule that decides which hierarchy to ungroup and the optimisation across boundaries are not done. Expected impact: medium. Own design."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -452,18 +491,28 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Equivalence checking inside the tool (SAT sweeping)"
 need = "Prove each synthesis step"
 reference = "Yosys equiv_* (basic)"
-status = "planned"
+status = "in-progress"
 issues = [22, 112]
-note = "sc-sat has an in-process solver"
+note = "Each pass checks its own result with simulation and the in-process SAT solver (`sc-check`), and `synth.check` compares the mapped netlist with the frozen Word IR, registers as cut points paired by name. An output the solver does not decide fails the query. These are checks of our own work; sign-off is the external checker. `bench synth-area` runs the flow on the pinned designs and signs the netlist off with rIC3: the FIFO is proved, Ibex is not (some outputs differ, the rest is undecided within the limit), and the flow stops at the floorplan because the netlist keeps its hierarchy."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "External equivalence oracle in CI"
 need = "Independent formal check"
 reference = "none"
-status = "done"
-issues = [194]
-note = "kepler-formal RTL against gate SEC via `cargo xtask bench`"
+status = "in-progress"
+issues = [194, 522]
+note = "rIC3 decides sequential equivalence of RTL against gates via `cargo xtask bench sec`; cdc-fifo-gray is proved, ibex-small has 168 of 428 outputs proved and 260 without a result within the time limit; kepler-formal is a column that decides nothing"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Frontend equivalence check, RTL against the frozen Word IR"
+need = "Independent formal check of the RTL frontend"
+reference = "none"
+status = "in-progress"
+issues = [564, 653]
+own = true
+note = "`sc equiv frontend` maps the RTL from slang's own AST and the frozen Word IR onto one model, searches with name pairs, simulation and induction or with the pinned rIC3 (`equiv.engine`), and calls a bit proved only when the pinned certificate checker accepts the certificate. One clock only; the command fails unless the verdict is equivalent. The acceptance run on the frontend corpus is not done"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -497,7 +546,7 @@ need = "Auto-size from cell area and utilisation"
 reference = "ifp"
 status = "done"
 issues = [183]
-note = "`floorplan.init`, sc-floorplan"
+note = "`floorplan.init`, sc-floorplan; block instances as movable or fixed macros"
 
 [[capability]]
 area = "Floorplanning"
@@ -774,7 +823,7 @@ need = "Fast incremental and sub-graph timing for optimisers"
 reference = "OpenSTA incremental, rsz estimates"
 status = "in-progress"
 issues = [7, 117]
-note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`); no cone what-if"
+note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`), with buffer insertion and removal and pin connections patched into the graph in place; `Timer::evaluate` gives the setup slack change of a resize or a buffer insertion on a local cone, without changing the timer; datapath candidates are not evaluated; the cone limit and the change log length are measured, the speed targets are measured and missed on a large design (`cargo xtask bench timing`)"
 
 [[capability]]
 area = "Timing"
@@ -996,9 +1045,9 @@ area = "Optimisation"
 name = "Dont-use and dont-touch constraints"
 need = "Exclude cells or objects from optimisation"
 reference = "rsz set_dont_use, set_dont_touch"
-status = "planned"
-issues = [205]
-note = "Needed by mapping and sizing"
+status = "in-progress"
+issues = [205, 533]
+note = "The Liberty flag and the knob `synth.dont_use` keep cells out of the usable library and out of tie insertion. Sizing and dont_touch do not read them yet."
 
 [[capability]]
 area = "Optimisation"
@@ -1171,7 +1220,7 @@ need = "Placement-based parasitics"
 reference = "est"
 status = "done"
 issues = [7, 32]
-note = "Unit-RC on Steiner trees in sc-timing wire/"
+note = "Unit-RC in sc-timing wire/ on the Steiner trees of sc-steiner"
 
 [[capability]]
 area = "Extraction"
@@ -1351,11 +1400,12 @@ issues = [65]
 
 [[capability]]
 area = "GUI and visualisation"
-name = "Terminal dashboard and interactive shell"
+name = "Terminal UI: run reporting, interactive session and watch"
 need = "Text-mode monitoring"
 reference = "none"
-status = "planned"
-issues = [106, 107, 181]
+status = "done"
+issues = []
+note = "sc-cli `tui/`, `watch/`, `view.rs`, `plain.rs`; sc-app `sink/live.rs`, `trace.rs`; sc-api `live.rs`"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"
@@ -1391,7 +1441,7 @@ need = "Man-page style help with options, examples and related commands"
 reference = "Tcl help command"
 status = "done"
 issues = []
-note = "`sc help`, `sc <command> --help`, `help` in `sc shell` and one generated page per command, all from the registry; examples run with recorded output"
+note = "`sc help`, `sc <command> --help`, `help` in an interactive `sc run` and one generated page per command, all from the registry; examples run with recorded output"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"
@@ -1561,10 +1611,9 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Word-level range analysis and width trimming"
 need = "Propagate value ranges to narrow operators and selectors."
 reference = "none"
-status = "planned"
-issues = [246]
-own = true
-note = "Expected impact: medium. Own design."
+status = "in-progress"
+issues = [246, 753]
+note = "Unsigned divide and remainder only: a dividend bounded by the unsigned compares that guard the result (bitwidth analysis at branch conditions) becomes as narrow as its interval, and the lowering divides on those bits"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -3828,3 +3877,196 @@ status = "planned"
 issues = [482]
 own = true
 note = "Expected impact: medium. Own design."
+
+# Arithmetic architectures. Each row names the capability above that it belongs to. A `done`
+# row lists the files that implement it; `source` lists keys of docs/references.toml and is left
+# out when no entry holds the source. `cargo xtask docs` writes these rows as a table into the
+# bit-lowering design page, and a test in xtask fails when the page is stale.
+
+[[architecture]]
+kind = "Final adders"
+name = "Ripple carry"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Brent-Kung"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "done"
+source = ["brentkung82"]
+evidence = ["crates/sc-synth/src/lower/arith.rs"]
+
+[[architecture]]
+kind = "Final adders"
+name = "Kogge-Stone"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Sklansky"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+source = ["sklansky60"]
+
+[[architecture]]
+kind = "Final adders"
+name = "Han-Carlson"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Ladner-Fischer"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Carry-select"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Conditional-sum"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Ling"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Final adders"
+name = "Hybrid"
+capability = "Broad final-adder library with hybrid and compound forms"
+status = "planned"
+
+[[architecture]]
+kind = "Compressor trees"
+name = "Dadda"
+capability = "Timing- and power-aware compressor-tree synthesis"
+status = "done"
+source = ["dadda65"]
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Compressor trees"
+name = "Wallace"
+capability = "Timing- and power-aware compressor-tree synthesis"
+status = "planned"
+
+[[architecture]]
+kind = "Compressor trees"
+name = "Carry-save chain of 3:2 counters"
+capability = "Timing- and power-aware compressor-tree synthesis"
+status = "planned"
+
+[[architecture]]
+kind = "Compressor trees"
+name = "Carry-save chain of 4:2 counters"
+capability = "Timing- and power-aware compressor-tree synthesis"
+status = "planned"
+
+[[architecture]]
+kind = "Multipliers"
+name = "Unsigned array rows into the tree"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Multipliers"
+name = "Baugh-Wooley signed"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["baughwooley73"]
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Multipliers"
+name = "Booth radix 4"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Multipliers"
+name = "Booth radix 8"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Multipliers"
+name = "Constant multiplication by canonical signed digits"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["reitwiesner60", "avizienis61"]
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Multipliers"
+name = "Shift for a power of two"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["bernstein86"]
+evidence = ["crates/sc-synth/src/lower/mul.rs"]
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "Restoring array"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["parhami"]
+evidence = ["crates/sc-synth/src/lower/div.rs"]
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "Non-restoring"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "SRT radix 2"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "SRT radix 4"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "planned"
+
+[[architecture]]
+kind = "Dividers and remainder"
+name = "Power-of-two slice or shift"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+evidence = ["crates/sc-synth/src/lower/div.rs"]
+
+[[architecture]]
+kind = "Shifters"
+name = "Logarithmic barrel shifter"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["pillmeier02"]
+evidence = ["crates/sc-synth/src/lower/shift.rs"]
+
+[[architecture]]
+kind = "Comparators"
+name = "Equality by XOR and OR tree"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+evidence = ["crates/sc-synth/src/lower/cmp.rs"]
+
+[[architecture]]
+kind = "Comparators"
+name = "Ordering by the carry of a - b"
+capability = "Datapath extraction and generation (adders, multipliers, compressors)"
+status = "done"
+source = ["parhami"]
+evidence = ["crates/sc-synth/src/lower/cmp.rs"]

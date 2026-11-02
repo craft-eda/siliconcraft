@@ -91,9 +91,12 @@ library (seq) {
     area : 20;
     ff (IQ, IQN) {
       clocked_on : "CLK";
+      clocked_on_also : "CLK";
       next_state : "D";
       clear : "!R";
       preset : "!S";
+      clear_preset_var1 : H;
+      clear_preset_var2 : L;
     }
     pin (D) { direction : input; capacitance : 1; }
     pin (CLK) { direction : input; clock : "true"; capacitance : 1; }
@@ -126,12 +129,146 @@ library (seq) {
     pin (OBS) { direction : output; clock_gate_obs_pin : true; }
     pin (GCLK) { direction : output; clock_gate_out_pin : true; }
   }
+  cell (ISO) {
+    area : 5;
+    is_isolation_cell : true;
+    is_clock_isolation_cell : false;
+    is_level_shifter : true;
+    level_shifter_type : HL_LH;
+    always_on : true;
+    retention_cell : "style";
+    switch_cell_type : coarse_grain;
+    pg_pin (VBK) { pg_type : backup_power; }
+  }
+}
+"#,
+    r#"
+library (buses) {
+  delay_model : table_lookup;
+  bus_naming_style : "%s[%d]";
+  type (data) {
+    base_type : array;
+    data_type : bit;
+    bit_width : 4;
+    bit_from : 3;
+    bit_to : 0;
+    downto : true;
+  }
+  cell (RAM) {
+    bus_naming_style : "%s_%d";
+    type (addr) { base_type : array; data_type : bit; bit_width : 2; bit_from : 1; bit_to : 0; }
+    bus (d) {
+      bus_type : data;
+      direction : input;
+      capacitance : 0.01;
+      clock : false;
+      function : "x";
+      pin (d[1:0]) { capacitance : 0.02; }
+      timing () {
+        related_pin : "clk";
+        timing_type : setup_rising;
+      }
+    }
+    bundle (b) {
+      members (b0, b1);
+      direction : output;
+      capacitance : 0.01;
+      function : "y";
+      pin (b0) { capacitance : 0.03; }
+      timing () { related_pin : "clk"; }
+    }
+    pin (clk) { direction : input; clock : true; }
+  }
 }
 "#,
 ];
 
 /// Small valid LEF snippets that cover every supported construct.
 pub const SEEDS_LEF: &[&str] = &[
+    // Vias, via rules and every layer rule form.
+    r"
+VERSION 5.8 ;
+LAYER m1
+  TYPE ROUTING ;
+  SPACING 0.1 ;
+  SPACING 0.2 RANGE 0.3 0.4 INFLUENCE 0.5 RANGE 0.6 0.7 ;
+  SPACING 0.2 RANGE 0.3 0.4 USELENGTHTHRESHOLD ;
+  SPACING 0.2 LENGTHTHRESHOLD 0.9 RANGE 0.1 0.2 ;
+  SPACING 0.3 ENDOFLINE 0.2 WITHIN 0.1 PARALLELEDGE 0.4 WITHIN 0.5 TWOEDGES ;
+  SPACING 0.1 SAMENET PGONLY ;
+  SPACING 0.1 NOTCHLENGTH 0.4 ;
+  SPACING 0.1 ENDOFNOTCHWIDTH 0.1 NOTCHSPACING 0.2 NOTCHLENGTH 0.3 ;
+  SPACINGTABLE PARALLELRUNLENGTH 0 1
+    WIDTH 0 0.1 0.2
+    WIDTH 1 0.3 0.4 ;
+  SPACINGTABLE INFLUENCE WIDTH 1 WITHIN 2 SPACING 3 ;
+  SPACINGTABLE TWOWIDTHS WIDTH 0 0.1 0.2 WIDTH 1 PRL 2 0.3 0.4 ;
+  AREA 0.08 ;
+  MINWIDTH 0.1 ;
+  MAXWIDTH 9 ;
+  MINSTEP 0.05 OUTSIDECORNER LENGTHSUM 0.2 ;
+  MINSTEP 0.05 MAXEDGES 2 ;
+  MINENCLOSEDAREA 0.14 WIDTH 0.5 ;
+  MAXIMUMDENSITY 70 ;
+  MINIMUMDENSITY 20 ;
+  DENSITYCHECKWINDOW 700 600 ;
+  DENSITYCHECKSTEP 70 ;
+END m1
+LAYER v1
+  TYPE CUT ;
+  SPACING 0.2 CENTERTOCENTER SAMENET ADJACENTCUTS 3 WITHIN 0.3 EXCEPTSAMEPGNET ;
+  SPACING 0.2 LAYER m1 STACK ;
+  SPACING 0.2 PARALLELOVERLAP ;
+  SPACING 0.2 AREA 0.01 ;
+  ENCLOSURE BELOW 0.1 0.2 WIDTH 0.3 EXCEPTEXTRACUT 0.4 ;
+  ENCLOSURE 0.1 0.2 LENGTH 0.5 ;
+  RESISTANCE 4.5 ;
+  SPACINGTABLE ORTHOGONAL WITHIN 0.1 SPACING 0.2 ;
+END v1
+LAYER m2
+  TYPE ROUTING ;
+END m2
+VIA fixed DEFAULT
+  RESISTANCE 2 ;
+  LAYER v1 ;
+    RECT -0.1 -0.1 0.1 0.1 ;
+  LAYER m1 ;
+    POLYGON 0 0 1 0 1 1 ;
+  LAYER m2 ;
+    RECT -0.2 -0.2 0.2 0.2 ;
+END fixed
+VIARULE gen GENERATE DEFAULT
+  LAYER m1 ;
+    ENCLOSURE 0.1 0.2 ;
+    WIDTH 0.1 TO 9 ;
+  LAYER m2 ;
+    ENCLOSURE 0.3 0.4 ;
+  LAYER v1 ;
+    RECT -0.1 -0.1 0.1 0.1 ;
+    SPACING 0.4 BY 0.5 ;
+    RESISTANCE 3 ;
+END gen
+VIA made
+  VIARULE gen ;
+  CUTSIZE 0.2 0.2 ;
+  LAYERS m1 v1 m2 ;
+  CUTSPACING 0.3 0.3 ;
+  ENCLOSURE 0.1 0.2 0.3 0.4 ;
+  ROWCOL 2 3 ;
+  ORIGIN 1 2 ;
+  OFFSET 0 0 1 1 ;
+  PATTERN 2_F ;
+END made
+VIARULE list
+  LAYER m1 ;
+    DIRECTION HORIZONTAL ;
+    WIDTH 0.5 TO 1 ;
+  LAYER m2 ;
+    DIRECTION VERTICAL ;
+  VIA fixed ;
+END list
+END LIBRARY
+",
     r#"
 VERSION 5.7 ;
 BUSBITCHARS "[]";
@@ -175,6 +312,7 @@ MACRO buf
   SIZE 1.38 BY 2.72 ;
   SYMMETRY X Y R90 ;
   SITE unit ;
+  PROPERTY sc_abstract modelx ;
   PIN A
     DIRECTION INPUT ;
     USE SIGNAL ;
@@ -198,6 +336,27 @@ MACRO buf
 END buf
 END LIBRARY
 ",
+    include_str!("../testdata/lef/lef60.lef"),
+    r#"
+VERSION 6.0 ;
+MACRO m
+  PIN a
+    PORT
+      LAYER met1 EXCEPTPGNET SPACING 0.2 ;
+        RECT 0 0 1 1 ;
+      LAYER met1 DESIGNRULEWIDTH 0.3 NOROUTE ;
+        RECT 0 0 1 1 ;
+      VIA PROPERTY k "v" MASK 1 0.5 0.5 via1 ;
+    END
+  END a
+  OBS
+    VIA PROPERTY k 2 0.5 0.5 via1 ;
+  END
+  OBSSPACING FULLDRC LAYER met1 ;
+  OBSSPACING 0.2 LAYER met2 ;
+END m
+END LIBRARY
+"#,
 ];
 
 /// Small valid structural Verilog snippets that cover every supported construct.
@@ -349,6 +508,48 @@ pub const SEEDS_BOOKSHELF: &[(&str, &str)] = &[
 
 /// Small valid DEF snippets that cover every supported construct.
 pub const SEEDS_DEF: &[&str] = &[
+    // Routing: vias, the gcell grid, special and regular wiring.
+    r"
+VERSION 5.8 ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+GCELLGRID X 0 DO 4 STEP 1000 ;
+GCELLGRID Y 0 DO 4 STEP 1000 ;
+VIAS 2 ;
+ - v1 + RECT m1 ( 0 0 ) ( 1 1 ) + RECT c1 ( 0 0 ) ( 1 1 ) + RECT m2 ( 0 0 ) ( 1 1 ) ;
+ - v2 + VIARULE r + CUTSIZE 1 1 + LAYERS m1 c1 m2 + CUTSPACING 1 1 + ENCLOSURE 0 0 0 0
+   + ROWCOL 1 2 + ORIGIN 0 0 + OFFSET 0 0 0 0 + PATTERN 1_C ;
+END VIAS
+SPECIALNETS 1 ;
+ - vdd + ROUTED m1 10 + SHAPE RING ( 0 0 ) ( 10 0 ) v1 NEW m2 10 ( 10 0 5 ) ( 10 10 )
+   + FIXED + SHAPE PADRING + RECT m1 ( 0 0 ) ( 1 1 )
+   + COVER + SHAPE BLOCKRING + VIA v1 N ( 0 0 ) ( 5 5 )
+   + ROUTED m1 0 + SHAPE STRIPE ( 0 0 ) v1 DO 2 BY 2 STEP 5 5
+   + ROUTED + SHAPE FOLLOWPIN + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE IOWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE COREWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE BLOCKWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE BLOCKAGEWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE FILLWIRE + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE FILLWIREOPC + RECT m1 ( 0 0 ) ( 1 1 )
+   + ROUTED + SHAPE DRCFILL + RECT m1 ( 0 0 ) ( 1 1 ) ;
+END SPECIALNETS
+NETS 1 ;
+ - n + ROUTED m1 ( 0 0 ) ( 10 0 ) v1 ( 10 10 ) NEW m1 ( 5 5 ) RECT ( 0 0 1 1 ) VIRTUAL ( 5 9 )
+   + FIXED m1 ( 0 0 ) ( 0 1 ) + COVER m1 ( 0 0 ) ( 0 1 ) + NOSHIELD m1 ( 0 0 ) ( 0 1 ) ;
+END NETS
+END DESIGN
+",
+    // A wire width of regular wiring (DEF 6.0).
+    r"
+VERSION 6.0 ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+NETS 1 ;
+ - n + ROUTED m1 ( 0 0 ) WIDTH 5 ( 10 0 ) ;
+END NETS
+END DESIGN
+",
     r#"
 VERSION 5.8 ;
 DIVIDERCHAR "/" ;
@@ -424,6 +625,7 @@ GROUPS 2 ;
 END GROUPS
 END DESIGN
 "#,
+    include_str!("../testdata/def/sky130_60.def"),
 ];
 
 /// Asserts that every location of every diagnostic is a span inside `0..=len`.
@@ -636,6 +838,24 @@ mod tests {
         "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n",
     ];
 
+    const INSERTS_LEF: &[&str] = &[
+        "{",
+        "}",
+        "(",
+        ")",
+        ";",
+        ":",
+        "\"",
+        "/*",
+        "\\\n",
+        "END",
+        "\n",
+        "PROPERTY",
+        "SPACING",
+        "MASK",
+        "VERSION 5.8 ;\n",
+    ];
+
     const INSERTS_DEF: &[&str] = &[
         "{", "}", "(", ")", ";", ":", "\"", "/*", "\\\n", "END", "\n", "+", "-",
     ];
@@ -801,7 +1021,7 @@ mod tests {
         }
 
         #[test]
-        fn lef_mutated_seeds(d in mutated(SEEDS_LEF, INSERTS)) {
+        fn lef_mutated_seeds(d in mutated(SEEDS_LEF, INSERTS_LEF)) {
             lef(&d);
         }
 
@@ -838,7 +1058,9 @@ mod tests {
         for s in SEEDS_LEF {
             let (_, diags) = lef::read(s.as_bytes(), "s.lef").unwrap();
             assert!(
-                diags.iter().all(|d| d.code() != crate::codes::LEF0004),
+                diags.iter().all(|d| d.code() != crate::codes::LEF0004
+                    && d.code() != crate::codes::LEF0007
+                    && d.code() != crate::codes::LEF0008),
                 "{diags:?}"
             );
         }

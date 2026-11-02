@@ -1,0 +1,11 @@
+sc.word 1
+module "opt_timescale_default_leaf" {
+  %0 = input "a" : i1 loc "opt_timescale_default.leaf.sv" 53..54
+  %1 = not %0 : i1 loc "opt_timescale_default.leaf.sv" 91..93
+  output "y" %1 loc "opt_timescale_default.leaf.sv" 73..74
+}
+module "opt_timescale_default" {
+  %0 = input "a" : i1 loc "opt_timescale_default.sv" 186..187
+  %1 = inst "opt_timescale_default_leaf" "u" (%0) : i1 loc "opt_timescale_default.sv" 240..272
+  output "y" %1 loc "opt_timescale_default.sv" 206..207
+}

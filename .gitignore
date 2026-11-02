@@ -3,6 +3,8 @@
 
 # Output of the guide examples (cargo xtask examples).
 /out/
+# The numbered run directories of `sc run`.
+/.sc/
 # Working specs and plans; not part of the repository.
 /.scratch/
 

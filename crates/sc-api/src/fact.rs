@@ -103,7 +103,7 @@ pub struct SynthContract {
 }
 
 /// The synthesis contracts, one row per command, in flow order.
-pub const SYNTH_CONTRACTS: [SynthContract; 10] = [
+pub const SYNTH_CONTRACTS: [SynthContract; 11] = [
     SynthContract {
         command: "rtl.read",
         requires: &[],
@@ -136,6 +136,12 @@ pub const SYNTH_CONTRACTS: [SynthContract; 10] = [
     },
     SynthContract {
         command: "synth.seq_opt",
+        requires: &[Fact::Bit],
+        provides: &[],
+        invalidates: &[Fact::Netlist],
+    },
+    SynthContract {
+        command: "synth.remove_unread",
         requires: &[Fact::Bit],
         provides: &[],
         invalidates: &[Fact::Netlist],
@@ -359,7 +365,7 @@ mod tests {
             &'static [Fact],
             &'static [Fact],
         );
-        let rows: [Row; 10] = [
+        let rows: [Row; 11] = [
             ("rtl.read", &[], &[Rtl], &[]),
             ("synth.elaborate", &[Rtl], &[Word], &[]),
             ("synth.word_opt", &[Word], &[], &[Datapath, Bit, Netlist]),
@@ -371,6 +377,7 @@ mod tests {
             ),
             ("synth.lower", &[Word, Library], &[Bit], &[Netlist]),
             ("synth.seq_opt", &[Bit], &[], &[Netlist]),
+            ("synth.remove_unread", &[Bit], &[], &[Netlist]),
             ("synth.logic_opt", &[Bit], &[], &[Netlist]),
             ("synth.map", &[Bit, Library, Constraints], &[Netlist], &[]),
             (

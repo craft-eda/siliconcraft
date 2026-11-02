@@ -20,6 +20,7 @@ use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
+    LB0060, LB0072,
 };
 use crate::ctx::Ctx;
 
@@ -35,19 +36,31 @@ fn at(file: &str, stmts: &Stmts, kw: &str, block: Span) -> sc_api::diag::Locatio
 
 /// Converts microns to DBU; an error is reported at `span` and gives `0`.
 fn conv(dbu: DbuPerMicron, v: f64, file: &str, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
+    try_conv(dbu, v, file, span, what, ctx).unwrap_or(0)
+}
+
+/// As [`conv`], but `None` after the error.
+fn try_conv(
+    dbu: DbuPerMicron,
+    v: f64,
+    file: &str,
+    span: Span,
+    what: &str,
+    ctx: &mut Ctx,
+) -> Option<Dbu> {
     if !v.is_finite() {
         ctx.emit(
             LB0007,
             format!("{what} is not finite"),
             Some(span.loc(file)),
         );
-        return 0;
+        return None;
     }
     match dbu.to_dbu(v) {
-        Ok(d) => d,
+        Ok(d) => Some(d),
         Err(e) => {
             ctx.emit(LB0002, format!("{what}: {e}"), Some(span.loc(file)));
-            0
+            None
         }
     }
 }
@@ -398,8 +411,54 @@ struct Geo<'a> {
 }
 
 impl Geo<'_> {
-    fn coord(&self, v: f64, origin: f64, span: Span, ctx: &mut Ctx) -> Dbu {
-        conv(self.dbu, v - origin, self.file, span, "RECT", ctx)
+    fn coord(&self, v: f64, origin: f64, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
+        conv(self.dbu, v - origin, self.file, span, what, ctx)
+    }
+
+    /// The rectangles that cover `poly` exactly; none (with `LB0072`) when it is not
+    /// rectilinear.
+    fn polygon(&self, poly: &sc_io::lef::PolygonShape, owner: &str, ctx: &mut Ctx) -> Vec<Shape> {
+        let Some(idx) = self.layers.iter().position(|l| l.name == poly.layer) else {
+            ctx.emit(
+                LB0013,
+                format!("unknown layer `{}`", poly.layer),
+                Some(poly.span.loc(self.file)),
+            );
+            return Vec::new();
+        };
+        let Some(layer) = u32::try_from(idx).ok().map(LayerId::new) else {
+            return Vec::new();
+        };
+        let (ox, oy) = self.origin;
+        // A coordinate that does not convert has its error; the polygon is then not decomposed.
+        let mut pts: Vec<Point> = Vec::with_capacity(poly.points.len());
+        let mut ok = true;
+        for &(x, y) in &poly.points {
+            let x = try_conv(self.dbu, x - ox, self.file, poly.span, "POLYGON", ctx);
+            let y = try_conv(self.dbu, y - oy, self.file, poly.span, "POLYGON", ctx);
+            if let (Some(x), Some(y)) = (x, y) {
+                pts.push(Point { x, y });
+            } else {
+                ok = false;
+            }
+        }
+        if !ok {
+            return Vec::new();
+        }
+        if let Some(rs) = crate::route::rects_of_polygon(&pts) {
+            rs.into_iter().map(|rect| Shape { layer, rect }).collect()
+        } else {
+            ctx.emit(
+                LB0072,
+                format!(
+                    "{owner}: a POLYGON on layer {} is not rectilinear or has more than {} points",
+                    poly.layer,
+                    crate::route::MAX_POLYGON_POINTS
+                ),
+                Some(poly.span.loc(self.file)),
+            );
+            Vec::new()
+        }
     }
 
     fn shape(&self, shape: &sc_io::lef::Shape, ctx: &mut Ctx) -> Option<Shape> {
@@ -415,12 +474,12 @@ impl Geo<'_> {
         let (ox, oy) = self.origin;
         let sp = shape.span;
         let lo = Point {
-            x: self.coord(x1, ox, sp, ctx),
-            y: self.coord(y1, oy, sp, ctx),
+            x: self.coord(x1, ox, sp, "RECT", ctx),
+            y: self.coord(y1, oy, sp, "RECT", ctx),
         };
         let hi = Point {
-            x: self.coord(x2, ox, sp, ctx),
-            y: self.coord(y2, oy, sp, ctx),
+            x: self.coord(x2, ox, sp, "RECT", ctx),
+            y: self.coord(y2, oy, sp, "RECT", ctx),
         };
         Some(Shape {
             layer: LayerId::new(u32::try_from(idx).ok()?),
@@ -554,6 +613,13 @@ fn master(
         origin: m.origin,
     };
     let class = class(m, file, ctx);
+    if let Some(model) = m.property(sc_io::lef::ABSTRACT_PROPERTY) {
+        ctx.emit(
+            LB0060,
+            format!("macro {} is an abstract estimated view: {model}", m.name),
+            Some(m.span.loc(file)),
+        );
+    }
     let size = if let Some(s) = m.size {
         let span = m.stmts.get("SIZE").unwrap_or(m.span);
         pair(dbu, s, file, span, "SIZE", ctx)
@@ -588,7 +654,11 @@ fn master(
             );
             continue;
         }
-        let shapes = p.shapes.iter().filter_map(|s| geo.shape(s, ctx)).collect();
+        let mut shapes: Vec<Shape> = p.shapes.iter().filter_map(|s| geo.shape(s, ctx)).collect();
+        let owner = format!("macro {} pin {}", m.name, p.name);
+        for poly in &p.polygons {
+            shapes.extend(geo.polygon(poly, &owner, ctx));
+        }
         pins.push(MasterPin {
             name: p.name.clone(),
             direction: pin_direction(p, &m.name, file, ctx),
@@ -605,7 +675,11 @@ fn master(
         });
     }
     pins.sort_by(|a, b| a.name.cmp(&b.name));
-    let obstructions = m.obs.iter().filter_map(|s| geo.shape(s, ctx)).collect();
+    let mut obstructions: Vec<Shape> = m.obs.iter().filter_map(|s| geo.shape(s, ctx)).collect();
+    let owner = format!("macro {} OBS", m.name);
+    for poly in &m.obs_polygons {
+        obstructions.extend(geo.polygon(poly, &owner, ctx));
+    }
     Master {
         name: m.name.clone(),
         class,
@@ -614,8 +688,11 @@ fn master(
         symmetry: symmetry(&m.symmetry),
         area_um2: None,
         dont_use: false,
+        special: Vec::new(),
         has_liberty: false,
         liberty_footprint: None,
+        estimated: m.is_abstract(),
+        buses: Vec::new(),
         pins,
         obstructions,
         seq: None,
@@ -817,6 +894,74 @@ END met2
         assert_eq!(pins, [("B", Analog), ("CLK", Clock), ("VPWR", Power)]);
         assert_eq!(m[0].pins[0].direction, sc_db::library::PinDirection::Output);
         assert_eq!(m[0].obstructions.len(), 1);
+    }
+
+    #[test]
+    fn pin_and_obstruction_polygons_become_rectangles() {
+        // An L shape on a pin (two rectangles) and a rectangle written as a polygon.
+        let src = macro_lef(
+            " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n \
+             RECT 0 0 0.1 0.1 ;\n POLYGON 0 0.2 0.2 0.2 0.2 0.3 0.1 0.3 0.1 0.4 0 0.4 ;\n \
+             END\n END A\n OBS\n LAYER met1 ;\n POLYGON 0.5 0.5 0.7 0.5 0.7 0.9 0.5 0.9 ;\n END",
+        );
+        let (m, d) = build(&src);
+        assert!(d.is_empty(), "{d:?}");
+        let pin = &m[0].pins[0];
+        let r =
+            |a: i32, b: i32, c: i32, e: i32| Rect::new(Point { x: a, y: b }, Point { x: c, y: e });
+        assert_eq!(
+            pin.shapes.iter().map(|s| s.rect).collect::<Vec<_>>(),
+            [r(0, 0, 100, 100), r(0, 200, 200, 300), r(0, 300, 100, 400)]
+        );
+        assert_eq!(m[0].obstructions.len(), 1);
+        assert_eq!(m[0].obstructions[0].rect, r(500, 500, 700, 900));
+    }
+
+    #[test]
+    fn diagonal_pin_polygon_is_lb0072() {
+        let src = macro_lef(
+            " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n \
+             POLYGON 0 0 0.2 0 0.1 0.3 ;\n END\n END A",
+        );
+        let (_, d) = build(&src);
+        assert_eq!(codes(&d), ["LB0072"]);
+        assert!(
+            d[0].message.contains("macro m pin A") && d[0].message.contains("met1"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    fn pin_polygon(points: &str) -> String {
+        macro_lef(&format!(
+            " PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER met1 ;\n POLYGON {points} ;\n END\n END A"
+        ))
+    }
+
+    #[test]
+    fn bad_polygon_coordinate_is_one_error_named_polygon() {
+        let (m, d) = build(&pin_polygon("0 0 0.0005 0 0.2 0.1 0 0.1"));
+        assert_eq!(codes(&d), [LB0002.as_str()]);
+        assert!(d[0].message.starts_with("POLYGON:"), "{}", d[0].message);
+        assert_eq!(m[0].pins[0].shapes, Vec::new());
+    }
+
+    #[test]
+    fn polygon_without_area_is_kept_like_a_rect_without_area() {
+        // Three points on one line, and a four point polygon with a repeated line.
+        for pts in ["0 0.1 0.2 0.1 0.4 0.1", "0 0.1 0.2 0.1 0.2 0.1 0 0.1"] {
+            let (m, d) = build(&pin_polygon(pts));
+            assert!(d.is_empty(), "{pts}: {d:?}");
+            let rects: Vec<_> = m[0].pins[0].shapes.iter().map(|s| s.rect).collect();
+            assert_eq!(rects.len(), 1, "{pts}");
+            assert_eq!(rects[0].lo.y, 100);
+            assert_eq!(rects[0].hi.y, 100);
+        }
+        // A polygon with area is not affected.
+        let (m, d) = build(&pin_polygon("0 0 0.2 0 0.2 0.1 0 0.1"));
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(m[0].pins[0].shapes.len(), 1);
+        assert_eq!(m[0].pins[0].shapes[0].rect.hi.y, 100);
     }
 
     #[test]

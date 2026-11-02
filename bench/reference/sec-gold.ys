@@ -1,0 +1,36 @@
+# The gold side of the sign-off equivalence check (`cargo xtask bench sec`), second part: the
+# x-propagated RTL of sec-gold-mid.ys. Design page: design/frontend-and-synthesis/equivalence.
+# The command fills every {field} and runs the script with the pinned Yosys.
+#
+#  - `chformal -assume -remove`: no assumption stays in the model (`xprop -assume-def-inputs` adds
+#    one; the inputs are modelled as defined, so it says nothing more). The command also refuses
+#    an AIGER model that has a constraint.
+#  - `gold_outputs` lists the outputs of the RTL side before the state probes are made outputs:
+#    the command requires the same outputs on both sides.
+#  - Flops and latches without reset and without initial value keep no initial value, which
+#    `xprop` encodes as x. An x bit of gold matches any gate bit.
+#  - `xprop -split-outputs -split-public -assume-def-inputs`: every output o becomes o_d (value)
+#    and o_x (x mask); inputs are defined. Every public wire gets the same pair, so that the
+#    registers of the RTL can be paired with the registers of the netlist that carry the same
+#    name: the wires {probe_select} (the Q nets of the flops and latches of the netlist) are
+#    made outputs, the other public wires are removed. The wrapper asserts that a paired
+#    register of the netlist equals its gold register wherever gold is defined. These asserts
+#    are candidate invariants (a bit of such a wire that nothing drives stays a free value,
+#    `setundef -anyseq`, as it is without the probe, so a probe never changes the model; its pair
+#    fails and is dropped): rIC3 proves them together with the outputs, and a pair that is
+#    not an invariant is dropped by the command (it can never make a proof wrong).
+#  - The probes are selected right after `xprop`: an `opt_clean` in between removes the `_x` wire of
+#    a register whose x mask nothing reads, and a pair without its x mask is false while the
+#    register is x.
+read_rtlil {gold_mid}
+xprop -formal -split-outputs -split-public -assume-def-inputs
+tee -q -o {gold_outputs} select -list o:*
+select -set sc_probe {probe_select}
+select -set sc_probe @sc_probe o:* %d
+expose @sc_probe
+setundef -undriven -anyseq @sc_probe
+select -clear
+chformal -assume -remove
+opt_clean -purge
+rename {top} gold
+write_rtlil {gold_il}

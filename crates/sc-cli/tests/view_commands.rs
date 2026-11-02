@@ -148,7 +148,7 @@ fn service_commands_reject_flow_options_and_bad_limits_without_stdout() {
     ]);
     assert_eq!(code, 1);
     assert_eq!(out, "");
-    assert!(err.contains("APP1004"));
+    assert!(err.contains("APP1204"));
     assert!(err.contains("unknown field"));
     assert!(err.contains("unknown"));
 }
@@ -223,5 +223,5 @@ fn remote_option_like_run_path_reaches_actual_cli_as_path_without_help_stdout() 
     assert_eq!(actual.status.code(), Some(1));
     assert_eq!(actual.stdout, Vec::<u8>::new());
     let stderr = String::from_utf8(actual.stderr).unwrap();
-    assert!(stderr.contains("APP1012"), "{stderr}");
+    assert!(stderr.contains("APP1212"), "{stderr}");
 }

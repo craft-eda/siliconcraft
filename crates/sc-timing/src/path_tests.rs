@@ -1369,3 +1369,82 @@ fn the_total_row_counts_an_endpoint_once_across_capture_clocks() {
     let last = rows.iter().rfind(|r| r.check == Check::Setup).unwrap();
     assert_eq!(last.group, PathGroup::Total);
 }
+
+fn est_design(estimated: &[&str]) -> sc_db::Snapshot {
+    crate::timer::tests::design_estimated(
+        &[
+            (
+                "u_ff1",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_d"), ("Q", "n_q1")],
+            ),
+            ("u_inv", "INV", &[("A", "n_q1"), ("Y", "n_q1b")]),
+            (
+                "u_ff2",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_q1b"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_d"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+        estimated,
+    )
+}
+
+#[test]
+fn a_path_through_an_estimated_cell_lists_it_and_the_timer_notes_it() {
+    let snap = est_design(&["INV"]);
+    let (_, notes) = crate::timer::Timer::new(
+        &snap,
+        &knobs(),
+        &crate::knobs::WireKnobs::default(),
+        &sc_kernel::Job::new(None),
+    )
+    .unwrap();
+    assert_eq!(
+        only(&notes, "TIM0707").message,
+        "timing through estimated macro views: 1 instances of INV; their timing is a model estimate"
+    );
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let paths = t.critical_paths(10, &LATE).unwrap();
+    let through: Vec<&Path> = paths
+        .iter()
+        .filter(|p| p.points.iter().any(|x| x.cell.as_deref() == Some("INV")))
+        .collect();
+    assert!(!through.is_empty());
+    for p in &through {
+        assert_eq!(p.estimated, ["INV"]);
+    }
+    let text = crate::report::text::paths_text(&paths, &crate::report::ReportOpts::default());
+    assert!(
+        text.contains("Estimated macro views: INV (timing through them is a model estimate)"),
+        "{text}"
+    );
+    for p in paths
+        .iter()
+        .filter(|p| !p.points.iter().any(|x| x.cell.as_deref() == Some("INV")))
+    {
+        assert_eq!(p.estimated, Vec::<String>::new());
+    }
+}
+
+#[test]
+fn without_an_estimated_cell_there_is_no_note_and_no_line() {
+    let snap = est_design(&[]);
+    let (_, notes) = crate::timer::Timer::new(
+        &snap,
+        &knobs(),
+        &crate::knobs::WireKnobs::default(),
+        &sc_kernel::Job::new(None),
+    )
+    .unwrap();
+    assert!(notes.iter().all(|d| d.code().as_str() != "TIM0707"));
+    let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
+    let paths = t.critical_paths(10, &LATE).unwrap();
+    assert!(paths.iter().all(|p| p.estimated.is_empty()));
+    let text = crate::report::text::paths_text(&paths, &crate::report::ReportOpts::default());
+    assert!(!text.contains("Estimated macro views"), "{text}");
+}

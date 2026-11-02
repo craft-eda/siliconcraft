@@ -1,0 +1,279 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "cells_gate",
+"kind": "Instance",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "cells_gate",
+"kind": "InstanceBody",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk",
+"kind": "Port",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 32,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 clk"
+},
+{
+"name": "clk",
+"kind": "Net",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 32,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "en",
+"kind": "Port",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 49,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 en"
+},
+{
+"name": "en",
+"kind": "Net",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 49,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 66,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "12 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 66,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "gclk",
+"kind": "Variable",
+"source_file": "cells_gate.sv",
+"source_line": 4,
+"source_column": 9,
+"addr": 13,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "g0",
+"kind": "UninstantiatedDef",
+"source_file": "cells_gate.sv",
+"source_line": 5,
+"source_column": 29,
+"addr": 14,
+"definitionName": "sky130_fd_sc_hd__dlclkp_1",
+"parameters": [
+],
+"ports": [
+{
+"name": "CLK",
+"expr": {
+"source_file_start": "cells_gate.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 38,
+"source_column_end": 41,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk"
+}
+},
+{
+"name": "GATE",
+"expr": {
+"source_file_start": "cells_gate.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 50,
+"source_column_end": 52,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 en"
+}
+},
+{
+"name": "GCLK",
+"expr": {
+"source_file_start": "cells_gate.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 61,
+"source_column_end": 65,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "13 gclk"
+}
+}
+]
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "cells_gate.sv",
+"source_line": 6,
+"source_column": 10,
+"addr": 15,
+"assignment": {
+"source_file_start": "cells_gate.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "cells_gate.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 y"
+},
+"right": {
+"source_file_start": "cells_gate.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 14,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 en"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "16 cells_gate"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "cells_gate",
+"kind": "Definition",
+"source_file": "cells_gate.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 16,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

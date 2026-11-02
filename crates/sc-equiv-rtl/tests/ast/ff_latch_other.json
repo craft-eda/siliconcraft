@@ -1,0 +1,253 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "ff_latch_other",
+"kind": "Instance",
+"source_file": "ff_latch_other.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "ff_latch_other",
+"kind": "InstanceBody",
+"source_file": "ff_latch_other.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "en",
+"kind": "Port",
+"source_file": "ff_latch_other.sv",
+"source_line": 3,
+"source_column": 24,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 en"
+},
+{
+"name": "en",
+"kind": "Net",
+"source_file": "ff_latch_other.sv",
+"source_line": 3,
+"source_column": 24,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "d",
+"kind": "Port",
+"source_file": "ff_latch_other.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "11 d"
+},
+{
+"name": "d",
+"kind": "Net",
+"source_file": "ff_latch_other.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "q",
+"kind": "Port",
+"source_file": "ff_latch_other.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "13 q"
+},
+{
+"name": "q",
+"kind": "Variable",
+"source_file": "ff_latch_other.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "ff_latch_other.sv",
+"source_line": 7,
+"source_column": 3,
+"addr": 14,
+"procedureKind": "AlwaysLatch",
+"body": {
+"source_file_start": "ff_latch_other.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 5,
+"source_column_end": 19,
+"kind": "Block",
+"blockKind": "Sequential",
+"body": {
+"source_file_start": "ff_latch_other.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 5,
+"source_column_end": 19,
+"kind": "Conditional",
+"conditions": [
+{
+"expr": {
+"source_file_start": "ff_latch_other.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 9,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 en"
+}
+}
+],
+"check": "None",
+"ifTrue": {
+"source_file_start": "ff_latch_other.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 13,
+"source_column_end": 19,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "ff_latch_other.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 13,
+"source_column_end": 18,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "ff_latch_other.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 13,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "13 q"
+},
+"right": {
+"source_file_start": "ff_latch_other.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "11 d"
+},
+"isNonBlocking": false
+}
+}
+}
+}
+}
+],
+"definition": "15 ff_latch_other"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "ff_latch_other",
+"kind": "Definition",
+"source_file": "ff_latch_other.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 15,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

@@ -7,10 +7,10 @@ module "ff_async_reset" {
   %4 = const 0x0 : i8 loc "ff_async_reset.sv" 348..352
   %5 = not %1 : i1 loc "ff_async_reset.sv" 279..384
   %6 = mux %2, %3, %7 : i8 loc "ff_async_reset.sv" 279..384
-  %7 = reg %0, %6 rst async %5, %4 : i8 loc "ff_async_reset.sv" 279..384
+  %7 = reg "q[7:0]" %0, %6 rst async %5, %4 : i8 loc "ff_async_reset.sv" 279..384
   %8 = const 0xff : i8 loc "ff_async_reset.sv" 452..457
   %9 = not %0 : i1 loc "ff_async_reset.sv" 388..485
-  %10 = reg %9, %3 rst async %2, %8 : i8 loc "ff_async_reset.sv" 388..485
+  %10 = reg "q_neg[7:0]" %9, %3 rst async %2, %8 : i8 loc "ff_async_reset.sv" 388..485
   output "q" %7 loc "ff_async_reset.sv" 242..243
   output "q_neg" %10 loc "ff_async_reset.sv" 268..273
 }

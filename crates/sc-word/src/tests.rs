@@ -16,7 +16,7 @@ use sc_db::checkpoint::{CheckpointHash, ElemKind, read_owned, write};
 use sc_db::{Db, Extension, SectionRegistry};
 
 use crate::{
-    Bits, MAX_WIDTH, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Role, SrcSpan, ValueId,
+    Bits, MAX_WIDTH, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, Role, SrcSpan, StrId, ValueId,
     WModuleId, WORD, WORD_GOLDEN, WordIr,
 };
 
@@ -178,7 +178,18 @@ fn reg_checks() {
     let zero = konst(&mut ir, m, 8, 0);
     let dyn_value = input(&mut ir, m, "v", 8);
     let reg = |ir: &mut WordIr, clk, d, en, reset| {
-        ir.add_op(m, OpSpec::Reg { clk, d, en, reset }, None, None)
+        ir.add_op(
+            m,
+            OpSpec::Reg {
+                name: "r1",
+                clk,
+                d,
+                en,
+                reset,
+            },
+            None,
+            None,
+        )
     };
     let rs = |kind, signal, value| {
         Some(Reset {
@@ -189,17 +200,17 @@ fn reg_checks() {
     };
 
     let r = reg(&mut ir, clk, d, Some(en), rs(ResetKind::Async, rst, zero)).unwrap();
-    assert_eq!(ir.op_attr(r), [0b111, 0]);
+    assert_eq!(ir.op_attr(r)[0], 0b111);
     assert_eq!(ir.op_args(r), [clk, d, en, rst, zero]);
     assert_eq!(ir.value_width(val(&ir, r)), 8);
     let r = reg(&mut ir, clk, d, None, rs(ResetKind::Sync, rst, dyn_value)).unwrap();
-    assert_eq!(ir.op_attr(r), [0b010, 0]);
+    assert_eq!(ir.op_attr(r)[0], 0b010);
     assert_eq!(ir.op_args(r), [clk, d, rst, dyn_value]);
     let r = reg(&mut ir, clk, d, None, None).unwrap();
-    assert_eq!(ir.op_attr(r), [0, 0]);
+    assert_eq!(ir.op_attr(r)[0], 0);
     assert_eq!(ir.op_args(r), [clk, d]);
     let r = reg(&mut ir, clk, d, Some(en), None).unwrap();
-    assert_eq!(ir.op_attr(r), [1, 0]);
+    assert_eq!(ir.op_attr(r)[0], 1);
 
     // Widths.
     assert_eq!(code(reg(&mut ir, d, d, None, None)), "WRD0101");
@@ -208,6 +219,81 @@ fn reg_checks() {
     assert_eq!(code(e), "WRD0101");
     let e = reg(&mut ir, clk, d, None, rs(ResetKind::Sync, d, zero));
     assert_eq!(code(e), "WRD0101");
+
+    // A reset under the enable needs the enable.
+    let e = reg(&mut ir, clk, d, None, rs(ResetKind::SyncEn, rst, zero));
+    assert_eq!(code(e), "WRD0122");
+    let r = reg(
+        &mut ir,
+        clk,
+        d,
+        Some(en),
+        rs(ResetKind::SyncEn, rst, dyn_value),
+    )
+    .unwrap();
+    assert_eq!(ir.op_attr(r)[0], 0b1011);
+    assert_eq!(ir.op_args(r), [clk, d, en, rst, dyn_value]);
+}
+
+#[test]
+fn set_reg_controls_keeps_the_op_and_checks_like_add_op() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let rst = input(&mut ir, m, "rst", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let narrow = input(&mut ir, m, "n", 4);
+    let zero = konst(&mut ir, m, 8, 0);
+    let r = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q[7:0]",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let q = val(&ir, r);
+    let reset = |kind| {
+        Some(Reset {
+            kind,
+            signal: rst,
+            value: zero,
+        })
+    };
+    ir.set_reg_controls(r, q, Some(en), reset(ResetKind::SyncEn))
+        .unwrap();
+    assert_eq!(ir.op_args(r), [clk, q, en, rst, zero]);
+    assert_eq!(ir.op_attr(r)[0], 0b1011);
+    assert_eq!(val(&ir, r), q);
+    assert_eq!(ir.str(StrId::new(ir.op_attr(r)[1])), "q[7:0]");
+    // The checks of add_op, and nothing changes on a failure.
+    let e = ir.set_reg_controls(r, d, None, reset(ResetKind::SyncEn));
+    assert_eq!(code(e), "WRD0122");
+    assert_eq!(code(ir.set_reg_controls(r, narrow, None, None)), "WRD0101");
+    let e = ir.set_reg_controls(
+        r,
+        d,
+        None,
+        Some(Reset {
+            kind: ResetKind::Async,
+            signal: rst,
+            value: d,
+        }),
+    );
+    assert_eq!(code(e), "WRD0109");
+    assert_eq!(
+        code(ir.set_reg_controls(ir.value_op(d), d, None, None)),
+        "WRD0103"
+    );
+    assert_eq!(ir.op_args(r), [clk, q, en, rst, zero]);
+    assert_eq!(ir.op_attr(r)[0], 0b1011);
 }
 
 #[test]
@@ -231,6 +317,7 @@ fn async_reset_value_not_const_is_wrd0109() {
         let r = ir.add_op(
             m,
             OpSpec::Reg {
+                name: "r2",
                 clk,
                 d,
                 en: None,
@@ -244,6 +331,7 @@ fn async_reset_value_not_const_is_wrd0109() {
     let good = ir.add_op(
         m,
         OpSpec::Reg {
+            name: "r3",
             clk,
             d,
             en: None,
@@ -268,11 +356,20 @@ fn async_reset_value_not_const_is_wrd0109() {
 #[test]
 fn reset_flag_bits_not_valid_is_wrd0109() {
     use crate::ir::check_reg_flags;
-    for flags in [0b000, 0b001, 0b010, 0b011, 0b110, 0b111] {
+    for flags in [0b000, 0b001, 0b010, 0b011, 0b110, 0b111, 0b1011] {
         assert!(check_reg_flags(flags).is_ok(), "{flags:#b}");
     }
-    for flags in [0b100, 0b101, 0b1000, 0b1010, 0b1_0111, u32::MAX] {
+    for flags in [0b100, 0b101, 0b1_0000, 0b1_0111, u32::MAX] {
         assert_eq!(code(check_reg_flags(flags)), "WRD0109", "{flags:#b}");
+    }
+}
+
+#[test]
+fn reset_under_the_enable_without_an_enable_is_wrd0122() {
+    use crate::ir::check_reg_flags;
+    // Bit 3 needs the enable and the reset, and no asynchronous reset.
+    for flags in [0b1000, 0b1001, 0b1010, 0b1111] {
+        assert_eq!(code(check_reg_flags(flags)), "WRD0122", "{flags:#b}");
     }
 }
 
@@ -457,6 +554,7 @@ fn kill_used_op_is_wrd0001() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r4",
                 clk,
                 d,
                 en: None,
@@ -588,6 +686,7 @@ fn replace_uses_map_rejects_chain() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r5",
                 clk,
                 d: a,
                 en: None,
@@ -664,6 +763,7 @@ fn kill_ops_checks_users() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r6",
                 clk,
                 d,
                 en: None,
@@ -831,6 +931,7 @@ fn sample() -> WordIr {
         .unwrap();
     let y = val(&ir, u);
     let reg = OpSpec::Reg {
+        name: "r7[7:0]",
         clk,
         d: y,
         en: Some(en),
@@ -1132,14 +1233,14 @@ fn word_load_rejects_bad_library_shapes() {
     }
 }
 
-fn registry() -> SectionRegistry {
+pub(crate) fn registry() -> SectionRegistry {
     let mut r = SectionRegistry::core();
     r.register(&WORD).unwrap();
     r.register(&WORD_GOLDEN).unwrap();
     r
 }
 
-fn db_with(values: Vec<Arc<dyn Extension>>, regions: u32) -> Db {
+pub(crate) fn db_with(values: Vec<Arc<dyn Extension>>, regions: u32) -> Db {
     let mut db = Db::new();
     let mut t = db.begin();
     for i in 0..regions {
@@ -1152,7 +1253,7 @@ fn db_with(values: Vec<Arc<dyn Extension>>, regions: u32) -> Db {
     db
 }
 
-fn write_db(db: &Db, path: &std::path::Path) -> sc_db::checkpoint::Written {
+pub(crate) fn write_db(db: &Db, path: &std::path::Path) -> sc_db::checkpoint::Written {
     write(db, CheckpointHash::root(b"word"), "t", FactSet::new(), path).unwrap()
 }
 
@@ -1793,4 +1894,168 @@ fn retained_bound_charges_intern_nodes_and_nested_port_capacity() {
     let before = bytes(&with_ports);
     Arc::make_mut(&mut with_ports.ports)[0].reserve(1024);
     assert!(bytes(&with_ports) >= before + 1024 * std::mem::size_of::<u32>());
+}
+
+#[test]
+fn word_load_rejects_a_sequential_name_outside_the_pool() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q[7:0]",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    // The untouched value loads and keeps the name.
+    let db = db_with(vec![Arc::new(ir.clone())], 1);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    assert!(got.content_eq(&ir));
+    assert_eq!(got.str(crate::StrId::new(got.op_attr(reg)[1])), "q[7:0]");
+    // A file of the layout before the names, which holds the string 0 where the name is, is
+    // refused and not read with the module name as the name of the register.
+    let mut old = ir.clone();
+    old.ops_attr.set(reg.raw(), [0, 0]);
+    let db = db_with(vec![Arc::new(old)], 1);
+    let w = write_db(&db, &dir.path().join("old"));
+    let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(
+        d.message.contains("does not name the bits of the op"),
+        "{}",
+        d.message
+    );
+    // A name for another number of bits is refused too.
+    let mut narrow = ir.clone();
+    let name = narrow.intern("q[3:0]");
+    narrow.ops_attr.set(reg.raw(), [0, name]);
+    let db = db_with(vec![Arc::new(narrow)], 1);
+    let w = write_db(&db, &dir.path().join("narrow"));
+    assert!(read_owned(&w.file, &registry()).is_err());
+    // A name that is not a string of the pool is malformed.
+    ir.ops_attr.set(reg.raw(), [0, 9_999]);
+    let db = db_with(vec![Arc::new(ir)], 1);
+    let w = write_db(&db, &dir.path().join("b"));
+    let d = Diagnostic::from(read_owned(&w.file, &registry()).unwrap_err());
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(d.message.contains("word.ops.attr"), "{}", d.message);
+    assert!(
+        d.message.contains("register, latch or clock gate"),
+        "{}",
+        d.message
+    );
+}
+
+/// Adds a module of `n` chained `not` ops on one input and returns it with those ops.
+fn chain_module(ir: &mut WordIr, name: &str, n: u32) -> (WModuleId, Vec<OpId>) {
+    let m = ir.add_module(name).unwrap();
+    let mut v = input(ir, m, "a", 8);
+    let mut ops = Vec::new();
+    for _ in 0..n {
+        let o = nary(ir, m, OpKind::Not, &[v]).unwrap();
+        v = val(ir, o);
+        ops.push(o);
+    }
+    (m, ops)
+}
+
+/// The op rows that the edits of one module visit, in a design of `others` more modules.
+fn module_edit_rows(others: u32) -> [u64; 5] {
+    let mut ir = WordIr::new();
+    for k in 0..others {
+        chain_module(&mut ir, &format!("o{k}"), 10);
+    }
+    let (m, ops) = chain_module(&mut ir, "m", 10);
+    let rows = crate::ir::rows_visited;
+    let input_value = ValueId::new(ir.op_results(ir.ops_of(m)[0]).start);
+    let mut out = [0; 5];
+    let before = rows();
+    assert_eq!(ir.ops_of(m).len(), 11);
+    out[0] = rows() - before;
+    let first = val(&ir, ops[0]);
+    let before = rows();
+    let map = BTreeMap::from([(first, input_value)]);
+    assert_eq!(ir.replace_uses_map(&map).unwrap(), 1);
+    out[1] = rows() - before;
+    let before = rows();
+    ir.replace_uses(val(&ir, ops[1]), input_value).unwrap();
+    out[2] = rows() - before;
+    let before = rows();
+    ir.kill_ops(&ops[9..]).unwrap();
+    out[3] = rows() - before;
+    let before = rows();
+    ir.kill_op(ops[8]).unwrap();
+    out[4] = rows() - before;
+    out
+}
+
+#[test]
+fn module_edits_visit_only_the_module() {
+    // The reads of the row columns do not depend on the other modules of the design, and
+    // each edit reads at least the 11 rows of its module.
+    let alone = module_edit_rows(0);
+    assert_eq!(module_edit_rows(200), alone);
+    assert!(alone.iter().all(|n| *n >= 11), "{alone:?}");
+}
+
+#[test]
+fn a_clone_shares_the_op_lists_of_the_modules_it_does_not_edit() {
+    let mut ir = WordIr::new();
+    let (a, _) = chain_module(&mut ir, "a", 3);
+    let (b, _) = chain_module(&mut ir, "b", 3);
+    let golden = ir.golden();
+    let (ai, bi) = (a.index(), b.index());
+    let first = ValueId::new(ir.op_results(ir.ops_of(b)[0]).start);
+    nary(&mut ir, b, OpKind::Not, &[first]).unwrap();
+    // The list of module `a` is the one of the clone, the list of `b` was copied for the edit.
+    assert!(Arc::ptr_eq(&ir.mod_ops[ai], &golden.mod_ops[ai]));
+    assert!(!Arc::ptr_eq(&ir.mod_ops[bi], &golden.mod_ops[bi]));
+    assert_eq!(golden.ops_of(b).len(), 4);
+    assert_eq!(ir.ops_of(b).len(), 5);
+}
+
+#[test]
+fn word_load_rejects_an_operand_of_another_module() {
+    let mut ir = WordIr::new();
+    let m0 = ir.add_module("a").unwrap();
+    let a = input(&mut ir, m0, "a", 8);
+    nary(&mut ir, m0, OpKind::Not, &[a]).unwrap();
+    let m1 = ir.add_module("b").unwrap();
+    input(&mut ir, m1, "x", 8);
+    // The `not` (row 1) moves to module `b` and reads the input of module `a`.
+    let d = load_error(ir, "word.ops.module", ElemKind::U32, u32s(&[0, 1, 1]));
+    assert_eq!(d.code().as_str(), "DB0106");
+    assert!(d.message.contains("another module"), "{}", d.message);
+    assert!(d.message.contains("word.args.value"), "{}", d.message);
+}
+
+#[test]
+fn retained_bound_charges_shared_module_op_list_capacity() {
+    let bytes = |ir: &WordIr| {
+        let mut a = sc_db::accounting::Accounting::new(100_000);
+        ir.account_retained(&mut a).unwrap();
+        a.bytes()
+    };
+    let mut ir = WordIr::new();
+    ir.add_module("m").unwrap();
+    let before = bytes(&ir);
+    let ops = &mut Arc::make_mut(&mut ir.mod_ops)[0];
+    Arc::make_mut(ops).reserve(32_768);
+    let after = bytes(&ir);
+    assert!(after >= before + 32_768 * std::mem::size_of::<u32>());
+    let golden = ir.golden();
+    assert_eq!(bytes(&golden), after);
 }

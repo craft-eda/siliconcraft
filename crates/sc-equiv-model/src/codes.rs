@@ -1,0 +1,509 @@
+//! The diagnostic codes of this crate (`EQV0300` to `EQV0399`).
+
+use sc_api::diag::{Code, CodeInfo};
+
+/// A width does not fit.
+pub const EQV0301: Code = Code::error("EQV0301");
+/// A signal has two drivers.
+pub const EQV0302: Code = Code::error("EQV0302");
+/// A combinational loop.
+pub const EQV0303: Code = Code::error("EQV0303");
+/// A signal is read but not driven.
+pub const EQV0304: Code = Code::error("EQV0304");
+/// An id names nothing.
+pub const EQV0305: Code = Code::error("EQV0305");
+/// The hierarchy is recursive.
+pub const EQV0306: Code = Code::error("EQV0306");
+/// An op has the wrong number of operands.
+pub const EQV0307: Code = Code::error("EQV0307");
+/// An instance connection does not match the ports of its callee.
+pub const EQV0308: Code = Code::error("EQV0308");
+
+/// A module has two ports with the same name.
+pub const EQV0309: Code = Code::error("EQV0309");
+/// A declared name holds another number of bits than its signal, register or latch.
+pub const EQV0310: Code = Code::error("EQV0310");
+/// An x or z is used where IEEE 1364.1-2002 clause 5.5 does not allow it.
+pub const EQV0311: Code = Code::error("EQV0311");
+
+/// A select form does not fit its op.
+pub const EQV0312: Code = Code::error("EQV0312");
+
+/// A select with overlapping wildcard labels tests too many possibly-x selector bits.
+pub const EQV0313: Code = Code::error("EQV0313");
+
+/// The loop check passed a bound before it could decide a cycle through an instance.
+pub const EQV0321: Code = Code::error("EQV0321");
+
+/// A latch is not in the standard clock gate form.
+pub const EQV0314: Code = Code::error("EQV0314");
+
+/// Clock `none`, but the design has a register, a latch or a clock gate.
+pub const EQV0315: Code = Code::error("EQV0315");
+
+/// A clock or a gated clock is read as data.
+pub const EQV0316: Code = Code::error("EQV0316");
+
+/// A register or a clock gate is on another clock or another edge.
+pub const EQV0317: Code = Code::error("EQV0317");
+
+/// A clock reaches a clock input through logic other than a recognised clock gate.
+pub const EQV0318: Code = Code::error("EQV0318");
+
+/// The clock port is not a one-bit input port of the top module.
+pub const EQV0319: Code = Code::error("EQV0319");
+
+/// The encoder gave up on a design (a bug or a missing piece).
+pub const EQV0320: Code = Code::error("EQV0320");
+
+/// The asynchronous reset of a register depends on the register's own output.
+pub const EQV0322: Code = Code::error("EQV0322");
+
+/// A port of the top module, or a pin of a paired library cell instance, is on one side only.
+pub const EQV0323: Code = Code::error("EQV0323");
+
+/// A port or a pin has another width on the two sides.
+pub const EQV0324: Code = Code::error("EQV0324");
+
+/// A library cell instance cannot be paired by name.
+pub const EQV0325: Code = Code::error("EQV0325");
+
+/// A reset port is not a one-bit input of a top module.
+pub const EQV0326: Code = Code::error("EQV0326");
+
+/// Paired library cell instances are different cells.
+pub const EQV0327: Code = Code::error("EQV0327");
+
+/// An instance name is bound twice on one side.
+pub const EQV0328: Code = Code::error("EQV0328");
+
+/// Resets are given, but the clock is `none`.
+pub const EQV0329: Code = Code::error("EQV0329");
+
+/// A reset names the clock port.
+pub const EQV0330: Code = Code::error("EQV0330");
+
+/// A reset is named twice.
+pub const EQV0331: Code = Code::error("EQV0331");
+
+/// Two instances of a module share a name.
+pub const EQV0332: Code = Code::error("EQV0332");
+
+/// A three-state driver is on a net that also has a plain driver.
+pub const EQV0333: Code = Code::error("EQV0333");
+/// A clock gate cell whose Liberty lacks the clock, enable or out pin attribute.
+pub const EQV0334: Code = Code::error("EQV0334");
+/// The pin directions of a cell differ between gold and impl.
+pub const EQV0335: Code = Code::error("EQV0335");
+/// The function of a library cell cannot be blasted into a model module.
+pub const EQV0336: Code = Code::error("EQV0336");
+/// A sequential element of a library cell has no form in the model.
+pub const EQV0337: Code = Code::error("EQV0337");
+/// A flip-flop of a library cell has both clear and preset.
+pub const EQV0338: Code = Code::error("EQV0338");
+/// A gold register bit is in more than one start pair.
+pub const EQV0339: Code = Code::error("EQV0339");
+/// A start pair names a register bit without a free start.
+pub const EQV0340: Code = Code::error("EQV0340");
+
+/// The codes of this crate.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: EQV0301,
+        summary: "width mismatch in the model",
+        explanation: "A signal, an operand, a register field, a constant or an instance \
+                      connection has a width that the model rules do not allow, such as the two \
+                      operands of an add with different widths, a register whose data input is \
+                      narrower than its stored value, or a signal of width 0. The message \
+                      names the module, the item and both widths. Fix the mapping that built the model. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0302,
+        summary: "signal with two drivers",
+        explanation: "A signal of a module is driven twice: by input ports, node results, \
+                      register or latch outputs, gated clocks or instance outputs. Every signal \
+                      has exactly one driver. The message names the module, the signal and the \
+                      drivers. Fix the mapping that built the model. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0303,
+        summary: "combinational loop in the model",
+        explanation: "The signals of a module depend on each other through nodes, gated clocks \
+                      and instances without passing a register or a latch. A cycle of signals \
+                      without instances is a loop; a cycle through an instance is a loop only \
+                      if a cycle of bits exists, by the bit dependencies of the callee (of a \
+                      library cell, its listed dependencies, else every input). The message \
+                      lists the signals of a word loop, or the bits of a bit loop. A loop has \
+                      no value in a step, so the model is refused. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0304,
+        summary: "signal read but not driven",
+        explanation: "A signal that an operand, a register field, an output port or an instance \
+                      input reads has no driver. The message names the module, the signal and \
+                      its first reader. Fix the mapping that built the model. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0305,
+        summary: "model id names nothing",
+        explanation: "A signal id, a module id or the top module of a model is outside the \
+                      table it indexes. The message names the module, the item and the id. This \
+                      is a bug in the mapping that built the model. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0306,
+        summary: "recursive module hierarchy",
+        explanation: "A module instantiates itself, directly or through other modules. The \
+                      message gives the chain of module names. A model has a finite hierarchy. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0307,
+        summary: "wrong operand count in the model",
+        explanation: "An op has a number of operands that its rule does not allow, such as an \
+                      add with three operands or a concat with none. The message names the \
+                      module, the node, the op and both counts. Fix the mapping that built the \
+                      model. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0308,
+        summary: "instance connection does not match the callee",
+        explanation: "An instance of a module of the model binds a port that the callee does \
+                      not have, binds a port twice, leaves a port of the callee unbound or binds \
+                      it with the other direction. The message names the module, the instance \
+                      and the port. Fix the mapping that built the model. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0309,
+        summary: "two ports of a module share a name",
+        explanation: "Two ports of a module, inputs or outputs, have the same declared name. \
+                      Instances and the pairing of the top ports bind by name, so a name must \
+                      name one port. The message names the module, the name and both port \
+                      positions. Fix the mapping that built the model. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0310,
+        summary: "declared name holds another number of bits than its item",
+        explanation: "The declared name of a signal, a register or a latch holds a number of \
+                      bits that differs from the width of the item, or more than 2^64 bits. The \
+                      message names the module, the item, its width and the number of bits of \
+                      the name. Fix the mapping that built the model. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0311,
+        summary: "z reaches logic other than a three-state driver, or an x or z label bit \
+                  has no wildcard",
+        explanation: "The model has no z rail (IEEE 1364.1-2002 5.5, p. 13): a z may only be a \
+                      primary that infers a three-state driver or, as a wildcard, a bit of a \
+                      `casez`, `casex` or `case inside` label or of the constant right operand \
+                      of `==?` and `!=?`. Two uses are refused. First, a z reaches an operand of \
+                      logic other than a three-state driver: an operator, a condition, the \
+                      data of a conditional or a select, a select selector, a dynamic slice \
+                      index, the enable or data of a three-state driver, the input of a \
+                      library cell, or the data or a control of a register, a latch or a clock \
+                      gate. A z comes from a three-state driver, which is followed exactly \
+                      through copies, concatenations and slices of its net, or from a constant \
+                      with a z bit that reaches more than wildcard label bits; when the design \
+                      has such a constant, every input of a module counts as a z source. \
+                      Second, a bit of a select label that a constant x or z reaches is \
+                      not covered by the wildcard mask of its item. The message names the \
+                      module node, the op, the operand or the item and the lowest bit; for \
+                      the data or a control of a register, a latch or a clock gate it names \
+                      that item, the input and the lowest bit. Rewrite \
+                      the source without the z, or cover the label bit with a wildcard. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0312,
+        summary: "select form does not fit the op",
+        explanation: "A two-way mux has the Case form, or an n-way select has the Cond or If \
+                      form. A `case` is one n-way select, never a chain of two-way muxes: the \
+                      chain merges branches that the selector cannot reach. The message names \
+                      the module, the node and the form. Fix the mapping that built the model. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0313,
+        summary: "select with overlapping wildcard labels tests too many possibly-x bits",
+        explanation: "A `casez`, `casex` or `case inside` has a group of labels that may \
+                      overlap (labels that are not constant, or constant labels that agree on \
+                      every bit that both test), and the group tests more selector bits that \
+                      may be x than the blaster enumerates. Labels that do not overlap are \
+                      decided without enumeration; an overlapping group needs the values of its \
+                      possibly-x selector bits. The message names the module node, the number \
+                      of labels in the group, the number of bits and the limit. Make the labels \
+                      disjoint or reset the selector so that it is never x. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0321,
+        summary: "loop check bound exceeded",
+        explanation: "A signal of a module depends on itself through an instance at word \
+                      level, and the check for a cycle of bits passed a bound before it could \
+                      decide: a bit graph of more than 2^27 nodes or 2^27 edges, or the \
+                      summary of a callee (the output bits that each input bit reaches) of \
+                      more than 2^26 words of 8 bytes. An instance whose callee has no exact \
+                      summary is read as every input in every output; a cycle that passes such \
+                      an instance is undecided, and a cycle that does not is decided as usual. \
+                      The model may or may not have a loop. The message names the module, the \
+                      bound that was passed and the signals or bits of the cycle. Split the \
+                      module or the callee, or cut the cycle with a register. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0314,
+        summary: "latch is not in the standard clock gate form",
+        explanation: "One-clock mode accepts a latch only as the latch of a clock gate: it \
+                      is transparent while the clock is low (clock edge positive), its data \
+                      is the gate enable, and its output is read only by `and` nodes whose \
+                      other operand is that same clock; each such `and` output is a gated \
+                      clock. Any other latch is refused, including a latch that is \
+                      transparent while the clock is high, a latch whose output is read as \
+                      data, and a data latch. The message names the module path and the \
+                      latch. Write the gate in the standard form or use a clock gate cell. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0315,
+        summary: "clock none, but the design has sequential items",
+        explanation: "The clock was given as `none`, which means the design is purely \
+                      combinational, but the design (with its instances) has a register, a \
+                      latch or a clock gate. The message names the first of each kind and \
+                      their numbers. Name the clock port, or remove the sequential items. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0316,
+        summary: "clock or gated clock is read as data",
+        explanation: "One-clock mode has no clock value inside a step. The clock, a gated \
+                      clock or an identity copy of them may only clock a register, enter a \
+                      clock gate, form a gated clock in the standard form, or pass through \
+                      an instance port. Any other use is refused: an operand of a node, the \
+                      data, enable or reset of a register, the data of a latch, the enable of \
+                      a clock gate, a tri-state driver, an input of a library cell instance, \
+                      or an output port of the top module. \
+                      The message names the module path, the reader and the clock. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0317,
+        summary: "register or clock gate on another clock or edge",
+        explanation: "A register or a clock gate is not clocked by the clock of the run or \
+                      by a clock gated from it, or a register is clocked on the other edge \
+                      than the one given for the run. One-clock mode checks one clock and \
+                      one edge. The message names the module path, the item and the reason. \
+                      Name the right clock and edge, or split the design. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0318,
+        summary: "clock reaches a clock input through logic other than a clock gate",
+        explanation: "A node other than an identity copy or the `and` of a standard clock \
+                      gate reads the clock or a gated clock, and its result clocks a \
+                      register, a clock gate or a latch. An inverter whose result only clocks \
+                      registers or enables latches is not logic: it is the other edge of the \
+                      clock or the other level of the latch, and is accepted. Any other \
+                      inversion, and a clock that is divided or combined by logic, has a \
+                      value inside a step, which one-clock mode does not model. The message names the module path and the node. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0319,
+        summary: "clock port not found or not one bit",
+        explanation: "The port named as the clock is not an input port of the top module, or \
+                      it is not one bit wide. The message names the port and the reason. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0320,
+        summary: "the encoder gave up on the design",
+        explanation: "A blaster or the sequential encoder returned an internal refusal: a \
+                      bug or a part of the encoder that is not written yet, never a property \
+                      of the design that the user can fix. The message names the stage and \
+                      what happened. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0322,
+        summary: "asynchronous reset depends on its own register",
+        explanation: "The asynchronous reset of a register is computed from the output of \
+                      the same register, or of registers whose resets depend on each other, \
+                      through combinational logic only. The output of a register with an \
+                      asynchronous reset shows the reset value as soon as the reset is \
+                      active, so such a path is a combinational loop that the verifier does \
+                      not see (it takes a register as a cut). The message names the \
+                      registers and the number of nodes in the loop. Break the loop with a \
+                      register in the reset path. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0323,
+        summary: "port or pin on one side only",
+        explanation: "The miter pairs the ports of the two top modules by the text of the \
+                      port name and its direction, and the pins of a library cell instance \
+                      that both sides have by the text of the pin name and its direction. A \
+                      port or a pin of one side has no partner on the other. The clock port \
+                      is not paired. The message names the port or the pin, the instance for \
+                      a pin, and the side that has it. Make both sides declare the same \
+                      ports. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0324,
+        summary: "port or pin width differs between the sides",
+        explanation: "A port of the top module, or a pin of a library cell instance, has \
+                      another number of bits in gold than in impl. Ports are paired by name \
+                      and by value-bit position, so a width difference has no meaning and is \
+                      refused. The message names the port or the pin and both widths. Make \
+                      both sides declare the same width. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0325,
+        summary: "library cell instance has no partner",
+        explanation: "Library cell instances of the two sides are paired by the instance \
+                      name with its path. An instance of one side has no instance of that \
+                      name on the other side, so the shared cell outputs would not mean one \
+                      cell. The message names the instance and the side that has it. Give \
+                      both sides the same cell instances. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0326,
+        summary: "reset port is not a one-bit input of a top module",
+        explanation: "A reset of the run names a port that is not an input port of the top \
+                      module of one side, or whose width is not one bit on one side. The \
+                      message names the port, the side and the reason. Name an existing \
+                      one-bit input. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0327,
+        summary: "paired instances are different cells",
+        explanation: "Two library cell instances with the same name and path on the two \
+                      sides stand for different library cells, such as an `AND2` in gold \
+                      and an `OR2` in impl. Their outputs would be shared as one free \
+                      input, which would hide the difference. The message names the \
+                      instance and both cells. Make both sides use the same cell. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0328,
+        summary: "instance name bound twice on one side",
+        explanation: "A pin of a library cell instance is bound twice under one instance \
+                      name and path on one side, so two instances (or two bindings) share \
+                      a name and the instance cannot be paired by name. The message names \
+                      the side, the instance and the pin. Give the instances unique names. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0329,
+        summary: "resets given, but the clock is none",
+        explanation: "The run has resets, but its clock is `none`. A reset is forced active \
+                      in step 0 by the first-step latch, and a run without a clock has no \
+                      step 0 and no latch. Name the clock port, or drop the resets. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0330,
+        summary: "reset names the clock port",
+        explanation: "A reset of the run names the clock port. The clock is the step and is \
+                      not an input, so it cannot be forced. The message names the port. \
+                      Name another port. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0331,
+        summary: "reset named twice",
+        explanation: "The same port is named twice in the resets of the run, possibly with \
+                      two active levels, so its forced level would be ambiguous. The \
+                      message names the port. Name each reset port once. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0332,
+        summary: "two instances of a module share a name",
+        explanation: "Two instances of one module, of modules or of library cells, have the \
+                      same instance name. The flattened paths and the pairing of library \
+                      cell instances in the miter are built from instance names, so a name \
+                      must name one instance. The message names the module, the name and \
+                      both instance positions. Fix the mapping that built the model. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0333,
+        summary: "three-state driver on a net with a plain driver",
+        explanation: "A net is driven by a three-state driver and by a driver that is not \
+                      one (a continuous assignment, a gate or a port that is always \
+                      driven). IEEE 1800-2023 6.6.1 resolves the drivers of a net, but a \
+                      plain driver has no off state, so the net is a bus conflict whenever \
+                      the three-state driver is on with another value, and the model does \
+                      not decide which tool resolves it. The message names the module, the \
+                      resolution node and the operand. Give every driver of the net a \
+                      three-state enable. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0334,
+        summary: "clock gate cell without its clock, enable or out pin",
+        explanation: "A cell of the Liberty library has `clock_gating_integrated_cell` in a \
+                      style the checker models (`latch_posedge` or `latch_posedge_precontrol`, \
+                      with an optional `_obs` suffix), but it does not mark exactly one input \
+                      with `clock_gate_clock_pin`, one input with `clock_gate_enable_pin` and \
+                      one output with `clock_gate_out_pin`, or it marks several inputs with \
+                      `clock_gate_test_pin`. The gated clock cannot be built from the cell. \
+                      The message names the cell and the pin attribute. Fix the library. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0335,
+        summary: "cell pin directions differ between gold and impl",
+        explanation: "Two paired instances of one library cell have a pin of the same name \
+                      that is an input on one side and an output on the other. Gold takes the \
+                      directions from the Liberty library and impl from the library module of \
+                      the Word IR text, so one of them describes another cell. The message \
+                      names the instance and the pin. Make both sides use the same library. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0336,
+        summary: "library cell function cannot be blasted",
+        explanation: "The checker builds a model module from the `function` and \
+                      `three_state` attributes of a library cell, and cannot do it for this \
+                      cell: the library has no such cell, an expression does not parse, the \
+                      cell has a bus, bundle or statetable group, a function names something \
+                      that is not an input pin or a state variable it may read, or an output \
+                      pin has no function next to outputs that have one. The message names the \
+                      cell and the reason. Fix the library or leave the cell out of the \
+                      netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0337,
+        summary: "library cell sequential element has no model form",
+        explanation: "The `ff` or `latch` group of a library cell is not one the model \
+                      holds: a latch (only the integrated clock gate has one), a two-stage \
+                      flip-flop with `clocked_on_also`, a `clocked_on` that is neither a pin \
+                      nor the inverse of a pin, a missing `clocked_on` or `next_state`, or a \
+                      second state variable read in `next_state`, `clear` or `preset`. The \
+                      message names the cell and the reason. A flip-flop on the falling edge \
+                      builds, and the one-clock encoder refuses it with `EQV0317`. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: EQV0338,
+        summary: "flip-flop with both clear and preset",
+        explanation: "A flip-flop of a library cell has both `clear` and `preset`. The model \
+                      register has one asynchronous control with a constant value, so the \
+                      cell cannot be built; an encoding with extra gates would lose a preset \
+                      that arrives while a clock gate is closed. The message names the cell. \
+                      Leave the cell out of the netlist, or wait for a register with both \
+                      controls. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0339,
+        summary: "gold register bit paired twice",
+        explanation: "A gold register bit is in more than one start pair of the miter. A gold \
+                      bit starts at the start of one impl bit (rule \"paired start\"); two \
+                      impl bits would tie their starts together, which the claim does not \
+                      allow. The message names the bit. Two gold bits may share one impl bit. \
+                      This is a bug of the caller that made the pairs. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0340,
+        summary: "start pair on a register without a free start",
+        explanation: "A start pair names a bit of a register that has an initial value (a \
+                      two-state register starts at 0), or a bit that the design does not \
+                      have. Only a free start can be shared. The message names the register \
+                      and the bit. This is a bug of the caller that made the pairs. \
+                      Severity: error.",
+    },
+];

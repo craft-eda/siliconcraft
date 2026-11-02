@@ -67,6 +67,9 @@ pub struct SummaryView<'a> {
     pub timed: [usize; 2],
     /// The histograms.
     pub histograms: &'a [Histogram],
+    /// The abstract estimated macro views the design instantiates with their instance counts
+    /// (`crate::timer::estimated_instances`). Their timing is a model estimate.
+    pub estimated: &'a [(String, usize)],
 }
 
 /// The text of the summary: the endpoint counts, then per check a table with a row for each
@@ -86,6 +89,18 @@ pub fn summary_text(v: &SummaryView<'_>, o: &ReportOpts) -> String {
         v.endpoints.saturating_sub(v.timed[0]),
         v.endpoints.saturating_sub(v.timed[1])
     );
+    if !v.estimated.is_empty() {
+        let list: Vec<String> = v
+            .estimated
+            .iter()
+            .map(|(m, n)| format!("{m} x {n}"))
+            .collect();
+        let _ = writeln!(
+            out,
+            "Estimated macro views: {} (timing through them is a model estimate)",
+            list.join(", ")
+        );
+    }
     let _ = writeln!(
         out,
         "WNS: worst slack. TNS: sum of the negative slacks. Violators: endpoints with a negative \

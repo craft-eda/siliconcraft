@@ -1,0 +1,361 @@
+//! `synth.map`: the contract, the knobs, what the command commits and how it fails (needs
+//! `SC_SKY130_HD`).
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use sc_api::command::CommandKind;
+use sc_api::diag::Diagnostic;
+use sc_api::fact::{Fact, SYNTH_CONTRACTS};
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_app::{BuildId, Registry};
+use sc_bit::{BIT, BitIr, DffSpec};
+use sc_db::{Db, LibSet, LoadedLib};
+use sc_kernel::Ctx;
+use sc_libbuild::{LibInputs, SourceFile, build};
+use serde_json::{Value, json};
+
+fn registry() -> Arc<Registry> {
+    let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    Arc::new(Registry::standard(&build).unwrap())
+}
+
+fn file(path: &Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn sky130() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let built = build(&inputs, "test").unwrap();
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(built.library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+/// `q <= (a & b)` on `clk`, and `o = a ^ b`.
+fn design() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let and = ir.and(m, a, b, None).unwrap();
+    let xor = ir.xor(m, a, b, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: and,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "q", None).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir.add_output(m, "o", 0, xor).unwrap();
+    ir
+}
+
+/// [`design`] with an enable on the register: the check folds the enable into the data pin on
+/// both sides, and those multiplexers are not cells of the mapping, so no hint of the cover
+/// decides them.
+fn design_with_enable() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let en = ir.add_input(m, "en", 0).unwrap();
+    let and = ir.and(m, a, b, None).unwrap();
+    let xor = ir.xor(m, a, b, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: and,
+        en: Some(en),
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "q", None).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir.add_output(m, "o", 0, xor).unwrap();
+    ir
+}
+
+fn ctx(reg: &Registry, libs: bool, bit: Option<BitIr>) -> Ctx {
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    let mut t = c.db.begin();
+    if libs {
+        t.set_libs(sky130().clone()).unwrap();
+    }
+    if let Some(b) = bit {
+        t.set_extension(Arc::new(b)).unwrap();
+    }
+    let _ = t.commit("setup");
+    c
+}
+
+fn call(reg: &Registry, ctx: &mut Ctx) -> Result<Value, Diagnostic> {
+    reg.command("synth.map").unwrap().run_json(ctx, json!({}))
+}
+
+fn live_modules(ctx: &Ctx) -> usize {
+    let snap = ctx.db.snapshot();
+    let m = &snap.design.modules;
+    (0..m.len()).filter(|&i| *m.alive.get(i)).count()
+}
+
+#[test]
+fn contract_and_knobs() {
+    let reg = registry();
+    let m = reg.command("synth.map").unwrap().meta();
+    let row = SYNTH_CONTRACTS
+        .iter()
+        .find(|r| r.command == "synth.map")
+        .unwrap();
+    assert_eq!(m.requires, row.requires);
+    assert_eq!(m.requires, [Fact::Bit, Fact::Library, Fact::Constraints]);
+    assert_eq!(m.provides, [Fact::Netlist]);
+    assert_eq!(m.knobs, ["map", "synth", "hier", "check", "sat"]);
+    assert_eq!(m.kind, CommandKind::Mutation);
+    assert!(m.undoable);
+    assert!(m.cancellable);
+    let knob = |n: &str| reg.knob(n).unwrap().default.clone();
+    assert_eq!(knob("hier.mode"), KnobValue::Str("keep".into()));
+    assert_eq!(knob("map.cut_size"), KnobValue::Int(6));
+    assert_eq!(knob("map.priority_cuts"), KnobValue::Int(8));
+}
+
+#[test]
+fn maps_commits_and_undoes() {
+    let reg = registry();
+    let ir = design();
+    let mut c = ctx(&reg, true, Some(ir.clone()));
+    let before = c.db.snapshot().epoch;
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["modules"], 1);
+    assert_eq!(out["flops"], 1);
+    assert_eq!(out["gates"], 2, "{out}");
+    assert_eq!(out["cells"], 3);
+    assert_eq!(out["by_cell"]["sky130_fd_sc_hd__dfxtp_1"], 1);
+    assert!(out["seq_area_um2"].as_f64().unwrap() > 0.0);
+    assert!(out["area_um2"].as_f64().unwrap() > out["seq_area_um2"].as_f64().unwrap());
+    assert_eq!(live_modules(&c), 1);
+    assert_ne!(c.db.snapshot().epoch, before);
+    // The Bit IR is as it was.
+    let bit = c.db.snapshot().design.ext::<BitIr>(&BIT).cloned().unwrap();
+    assert!(bit.content_eq(&ir));
+    c.db.undo().unwrap();
+    assert_eq!(live_modules(&c), 0);
+}
+
+#[test]
+fn the_escalation_decides_what_the_first_budget_leaves_open() {
+    // A budget of 0 leaves the folded data pin of the register open in the read-back check
+    // (local matching off; the hints of the cover decide the cells, not the fold); without
+    // escalation that is `SYN0529` and nothing is committed, with it the rounds decide every
+    // output.
+    let reg = registry();
+    let budget = |c: &mut Ctx| {
+        c.env
+            .knobs
+            .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));
+        c.env
+            .knobs
+            .insert("check.local_match".into(), KnobValue::Bool(false));
+    };
+    let mut c = ctx(&reg, true, Some(design_with_enable()));
+    budget(&mut c);
+    c.env
+        .knobs
+        .insert("check.escalation_conflicts".into(), KnobValue::Int(0));
+    let before = c.db.snapshot().epoch;
+    let e = call(&reg, &mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0529", "{e:?}");
+    assert!(
+        e.message
+            .ends_with("is undecided within the conflict budget; the netlist is not committed; raise `check.escalation_conflicts`"),
+        "{}",
+        e.message
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(live_modules(&c), 0);
+    let mut c = ctx(&reg, true, Some(design_with_enable()));
+    budget(&mut c);
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["modules"], 1);
+    assert_eq!(live_modules(&c), 1);
+    // Without escalation, local matching (on by default) decides every output alone.
+    let mut c = ctx(&reg, true, Some(design_with_enable()));
+    c.env
+        .knobs
+        .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));
+    c.env
+        .knobs
+        .insert("check.escalation_conflicts".into(), KnobValue::Int(0));
+    call(&reg, &mut c).unwrap();
+    assert_eq!(live_modules(&c), 1);
+}
+
+#[test]
+fn dont_use_keeps_a_cell_out() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()));
+    c.env.knobs.insert(
+        "synth.dont_use".to_owned(),
+        KnobValue::List(vec!["*dfxtp_1".to_owned()]),
+    );
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["flops"], 1);
+    assert!(
+        out["by_cell"].get("sky130_fd_sc_hd__dfxtp_1").is_none(),
+        "{out}"
+    );
+}
+
+#[test]
+fn no_bit_ir_is_syn0506_and_changes_nothing() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, None);
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0506");
+    assert!(err.message.contains("synth.lower"), "{}", err.message);
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn no_library_is_syn0507_and_changes_nothing() {
+    let reg = registry();
+    let mut c = ctx(&reg, false, Some(design()));
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0507");
+    assert!(err.message.contains("lib.load"), "{}", err.message);
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn a_second_run_is_syn0505_and_changes_nothing() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()));
+    call(&reg, &mut c).unwrap();
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0505");
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(live_modules(&c), 1);
+}
+
+#[test]
+fn a_missing_flop_is_syn0404_and_changes_nothing() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()));
+    c.env.knobs.insert(
+        "synth.dont_use".to_owned(),
+        KnobValue::List(vec![
+            "*__df*".to_owned(),
+            "*__edf*".to_owned(),
+            "*__sdf*".to_owned(),
+        ]),
+    );
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0404");
+    assert!(err.message.contains("register q"), "{}", err.message);
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(live_modules(&c), 0);
+}
+
+fn two_roots() -> BitIr {
+    let mut ir = BitIr::new();
+    for name in ["alpha", "beta"] {
+        let m = ir.add_module(name);
+        let a = ir.add_input(m, "a", 0).unwrap();
+        ir.add_output(m, "y", 0, a.not()).unwrap();
+    }
+    ir
+}
+
+#[test]
+fn several_roots_leave_no_top_to_check_and_fail_with_syn0518() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(two_roots()));
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0518");
+    assert_eq!(
+        err.message,
+        "the design has no top: 2 modules are not instantiated (alpha, beta)"
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(live_modules(&c), 0);
+    // The warning of the mapping is not lost with the netlist.
+    let notes: Vec<Diagnostic> = c
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect();
+    let codes: Vec<&str> = notes.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["SYN0513"], "{notes:?}");
+    assert_eq!(
+        notes[0].message,
+        "2 modules are not instantiated (alpha, beta), so the netlist has no top"
+    );
+}
+
+#[test]
+fn without_the_self_check_several_roots_warn_and_leave_the_top_unset() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(two_roots()));
+    c.env
+        .knobs
+        .insert("synth.self_check".to_owned(), KnobValue::Bool(false));
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["modules"], 2);
+    assert_eq!(c.db.snapshot().design.top, None);
+    let notes: Vec<Diagnostic> = c
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect();
+    let codes: Vec<&str> = notes.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["SYN0005", "SYN0513"], "{notes:?}");
+    assert_eq!(
+        notes[0].message,
+        "pass synth.map was not compared with its input"
+    );
+    assert_eq!(
+        notes[1].message,
+        "2 modules are not instantiated (alpha, beta), so the netlist has no top"
+    );
+}

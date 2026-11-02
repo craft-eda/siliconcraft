@@ -1,0 +1,23 @@
+# sc-equiv-rtl
+
+## Purpose
+
+Layer 3, see `xtask/layers.toml`. The RTL side: the slang AST JSON reader, the own mapping rules into the equivalence model (`map/`), the construct table. Codes `EQV0100` to `EQV0199`. The mapping is written from the IEEE 1800 text and the spec, never from Yosys output, the slang worker exchange or the Word IR.
+
+## Dependency rule
+
+- It may depend on the other crates of its group that `same-layer` in `xtask/layers.toml` lists for it, and on external crates that pass `cargo deny`. Outside the group it may use: `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-slang`, `sc-worker`. `sc-alloc-probe` is allowed as a dev-dependency only. The list is `[isolated.equiv.allow]` of `xtask/layers.toml`.
+- The partly used crates among them are limited to the paths of `[isolated.equiv.paths.<crate>]` there; no other path of them may be named, also not in a macro, and no dependency may rename a workspace crate.
+- It may not use `sc-word`, `sc-check`, `sc-sat`, `sc-bit`, `sc-kernel`, `sc-db`, `sc-frontend`, `sc-synth`, `sc-libbuild`, or any crate above them. Do not open `crates/sc-frontend`, `crates/sc-synth` or `workers/`; its briefs contain no frontend, Word IR, Bit IR or synthesis code.
+- The source scan reads the code of every Rust file of the crate, not comments or strings; the design page `design/equivalence-check/index.md` lists the checks.
+
+## Tests
+
+- `nix develop -c cargo nextest run -p sc-equiv-rtl`
+- Feature `testing` holds `fuzz_one` and fakes.
+- Every mapping module exports `SUPPORTED` (`sc_api::coverage::Construct` rows, `Supported` or `Ignored`, enum as context and value as name); `constructs()` is the inventory `data/slang-kinds.tsv` with the listed kinds `Supported` and the rest refused (`EQV0101`). Regenerate the inventory with `cargo xtask equiv kinds` under `nix develop .#synth`.
+- `tests/read.rs` reads the recorded worker output `tests/ast/*.json` (from `tests/rtl/read_*.sv`; `cargo xtask equiv record|check|control|measure`, all under `nix develop .#synth`) and damaged copies of it. Fixtures are rewritten only by `equiv record`.
+- The reader (`json.rs`) refuses nesting above `MAX_DEPTH` from a linear pre-scan of the bytes before `serde_json` runs (`EQV0106`), parses on a thread with a stack for that depth, and resolves links by address inside the file. Addresses never appear in a result or a dump. External crates: `serde`, `serde_json` (`unbounded_depth`), listed in `[isolated.equiv.external]`.
+- `tests/map_expr.rs` maps the recorded `tests/ast/expr_*.json` (from `tests/rtl/expr_*.sv`, recorded with `cargo xtask equiv record --case <name>` under `nix develop .#synth`) and evaluates the resulting nodes.
+- `tests/map_hier.rs` maps the recorded `tests/ast/hier_*.json` (from `tests/rtl/hier_*.sv`) with `map::map` and checks names, modules, drivers and refusals.
+- Design pages: `design/equivalence-check/index.md`, `rtl-mapping.md`.

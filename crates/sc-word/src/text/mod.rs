@@ -1,5 +1,9 @@
 //! The text form of the Word IR.
 //!
+//! The format page `formats/word-text.md` of the documentation is normative: it gives the
+//! grammar, the meaning of every op, the names of registers and the version rule. A change to
+//! the form changes the page and the version in the same commit.
+//!
 //! [`print()`] writes a [`WordIr`](crate::WordIr) in one canonical form and [`parse()`] reads it
 //! back. The form is line based:
 //!
@@ -22,63 +26,36 @@
 //! in region ID order. The parser takes any `%[A-Za-z0-9_.]+` and `#[0-9]+` names and
 //! resolves forward references in two passes. A parsed value goes through the verifier.
 
-mod lex;
 mod parse;
 mod print;
+mod structural;
 
-use sc_api::diag::{Code, Diagnostic, Location};
+use sc_irtext::Dialect;
 
+use crate::codes::WRD0201;
 use crate::op::{OpKind, Pred};
 
-pub use parse::parse;
+pub use parse::{Detached, RegionSink, parse, parse_with};
 pub use print::print;
+pub use structural::structurally_equal;
 
-/// The longest text [`parse()`] reads, in bytes. A longer text gives `WRD0205`.
-pub const MAX_TEXT_BYTES: usize = 1 << 26;
+/// The longest text [`parse()`] reads, in bytes: `u32::MAX - 1`, the most that the `u32` offsets
+/// of a span hold without the clamp (`sc_irtext::MAX_TEXT_BYTES`). A longer text gives `WRD0205`.
+pub const MAX_TEXT_BYTES: usize = sc_irtext::MAX_TEXT_BYTES;
 
 /// The most 32-bit words that all constants of one text may hold together. A constant has
 /// the words of its width, so the width, not the text, sets the memory use. A text over it
 /// gives `WRD0205`.
 pub const MAX_CONST_WORDS: usize = 1 << 22;
 
-/// A byte range of the text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Span {
-    pub start: u32,
-    pub end: u32,
-}
+pub(crate) use sc_irtext::{Span, TextError};
 
-impl Span {
-    pub(crate) fn from_range(start: usize, end: usize) -> Span {
-        Span {
-            start: u32::try_from(start).unwrap_or(u32::MAX),
-            end: u32::try_from(end).unwrap_or(u32::MAX),
-        }
-    }
-
-    pub(crate) fn range(self) -> std::ops::Range<usize> {
-        self.start as usize..self.end as usize
-    }
-
-    pub(crate) fn loc(self, file: &str) -> Location {
-        Location::Span {
-            file: file.to_owned(),
-            start: self.start,
-            end: self.end,
-        }
-    }
-}
-
-/// An error of the text reader, before it gets its file name.
-pub(crate) struct TextError {
-    pub code: Code,
-    pub span: Span,
-    pub msg: String,
-}
-
-impl TextError {
-    pub(crate) fn diag(self, file: &str) -> Diagnostic {
-        Diagnostic::new(self.code, self.msg).at(self.span.loc(file))
+/// The lexer and the layout check of the Word IR text form.
+pub(crate) fn dialect() -> Dialect {
+    Dialect {
+        syntax: WRD0201,
+        tilde: false,
+        arrow: false,
     }
 }
 
@@ -114,5 +91,7 @@ pub(crate) fn pred_from_text(s: &str) -> Option<Pred> {
         .find(|p| pred_text(*p) == s)
 }
 
+#[cfg(test)]
+mod roundtrip_tests;
 #[cfg(test)]
 mod tests;

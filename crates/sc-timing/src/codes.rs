@@ -4,14 +4,13 @@ use sc_api::diag::{Code, CodeInfo};
 
 /// An internal invariant of the timer is broken.
 pub const INVARIANT: Code = Code::error("TIM0001");
-/// The timer state belongs to another design generation.
-pub const STALE: Code = Code::error("TIM0002");
+// `TIM0002` (the timer state belongs to another design generation) is retired and never reused:
+// the timer syncs with the change log and no read can see another generation.
 /// An input element count does not fit its build address range.
 pub const BUILD_COUNT_OVERFLOW: Code = Code::error("TIM0003");
 /// A pin of a net has no location under `timing.wire = steiner`.
 pub const PIN_UNPLACED: Code = Code::error("TIM0401");
-/// A FLUTE lookup table file is missing data or malformed.
-pub const LUT_DATA: Code = Code::error("TIM0402");
+// `TIM0402` (FLUTE lookup table data) is retired and never reused: it is `STN0001` of `sc-steiner`.
 /// A routing layer in use has no resistance, no capacitance or no direction.
 pub const LAYER_NO_RC: Code = Code::error("TIM0403");
 /// `timing.wire = steiner` was set and the design is not placed.
@@ -120,6 +119,10 @@ pub const ARC_KIND_NOT_TIMED: Code = Code::note("TIM0304");
 pub const TRANSITION_MISSING: Code = Code::error("TIM0305");
 /// A table uses a variable that its table kind does not allow.
 pub const TABLE_VAR_NOT_ALLOWED: Code = Code::error("TIM0306");
+/// Gain mode chose its reference buffer by the smallest area.
+pub const GAIN_BUFFER_CHOSEN: Code = Code::note("TIM0307");
+/// Gain mode has no usable reference buffer.
+pub const GAIN_BUFFER: Code = Code::error("TIM0308");
 
 /// More than one candidate master clock reaches the source pins of a generated clock.
 pub const GEN_MASTER_UNCLEAR: Code = Code::error("TIM0270");
@@ -182,6 +185,16 @@ pub const INCR_MISMATCH: Code = Code::error("TIM0601");
 /// A cached arc delay, arc model, net load or net wire model differs from one computed from
 /// scratch.
 pub const CACHE_MISMATCH: Code = Code::error("TIM0602");
+/// A graph that topology edits patched differs from the graph a fresh build makes.
+pub const GRAPH_MISMATCH: Code = Code::error("TIM0603");
+/// A move names a datapath candidate, which the timer cannot evaluate without a datapath source.
+pub const MOVE_NO_DATAPATH: Code = Code::error("TIM0604");
+/// A resize to a cell that does not time like the cell of the instance, so a cone cannot show it.
+pub const MOVE_SHAPE: Code = Code::error("TIM0605");
+/// A move names an instance, net, pin or cell that the timer cannot use for it.
+pub const MOVE_UNUSABLE: Code = Code::error("TIM0606");
+/// A move changes the tags of a vertex, so a cone cannot show it.
+pub const MOVE_TAGS: Code = Code::error("TIM0607");
 
 /// A report directory or one of its files cannot be written.
 pub const REPORT_DIR: Code = Code::error("TIM0701");
@@ -196,6 +209,9 @@ pub const REPORT_PARAM: Code = Code::error("TIM0704");
 pub const NO_OWN_CHECK: Code = Code::note("TIM0705");
 /// A path query found fewer paths than it was asked for.
 pub const FEWER_PATHS: Code = Code::note("TIM0706");
+
+/// The timed design has instances of abstract estimated cell views.
+pub const ESTIMATED_TIMING: Code = Code::note("TIM0707");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -212,13 +228,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The timer found a state that its own rules rule out, such as an index \
                       outside its table. This is a bug in the timer, not in the design. Report \
                       it with the message. Severity: error.",
-    },
-    CodeInfo {
-        code: STALE,
-        summary: "timer state belongs to another design generation",
-        explanation: "The timer was built for one version of the design and was asked to answer \
-                      for another, for example after a compaction renumbered the IDs. Rebuild \
-                      the timer from the current design. Severity: error.",
     },
     CodeInfo {
         code: SHARED_MODULE,
@@ -251,7 +260,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "net with more than one driver",
         explanation: "Two pins that drive a net whatever else is on it, a cell output or an \
                       input port, are on the same net. The timer has no model for contention or \
-                      for a three-state bus yet (#198). A bidirectional pin or port drives its \
+                      for a three-state bus. A bidirectional pin or port drives its \
                       net only when no such pin does, so it does not raise this error. The \
                       message names the net and the first two drivers. Remove or merge the \
                       drivers. Severity: error.",
@@ -543,8 +552,8 @@ pub const CODES: &[CodeInfo] = &[
         code: ARC_KIND_NOT_TIMED,
         summary: "arc kind not timed in M1a",
         explanation: "The library has arcs of a kind that the timer does not time: recovery and \
-                      removal checks (#123), minimum pulse width and non-sequential checks \
-                      (#124). The message gives the kind and the count. Severity: note.",
+                      removal checks, minimum pulse width and non-sequential checks. The \
+                      message gives the kind and the count. Severity: note.",
     },
     CodeInfo {
         code: TRANSITION_MISSING,
@@ -562,6 +571,23 @@ pub const CODES: &[CodeInfo] = &[
                       the output load, a constraint table the constrained and the related pin \
                       transition. The message names the cell, the arc, the table and the \
                       variable. Correct the template in the library. Severity: error.",
+    },
+    CodeInfo {
+        code: GAIN_BUFFER_CHOSEN,
+        summary: "gain mode chose its reference buffer",
+        explanation: "The delay mode `gain` puts an ideal tree of a reference buffer on every \
+                      net whose gain exceeds `timing.gain_target`. It takes the buffer of the \
+                      smallest area that is not marked dont_use, ties by name. The message names \
+                      the cell. Severity: note.",
+    },
+    CodeInfo {
+        code: GAIN_BUFFER,
+        summary: "no reference buffer for gain mode",
+        explanation: "The delay mode `gain` needs a reference buffer: a core cell with one \
+                      signal input, one output whose function is that input and a \
+                      positive-unate arc between them. The library set has no such cell that is \
+                      not marked dont_use, or a caller named a cell that does not exist or is no \
+                      buffer. Severity: error.",
     },
     CodeInfo {
         code: PIN_UNPLACED,
@@ -853,9 +879,9 @@ pub const CODES: &[CodeInfo] = &[
         code: CHECK_NOT_DONE,
         summary: "pins with checks the timer does not do",
         explanation: "These pins have library checks of a kind the timer does not do: \
-                      recovery and removal (#123), or minimum pulse width and non-sequential \
-                      checks (#124). The checks are not done, so the pins are not checked \
-                      and never count as passing. One message per kind names the issue, \
+                      recovery and removal, or minimum pulse width and non-sequential \
+                      checks. The checks are not done, so the pins are not checked \
+                      and never count as passing. One message per kind names the kind, \
                       gives the count and names the first ten pins. Severity: note.",
     },
     CodeInfo {
@@ -919,6 +945,16 @@ pub const CODES: &[CodeInfo] = &[
                       and names the first ten pins. Severity: note.",
     },
     CodeInfo {
+        code: ESTIMATED_TIMING,
+        summary: "timing through estimated macro views",
+        explanation: "Some instances of the design have a master that is an abstract estimated \
+                      view (the LEF property `sc_abstract`): a generated macro whose timing \
+                      comes from a fitted model, not from characterisation. The slack of every \
+                      path through them is a model estimate. The message gives the number of \
+                      instances and the masters. Path reports list the estimated views on the \
+                      path. Severity: note.",
+    },
+    CodeInfo {
         code: FEWER_PATHS,
         summary: "fewer paths than asked for",
         explanation: "A path query asked for more paths than the design has under the filters \
@@ -962,13 +998,54 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: error.",
     },
     CodeInfo {
-        code: LUT_DATA,
-        summary: "FLUTE lookup table data missing or malformed",
-        explanation: "A FLUTE lookup table file (`POWV9.dat` or `POST9.dat`) ends early, lacks a \
-                      section or holds a value the format does not allow. The message names the \
-                      file, the line and the byte offset of the first fault. The files come \
-                      from `crates/sc-timing/data/flute`; the test `embedded_tables_are_unchanged` \
-                      pins them, so report the message if that test passes. Severity: error.",
+        code: GRAPH_MISMATCH,
+        summary: "patched graph differs from a fresh build",
+        explanation: "With `timing.check_full` on, each incremental update is followed by a \
+                      fresh build of the same design, and the graph that topology edits \
+                      patched in place must have the same vertices, levels, arcs in the \
+                      same order and nets with the same driver and sinks in the same order, \
+                      matched by their pins and names. The message names the first vertex \
+                      or net that differs. This is a bug in the timer; report it with the \
+                      message and the edits that led to it. Severity: error.",
+    },
+    CodeInfo {
+        code: MOVE_NO_DATAPATH,
+        summary: "datapath candidate cannot be evaluated",
+        explanation: "A `SwapCandidate` move names a candidate of a datapath region. The timer \
+                      reads candidates from a datapath source, and the design has none, so it \
+                      cannot judge the move. The message names the region and the candidate. \
+                      Commit the move and sync the timer instead. Severity: error.",
+    },
+    CodeInfo {
+        code: MOVE_SHAPE,
+        summary: "resize to a cell of another shape",
+        explanation: "The cone of a `Resize` move shows the effect of a cell that times like \
+                      the cell of the instance: the same pins, arcs and sequential kind, with \
+                      other tables and capacitances. The new cell differs, so it changes the \
+                      graph and no cone can show it. The message names the instance and both \
+                      cells. Commit the resize and sync the timer, which patches or builds the \
+                      graph again. Severity: error.",
+    },
+    CodeInfo {
+        code: MOVE_UNUSABLE,
+        summary: "move does not apply to the design",
+        explanation: "A move names an instance, net, pin or cell the timer cannot use as its \
+                      target. A `Resize` names an instance that is not in the design or has \
+                      no pin of a library cell in the timing graph, or a cell that is not in \
+                      the library. A `Buffer` names a net that is not in the timing graph, \
+                      has no driver, is on the clock network or is constant; a pin that is \
+                      not a sink of the net or is bidirectional, or no pin at all; or a cell \
+                      that is not a plain buffer with one input, one output and one positive \
+                      unate combinational arc. The message says which. Severity: error.",
+    },
+    CodeInfo {
+        code: MOVE_TAGS,
+        summary: "move changes the tags of a vertex",
+        explanation: "The cone of a move computes a vertex again and finds other tags at it \
+                      than the vertex holds, for example an arc that gains or loses its delay \
+                      table. The tags of a vertex never move in a cone, so the effect of the \
+                      move cannot be shown. The message names the vertex. Commit the move and \
+                      sync the timer, which runs a full update. Severity: error.",
     },
 ];
 
@@ -997,19 +1074,20 @@ mod tests {
         assert_eq!(
             seen.into_iter().collect::<Vec<_>>(),
             [
-                "TIM0001", "TIM0002", "TIM0003", "TIM0101", "TIM0102", "TIM0103", "TIM0104",
-                "TIM0105", "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202",
-                "TIM0204", "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211",
-                "TIM0212", "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218",
-                "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252",
-                "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271",
-                "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
-                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303",
-                "TIM0304", "TIM0305", "TIM0306", "TIM0401", "TIM0402", "TIM0403", "TIM0404",
+                "TIM0001", "TIM0003", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
+                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0204",
+                "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212",
+                "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219",
+                "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252", "TIM0253",
+                "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272",
+                "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279",
+                "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303", "TIM0304",
+                "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0401", "TIM0403", "TIM0404",
                 "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501",
                 "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509",
-                "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0701",
-                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706"
+                "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602", "TIM0603",
+                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707"
             ]
         );
     }

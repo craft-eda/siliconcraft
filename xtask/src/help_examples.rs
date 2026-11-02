@@ -5,13 +5,15 @@
 //! reference pages print. The output is never typed: `--bless` writes it. A recorded output
 //! has the same filter as the guide examples (`examples::normalise`).
 //!
-//! Each example runs from the repository root with the built `sc` (`target/debug/sc`), with
+//! Each example runs from a private working directory of the run (`examples::Work`, below
+//! `target/xtask-work/`, with a link to `target/debug/sc`; `out/` in the text below is its own),
+//! with the built `sc`, with
 //! standard output and standard error merged:
 //!
 //! - A command example (`Example::command`) is `sc <args>`. The line `HD=$SC_SKY130_HD` comes
 //!   first, so `$HD` is the sky130 directory.
 //! - A flow example (`Example::flow`) is written to `out/help/<id>-<n>.toml` and run as
-//!   `sc flow run FILE --print-output --run-dir out/help/<id>-<n>`.
+//!   `sc run FILE --print-output --run-dir out/help/<id>-<n>`.
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
 //! library `hd.sclib`, the run directory `base/` of a flow that reads a netlist, a placement and
@@ -93,6 +95,15 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
         while b.get(j).is_some_and(u8::is_ascii_digit) {
             j += 1;
         }
+        // A group of a number written with thin spaces (`171 014.5`, `1 000 000`): three
+        // digits after `<digit><space>`, or a leading zero before another digit.
+        let digits = j - i - sign;
+        let mut before = text[..i].chars().rev();
+        let grouped = sign == 0
+            && digits == 3
+            && before.next().is_some_and(char::is_whitespace)
+            && before.next().is_some_and(|c| c.is_ascii_digit());
+        let leading_zero = digits > 1 && b[i + sign] == b'0';
         let mut float = false;
         if b.get(j) == Some(&b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit) {
             float = true;
@@ -114,7 +125,9 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
             }
         }
         let after = b.get(j).copied();
-        let bad = after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
+        let bad = grouped
+            || leading_zero
+            || after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
             || (after == Some(b'.') && b.get(j + 1).is_some_and(u8::is_ascii_digit));
         if bad {
             i = j.max(i + 1);
@@ -206,7 +219,7 @@ fn script(id: &str, n: usize, kind: ExampleKind) -> (String, Option<(String, Str
             let name = stem(id, n);
             let file = format!("{DIR}/{name}.toml");
             (
-                format!("target/debug/sc flow run {file} --print-output --run-dir {DIR}/{name}"),
+                format!("target/debug/sc run {file} --print-output --run-dir {DIR}/{name}"),
                 Some((file, format!("{}\n", body.trim_end()))),
             )
         }
@@ -224,9 +237,11 @@ fn run_one(root: &Path, what: &str, script: &str) -> Result<String> {
         );
     }
     let out = examples::normalise(&raw, &root.to_string_lossy());
-    if code != Some(0) {
-        let got = code.map_or("none (killed or timed out)".to_owned(), |c| c.to_string());
-        bail!("{what}: exit status is {got}, expected 0; output:\n{out}");
+    if code.code() != Some(0) {
+        bail!(
+            "{what}: exit status is {code}, expected 0; output:\n{}",
+            examples::shown(&out)
+        );
     }
     Ok(out)
 }
@@ -249,7 +264,7 @@ fn setup(root: &Path) -> Result<()> {
     run_one(
         root,
         "setup: base flow",
-        "target/debug/sc flow run out/help/base.toml --run-dir out/help/base",
+        "target/debug/sc run out/help/base.toml --run-dir out/help/base",
     )?;
     Ok(())
 }
@@ -264,8 +279,11 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
     let reg = Registry::standard(&build())
         .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let worker = std::env::var_os("SC_WORKERS").is_some();
+    let equiv_tools = worker && std::env::var_os("SC_EQUIV_TOOLS").is_some();
     let old = read_recorded(root)?;
-    setup(root)?;
+    let work = examples::Work::new(root, "help-examples")?;
+    let w = work.dir();
+    setup(w)?;
     let mut new: BTreeMap<String, String> = BTreeMap::new();
     let mut failures = Vec::new();
     let mut ran = 0;
@@ -274,7 +292,12 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
         let meta = c.meta();
         for (n, e) in meta.examples.iter().enumerate() {
             let key = sc_app::help::example_key(meta.id, n);
-            if e.needs == ExampleNeeds::Worker && !worker {
+            let missing = match e.needs {
+                ExampleNeeds::Nothing => false,
+                ExampleNeeds::Worker => !worker,
+                ExampleNeeds::EquivTools => !equiv_tools,
+            };
+            if missing {
                 skipped.push(key.clone());
                 if let Some(v) = old.get(&key) {
                     new.insert(key, v.clone());
@@ -283,10 +306,10 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
             }
             let (sh, flow) = script(meta.id, n, e.kind);
             if let Some((file, text)) = flow {
-                std::fs::write(root.join(file), text)?;
+                std::fs::write(w.join(file), text)?;
             }
             ran += 1;
-            let out = run_one(root, &format!("{key} ({})", e.title), &sh)?;
+            let out = run_one(w, &format!("{key} ({})", e.title), &sh)?;
             match old.get(&key) {
                 Some(want) if same_output(want, &out) => {}
                 Some(want) if !bless => failures.push(format!(
@@ -312,16 +335,19 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
         let text = serde_json::to_string_pretty(&new)? + "\n";
         std::fs::write(root.join(RECORDED), text)?;
         eprintln!("blessed {RECORDED}: {} outputs", new.len());
+        work.finish()?;
         return Ok(());
     }
     if !failures.is_empty() {
         bail!(
             "{} help example(s) differ from their recorded output. Run `cargo xtask \
-             help-examples --bless` if the change is intended.\n\n{}",
+             help-examples --bless` if the change is intended (files of the run: {}).\n\n{}",
             failures.len(),
+            w.display(),
             failures.join("\n")
         );
     }
+    work.finish()?;
     eprintln!("help-examples: {ran} examples ran, outputs match");
     if !skipped.is_empty() {
         eprintln!(
@@ -347,6 +373,20 @@ mod tests {
         let keep = "blake3:4e5a12.3 0.0.0+x out/help/a1.5 PLC0601 d[3]";
         assert_eq!(round_floats(keep), keep);
         assert_eq!(round_floats("-0.0"), "0.0");
+    }
+
+    #[test]
+    fn grouped_numbers_are_not_rewritten() {
+        for keep in [
+            "hpwl 171 014.5 overflow",
+            "hpwl 171\u{202f}014.5 overflow",
+            "n 1 000 000 x",
+            "n 1\u{202f}000\u{202f}000.25 x",
+        ] {
+            assert_eq!(round_floats(keep), keep);
+        }
+        // A float after a word is still rounded.
+        assert_eq!(round_floats("x 0.09980490435456159"), "x 0.0998049");
     }
 
     #[test]
@@ -384,7 +424,7 @@ mod tests {
         assert_eq!(text, "[[step]]\n");
         assert_eq!(
             s,
-            "target/debug/sc flow run out/help/place.legalize-2.toml --print-output --run-dir \
+            "target/debug/sc run out/help/place.legalize-2.toml --print-output --run-dir \
              out/help/place.legalize-2"
         );
         examples::guard(&s).unwrap();

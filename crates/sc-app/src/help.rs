@@ -2,7 +2,7 @@
 //!
 //! One renderer builds a page (sections of paragraphs, option items and code blocks)
 //! from a command or a knob, and two writers print it: plain text for the terminal (`sc help`,
-//! `sc <command> --help`, `help` in `sc shell`) and Markdown for the generated reference
+//! `sc <command> --help`, `help` in an interactive `sc run`) and Markdown for the generated reference
 //! pages. Nothing here is typed twice: the summary, description, examples, related commands and
 //! diagnostic codes come from [`CommandMeta`], the options from the params schema, the knobs
 //! from the knob registry and the output of an example from `help/examples.json`, which
@@ -45,6 +45,9 @@ pub enum Format {
         width: usize,
         /// Whether to use ANSI bold for titles.
         bold: bool,
+        /// Whether to colour the names of options, knobs and commands (ANSI cyan). It is for
+        /// a terminal only.
+        color: bool,
     },
     /// Markdown for the reference pages. `link` gives the URL of the page of a command id.
     Markdown {
@@ -94,19 +97,53 @@ fn plain(text: &str) -> String {
     text.replace('`', "")
 }
 
+/// `s` in bold, for a terminal.
+#[must_use]
+pub fn bold(s: &str) -> String {
+    format!("\x1b[1m{s}\x1b[0m")
+}
+
+/// `s` in the colour of names (cyan), for a terminal.
+#[must_use]
+pub fn name(s: &str) -> String {
+    format!("\x1b[36m{s}\x1b[0m")
+}
+
+/// `s` dimmed, for a terminal.
+#[must_use]
+pub fn dim(s: &str) -> String {
+    format!("\x1b[2m{s}\x1b[0m")
+}
+
+/// The columns `s` takes on the screen: escape sequences take none.
+fn visible(s: &str) -> usize {
+    let mut n = 0;
+    let mut in_escape = false;
+    for c in s.chars() {
+        match (in_escape, c) {
+            (false, '\x1b') => in_escape = true,
+            (true, 'm') => in_escape = false,
+            (true, _) => {}
+            (false, _) => n += 1,
+        }
+    }
+    n
+}
+
 fn words(text: &str) -> Vec<&str> {
     text.split_whitespace().collect()
 }
 
 /// Wraps `text` to `width` columns after an indent of `indent` spaces; `first` is the prefix
-/// of the first line instead of the indent.
-fn wrap(text: &str, width: usize, indent: usize, first: Option<&str>) -> String {
+/// of the first line instead of the indent. Escape sequences in `first` take no column.
+#[must_use]
+pub fn wrap(text: &str, width: usize, indent: usize, first: Option<&str>) -> String {
     let mut out = String::new();
     let pad = " ".repeat(indent);
     let mut line = first.map_or_else(|| pad.clone(), str::to_owned);
     let mut empty = true;
     for w in words(text) {
-        let len = line.chars().count();
+        let len = visible(&line);
         if !empty && len + 1 + w.chars().count() > width {
             out.push_str(&line);
             out.push('\n');
@@ -125,7 +162,7 @@ fn wrap(text: &str, width: usize, indent: usize, first: Option<&str>) -> String 
 }
 
 impl Page {
-    fn text(&self, width: usize, bold: bool) -> String {
+    fn text(&self, width: usize, bold: bool, color: bool) -> String {
         let width = width.max(40);
         let mut out = String::new();
         for (i, s) in self.sections.iter().enumerate() {
@@ -134,10 +171,11 @@ impl Page {
             }
             let title = s.title.to_uppercase();
             if bold {
-                let _ = writeln!(out, "\x1b[1m{title}\x1b[0m");
+                let _ = writeln!(out, "{}", self::bold(&title));
             } else {
                 let _ = writeln!(out, "{title}");
             }
+            let paint = |s: &str| if color { name(s) } else { s.to_owned() };
             for (j, b) in s.blocks.iter().enumerate() {
                 if j > 0 {
                     out.push('\n');
@@ -151,7 +189,8 @@ impl Page {
                             .max()
                             .unwrap_or(0);
                         for it in items {
-                            let first = format!("    {:w$}  ", it.label);
+                            let gap = " ".repeat(w - it.label.chars().count());
+                            let first = format!("    {}{gap}  ", paint(&it.label));
                             out.push_str(&wrap(
                                 &plain(&it.lines[0]),
                                 width,
@@ -165,7 +204,7 @@ impl Page {
                             if k > 0 {
                                 out.push('\n');
                             }
-                            let _ = writeln!(out, "    {}", it.label);
+                            let _ = writeln!(out, "    {}", paint(&it.label));
                             for l in &it.lines {
                                 out.push_str(&wrap(&plain(l), width, 8, None));
                             }
@@ -182,7 +221,7 @@ impl Page {
                     }
                     Block::Commands(ids) => {
                         for id in ids {
-                            let _ = writeln!(out, "    {id}");
+                            let _ = writeln!(out, "    {}", paint(id));
                         }
                     }
                 }
@@ -242,7 +281,7 @@ impl Page {
 
 fn render(page: &Page, fmt: Format) -> String {
     match fmt {
-        Format::Text { width, bold } => page.text(width, bold),
+        Format::Text { width, bold, color } => page.text(width, bold, color),
         Format::Markdown { link } => page.markdown(link),
     }
 }
@@ -419,6 +458,7 @@ fn knob_type_text(ty: &KnobType) -> String {
         KnobType::Float { .. } => format!("float, {}", ty.range_text().unwrap_or_default()),
         KnobType::Choice { values } => format!("one of {}", values.join(", ")),
         KnobType::Map { values } => format!("table to one of {}", values.join(", ")),
+        KnobType::List => "list of strings".to_owned(),
     }
 }
 
@@ -673,7 +713,7 @@ fn command_page(reg: &Registry, id: &str) -> Option<Page> {
         let body = match e.kind {
             ExampleKind::Command(args) => format!("sc {args}"),
             ExampleKind::Flow(toml) => format!(
-                "# flow.toml\n{}\n\nsc flow run flow.toml --print-output",
+                "# flow.toml\n{}\n\nsc run flow.toml --print-output",
                 toml.trim()
             ),
         };
@@ -785,7 +825,7 @@ pub fn command_list(reg: &Registry, fmt: Format) -> String {
         .map(sc_api::command::ErasedCommand::meta)
         .collect();
     match fmt {
-        Format::Text { width, bold } => {
+        Format::Text { width, bold, color } => {
             let width = width.max(40);
             let pad = metas.iter().map(|m| m.id.len()).max().unwrap_or(0) + 2;
             let mut out = String::new();
@@ -797,13 +837,15 @@ pub fn command_list(reg: &Registry, fmt: Format) -> String {
                         out.push('\n');
                     }
                     if bold {
-                        let _ = writeln!(out, "\x1b[1m{}\x1b[0m", g.to_uppercase());
+                        let _ = writeln!(out, "{}", self::bold(&g.to_uppercase()));
                     } else {
                         let _ = writeln!(out, "{}", g.to_uppercase());
                     }
                     group = g;
                 }
-                let first = format!("  {:pad$}", m.id);
+                let gap = " ".repeat(pad - m.id.len());
+                let id = if color { name(m.id) } else { m.id.to_owned() };
+                let first = format!("  {id}{gap}");
                 out.push_str(&wrap(m.summary, width, 2 + pad, Some(&first)));
             }
             out
@@ -849,7 +891,11 @@ mod tests {
     }
 
     fn text(width: usize) -> Format {
-        Format::Text { width, bold: false }
+        Format::Text {
+            width,
+            bold: false,
+            color: false,
+        }
     }
 
     #[test]
@@ -917,6 +963,7 @@ mod tests {
             Format::Text {
                 width: 80,
                 bold: true,
+                color: true,
             },
         )
         .unwrap();

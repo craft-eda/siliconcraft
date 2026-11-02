@@ -1,0 +1,572 @@
+//! The timing provider of synthesis on the netlist timer: [`NetlistTiming`] implements
+//! [`sc_synth::TimingProvider`].
+//!
+//! It builds one [`Timer`] on the netlist of a snapshot with the knobs of the caller, except the
+//! delay calculation and the wire, which the delay mode and the wire model set: `nldm` times on
+//! the NLDM tables (`timing.delay_calc = correlate`), `gain` in the gain mode of the timer
+//! (`timing.delay_calc = gain` at the caller's `timing.gain_target`), and `nldm_drc` is
+//! `SYN0702` until design-rule buffering exists. The wire model is asked about every net; a
+//! model that gives a net a wire is `SYN0703`, so only `none` runs. Every value is read from
+//! one timer state, after one full update.
+//!
+//! A cut point of a module is a literal of [`LitNets`]. Its net is a design net of the module;
+//! the timer joins it into a net of the flat netlist. The inputs are the literals that no gate
+//! of the module drives; the arrival is the arrival at the driver pin of the flat net. The
+//! outputs are the roots of gates of the module whose nets have another sink than a gate input
+//! of the module; the required time is the earliest over those sinks: the input pins of the
+//! other cells of the module on the net, and, when the net leaves the module through an output
+//! port or an instance of another module, every sink of the flat net outside the module. A flat
+//! net has one driver, so the walks over flat nets cost the design once over all modules. Pins
+//! of the ideal clock network carry no data: they have no arrival and are no sinks of a cut
+//! point.
+//!
+//! The scalar of a pin: the latest late arrival over its tags and edges; the earliest late
+//! required time over its tags and edges that have one. Pin slack is the timer's
+//! (`Timer::slack`), the worse edge. Cut points where tags of different exception states have
+//! different required times are counted in the note `SYN0701`, once per module.
+//!
+//! Work and memory: the indexes (pins by net, ports by net, pins by instance, instances by
+//! region) are built once per snapshot in one pass over each table; a query costs its module or
+//! region and the sinks of its nets, never the design.
+
+use std::collections::BTreeSet;
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, Lit};
+use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId};
+use sc_core::names::NameLookup;
+use sc_db::library::PinDirection;
+use sc_db::{Db, Design, MasterRef, PortDir, Snapshot};
+use sc_kernel::Job;
+use sc_synth::codes::{SYN0701, SYN0702, SYN0703, SYN0704};
+use sc_synth::{
+    Bounds, DelayMode, LitNets, ModuleNets, NetShape, RegionBounds, TimingProvider, WireModel,
+};
+use sc_timing::graph::NONE;
+use sc_timing::prop::tags::ExcState;
+use sc_timing::source::SrcPin;
+use sc_timing::{El, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
+
+/// The settings of the provider besides the knobs of the timer. The target gain of the delay
+/// mode `gain` is the timer knob `timing.gain_target`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderOpts {
+    /// The delay mode.
+    pub delay: DelayMode,
+}
+
+/// Rows `(key, value)` sorted by key, read by key range.
+#[derive(Debug, Default)]
+struct Index {
+    rows: Vec<(u32, u32)>,
+}
+
+impl Index {
+    fn new(mut rows: Vec<(u32, u32)>) -> Self {
+        rows.sort_unstable();
+        Index { rows }
+    }
+
+    fn get(&self, key: u32) -> impl Iterator<Item = u32> + '_ {
+        let start = self.rows.partition_point(|r| r.0 < key);
+        self.rows[start..]
+            .iter()
+            .take_while(move |r| r.0 == key)
+            .map(|r| r.1)
+    }
+}
+
+/// What the provider reads from the design besides the timer.
+struct Tables {
+    d: Design,
+    /// Live pins by net.
+    net_pins: Index,
+    /// Live ports by net.
+    net_ports: Index,
+    /// Live pins by instance.
+    inst_pins: Index,
+    /// Live instances by datapath region.
+    region_insts: Index,
+}
+
+impl Tables {
+    fn new(snap: &Snapshot) -> Tables {
+        let d = snap.design.clone();
+        let mut net_pins = Vec::new();
+        let mut inst_pins = Vec::new();
+        for p in 0..d.pins.len() {
+            if !*d.pins.alive.get(p) {
+                continue;
+            }
+            inst_pins.push((d.pins.inst.get(p).raw(), p));
+            if let Some(n) = *d.pins.net.get(p) {
+                net_pins.push((n.raw(), p));
+            }
+        }
+        let mut net_ports = Vec::new();
+        for p in 0..d.ports.len() {
+            if d.ports.is_alive(sc_core::id::PortId::new(p))
+                && let Some(n) = d.ports.net_of(sc_core::id::PortId::new(p))
+            {
+                net_ports.push((n.raw(), p));
+            }
+        }
+        let mut region_insts = Vec::new();
+        for i in 0..d.insts.len() {
+            if *d.insts.alive.get(i)
+                && let Some(r) = *d.insts.dp_region.get(i)
+            {
+                region_insts.push((r.raw(), i));
+            }
+        }
+        Tables {
+            d,
+            net_pins: Index::new(net_pins),
+            net_ports: Index::new(net_ports),
+            inst_pins: Index::new(inst_pins),
+            region_insts: Index::new(region_insts),
+        }
+    }
+
+    /// The instance of leaf pin `p`, when it is a pin of a library cell.
+    fn leaf_inst(&self, p: u32) -> Option<InstId> {
+        let i = *self.d.pins.inst.get(p);
+        matches!(*self.d.insts.master.get(i.raw()), MasterRef::LibCell(_)).then_some(i)
+    }
+
+    /// The design pin of source pin `s`, when it is a leaf pin (not a top port).
+    fn pin_of(&self, s: SrcPin) -> Option<u32> {
+        (s.0 < self.d.pins.len()).then_some(s.0)
+    }
+
+    /// The capacitance of the input pin `p` of a library cell, 0 for anything else.
+    fn pin_cap(&self, p: u32) -> f64 {
+        let i = *self.d.pins.inst.get(p);
+        let (MasterRef::LibCell(c), Some(libs)) =
+            (*self.d.insts.master.get(i.raw()), self.d.libs.as_deref())
+        else {
+            return 0.0;
+        };
+        let name = self.d.name(*self.d.pins.port.get(p));
+        libs.master(c)
+            .pins
+            .iter()
+            .find(|mp| mp.name == name && mp.direction == PinDirection::Input)
+            .map_or(0.0, |mp| mp.cap_ff)
+    }
+}
+
+/// The timing provider of synthesis on the netlist timer.
+pub struct NetlistTiming {
+    timer: Timer,
+    tables: Tables,
+    nets: LitNets,
+    opts: ProviderOpts,
+    wire: Box<dyn WireModel>,
+    notes: Vec<Diagnostic>,
+    /// The modules that have their `SYN0701` note already.
+    noted: BTreeSet<u32>,
+}
+
+/// The knobs of the timer for `opts`: the caller's, with the delay calculation of the mode and
+/// no wire (the wire model is the provider's argument).
+fn timer_knobs(knobs: &TimingKnobs, opts: ProviderOpts) -> Result<TimingKnobs, Diagnostic> {
+    let mut k = knobs.clone();
+    "none".clone_into(&mut k.wire);
+    match opts.delay {
+        DelayMode::Nldm => "correlate".clone_into(&mut k.delay_calc),
+        DelayMode::Gain => "gain".clone_into(&mut k.delay_calc),
+        DelayMode::NldmDrc => {
+            return Err(Diagnostic::new(
+                SYN0702,
+                "the delay mode nldm_drc needs design-rule buffering, which this build does not \
+                 have; use nldm or gain",
+            ));
+        }
+    }
+    Ok(k)
+}
+
+impl NetlistTiming {
+    /// Times the netlist of `snap` under `opts` and `wire`, with `nets` the table that the
+    /// mapping of that netlist wrote.
+    ///
+    /// # Errors
+    /// `SYN0702` for the delay mode `nldm_drc`; `SYN0703` for a wire model that gives a net a
+    /// wire; the errors of [`Timer::new`] and [`Timer::update_full`].
+    pub fn new(
+        snap: &Snapshot,
+        knobs: &TimingKnobs,
+        wire_knobs: &WireKnobs,
+        opts: ProviderOpts,
+        wire: Box<dyn WireModel>,
+        nets: LitNets,
+        job: &Job,
+    ) -> Result<NetlistTiming, Diagnostic> {
+        let k = timer_knobs(knobs, opts)?;
+        let (mut timer, mut notes) = Timer::new(snap, &k, wire_knobs, job)?;
+        timer.update_full(job)?;
+        notes.extend(timer.notes()?.iter().cloned());
+        let tables = Tables::new(snap);
+        check_wires(&timer, &tables, &*wire)?;
+        Ok(NetlistTiming {
+            timer,
+            tables,
+            nets,
+            opts,
+            wire,
+            notes,
+            noted: BTreeSet::new(),
+        })
+    }
+
+    /// The timer the provider reads.
+    #[must_use]
+    pub fn timer(&self) -> &Timer {
+        &self.timer
+    }
+
+    fn module(&self, m: BModuleId) -> Result<&ModuleNets, Diagnostic> {
+        self.nets.module(m).ok_or_else(|| {
+            Diagnostic::new(
+                SYN0704,
+                format!("the literal table has no module {}", m.raw()),
+            )
+        })
+    }
+
+    /// The flat net of design net `n`.
+    fn flat(&self, n: NetId) -> Result<u32, Diagnostic> {
+        let d = &self.tables.d;
+        let alive = n.raw() < d.nets.len() && d.nets.is_alive(n);
+        alive
+            .then(|| self.timer.graph_net(n))
+            .flatten()
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    SYN0704,
+                    format!(
+                        "the literal table names net {} ({}), which the timed netlist lacks",
+                        n.raw(),
+                        self.net_text(n)
+                    ),
+                )
+            })
+    }
+
+    fn net_text(&self, n: NetId) -> String {
+        let d = &self.tables.d;
+        if n.raw() >= d.nets.len() {
+            return "no such net".to_owned();
+        }
+        d.name(*d.nets.name.get(n.raw())).to_owned()
+    }
+
+    /// The latest late arrival at `v` over its tags and edges; NaN without one, and for a pin
+    /// of the ideal clock network, which carries no data.
+    fn arrival(&mut self, v: u32) -> Result<f64, Diagnostic> {
+        if self.timer.clock_net().is_ideal(VertexId(v)) {
+            return Ok(f64::NAN);
+        }
+        let per = self.timer.arrival(VertexId(v), Scenario(0))?;
+        let mut best = f64::NAN;
+        for (_, a) in &per {
+            for rf in Rf::ALL {
+                let x = a[El::Late.idx()][rf.idx()];
+                if x.is_finite() && (best.is_nan() || x > best) {
+                    best = x;
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// The earliest late required time at `v` over its tags and edges that have one
+    /// (infinite without one), and whether tags of different exception states give different
+    /// required times there (one of them none), so the scalar is pessimistic for some launch.
+    fn required(&mut self, v: u32) -> Result<(f64, bool), Diagnostic> {
+        let per = self.timer.required(VertexId(v), Scenario(0))?;
+        let tags = self.timer.tags()?;
+        let mut best = f64::INFINITY;
+        // The required time of each exception state: the earliest over its tags and edges.
+        let mut by_state: std::collections::BTreeMap<u32, f64> = std::collections::BTreeMap::new();
+        for (tag, r) in &per {
+            let state = tags.get(*tag).map_or(ExcState::NONE, |t| t.exc).0;
+            let mut t_best = f64::INFINITY;
+            for rf in Rf::ALL {
+                let x = r[El::Late.idx()][rf.idx()];
+                if x.is_finite() {
+                    t_best = t_best.min(x);
+                }
+            }
+            best = best.min(t_best);
+            let e = by_state.entry(state).or_insert(f64::INFINITY);
+            *e = e.min(t_best);
+        }
+        let mut values = by_state.values();
+        let first = values.next().copied();
+        let mixed = first.is_some_and(|f| values.any(|x| x.to_bits() != f.to_bits()));
+        Ok((best, mixed))
+    }
+
+    /// The setup slack of `v`, the worse edge; infinite without a constraint.
+    fn pin_slack(&mut self, v: u32) -> Result<f64, Diagnostic> {
+        let s = self.timer.slack(VertexId(v), Scenario(0), El::Late)?;
+        Ok(s.map_or(f64::INFINITY, |[r, f]| r.min(f)))
+    }
+
+    /// The vertex of design pin `p`.
+    fn pin_vertex(&self, p: u32) -> Option<u32> {
+        self.timer.graph().vertex(SrcPin(p))
+    }
+}
+
+/// Asks `wire` about every net of the timer; `SYN0703` for the first net it gives a wire.
+fn check_wires(timer: &Timer, t: &Tables, wire: &dyn WireModel) -> Result<(), Diagnostic> {
+    let g = timer.graph();
+    for n in 0..g.nets.driver.len() {
+        let sinks = g.nets.sinks.row(n);
+        let pin_cap_ff: f64 = sinks
+            .iter()
+            .filter_map(|&v| t.pin_of(g.vertex_src[v as usize]))
+            .map(|p| t.pin_cap(p))
+            .sum();
+        let shape = NetShape {
+            sinks: u32::try_from(sinks.len()).unwrap_or(u32::MAX),
+            pin_cap_ff,
+        };
+        if wire.net(&shape).is_some() {
+            return Err(Diagnostic::new(
+                SYN0703,
+                format!(
+                    "the wire model {} gives net {} a wire, and the provider times nets by \
+                     their pins only",
+                    wire.name(),
+                    timer.net_name(u32::try_from(n).unwrap_or(u32::MAX))
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl TimingProvider for NetlistTiming {
+    fn delay(&self) -> DelayMode {
+        self.opts.delay
+    }
+
+    fn wire(&self) -> &dyn WireModel {
+        &*self.wire
+    }
+
+    fn bounds(&mut self, module: BModuleId, job: &Job) -> Result<Bounds, Diagnostic> {
+        let e = self.module(module)?.clone();
+        let gates: BTreeSet<u32> = e.gates.iter().map(|g| g.1.raw()).collect();
+        let (mut inputs, mut arrival) = (Vec::new(), Vec::new());
+        let (mut outputs, mut required) = (Vec::new(), Vec::new());
+        let mut partial = 0u64;
+        for &(lit, net) in &e.nets {
+            job.check()?;
+            let f = self.flat(net)? as usize;
+            let driver = self.timer.graph().nets.driver[f];
+            if !e.is_gate(lit) {
+                inputs.push(lit);
+                arrival.push(if driver == NONE {
+                    f64::NAN
+                } else {
+                    self.arrival(driver)?
+                });
+            }
+            if !e.is_gate(lit) {
+                continue;
+            }
+            let sinks = self.cut_sinks(&e, &gates, net, f, driver);
+            if sinks.is_empty() {
+                continue;
+            }
+            let mut req = f64::INFINITY;
+            let mut mixed = false;
+            for v in sinks {
+                let (r, x) = self.required(v)?;
+                req = req.min(r);
+                mixed |= x;
+            }
+            partial += u64::from(mixed);
+            outputs.push(lit);
+            required.push(req);
+        }
+        if partial > 0 && self.noted.insert(e.module.raw()) {
+            self.notes.push(Diagnostic::new(
+                SYN0701,
+                format!(
+                    "{partial} cut points of module {} keep the tighter required time of \
+                     launches with different timing exceptions",
+                    self.tables
+                        .d
+                        .name(*self.tables.d.modules.name.get(e.module.raw()))
+                ),
+            ));
+        }
+        Ok(Bounds {
+            scenarios: 1,
+            inputs,
+            arrival,
+            outputs,
+            required,
+        })
+    }
+
+    fn slack(&mut self, m: BModuleId, lits: &[Lit], job: &Job) -> Result<Vec<f64>, Diagnostic> {
+        let e = self.module(m)?.clone();
+        let mut out = Vec::with_capacity(lits.len());
+        for &l in lits {
+            job.check()?;
+            let Some(net) = e.net(l) else {
+                out.push(f64::NAN);
+                continue;
+            };
+            let f = self.flat(net)? as usize;
+            let driver = self.timer.graph().nets.driver[f];
+            out.push(if driver == NONE {
+                f64::INFINITY
+            } else {
+                self.pin_slack(driver)?
+            });
+        }
+        Ok(out)
+    }
+
+    fn region_bounds(&mut self, r: DpRegionId, job: &Job) -> Result<RegionBounds, Diagnostic> {
+        let insts: Vec<u32> = self.tables.region_insts.get(r.raw()).collect();
+        let in_region = |t: &Tables, s: SrcPin| {
+            t.pin_of(s).is_some_and(|p| {
+                let i = *t.d.pins.inst.get(p);
+                *t.d.insts.dp_region.get(i.raw()) == Some(r)
+            })
+        };
+        let mut ins: Vec<(u32, u32)> = Vec::new();
+        let mut outs: Vec<(u32, u32)> = Vec::new();
+        for &i in &insts {
+            job.check()?;
+            for p in self.tables.inst_pins.get(i) {
+                let (Some(v), Some(net)) = (self.pin_vertex(p), *self.tables.d.pins.net.get(p))
+                else {
+                    continue;
+                };
+                let Some(f) = self.timer.graph_net(net) else {
+                    continue;
+                };
+                let g = self.timer.graph();
+                let f = f as usize;
+                let driver = g.nets.driver[f];
+                if driver == v {
+                    let leaves = g
+                        .nets
+                        .sinks
+                        .row(f)
+                        .iter()
+                        .any(|&s| !in_region(&self.tables, g.vertex_src[s as usize]));
+                    if leaves {
+                        outs.push((p, v));
+                    }
+                } else if driver == NONE || !in_region(&self.tables, g.vertex_src[driver as usize])
+                {
+                    ins.push((p, v));
+                }
+            }
+        }
+        ins.sort_unstable();
+        outs.sort_unstable();
+        let mut arrival = Vec::with_capacity(ins.len());
+        for &(_, v) in &ins {
+            arrival.push(self.arrival(v)?);
+        }
+        let mut required = Vec::with_capacity(outs.len());
+        let mut slack = f64::INFINITY;
+        for &(_, v) in &outs {
+            required.push(self.required(v)?.0);
+            slack = slack.min(self.pin_slack(v)?);
+        }
+        Ok(RegionBounds {
+            scenarios: 1,
+            inputs: ins.iter().map(|x| PinId::new(x.0)).collect(),
+            arrival,
+            outputs: outs.iter().map(|x| PinId::new(x.0)).collect(),
+            required,
+            slack: vec![slack],
+        })
+    }
+
+    fn refresh(&mut self, db: &Db, nets: LitNets, job: &Job) -> Result<(), Diagnostic> {
+        self.timer.sync(db, job)?;
+        self.timer.update_full(job)?;
+        let snap = db.snapshot();
+        let tables = Tables::new(&snap);
+        check_wires(&self.timer, &tables, &*self.wire)?;
+        self.tables = tables;
+        self.nets = nets;
+        self.noted.clear();
+        self.notes = self.timer.build_notes().to_vec();
+        self.notes.extend(self.timer.notes()?.iter().cloned());
+        Ok(())
+    }
+
+    fn notes(&self) -> &[Diagnostic] {
+        &self.notes
+    }
+}
+
+impl NetlistTiming {
+    /// The vertices of the cut-point sinks of design net `net` of module `e` (flat net `f`,
+    /// driver vertex `driver`), ascending: see the module comment.
+    fn cut_sinks(
+        &self,
+        e: &ModuleNets,
+        gates: &BTreeSet<u32>,
+        net: NetId,
+        f: usize,
+        driver: u32,
+    ) -> Vec<u32> {
+        let t = &self.tables;
+        let module: ModuleId = e.module;
+        let mut out: BTreeSet<u32> = BTreeSet::new();
+        let mut boundary = t
+            .net_ports
+            .get(net.raw())
+            .any(|p| *t.d.ports.module.get(p) == module && *t.d.ports.dir.get(p) != PortDir::Input);
+        for p in t.net_pins.get(net.raw()) {
+            let i = *t.d.pins.inst.get(p);
+            match *t.d.insts.master.get(i.raw()) {
+                MasterRef::Module(_) => boundary = true,
+                MasterRef::LibCell(_) => {
+                    if gates.contains(&i.raw()) {
+                        continue;
+                    }
+                    if let Some(v) = self.pin_vertex(p)
+                        && v != driver
+                        && !self.timer.clock_net().is_ideal(VertexId(v))
+                    {
+                        out.insert(v);
+                    }
+                }
+            }
+        }
+        if boundary {
+            let g = self.timer.graph();
+            for &s in g.nets.sinks.row(f) {
+                let local = t
+                    .pin_of(g.vertex_src[s as usize])
+                    .and_then(|p| t.leaf_inst(p))
+                    .is_some_and(|i| *t.d.insts.parent.get(i.raw()) == module);
+                if !local && !self.timer.clock_net().is_ideal(VertexId(s)) {
+                    out.insert(s);
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "provider_tests.rs"]
+mod tests;

@@ -33,7 +33,7 @@ pub enum ExampleKind {
     /// The arguments of one `sc` command line, after `sc`, for example
     /// `db stats`. `$HD` stands for the directory of the sky130 files (`SC_SKY130_HD`).
     Command(&'static str),
-    /// The body of a flow file (`[[step]]` tables), run with `sc flow run`. A design lives
+    /// The body of a flow file (`[[step]]` tables), run with `sc run`. A design lives
     /// in one process, so a command that needs a design is shown in a flow.
     Flow(&'static str),
 }
@@ -46,6 +46,10 @@ pub enum ExampleNeeds {
     /// The pinned slang worker (`SC_WORKERS`), which CI does not have. The recorded output
     /// is checked only where the worker is present.
     Worker,
+    /// The pinned slang worker and the pinned equivalence tools (`SC_WORKERS` and
+    /// `SC_EQUIV_TOOLS`), which CI does not have. The recorded output is checked only where
+    /// both are present.
+    EquivTools,
 }
 
 /// One runnable example of a command. The expected output is never written here: it is
@@ -85,6 +89,13 @@ impl Example {
     #[must_use]
     pub const fn with_worker(mut self) -> Self {
         self.needs = ExampleNeeds::Worker;
+        self
+    }
+
+    /// The same example, marked as needing the slang worker and the equivalence tools.
+    #[must_use]
+    pub const fn with_equiv_tools(mut self) -> Self {
+        self.needs = ExampleNeeds::EquivTools;
         self
     }
 }
@@ -149,6 +160,21 @@ pub struct CommandMeta {
     /// The design facts the command breaks. A fact it neither provides nor invalidates
     /// is kept.
     pub invalidates: &'static [Fact],
+    /// The phases the command opens with `Live::phase`, in the order it opens them. A name
+    /// twice is refused (`APP0031`). The terminal view lists them before they start.
+    pub phases: &'static [&'static str],
+    /// Phases the command opens only in some runs (a mixed-size placement, a timer). They
+    /// are allowed to `Live::phase` like the others, but the terminal view shows one only
+    /// once it opens. A name in both lists, or twice, is refused (`APP0031`).
+    pub optional_phases: &'static [&'static str],
+    /// The unit of the progress a phase reports with `Live::progress`, as `(phase, unit)`:
+    /// `("map", "modules")`. A phase that is not listed here reports none, and the terminal
+    /// view draws no bar for it. The phase must be in `phases` or `optional_phases`
+    /// (`APP0033`).
+    pub progress: &'static [(&'static str, &'static str)],
+    /// The metrics shown on the result line of a step and in the status line, in order. A
+    /// name twice is refused (`APP0032`).
+    pub summary_metrics: &'static [&'static str],
 }
 
 impl CommandMeta {
@@ -166,6 +192,7 @@ impl CommandMeta {
     ///   or a list of objects, `APP0019` for a param shape that cannot be classified).
     /// - `description` is empty, and `examples`, `see_also` and `diagnostics` are empty. The
     ///   registry refuses a command with no description or no example (`APP0020`, `APP0021`).
+    /// - `phases` and `summary_metrics` are empty.
     /// - the step contract is empty: it has no required, provided or invalidated fact.
     #[must_use]
     pub const fn new(
@@ -194,6 +221,10 @@ impl CommandMeta {
             requires: &[],
             provides: &[],
             invalidates: &[],
+            phases: &[],
+            optional_phases: &[],
+            progress: &[],
+            summary_metrics: &[],
         }
     }
 
@@ -259,6 +290,37 @@ impl CommandMeta {
     #[must_use]
     pub const fn with_plain_strings(mut self, plain_strings: &'static [&'static str]) -> Self {
         self.plain_strings = plain_strings;
+        self
+    }
+
+    /// Sets the phases of the command. See [`CommandMeta::phases`].
+    #[must_use]
+    pub const fn with_phases(mut self, phases: &'static [&'static str]) -> Self {
+        self.phases = phases;
+        self
+    }
+
+    /// Sets the optional phases of the command. See [`CommandMeta::optional_phases`].
+    #[must_use]
+    pub const fn with_optional_phases(mut self, phases: &'static [&'static str]) -> Self {
+        self.optional_phases = phases;
+        self
+    }
+
+    /// Sets the progress units of the phases. See [`CommandMeta::progress`].
+    #[must_use]
+    pub const fn with_progress(
+        mut self,
+        progress: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    /// Sets the summary metrics of the command. See [`CommandMeta::summary_metrics`].
+    #[must_use]
+    pub const fn with_summary(mut self, names: &'static [&'static str]) -> Self {
+        self.summary_metrics = names;
         self
     }
 

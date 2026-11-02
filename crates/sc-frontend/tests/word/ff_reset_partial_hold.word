@@ -1,0 +1,28 @@
+sc.word 1
+module "ff_reset_partial_hold" {
+  %0 = input "clk" : i1 loc "ff_reset_partial_hold.sv" 398..401
+  %1 = input "rst_n" : i1 loc "ff_reset_partial_hold.sv" 426..431
+  %2 = input "d" : i8 loc "ff_reset_partial_hold.sv" 456..457
+  %3 = const 0x0 : i4 loc "ff_reset_partial_hold.sv" 668..672
+  %4 = const 0x6 : i4 loc "ff_reset_partial_hold.sv" 717..721
+  %5 = const 0x2 : i4 loc "ff_reset_partial_hold.sv" 755..759
+  %6 = slice %2, 0 : i4 loc "ff_reset_partial_hold.sv" 794..800
+  %7 = slice %2, 4 : i4 loc "ff_reset_partial_hold.sv" 816..822
+  %8 = slice %2, 0 : i4 loc "ff_reset_partial_hold.sv" 853..859
+  %9 = not %1 : i1 loc "ff_reset_partial_hold.sv" 577..874
+  %10 = reg "lo_q[3:0]" %0, %6 rst async %9, %3 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %11 = mux %9, %12, %7 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %12 = reg "hi_q[3:0]" %0, %11 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %13 = slice %2, 0 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %14 = reg "w_q[3:0]" %0, %13 rst async %9, %4 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %15 = slice %2, 4 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %16 = slice %19, 4 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %17 = mux %9, %16, %15 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %18 = reg "w_q[7:4]" %0, %17 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  %19 = concat %18, %14 : i8 loc "ff_reset_partial_hold.sv" 577..874
+  %20 = reg "k_q[3:0]" %0, %8 rst async %9, %5 : i4 loc "ff_reset_partial_hold.sv" 577..874
+  output "lo_q" %10 loc "ff_reset_partial_hold.sv" 482..486
+  output "hi_q" %12 loc "ff_reset_partial_hold.sv" 511..515
+  output "w_q" %19 loc "ff_reset_partial_hold.sv" 540..543
+  output "k_q" %20 loc "ff_reset_partial_hold.sv" 568..571
+}

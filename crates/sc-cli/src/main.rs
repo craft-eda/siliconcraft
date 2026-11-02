@@ -17,6 +17,11 @@ fn build_id() -> BuildId {
     )
 }
 
+/// The Tracy memory profile: every allocation of the process is reported.
+#[cfg(feature = "tracy-alloc")]
+#[global_allocator]
+static ALLOC: sc_app::trace::tracy::ProfiledSystem = sc_app::trace::tracy::profiled_system();
+
 fn main() -> ExitCode {
     #[cfg(feature = "tracy")]
     sc_app::trace::init_tracy();

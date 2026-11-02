@@ -1,0 +1,5 @@
+sc.word 1
+module "opt_use_before_decl_allowed" {
+  %0 = input "a" : i1 loc "opt_use_before_decl_allowed.sv" 179..180
+  output "y" %0 loc "opt_use_before_decl_allowed.sv" 199..200
+}

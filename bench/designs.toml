@@ -13,6 +13,8 @@ name = "ibex-small"
 top = "ibex_top"
 # Files, defines, include directories and parameters of this entry of the frontend corpus.
 manifest = { file = "bench/frontend/ibex.toml", id = "ibex-small" }
+# The entry that runs through our frontend: the same files with the library clock gate of the reference synthesis.
+frontend = { file = "bench/frontend/ibex.toml", id = "ibex-small-icg" }
 source = { repository = "https://github.com/lowRISC/ibex", commit = "a896ef22777a40ad3f5a2a3b97fecd5116480c4c", nix = "nix/ibex-src.nix", env = "SC_IBEX", licence = "Apache-2.0" }
 parameters = []
 sdc = "bench/designs/ibex-small/ibex-small.sdc"
@@ -21,6 +23,7 @@ clocks = [{ name = "clk", port = "clk_i", period_ns = 17.5 }]
 [[design]]
 name = "cdc-fifo-gray"
 top = "cdc_fifo_gray"
+frontend = { file = "bench/frontend/common-cells.toml", id = "cdc-fifo-gray" }
 source = { repository = "https://github.com/pulp-platform/common_cells", commit = "1281545696eb3fcba50ec5b4275993476a3c710e", nix = "nix/common-cells-src.nix", env = "SC_COMMON_CELLS", licence = "Solderpad Hardware License 0.51" }
 # The release tag v1.40.0. WIDTH is the data width in bits, LOG_DEPTH the base 2 logarithm of the
 # number of entries (8). `cdc_fifo_gray` does not pass SYNC_STAGES to the modules that hold the

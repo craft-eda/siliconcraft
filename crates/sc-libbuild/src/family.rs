@@ -327,7 +327,10 @@ mod tests {
             area_um2: Some(1.0),
             has_liberty: true,
             dont_use: false,
+            special: Vec::new(),
             liberty_footprint: None,
+            estimated: false,
+            buses: Vec::new(),
             pins,
             obstructions: Vec::new(),
             seq: None,
@@ -356,6 +359,7 @@ mod tests {
             next_state: None,
             clear: None,
             preset: None,
+            clocked_on_also: None,
             clock_gate: Some(ClockGate {
                 latch_based: false,
                 edge,

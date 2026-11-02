@@ -1,6 +1,7 @@
 //! Core types of the timer.
 
-/// A vertex of the timing graph: a pin. Vertices are numbered by level.
+/// A vertex of the timing graph: a pin. A graph as built numbers its vertices by level; after a
+/// topology edit vertex order is no longer level order (see `Graph::key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VertexId(pub u32);
 

@@ -8,4 +8,4 @@ pub mod init;
 pub mod io_pins;
 
 pub use codes::CODES;
-pub use init::{InitParams, IoPlacement, Plan, RowSpec, init};
+pub use init::{InitParams, IoPlacement, MacroMode, MacroPlacement, Plan, RowSpec, init};

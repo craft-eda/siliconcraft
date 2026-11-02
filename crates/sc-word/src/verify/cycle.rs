@@ -8,7 +8,9 @@ use sc_api::diag::Diagnostic;
 use crate::codes::{WRD0104, WRD0114};
 use crate::ids::OpId;
 use crate::op::OpKind;
+use crate::rank::ValueRank;
 
+use super::bitcycle::{self, Verdict};
 use super::{Ctx, Obj, Sink};
 
 const WHITE: u8 = 0;
@@ -44,15 +46,37 @@ fn run(
 ) -> Vec<Option<Summary>> {
     let (order, is_callee) = hierarchy(ctx, sink);
     let mut summaries: Vec<Option<Summary>> = vec![None; ctx.mods as usize];
+    let mut memo = bitcycle::Memo::new(ctx.mods);
     for m in order {
         let graph = Graph::build(ctx, m, &summaries);
-        if let Some(cycle) = graph.find_cycle() {
+        let found = graph.find_cycle().map(|cycle| {
             let mut ops: Vec<u32> = cycle
                 .iter()
-                .map(|n| *ctx.ir.values_op.get(graph.vals[*n as usize]))
+                .map(|n| *ctx.ir.values_op.get(graph.rank.values()[*n as usize]))
                 .collect();
             ops.sort_unstable();
             ops.dedup();
+            // The word graph merges the bits of a vector. The cycle stands only if a bit
+            // depends on itself.
+            // Only a cycle that needs an instance is looked at by bit: the evaluator and the
+            // consumers that order the ops need a module without a word cycle once the
+            // instances are cut.
+            let on_cycle = graph.cyclic_values();
+            let verdict = if Graph::build_with(ctx, m, &summaries, true)
+                .find_cycle()
+                .is_some()
+            {
+                Verdict::Unknown
+            } else {
+                bitcycle::refine(ctx, &mut memo, m, graph.rank.values(), &on_cycle)
+            };
+            match verdict {
+                Verdict::Acyclic => Vec::new(),
+                Verdict::Cycle(bit_ops) => bit_ops,
+                Verdict::Unknown => ops,
+            }
+        });
+        if let Some(ops) = found.filter(|o| !o.is_empty()) {
             let list: Vec<String> = ops.iter().map(|o| OpId::new(*o).to_string()).collect();
             let d = Diagnostic::new(
                 WRD0104,
@@ -137,8 +161,8 @@ fn hierarchy(ctx: &Ctx<'_>, sink: &mut Sink) -> (Vec<u32>, Vec<bool>) {
 /// The combinational graph of one module. Nodes are values, so an instance with several
 /// outputs keeps its paths apart.
 struct Graph {
-    /// The values of the live ops of the module, sorted. A node is an index of it.
-    vals: Vec<u32>,
+    /// The values of the live ops of the module, sorted. A node is the rank of a value.
+    rank: ValueRank,
     /// CSR offsets and targets.
     offsets: Vec<usize>,
     targets: Vec<u32>,
@@ -146,16 +170,19 @@ struct Graph {
 
 impl Graph {
     fn build(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>]) -> Graph {
+        Graph::build_with(ctx, m, summaries, false)
+    }
+
+    /// The graph of module `m`; with `cut_inst` an instance has no edges, as when a consumer
+    /// treats it as state.
+    fn build_with(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>], cut_inst: bool) -> Graph {
         let ir = ctx.ir;
         let ops = &ctx.ops_by_module[m as usize];
         let mut vals: Vec<u32> = ops.iter().flat_map(|o| ctx.results_of(*o)).collect();
         vals.sort_unstable();
         vals.dedup();
-        let node = |v: u32| {
-            vals.binary_search(&v)
-                .ok()
-                .and_then(|i| u32::try_from(i).ok())
-        };
+        let rank = ValueRank::new(vals);
+        let node = |v: u32| rank.rank(v);
         // The edges are produced twice, so that no list of pairs and no global sort is needed:
         // the first pass counts the edges of each source, the second places each target in
         // the row of its source. A row is then sorted and deduplicated on its own.
@@ -169,6 +196,9 @@ impl Graph {
                 };
                 let res = ctx.results_of(o);
                 if kind == OpKind::Inst {
+                    if cut_inst {
+                        continue;
+                    }
                     let callee = ir.ops_attr.get(o)[0];
                     let Some(Some(s)) = summaries.get(callee as usize) else {
                         continue;
@@ -206,12 +236,12 @@ impl Graph {
                 }
             }
         };
-        let mut offsets = vec![0usize; vals.len() + 1];
+        let mut offsets = vec![0usize; rank.len() + 1];
         edges(&mut |s, _| offsets[s as usize + 1] += 1);
-        for i in 0..vals.len() {
+        for i in 0..rank.len() {
             offsets[i + 1] += offsets[i];
         }
-        let mut targets = vec![0u32; offsets[vals.len()]];
+        let mut targets = vec![0u32; offsets[rank.len()]];
         let mut fill = offsets.clone();
         edges(&mut |s, d| {
             targets[fill[s as usize]] = d;
@@ -219,7 +249,7 @@ impl Graph {
         });
         // Sort and deduplicate each row, and close the gaps the duplicates leave.
         let mut end = 0usize;
-        for n in 0..vals.len() {
+        for n in 0..rank.len() {
             let (lo, hi) = (offsets[n], offsets[n + 1]);
             targets[lo..hi].sort_unstable();
             offsets[n] = end;
@@ -233,13 +263,19 @@ impl Graph {
                 }
             }
         }
-        offsets[vals.len()] = end;
+        offsets[rank.len()] = end;
         targets.truncate(end);
         Graph {
-            vals,
+            rank,
             offsets,
             targets,
         }
+    }
+
+    /// Whether each value lies on a cycle of the word graph.
+    fn cyclic_values(&self) -> Vec<bool> {
+        let (comp, cyclic) = bitcycle::components(&self.offsets, &self.targets);
+        comp.iter().map(|c| cyclic[*c as usize]).collect()
     }
 
     fn succ(&self, n: u32) -> &[u32] {
@@ -248,9 +284,9 @@ impl Graph {
 
     /// The nodes of one cycle, or `None`. Iterative depth-first search.
     fn find_cycle(&self) -> Option<Vec<u32>> {
-        let mut color = vec![WHITE; self.vals.len()];
+        let mut color = vec![WHITE; self.rank.len()];
         let mut stack: Vec<(u32, usize)> = Vec::new();
-        for root in 0..u32::try_from(self.vals.len()).unwrap_or(u32::MAX) {
+        for root in 0..u32::try_from(self.rank.len()).unwrap_or(u32::MAX) {
             if color[root as usize] != WHITE {
                 continue;
             }
@@ -381,7 +417,7 @@ impl Graph {
     /// Numbers the strongly connected components reachable from the input nodes, by Tarjan's
     /// algorithm with an explicit stack, and counts the edges that read each node.
     fn components(&self, roots: &[Option<u32>]) -> Components {
-        let n = self.vals.len();
+        let n = self.rank.len();
         let mut tindex = vec![0u32; n];
         let mut tlow = vec![0u32; n];
         let mut comp = vec![u32::MAX; n];
@@ -452,10 +488,7 @@ impl Graph {
 
     /// The node of a value, if it is one.
     fn node(&self, v: u32) -> Option<u32> {
-        self.vals
-            .binary_search(&v)
-            .ok()
-            .and_then(|i| u32::try_from(i).ok())
+        self.rank.rank(v)
     }
 
     /// The node of the value of an output: its driver, or its own result in a library module.
@@ -476,7 +509,7 @@ impl Graph {
             .iter()
             .map(|o| self.output_node(ctx, m, *o))
             .collect();
-        let mut seen = vec![0u32; self.vals.len()];
+        let mut seen = vec![0u32; self.rank.len()];
         let mut stack: Vec<u32> = Vec::new();
         let mut summary = Vec::with_capacity(ctx.inputs[m as usize].len());
         for (k, inp) in ctx.inputs[m as usize].iter().enumerate() {
@@ -509,3 +542,11 @@ impl Graph {
 #[cfg(test)]
 #[path = "cycle_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bitcycle_tests.rs"]
+mod bit_tests;
+
+#[cfg(test)]
+#[path = "bitrule_tests.rs"]
+mod rule_tests;

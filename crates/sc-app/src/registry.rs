@@ -10,21 +10,25 @@ use sc_kernel::Ctx;
 
 use crate::buildid::BuildId;
 use crate::codes::{self, registered};
+use crate::equiv::knobs::EquivKnobs;
 use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
-use sc_frontend::FrontendKnobs;
+use sc_check::CheckKnobs;
+use sc_frontend::{FrontendKnobs, SlangKnobs};
 use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_place::knobs::DpKnobs;
+use sc_sat::SatKnobs;
+use sc_synth::{DatapathKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
 use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
 
 /// The first segments of a command ID that the CLI uses for its own subcommands.
-const RESERVED: [&str; 3] = ["flow", "explain", "help"];
+const RESERVED: [&str; 4] = ["flow", "explain", "help", "run"];
 
 /// The long options every CLI command takes. A parameter may not use one of these names.
-pub const RESERVED_OPTIONS: [&str; 7] = [
-    "run-dir", "hermetic", "set", "sarif", "color", "help", "version",
+pub const RESERVED_OPTIONS: [&str; 8] = [
+    "run-dir", "hermetic", "set", "sarif", "color", "trace", "help", "version",
 ];
 
 /// The commands, knobs and codes of the tool, each by name.
@@ -41,6 +45,43 @@ impl Default for Registry {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Checks that the phases and the summary metrics of a command hold no name twice.
+fn check_live_lists(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
+    let all: Vec<&str> = meta
+        .phases
+        .iter()
+        .chain(meta.optional_phases)
+        .copied()
+        .collect();
+    for (i, name) in all.iter().enumerate() {
+        if all[..i].contains(name) {
+            return Some(err(
+                codes::PHASE_DUPLICATE,
+                format!("command `{id}` lists phase `{name}` twice"),
+            ));
+        }
+    }
+    for (i, (phase, _)) in meta.progress.iter().enumerate() {
+        if !all.contains(phase) || meta.progress[..i].iter().any(|(p, _)| p == phase) {
+            return Some(err(
+                codes::PROGRESS_UNKNOWN_PHASE,
+                format!(
+                    "command `{id}` gives phase `{phase}` a progress unit, but does not list it once"
+                ),
+            ));
+        }
+    }
+    for (i, name) in meta.summary_metrics.iter().enumerate() {
+        if meta.summary_metrics[..i].contains(name) {
+            return Some(err(
+                codes::SUMMARY_DUPLICATE,
+                format!("command `{id}` lists summary metric `{name}` twice"),
+            ));
+        }
+    }
+    None
 }
 
 impl Registry {
@@ -94,16 +135,26 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, WordKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WorkerKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, FrontendKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, SlangKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, TimingKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WireKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DpKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, SynthKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, DatapathKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, MapKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, CheckKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, SatKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, LogicOptKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, EquivKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, vec![sc_kernel::backend_knob("sta")]);
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg, build);
         crate::synth::add_all(&mut reg);
+        crate::hierarchy::add(&mut reg);
         crate::floorplan::add(&mut reg);
         crate::place::add_all(&mut reg);
         crate::timing::add_all(&mut reg);
+        crate::equiv::add_all(&mut reg);
         extra(&mut reg);
         reg.finish()
     }
@@ -288,6 +339,9 @@ impl Registry {
                     format!("command `{id}` lists diagnostic code `{code}` twice"),
                 ));
             }
+        }
+        if let Some(d) = check_live_lists(id, &meta) {
+            return Some(d);
         }
         for (i, other) in meta.see_also.iter().enumerate() {
             if *other == id {
@@ -637,7 +691,8 @@ mod tests {
     #[test]
     fn registry_has_timing_codes_and_sta_backend_knob() {
         let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
-        for c in ["TIM0001", "TIM0002"] {
+        assert!(reg.code("TIM0002").is_none(), "TIM0002 is retired");
+        for c in ["TIM0001", "TIM0101"] {
             assert!(reg.codes().any(|i| i.code.as_str() == c), "{c}");
         }
         let backend = reg.knob("kernel.backend.sta").expect("sta backend knob");
@@ -864,6 +919,71 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_phase_is_app0031() {
+        let mut ok = meta("a.b");
+        ok.phases = &["init", "solve"];
+        assert!(with(vec![ok]).is_ok());
+        let mut twice = meta("a.b");
+        twice.phases = &["init", "solve", "init"];
+        let e = with(vec![twice]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0031");
+        assert!(
+            e.message.contains("`a.b`") && e.message.contains("`init`"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn a_progress_unit_needs_a_listed_phase_app0033() {
+        let mut ok = meta("a.b");
+        ok.phases = &["init"];
+        ok.optional_phases = &["solve"];
+        ok.progress = &[("init", "modules"), ("solve", "iterations")];
+        assert!(with(vec![ok]).is_ok());
+        let mut unknown = meta("a.b");
+        unknown.phases = &["init"];
+        unknown.progress = &[("other", "modules")];
+        let e = with(vec![unknown]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0033");
+        assert!(e.message.contains("`other`"), "{}", e.message);
+        let mut twice = meta("a.b");
+        twice.phases = &["init"];
+        twice.progress = &[("init", "modules"), ("init", "nodes")];
+        assert_eq!(with(vec![twice]).err().unwrap().code().as_str(), "APP0033");
+    }
+
+    #[test]
+    fn a_phase_in_both_lists_is_app0031() {
+        let mut ok = meta("a.b");
+        ok.phases = &["init"];
+        ok.optional_phases = &["solve"];
+        assert!(with(vec![ok]).is_ok());
+        let mut both = meta("a.b");
+        both.phases = &["init", "solve"];
+        both.optional_phases = &["solve"];
+        let e = with(vec![both]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0031");
+        assert!(e.message.contains("`solve`"), "{}", e.message);
+    }
+
+    #[test]
+    fn duplicate_summary_metric_is_app0032() {
+        let mut ok = meta("a.b");
+        ok.summary_metrics = &["hpwl", "overflow"];
+        assert!(with(vec![ok]).is_ok());
+        let mut twice = meta("a.b");
+        twice.summary_metrics = &["hpwl", "hpwl"];
+        let e = with(vec![twice]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0032");
+        assert!(
+            e.message.contains("`a.b`") && e.message.contains("`hpwl`"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
     fn knob_without_description_is_refused() {
         let mut k = knob("demo.x", KnobValue::Int(1));
         k.doc = " ".into();
@@ -877,6 +997,7 @@ mod tests {
     #[test]
     fn reserved_id_rejected() {
         assert_eq!(code_of(with(vec![meta("flow.x")])), "APP0003");
+        assert_eq!(code_of(with(vec![meta("run.x")])), "APP0003");
     }
 
     #[test]

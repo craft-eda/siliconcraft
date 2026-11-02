@@ -13,10 +13,11 @@
 //! - `always_ff`, and `always` with edge events, make registers. One event is the clock,
 //!   the event whose signal the outer `if` of the body does not test. A second event is an
 //!   asynchronous reset: the outer `if` tests it with the polarity of its edge, its first
-//!   branch is straight-line constant assignments, and the variables that it assigns are
-//!   registers with that reset; the variables that only the other branch assigns hold their
-//!   value while the reset is active. Synchronous resets and enables stay as muxes in front
-//!   of the register input.
+//!   branch runs like any other (`if`, `case`, loops and calls fold or unroll) and must give
+//!   every variable that it assigns one constant on every path, and those variables are
+//!   registers with that reset; the variables that only the other branch assigns, or that
+//!   the folded reset branch does not reach, hold their value while the reset is active.
+//!   Synchronous resets and enables stay as muxes in front of the register input.
 
 #![allow(
     clippy::many_single_char_names,
@@ -26,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId};
+use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank};
 
 use super::Cx;
 use super::driver::{DriverKind, Drivers};
@@ -35,10 +36,10 @@ use super::expr::support::{expr_kids, expr_node, kval, value_width};
 use super::lvalue::{Written, written};
 use super::name::Layouts;
 use super::state::{Cond, Seg, VarMap};
-use super::stmt::{Exec, Undef, effects};
+use super::stmt::{Exec, Undef};
 use crate::codes::{
-    RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0221,
-    RTL0235, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, WIDTH_RULE,
+    RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0235,
+    RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, RTL0262, WIDTH_RULE,
 };
 use crate::exchange::model::{
     BinOp, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp, VarKind,
@@ -95,6 +96,21 @@ fn var_name(cx: &Cx<'_>, var: u32) -> String {
         .map_or_else(|| format!("variable {var}"), |v| v.name.clone())
 }
 
+/// The name of the sequential element that holds bits `a..b` of `var`: the declared name of
+/// each of its bits (`q[5]`, `mem[3][5]`, `s.f[2]`), in the form of `sc_word::bit_names`.
+fn seq_name(cx: &Cx<'_>, d: &mut Drivers<'_>, var: u32, a: u32, b: u32) -> R<String> {
+    let base = var_name(cx, var);
+    d.width(cx, var)?;
+    let ty = cx.md.vars.get(var as usize).map(|v| v.ty);
+    ty.and_then(|ty| d.seq_name(cx, &base, ty, a, b))
+        .ok_or_else(|| {
+            Diagnostic::new(
+                RTL0252,
+                format!("bits {a} to {b} are outside the variable `{base}`"),
+            )
+        })
+}
+
 /// The variables that expression `root` reads.
 fn refs(cx: &Cx<'_>, root: u32) -> R<BTreeSet<u32>> {
     let mut out = BTreeSet::new();
@@ -104,7 +120,7 @@ fn refs(cx: &Cx<'_>, root: u32) -> R<BTreeSet<u32>> {
         if let Expr::Ref { var, .. } = e {
             out.insert(*var);
         }
-        stack.extend(expr_kids(e));
+        stack.extend(expr_kids(cx, e));
     }
     Ok(out)
 }
@@ -237,7 +253,7 @@ fn scan_expr(
             }
             _ => {}
         }
-        stack.extend(expr_kids(e));
+        stack.extend(expr_kids(cx, e));
     }
     Ok(())
 }
@@ -614,7 +630,16 @@ fn comb(
                 parts.push(v);
             } else {
                 let en = asg.unwrap_or(Cond::Never).value(cx, &span)?;
-                parts.push(op(cx, OpSpec::Latch { en, d: v }, &span)?);
+                let name = seq_name(cx, d, var, a, b)?;
+                parts.push(op(
+                    cx,
+                    OpSpec::Latch {
+                        name: &name,
+                        en,
+                        d: v,
+                    },
+                    &span,
+                )?);
                 latched.entry(var).or_default().push((a, b));
             }
         }
@@ -756,74 +781,63 @@ fn level(cx: &Cx<'_>, e: u32, var: u32) -> R<Option<bool>> {
     }
 }
 
-/// Checks that the reset branch `s` is straight-line plain assignments.
-fn check_reset_branch(cx: &Cx<'_>, s: u32) -> R<()> {
-    let mut stack = vec![s];
-    while let Some(i) = stack.pop() {
-        let node = stmt_at(cx, i)?;
-        let (span, what): (Span, &str) = match node {
-            // An ignored construct is skipped, with its note, as everywhere else.
-            Stmt::Empty { .. } | Stmt::Unsupported { .. } => continue,
-            Stmt::Block { items, .. } => {
-                stack.extend(items.iter().rev());
-                continue;
-            }
-            Stmt::Expr { e, span } => match expr_node(cx, *e)? {
-                Expr::Assign { lhs, op: None, .. } if effects(cx, *e)?.len() == 1 => {
-                    if written(cx, *lhs)?.iter().any(|w| !w.exact) {
-                        (*span, "an assignment with a computed index")
-                    } else {
-                        continue;
-                    }
-                }
-                Expr::Assign { op: Some(_), .. } => (*span, "a compound assignment"),
-                Expr::Call { .. } => (*span, "a subroutine call"),
-                _ => (*span, "an expression that is not a plain assignment"),
-            },
-            Stmt::Local { span, .. } => (*span, "a declaration"),
-            Stmt::If { span, .. } => (*span, "an `if`"),
-            Stmt::Case { span, .. } => (*span, "a `case`"),
-            Stmt::For { span, .. }
-            | Stmt::Repeat { span, .. }
-            | Stmt::While { span, .. }
-            | Stmt::DoWhile { span, .. }
-            | Stmt::Foreach { span, .. } => (*span, "a loop"),
-            Stmt::Break { span } | Stmt::Continue { span } | Stmt::Return { span, .. } => {
-                (*span, "a `break`, `continue` or `return`")
-            }
-        };
-        return Err(err(
-            cx,
-            RTL0221,
-            &span,
-            format!(
-                "the reset branch holds {what}; it must be plain assignments of constants to variables"
-            ),
-        ));
-    }
-    Ok(())
+// The bits folded by `fold_bits`, counted per thread: tests check that the work does not
+// repeat for every reader of one constant table.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FOLD_BITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A value that `fold_bits` has already folded, in this call or an earlier one.
+fn folded<'a>(
+    vals: &'a BTreeMap<ValueId, Bits>,
+    cache: &'a BTreeMap<ValueId, Bits>,
+    x: ValueId,
+) -> Option<&'a Bits> {
+    vals.get(&x).or_else(|| cache.get(&x))
 }
 
 /// The value of `v` as bits when it is a constant op or a concatenation, replication,
-/// extension or slice of constants.
-fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
+/// extension or slice of constants, or a `mux` or `onehot_mux` whose data inputs are all the
+/// same constant (the select is not looked at). The read of bits that exactly one continuous
+/// assignment drives is the value of that assignment (`Drivers::assigned_value`), also through
+/// a chain of such reads. `cache` holds the bits of each such read already followed in the
+/// module, so the readers of one constant table fold it once.
+fn fold_bits(
+    cx: &Cx<'_>,
+    d: &Drivers<'_>,
+    cache: &mut BTreeMap<ValueId, Bits>,
+    v: ValueId,
+) -> Option<Bits> {
     enum Step {
         Enter(ValueId),
         Exit(ValueId),
+        /// The placeholder takes the bits of the value that drives it.
+        Alias(ValueId, ValueId),
     }
     let ir = &*cx.ir;
     let mut steps = vec![Step::Enter(v)];
+    // The placeholders being followed: coming back to one is a loop of assignments.
+    let mut open: BTreeSet<ValueId> = BTreeSet::new();
     let mut vals: BTreeMap<ValueId, Bits> = BTreeMap::new();
     while let Some(s) = steps.pop() {
         match s {
             Step::Enter(x) => {
-                if vals.contains_key(&x) {
+                if folded(&vals, cache, x).is_some() {
                     continue;
                 }
                 let o = ir.value_op(x);
                 match ir.op_kind(o) {
                     OpKind::Const => {
                         vals.insert(x, ir.const_bits(o));
+                    }
+                    OpKind::DontCare => {
+                        let y = d.assigned_value(x)?;
+                        if !open.insert(x) {
+                            return None;
+                        }
+                        steps.push(Step::Alias(x, y));
+                        steps.push(Step::Enter(y));
                     }
                     OpKind::Concat
                     | OpKind::Replicate
@@ -833,24 +847,46 @@ fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
                         steps.push(Step::Exit(x));
                         steps.extend(ir.op_args(o).into_iter().map(Step::Enter));
                     }
+                    // A select between two arms that are the same constant is that constant,
+                    // whatever the select is; the select itself is not looked at.
+                    OpKind::Mux | OpKind::OnehotMux => {
+                        steps.push(Step::Exit(x));
+                        steps.extend(ir.op_args(o).into_iter().skip(1).map(Step::Enter));
+                    }
                     _ => return None,
                 }
+            }
+            Step::Alias(x, y) => {
+                open.remove(&x);
+                let b = folded(&vals, cache, y)?.clone();
+                #[cfg(test)]
+                FOLD_BITS.with(|c| c.set(c.get() + u64::from(b.width())));
+                cache.insert(x, b);
             }
             Step::Exit(x) => {
                 let o = ir.value_op(x);
                 let args = ir.op_args(o);
                 let w = ir.value_width(x);
                 let attr = ir.op_attr(o);
-                let get = |i: usize| vals.get(&args[i]);
+                let get = |i: usize| folded(&vals, cache, args[i]);
                 let bits_of =
                     |b: &Bits| -> Vec<bool> { (0..b.width()).map(|i| b.bit(i)).collect() };
                 let out: Vec<bool> = match ir.op_kind(o) {
                     OpKind::Concat => {
                         let mut lsb_first: Vec<bool> = Vec::new();
                         for a in args.iter().rev() {
-                            lsb_first.extend(bits_of(vals.get(a)?));
+                            lsb_first.extend(bits_of(folded(&vals, cache, *a)?));
                         }
                         lsb_first
+                    }
+                    OpKind::Mux | OpKind::OnehotMux => {
+                        let first = bits_of(get(1)?);
+                        for i in 2..args.len() {
+                            if bits_of(get(i)?) != first {
+                                return None;
+                            }
+                        }
+                        first
                     }
                     OpKind::Replicate => {
                         let one = bits_of(get(0)?);
@@ -863,20 +899,21 @@ fn fold_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
                         b.resize(w as usize, fill);
                         b
                     }
+                    // Only the bits of the slice are read, so a slice of a large table costs
+                    // its own width.
                     _ => {
-                        let b = bits_of(get(0)?);
-                        b.iter()
-                            .skip(attr[0] as usize)
-                            .take(w as usize)
-                            .copied()
-                            .collect()
+                        let b = get(0)?;
+                        let lo = attr[0];
+                        (lo..(lo + w).min(b.width())).map(|i| b.bit(i)).collect()
                     }
                 };
+                #[cfg(test)]
+                FOLD_BITS.with(|c| c.set(c.get() + out.len() as u64));
                 vals.insert(x, bits_from(&out)?);
             }
         }
     }
-    vals.remove(&v)
+    folded(&vals, cache, v).cloned()
 }
 
 /// `Bits` from bits, least significant first.
@@ -1042,20 +1079,44 @@ fn ff(
                 }
             }
         };
-    // The reset branch: straight-line constant assignments, run on an empty state.
+    // The reset branch, run on an empty state.
     let limit = cx.opts.unroll_limit;
     let mut reset_state = None;
+    // The constant of each segment of the reset branch, folded once.
+    let mut reset_bits: BTreeMap<ValueId, Bits> = BTreeMap::new();
     if let Some(rs) = reset_stmt {
-        check_reset_branch(cx, rs)?;
         let mut ex = Exec::new(&mut *d, layouts, limit, false);
         ex.run(cx, rs)?;
         let done = ex.finish();
         cx.fold.peak_run(done.iters, done.calls);
         undefined_reads(cx, &done.undef, &done.xz_cases);
         outside_writes(cx, &done.outside_writes, &done.partial_writes);
-        // Every variable of the branch gets a constant.
+        // Every variable that the procedure drives gets one constant on every path. The locals
+        // of the branch (loop variables, temporaries) are no registers and are not checked.
+        let driven: BTreeSet<u32> = ivs.iter().map(|r| r.0).collect();
         for (var, s) in done.st.cur.iter() {
-            if s.asg != Cond::Always || fold_bits(cx, s.value).is_none() {
+            if !driven.contains(&var) {
+                continue;
+            }
+            if s.asg != Cond::Always {
+                return Err(err(
+                    cx,
+                    RTL0262,
+                    &span,
+                    format!(
+                        "the reset branch assigns bits [{}:{}] of `{}` on some paths only; a register with an asynchronous reset needs one constant on every path",
+                        s.hi - 1,
+                        s.lo,
+                        var_name(cx, var)
+                    ),
+                ));
+            }
+            let mut cache = std::mem::take(&mut d.folded);
+            let bits = fold_bits(cx, d, &mut cache, s.value);
+            d.folded = cache;
+            if let Some(b) = bits {
+                reset_bits.insert(s.value, b);
+            } else {
                 return Err(err(
                     cx,
                     RTL0206,
@@ -1115,7 +1176,6 @@ fn ff(
     };
     let empty = VarMap::new();
     let reset_map = reset_state.as_ref().unwrap_or(&empty);
-    let mut used: BTreeSet<ValueId> = BTreeSet::new();
     for &(var, lo, hi) in ivs {
         // The ends of every range of the reset and of the next state cut the variable.
         let mut bs: Vec<u32> = vec![lo, hi];
@@ -1205,7 +1265,6 @@ fn ff(
                         _ => None,
                     };
                     let value = if let Some(v) = reuse {
-                        used.insert(v);
                         v
                     } else {
                         let mut bits: Vec<bool> = Vec::new();
@@ -1213,7 +1272,7 @@ fn ff(
                             let Some(sg) = rs else {
                                 continue;
                             };
-                            let whole = fold_bits(cx, sg.value).ok_or_else(|| {
+                            let whole = reset_bits.get(&sg.value).ok_or_else(|| {
                                 err(cx, RTL0206, &span, "the reset value is not a constant")
                             })?;
                             bits.extend((a - sg.lo..b - sg.lo).map(|i| whole.bit(i)));
@@ -1252,9 +1311,11 @@ fn ff(
                 }
                 (None, _) => (next, None),
             };
+            let name = seq_name(cx, d, var, ga, gb)?;
             outs.push(op(
                 cx,
                 OpSpec::Reg {
+                    name: &name,
                     clk,
                     d: din,
                     en: None,
@@ -1273,17 +1334,6 @@ fn ff(
         {
             regs.insert(var);
         }
-    }
-    // The constants of the reset branch that no register took as its reset value are dead.
-    let dead: Vec<sc_word::OpId> = reset_map
-        .iter()
-        .map(|(_, s)| s)
-        .filter(|s| !used.contains(&s.value))
-        .map(|s| cx.ir.value_op(s.value))
-        .filter(|o| cx.ir.op_kind(*o) == OpKind::Const)
-        .collect();
-    if !dead.is_empty() {
-        cx.ir.kill_ops(&dead)?;
     }
     Ok(())
 }
@@ -1323,6 +1373,44 @@ fn pure_op(kind: OpKind) -> bool {
     )
 }
 
+/// The number of readers of each value of a module. The table has one slot per result of the
+/// module's own ops (`ValueRank`: a subtraction when their IDs are dense, a search when they
+/// are not), so its size is the size of the module whatever the IDs of its ops are, and the
+/// cost of a pass does not depend on the rest of the design.
+pub(super) struct Users {
+    rank: ValueRank,
+    counts: Vec<u32>,
+}
+
+impl Users {
+    /// Counts the operands of `ops`, the ops of one module in ID order.
+    pub(super) fn new(cx: &Cx<'_>, ops: &[sc_word::OpId]) -> Users {
+        let rank = ValueRank::of_results(cx.ir, ops);
+        let mut counts = vec![0u32; rank.len()];
+        for o in ops {
+            for a in cx.ir.op_args(*o) {
+                if let Some(k) = rank.rank(a.raw()) {
+                    counts[k as usize] += 1;
+                }
+            }
+        }
+        Users { rank, counts }
+    }
+
+    /// One reader less, saturating at zero.
+    pub(super) fn dec(&mut self, v: u32) {
+        if let Some(k) = self.rank.rank(v) {
+            let c = &mut self.counts[k as usize];
+            *c = c.saturating_sub(1);
+        }
+    }
+
+    /// The readers of `v`; a value outside the module has none.
+    pub(super) fn count(&self, v: u32) -> u32 {
+        self.rank.rank(v).map_or(0, |k| self.counts[k as usize])
+    }
+}
+
 /// Kills the ops of the module that nothing reads: the constants of unrolled loop variables, the
 /// values that a later write replaced. Ports, instances, registers and latches stay. One pass
 /// over the ops, and a worklist for the ops whose last reader went.
@@ -1331,14 +1419,9 @@ fn pure_op(kind: OpKind) -> bool {
 /// The errors of the kill, which do not occur for ops that nothing reads.
 pub(crate) fn remove_dead_ops(cx: &mut Cx<'_>) -> R<()> {
     let ops = cx.ir.ops_of(cx.m);
-    let mut users = vec![0u32; cx.ir.value_count() as usize];
-    for o in &ops {
-        for a in cx.ir.op_args(*o) {
-            users[a.raw() as usize] += 1;
-        }
-    }
-    let unused = |cx: &Cx<'_>, users: &[u32], o: sc_word::OpId| {
-        pure_op(cx.ir.op_kind(o)) && cx.ir.op_results(o).all(|v| users[v as usize] == 0)
+    let mut users = Users::new(cx, &ops);
+    let unused = |cx: &Cx<'_>, users: &Users, o: sc_word::OpId| {
+        pure_op(cx.ir.op_kind(o)) && cx.ir.op_results(o).all(|v| users.count(v) == 0)
     };
     let mut work: Vec<sc_word::OpId> = ops
         .iter()
@@ -1346,17 +1429,21 @@ pub(crate) fn remove_dead_ops(cx: &mut Cx<'_>) -> R<()> {
         .filter(|o| unused(cx, &users, *o))
         .collect();
     let mut dead: Vec<sc_word::OpId> = Vec::new();
-    let mut gone: BTreeSet<u32> = BTreeSet::new();
+    // An op is found by its rank among the ops of the module.
+    let op_rank = ValueRank::new(ops.iter().map(|o| o.raw()).collect());
+    let mut gone = vec![false; ops.len()];
     while let Some(o) = work.pop() {
-        if !gone.insert(o.raw()) {
+        let Some(k) = op_rank.rank(o.raw()) else {
+            continue;
+        };
+        if std::mem::replace(&mut gone[k as usize], true) {
             continue;
         }
         dead.push(o);
         for a in cx.ir.op_args(o) {
-            let slot = &mut users[a.raw() as usize];
-            *slot = slot.saturating_sub(1);
+            users.dec(a.raw());
             let p = cx.ir.value_op(a);
-            if *slot == 0 && unused(cx, &users, p) {
+            if users.count(a.raw()) == 0 && unused(cx, &users, p) {
                 work.push(p);
             }
         }

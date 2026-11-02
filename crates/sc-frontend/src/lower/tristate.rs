@@ -198,7 +198,7 @@ pub(super) fn reads(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
         if let Expr::Ref { var, .. } = e {
             out.insert(*var);
         }
-        stack.extend(expr_kids(e));
+        stack.extend(expr_kids(cx, e));
     }
     Ok(out.into_iter().collect())
 }
@@ -243,21 +243,17 @@ pub(super) fn merge(cx: &mut Cx<'_>, parts: &[(ValueId, ValueId)], span: &Span) 
 /// # Errors
 /// The errors of the kill.
 pub(super) fn remove_merged(cx: &mut Cx<'_>, ops: &[OpId]) -> R<()> {
-    let mut users = vec![0u32; cx.ir.value_count() as usize];
-    for o in cx.ir.ops_of(cx.m) {
-        for a in cx.ir.op_args(o) {
-            users[a.raw() as usize] += 1;
-        }
-    }
+    let mod_ops = cx.ir.ops_of(cx.m);
+    let mut users = super::proc::Users::new(cx, &mod_ops);
     // A slice is made after the `tristate` op that it cuts, so the later ops go first.
     let mut cand: Vec<OpId> = ops.to_vec();
     cand.sort_unstable_by_key(|o| std::cmp::Reverse(o.raw()));
     cand.dedup();
     let mut dead: Vec<OpId> = Vec::new();
     for o in cand {
-        if cx.ir.op_results(o).all(|v| users[v as usize] == 0) {
+        if cx.ir.op_results(o).all(|v| users.count(v) == 0) {
             for a in cx.ir.op_args(o) {
-                users[a.raw() as usize] -= 1;
+                users.dec(a.raw());
             }
             dead.push(o);
         }

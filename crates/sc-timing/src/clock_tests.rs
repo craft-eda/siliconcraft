@@ -504,8 +504,7 @@ fn clock_through_icg_is_clock_network() {
     let ck = at(&mut t, "u_ff/CK");
     assert_eq!(t.clock_net().pins_at(ck), [(ck, ClockId(0), Rf::Rise)]);
     // No data arrival on the gated clock; the flop captures `din` at 1000.
-    let off = &t.values().unwrap().tag_off;
-    assert_eq!(off[gclk.0 as usize], off[gclk.0 as usize + 1]);
+    assert!(t.values().unwrap().slots(gclk.0 as usize).is_empty());
     let d = at(&mut t, "u_ff/D");
     let s = t.slack(d, SC, El::Late).unwrap().unwrap();
     close2(

@@ -1,5 +1,6 @@
 //! Test support: a harness that lowers the continuous assignments of one module to output
-//! ports, and an interpreter of the Word IR that it builds.
+//! ports, and evaluates the Word IR that it builds with `sc_word::Evaluator`, the one Word IR
+//! interpreter.
 //!
 //! The harness gives every variable that no assignment drives an input port, and every
 //! assignment `lhs = rhs` with a plain variable as `lhs` an output port named like it. The
@@ -19,7 +20,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_db::Design;
-use sc_word::{OpKind, Pred, StrId, ValueId, VerifyOptions, WModuleId, WordIr};
+use sc_word::{Bits, OpId, OpKind, StrId, Val, ValueId, VerifyOptions, WModuleId, WordIr};
 
 use super::{Cx, LowerOptions, Reads, expr::expr, lower};
 use crate::exchange::model::{Exchange, Expr, Span, Type};
@@ -162,6 +163,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
             opts: &OPTS,
             layouts: &layouts,
             known: std::collections::BTreeMap::new(),
+            known_expr: std::collections::BTreeMap::new(),
         };
         let v = expr(&mut cx, &mut inputs, a.rhs).map_err(|d| vec![d])?;
         ir.add_op(
@@ -191,7 +193,7 @@ pub(crate) fn build(ex: &Exchange, midx: usize) -> Result<Built, Vec<Diagnostic>
     })
 }
 
-/// What a `dontcare` evaluates to.
+/// What the harness reads for a don't-care bit of an output or of the state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Dc {
     Zero,
@@ -214,57 +216,40 @@ fn sx(v: u128, w: u32) -> i128 {
     }
 }
 
-/// The live ops of a module with every op after the ops that make its operands, the lowest ID
-/// first among the ready ones. The lowering makes ops in the order it needs them, so a value
-/// can be made after an op that reads it; the interpreter wants dependency order.
-fn order(ir: &WordIr, m: WModuleId) -> Vec<sc_word::OpId> {
-    use std::collections::BTreeSet;
-    let ops = ir.ops_of(m);
-    let mut waiting: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut readers: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    let mut ready: BTreeSet<u32> = BTreeSet::new();
-    for op in &ops {
-        // A register is a source: its output is its state, not a function of its operands. An
-        // asynchronous reset shows through at once, so the reset signal and value come first.
-        let producers: BTreeSet<u32> = if ir.op_kind(*op) == OpKind::Reg {
-            let args = ir.op_args(*op);
-            if ir.op_attr(*op)[0] & 4 != 0 && args.len() >= 2 {
-                args[args.len() - 2..]
-                    .iter()
-                    .map(|a| ir.value_op(*a).raw())
-                    .collect()
-            } else {
-                BTreeSet::new()
-            }
-        } else {
-            ir.op_args(*op)
-                .iter()
-                .map(|a| ir.value_op(*a).raw())
-                .filter(|p| *p != op.raw())
-                .collect()
-        };
-        if producers.is_empty() {
-            ready.insert(op.raw());
-        } else {
-            waiting.insert(op.raw(), producers.len());
-            for p in producers {
-                readers.entry(p).or_default().push(op.raw());
-            }
-        }
+/// `v` as a value of `w` bits.
+fn to_bits(w: u32, v: u128) -> Bits {
+    assert!(w <= 128, "the harness holds 128 bits");
+    let words: Vec<u32> = (0..4).map(|i| (v >> (32 * i)) as u32).collect();
+    Bits::from_words(w, &words[..(w as usize).div_ceil(32)]).unwrap()
+}
+
+fn from_bits(b: &Bits) -> u128 {
+    assert!(b.width() <= 128, "the harness holds 128 bits");
+    b.words()
+        .iter()
+        .enumerate()
+        .fold(0, |v, (i, w)| v | u128::from(*w) << (32 * i))
+}
+
+/// A value with its don't-care bits read as `dc`.
+fn fill(v: &Val, dc: Dc) -> u128 {
+    let bits = from_bits(&v.bits);
+    if dc == Dc::Ones {
+        bits | (!from_bits(&v.care) & mask(v.bits.width()))
+    } else {
+        bits
     }
-    let mut out = Vec::with_capacity(ops.len());
-    while let Some(o) = ready.pop_first() {
-        out.push(sc_word::OpId::new(o));
-        for r in readers.remove(&o).unwrap_or_default() {
-            if let Some(n) = waiting.get_mut(&r) {
-                *n -= 1;
-                if *n == 0 {
-                    waiting.remove(&r);
-                    ready.insert(r);
-                }
-            }
-        }
-    }
+}
+
+fn find(vals: &[(ValueId, Val)], v: ValueId) -> &Val {
+    &vals[vals.binary_search_by_key(&v, |(k, _)| *k).unwrap()].1
+}
+
+/// `vals` with the value of `v` replaced by the known `x`.
+fn with(vals: &[(ValueId, Val)], v: ValueId, x: u128) -> Vec<(ValueId, Val)> {
+    let mut out = vals.to_vec();
+    let i = out.binary_search_by_key(&v, |(k, _)| *k).unwrap();
+    out[i].1 = Val::known(to_bits(out[i].1.bits.width(), x));
     out
 }
 
@@ -279,8 +264,7 @@ pub(crate) fn eval(b: &Built, ins: &[(&str, u128)], dc: Dc) -> BTreeMap<String, 
 
 /// Evaluates the module for one clock cycle: the outputs before the clock edge, and the state
 /// after it. A register shows its state, or its reset value while an asynchronous reset is
-/// active; at the edge it takes its input, or its reset value while a reset is active, or its
-/// state while its enable is 0. A latch shows its input while its enable is 1, else its state.
+/// active; at the edge it takes `sc_word::reg_next`. A latch shows `sc_word::latch_next`.
 pub(crate) fn eval_state(
     b: &Built,
     ins: &[(&str, u128)],
@@ -290,7 +274,10 @@ pub(crate) fn eval_state(
     eval_module(&b.ir, b.m, ins, dc, state)
 }
 
-/// Evaluates module `m` of `ir`; an `inst` evaluates its callee, which has no state.
+/// Evaluates module `m` of `ir` with `sc_word::Evaluator`. The free values are the inputs, the
+/// shown values of registers and latches, and the outputs of instances, whose callees the harness
+/// evaluates on the arguments, without state. They are found by repeating the evaluation until
+/// no free value changes.
 fn eval_module(
     ir: &WordIr,
     m: WModuleId,
@@ -298,211 +285,127 @@ fn eval_module(
     dc: Dc,
     state: &Storage,
 ) -> (BTreeMap<String, u128>, Storage) {
-    let mut val = vec![0u128; ir.value_count() as usize];
-    let mut out = BTreeMap::new();
-    let mut next = Storage::new();
-    let mut regs: Vec<sc_word::OpId> = Vec::new();
-    for op in order(ir, m) {
-        let args: Vec<ValueId> = ir.op_args(op);
-        let a = |i: usize| val[args[i].raw() as usize];
-        let wa = |i: usize| ir.value_width(args[i]);
-        let rs = ir.op_results(op);
-        let w = if rs.is_empty() {
-            0
-        } else {
-            ir.value_width(ValueId::new(rs.start))
-        };
-        assert!(w <= 128, "the interpreter holds 128 bits");
-        let attr = ir.op_attr(op);
-        let m = mask(w);
-        let r: Option<u128> = match ir.op_kind(op) {
+    let ops = ir.ops_of(m);
+    let result = |op: OpId| ValueId::new(ir.op_results(op).start);
+    let mut free: BTreeMap<ValueId, u128> = BTreeMap::new();
+    let mut sources = 0usize;
+    for op in &ops {
+        let held = state.get(&op.raw()).copied().unwrap_or(0);
+        match ir.op_kind(*op) {
             OpKind::Input => {
-                let name = ir.str(StrId::new(attr[0]));
+                let name = ir.str(StrId::new(ir.op_attr(*op)[0]));
                 let v = ins
                     .iter()
                     .find(|(n, _)| *n == name)
                     .unwrap_or_else(|| panic!("no value for input {name}"));
-                Some(v.1 & m)
+                let w = ir.value_width(result(*op));
+                free.insert(result(*op), v.1 & mask(w));
             }
-            OpKind::Output => {
-                out.insert(ir.str(StrId::new(attr[0])).to_owned(), a(0));
-                None
-            }
-            OpKind::Const => {
-                let bits = ir.const_bits(op);
-                let mut v = 0u128;
-                for (i, wd) in bits.words().iter().enumerate() {
-                    v |= u128::from(*wd) << (32 * i);
-                }
-                Some(v)
-            }
-            OpKind::DontCare => Some(if dc == Dc::Ones { m } else { 0 }),
-            OpKind::Add => Some(
-                args.iter()
-                    .fold(0u128, |s, v| s.wrapping_add(val[v.raw() as usize]))
-                    & m,
-            ),
-            OpKind::Sub => Some(a(0).wrapping_sub(a(1)) & m),
-            OpKind::Mul => Some(a(0).wrapping_mul(a(1)) & m),
-            OpKind::DivU | OpKind::ModU => Some(if a(1) == 0 {
-                if dc == Dc::Ones { m } else { 0 }
-            } else if ir.op_kind(op) == OpKind::DivU {
-                a(0) / a(1)
-            } else {
-                a(0) % a(1)
-            }),
-            OpKind::DivS | OpKind::ModS => Some(if a(1) == 0 {
-                if dc == Dc::Ones { m } else { 0 }
-            } else {
-                let (x, y) = (sx(a(0), w), sx(a(1), w));
-                let r = if ir.op_kind(op) == OpKind::DivS {
-                    x.wrapping_div(y)
-                } else {
-                    x.wrapping_rem(y)
-                };
-                (r as u128) & m
-            }),
-            OpKind::Neg => Some(a(0).wrapping_neg() & m),
-            OpKind::And => Some(args.iter().fold(m, |s, v| s & val[v.raw() as usize])),
-            OpKind::Or => Some(args.iter().fold(0, |s, v| s | val[v.raw() as usize])),
-            OpKind::Xor => Some(args.iter().fold(0, |s, v| s ^ val[v.raw() as usize])),
-            OpKind::Not => Some(!a(0) & m),
-            OpKind::AndR => Some(u128::from(a(0) == mask(wa(0)))),
-            OpKind::OrR => Some(u128::from(a(0) != 0)),
-            OpKind::XorR => Some(u128::from(a(0).count_ones() % 2 == 1)),
-            OpKind::Icmp => {
-                let (x, y, ww) = (a(0), a(1), wa(0));
-                let (sxv, syv) = (sx(x, ww), sx(y, ww));
-                let p = Pred::from_code(attr[0]).unwrap();
-                Some(u128::from(match p {
-                    Pred::Eq => x == y,
-                    Pred::Ne => x != y,
-                    Pred::Ult => x < y,
-                    Pred::Ule => x <= y,
-                    Pred::Ugt => x > y,
-                    Pred::Uge => x >= y,
-                    Pred::Slt => sxv < syv,
-                    Pred::Sle => sxv <= syv,
-                    Pred::Sgt => sxv > syv,
-                    Pred::Sge => sxv >= syv,
-                }))
-            }
-            OpKind::Shl => Some(if a(1) >= u128::from(w) {
-                0
-            } else {
-                (a(0) << a(1)) & m
-            }),
-            OpKind::ShrU => Some(if a(1) >= u128::from(w) {
-                0
-            } else {
-                a(0) >> a(1)
-            }),
-            OpKind::ShrS => {
-                let s = sx(a(0), w);
-                let sh = if a(1) >= u128::from(w) {
-                    w.min(127)
-                } else {
-                    a(1) as u32
-                };
-                Some(((s >> sh) as u128) & m)
-            }
-            OpKind::Slice => Some((a(0) >> attr[0]) & m),
-            OpKind::Concat => {
-                let mut v = 0u128;
-                for (i, x) in args.iter().enumerate() {
-                    v = (v << wa(i)) | val[x.raw() as usize];
-                }
-                Some(v)
-            }
-            OpKind::Replicate => {
-                let mut v = 0u128;
-                for _ in 0..attr[0] {
-                    v = (v << wa(0)) | a(0);
-                }
-                Some(v)
-            }
-            OpKind::Zext => Some(a(0)),
-            OpKind::Sext => Some((sx(a(0), wa(0)) as u128) & m),
-            OpKind::Mux => Some(if a(0) == 1 { a(1) } else { a(2) }),
-            // `en ? data : dontcare`.
-            OpKind::Tristate => Some(if a(0) == 1 {
-                a(1)
-            } else if dc == Dc::Ones {
-                m
-            } else {
-                0
-            }),
-            OpKind::OnehotMux => Some(
-                (1..args.len())
-                    .filter(|i| a(0) >> (i - 1) & 1 == 1)
-                    .fold(0, |s, i| s | a(i)),
-            ),
-            OpKind::Latch => {
-                let held = state.get(&op.raw()).copied().unwrap_or(0);
-                let v = if a(0) == 1 { a(1) } else { held };
-                next.insert(op.raw(), v);
-                Some(v)
-            }
-            OpKind::Reg => {
-                // The operands are not evaluated yet: the output is the state, or the reset.
-                let held = state.get(&op.raw()).copied().unwrap_or(0);
-                regs.push(op);
-                if attr[0] & 4 != 0 && a(args.len() - 2) == 1 {
-                    Some(a(args.len() - 1))
-                } else {
-                    Some(held)
-                }
+            OpKind::Reg | OpKind::Latch => {
+                free.insert(result(*op), held);
+                sources += ir.value_width(result(*op)) as usize;
             }
             OpKind::Inst => {
-                // The callee's inputs take the arguments in order; its outputs are the results.
-                let callee = WModuleId::new(attr[0]);
-                let names: Vec<String> = ir
-                    .ops_of(callee)
-                    .into_iter()
-                    .filter(|o| ir.op_kind(*o) == OpKind::Input)
-                    .map(|o| ir.str(StrId::new(ir.op_attr(o)[0])).to_owned())
-                    .collect();
-                let given: Vec<(&str, u128)> = names
-                    .iter()
-                    .zip(&args)
-                    .map(|(n, a)| (n.as_str(), val[a.raw() as usize]))
-                    .collect();
-                let (outs, _) = eval_module(ir, callee, &given, dc, &Storage::new());
-                let order_out = ir
-                    .ops_of(callee)
-                    .into_iter()
-                    .filter(|o| ir.op_kind(*o) == OpKind::Output)
-                    .map(|o| ir.str(StrId::new(ir.op_attr(o)[0])).to_owned());
-                for (k, n) in order_out.enumerate() {
-                    val[rs.start as usize + k] = outs[&n];
+                for v in ir.op_results(*op) {
+                    free.insert(ValueId::new(v), 0);
+                    sources += ir.value_width(ValueId::new(v)) as usize;
                 }
-                None
             }
-            k @ OpKind::ClockGate => panic!("the interpreter does not know {}", k.name()),
-        };
-        if let Some(r) = r {
-            val[rs.start as usize] = r;
+            k @ OpKind::ClockGate => panic!("the harness does not know {}", k.name()),
+            _ => {}
         }
     }
-    // The clock edge.
-    for op in regs {
-        let args = ir.op_args(op);
-        let flags = ir.op_attr(op)[0];
-        let at = |i: usize| val[args[i].raw() as usize];
-        let held = state.get(&op.raw()).copied().unwrap_or(0);
-        let mut after = at(1);
-        let mut i = 2;
-        if flags & 1 != 0 {
-            if at(i) == 0 {
-                after = held;
+    let evaluator = sc_word::Evaluator::new(ir, m)
+        .unwrap_or_else(|d| panic!("the evaluator refuses the module: {d:?}"));
+    let mut rounds = 0;
+    let vals = loop {
+        let given: Vec<(ValueId, Bits)> = free
+            .iter()
+            .map(|(v, x)| (*v, to_bits(ir.value_width(*v), *x)))
+            .collect();
+        let vals = evaluator
+            .eval(&given)
+            .unwrap_or_else(|d| panic!("the evaluator refuses the values: {d:?}"));
+        let mut again = free.clone();
+        for op in &ops {
+            let held = state.get(&op.raw()).copied().unwrap_or(0);
+            match ir.op_kind(*op) {
+                OpKind::Reg => {
+                    let args = ir.op_args(*op);
+                    let flags = ir.op_attr(*op)[0];
+                    let shown =
+                        if flags & 4 != 0 && fill(find(&vals, args[args.len() - 2]), dc) == 1 {
+                            fill(&sc_word::reg_next(ir, *op, &vals).unwrap(), dc)
+                        } else {
+                            held
+                        };
+                    again.insert(result(*op), shown);
+                }
+                OpKind::Latch => {
+                    let at_held = with(&vals, result(*op), held);
+                    let shown = fill(&sc_word::latch_next(ir, *op, &at_held).unwrap(), dc);
+                    again.insert(result(*op), shown);
+                }
+                OpKind::Inst => {
+                    // The callee's inputs take the arguments in order; its outputs are the
+                    // results.
+                    let callee = WModuleId::new(ir.op_attr(*op)[0]);
+                    let names: Vec<String> = ir
+                        .ops_of(callee)
+                        .into_iter()
+                        .filter(|o| ir.op_kind(*o) == OpKind::Input)
+                        .map(|o| ir.str(StrId::new(ir.op_attr(o)[0])).to_owned())
+                        .collect();
+                    let given: Vec<(&str, u128)> = names
+                        .iter()
+                        .zip(ir.op_args(*op))
+                        .map(|(n, a)| (n.as_str(), fill(find(&vals, a), dc)))
+                        .collect();
+                    let (outs, _) = eval_module(ir, callee, &given, dc, &Storage::new());
+                    let order_out = ir
+                        .ops_of(callee)
+                        .into_iter()
+                        .filter(|o| ir.op_kind(*o) == OpKind::Output)
+                        .map(|o| ir.str(StrId::new(ir.op_attr(o)[0])).to_owned());
+                    for (k, n) in order_out.enumerate() {
+                        let v = ValueId::new(ir.op_results(*op).start + k as u32);
+                        again.insert(v, outs[&n]);
+                    }
+                }
+                _ => {}
             }
-            i += 1;
         }
-        if flags & 2 != 0 && at(i) == 1 {
-            after = at(i + 1);
+        if again == free {
+            break vals;
         }
-        let w = ir.value_width(ValueId::new(ir.op_results(op).start));
-        next.insert(op.raw(), after & mask(w));
+        rounds += 1;
+        // Each round settles at least one more bit of the free values: they follow each other
+        // through the logic without a cycle, and a path may pass one instance several times.
+        assert!(rounds <= sources + 1, "the free values do not settle");
+        free = again;
+    };
+    let mut out = BTreeMap::new();
+    let mut next = Storage::new();
+    for op in &ops {
+        let held = state.get(&op.raw()).copied().unwrap_or(0);
+        match ir.op_kind(*op) {
+            OpKind::Output => {
+                let v = find(&vals, ir.op_args(*op)[0]);
+                let name = ir.str(StrId::new(ir.op_attr(*op)[0])).to_owned();
+                out.insert(name, fill(v, dc));
+            }
+            OpKind::Reg => {
+                let at_held = with(&vals, result(*op), held);
+                next.insert(
+                    op.raw(),
+                    fill(&sc_word::reg_next(ir, *op, &at_held).unwrap(), dc),
+                );
+            }
+            OpKind::Latch => {
+                next.insert(op.raw(), free[&result(*op)]);
+            }
+            _ => {}
+        }
     }
     (out, next)
 }

@@ -1,0 +1,7 @@
+  db.stats  print database statistics
+  db.dump   write the database as text
+
+ › db.
+
+
+  Tab complete · ↑ history · Ctrl-R search · Ctrl-T trace · Ctrl-D quit

@@ -1,0 +1,17 @@
+Built-ins
+  help [COMMAND]     show this list, or the options of a command
+  commands [PREFIX]  list the registry commands
+  knobs [PREFIX]     list the knobs and the values set in this session
+  set NAME=VALUE     set a knob for the lines that follow
+  unset NAME         drop a knob set with `set`
+  log                list the lines run so far
+  undo               take back the last step
+  redo               put back the line that `undo` took back
+  save FILE          write the steps as a flow file for `sc run`
+  explain CODE       explain a diagnostic code
+  quit               end the session
+  exit               end the session
+
+Any registry command runs as `db.stats` or `db stats`, with the options of `sc
+<command>`. Tab completes. `help <command>` shows the full help of a command and
+`help knob <name>` that of a knob, as `sc help` does.

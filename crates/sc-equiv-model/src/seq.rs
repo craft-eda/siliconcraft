@@ -1,0 +1,2321 @@
+//! Registers, resets and clocks: the one-clock encoding.
+//!
+//! [`clock_nets`] flattens the hierarchy and traces the clock of the run through identity
+//! copies and recognised clock gates (see [`crate::clock_gate`]); [`one_clock`] encodes the
+//! flattened design into an AIG, one step per clock cycle.
+//!
+//! # Semantics
+//!
+//! A step is one clock cycle: the values of a step are the values just before the active edge,
+//! and a register takes its next value at the edge. The stored value of a register is `S`; the
+//! value its output shows in a step is `q`. The controls of a register act in this order,
+//! highest priority first (IEEE 1800-2023 9.4.2 for the edge, 9.2.2.4 for the flip-flop
+//! process):
+//!
+//! 1. the asynchronous reset, active in this step: `q` is the reset value at once and the
+//!    stored value is the reset value; an x on the reset merges the reset value with the next
+//!    value, the value after data, enable, synchronous reset and gate (a bit is defined only
+//!    where both agree); the visible output is a conditional on the reset;
+//! 2. the clock enable of a recognised clock gate: without an edge the register holds;
+//! 3. the synchronous reset, which takes effect at the next step whether or not `en` is
+//!    active;
+//! 4. the enable `en`, which holds the register while 0.
+//!
+//! An x on any of these controls merges the two values it chooses between. A register without
+//! `init` starts at a free value in both encodings (rule "free start" of the semantics page): its
+//! value latches are uninitialised AIGER latches, and in the dual encoding its x latches start at
+//! 0. The two sides of a miter have their own latches, so their starts are independent. With
+//! `init` it starts at that value, and an x bit of it is x (dual) or free (two-valued).
+//!
+//! # Clocks and gates
+//!
+//! The clock of the run is one top input port and one edge. A register on the inverse of a clock
+//! net (`not clk`, as the Word IR writes a falling edge) is the register on the other edge of
+//! that net, and the latch of a clock gate on `not clk` with a high enable is the latch with a
+//! low enable on `clk`. Tracing makes this change in the model before it recognises gates. A
+//! [`crate::ir::ClockGate`] node, whose gated clock is enabled by `en | te`, is accepted for
+//! either edge: the enable decides whether the edge of the run happens, and the recognition of
+//! the latch form is for the positive edge only.
+//!
+//! A clock net has no value inside a step. It may clock a register, enter a gate, pass an
+//! instance port or an identity copy, and nothing else: an input of a library cell is a read as
+//! data and is refused like any other (`EQV0316`).
+//!
+//! # Latches
+//!
+//! A latch has no per-step encoding of its own. The only latch that one-clock mode accepts is
+//! the latch of a standard clock gate (transparent while the clock is low, read only by the
+//! `and` that forms the gated clock). It holds no state across steps: at the edge of a step it
+//! holds the enable of that step, so the gate enable is that signal. Every other latch is
+//! refused (`EQV0314`), so a loop through a transparent latch never reaches the encoder.
+//!
+//! # Cost
+//!
+//! Flattening, tracing and encoding are linear in the size of the flattened design (plus a
+//! logarithmic factor for the maps and one sort of the read table). The output of a register
+//! with an asynchronous reset is one merge node per register, so the nodes go through the
+//! blaster in one topological pass. Flattening joins instance ports, so a cell that reads one
+//! bit of a bus and drives another bit of it is a cycle of words but not of bits (the verifier
+//! checks such cycles at bit level); before the blaster, the slices that a word-level pass cannot
+//! order read the source bits of their range directly, which leaves the bits unchanged. Besides
+//! the cost of the blasters, the other work is that pass, the bits it follows (each once) and
+//! the diagnosis of a loop through an asynchronous reset, which runs only when that loop is found.
+//! All are linear. No step is quadratic.
+
+#![allow(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    reason = "bits a, b, d, e, g, s are the names of the rules; Rules is passed by reference like in the blasters"
+)]
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+
+use crate::aig::{AigBuilder, Init, LatchId, Lit};
+use crate::blast::logic::{self, G};
+use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
+use crate::clock_gate::{self, Gates, NetSrc};
+use crate::codes::{EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322, EQV0340};
+use crate::ir::{
+    Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
+};
+use crate::rules::Rules;
+use crate::verify::verify;
+
+/// The clock of a run.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ClockSpec {
+    /// No clock: the design is purely combinational.
+    None,
+    /// One clock port of the top module and its active edge.
+    One {
+        /// The text of the clock port name.
+        port: String,
+        /// The active edge.
+        edge: Edge,
+    },
+}
+
+/// Where an item of the flattened design came from: the instance path and the position in its
+/// module.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Origin {
+    pub path: u32,
+    pub index: u32,
+}
+
+/// What a node of the flattened design stands for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NodeKind {
+    /// A node of a module of the model.
+    Plain,
+    /// A node that `lower_async` added for the asynchronous reset of this register.
+    AsyncReset(usize),
+}
+
+/// The design with all instances of modules inlined. Signals joined by an instance port are one
+/// signal; the representative is the signal with the lowest number, so the signals of the top
+/// module keep their numbers where they are the representative.
+#[derive(Debug)]
+pub(crate) struct Flat {
+    pub module: crate::ir::Module,
+    /// The flat signal of each signal of the top module.
+    pub top_map: Vec<SigId>,
+    pub inputs: Vec<(String, SigId)>,
+    pub outputs: Vec<(String, SigId)>,
+    /// The instance paths, each ending in `/`; the top module is the empty path.
+    pub paths: Vec<String>,
+    /// The instance names along each path, parallel to `paths`; the structured form of the
+    /// path, which a `/` inside an escaped name cannot confuse.
+    pub path_names: Vec<Vec<String>>,
+    /// The number of library cell instances; the ordinal of the next one.
+    pub cell_count: u32,
+    /// The ordinal of the instance of each entry of `cell_in`.
+    pub cell_in_ord: Vec<u32>,
+    /// The ordinal of the instance of each entry of `cell_out`.
+    pub cell_out_ord: Vec<u32>,
+    pub node_org: Vec<Origin>,
+    /// What each node stands for.
+    pub node_kind: Vec<NodeKind>,
+    pub reg_org: Vec<Origin>,
+    pub latch_org: Vec<Origin>,
+    pub gate_org: Vec<Origin>,
+    /// The signals bound to inputs of library cell instances: path, instance, port, signal.
+    pub cell_in: Vec<(u32, String, String, SigId)>,
+    /// The signals driven by outputs of library cell instances: path, instance, port, signal.
+    pub cell_out: Vec<(u32, String, String, SigId)>,
+    /// The library cell name of each entry of `cell_in`.
+    pub cell_in_kind: Vec<Arc<str>>,
+    /// The library cell name of each entry of `cell_out`.
+    pub cell_out_kind: Vec<Arc<str>>,
+    /// For a register with an asynchronous reset: the node that merges the reset value with the
+    /// stored value into the output of the register, and the signal of the reset value.
+    pub reg_mux: Vec<Option<(usize, SigId)>>,
+    /// The module of each path, parallel to `paths`.
+    pub path_mod: Vec<ModuleId>,
+    /// The named net bits that a one-bit signal drives, see [`NameSrc`].
+    pub net_bits: Vec<(SigId, u32, NameSrc)>,
+}
+
+/// Where the declared name of a net bit sits in the module of a path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NameSrc {
+    /// The one-bit signal of that number is named.
+    Sig(u32),
+    /// The operand `arg` of the concatenation node of that number drives a named signal.
+    Concat { node: u32, arg: u32 },
+}
+
+impl Flat {
+    /// The instance names along path `path`, then `inst`: the structured name of a cell
+    /// instance.
+    pub(crate) fn inst_key(&self, path: u32, inst: &str) -> Vec<String> {
+        let mut k = self.path_names[path as usize].clone();
+        k.push(inst.to_owned());
+        k
+    }
+
+    /// `the top module` or `instance <path>`.
+    pub(crate) fn place(&self, o: Origin) -> String {
+        let p = &self.paths[o.path as usize];
+        if p.is_empty() {
+            "the top module".to_owned()
+        } else {
+            format!("instance `{}`", p.trim_end_matches('/'))
+        }
+    }
+
+    pub(crate) fn reg_label(&self, i: usize) -> String {
+        let o = self.reg_org[i];
+        let r = &self.module.regs[i];
+        if r.name.0.is_empty() {
+            format!("register {} in {}", o.index, self.place(o))
+        } else {
+            format!("register `{}` in {}", r.name, self.place(o))
+        }
+    }
+
+    pub(crate) fn latch_label(&self, i: usize) -> String {
+        let o = self.latch_org[i];
+        let l = &self.module.latches[i];
+        if l.name.0.is_empty() {
+            format!("latch {} in {}", o.index, self.place(o))
+        } else {
+            format!("latch `{}` in {}", l.name, self.place(o))
+        }
+    }
+
+    pub(crate) fn gate_label(&self, i: usize) -> String {
+        let o = self.gate_org[i];
+        format!("clock gate {} in {}", o.index, self.place(o))
+    }
+
+    pub(crate) fn node_label(&self, i: usize) -> String {
+        match self.node_kind[i] {
+            NodeKind::AsyncReset(r) => {
+                return format!("the asynchronous reset of {}", self.reg_label(r));
+            }
+            NodeKind::Plain => {}
+        }
+        let o = self.node_org[i];
+        let op = format!("{:?}", self.module.nodes[i].op);
+        let op = op
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        format!("node {} ({op}) in {}", o.index, self.place(o))
+    }
+
+    pub(crate) fn width(&self, s: SigId) -> u32 {
+        self.module.sigs[s.index()].width
+    }
+}
+
+struct Flattener<'m> {
+    m: &'m Model,
+    parent: Vec<u32>,
+    widths: Vec<u32>,
+    flat: Flat,
+    ports: Vec<Option<BTreeMap<String, SigId>>>,
+}
+
+impl Flattener<'_> {
+    fn find(&mut self, mut x: u32) -> u32 {
+        while self.parent[x as usize] != x {
+            let p = self.parent[x as usize];
+            self.parent[x as usize] = self.parent[p as usize];
+            x = self.parent[x as usize];
+        }
+        x
+    }
+
+    fn union(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b {
+            let (lo, hi) = (a.min(b), a.max(b));
+            self.parent[hi as usize] = lo;
+        }
+    }
+
+    fn alloc(&mut self, mid: ModuleId) -> u32 {
+        let base = u32::try_from(self.widths.len()).unwrap_or(u32::MAX);
+        let module = &self.m.modules[mid.index()];
+        for (k, s) in module.sigs.iter().enumerate() {
+            self.widths.push(s.width);
+            self.parent
+                .push(base + u32::try_from(k).unwrap_or(u32::MAX));
+        }
+        base
+    }
+
+    fn port_sig(&mut self, mid: ModuleId, port: &str) -> Option<SigId> {
+        let m = self.m;
+        self.ports[mid.index()]
+            .get_or_insert_with(|| {
+                m.modules[mid.index()]
+                    .ports
+                    .iter()
+                    .map(|p| (p.name.to_string(), p.sig))
+                    .collect()
+            })
+            .get(port)
+            .copied()
+    }
+
+    /// Records the one-bit signals that carry a declared net name in module `module`: a named
+    /// one-bit signal, and an operand of a concatenation that drives a named signal. The ports
+    /// of a module other than the top are left out: the name of the port of a library cell is
+    /// not the name of a net.
+    fn net_bits_of(&mut self, module: &crate::ir::Module, path: u32, base: u32) {
+        let skip: HashSet<u32> = if path == 0 {
+            HashSet::new()
+        } else {
+            module.ports.iter().map(|p| p.sig.0).collect()
+        };
+        let width = |s: SigId| module.sigs[s.index()].width;
+        for (i, sg) in module.sigs.iter().enumerate() {
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
+            if sg.width == 1 && sg.name.is_some() && !skip.contains(&i) {
+                self.flat
+                    .net_bits
+                    .push((SigId(i + base), path, NameSrc::Sig(i)));
+            }
+        }
+        for (k, n) in module.nodes.iter().enumerate() {
+            if n.op != Op::Concat
+                || skip.contains(&n.out.0)
+                || module.sigs[n.out.index()].name.is_none()
+            {
+                continue;
+            }
+            for (j, a) in n.args.iter().enumerate() {
+                if width(*a) == 1 {
+                    self.flat.net_bits.push((
+                        SigId(a.0 + base),
+                        path,
+                        NameSrc::Concat {
+                            node: u32::try_from(k).unwrap_or(u32::MAX),
+                            arg: u32::try_from(j).unwrap_or(u32::MAX),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    fn expand(&mut self, mid: ModuleId, base: u32, path: u32) -> Result<(), Vec<Diagnostic>> {
+        let m = self.m;
+        let module = &m.modules[mid.index()];
+        let sh = |s: SigId| SigId(s.0 + base);
+        let org = |k: usize| Origin {
+            path,
+            index: u32::try_from(k).unwrap_or(u32::MAX),
+        };
+        self.net_bits_of(module, path, base);
+        for (k, n) in module.nodes.iter().enumerate() {
+            let mut n = n.clone();
+            map_node(&mut n, &sh);
+            self.flat.module.nodes.push(n);
+            self.flat.node_org.push(org(k));
+            self.flat.node_kind.push(NodeKind::Plain);
+        }
+        for (k, r) in module.regs.iter().enumerate() {
+            let mut r = r.clone();
+            map_reg(&mut r, &sh);
+            self.flat.module.regs.push(r);
+            self.flat.reg_org.push(org(k));
+        }
+        for (k, l) in module.latches.iter().enumerate() {
+            let mut l = l.clone();
+            l.en = sh(l.en);
+            l.d = sh(l.d);
+            l.q = sh(l.q);
+            self.flat.module.latches.push(l);
+            self.flat.latch_org.push(org(k));
+        }
+        for (k, g) in module.clock_gates.iter().enumerate() {
+            let mut g = g.clone();
+            map_gate(&mut g, &sh);
+            self.flat.module.clock_gates.push(g);
+            self.flat.gate_org.push(org(k));
+        }
+        let prefix = self.flat.paths[path as usize].clone();
+        for inst in &module.insts {
+            match &inst.target {
+                InstTarget::Module(c) => {
+                    let cbase = self.alloc(*c);
+                    let cpath = u32::try_from(self.flat.paths.len()).unwrap_or(u32::MAX);
+                    self.flat.paths.push(format!("{prefix}{}/", inst.name));
+                    let mut names = self.flat.path_names[path as usize].clone();
+                    names.push(inst.name.clone());
+                    self.flat.path_names.push(names);
+                    self.flat.path_mod.push(*c);
+                    self.expand(*c, cbase, cpath)?;
+                    for conn in &inst.conns {
+                        let Some(ps) = self.port_sig(*c, &conn.port) else {
+                            return Err(vec![Diagnostic::new(
+                                EQV0308,
+                                format!(
+                                    "instance `{prefix}{}` binds port `{}`, which module `{}` \
+                                     does not have",
+                                    inst.name,
+                                    conn.port,
+                                    m.modules[c.index()].name
+                                ),
+                            )]);
+                        };
+                        self.union(cbase + ps.0, base + conn.sig.0);
+                    }
+                }
+                InstTarget::Cell(kind) => {
+                    let ordinal = self.flat.cell_count;
+                    self.flat.cell_count += 1;
+                    for conn in &inst.conns {
+                        match conn.dir {
+                            Dir::Out => {
+                                self.flat.cell_out_ord.push(ordinal);
+                                self.flat.cell_out_kind.push(kind.name.clone());
+                                self.flat.cell_out.push((
+                                    path,
+                                    inst.name.clone(),
+                                    conn.port.clone(),
+                                    sh(conn.sig),
+                                ));
+                            }
+                            Dir::In => {
+                                self.flat.cell_in_ord.push(ordinal);
+                                self.flat.cell_in_kind.push(kind.name.clone());
+                                self.flat.cell_in.push((
+                                    path,
+                                    inst.name.clone(),
+                                    conn.port.clone(),
+                                    sh(conn.sig),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn map_node(n: &mut Node, f: &impl Fn(SigId) -> SigId) {
+    n.out = f(n.out);
+    for a in &mut n.args {
+        *a = f(*a);
+    }
+    if let Op::Tristate { en, d } = &mut n.op {
+        *en = f(*en);
+        *d = f(*d);
+    }
+}
+
+fn map_reg(r: &mut crate::ir::Reg, f: &impl Fn(SigId) -> SigId) {
+    r.clk = f(r.clk);
+    r.d = f(r.d);
+    r.q = f(r.q);
+    r.en = r.en.map(f);
+    if let Some((s, _)) = &mut r.sync_rst {
+        *s = f(*s);
+    }
+    if let Some((s, _, _)) = &mut r.async_rst {
+        *s = f(*s);
+    }
+}
+
+fn map_gate(g: &mut crate::ir::ClockGate, f: &impl Fn(SigId) -> SigId) {
+    g.clk = f(g.clk);
+    g.en = f(g.en);
+    g.te = f(g.te);
+    g.gclk = f(g.gclk);
+}
+
+/// Inlines every instance of a module. An instance of a library cell becomes free values on its
+/// outputs; its inputs are only recorded.
+fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
+    let mut fl = Flattener {
+        m,
+        parent: Vec::new(),
+        widths: Vec::new(),
+        flat: Flat {
+            module: crate::ir::Module {
+                name: "flat".to_owned(),
+                ports: Vec::new(),
+                sigs: Vec::new(),
+                nodes: Vec::new(),
+                regs: Vec::new(),
+                latches: Vec::new(),
+                clock_gates: Vec::new(),
+                insts: Vec::new(),
+            },
+            top_map: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            paths: vec![String::new()],
+            path_names: vec![Vec::new()],
+            cell_count: 0,
+            cell_in_ord: Vec::new(),
+            cell_out_ord: Vec::new(),
+            node_org: Vec::new(),
+            node_kind: Vec::new(),
+            reg_org: Vec::new(),
+            latch_org: Vec::new(),
+            gate_org: Vec::new(),
+            cell_in: Vec::new(),
+            cell_out: Vec::new(),
+            cell_in_kind: Vec::new(),
+            cell_out_kind: Vec::new(),
+            reg_mux: Vec::new(),
+            path_mod: vec![m.top],
+            net_bits: Vec::new(),
+        },
+        ports: vec![None; m.modules.len()],
+    };
+    let base = fl.alloc(m.top);
+    fl.expand(m.top, base, 0)?;
+    let total = fl.widths.len();
+    let rep: Vec<u32> = (0..total)
+        .map(|i| fl.find(u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
+    let f = |s: SigId| SigId(rep[s.index()]);
+    let widths = std::mem::take(&mut fl.widths);
+    let mut flat = fl.flat;
+    flat.module.sigs = widths
+        .iter()
+        .map(|w| crate::ir::Sig {
+            width: *w,
+            name: None,
+        })
+        .collect();
+    for n in &mut flat.module.nodes {
+        map_node(n, &f);
+    }
+    for r in &mut flat.module.regs {
+        map_reg(r, &f);
+    }
+    for l in &mut flat.module.latches {
+        l.en = f(l.en);
+        l.d = f(l.d);
+        l.q = f(l.q);
+    }
+    for g in &mut flat.module.clock_gates {
+        map_gate(g, &f);
+    }
+    for c in flat.cell_in.iter_mut().chain(flat.cell_out.iter_mut()) {
+        c.3 = f(c.3);
+    }
+    for b in &mut flat.net_bits {
+        b.0 = f(b.0);
+    }
+    let top = &m.modules[m.top.index()];
+    flat.top_map = (0..top.sigs.len()).map(|i| SigId(rep[i])).collect();
+    for p in &top.ports {
+        let entry = (p.name.key(), f(p.sig));
+        match p.dir {
+            Dir::In => flat.inputs.push(entry),
+            Dir::Out => flat.outputs.push(entry),
+        }
+    }
+    lower_async(&mut flat);
+    Ok(flat)
+}
+
+/// Gives every register with an asynchronous reset a merge node: the output `q` of the register
+/// becomes `rst_active ? reset_value : stored` (a conditional, so an x reset merges, IEEE
+/// 1800-2023 11.4.11 Table 11-20) and the register's own `q` becomes the stored value. The
+/// nodes that read the output then sit in the one topological pass of the combinational
+/// blaster, with its z and x-label analysis.
+fn lower_async(flat: &mut Flat) {
+    flat.reg_mux = vec![None; flat.module.regs.len()];
+    for i in 0..flat.module.regs.len() {
+        let Some((rst, level, value)) = flat.module.regs[i].async_rst.clone() else {
+            continue;
+        };
+        let q = flat.module.regs[i].q;
+        let w = flat.width(q);
+        let org = Origin {
+            path: flat.reg_org[i].path,
+            index: 0,
+        };
+        let sig = |flat: &mut Flat, width: u32| {
+            flat.module.sigs.push(crate::ir::Sig { width, name: None });
+            SigId(u32::try_from(flat.module.sigs.len() - 1).unwrap_or(u32::MAX))
+        };
+        let stored = sig(flat, w);
+        let rv = sig(flat, w);
+        let node = |flat: &mut Flat, op: Op, args: Vec<SigId>, out: SigId| {
+            flat.module.nodes.push(Node { op, args, out });
+            flat.node_org.push(org);
+            flat.node_kind.push(NodeKind::AsyncReset(i));
+            flat.module.nodes.len() - 1
+        };
+        node(flat, Op::Const(value), Vec::new(), rv);
+        let sel = match level {
+            Level::High => rst,
+            Level::Low => {
+                let n = sig(flat, 1);
+                node(flat, Op::Not, vec![rst], n);
+                n
+            }
+        };
+        let mux = node(
+            flat,
+            Op::Mux {
+                form: SelectForm::Cond,
+            },
+            vec![sel, rv, stored],
+            q,
+        );
+        flat.module.regs[i].q = stored;
+        flat.reg_mux[i] = Some((mux, rv));
+    }
+}
+
+/// The traced clock nets of a design, ready for [`one_clock`].
+#[derive(Debug)]
+pub struct ClockNets {
+    spec: ClockSpec,
+    pub(crate) flat: Flat,
+    root: Option<SigId>,
+    gates: Option<Gates>,
+}
+
+impl ClockNets {
+    /// The clock of the run.
+    #[must_use]
+    pub fn spec(&self) -> &ClockSpec {
+        &self.spec
+    }
+}
+
+/// Traces the top clock port through instance ports, identity copies and recognised clock
+/// gates, and checks every register, latch and clock gate against it.
+///
+/// With [`ClockSpec::None`] the design must have no register, latch or clock gate.
+///
+/// # Errors
+///
+/// The diagnostics of the verifier when the model is not valid, `EQV0319` when the clock port
+/// is not a one-bit input of the top module, `EQV0315` for sequential items under clock
+/// `none`, and `EQV0314`, `EQV0316`, `EQV0317` and `EQV0318` for the clock rules.
+pub fn clock_nets(m: &Model, clock: &ClockSpec) -> Result<ClockNets, Vec<Diagnostic>> {
+    clock_nets_with(m, clock, &Rules::exact())
+}
+
+/// As [`clock_nets`], with a rule set (for the seeded mutations).
+///
+/// # Errors
+///
+/// As [`clock_nets`].
+pub fn clock_nets_with(
+    m: &Model,
+    clock: &ClockSpec,
+    rules: &Rules,
+) -> Result<ClockNets, Vec<Diagnostic>> {
+    verify(m)?;
+    let mut flat = flatten(m)?;
+    match clock {
+        ClockSpec::None => {
+            let fm = &flat.module;
+            let mut diags = Vec::new();
+            if !fm.regs.is_empty() {
+                diags.push(Diagnostic::new(
+                    EQV0315,
+                    format!(
+                        "the clock is `none`, but the design has {} registers, the first is {}",
+                        fm.regs.len(),
+                        flat.reg_label(0)
+                    ),
+                ));
+            }
+            if !fm.latches.is_empty() {
+                diags.push(Diagnostic::new(
+                    EQV0315,
+                    format!(
+                        "the clock is `none`, but the design has {} latches, the first is {}",
+                        fm.latches.len(),
+                        flat.latch_label(0)
+                    ),
+                ));
+            }
+            if !fm.clock_gates.is_empty() {
+                diags.push(Diagnostic::new(
+                    EQV0315,
+                    format!(
+                        "the clock is `none`, but the design has {} clock gates, the first is {}",
+                        fm.clock_gates.len(),
+                        flat.gate_label(0)
+                    ),
+                ));
+            }
+            if diags.is_empty() {
+                Ok(ClockNets {
+                    spec: clock.clone(),
+                    flat,
+                    root: None,
+                    gates: None,
+                })
+            } else {
+                Err(diags)
+            }
+        }
+        ClockSpec::One { port, edge } => {
+            let top = &m.modules[m.top.index()];
+            let Some(p) = top
+                .ports
+                .iter()
+                .find(|p| p.dir == Dir::In && p.name.key() == *port)
+            else {
+                return Err(vec![Diagnostic::new(
+                    EQV0319,
+                    format!("the top module has no input port `{port}`"),
+                )]);
+            };
+            let w = top.sigs[p.sig.index()].width;
+            if w != 1 {
+                return Err(vec![Diagnostic::new(
+                    EQV0319,
+                    format!("the clock port `{port}` has width {w}, but a clock is one bit"),
+                )]);
+            }
+            let root = flat.top_map[p.sig.index()];
+            let gates = clock_gate::trace(&mut flat, root, *edge, rules)?;
+            Ok(ClockNets {
+                spec: clock.clone(),
+                flat,
+                root: Some(root),
+                gates: Some(gates),
+            })
+        }
+    }
+}
+
+// ---- the encoding -----------------------------------------------------------------------------
+
+fn refusal_diag(r: &Refusal) -> Diagnostic {
+    r.diagnostic("flat design")
+        .unwrap_or_else(|| Diagnostic::new(EQV0320, r.to_string()))
+}
+
+/// IEEE 1364.1-2002 5.5: a z may reach a three-state driver and nothing else, and the controls and
+/// the data of a register or a latch are logic. The z map is the one of the blaster: when the
+/// model has a z source, the top inputs and the outputs of library cells may be z. The
+/// asynchronous reset is a node (the merge of `lower_async`) and the blaster checks it. The
+/// constant reset values and the initial value are checked for a z bit directly.
+///
+/// At most `MAX_Z_DIAGS` items are reported, the first ones in the order of the design; the last
+/// message gives the number of items that were left out.
+fn z_on_inputs(
+    flat: &Flat,
+    zmap: &BTreeMap<SigId, Vec<bool>>,
+    pads: &BTreeMap<SigId, Vec<XLit>>,
+) -> Vec<Diagnostic> {
+    let fm = &flat.module;
+    let mut out: Vec<Diagnostic> = Vec::new();
+    let mut more = 0usize;
+    // The label is built only for an item that has a z.
+    let mut report = |bit: Option<usize>, what: &str, who: &dyn Fn() -> String| {
+        let Some(bit) = bit else { return };
+        if out.len() >= MAX_Z_DIAGS {
+            more += 1;
+            return;
+        }
+        out.push(Diagnostic::new(
+            EQV0311,
+            format!("{}: the {what} at bit {bit}", who()),
+        ));
+    };
+    let sig_z = |s: SigId| zmap.get(&s).and_then(|b| b.iter().position(|z| *z));
+    let const_z = |c: &Bits4| c.bits().iter().position(|b| *b == Bit4::Z);
+    for (i, r) in fm.regs.iter().enumerate() {
+        let who = || flat.reg_label(i);
+        report(sig_z(r.d), "data may be z", &who);
+        if let Some(e) = r.en {
+            report(sig_z(e), "enable may be z", &who);
+        }
+        if let Some((s, v)) = &r.sync_rst {
+            report(sig_z(*s), "synchronous reset may be z", &who);
+            report(const_z(v), "synchronous reset value has a z", &who);
+        }
+        if let Some((_, _, v)) = &r.async_rst {
+            report(const_z(v), "asynchronous reset value has a z", &who);
+        }
+        if let Some(v) = &r.init {
+            report(const_z(v), "initial value has a z", &who);
+        }
+    }
+    for (i, g) in fm.clock_gates.iter().enumerate() {
+        let who = || flat.gate_label(i);
+        report(sig_z(g.en), "enable may be z", &who);
+        report(sig_z(g.te), "test enable may be z", &who);
+    }
+    for (i, l) in fm.latches.iter().enumerate() {
+        report(sig_z(l.d), "data may be z", &|| flat.latch_label(i));
+    }
+    for (path, inst, port, sig) in &flat.cell_in {
+        if pads.contains_key(sig) {
+            continue;
+        }
+        let who = || format!("{}{inst}", flat.paths[*path as usize]);
+        report(sig_z(*sig), &format!("input `{port}` may be z"), &who);
+    }
+    if let Some(last) = out.last_mut().filter(|_| more > 0) {
+        last.message = format!("{}; and {more} more", last.message);
+    }
+    out
+}
+
+/// The bits that the cell inputs of the impl side read when a three-state net drives them: per
+/// bit that can be z, `driven ? d : free` with a fresh free value, the reading of the format
+/// page (`e ? d : free`). Only a net whose z comes from three-state drivers through copies
+/// (concatenation, replication, slice, extension) and `Op::Resolve` counts; a z that passes any
+/// other op keeps its refusal. The impl is two-valued, so the free value stands for whatever
+/// the pad sees while nothing drives it, and the miter compares the pad against gold for every
+/// such value.
+///
+/// Cost: one pass over the nodes to find the definitions, then a walk over the copy chain of
+/// each such input (recursion depth is the length of a chain of copies), one AIG input and one
+/// mux per z bit.
+fn pad_inputs(
+    flat: &Flat,
+    values: &BTreeMap<SigId, Vec<XLit>>,
+    drives: &BTreeMap<SigId, Vec<XLit>>,
+    zmap: &BTreeMap<SigId, Vec<bool>>,
+    aig: &mut AigBuilder,
+) -> BTreeMap<SigId, Vec<XLit>> {
+    let mut pads = BTreeMap::new();
+    let mut def: Option<HashMap<SigId, usize>> = None;
+    let mut ok: HashMap<SigId, bool> = HashMap::new();
+    for (_, _, _, sig) in &flat.cell_in {
+        let (Some(z), Some(dr), Some(v)) = (zmap.get(sig), drives.get(sig), values.get(sig)) else {
+            continue;
+        };
+        if pads.contains_key(sig) || !z.iter().any(|b| *b) {
+            continue;
+        }
+        let def = def.get_or_insert_with(|| {
+            flat.module
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.out, i))
+                .collect()
+        });
+        if !driver_chain(&flat.module, def, zmap, *sig, &mut ok) {
+            continue;
+        }
+        let mut g = G::new(aig);
+        let bits = v
+            .iter()
+            .enumerate()
+            .map(|(j, b)| {
+                if z.get(j).copied().unwrap_or(false) && j < dr.len() {
+                    let free = g.free();
+                    XLit {
+                        v: g.mux(dr[j].v, b.v, free),
+                        x: Lit::FALSE,
+                    }
+                } else {
+                    *b
+                }
+            })
+            .collect();
+        pads.insert(*sig, bits);
+    }
+    pads
+}
+
+/// Whether every z bit of `sig` comes from a three-state driver through copies and resolution.
+fn driver_chain(
+    m: &Module,
+    def: &HashMap<SigId, usize>,
+    zmap: &BTreeMap<SigId, Vec<bool>>,
+    sig: SigId,
+    memo: &mut HashMap<SigId, bool>,
+) -> bool {
+    if zmap.get(&sig).is_none_or(|z| !z.iter().any(|b| *b)) {
+        return true;
+    }
+    if let Some(r) = memo.get(&sig) {
+        return *r;
+    }
+    let r = match def.get(&sig).map(|i| &m.nodes[*i]) {
+        Some(n) => match &n.op {
+            Op::Tristate { .. } | Op::Resolve => true,
+            Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => {
+                n.args.iter().all(|a| driver_chain(m, def, zmap, *a, memo))
+            }
+            _ => false,
+        },
+        None => false,
+    };
+    memo.insert(sig, r);
+    r
+}
+
+/// The most items that `z_on_inputs` reports.
+const MAX_Z_DIAGS: usize = 16;
+
+/// The message of a refusal at a node of the flattened design, with the label of the node and not
+/// its position in the list that the blaster was given.
+fn refusal_text(flat: &Flat, node: usize, r: &Refusal) -> String {
+    let label = flat.node_label(node);
+    match r {
+        Refusal::ZOperand { bit, .. }
+            if matches!(flat.node_kind[node], NodeKind::AsyncReset(_)) =>
+        {
+            format!("{label} may be z at bit {bit}")
+        }
+        _ => r.describe(&label),
+    }
+}
+
+fn one(d: Diagnostic) -> Vec<Diagnostic> {
+    vec![d]
+}
+
+/// The control as it is for `High`, inverted for `Low`.
+fn active(s: XLit, level: Level) -> XLit {
+    match level {
+        Level::High => s,
+        Level::Low => XLit { v: !s.v, x: s.x },
+    }
+}
+
+#[cfg(feature = "mutation-controls")]
+fn all_x(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::ResetXMakesAllX)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn all_x(_rules: &Rules) -> bool {
+    false
+}
+
+#[cfg(feature = "mutation-controls")]
+fn x_reset_ignored(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::AsyncResetOnXIgnored)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn x_reset_ignored(_rules: &Rules) -> bool {
+    false
+}
+
+/// The start of the value and x latches of an unreset gold bit: free and 0 (rule "free start"),
+/// or the start of a seeded fault.
+#[cfg(feature = "mutation-controls")]
+fn unreset_gold_start(rules: &Rules) -> (Init, Init) {
+    match rules.mutation() {
+        Some(crate::rules::Mutation::UnresetGoldStartsZero) => (Init::Zero, Init::Zero),
+        Some(crate::rules::Mutation::UnresetGoldStartsX) => (Init::Zero, Init::One),
+        _ => (Init::Free, Init::Zero),
+    }
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn unreset_gold_start(_rules: &Rules) -> (Init, Init) {
+    (Init::Free, Init::Zero)
+}
+
+/// The asynchronous reset control: an x reset counts as not active under the seeded fault.
+fn async_ctl(g: &mut G<'_>, rules: &Rules, sel: XLit) -> XLit {
+    if x_reset_ignored(rules) {
+        XLit {
+            v: g.and(sel.v, !sel.x),
+            x: Lit::FALSE,
+        }
+    } else {
+        sel
+    }
+}
+
+/// `sel ? a : b` per bit, with an x select giving the merge: a bit is defined only where `a`
+/// and `b` are defined and equal (IEEE 1800-2023 11.4.11, Table 11-20).
+fn mux_x(g: &mut G<'_>, rules: &Rules, sel: XLit, a: &[XLit], b: &[XLit]) -> Vec<XLit> {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| {
+            let v = g.mux(sel.v, a.v, b.v);
+            let inner = g.mux(sel.v, a.x, b.x);
+            let x = if sel.x == Lit::FALSE {
+                inner
+            } else if all_x(rules) {
+                g.mux(sel.x, Lit::TRUE, inner)
+            } else {
+                let diff = g.xor(a.v, b.v);
+                let any = g.or(a.x, b.x);
+                let merge = g.or(any, diff);
+                g.mux(sel.x, merge, inner)
+            };
+            XLit { v, x }
+        })
+        .collect()
+}
+
+/// `a & b` on defined-or-x bits (a 0 dominates an x).
+pub(crate) fn and_x(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
+    let (a1, b1) = (g.and(a.v, !a.x), g.and(b.v, !b.x));
+    let one = g.and(a1, b1);
+    let a0 = g.and(!a.v, !a.x);
+    let b0 = g.and(!b.v, !b.x);
+    let zero = g.or(a0, b0);
+    let some = g.or(one, zero);
+    // Gated by "an operand is x": the same function, and structurally 0 without one.
+    let any = g.or(a.x, b.x);
+    XLit {
+        v: one,
+        x: g.and(any, !some),
+    }
+}
+
+/// `a | b` on defined-or-x bits (a 1 dominates an x).
+pub(crate) fn or_x(g: &mut G<'_>, a: XLit, b: XLit) -> XLit {
+    let (a1, b1) = (g.and(a.v, !a.x), g.and(b.v, !b.x));
+    let one = g.or(a1, b1);
+    let a0 = g.and(!a.v, !a.x);
+    let b0 = g.and(!b.v, !b.x);
+    let zero = g.and(a0, b0);
+    let some = g.or(one, zero);
+    let any = g.or(a.x, b.x);
+    XLit {
+        v: one,
+        x: g.and(any, !some),
+    }
+}
+
+struct State {
+    /// The stored value, bit 0 first.
+    stored: Vec<XLit>,
+    /// The latches behind it: value and, in the dual encoding, x.
+    ids: Vec<(LatchId, Option<LatchId>)>,
+}
+
+fn reg_state(
+    aig: &mut AigBuilder,
+    enc: Encoding,
+    rules: &Rules,
+    label: &str,
+    width: u32,
+    init: Option<&Bits4>,
+) -> State {
+    let mut stored = Vec::new();
+    let mut ids = Vec::new();
+    for i in 0..width as usize {
+        let bit = init.and_then(|b| b.bits().get(i).copied());
+        let name = if width == 1 {
+            label.to_owned()
+        } else {
+            format!("{label}[{i}]")
+        };
+        let (vi, xi) = match (enc, bit) {
+            (Encoding::Dual, None) => {
+                let (v, x) = unreset_gold_start(rules);
+                (v, Some(x))
+            }
+            (Encoding::Dual, Some(Bit4::Zero)) => (Init::Zero, Some(Init::Zero)),
+            (Encoding::Dual, Some(Bit4::One)) => (Init::One, Some(Init::Zero)),
+            (Encoding::Dual, Some(Bit4::X | Bit4::Z)) => (Init::Zero, Some(Init::One)),
+            (Encoding::Two, None | Some(Bit4::X | Bit4::Z)) => (Init::Free, None),
+            (Encoding::Two, Some(Bit4::Zero)) => (Init::Zero, None),
+            (Encoding::Two, Some(Bit4::One)) => (Init::One, None),
+        };
+        let v = aig.latch(name.clone(), vi);
+        let x = xi.map(|xi| aig.latch(format!("{name}.x"), xi));
+        stored.push(XLit {
+            v: aig.latch_lit(v),
+            x: x.map_or(Lit::FALSE, |x| aig.latch_lit(x)),
+        });
+        ids.push((v, x));
+    }
+    State { stored, ids }
+}
+
+/// Encodes the design into `aig`, one step per clock cycle, and returns the bits of the signals
+/// of the top module.
+///
+/// With [`ClockSpec::None`] the design is purely combinational. Otherwise every register
+/// becomes AIG latches (dual: a value latch and an x latch; two: value latches; without `init`
+/// a value latch is free and an x latch starts at 0), and the clock enables of recognised clock
+/// gates become enables of the registers they clock.
+///
+/// The AIG inputs are created in this order: the input ports of the top module except the clock,
+/// in port order, bit 0 first, named `port` or `port[i]`; then the outputs of library cell
+/// instances in the order of the flattened design, named `<path><inst>.<port>` or
+/// `<path><inst>.<port>[i]` (`<path>` is the instance path with a `/` after each name); then the
+/// free values that the blasters add (a `Free` node, an x bit of a constant in the two-valued
+/// encoding), named `free<n>`. The clock port and the clock nets have no value.
+///
+/// A cell output is an unconstrained, defined value in each step in both encodings. `one_clock`
+/// makes a fresh free input for it on each call; only [`one_clock_shared`] shares it between two
+/// sides, and the miter that does so also checks the cell inputs of both sides for equality.
+///
+/// # Errors
+///
+/// `EQV0311`, `EQV0313` and `EQV0320` for the refusals of the blasters, `EQV0322` for a
+/// combinational loop through an asynchronous reset, and `EQV0320` when `nets` is not the trace
+/// of `m`.
+pub fn one_clock(
+    m: &Model,
+    nets: &ClockNets,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+) -> Result<Blasted, Vec<Diagnostic>> {
+    encode(m, nets, enc, rules, aig, None, None).map(|e| Blasted {
+        sigs: e.sigs,
+        drives: e.drives,
+    })
+}
+
+/// As [`one_clock`] for one side of a miter: the top inputs and the outputs of library cells
+/// are taken from `shared` when it holds their name and are added to it when it does not, so
+/// that the two sides of a miter read the same AIG inputs. The free values of the blasters are
+/// never shared. Besides the bits of the top signals the result holds the pins of the library
+/// cell instances, the latches of every register with the declared name of each bit, and the
+/// bits of every signal of the flattened design.
+///
+/// The extra tables cost one entry per signal bit, one name per named register bit and one pin
+/// per cell pin: linear in the flattened design.
+///
+/// # Errors
+///
+/// As [`one_clock`].
+pub fn one_clock_shared(
+    m: &Model,
+    nets: &ClockNets,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    shared: &mut Shared,
+) -> Result<Encoded, Vec<Diagnostic>> {
+    encode(m, nets, enc, rules, aig, Some(shared), None)
+}
+
+/// As [`one_clock`], recording for a profile where the gates come from (see
+/// [`crate::profile`]).
+pub(crate) fn encode_profiled(
+    m: &Model,
+    nets: &ClockNets,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    prof: &mut crate::profile::Prof,
+) -> Result<(), Vec<Diagnostic>> {
+    encode(m, nets, enc, rules, aig, None, Some(prof)).map(|_| ())
+}
+
+/// The AIG inputs that the two sides of a miter share. A top input is keyed by the text of its
+/// port name and its bit, the output of a library cell by its instance (path and name), its pin
+/// and its bit. The keys are tuples, so two ports whose rendered bit names agree (`a` of two
+/// bits and `a[0]`) never meet.
+#[derive(Clone, Default, Debug)]
+pub struct Shared {
+    top: BTreeMap<(String, u32), Lit>,
+    cells: BTreeMap<(Vec<String>, String, u32), Lit>,
+    starts: Starts,
+}
+
+/// The paired starts of a miter (rule "paired start"): a register bit of this side that is
+/// paired reads the shared start input in step 0 instead of its latch.
+#[derive(Clone, Default, Debug)]
+struct Starts {
+    /// The literal that is 1 in step 0 only; `None` without paired starts.
+    first: Option<Lit>,
+    /// The paired bits of the side being encoded: (register, bit) to the impl bit that keys the
+    /// shared input, and whether the start is the complement.
+    side: BTreeMap<(u32, u32), ((u32, u32), bool)>,
+    /// The shared start input of each paired impl bit.
+    inputs: BTreeMap<(u32, u32), Lit>,
+    /// The paired bits of `side` that the encoding met.
+    used: usize,
+}
+
+impl Shared {
+    /// An empty table.
+    #[must_use]
+    pub fn new() -> Shared {
+        Shared::default()
+    }
+
+    /// Sets the paired starts of the side encoded next: each entry maps a (register, bit) of
+    /// this side (registers in the order of the flattened design) to the impl bit whose start
+    /// it shares and whether it takes the complement. `first` is 1 in step 0 only.
+    pub fn set_starts(&mut self, first: Lit, side: BTreeMap<(u32, u32), ((u32, u32), bool)>) {
+        self.starts.first = Some(first);
+        self.starts.side = side;
+        self.starts.used = 0;
+    }
+
+    /// The shared start input of each paired impl bit, by (register, bit) of impl.
+    #[must_use]
+    pub fn start_inputs(&self) -> &BTreeMap<(u32, u32), Lit> {
+        &self.starts.inputs
+    }
+
+    /// How many paired bits of the side set by [`Shared::set_starts`] the last encoding met.
+    #[must_use]
+    pub fn starts_used(&self) -> usize {
+        self.starts.used
+    }
+
+    /// Binds bit `bit` of the top input `port` to `lit`.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0320` when the bit is bound already: two ports would share a literal.
+    pub fn bind_top(&mut self, port: &str, bit: u32, lit: Lit) -> Result<(), Vec<Diagnostic>> {
+        match self.top.entry((port.to_owned(), bit)) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                v.insert(lit);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(_) => Err(one(Diagnostic::new(
+                EQV0320,
+                format!("the top input `{port}` bit {bit} is bound twice in the shared table"),
+            ))),
+        }
+    }
+}
+
+/// The name of bit `i` of a top input or a cell pin of `width` bits: `base` for one bit,
+/// else `base[i]`.
+#[must_use]
+pub fn bit_name(base: &str, width: u32, i: u32) -> String {
+    if width == 1 {
+        base.to_owned()
+    } else {
+        format!("{base}[{i}]")
+    }
+}
+
+/// One pin of a library cell instance, with its bits in the encoding of one side.
+#[derive(Clone, Debug)]
+pub struct CellPin {
+    /// The instance: its path with a `/` after each name, then the instance name.
+    pub inst: String,
+    /// The instance as a sequence of names, see [`CellPinInfo::key`].
+    pub key: Vec<String>,
+    /// The pin, by the text of its name.
+    pub port: String,
+    /// The direction of the pin on the cell.
+    pub dir: Dir,
+    /// The bits, bit 0 first. An output pin holds the shared input of each bit.
+    pub bits: Vec<XLit>,
+}
+
+/// One bit of a register: its declared name and its latches.
+#[derive(Clone, Debug)]
+pub struct RegBit {
+    /// The absolute declared name, such as `u0.q[7]`, without the name of the top module; `None`
+    /// when the register has no declared name.
+    pub name: Option<String>,
+    /// Whether `name` names the complement of the stored value: the flop is read through an
+    /// inverted output.
+    pub inverted: bool,
+    /// The latch of the value.
+    pub value: LatchId,
+    /// The latch of the x rail (dual encoding).
+    pub x: Option<LatchId>,
+}
+
+/// What [`one_clock_shared`] returns.
+#[derive(Clone, Debug)]
+pub struct Encoded {
+    /// The bits of the signals of the top module.
+    pub sigs: BTreeMap<SigId, Vec<XLit>>,
+    /// The drive of the bits of the top signals that a three-state driver drives, or that copy
+    /// such a signal (see [`Blasted::drives`]). A signal with no entry is driven in every bit.
+    pub drives: BTreeMap<SigId, Vec<XLit>>,
+    /// The pins of the library cell instances, inputs first, in the order of the flattened
+    /// design. Empty for [`one_clock`].
+    pub cells: Vec<CellPin>,
+    /// The bits of every register of the flattened design, in register order.
+    pub regs: Vec<Vec<RegBit>>,
+    /// The bits of every signal of the flattened design, in signal order.
+    pub all: Vec<XLit>,
+}
+
+/// One pin of a library cell instance of the flattened design, before encoding.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CellPinInfo {
+    /// The instance for messages: its path with a `/` after each name, then the instance name.
+    pub inst: String,
+    /// The instance as a sequence of names (the names of the instances along the path, then the
+    /// instance name): the key of the pairing, which no character of a name can confuse.
+    pub key: Vec<String>,
+    /// The ordinal of the instance in the flattened design.
+    pub ordinal: u32,
+    /// The pin, by the text of its name.
+    pub port: String,
+    /// The direction of the pin on the cell.
+    pub dir: Dir,
+    /// The number of bits.
+    pub width: u32,
+    /// The library cell the instance stands for.
+    pub cell: Arc<str>,
+}
+
+impl ClockNets {
+    /// The pins of the library cell instances of the flattened design, inputs first, in the
+    /// order of the flattened design.
+    #[must_use]
+    pub fn cell_pins(&self) -> Vec<CellPinInfo> {
+        let f = &self.flat;
+        let one =
+            |c: &(u32, String, String, SigId), kind: &Arc<str>, ord: u32, d: Dir| CellPinInfo {
+                inst: format!("{}{}", f.paths[c.0 as usize], c.1),
+                key: f.inst_key(c.0, &c.1),
+                ordinal: ord,
+                port: c.2.clone(),
+                dir: d,
+                width: f.width(c.3),
+                cell: kind.clone(),
+            };
+        f.cell_in
+            .iter()
+            .zip(&f.cell_in_kind)
+            .zip(&f.cell_in_ord)
+            .map(|((c, k), o)| one(c, k, *o, Dir::In))
+            .chain(
+                f.cell_out
+                    .iter()
+                    .zip(&f.cell_out_kind)
+                    .zip(&f.cell_out_ord)
+                    .map(|((c, k), o)| one(c, k, *o, Dir::Out)),
+            )
+            .collect()
+    }
+}
+
+/// Rule "paired start": a paired bit of register `ri` reads `first ? start : latch`, where
+/// `start` is the shared input of its impl bit (complemented when the pair says so). Its latch
+/// keeps its own start, which no step reads. A paired register must have a free start
+/// (`EQV0340`).
+fn pair_starts(
+    sh: &mut Shared,
+    aig: &mut AigBuilder,
+    flat: &Flat,
+    ri: usize,
+    r: &crate::ir::Reg,
+    label: &str,
+    st: &mut State,
+) -> Result<(), Vec<Diagnostic>> {
+    let Some(first) = sh.starts.first else {
+        return Ok(());
+    };
+    let reg = u32::try_from(ri).unwrap_or(u32::MAX);
+    for (k, bit) in st.stored.iter_mut().enumerate() {
+        let kb = u32::try_from(k).unwrap_or(u32::MAX);
+        let Some(&(key, inverted)) = sh.starts.side.get(&(reg, kb)) else {
+            continue;
+        };
+        if r.init.is_some() {
+            return Err(one(Diagnostic::new(
+                EQV0340,
+                format!(
+                    "{}: bit {k} is in a start pair, but the register has an initial value",
+                    flat.reg_label(ri)
+                ),
+            )));
+        }
+        sh.starts.used += 1;
+        let start = *sh
+            .starts
+            .inputs
+            .entry(key)
+            .or_insert_with(|| aig.input(format!("start.{label}[{k}]")));
+        let start = if inverted { !start } else { start };
+        let a = aig.and(first, start);
+        let b = aig.and(!first, bit.v);
+        bit.v = !aig.and(!a, !b);
+    }
+    Ok(())
+}
+
+fn take_top(
+    shared: &mut Option<&mut Shared>,
+    aig: &mut AigBuilder,
+    port: &str,
+    bit: u32,
+    name: String,
+) -> Lit {
+    let Some(sh) = shared else {
+        return aig.input(name);
+    };
+    let key = (port.to_owned(), bit);
+    if let Some(l) = sh.top.get(&key) {
+        return *l;
+    }
+    let l = aig.input(name);
+    sh.top.insert(key, l);
+    l
+}
+
+fn take_cell(
+    shared: &mut Option<&mut Shared>,
+    aig: &mut AigBuilder,
+    key: (Vec<String>, &str, u32),
+    name: String,
+) -> Lit {
+    let Some(sh) = shared else {
+        return aig.input(name);
+    };
+    let key = (key.0, key.1.to_owned(), key.2);
+    if let Some(l) = sh.cells.get(&key) {
+        return *l;
+    }
+    let l = aig.input(name);
+    sh.cells.insert(key, l);
+    l
+}
+
+#[allow(clippy::too_many_lines, reason = "one pass per phase of the encoding")]
+fn encode(
+    m: &Model,
+    nets: &ClockNets,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+    mut shared: Option<&mut Shared>,
+    mut prof: Option<&mut crate::profile::Prof>,
+) -> Result<Encoded, Vec<Diagnostic>> {
+    let flat = &nets.flat;
+    let fm = &flat.module;
+    if m.modules
+        .get(m.top.index())
+        .is_none_or(|t| t.sigs.len() != flat.top_map.len())
+    {
+        return Err(one(Diagnostic::new(
+            EQV0320,
+            "the clock nets belong to another model",
+        )));
+    }
+    let empty = Gates::default();
+    let gates = nets.gates.as_ref().unwrap_or(&empty);
+
+    // Inputs.
+    let mut values: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
+    for (name, sig) in &flat.inputs {
+        if Some(*sig) == nets.root {
+            continue;
+        }
+        let w = flat.width(*sig);
+        let bits = (0..w)
+            .map(|i| {
+                let n = bit_name(name, w, i);
+                XLit::defined(take_top(&mut shared, aig, name, i, n))
+            })
+            .collect();
+        values.insert(*sig, bits);
+    }
+
+    // The outputs of library cell instances are free values.
+    for (path, inst, port, sig) in &flat.cell_out {
+        let w = flat.width(*sig);
+        let bits = (0..w)
+            .map(|i| {
+                let full = format!("{}{inst}", flat.paths[*path as usize]);
+                let n = bit_name(&format!("{full}.{port}"), w, i);
+                let key = (flat.inst_key(*path, inst), port.as_str(), i);
+                XLit::defined(take_cell(&mut shared, aig, key, n))
+            })
+            .collect();
+        values.insert(*sig, bits);
+    }
+
+    // Register state: the stored value of every register is an input of the nodes.
+    let mut states: Vec<State> = Vec::with_capacity(fm.regs.len());
+    let mut stored: HashSet<SigId> = HashSet::new();
+    for (i, r) in fm.regs.iter().enumerate() {
+        let o = flat.reg_org[i];
+        let prefix = &flat.paths[o.path as usize];
+        let label = if r.name.0.is_empty() {
+            format!("{prefix}reg{}", o.index)
+        } else {
+            format!("{prefix}{}", r.name)
+        };
+        states.push(reg_state(
+            aig,
+            enc,
+            rules,
+            &label,
+            flat.width(r.q),
+            r.init.as_ref(),
+        ));
+        if let Some(sh) = shared.as_deref_mut() {
+            pair_starts(sh, aig, flat, i, r, &label, &mut states[i])?;
+        }
+        values.insert(r.q, states[i].stored.clone());
+        stored.insert(r.q);
+    }
+
+    // Combinational nodes in one topological pass. The output of a register with an
+    // asynchronous reset is the merge node of `lower_async`, so the nodes that read it and the
+    // z and x-label analysis of the blaster see it like any other node.
+    // The bits that may be z: when the model has a z source, the top inputs and the outputs of
+    // library cells. A register or a latch never holds a z, because a z on its data is refused
+    // below.
+    let mut input_z: BTreeMap<SigId, Vec<bool>> = BTreeMap::new();
+    if m.has_z_constant_source() {
+        for s in values.keys().filter(|s| !stored.contains(s)) {
+            input_z.insert(*s, vec![true; flat.width(*s) as usize]);
+        }
+    }
+    let drives: BTreeMap<SigId, Vec<XLit>>;
+    // Impl only: a library cell input (a pad) that a three-state net drives reads the value
+    // `driven ? d : free`, see `pad_inputs`.
+    let mut pads: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
+    // The flat node of each node of `sub`; `fold_wiring` appends nodes for the node they
+    // replace.
+    let mut live: Vec<usize> = (0..fm.nodes.len())
+        .filter(|i| !gates.skip_node.get(*i).copied().unwrap_or(false))
+        .collect();
+    {
+        let mut sub = fm.clone();
+        sub.nodes = live.iter().map(|i| fm.nodes[*i].clone()).collect();
+        sub.regs.clear();
+        sub.latches.clear();
+        sub.clock_gates.clear();
+        fold_wiring(&mut sub, &mut live, &values).map_err(|e| one(refusal_diag(&e)))?;
+        let live = &live;
+        let mut spans = prof.as_ref().map(|_| Vec::new());
+        let (b, zmap) =
+            blast::comb_with_z_spans(&sub, enc, *rules, aig, &values, &input_z, spans.as_mut())
+                .map_err(|e| {
+                    let at = match &e {
+                        Refusal::ZOperand { node, .. }
+                        | Refusal::LabelXz { node, .. }
+                        | Refusal::SelectTooWide { node, .. }
+                        | Refusal::PlainDriver { node, .. } => live.get(*node).copied(),
+                        Refusal::Internal { .. } => None,
+                    };
+                    let d = match &e {
+                        Refusal::Internal { stage: "comb", .. } => {
+                            loop_diag(flat, &sub, live, &values, &e)
+                        }
+                        _ => refusal_diag(&e),
+                    };
+                    one(match at {
+                        Some(i) => d.with_message(refusal_text(flat, i, &e)),
+                        None => d,
+                    })
+                })?;
+        if let (Some(p), Some(spans)) = (prof.as_deref_mut(), spans) {
+            p.node_spans = live.iter().copied().zip(spans).collect();
+            p.module = Some(sub.clone());
+        }
+        values = b.sigs;
+        drives = b.drives;
+        if enc == Encoding::Two && !m.has_z_constant_source() {
+            pads = pad_inputs(flat, &values, &drives, &zmap, aig);
+        }
+        let bad = z_on_inputs(flat, &zmap, &pads);
+        if !bad.is_empty() {
+            return Err(bad);
+        }
+    }
+
+    // Clock enables of the nets.
+    let mut net_en: HashMap<SigId, XLit> = HashMap::new();
+    {
+        let mut g = G::new(aig);
+        let t = XLit::defined(Lit::TRUE);
+        for &n in &gates.order {
+            let en = match gates.nets[&n] {
+                NetSrc::Root => t,
+                NetSrc::Alias(s) => net_en[&s],
+                NetSrc::Latch { src, latch } => {
+                    let d = bit0(&values, fm.latches[latch].d)?;
+                    and_x(&mut g, net_en[&src], d)
+                }
+                NetSrc::Gate { src, gate } => {
+                    let cg = &fm.clock_gates[gate];
+                    let (e, te) = (bit0(&values, cg.en)?, bit0(&values, cg.te)?);
+                    let either = or_x(&mut g, e, te);
+                    and_x(&mut g, net_en[&src], either)
+                }
+                NetSrc::Bare { src, other } => {
+                    let d = bit0(&values, other)?;
+                    and_x(&mut g, net_en[&src], d)
+                }
+            };
+            net_en.insert(n, en);
+        }
+    }
+
+    // Next states.
+    let next_first = aig.num_vars();
+    let mut nexts: Vec<(LatchId, Lit)> = Vec::new();
+    for (ri, r) in fm.regs.iter().enumerate() {
+        let st = &states[ri];
+        let d = values
+            .get(&r.d)
+            .ok_or_else(|| {
+                one(Diagnostic::new(
+                    EQV0320,
+                    format!("{} reads a signal without a value", flat.reg_label(ri)),
+                ))
+            })?
+            .clone();
+        let en = r.en.map(|s| bit0(&values, s)).transpose()?;
+        let srst = match &r.sync_rst {
+            Some((s, v)) => Some((bit0(&values, *s)?, const_bits(v, enc, rules, aig)?)),
+            None => None,
+        };
+        let arst = match (&r.async_rst, flat.reg_mux[ri]) {
+            (Some((s, l, _)), Some((_, rv))) => Some((
+                active(bit0(&values, *s)?, *l),
+                values.get(&rv).cloned().ok_or_else(|| {
+                    one(Diagnostic::new(
+                        EQV0320,
+                        format!("{} has no reset value", flat.reg_label(ri)),
+                    ))
+                })?,
+            )),
+            _ => None,
+        };
+        let edge_en = net_en.get(&r.clk).copied();
+        let mut g = G::new(aig);
+        let mut next = d;
+        if let Some(en) = en {
+            next = mux_x(&mut g, rules, en, &next, &st.stored);
+        }
+        if let Some((s, v)) = &srst {
+            next = mux_x(&mut g, rules, *s, v, &next);
+        }
+        if let Some(e) = edge_en.filter(|e| *e != XLit::defined(Lit::TRUE)) {
+            next = mux_x(&mut g, rules, e, &next, &st.stored);
+        }
+        if let Some((sel, v)) = &arst {
+            let sel = async_ctl(&mut g, rules, *sel);
+            next = mux_x(&mut g, rules, sel, v, &next);
+        }
+        for (k, (v, x)) in st.ids.iter().enumerate() {
+            nexts.push((*v, next[k].v));
+            if let Some(x) = x {
+                nexts.push((*x, next[k].x));
+            }
+        }
+    }
+    if let Some(p) = prof {
+        p.next_span = (next_first, aig.num_vars());
+        p.values = values.clone();
+        p.reg_q = fm.regs.iter().map(|r| r.q).collect();
+        p.x_latches = states
+            .iter()
+            .flat_map(|st| st.ids.iter().filter_map(|(_, x)| *x))
+            .map(|x| aig.latch_lit(x).var())
+            .collect();
+    }
+    for (id, lit) in nexts {
+        aig.set_next(id, lit);
+    }
+
+    let mut sigs = BTreeMap::new();
+    let mut top_drives = BTreeMap::new();
+    for (i, f) in flat.top_map.iter().enumerate() {
+        let id = SigId(u32::try_from(i).unwrap_or(u32::MAX));
+        if let Some(b) = values.get(f) {
+            sigs.insert(id, b.clone());
+        }
+        if let Some(d) = drives.get(f) {
+            top_drives.insert(id, d.clone());
+        }
+    }
+    if shared.is_none() {
+        return Ok(Encoded {
+            sigs,
+            drives: top_drives,
+            cells: Vec::new(),
+            regs: Vec::new(),
+            all: Vec::new(),
+        });
+    }
+    let mut cells = Vec::new();
+    for (list, dir) in [(&flat.cell_in, Dir::In), (&flat.cell_out, Dir::Out)] {
+        for (path, inst_name, port, sig) in list {
+            let inst = format!("{}{inst_name}", flat.paths[*path as usize]);
+            let Some(bits) = pads.get(sig).or_else(|| values.get(sig)).cloned() else {
+                return Err(one(Diagnostic::new(
+                    EQV0320,
+                    format!("the pin `{port}` of the cell instance `{inst}` has no value"),
+                )));
+            };
+            cells.push(CellPin {
+                key: flat.inst_key(*path, inst_name),
+                inst,
+                port: port.clone(),
+                dir,
+                bits,
+            });
+        }
+    }
+    let nets = flop_net_names(m, flat);
+    let regs = fm
+        .regs
+        .iter()
+        .enumerate()
+        .map(|(ri, r)| {
+            let prefix = flat.paths[flat.reg_org[ri].path as usize].replace('/', ".");
+            let named = r.name.width() == Some(u64::from(flat.width(r.q)));
+            states[ri]
+                .ids
+                .iter()
+                .enumerate()
+                .map(|(k, (v, x))| {
+                    if let Some((n, inverted)) = &nets[ri] {
+                        return RegBit {
+                            name: Some(n.clone()),
+                            inverted: *inverted,
+                            value: *v,
+                            x: *x,
+                        };
+                    }
+                    RegBit {
+                        name: r
+                            .name
+                            .try_bit(k as u64)
+                            .filter(|_| named)
+                            .map(|b| format!("{prefix}{b}")),
+                        inverted: false,
+                        value: *v,
+                        x: *x,
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let all = (0..fm.sigs.len())
+        .filter_map(|s| values.get(&SigId(u32::try_from(s).unwrap_or(u32::MAX))))
+        .flatten()
+        .copied()
+        .collect();
+    Ok(Encoded {
+        sigs,
+        drives: top_drives,
+        cells,
+        regs,
+        all,
+    })
+}
+
+/// The names of library flops. A register of a module that holds nothing else (one register,
+/// no instance, no latch) is a flop cell: its own name is the state variable of the library
+/// (`IQ`), which says nothing about the design. When the flop instance has the name that
+/// synthesis gives a register bit, `<register>_reg` with its indices ([`reg_instance_name`]),
+/// that instance path is the name, not inverted: it names the stored value, and a netlist may
+/// name the output net after the port it drives instead. Otherwise the name of the register
+/// bit is the declared name of the net bit that its output reaches through plain copies
+/// and inverters (at most three steps), and whether that route inverts. The nearest name wins; a register that reaches no named net, or two different names at the
+/// same distance, has no entry. One sort of the named net bits and at
+/// most three passes over the nodes, each looking up only the signals reached so far.
+fn flop_net_names(m: &Model, flat: &Flat) -> Vec<Option<(String, bool)>> {
+    let fm = &flat.module;
+    let mut out: Vec<Option<(String, bool)>> = vec![None; fm.regs.len()];
+    let mut frontier: HashMap<SigId, Vec<(usize, bool)>> = HashMap::new();
+    for (i, r) in fm.regs.iter().enumerate() {
+        let path = flat.reg_org[i].path;
+        let module = &m.modules[flat.path_mod[path as usize].index()];
+        if path == 0
+            || module.regs.len() != 1
+            || !module.insts.is_empty()
+            || !module.latches.is_empty()
+            || flat.width(r.q) != 1
+        {
+            continue;
+        }
+        if let Some(name) = reg_instance_name(&flat.paths[path as usize]) {
+            out[i] = Some((name, false));
+            continue;
+        }
+        let sig = flat.reg_mux[i].map_or(r.q, |(n, _)| fm.nodes[n].out);
+        frontier.entry(sig).or_default().push((i, false));
+    }
+    if frontier.is_empty() {
+        return out;
+    }
+    let mut bits: Vec<(SigId, u32, NameSrc)> = flat.net_bits.clone();
+    bits.sort_by_key(|b| b.0);
+    let mut found: Vec<Vec<(u8, String, bool)>> = vec![Vec::new(); fm.regs.len()];
+    for round in 0..4u8 {
+        for (sig, regs) in &frontier {
+            let lo = bits.partition_point(|b| b.0 < *sig);
+            for &(_, path, src) in bits[lo..].iter().take_while(|b| b.0 == *sig) {
+                let module = &m.modules[flat.path_mod[path as usize].index()];
+                let (rank, name, offset) = match src {
+                    NameSrc::Sig(s) => (round * 2, module.sigs[s as usize].name.as_ref(), 0),
+                    NameSrc::Concat { node, arg } => {
+                        let n = &module.nodes[node as usize];
+                        let below: u32 = n.args[arg as usize + 1..]
+                            .iter()
+                            .map(|a| module.sigs[a.index()].width)
+                            .sum();
+                        (
+                            round * 2 + 1,
+                            module.sigs[n.out.index()].name.as_ref(),
+                            below,
+                        )
+                    }
+                };
+                let Some(bit) = name.and_then(|n| n.try_bit(u64::from(offset))) else {
+                    continue;
+                };
+                let text = format!("{}{bit}", flat.paths[path as usize].replace('/', "."));
+                for &(r, inv) in regs {
+                    found[r].push((rank, text.clone(), inv));
+                }
+            }
+        }
+        if round == 3 {
+            break;
+        }
+        let mut next: HashMap<SigId, Vec<(usize, bool)>> = HashMap::new();
+        for n in &fm.nodes {
+            let flip = match n.op {
+                Op::Concat | Op::Slice { lo: 0, width: 1 } => false,
+                Op::Not => true,
+                _ => continue,
+            };
+            if n.args.len() != 1 || flat.width(n.out) != 1 {
+                continue;
+            }
+            if let Some(list) = frontier.get(&n.args[0]) {
+                let e = next.entry(n.out).or_default();
+                e.extend(list.iter().map(|&(r, inv)| (r, inv ^ flip)));
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    // The nearest name wins: the net bit that the output connects to beats the nets that copy
+    // it further out (a port of the instance, a bus); the signal itself beats a bus that is
+    // built from it. Names of the same distance must agree.
+    for (i, f) in found.into_iter().enumerate() {
+        if out[i].is_some() {
+            continue;
+        }
+        let Some(best) = f.iter().map(|x| x.0).min() else {
+            continue;
+        };
+        let mut it = f.into_iter().filter(|x| x.0 == best);
+        if let Some((_, first, inv)) = it.next()
+            && it.all(|(_, n, v)| n == first && v == inv)
+        {
+            out[i] = Some((first, inv));
+        }
+    }
+    out
+}
+
+/// The instance path `path` (pieces joined by `/`, ending in `/`) with dots, when the last piece
+/// has the form `<register>_reg` followed by indices only (`rdata_q_reg[0]`, `m_reg[2][7]`, an
+/// escaped `\x_reg`); `None` for any other name.
+fn reg_instance_name(path: &str) -> Option<String> {
+    let p = path.trim_end_matches('/');
+    let last = p.rsplit('/').next()?;
+    let last = last.strip_prefix('\\').unwrap_or(last);
+    let (stem, rest) = last.split_once('[').map_or((last, ""), |(a, b)| (a, b));
+    let indices_only = rest.is_empty()
+        || format!("[{rest}").split_inclusive(']').all(|s| {
+            s.starts_with('[')
+                && s.ends_with(']')
+                && s[1..s.len() - 1].bytes().all(|b| b.is_ascii_digit())
+                && s.len() > 2
+        });
+    (stem.ends_with("_reg") && stem.len() > 4 && indices_only).then(|| p.replace('/', "."))
+}
+
+fn bit0(values: &BTreeMap<SigId, Vec<XLit>>, s: SigId) -> Result<XLit, Vec<Diagnostic>> {
+    values
+        .get(&s)
+        .and_then(|b| b.first().copied())
+        .ok_or_else(|| {
+            one(Diagnostic::new(
+                EQV0320,
+                format!("signal {} has no value", s.0),
+            ))
+        })
+}
+
+fn const_bits(
+    c: &Bits4,
+    enc: Encoding,
+    rules: &Rules,
+    aig: &mut AigBuilder,
+) -> Result<Vec<XLit>, Vec<Diagnostic>> {
+    logic::blast(&Op::Const(c.clone()), &[], c.width(), enc, rules, aig)
+        .map_err(|e| one(refusal_diag(&e)))
+}
+
+/// The signals a node reads: its operands, and the enable and data of a three-state driver.
+fn node_reads(n: &Node) -> Vec<SigId> {
+    let mut r = n.args.clone();
+    if let Op::Tristate { en, d } = n.op {
+        r.push(en);
+        r.push(d);
+    }
+    r
+}
+
+/// The nodes of `m` that a topological pass at word level cannot order (in a cycle or behind
+/// one). The signals of `known` and the signals no node drives are ready.
+fn word_stuck(m: &Module, known: &BTreeMap<SigId, Vec<XLit>>) -> Vec<usize> {
+    let mut def: HashMap<SigId, usize> = HashMap::new();
+    for (i, n) in m.nodes.iter().enumerate() {
+        def.insert(n.out, i);
+    }
+    let mut waiting = vec![0usize; m.nodes.len()];
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); m.nodes.len()];
+    let mut queue = Vec::new();
+    for (i, n) in m.nodes.iter().enumerate() {
+        for s in node_reads(n) {
+            if known.contains_key(&s) {
+                continue;
+            }
+            if let Some(&j) = def.get(&s) {
+                waiting[i] += 1;
+                users[j].push(i);
+            }
+        }
+        if waiting[i] == 0 {
+            queue.push(i);
+        }
+    }
+    let mut done = vec![false; m.nodes.len()];
+    while let Some(i) = queue.pop() {
+        done[i] = true;
+        for &u in &users[i] {
+            waiting[u] -= 1;
+            if waiting[u] == 0 {
+                queue.push(u);
+            }
+        }
+    }
+    (0..m.nodes.len()).filter(|i| !done[*i]).collect()
+}
+
+/// Bits of signals that no wiring node drives, as runs `(sig, lo, width)`, least significant
+/// first.
+#[derive(Default)]
+struct Runs(Vec<(SigId, u32, u32)>);
+
+impl Runs {
+    fn push(&mut self, sig: SigId, bit: u32) {
+        if let Some(r) = self.0.last_mut()
+            && r.0 == sig
+            && r.1 + r.2 == bit
+        {
+            r.2 += 1;
+            return;
+        }
+        self.0.push((sig, bit, 1));
+    }
+}
+
+/// The source of each bit of a signal that wiring (`Concat`, `Slice`) drives: the bit of a
+/// signal that no wiring node drives. Resolved one bit at a time and remembered, so each bit
+/// is followed once; a bit that wiring makes from itself has none.
+struct BitSources<'m> {
+    m: &'m Module,
+    def: HashMap<SigId, usize>,
+    /// The offset of each operand of a `Concat` node, least significant first.
+    offsets: HashMap<usize, Vec<u32>>,
+    /// `None` while the bit is on the walk and for a bit that wiring makes from itself.
+    memo: HashMap<(SigId, u32), Option<(SigId, u32)>>,
+}
+
+impl BitSources<'_> {
+    fn wiring(&self, s: SigId) -> Option<usize> {
+        self.def
+            .get(&s)
+            .copied()
+            .filter(|i| matches!(self.m.nodes[*i].op, Op::Concat | Op::Slice { .. }))
+    }
+
+    /// The bit that wiring node `i` copies to bit `b` of its output.
+    fn step(&mut self, i: usize, b: u32) -> Option<(SigId, u32)> {
+        let n = &self.m.nodes[i];
+        if let Op::Slice { lo, .. } = n.op {
+            return Some((n.args[0], lo + b));
+        }
+        let m = self.m;
+        let off = self.offsets.entry(i).or_insert_with(|| {
+            let mut at = 0;
+            n.args
+                .iter()
+                .rev()
+                .map(|a| {
+                    let o = at;
+                    at += m.sigs[a.index()].width;
+                    o
+                })
+                .collect()
+        });
+        let k = off.partition_point(|o| *o <= b).checked_sub(1)?;
+        let arg = n.args[n.args.len() - 1 - k];
+        let bit = b - off[k];
+        (bit < m.sigs[arg.index()].width).then_some((arg, bit))
+    }
+
+    fn source(&mut self, s: SigId, b: u32) -> Option<(SigId, u32)> {
+        let mut path: Vec<(SigId, u32)> = Vec::new();
+        let mut at = (s, b);
+        let found = loop {
+            let Some(i) = self.wiring(at.0) else {
+                break Some(at);
+            };
+            if let Some(r) = self.memo.get(&at) {
+                break *r;
+            }
+            self.memo.insert(at, None);
+            path.push(at);
+            match self.step(i, at.1) {
+                Some(next) => at = next,
+                None => break None,
+            }
+        };
+        for p in path {
+            self.memo.insert(p, found);
+        }
+        found
+    }
+}
+
+/// Makes the dependencies of the slices on a word-level cycle exact. A cell that reads one bit
+/// of a bus and drives another bit of it is a cycle of words (the bus, the slice, the cell, the
+/// concatenation that builds the bus) but not of bits; the verifier accepts it, as it checks
+/// such cycles at bit level. Every `Slice` that the word-level pass cannot order and that reads
+/// a wiring node is rewritten to read the source bits of its range directly: one `Slice`, or a
+/// `Concat` of new `Slice` nodes (appended, with the flat node of the slice in `origin`). The
+/// values are the same bits, so the encoding does not change; a cycle that remains is a loop
+/// of bits or passes an operator other than wiring, and the blaster refuses it. A slice with a
+/// bit that wiring makes from itself is left as it is.
+///
+/// Drives: a rewritten slice whose source bits have no three-state driver has no drive entry,
+/// where the chain through a `Concat` with a three-state operand gave it an all-ones one. Both
+/// mean driven; only an `Op::Resolve` reading the slice tells them apart, and it then refuses
+/// (`EQV0333`) what it accepted, so the rewrite can only refuse more.
+///
+/// Cost: one topological pass; when it leaves nodes, each bit of a wiring signal that a stuck
+/// slice reaches is followed once (a binary search in a `Concat`), and a slice costs its width.
+fn fold_wiring(
+    sub: &mut Module,
+    origin: &mut Vec<usize>,
+    known: &BTreeMap<SigId, Vec<XLit>>,
+) -> Result<(), Refusal> {
+    let stuck = word_stuck(sub, known);
+    if stuck.is_empty() {
+        return Ok(());
+    }
+    let mut src = BitSources {
+        m: sub,
+        def: sub
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.out, i))
+            .collect(),
+        offsets: HashMap::new(),
+        memo: HashMap::new(),
+    };
+    let mut rewrite: Vec<(usize, Runs)> = Vec::new();
+    'slices: for &k in &stuck {
+        let Op::Slice { lo, width } = sub.nodes[k].op else {
+            continue;
+        };
+        let a = sub.nodes[k].args[0];
+        if src.wiring(a).is_none() {
+            continue;
+        }
+        let mut r = Runs::default();
+        for b in lo..lo + width {
+            let Some((s, sb)) = src.source(a, b) else {
+                continue 'slices;
+            };
+            r.push(s, sb);
+        }
+        rewrite.push((k, r));
+    }
+    for (k, r) in rewrite {
+        if let [(s, lo, w)] = r.0[..] {
+            let n = &mut sub.nodes[k];
+            n.args = vec![s];
+            n.op = if lo == 0 && sub.sigs[s.index()].width == w {
+                Op::Concat
+            } else {
+                Op::Slice { lo, width: w }
+            };
+            continue;
+        }
+        let mut args = Vec::with_capacity(r.0.len());
+        for &(s, lo, w) in r.0.iter().rev() {
+            if lo == 0 && sub.sigs[s.index()].width == w {
+                args.push(s);
+                continue;
+            }
+            let out = SigId(u32::try_from(sub.sigs.len()).map_err(|_| {
+                Refusal::internal("fold", "the flat design has more signals than an id holds")
+            })?);
+            sub.sigs.push(crate::ir::Sig {
+                width: w,
+                name: None,
+            });
+            sub.nodes.push(Node {
+                op: Op::Slice { lo, width: w },
+                args: vec![s],
+                out,
+            });
+            origin.push(origin[k]);
+            args.push(out);
+        }
+        let n = &mut sub.nodes[k];
+        n.op = Op::Concat;
+        n.args = args;
+    }
+    Ok(())
+}
+
+/// Names the registers whose asynchronous reset is in a combinational loop: the nodes of `sub`
+/// (the nodes given to the blaster; `origin` holds the flat node of each) that the topological
+/// pass could not order, without the nodes that only read the loop. The verifier treats a
+/// register as a cut, so a loop through the reset of a register passes it.
+fn loop_diag(
+    flat: &Flat,
+    sub: &Module,
+    origin: &[usize],
+    values: &BTreeMap<SigId, Vec<XLit>>,
+    refusal: &Refusal,
+) -> Diagnostic {
+    let live: Vec<usize> = (0..sub.nodes.len()).collect();
+    let live = &live;
+    let mut def: HashMap<SigId, usize> = HashMap::new();
+    for &i in live {
+        def.insert(sub.nodes[i].out, i);
+    }
+    let reads = |i: usize| node_reads(&sub.nodes[i]);
+    let mut waiting: HashMap<usize, usize> = HashMap::new();
+    let mut users: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut queue = Vec::new();
+    for &i in live {
+        let mut count = 0;
+        for s in reads(i) {
+            if values.contains_key(&s) {
+                continue;
+            }
+            count += 1;
+            if let Some(&j) = def.get(&s) {
+                users.entry(j).or_default().push(i);
+            }
+        }
+        waiting.insert(i, count);
+        if count == 0 {
+            queue.push(i);
+        }
+    }
+    let mut done: HashSet<usize> = HashSet::new();
+    while let Some(i) = queue.pop() {
+        done.insert(i);
+        for &u in users.get(&i).map(Vec::as_slice).unwrap_or_default() {
+            if let Some(w) = waiting.get_mut(&u) {
+                *w -= 1;
+                if *w == 0 {
+                    queue.push(u);
+                }
+            }
+        }
+    }
+    let mut stuck: HashSet<usize> = live.iter().copied().filter(|i| !done.contains(i)).collect();
+    // Peel the nodes that no stuck node reads.
+    let mut readers: HashMap<usize, usize> = stuck.iter().map(|i| (*i, 0)).collect();
+    for &i in &stuck {
+        for s in reads(i) {
+            if let Some(j) = def.get(&s).filter(|j| stuck.contains(j)) {
+                *readers.entry(*j).or_default() += 1;
+            }
+        }
+    }
+    let mut peel: Vec<usize> = readers
+        .iter()
+        .filter(|(_, c)| **c == 0)
+        .map(|(i, _)| *i)
+        .collect();
+    while let Some(i) = peel.pop() {
+        stuck.remove(&i);
+        for s in reads(i) {
+            let Some(j) = def.get(&s).filter(|j| stuck.contains(j)) else {
+                continue;
+            };
+            if let Some(c) = readers.get_mut(j) {
+                *c -= 1;
+                if *c == 0 {
+                    peel.push(*j);
+                }
+            }
+        }
+    }
+    let stuck_flat: HashSet<usize> = stuck.iter().map(|i| origin[*i]).collect();
+    let regs: Vec<usize> = (0..flat.module.regs.len())
+        .filter(|r| flat.reg_mux[*r].is_some_and(|(n, _)| stuck_flat.contains(&n)))
+        .collect();
+    if regs.is_empty() {
+        return Diagnostic::new(EQV0320, refusal.to_string());
+    }
+    let names: Vec<String> = regs.iter().map(|r| flat.reg_label(*r)).collect();
+    Diagnostic::new(
+        EQV0322,
+        format!(
+            "the asynchronous reset of {} depends on the output of the register through \
+             combinational logic ({} nodes in the loop)",
+            names.join(", "),
+            stuck.len()
+        ),
+    )
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    use crate::ir::{Conn, DeclName, Inst, Node, Port, Reg, RegName, Sig};
+
+    fn sig(width: u32, name: Option<&str>) -> Sig {
+        Sig {
+            width,
+            name: name.map(|n| DeclName::parse(n).unwrap_or_else(|e| panic!("{e}"))),
+        }
+    }
+
+    /// A top module with one flop cell instance whose output `s` feeds `nets` named one-bit
+    /// signals, each through a concatenation node (a net that copies the pin).
+    fn model(nets: &[&str]) -> Model {
+        let name = DeclName::parse("IQ").unwrap_or_else(|e| panic!("{e}"));
+        let cell = Module {
+            name: "flop".to_owned(),
+            ports: vec![Port {
+                name: DeclName::parse("Q").unwrap_or_else(|e| panic!("{e}")),
+                dir: Dir::Out,
+                sig: SigId(0),
+            }],
+            sigs: vec![sig(1, Some("Q")), sig(1, None)],
+            nodes: Vec::new(),
+            regs: vec![Reg {
+                name: RegName(vec![name]),
+                clk: SigId(1),
+                edge: Edge::Pos,
+                d: SigId(1),
+                en: None,
+                sync_rst: None,
+                async_rst: None,
+                init: None,
+                q: SigId(0),
+            }],
+            latches: Vec::new(),
+            clock_gates: Vec::new(),
+            insts: Vec::new(),
+        };
+        let mut sigs = vec![sig(1, None)];
+        let mut nodes = Vec::new();
+        for n in nets {
+            sigs.push(sig(1, Some(n)));
+            nodes.push(Node {
+                op: Op::Concat,
+                args: vec![SigId(0)],
+                out: SigId(u32::try_from(sigs.len() - 1).unwrap_or(0)),
+            });
+        }
+        let top = Module {
+            name: "top".to_owned(),
+            ports: Vec::new(),
+            sigs,
+            nodes,
+            regs: Vec::new(),
+            latches: Vec::new(),
+            clock_gates: Vec::new(),
+            insts: vec![Inst {
+                name: "f".to_owned(),
+                target: InstTarget::Module(ModuleId(1)),
+                conns: vec![Conn {
+                    port: "Q".to_owned(),
+                    dir: Dir::Out,
+                    sig: SigId(0),
+                }],
+            }],
+        };
+        Model {
+            modules: vec![top, cell],
+            top: ModuleId(0),
+        }
+    }
+
+    fn names(nets: &[&str]) -> Vec<Option<(String, bool)>> {
+        let m = model(nets);
+        let flat = flatten(&m).unwrap_or_else(|_| panic!("flatten"));
+        flop_net_names(&m, &flat)
+    }
+
+    #[test]
+    fn one_net_names_the_flop() {
+        assert_eq!(names(&["a"]), vec![Some(("a".to_owned(), false))]);
+    }
+
+    #[test]
+    fn two_nets_at_the_same_distance_give_no_name() {
+        assert_eq!(names(&["a", "b"]), vec![None]);
+    }
+
+    #[test]
+    fn the_reg_form_of_a_flop_instance_is_read() {
+        let n = |p: &str| reg_instance_name(p);
+        assert_eq!(
+            n("a/b/rdata_q_reg[0]/"),
+            Some("a.b.rdata_q_reg[0]".to_owned())
+        );
+        assert_eq!(n("m_reg[2][7]/"), Some("m_reg[2][7]".to_owned()));
+        assert_eq!(n("st_reg/"), Some("st_reg".to_owned()));
+        assert_eq!(n("u/\\x_reg/"), Some("u.\\x_reg".to_owned()));
+        for other in [
+            "f0/",
+            "a/_reg/",
+            "q_reg_x/",
+            "q_reg[a]/",
+            "q_reg[]/",
+            "q_reg[1]x/",
+            "reg/",
+        ] {
+            assert_eq!(n(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn two_nets_of_one_name_give_that_name() {
+        assert_eq!(names(&["a", "a"]), vec![Some(("a".to_owned(), false))]);
+    }
+}

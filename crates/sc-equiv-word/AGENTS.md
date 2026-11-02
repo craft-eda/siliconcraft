@@ -1,0 +1,27 @@
+# sc-equiv-word
+
+## Purpose
+
+Layer 3, see `xtask/layers.toml`. Maps the Word IR (read with sc-word's text reader) onto the equivalence model; the mapping and its semantics are this crate's own code. Codes `EQV0200` to `EQV0299`.
+
+## Dependency rule
+
+- It may depend on the other crates of its group that `same-layer` in `xtask/layers.toml` lists for it, and on external crates that pass `cargo deny`. Outside the group it may use: `sc-api`, `sc-core`, `sc-aiger`, `sc-io`, `sc-word`. `sc-alloc-probe` is allowed as a dev-dependency only. The list is `[isolated.equiv.allow]` of `xtask/layers.toml`.
+- The partly used crates among them are limited to the paths of `[isolated.equiv.paths.<crate>]` there; no other path of them may be named, also not in a macro, and no dependency may rename a workspace crate.
+- It may not use `sc-check`, `sc-sat`, `sc-bit`, `sc-slang`, `sc-worker`, `sc-kernel`, `sc-db`, `sc-frontend`, `sc-synth`, `sc-libbuild`, or any crate above them. Do not open `crates/sc-frontend`, `crates/sc-synth` or `workers/`; its briefs contain no frontend, Word IR, Bit IR or synthesis code.
+- The source scan reads the code of every Rust file of the crate, not comments or strings; the design page `design/equivalence-check/index.md` lists the checks.
+
+## Mapping
+
+- `to_model` returns a `Verified` model: the verifier of the model has accepted it. Tests that need the mapping before the verifier use the private `map_ir` (unit tests in `src/to_model.rs`).
+- A Word latch becomes a model `Latch` with a high enable, and a falling edge register has `not clk` as its clock. The model's one-clock encoding reads both as the other level of the clock and the other edge, and accepts only the latch of a standard clock gate.
+- A Word `tristate` is a model `Op::Tristate` (an internal three-state net is allowed).
+- Selects are emitted as `Mux` with the condition form.
+- Register flags and the predicate of an `icmp` are read with `WordIr::reg_shape` and `WordIr::icmp_pred` of `sc-word`, not from the attribute words. A shape the verifier of the Word IR would refuse is `EQV0216`.
+- `cycles.rs` follows the bounds of the format page; `Bounds` is a parameter so tests can use small ones.
+- `read_text` calls `text::parse_with` with `text::Detached`, a region sink that stores nothing. The group never opens a `Db` or a `Txn` (`sc-db` has no `Db` or `Txn` on its path list in `xtask/layers.toml`).
+
+## Tests
+
+- `nix develop -c cargo nextest run -p sc-equiv-word`
+- Design pages: `design/equivalence-check/index.md`.

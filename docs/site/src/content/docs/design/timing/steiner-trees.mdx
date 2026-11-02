@@ -6,7 +6,7 @@ import PrimDijkstra from "../../../../components/PrimDijkstra.tsx";
 
 ## Decision
 
-`sc_timing::wire::steiner::steiner(pins, knobs, lut)` builds the routing tree of one net. `pins[0]` is the driver; the tree is rooted at it. Pins are sorted by `(x, y, pin ID)` before the build, so the tree does not depend on the input order. The result is a `Tree`: the pins first in input order, then the Steiner points, and `(parent, child)` edges in depth-first preorder from node 0.
+`sc_steiner::steiner(pins, knobs, lut)` (crate `sc-steiner`, layer 2, shared by the timer and routing) builds the routing tree of one net. `pins[0]` is the driver; the tree is rooted at it. Pins are sorted by `(x, y, pin ID)` before the build, so the tree does not depend on the input order. The result is a `Tree`: the pins first in input order, then the Steiner points, and `(parent, child)` edges in depth-first preorder from node 0.
 
 ```mermaid
 flowchart TD
@@ -35,11 +35,11 @@ Prim-Dijkstra grows the tree from the driver. Each step adds the pin `v` and its
 
 ### The FLUTE tables
 
-`POWV9.dat` (2.9 MB) and `POST9.dat` (6.6 MB) hold the potentially optimal wirelength vectors and Steiner trees of every group of nets up to degree 9 ([@flute08, sections II to IV]). They are BSD-3-Clause files of OpenROAD (`src/stt/src/flt/etc` at commit `6556255d82c707820dd400e9b8cf331b378b735e`, from FLUTE 3.1 as received in FastRoute 4.1). They are in the repository, byte for byte, at `crates/sc-timing/data/flute/`, with a `LICENSE` and a `README.md` that gives the origin and the sha256 of each file.
+`POWV9.dat` (2.9 MB) and `POST9.dat` (6.6 MB) hold the potentially optimal wirelength vectors and Steiner trees of every group of nets up to degree 9 ([@flute08, sections II to IV]). They are BSD-3-Clause files of OpenROAD (`src/stt/src/flt/etc` at commit `6556255d82c707820dd400e9b8cf331b378b735e`, from FLUTE 3.1 as received in FastRoute 4.1). They are in the repository, byte for byte, at `crates/sc-steiner/data/flute/`, with a `LICENSE` and a `README.md` that gives the origin and the sha256 of each file.
 
-- `wire/steiner/lut.rs` embeds both files with `include_bytes!`. A build needs no nix and no environment variable, and `rust-analyzer` needs no direnv.
+- `lut.rs` of `sc-steiner` embeds both files with `include_bytes!`. A build needs no nix and no environment variable, and `rust-analyzer` needs no direnv.
 - `.gitattributes` marks the files `-text`, so line endings are never changed. The test `embedded_tables_are_unchanged` pins the length and the blake3 hash of both, so an edit fails.
-- `Lut::load()` parses the embedded bytes once (`OnceLock`) into flat arrays. A fault in the data is `TIM0402` with the file, the line and the byte offset. The parser checks every value that the lookup indexes with, so it never panics on the data.
+- `Lut::load()` parses the embedded bytes once (`OnceLock`) into flat arrays. A fault in the data is `STN0001` with the file, the line and the byte offset. The parser checks every value that the lookup indexes with, so it never panics on the data.
 - `THIRD_PARTY.md` credits FLUTE and OpenROAD and holds the OpenROAD and Iowa State University licence texts, because the binary embeds the tables.
 - Provenance of the code: `lookup` in `flute.rs` follows OpenROAD `src/stt/src/flt/flute.cpp` (BSD-3-Clause), function `flutes_low_degree` (`flutes_LD` in FLUTE 3.1). That function defines how the tables are read: the group index, the horizontal flip, the numbering of the gaps and nodes, and the swap of the neighbours of the top pair and the bottom pair. The net breaking, the refinement and the Prim-Dijkstra tree are written from the papers.
 
@@ -66,7 +66,72 @@ The data cannot separate `delta = 1/5` from 1/4 (degree 40 is equal, and each is
 
 BI1S is 0.35 to 0.56 percent above the optimum at these degrees [@flute08, Table IX], so the means agree with the 0.1 to 2.4 percent above optimum that FLUTE [@flute08] gives for degree 10 to 40 at accuracy 3. Without the range the worst of the sample was 18 percent above BI1S at degree 40; the same net with `delta = 1/4` is 7.2 percent above, as OpenROAD's FLUTE gives on it. The tests are one net at most 1.10 times BI1S and the mean of 56 fixed nets between 0.98 and 1.02.
 
-**Prim-Dijkstra against FLUTE** (`measure_pd_tradeoff`, ignored test). This evidence is provisional: the placement is a stand-in and the decision rule is our own. Inputs: the eight ISPD 2005 benchmarks `adaptec1` to `adaptec4` and `bigblue1` to `bigblue4` (`SC_ISPD2005`, read with the Bookshelf reader of `sc-io`), 5.7 million nets. They ship no placement of the movable cells, and no placer is on the branch, so the nets are placed by a stand-in: random start, 20 sweeps that move each cell to the mean of the centres of its nets (nets of at most 100 pins), then x and y spread to a uniform distribution by rank, with the fixed cells unmoved. Nets of degree 4 to 9 are sampled every fourth net. Path length (PL) is the sum over sinks of the tree path from the driver, over the sum of the Manhattan distances; work is in the units of `steiner_counted`. Costs are PL(FLUTE) - 1 for FLUTE, whose wirelength is the reference, and (WL(PD) / WL(FLUTE) - 1) + (PL(PD) - 1) for PD at `alpha = 0.45`.
+**Prim-Dijkstra against FLUTE on placed Ibex** (`cargo xtask bench steiner-pd --design ibex-small --repeat 7`). Inputs: `ibex-small` from the netlist of `bench ref-synth --design ibex-small` (14019 cells), floorplanned at 0.5 utilisation, placed by `place.global` and legalised in process, as `bench timing` does. The nets are those of the Steiner wire model of the timer (14175 nets, 37197 sinks, clock nets excluded) at their placed pins, the driver first. The reference tree of every net is the FLUTE tree. A setting builds a Prim-Dijkstra tree for the nets above `pd_degree` and the reference tree for the others. Delay is the Elmore delay of the RC tree of the timer with the sky130 unit RC of the timer and 2 fF at each sink. Errors are relative to the reference tree: the mean and the 99th percentile of the absolute error over all 37197 sinks, and the mean over the changed nets of the largest sink delay over that of the reference tree. Work is in the units of `steiner_counted` (millions, all nets). Build time is the best of 7 runs on one thread and moves with the load of the shared machine: in one run the same setting took 20.3 and 26.4 ms, and at a load average above 60 FLUTE for every net took 84 to 239 ms. The times below come from one run at a load average of 27 to 24 (a run at 35 gave the same times within 5 percent for these rows). The rows added later (5, 7, 10, 100) were only run at a load above 60 and have no time. No time of a `pd_alpha` sweep is given.
+
+The nets of Ibex have 2 pins (8320), 3 pins (1923), 4 to 7 pins (2430), 8 to 11 pins (1493), none with 12 to 15, and nine with 31 or more (largest 1679 pins).
+
+| `pd_degree` | Nets with PD | WL / reference | Sink delay error, mean | p99 | Worst sink / reference | Work | Build time |
+|---|---|---|---|---|---|---|---|
+| 2 | 5855 | 1.0318 | 17.9% | 165% | 0.971 | 3.14 | 20.3 ms |
+| 4 | 2343 | 1.0314 | 16.2% | 141% | 0.927 | 3.12 | 19.4 ms |
+| 5 | 1915 | 1.0310 | 15.7% | 136% | 0.910 | 3.11 | |
+| 6 | 1648 | 1.0289 | 15.1% | 129% | 0.895 | 3.11 | 19.3 ms |
+| 7 | 1502 | 1.0279 | 14.6% | 116% | 0.889 | 3.11 | |
+| 8 | 1360 | 1.0265 | 13.8% | 105% | 0.882 | 3.11 | 19.4 ms |
+| 9 | 1259 | 1.0256 | 13.2% | 99% | 0.869 | 3.11 | 19.3 ms |
+| 10 | 1177 | 1.0241 | 12.5% | 99% | 0.867 | 3.13 | |
+| 11 to 30 | 9 | 1.0021 | 2.1% | 46% | 0.690 | 3.48 | 35.7 ms |
+| 50 | 3 | 1.0018 | 1.9% | 44% | 0.686 | 3.49 | 36.8 ms |
+| 100 | 2 | 1.0017 | 1.9% | 44% | 0.553 | 3.49 | |
+| FLUTE for every net | 0 | 1.0000 | 0 | 0 | 1 | 1.20 | 58.3 ms |
+
+`pd_alpha = 0.45` in all rows. The rows 11 to 30 (13 and 30 were run) are one row: the trees are the same, because Ibex has no net of 12 to 30 pins. Nearly all of the 8 to 11 pin nets have 11 pins: 82 have 10 pins (`pd_degree` 9 to 10) and 1168 have 11 (`pd_degree` 10 to 11), so `pd_degree = 11` is the value that keeps FLUTE for the 11 pin nets, and going from 9 to 11 added 16.4 ms (19.3 to 35.7).
+
+By degree, with Prim-Dijkstra at `pd_alpha = 0.45` on the nets of the class only (no time per class: the per-class times of an earlier run summed to more than the total of the sweep, so they are not kept):
+
+| Degree | Nets | WL PD / FLUTE | Mean sink delay PD / FLUTE | Worst sink PD / FLUTE | Work per net FLUTE / PD |
+|---|---|---|---|---|---|
+| 4-7 | 2430 | 1.0135 | 1.015 | 0.999 | 20 / 26 |
+| 8-11 | 1493 | 1.0592 | 0.920 | 0.891 | 376 / 129 |
+| 16-31 | 2 | 1.0525 | 0.491 | 0.583 | 3056 / 1028 |
+| 32-63 | 4 | 1.1380 | 0.628 | 0.748 | 3320 / 1196 |
+| 64-255 | 2 | 0.9954 | 0.559 | 0.710 | 15954 / 18330 |
+| 256+ | 1 | 1.0959 | 0.643 | 0.637 | 537846 / 2823137 |
+
+Work units count the table solutions and scans of the build, not the cost of the net breaking of FLUTE, so they do not predict time: the single net of 1679 pins takes 5.2 times more work with PD, yet the nine nets that PD builds at `pd_degree` 11 account for the whole difference between 58.3 ms (FLUTE for every net) and 35.7 ms, 22.6 ms.
+
+The sweep of `pd_alpha` on the nine nets that PD builds at the default `pd_degree` (11), and on every net of 3 pins and more (`pd_degree = 2`, 5855 nets):
+
+| `pd_alpha` | 9 nets: WL / reference | mean sink delay error | worst sink / reference | 5855 nets: WL / reference | mean sink delay error | p99 | worst sink / reference |
+|---|---|---|---|---|---|---|---|
+| 0.00 | 0.9992 | 0.8% | 1.083 | 1.0052 | 21.5% | 388% | 1.062 |
+| 0.20 | 1.0005 | 2.0% | 0.770 | 1.0102 | 17.9% | 262% | 1.016 |
+| 0.45 | 1.0021 | 2.1% | 0.690 | 1.0318 | 17.9% | 165% | 0.971 |
+| 0.70 | 1.0044 | 2.8% | 0.573 | 1.0597 | 19.5% | 116% | 0.935 |
+| 0.85 | 1.0065 | 3.1% | 0.568 | 1.0805 | 20.4% | 99% | 0.922 |
+| 1.00 | 1.8638 | 8.5% | 0.834 | 1.8997 | 24.0% | 195% | 0.919 |
+
+**Prim-Dijkstra against an independent extraction.** FLUTE is a reference for wirelength, not for delay, so the same placement is also compared with the trees that OpenROAD estimates from the placed DEF with the same unit RC (`bench timing-correlate --design ibex-small --set timing.pd_degree=D --set timing.pd_alpha=A`, OpenROAD at the revision of `nix/openroad-rev.nix`, a separate process; its tree builder is a black box here). Per net, the relative error of the total wire capacitance and of the largest Elmore delay of our SPEF against its SPEF, median and 99th percentile over the nets, the same placement in every row:
+
+| Setting | Wire C median | p99 | Largest Elmore median | p99 |
+|---|---|---|---|---|
+| `pd_degree` 100000 (FLUTE for every net), 50 or 11 | 1.13% | 19.7% | 3.13% | 300% |
+| `pd_degree` 9 | 1.07% | 21.1% | 2.88% | 298% |
+| `pd_degree` 6 | 1.05% | 21.5% | 2.77% | 298% |
+| `pd_degree` 2, `pd_alpha` 0.00 | 1.09% | 19.7% | 2.80% | 323% |
+| `pd_degree` 2, `pd_alpha` 0.20 | 0.97% | 19.7% | 2.45% | 298% |
+| `pd_degree` 2, `pd_alpha` 0.45 | 1.04% | 22.0% | 2.61% | 298% |
+| `pd_degree` 2, `pd_alpha` 0.70 | 1.28% | 26.4% | 3.17% | 298% |
+| `pd_degree` 2, `pd_alpha` 1.00 | 1.48% | 33.9% | 3.30% | 298% |
+
+**Generated design.** The layered netlist `synth-50k` (88801 sinks on 48072 nets, `design.rs`, a raster placement and no placer) has no net above 15 pins and its nets are nearly collinear: PD and FLUTE have the same wirelength to four digits for every setting, and the delay errors are below 3.2 percent in the mean. It adds nothing to the choice of either knob.
+
+- **`timing.pd_degree = 11`, `proposed`.** Against FLUTE, the values up to 10 cost 2.4 to 3.2 percent of wirelength and 12 to 18 percent of mean sink delay deviation, and the values 11 to 30 give the same trees on Ibex, so the data separate those two groups and cannot separate 11 from 12 to 30. The cliff is between 10 and 11, where 1168 nets of 11 pins change. There the objectives disagree. FLUTE has the lower wirelength (the 1493 nets of 8 to 11 pins have PD trees 5.9 percent longer) and, from 9 to 11, costs 1.85 times the build time (35.7 against 19.3 ms), while PD has the lower worst-sink delay (0.89 of FLUTE's). The extraction data favour a lower `pd_degree`: the median of the largest Elmore error falls from 3.13 percent at 11 to 2.88 at 9, 2.77 at 6 and 2.61 with PD on every net, though the wire C p99 rises from 19.7 to 22.0 percent. 11 is kept on wirelength and build time: a lower value costs 2.4 percent or more of the total wirelength, and there is no approved rule that weighs these against the delay. The ISPD stand-in (second input, below) puts the crossing of an equal weight of wirelength and path length at 11, and placed Ibex does not contradict it.
+- **`timing.pd_alpha = 0.45`, `proposed`.** Values of 0.70 and above cost wirelength and mean error (0.70 against 0.45 on the 5855 nets: wirelength 1.0597 against 1.0318, mean error 19.5 against 17.9 percent; the extraction medians 3.17 against 2.61 percent), and 1.00 adds the long-tree blow-up (the nine large nets are 86 percent longer, the wire C p99 against the extraction is 33.9 percent). They give the lowest worst sink and p99 error among the values up to 0.85 (0.935 and 116 percent at 0.70, 0.922 and 99 percent at 0.85, against 0.971 and 165 percent at 0.45). Between 0 and 0.45 the references disagree: FLUTE is nearest at 0.00 on the nine large nets (mean delay error 0.8 percent, wirelength 0.9992); the extraction is nearest at 0.20 (median Elmore error 2.45 percent against 2.61 at 0.45, 0.16 points, which one placement cannot separate); the stand-in has its smallest sum of wirelength and path length excess at 0.45. Prim-Dijkstra [@pd18] finds a knee at 0.35. No value in 0 to 0.45 is better on all, so 0.45 stays.
+
+In short, PD pays 1.4 percent of wirelength on nets of 4 to 7 pins (no gain), 5.9 percent at 8 to 11 and 5 to 14 percent at 16 to 63 pins, for a lower worst-sink delay (0.89 to 0.58 of FLUTE's); in build time, PD on the nine large nets saves 22.6 ms of 58.3 ms and PD on the 11 pin nets another 16.4 ms.
+
+**Second input: Prim-Dijkstra against FLUTE on a stand-in placement** (`measure_pd_tradeoff`, ignored test; a separate measurement from the one above, with its own cost rule). Inputs: the eight ISPD 2005 benchmarks `adaptec1` to `adaptec4` and `bigblue1` to `bigblue4` (`SC_ISPD2005`, read with the Bookshelf reader of `sc-io`), 5.7 million nets. They ship no placement of the movable cells, so the nets are placed by a stand-in: random start, 20 sweeps that move each cell to the mean of the centres of its nets (nets of at most 100 pins), then x and y spread to a uniform distribution by rank, with the fixed cells unmoved. Nets of degree 4 to 9 are sampled every fourth net. Path length (PL) is the sum over sinks of the tree path from the driver, over the sum of the Manhattan distances; work is in the units of `steiner_counted`. Costs are PL(FLUTE) - 1 for FLUTE, whose wirelength is the reference, and (WL(PD) / WL(FLUTE) - 1) + (PL(PD) - 1) for PD at `alpha = 0.45`. This rule weighs wirelength and path length equally; it is our own.
 
 | Degree | Nets | Work FLUTE | Work PD | WL PD / FLUTE | PL FLUTE | PL PD | FLUTE shorter in WL and PL | Cost FLUTE | Cost PD |
 |---|---|---|---|---|---|---|---|---|---|
@@ -85,14 +150,14 @@ BI1S is 0.35 to 0.56 percent above the optimum at these degrees [@flute08, Table
 | 128-255 | 470 | 24656 | 20882 | 1.0707 | 1.2679 | 1.0639 | 3.2% | 0.2679 | 0.1346 |
 | 256+ | 20 | 2006205 | 51900073 | 1.0620 | 2.2770 | 1.0406 | 0.0% | 1.2770 | 0.1026 |
 
-- **`timing.pd_degree = 11`.** FLUTE and PD cost the same at degrees 10 and 11; from degree 12 PD costs less, and by more as the degree grows. Work does not decide it: PD takes less work than FLUTE between degree 10 and 255, and more above (about 26 times at 256 pins and up, 20 nets here). Prim-Dijkstra [@pd18] finds FLUTE shorter in both measures for 0.03 percent of the nets of 16 to 31 pins and none above, with its PD-II and DAS; with the PD here it is 27 percent of the nets at 16 to 17 pins.
-- **`timing.pd_alpha = 0.45`.** The sweep of `alpha` from 0 to 1 in steps of 0.05 on the 224455 nets that PD builds at degree 12 to 63 has its smallest (WL - 1) + (PL - 1) at 0.45 (0.0963; 0.0968 at 0.50, 0.0973 at 0.40, 0.0988 at 1.00, 0.1698 at 0.00). The 8428 nets of degree 64 and more have it at 0.40 (0.1153; 0.1159 at 0.45); over all 232883 nets of degree 12 and more it is 0.45 (0.0970). Prim-Dijkstra [@pd18] finds a knee at 0.35 for its huge nets with PD-II and DAS.
+- **Stand-in input, `timing.pd_degree`.** FLUTE and PD cost the same at degrees 10 and 11; from degree 12 PD costs less, and by more as the degree grows. Work does not decide it: PD takes less work than FLUTE between degree 10 and 255, and more above (about 26 times at 256 pins and up, 20 nets here). Prim-Dijkstra [@pd18] finds FLUTE shorter in both measures for 0.03 percent of the nets of 16 to 31 pins and none above, with its PD-II and DAS; with the PD here it is 27 percent of the nets at 16 to 17 pins.
+- **Stand-in input, `timing.pd_alpha`.** The sweep of `alpha` from 0 to 1 in steps of 0.05 on the 224455 nets that PD builds at degree 12 to 63 has its smallest (WL - 1) + (PL - 1) at 0.45 (0.0963; 0.0968 at 0.50, 0.0973 at 0.40, 0.0988 at 1.00, 0.1698 at 0.00). The 8428 nets of degree 64 and more have it at 0.40 (0.1153; 0.1159 at 0.45); over all 232883 nets of degree 12 and more it is 0.45 (0.0970). Prim-Dijkstra [@pd18] finds a knee at 0.35 for its huge nets with PD-II and DAS.
 
-Both knobs are `proposed`. The numbers come from a stand-in placement and from a rule that weighs wirelength and path length equally, which we chose; the PD here lacks PD-II and DAS. `measured` needs a real placement and a rule that the owner has approved.
+Both knobs are `proposed`. On placed Ibex the data separate the groups of values named above and not the values inside them, the references (FLUTE, an independent extraction and the stand-in cost) put the optimum at different places, and the ISPD rule weighs wirelength and path length equally, which we chose. The PD here lacks PD-II and DAS. `measured` needs a rule that weighs wirelength, delay error and build time and that the owner has approved, and a placed design with nets of 12 to 30 pins.
 
 ## Revisit when
 
-- The pinned design (#16) and a placer give real net shapes: rerun `measure_pd_tradeoff` on its nets, rewrite the table above and, with an approved rule, mark the knobs `measured`.
-- The correlation work (#7, #15) shows that wire delay error depends on the tree: weigh the path length and the wirelength by their effect on Elmore delay and not equally.
+- A placed pinned design with nets of 12 to 30 pins (`cargo xtask bench steiner-pd` builds the designs of `bench timing`) or an approved rule that weighs wirelength, delay error and build time: rewrite the tables above and mark the knobs `measured`.
+- The correlation with the reference timers (see [Timing correlation references](/design/timing/timing-correlation/)) shows that wire delay error depends on the tree: weigh the path length and the wirelength by their effect on Elmore delay and not equally.
 - A net of 5000 pins or more must be built often: add the sparsified neighbour graph and PD-II of Prim-Dijkstra [@pd18] to bring PD from `O(n^2)` to near `O(n log n)`.
 - The tail of FLUTE against BI1S matters: raise the accuracy `A` or break at the best of more pins, and re-measure.

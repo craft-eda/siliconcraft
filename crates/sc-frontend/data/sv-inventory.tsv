@@ -65,6 +65,7 @@ void	type	1800-2023	1800-2023 6.13
 chandle	type	1800-2023	1800-2023 6.14	
 class type	type	1800-2023	1800-2023 6.15	
 string	type	1800-2023	1800-2023 6.16	
+string variable	type	1800-2023	1800-2023 6.16	
 event	type	1800-2023	1800-2023 6.17	
 typedef	type	1800-2023	1800-2023 6.18	
 enum	type	1800-2023	1800-2023 6.19	
@@ -196,7 +197,7 @@ string concatenation	expression	1800-2023	1800-2023 11.4.12.2
 string replication	expression	1800-2023	1800-2023 11.4.12.2	
 inside	expression	1800-2023	1800-2023 11.4.13	
 streaming concatenation	expression	1800-2023	1800-2023 11.4.14	
-stream with clause	expression	1800-2023	1800-2023 11.4.14	
+stream with clause	expression	1800-2023	1800-2023 11.4.14.4	
 bit select	expression	1800-2023	1800-2023 11.5.1	
 part select	expression	1800-2023	1800-2023 11.5.1	
 indexed part select +:	expression	1800-2023	1800-2023 11.5.1	
@@ -263,6 +264,7 @@ implicit event list	statement	1800-2023	1800-2023 9.4.2.2
 iff	statement	1800-2023	1800-2023 9.4.2.3	
 sequence event	statement	1800-2023	1800-2023 9.4.2.4	
 delay #	statement	1800-2023	1800-2023 9.4.1	
+string assignment	statement	1800-2023	1800-2023 6.16	
 intra-assignment delay	statement	1800-2023	1800-2023 9.4.5	
 intra-assignment event control	statement	1800-2023	1800-2023 9.4.5	
 intra-assignment repeat control	statement	1800-2023	1800-2023 9.4.5	
@@ -343,6 +345,7 @@ $swriteb	system	1800-2023	1800-2023 21.3.3
 $swriteh	system	1800-2023	1800-2023 21.3.3	
 $swriteo	system	1800-2023	1800-2023 21.3.3	
 $sformat	system	1800-2023	1800-2023 21.3.3	
+string formatting	system	1800-2023	1800-2023 21.3.3	
 $sformatf	system	1800-2023	1800-2023 21.3.3	
 $fgetc	system	1800-2023	1800-2023 21.3.4	
 $fgets	system	1800-2023	1800-2023 21.3.4	
@@ -525,6 +528,7 @@ implicit named port connection	hierarchy	1800-2023	1800-2023 23.3.2.3
 wildcard port connection	hierarchy	1800-2023	1800-2023 23.3.2.4	
 instance array	hierarchy	1800-2023	1800-2023 23.3.3.5	
 interface port connection	hierarchy	1800-2023	1800-2023 23.3.3.4	
+interface port array	hierarchy	1800-2023	1800-2023 23.3.3.5	
 library cell instance	hierarchy	1800-2023	1800-2023 23.3	
 ordered parameter assignment	hierarchy	1800-2023	1800-2023 23.10.2.1	
 named parameter assignment	hierarchy	1800-2023	1800-2023 23.10.2.2	
@@ -567,8 +571,10 @@ library map	hierarchy	1800-2023	1800-2023 33.3.1
 interface	interface	1800-2023	1800-2023 25.3	
 endinterface	interface	1800-2023	1800-2023 25.3	
 interface instance	interface	1800-2023	1800-2023 25.3	
+interface array	interface	1800-2023	1800-2023 25.3	
 port of an interface	interface	1800-2023	1800-2023 25.4	
 modport	interface	1800-2023	1800-2023 25.5	
+modport selection in a connection	interface	1800-2023	1800-2023 25.5.2	
 modport expression	interface	1800-2023	1800-2023 25.5.4	
 generic interface port	interface	1800-2023	1800-2023 25.3.3	
 interface task or function	interface	1800-2023	1800-2023 25.7	
@@ -805,6 +811,9 @@ unpacked array indexed slice	expression	1800-2023	1800-2023 7.4.5
 increment or assignment used as a value	expression	1800-2023	1800-2023 11.3.6	
 unpacked concatenation	expression	1800-2023	1800-2023 10.10	
 cast of an unpacked value	expression	1800-2023	1800-2023 6.24.3	
+stream of an unpacked value	expression	1800-2023	1800-2023 11.4.14.1	
+stream target narrower than its source	expression	1800-2023	1800-2023 11.4.14.3	
+stream operand cut inside a part select	expression	1800-2023	1800-2023 11.4.14.2	
 tolerance range in inside	expression	1800-2023	1800-2023 11.4.13	
 unpacked parameter array	declaration	1800-2023	1800-2023 6.20.2	
 real type in an aggregate	type	1800-2023	1800-2023 6.12	

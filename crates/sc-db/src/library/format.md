@@ -69,7 +69,8 @@ the measurements.
 # Units
 
 Time is `f64` ps, capacitance `f64` fF, resistance `f64` kOhm. Per-length values are
-`r_kohm_per_um` and `c_ff_per_um`. Coordinates are `i32` DBU. Every stored `f64` is
+`r_kohm_per_um` and `c_ff_per_um`. Coordinates are `i32` DBU. The routing data (`route`: vias, via rules
+and the rules of each layer) keeps lengths in DBU and areas in `f64` square microns. Every stored `f64` is
 finite and `-0.0` is stored as `0.0`.
 
 # Sequential cells

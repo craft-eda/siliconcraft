@@ -1,0 +1,22 @@
+# The clocking block of a design with one clock (`bench/designs.toml`), used by sec-gold.ys and
+# sec-gate.ys: every step is one cycle of that clock, as in a synchronous model. The latch and AND
+# of a clock gate become a flop on the rising edge (`peepopt -formalclk`, the rewrite that
+# `bench sec --model-check` proves), and `formalff -declockgate` moves the flops of the gated
+# clock to the ungated clock with the gate signal as clock enable [@yosys-docs]. Then
+# `async2sync` turns asynchronous resets into logic and `formalff -clk2ff` turns every flop into
+# a flop of the global step. The state is then the flops of the design: no past value of a clock
+# or of a data input is stored, so the registers of the RTL and of the netlist that have the same
+# name are directly comparable (state pairs, see sec-gold.ys).
+#
+# `formalff -clk2ff` assumes, without checking, that the design has one global clock (`help
+# formalff`). The design after `formalff -declockgate` is therefore written to {pre_il}, and the
+# command (src/sec/clockcheck.rs) refuses it unless every flop is clocked by the one clock port at
+# its rising edge, and it has no latch, no clocked memory port, no clock gate that is left and no
+# cell it does not know. A model built from a refused design is never used.
+peepopt -formalclk
+opt_clean
+formalff -declockgate
+opt_clean
+write_rtlil {pre_il}
+async2sync
+formalff -clk2ff

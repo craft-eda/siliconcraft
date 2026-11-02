@@ -9,6 +9,7 @@ pub mod def;
 pub mod fuzz;
 pub mod glob;
 pub mod lef;
+pub mod lefdef;
 pub mod liberty;
 pub mod num;
 pub mod sdc;

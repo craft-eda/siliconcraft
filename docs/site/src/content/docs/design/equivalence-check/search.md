@@ -1,0 +1,145 @@
+---
+title: Equivalence search base
+description: The simulation candidates, the Tseitin encoding and the name pairs that the untrusted search of the equivalence check starts from.
+---
+
+The search suggests lemmas and engines; the certificate decides. Nothing here is trusted: a wrong candidate costs time and never a verdict, because certifaiger and the LRAT proofs check every answer.
+
+## What is reused and what is owned
+
+| Part | Source |
+|---|---|
+| SAT solver, budgets, results | `sc_sat` (`SatSolver`, `BatSolver`, `Budget`); the choice of engine is recorded in [SAT solving](/design/platform/sat-solving/) |
+| Random words | `sc_check::patterns` (SplitMix64 rows, 64 patterns per word) |
+| Seeded streams, jobs | `sc_kernel` (`Rng`, `Job`) |
+| Sequential simulation of the miter AIG | `sc-equiv-search` (the simulation of `sc_check` covers one combinational cut) |
+| Tseitin encoding of the miter AIG | `sc-equiv-search` (the encoder of `sc_check` takes Bit IR) |
+| Name pairs | `sc-equiv-search`, from the `NameTable` of `sc-equiv-aig` |
+
+The two-valued equivalence of `sc_check` is never used: the search only suggests lemmas and never rewrites the model AIG.
+
+## Simulation candidates
+
+The simulation runs `rounds` runs of `steps` steps, 64 lanes per `u64` word. A free latch starts at random values, a latch with a reset value at that value, inputs are random. One step is one pass over the AIG, so a run is linear in `rounds * steps * size`. The seed of each round comes from `sc_kernel::Rng`, so a result depends on the seed only.
+
+- Only steps 1 and later are sampled. Step 0 is the reset step, where `first` excuses every lemma.
+- Every latch and AND node gets a 64-bit signature over all samples, normalised for polarity by its first sampled lane. Nodes with the same signature form a class; each member is paired with the class leader (the lowest variable), never with every other member. The constant is a leader: a node equal to it gives `Const`. Pairs are `Equal`, `Inverse` or `Const`.
+- A gold value literal that has an x rail in the `RailMap` is compared only in the lanes where its x literal is 0. A node whose x rail was ever 1 cannot be hashed with the others, so its nodes are grouped by x rail, and one more pass per rail hashes every class leader and the constant under that rail's valid lanes, in both polarities. The node is found by hash lookup, wherever its partner sits in variable order. A node needs at least 64 valid lane samples to propose a lemma.
+- A candidate with a gold literal is the lemma `first | gx | (g == other)`; with impl literals only it is `first | (a == b)`. `Candidate::lemma` returns these literals as `LemmaLits`.
+
+A hash collision gives a false candidate that SAT refutes. A missed pair is a lost lemma.
+
+## Tseitin encoding
+
+`Cnf` owns its solver (it caches solver literals, which mean nothing in another solver) and encodes the cone of each literal asked for, once per frame: three clauses per AND node, no clauses for latches (the latch of frame `f + 1` is the next-state literal of frame `f`), no recursion. Frame 0 takes the reset values or, for an inductive step, free variables. `Cnf::differ` returns an assumption literal for "the two literals differ". The cost is linear in the encoded cone.
+
+## Name pairs
+
+A gold latch and an impl latch with the same absolute declared bit name are paired, by one hash lookup per table entry. The match is exact: `q[7:0]` and `q[3:0]` never pair, and a name that occurs more than once on a side gives no pair.
+
+## Register name pairs
+
+`register_pairs` (module `regpair`) pairs a gold register bit with a netlist flop by name. The pair is a candidate lemma, `Equal` or `Inverse`; induction keeps it only if it holds.
+
+Where the netlist name comes from. A library flop is a functional module whose register is the Liberty state variable (`IQ`), which says nothing about the design. When the flop instance has the name that synthesis gives a register bit, `<register>_reg` followed by integer indices only (`rdata_q_reg[0]`, `m_reg[2][7]`), its instance path is the name of the flop bit, not inverted: the instance names the stored value, and the netlist may name the output net after the port it drives (`rd_data_o[0]` for the register `rdata_q`). Otherwise the name is the declared name of the net bit its output drives: the mapper gives the signal of a one-bit output pin the declared name of the net bit it connects (`u0.q[3]`), and the encoding follows the register output through plain copies and inverters (at most three steps) to that signal. The route says whether the flop is read through an inverted output (`Q_N`); the name table marks such a latch and the pair is `Inverse`. A flop that reaches no named net, or two different names, keeps its state variable name and pairs with nothing.
+
+The rule. Both sides drop backslash quotes and split the trailing integer indices off the name; the rest is the stem, with the whole dotted path (instances, generate scopes and struct fields are all dotted pieces). A gold bit and a flop pair when the stem and the index list are equal. A flop name is tried as it stands, then without `_reg`, then, for the clash name `foo__reg` of a register `foo_`, without the `_` too (the convention of `bench sec`, `xtask/src/sec/model.rs`). A scalar has no index, a vector bit one, an unpacked array element two (`rf[5][7]`), so `m[1]` never pairs with `m_reg[0][1]`. One exception: a scalar flop name that matches no gold bit pairs with `name[0]` when that is the only gold bit of `name` (a one-bit register declared as a vector, such as the enum `id_fsm_q` of ibex, which synthesis names `id_fsm_q_reg`); a wider vector never pairs with a scalar. A name that more than one bit holds on either side, or that two flop names reach, gives no pair. A range selector or a missing identifier is unreadable and counted. One hash lookup per entry; no loop over pairs of names.
+
+`RegPairStats` counts `paired`, `unmatched_gold`, `unmatched_impl`, `ambiguous_*` and the unreadable names; the counts add up (`readable gold = paired + ambiguous_gold + unmatched_gold`, likewise for flops).
+
+`seed_candidates` is the set that `induct` starts from: the exact name pairs, then the register pairs, then `gx == 0` for the x latch of each paired gold bit, then the simulation candidates that relate two register bits, then the other simulation candidates, without duplicates, in that order. The netlist run passes the set (`seeds`) to `induct_staged`.
+
+Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops_are_named_after_their_nets`): the netlist has 1951 flops (1668 `dfrtp`, 10 `dfstp`, 273 `edfxtp`), all with an anonymous instance name (`_23823_`) and a named Q net. All 1951 Q nets are well formed (1920 indexed bits, 31 scalars) and all are distinct, so none is ambiguous; none ends in `_reg`, so on this netlist the pairs come from the net names (the `_reg` form is kept for netlists whose flops carry the register name). No flop is read through an inverted output (no `Q_N` pin is connected). These counts are read from the netlist text; the encoding of the whole netlist is refused today (`EQV0320`, 119 nodes in a combinational loop), so the model-side naming has not run on it, and the gold register mapping of ibex does not exist yet, so the number of pairs is not measured. The test skips with that message and asserts the counts once the encoding passes.
+
+## Cost
+
+| Step | Time | Memory |
+|---|---|---|
+| Simulation, one round | `steps * size` word operations | one word per variable |
+| Signatures and classes | `rounds * steps * size`, one map lookup per node | one word and one flag per node |
+| Masked pass | one extra simulation per x rail, at most 16 rails | two words per leader |
+| Tseitin | linear in the cone | one literal per variable and frame |
+| Name pairs | linear in the table | one map entry per name |
+| Register pairs | linear in the table; the net names of flops: one sort of the named net bits and at most three passes over the nodes | one map entry per name |
+
+## Limits
+
+- Only the first 16 distinct x rails get a masked pass; nodes of other rails propose no lemma.
+- A masked candidate is a hash match, so a collision gives a false candidate that SAT refutes.
+- A node with x lanes is paired with one leader only (the lowest variable with the same masked values), and never with another node that has x lanes.
+- A latch of the name table pairs only by the exact declared bit name.
+
+## Zero latches and the search AIG
+
+The gold side is dual-rail: each register bit has a value latch and an x latch. An unreset register starts free with its x latch at 0, so most x latches are 0 in every reachable state, but the model carries their whole x logic. The search (simulation candidates, induction, bounded search for counterexamples and covers) runs on a smaller copy where those latches are the constant 0. `model.aig` is never changed and stays the model the certificate is checked against.
+
+The rule (`prune::zero_latches`) is a greatest fixed point over the latches that start at 0: assume all of them are 0, evaluate the AIG in three values (0, 1, unknown) with every input and every other latch unknown, drop each latch whose next state is not the constant 0, and repeat until none is dropped. The survivors are 0 in every reachable state: they are 0 at the start, and from any state where they are all 0 each next state is 0 whatever the inputs and the other latches. The evaluation is structural constant propagation, never simulation: sound and incomplete. A latch that starts at 1 (the x latch of a register with an x initial value) is never a candidate.
+
+Why the fixed point on the AIG and not a fan-in rule on the model (no x constant, x index, undriven net or x-init register in the transitive fan-in through registers): every x source the encoder emits is a node that is not the constant 0, so the fixed point needs no list of x sources and cannot miss a new one, and it also keeps the latches whose x source a constant masks. Its soundness rests on the AIG alone.
+
+`prune::Reduced` builds the search AIG: the zero latches replaced by 0, the gates rebuilt with structural hashing and constant folding, and only the sequential cone of the bads, the outputs and `first` kept. Every input is kept in order. It maps results back to the model:
+
+- a lemma goes back in model literals (the first model variable behind each search variable), and the witness guards it with the x rail that guarded it in the search (`Reduced::back_rails`);
+- the witness carries one more lemma per zero latch, `latch == 0` (`Reduced::zero_lemmas`), so certifaiger proves the fixed point again; a wrong prune is a rejected witness;
+- a trace keeps its input lines; each kept latch starts at its value in the trace, and every other latch at its reset value in the model (1 for a latch that starts at 1, else 0). A zero latch starts at 0 and a latch outside the cone reaches no bad, so the replay on `model.aig` gives the same bads and the trace fits the reset values the trace check requires.
+
+A vacuous cover rests on induction over the search AIG of the cover model, which no certificate checks; the fixed point is part of that claim. The error goes one way only: a wrong fixed point makes the search AIG have fewer behaviours than the model, so it can hide a cover trace and call a reachable target vacuous (conservative: the bit is not proved covered), but it cannot make a proof or a counterexample count, because the certificate and the trace check run on `model.aig`.
+
+Cost: the fixed point evaluates each node once and then changes a node at most once (only from a constant to unknown), over fanout lists, so it is `O(V)` time and memory; the rebuild is one pass with one hash lookup per gate and the cone one worklist pass. `stats.json` holds `model-ands`, `model-latches`, `x-latches`, `zero-latches`, `zero-x-latches`, `search-ands` and `search-latches`.
+
+Measurement on ibex-small (`ibex_top`, gold RTL against itself as the implementation, one reset step; the netlist miter of this netlist is refused with `EQV0325`, the clock gate instance of the netlist has no gold partner). Induction is the base case and one step round over the name pairs and register pairs, without simulation candidates, one thread.
+
+| | Model | Search AIG |
+|---|---|---|
+| ANDs | 857,906 | 404,647 |
+| Latches | 6,280 | 6,010 |
+| Zero latches | | 10 (of 2,093 gold x latches) |
+| Fixed point | | 0.16 s |
+| Induction, base and one round | 317 s | 243 s |
+
+The search AIG without any zero latch has the same size: on ibex the gain is the hashing, the folding and the cone, not the zero latches. 2,083 of the 2,093 x latches have a next state that is not 0 even when every x latch is assumed 0. Their x comes from `unique case` constructs without `default`, which give x when no item matches (rule on the semantics page): the condition is a function of the values, so constant propagation cannot show that it never holds.
+
+## Induction and the witness
+
+`induct` runs a houdini loop [@houdini01] over three kinds of item, all in the guarded form `excuse | relation`: the candidate lemmas (register and internal-signal correspondences found by a fixed point [@vaneijk00]), the bad properties of the AIG as `!bad` (the outputs are not properties), and for each latch with a constant reset value the marker `first -> latch == reset value`, which makes a state with `first` set the reset state. A wrong lemma is dropped, never assumed.
+
+- Base case: every item holds in the reset state. `first` excuses the lemmas there, so a lemma that is false only in the reset step survives.
+- Step case: all surviving items hold at frame 0 (free latches); each item must hold at frame 1. One solver call asks for a violation of any surviving item; a model drops every item it violates, so there are at most `n + 1` calls for `n` items. Each round also simulates 64 states around frame 0 of the model (the model's own, the others with random inputs and in half of them a few latches flipped); a state in which every surviving item holds is a counterexample to induction as well, so every item that one of its successors violates is dropped too. The fixed point is the same and the rounds are fewer; `stats.json` counts the drops of the solver models (`drops-sat`) and of the lanes (`drops-lanes`).
+- The run uses the step check per item (`StepCheck::Each`), as the signal correspondence of `scorr` [@mishchenko08]: per round one check per surviving item against the items that survive at the start of the round at frame 0, with a conflict limit per call (`STEP_CONFLICTS` = 1000, or the conflicts of the run's budget). A counterexample drops its item and what its lanes refute; the next round no longer assumes them. A call that runs out of conflicts drops its item: dropping only weakens the set, so the result is still inductive, though not always the largest inductive subset. The loop ends with a round that drops nothing, in which every survivor was checked against the final set. Per round `stats.json` records the live items, calls, counterexamples, calls out of conflicts, drops, conflicts, assumption literals, wall time, the items settled without a call, the sweep calls, merges and wall time (`induct-<stage>-<round>-<field>`), also for a round the budget cut short. `StepCheck::Any` keeps the single call per round, where running out stops the search.
+- When `first` is a reset marker (a latch that starts at 1 with next state 0, as the miter makes it), each round of `StepCheck::Each` runs on a reduced model of its own (`induct/step.rs`), a structurally hashed AIG of the two frames built only for the cones of the items:
+  1. Speculative reduction [@mishchenko08; @vaneijk00]: a surviving item that equates two latches, or a latch and a constant, with no excuse left at frame 0, makes them one frame-0 variable. Frame-0 latches are free, so this is the item's hypothesis itself. `first` is 0 in this model, and an x guard is left when a merged `gx == 0` makes it 0, so a register pair with a zero rail merges too. The other items stay frame-0 hypotheses, asserted in the calls.
+  2. Sweeping, as FRAIG [@mishchenko05] and SAT sweeping [@kuehlmann02], with the engineering of [@mishchenko06c]: 256 random patterns put the nodes in classes; in topological order each node is checked against the first node of its class, with a tenth of the call limit, and merged when equal. Counterexamples are simulated 64 at a time to split the classes. The sweep solver holds only the cones of its calls and is made again after 100 calls once it has 5,000 variables. A merge is an equality of the logic alone.
+  3. An item whose violation at frame 1 is the constant 0 after the sweep needs no call (`settled`). Every other one gets a call on a solver of its own with its cone and the hypotheses that share a model variable with it, transitively.
+
+  The step from the reset state does not depend on the round (the frame-0 state is the reset state, every surviving bad holds there by the base case and every lemma is excused by `first`), so the first round checks it once, from the reset values. The fixed point is that of the plain encoding: a call on fewer hypotheses that is unsatisfiable is unsatisfiable on all, and a model of a call extends to all hypotheses, because the others share no variable with it and all hold together one step after reset, where `first` is 0 (the reset check dropped every item that does not hold there). A test compares both encodings on 400 random designs with a fixed seed. Without a marker the round uses the plain encoding: one solver with the hypotheses as clauses.
+
+  ibex-small, `SC_IBEX_SECS=900`, one thread, on a shared host (load average at start in the table; the times are wall times). Paired loop (2,003 register pairs, 2,003 zero x latches, 1,529 register classes, 6,480 items with the bads and reset markers):
+
+  | | Plain encoding | Reduced model |
+  |---|---|---|
+  | Load average at start | 22 | 46 |
+  | Rounds of the paired loop | 1, cut by the budget | 5, fixed point |
+  | Round 1: calls, out of conflicts | 3,607, 435 | 1,364, 910 |
+  | Round 1: items settled without a call | | 5,110 |
+  | Wall time per call, round 1 | 147 ms | 76 ms (mostly the calls out of conflicts) |
+  | Wall time per call, rounds 2 and 3 | | 21 ms, 14 ms |
+  | Sweep per round (calls, merges, time) | | 62,000 to 106,000, 52,000 to 82,000, 46 to 156 s |
+  | Lemmas of the paired loop | 0 | 2,004 |
+  | Induction phase | 531 s | 517 s |
+  | Peak RSS | 480 MiB | 456 MiB |
+  | Proved bads | 0 | 0 |
+
+  The calls out of conflicts are register-file bits (`rf_reg_q`) and the multiplier state (`imd_val_q`): the sweep does not show the gold and impl write data equal within its limit, so each pair keeps a large miter. The second loop (322,578 items with the simulation candidates) gets 4 s of the budget and stops in its sweep. The sweep of every round is now the larger part of a round; with the full call limit in the sweep it did not end within the budget. What would change the choices: a sweep that proves the write data (then the register file settles without calls), or a sweep shared between rounds.
+- A bad is proved exactly when its property item survives: it is 0 in the reset state and stays 0 for one step from any state where it and all other survivors hold.
+- A used-up budget (`Conflicts` per call, `Time`, `Rounds`) returns no lemma and no proof. A failing reset marker also returns none. `Time` is a watchdog that cancels the internal solver job at the deadline, so it ends the call in progress; wall time can only empty the result.
+
+`witness` copies the model (inputs and latches in the same order, the same gates; the names are `i<k>` and `l<k>`, because certifaiger reads `=<n>` in a name as a mapping) and adds bad outputs in this order: the model's bads, the negated guarded lemmas, and the negated reset markers. certifaiger [@certifaiger-repo] checks that the model's bads are implied and that the witness's bads hold in the reset state and after one step. It requires every bad of the witness to hold, so `witness` refuses a model with a bad that is not proved; the caller restricts the model to the proved bads first. The fixtures in `tests/fixtures/cert/` are two models with witnesses (`two_counters`, and a dual-rail miter with an x-guarded lemma and names that hold `=`) and the output of the pinned `check` on them; a test compares them with what the code writes, and `cargo xtask equiv witness-fixtures` rewrites them.
+
+| Step | Time | Memory |
+|---|---|---|
+| Encoding, base and step | linear in the cones of the items, a constant number of clauses per item and guard | one literal per variable and frame |
+| Base case | `n` solver calls | |
+| Step case | at most `n + 1` rounds; a round is one solver call, `O(n)` assumptions, `O(V)` to copy the model out and the scan of the assumptions for the core | one activation literal per item |
+| Step case, `StepCheck::Each` with a reset marker | per round: the model linear in the cones of the items, the merges `O(n)` per guard level, the sweep `O(C)` per 64 counterexamples and the cones of its calls (solver of at most 5,000 variables plus one cone), each item call its cone and hypotheses | the model and four words per node |
+| Proved bads | `O(n)` | |
+| Witness | linear in the model, a constant number of gates per lemma | the copy |

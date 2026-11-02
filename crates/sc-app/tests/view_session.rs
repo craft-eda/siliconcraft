@@ -155,7 +155,7 @@ impl Sink for Observe {
 }
 
 fn timing() -> ResolvedTimingConfig {
-    ResolvedTimingConfig::parse(br#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap()
+    ResolvedTimingConfig::parse(br#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap()
 }
 
 fn setup() -> (Session, ViewCatalog) {
@@ -446,7 +446,6 @@ fn execute_with_views_preserves_checkpoint_facts_outputs_and_exact_work() {
         run_dir: Some(root.path().join(name)),
         input_run: None,
         sarif: None,
-        terminal: None,
         notes: Vec::new(),
     };
     let plain = sc_app::run::execute(reg.clone(), invoke("plain")).unwrap();

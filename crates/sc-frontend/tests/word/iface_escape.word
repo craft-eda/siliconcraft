@@ -1,0 +1,15 @@
+sc.word 1
+module "iface_escape_leaf" {
+  %0 = input "p\\.v" : i1 loc "iface_escape.sv" 358..362
+  %1 = input "p\\.x\\.y" : i1 loc "iface_escape.sv" 381..387
+  output "p.v" %0 loc "iface_escape.sv" 228..229
+  output "p.x\\.y" %1 loc "iface_escape.sv" 239..243
+}
+module "iface_escape" {
+  %0 = input "a" : i1 loc "iface_escape.sv" 489..490
+  %1 = not %0 : i1 loc "iface_escape.sv" 666..668
+  %2 = xor %3, %1 : i1 loc "iface_escape.sv" 683..693
+  %3, %4 = inst "iface_escape_leaf" "l" (%0, %0) : i1, i1 loc "iface_escape.sv" 593..648
+  output "y" %2 loc "iface_escape.sv" 509..510
+  output "z" %4 loc "iface_escape.sv" 529..530
+}

@@ -10,7 +10,7 @@ The terms are defined in the [glossary](/reference/glossary/). This page shows h
 
 ## Session
 
-A session is an open design with its single writer, its snapshots and its job system. A command runs inside a session. `sc flow run` opens one session for the whole flow, so a design built by one step is there for the next. Any other `sc` command opens its own session with an empty design and ends with it.
+A session is an open design with its single writer, its snapshots and its job system. A command runs inside a session. `sc run` opens one session for the whole flow, so a design built by one step is there for the next. Any other `sc` command opens its own session with an empty design and ends with it.
 
 Reading and writing are separate:
 
@@ -81,19 +81,15 @@ params = { out = "out/p.def", def_version = "5.8" }
 Save it as `out/policy.toml` and run it. It uses `out/hd.sclib` from [Getting started](/guide/getting-started/):
 
 ```sh run exit=1
-target/debug/sc flow run out/policy.toml --run-dir out/run-policy
+target/debug/sc run out/policy.toml --run-dir out/run-policy
 ```
 
 ```text out
-step load
-step load: ok
-step netlist
-step netlist: ok
-step place
-step place: ok
-step write_def
+✓ load
+✓ netlist
+✓ place
+✗ write_def  failed
 error[DEF0212]: bus declarations are not written, the bits are written as `name[bit]` (2 times)
-step write_def: failed
 ```
 
 The same events go to `events.jsonl` in the run directory, and `--sarif <file>` writes them as a SARIF log. A reader also folds repeated notes of one kind into one diagnostic with a count, as in `(2 times)` above.

@@ -1,0 +1,259 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "tristate_strength",
+"kind": "Instance",
+"source_file": "tristate_strength.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "tristate_strength",
+"kind": "InstanceBody",
+"source_file": "tristate_strength.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "en",
+"kind": "Port",
+"source_file": "tristate_strength.sv",
+"source_line": 3,
+"source_column": 24,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 en"
+},
+{
+"name": "en",
+"kind": "Net",
+"source_file": "tristate_strength.sv",
+"source_line": 3,
+"source_column": 24,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "a",
+"kind": "Port",
+"source_file": "tristate_strength.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "11 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "tristate_strength.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "w",
+"kind": "Port",
+"source_file": "tristate_strength.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "13 w"
+},
+{
+"name": "w",
+"kind": "Net",
+"source_file": "tristate_strength.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "tristate_strength.sv",
+"source_line": 7,
+"source_column": 27,
+"addr": 14,
+"assignment": {
+"source_file_start": "tristate_strength.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 27,
+"source_column_end": 42,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "tristate_strength.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 27,
+"source_column_end": 28,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "13 w"
+},
+"right": {
+"source_file_start": "tristate_strength.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 31,
+"source_column_end": 42,
+"kind": "ConditionalOp",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"conditions": [
+{
+"expr": {
+"source_file_start": "tristate_strength.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 31,
+"source_column_end": 33,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 en"
+}
+}
+],
+"left": {
+"source_file_start": "tristate_strength.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 36,
+"source_column_end": 37,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "11 a"
+},
+"right": {
+"source_file_start": "tristate_strength.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 40,
+"source_column_end": 42,
+"kind": "UnbasedUnsizedIntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"value": "4'bzzzz"
+}
+},
+"isNonBlocking": false
+},
+"driveStrength0": "Weak",
+"driveStrength1": "Strong"
+}
+],
+"definition": "15 tristate_strength"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "tristate_strength",
+"kind": "Definition",
+"source_file": "tristate_strength.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 15,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

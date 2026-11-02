@@ -372,6 +372,7 @@ fn async_reset_value_not_const_is_wrd0109() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r1[7:0]",
                 clk,
                 d,
                 en: None,
@@ -406,6 +407,7 @@ fn sync_reset_value_may_be_any_value() {
     ir.add_op(
         m,
         OpSpec::Reg {
+            name: "r2[7:0]",
             clk,
             d,
             en: None,
@@ -432,6 +434,7 @@ fn reset_flag_bits_not_valid_is_wrd0109() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r3[7:0]",
                 clk,
                 d,
                 en: None,
@@ -444,12 +447,15 @@ fn reset_flag_bits_not_valid_is_wrd0109() {
     ok(&ir);
     for (flags, text) in [
         (4, "an asynchronous reset without a reset"),
-        (8, "set a bit above bit 2"),
-        (1 << 31, "set a bit above bit 2"),
+        (16, "set a bit above bit 3"),
+        (1 << 31, "set a bit above bit 3"),
     ] {
         ir.ops_attr.set(reg.raw(), [flags, 0]);
         bad(&ir, "WRD0109", reg, text);
     }
+    // A reset under the enable without an enable.
+    ir.ops_attr.set(reg.raw(), [8, 0]);
+    bad(&ir, "WRD0122", reg, "under the enable without an enable");
 }
 
 #[test]
@@ -528,6 +534,7 @@ fn reg_breaks_cycle() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r4[7:0]",
                 clk,
                 d,
                 en: None,
@@ -549,7 +556,18 @@ fn latch_cycle_allowed() {
     let m = ir.add_module("top").unwrap();
     let en = input(&mut ir, m, "en", 1);
     let d = input(&mut ir, m, "d", 8);
-    let latch = ir.add_op(m, OpSpec::Latch { en, d }, None, None).unwrap();
+    let latch = ir
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "l1[7:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
+        .unwrap();
     let lv = val(&ir, latch);
     let not = nary(&mut ir, m, OpKind::Not, &[lv]);
     ir.set_arg(latch, 1, val(&ir, not)).unwrap();
@@ -564,7 +582,17 @@ fn clock_gate_enable_cuts_cycle() {
     let en = input(&mut ir, m, "en", 1);
     let te = konst(&mut ir, m, 1, 0);
     let cg = ir
-        .add_op(m, OpSpec::ClockGate { clk, en, te }, None, None)
+        .add_op(
+            m,
+            OpSpec::ClockGate {
+                name: "c1",
+                clk,
+                en,
+                te,
+            },
+            None,
+            None,
+        )
         .unwrap();
     let q = val(&ir, cg);
     ir.set_arg(cg, 1, q).unwrap();
@@ -594,6 +622,7 @@ fn callee(ir: &mut WordIr, registered: bool) -> WModuleId {
             .add_op(
                 c,
                 OpSpec::Reg {
+                    name: "r5[7:0]",
                     clk,
                     d: val(ir, na),
                     en: None,
@@ -839,6 +868,7 @@ fn library_instance_in_loop_is_wrd0104() {
         .add_op(
             m,
             OpSpec::Reg {
+                name: "r6",
                 clk,
                 d: g,
                 en: None,
@@ -1240,6 +1270,13 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
             let wa = ir.value_width(a);
             let b = pick(&ir, &pool, j, wa).unwrap();
             let one = pick(&ir, &pool, k, 1).unwrap();
+            let id = ir.op_count();
+            let nm = if wa == 1 {
+                format!("s{id}")
+            } else {
+                format!("s{id}[{}:0]", wa - 1)
+            };
+            let nm_one = format!("s{id}");
             let spec = match kind % 18 {
                 0 => OpSpec::Nary {
                     kind: OpKind::Add,
@@ -1316,6 +1353,7 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
                         cw
                     };
                     OpSpec::Reg {
+                        name: &nm,
                         clk: pick_any(&pool, 0),
                         d: a,
                         en: (x & 4 != 0).then_some(one),
@@ -1330,8 +1368,13 @@ pub(crate) fn build(modules: &[Vec<Step>]) -> WordIr {
                         }),
                     }
                 }
-                11 => OpSpec::Latch { en: one, d: a },
+                11 => OpSpec::Latch {
+                    name: &nm,
+                    en: one,
+                    d: a,
+                },
                 12 => OpSpec::ClockGate {
+                    name: &nm_one,
                     clk: one,
                     en: one,
                     te: pick_any(&pool, 1),
@@ -1484,4 +1527,256 @@ fn value_level_diagnostics_name_the_op() {
         .unwrap();
     assert_eq!(d.payload["op"], op.raw());
     assert_eq!(d.payload["module"], "top");
+}
+
+/// A module with a register `q`, a latch `l` and a clock gate `g`, and its inputs.
+fn named_seqs() -> (WordIr, WModuleId, [OpId; 3]) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let en = input(&mut ir, m, "en", 1);
+    let d = input(&mut ir, m, "d", 8);
+    let reg = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q[7:0]",
+                clk,
+                d,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let latch = ir
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "l[7:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let gate = ir
+        .add_op(
+            m,
+            OpSpec::ClockGate {
+                name: "g",
+                clk,
+                en,
+                te: en,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    (ir, m, [reg, latch, gate])
+}
+
+#[test]
+fn sequential_names_are_wrd0121() {
+    let (ir, _, [reg, latch, gate]) = named_seqs();
+    ok(&ir);
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(reg)[1])), "q[7:0]");
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(latch)[1])), "l[7:0]");
+    assert_eq!(ir.str(crate::StrId::new(ir.op_attr(gate)[1])), "g");
+
+    // A repeated name: a latch called like the register.
+    let (mut ir, m, [reg, ..]) = named_seqs();
+    let en = ValueId::new(ir.op_results(OpId::new(1)).start);
+    let d = ValueId::new(ir.op_results(OpId::new(2)).start);
+    let twin = ir
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "q[7:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    bad(
+        &ir,
+        "WRD0121",
+        twin,
+        &format!("the name \"q[7:0]\" of {twin} names a bit that the name of {reg} names too"),
+    );
+
+    // An empty name.
+    let (mut ir, m, _) = named_seqs();
+    let en = ValueId::new(ir.op_results(OpId::new(1)).start);
+    let d = ValueId::new(ir.op_results(OpId::new(2)).start);
+    let blank = ir
+        .add_op(m, OpSpec::Latch { name: "", en, d }, None, None)
+        .unwrap();
+    bad(&ir, "WRD0121", blank, &format!("{blank} has no name"));
+
+    // A name that does not name the bits of the op: four bits named, eight in the op.
+    let (mut ir, m, [reg, ..]) = named_seqs();
+    let narrow = ir.intern("q[3:0]");
+    ir.ops_attr.set(reg.raw(), [0, narrow]);
+    bad(&ir, "WRD0121", reg, "\"q[3:0]\" of");
+    bad(&ir, "WRD0121", reg, "does not name its 8 bits");
+    let _ = m;
+
+    // A name outside the string pool.
+    let (mut ir, _, [reg, ..]) = named_seqs();
+    ir.ops_attr.set(reg.raw(), [0, 9_999]);
+    bad(&ir, "WRD0121", reg, "is not a string of the pool");
+
+    // The same name in another module is fine; so is the name of a killed op.
+    let (mut ir, _, [reg, ..]) = named_seqs();
+    let other = ir.add_module("other").unwrap();
+    let clk = input(&mut ir, other, "clk", 1);
+    let d = input(&mut ir, other, "d", 8);
+    ir.add_op(
+        other,
+        OpSpec::Reg {
+            name: "q[7:0]",
+            clk,
+            d,
+            en: None,
+            reset: None,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ok(&ir);
+    ir.ops_alive.set(reg.raw(), false);
+    let en = ValueId::new(ir.op_results(OpId::new(1)).start);
+    let d = ValueId::new(ir.op_results(OpId::new(2)).start);
+    let m = ir.op_module(OpId::new(1));
+    ir.add_op(
+        m,
+        OpSpec::Latch {
+            name: "q[7:0]",
+            en,
+            d,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+}
+
+/// Registers, latches and clock gates named `names`, one op each, in one module; the width of
+/// each is the number of bits that its name names.
+fn module_with(names: &[(&str, u32)]) -> (WordIr, Vec<OpId>) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, m, "clk", 1);
+    let mut ops = Vec::new();
+    for (i, (name, width)) in names.iter().enumerate() {
+        let d = input(&mut ir, m, &format!("d{i}"), *width);
+        ops.push(
+            ir.add_op(
+                m,
+                OpSpec::Reg {
+                    name,
+                    clk,
+                    d,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+    }
+    (ir, ops)
+}
+
+#[test]
+fn overlapping_sequential_names_are_wrd0121() {
+    // Bits 5 and 4 are in both.
+    let (ir, ops) = module_with(&[("q[7:4]", 4), ("q[5:2]", 4)]);
+    bad(
+        &ir,
+        "WRD0121",
+        ops[1],
+        &format!("names a bit that the name of {} names too", ops[0]),
+    );
+    // A latch of q[3:0] and a register of q[3].
+    let (mut ir, ops) = module_with(&[("q[7:4]", 4)]);
+    let m = ir.op_module(ops[0]);
+    let en = input(&mut ir, m, "en", 1);
+    let d = input(&mut ir, m, "dl", 4);
+    let latch = ir
+        .add_op(
+            m,
+            OpSpec::Latch {
+                name: "q[3:0]",
+                en,
+                d,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ok(&ir);
+    let clk = input(&mut ir, m, "clk2", 1);
+    let d1 = input(&mut ir, m, "d1", 1);
+    let bit = ir
+        .add_op(
+            m,
+            OpSpec::Reg {
+                name: "q[3]",
+                clk,
+                d: d1,
+                en: None,
+                reset: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    bad(
+        &ir,
+        "WRD0121",
+        bit,
+        &format!("names a bit that the name of {latch} names too"),
+    );
+    // Two scalars of one name, and two pieces of one name that meet.
+    let (ir, ops) = module_with(&[("q", 1), ("q", 1)]);
+    bad(&ir, "WRD0121", ops[1], "names a bit that the name of");
+    let (ir, ops) = module_with(&[("m[1][7:0],m[0][7:0]", 16), ("m[1][0]", 1)]);
+    bad(&ir, "WRD0121", ops[1], "names a bit that the name of");
+    // Disjoint names and the rows of a matrix are fine.
+    let (ir, _) = module_with(&[
+        ("q[7:4]", 4),
+        ("q[3:0]", 4),
+        ("m[3:2][7:0]", 16),
+        ("m[1:0][7:0]", 16),
+        ("m[3][7:0]", 8),
+        ("mem[3][7:4]", 4),
+        ("mem[3][3:0]", 4),
+        ("a\\[3\\]", 1),
+        ("a[3]", 1),
+        ("x\\,y[1:0]", 2),
+        ("x", 1),
+    ]);
+    // `m[3:2]` and `m[3]` do overlap: the module above is not fine, so only look at the rest.
+    let r = run(&ir, &table(0));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert!(r.diags[0].message.contains("m[3][7:0]"), "{:?}", r.diags);
+}
+
+#[test]
+fn escaped_characters_in_sequential_names_verify() {
+    let (ir, _) = module_with(&[
+        ("a\\,b[1:0]", 2),
+        ("foo\\[3\\]", 1),
+        ("g[1].a\\.b[3:0]", 4),
+        ("c,d", 2),
+    ]);
+    ok(&ir);
 }

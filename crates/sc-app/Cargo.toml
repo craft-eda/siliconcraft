@@ -12,15 +12,18 @@ workspace = true
 name = "sc-app-fake-slang"
 path = "../sc-frontend/src/bin/sc_fake_slang.rs"
 
+[[bin]]
+name = "sc-app-fake-abc"
+path = "../sc-synth/src/bin/sc_fake_abc.rs"
+
 [features]
 default = ["parquet"]
 # The `metrics.parquet` sink. Engine development can build without it.
 parquet = ["dep:parquet"]
 # Tracy profiling of the step spans. Off by default: it builds the Tracy C++ client.
-tracy = ["dep:tracing-subscriber", "dep:tracing-tracy"]
+tracy = ["dep:tracing-tracy"]
 
 [dependencies]
-ariadne = "0.6.0"
 blake3 = "1.8.7"
 getrandom = "=0.4.3"
 parquet = { version = "60.0.0", default-features = false, optional = true }
@@ -28,10 +31,13 @@ rayon = "1.12.0"
 rstar = "=0.13.0"
 
 sc-api = { path = "../sc-api" }
+sc-aiger = { path = "../sc-aiger" }
 sc-bit = { path = "../sc-bit" }
+sc-check = { path = "../sc-check" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-view = { path = "../sc-view" }
+sc-equiv = { path = "../sc-equiv" }
 sc-floorplan = { path = "../sc-floorplan" }
 sc-place = { path = "../sc-place" }
 sc-frontend = { path = "../sc-frontend" }
@@ -39,6 +45,8 @@ sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-sat = { path = "../sc-sat" }
+sc-synth = { path = "../sc-synth" }
+sc-steiner = { path = "../sc-steiner" }
 sc-timing = { path = "../sc-timing" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
@@ -50,9 +58,12 @@ toml = "1.1.7"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
   "registry",
-], optional = true }
+  "env-filter",
+  "fmt",
+] }
 tracing-tracy = { version = "0.12.0", default-features = false, features = [
   "enable",
+  "ondemand",
 ], optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -67,5 +78,6 @@ libc = "=0.2.191"
 [dev-dependencies]
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-api = { path = "../sc-api", features = ["testing"] }
+sc-equiv = { path = "../sc-equiv", features = ["testing"] }
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
 sc-io = { path = "../sc-io", features = ["testing"] }

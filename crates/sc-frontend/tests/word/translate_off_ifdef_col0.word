@@ -1,0 +1,5 @@
+sc.word 1
+module "translate_off_ifdef_col0" {
+  %0 = input "a" : i1 loc "translate_off_ifdef_col0.sv" 247..248
+  output "y" %0 loc "translate_off_ifdef_col0.sv" 267..268
+}

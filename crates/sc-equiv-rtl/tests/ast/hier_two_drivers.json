@@ -1,0 +1,275 @@
+{
+  "design": {
+    "name": "$root",
+    "kind": "Root",
+    "addr": 1,
+    "members": [
+      {
+        "name": "",
+        "kind": "CompilationUnit",
+        "addr": 2
+      },
+      {
+        "name": "hier_two_drivers",
+        "kind": "Instance",
+        "source_file": "hier_two_drivers.sv",
+        "source_line": 2,
+        "source_column": 8,
+        "addr": 3,
+        "body": {
+          "name": "hier_two_drivers",
+          "kind": "InstanceBody",
+          "source_file": "hier_two_drivers.sv",
+          "source_line": 2,
+          "source_column": 8,
+          "addr": 4,
+          "members": [
+            {
+              "name": "a",
+              "kind": "Port",
+              "source_file": "hier_two_drivers.sv",
+              "source_line": 2,
+              "source_column": 38,
+              "addr": 5,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "direction": "In",
+              "internalSymbol": "7 a"
+            },
+            {
+              "name": "a",
+              "kind": "Net",
+              "source_file": "hier_two_drivers.sv",
+              "source_line": 2,
+              "source_column": 38,
+              "addr": 7,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "netType": {
+                "name": "wire",
+                "kind": "NetType",
+                "addr": 8,
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 6,
+                  "isSigned": false
+                }
+              }
+            },
+            {
+              "name": "b",
+              "kind": "Port",
+              "source_file": "hier_two_drivers.sv",
+              "source_line": 2,
+              "source_column": 53,
+              "addr": 9,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "direction": "In",
+              "internalSymbol": "10 b"
+            },
+            {
+              "name": "b",
+              "kind": "Net",
+              "source_file": "hier_two_drivers.sv",
+              "source_line": 2,
+              "source_column": 53,
+              "addr": 10,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "netType": {
+                "name": "wire",
+                "kind": "NetType",
+                "addr": 8,
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 6,
+                  "isSigned": false
+                }
+              }
+            },
+            {
+              "name": "y",
+              "kind": "Port",
+              "source_file": "hier_two_drivers.sv",
+              "source_line": 2,
+              "source_column": 69,
+              "addr": 11,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "direction": "Out",
+              "internalSymbol": "12 y"
+            },
+            {
+              "name": "y",
+              "kind": "Variable",
+              "source_file": "hier_two_drivers.sv",
+              "source_line": 2,
+              "source_column": 69,
+              "addr": 12,
+              "type": {
+                "name": "logic",
+                "kind": "ScalarType",
+                "addr": 6,
+                "isSigned": false
+              },
+              "lifetime": "Static"
+            },
+            {
+              "name": "",
+              "kind": "ContinuousAssign",
+              "source_file": "hier_two_drivers.sv",
+              "source_line": 3,
+              "source_column": 10,
+              "addr": 13,
+              "assignment": {
+                "source_file_start": "hier_two_drivers.sv",
+                "source_file_end": "hier_two_drivers.sv",
+                "source_line_start": 3,
+                "source_line_end": 3,
+                "source_column_start": 10,
+                "source_column_end": 15,
+                "kind": "Assignment",
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 6,
+                  "isSigned": false
+                },
+                "left": {
+                  "source_file_start": "hier_two_drivers.sv",
+                  "source_file_end": "hier_two_drivers.sv",
+                  "source_line_start": 3,
+                  "source_line_end": 3,
+                  "source_column_start": 10,
+                  "source_column_end": 11,
+                  "kind": "NamedValue",
+                  "type": {
+                    "name": "logic",
+                    "kind": "ScalarType",
+                    "addr": 6,
+                    "isSigned": false
+                  },
+                  "symbol": "12 y"
+                },
+                "right": {
+                  "source_file_start": "hier_two_drivers.sv",
+                  "source_file_end": "hier_two_drivers.sv",
+                  "source_line_start": 3,
+                  "source_line_end": 3,
+                  "source_column_start": 14,
+                  "source_column_end": 15,
+                  "kind": "NamedValue",
+                  "type": {
+                    "name": "logic",
+                    "kind": "ScalarType",
+                    "addr": 6,
+                    "isSigned": false
+                  },
+                  "symbol": "7 a"
+                },
+                "isNonBlocking": false
+              }
+            },
+            {
+              "name": "",
+              "kind": "ContinuousAssign",
+              "source_file": "hier_two_drivers.sv",
+              "source_line": 4,
+              "source_column": 10,
+              "addr": 14,
+              "assignment": {
+                "source_file_start": "hier_two_drivers.sv",
+                "source_file_end": "hier_two_drivers.sv",
+                "source_line_start": 4,
+                "source_line_end": 4,
+                "source_column_start": 10,
+                "source_column_end": 15,
+                "kind": "Assignment",
+                "type": {
+                  "name": "logic",
+                  "kind": "ScalarType",
+                  "addr": 6,
+                  "isSigned": false
+                },
+                "left": {
+                  "source_file_start": "hier_two_drivers.sv",
+                  "source_file_end": "hier_two_drivers.sv",
+                  "source_line_start": 4,
+                  "source_line_end": 4,
+                  "source_column_start": 10,
+                  "source_column_end": 11,
+                  "kind": "NamedValue",
+                  "type": {
+                    "name": "logic",
+                    "kind": "ScalarType",
+                    "addr": 6,
+                    "isSigned": false
+                  },
+                  "symbol": "12 y"
+                },
+                "right": {
+                  "source_file_start": "hier_two_drivers.sv",
+                  "source_file_end": "hier_two_drivers.sv",
+                  "source_line_start": 4,
+                  "source_line_end": 4,
+                  "source_column_start": 14,
+                  "source_column_end": 15,
+                  "kind": "NamedValue",
+                  "type": {
+                    "name": "logic",
+                    "kind": "ScalarType",
+                    "addr": 6,
+                    "isSigned": false
+                  },
+                  "symbol": "10 b"
+                },
+                "isNonBlocking": false
+              }
+            }
+          ],
+          "definition": "15 hier_two_drivers"
+        },
+        "connections": [
+        ]
+      }
+    ]
+  },
+  "definitions": [
+    {
+      "name": "hier_two_drivers",
+      "kind": "Definition",
+      "source_file": "hier_two_drivers.sv",
+      "source_line": 2,
+      "source_column": 8,
+      "addr": 15,
+      "defaultNetType": "8 wire",
+      "definitionKind": "Module",
+      "defaultLifetime": "Static",
+      "unconnectedDrive": "None",
+      "cellDefine": false
+    }
+  ]
+}

@@ -1,0 +1,229 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2,
+"members": [
+{
+"name": "s_t",
+"kind": "TypeAlias",
+"source_file": "init_struct_port.sv",
+"source_line": 5,
+"source_column": 3,
+"addr": 3,
+"target": {
+"name": "",
+"kind": "UnpackedStructType",
+"source_file": "init_struct_port.sv",
+"source_line": 2,
+"source_column": 9,
+"addr": 4,
+"members": [
+{
+"name": "f",
+"kind": "Field",
+"source_file": "init_struct_port.sv",
+"source_line": 3,
+"source_column": 15,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"lifetime": "Automatic",
+"bitOffset": 0,
+"fieldIndex": 0
+},
+{
+"name": "g",
+"kind": "Field",
+"source_file": "init_struct_port.sv",
+"source_line": 4,
+"source_column": 15,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Automatic",
+"bitOffset": 4,
+"fieldIndex": 1
+}
+]
+}
+}
+]
+},
+{
+"name": "init_struct_port",
+"kind": "Instance",
+"source_file": "init_struct_port.sv",
+"source_line": 6,
+"source_column": 8,
+"addr": 9,
+"body": {
+"name": "init_struct_port",
+"kind": "InstanceBody",
+"source_file": "init_struct_port.sv",
+"source_line": 6,
+"source_column": 8,
+"addr": 10,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "init_struct_port.sv",
+"source_line": 6,
+"source_column": 36,
+"addr": 11,
+"type": "3 s_t",
+"direction": "In",
+"internalSymbol": "12 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "init_struct_port.sv",
+"source_line": 6,
+"source_column": 36,
+"addr": 12,
+"type": "3 s_t",
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 13,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "init_struct_port.sv",
+"source_line": 6,
+"source_column": 58,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "15 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "init_struct_port.sv",
+"source_line": 6,
+"source_column": 58,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "init_struct_port.sv",
+"source_line": 7,
+"source_column": 10,
+"addr": 16,
+"assignment": {
+"source_file_start": "init_struct_port.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "init_struct_port.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "15 y"
+},
+"right": {
+"source_file_start": "init_struct_port.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 14,
+"source_column_end": 17,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"member": "5 f",
+"value": {
+"source_file_start": "init_struct_port.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": "3 s_t",
+"symbol": "12 a"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "17 init_struct_port"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "init_struct_port",
+"kind": "Definition",
+"source_file": "init_struct_port.sv",
+"source_line": 6,
+"source_column": 8,
+"addr": 17,
+"defaultNetType": "13 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

@@ -1,0 +1,23 @@
+sc.word 1
+module "sel_nested_hand_read" {
+  %0 = input "m" : i4 loc "sel_nested_hand_read.sv" 331..332
+  %1 = input "k" : i1 loc "sel_nested_hand_read.sv" 362..363
+  %2 = input "s" : i1 loc "sel_nested_hand_read.sv" 393..394
+  %3 = zext %1 : i3 loc "sel_nested_hand_read.sv" 442..446
+  %4 = const 0x1 : i3 loc "sel_nested_hand_read.sv" 442..446
+  %5 = icmp sle %3, %4 : i1 loc "sel_nested_hand_read.sv" 442..446
+  %6 = zext %1 : i6 loc "sel_nested_hand_read.sv" 442..446
+  %7 = slice %0, 0 : i2 loc "sel_nested_hand_read.sv" 442..446
+  %8 = slice %0, 2 : i2 loc "sel_nested_hand_read.sv" 442..446
+  %9 = slice %6, 0 : i1 loc "sel_nested_hand_read.sv" 442..446
+  %10 = mux %9, %8, %7 : i2 loc "sel_nested_hand_read.sv" 442..446
+  %11 = dontcare : i2 loc "sel_nested_hand_read.sv" 442..446
+  %12 = mux %5, %10, %11 : i2 loc "sel_nested_hand_read.sv" 442..446
+  %13 = dontcare : i1 loc "sel_nested_hand_read.sv" 442..452
+  %14 = dontcare : i1 loc "sel_nested_hand_read.sv" 442..452
+  %15 = concat %13, %12, %14 : i4 loc "sel_nested_hand_read.sv" 442..452
+  %16 = slice %15, 1 : i2 loc "sel_nested_hand_read.sv" 442..452
+  %17 = slice %15, 2 : i2 loc "sel_nested_hand_read.sv" 442..452
+  %18 = mux %2, %17, %16 : i2 loc "sel_nested_hand_read.sv" 442..452
+  output "y" %18 loc "sel_nested_hand_read.sv" 424..425
+}

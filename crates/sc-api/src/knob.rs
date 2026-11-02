@@ -23,6 +23,8 @@ pub enum KnobValue {
     Str(String),
     /// A table from any key to one of the allowed values.
     Map(BTreeMap<String, String>),
+    /// A list of strings, in the order given.
+    List(Vec<String>),
 }
 
 impl From<i64> for KnobValue {
@@ -67,6 +69,9 @@ pub enum KnobType {
         /// The allowed table values.
         values: Vec<String>,
     },
+    /// A list of strings. The order is kept. What a string means is checked by the command
+    /// that reads the knob.
+    List,
 }
 
 impl KnobType {
@@ -191,7 +196,9 @@ impl KnobDef {
     /// choices if `v` does not fit.
     pub fn check(&self, v: &KnobValue) -> Result<KnobValue, Diagnostic> {
         let ok = match (&self.ty, v) {
-            (KnobType::Bool, KnobValue::Bool(_)) => Some(v.clone()),
+            (KnobType::Bool, KnobValue::Bool(_)) | (KnobType::List, KnobValue::List(_)) => {
+                Some(v.clone())
+            }
             (KnobType::Int { min, max }, KnobValue::Int(i)) if (min..=max).contains(&i) => {
                 Some(v.clone())
             }
@@ -248,6 +255,7 @@ impl KnobDef {
             KnobType::Map { values } => {
                 format!("a table whose values are in [{}]", values.join(", "))
             }
+            KnobType::List => "a list of strings".into(),
         }
     }
 }
@@ -259,6 +267,7 @@ fn describe(v: &KnobValue) -> String {
         KnobValue::Float(f) => format!("number {f}"),
         KnobValue::Str(s) => format!("string \"{s}\""),
         KnobValue::Map(m) => format!("a table with {} entries", m.len()),
+        KnobValue::List(l) => format!("a list with {} entries", l.len()),
     }
 }
 
@@ -479,6 +488,43 @@ mod tests {
     }
 
     #[test]
+    fn list_check() {
+        let d = def(KnobType::List, KnobValue::List(Vec::new()));
+        let ok = KnobValue::List(vec!["b*".to_owned(), "a?".to_owned()]);
+        assert_eq!(d.check(&ok).unwrap(), ok, "order is kept");
+        assert!(d.check(&KnobValue::List(Vec::new())).is_ok());
+        let e = d.check(&KnobValue::Str("a*".into())).unwrap_err();
+        assert_eq!(e.code(), crate::diag::API0004);
+        assert!(e.message.contains("a list of strings"), "{}", e.message);
+        assert!(e.message.contains("test.knob"), "{}", e.message);
+        // A table is not a list, and a list is not a table.
+        assert_eq!(
+            code(d.check(&KnobValue::Map(BTreeMap::new()))),
+            crate::diag::API0004
+        );
+        let m = def(
+            KnobType::Map {
+                values: vec!["x".into()],
+            },
+            KnobValue::Map(BTreeMap::new()),
+        );
+        assert_eq!(code(m.check(&ok)), crate::diag::API0004);
+        let e = d.check(&KnobValue::Int(1)).unwrap_err();
+        assert!(e.message.contains("integer 1"), "{}", e.message);
+        let e = d.check(&KnobValue::Str("a".into())).unwrap_err();
+        assert!(e.message.contains("string"), "{}", e.message);
+    }
+
+    #[test]
+    fn list_describes_its_length() {
+        let d = def(KnobType::Bool, KnobValue::Bool(false));
+        let e = d
+            .check(&KnobValue::List(vec!["a".into(), "b".into()]))
+            .unwrap_err();
+        assert!(e.message.contains("a list with 2 entries"), "{}", e.message);
+    }
+
+    #[test]
     fn bool_rejects_int() {
         let d = def(KnobType::Bool, KnobValue::Bool(false));
         assert!(d.check(&KnobValue::Bool(true)).is_ok());
@@ -516,6 +562,8 @@ mod tests {
             KnobValue::Float(0.25),
             KnobValue::Str("fast".into()),
             KnobValue::Map([("DB0001".to_owned(), "deny".to_owned())].into()),
+            KnobValue::List(vec!["a*".to_owned(), "b?".to_owned()]),
+            KnobValue::List(Vec::new()),
         ];
         for v in vals {
             let t = T { v };

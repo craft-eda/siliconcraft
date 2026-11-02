@@ -71,20 +71,24 @@ fn to_b(inner: &mut batsat::Solver<Hooks>, l: Lit) -> BLit {
     BLit::new(v, !l.is_neg())
 }
 
+fn engine() -> batsat::Solver<Hooks> {
+    let hooks = Hooks {
+        job: Job::default(),
+        limit: u64::MAX,
+        job_limit: u64::MAX,
+        learnt: 0,
+        #[cfg(test)]
+        cancel_after: None,
+    };
+    batsat::Solver::new(SolverOpts::default(), hooks)
+}
+
 impl BatSolver {
     /// A solver without clauses.
     #[must_use]
     pub fn new() -> Self {
-        let hooks = Hooks {
-            job: Job::default(),
-            limit: u64::MAX,
-            job_limit: u64::MAX,
-            learnt: 0,
-            #[cfg(test)]
-            cancel_after: None,
-        };
         Self {
-            inner: batsat::Solver::new(SolverOpts::default(), hooks),
+            inner: engine(),
             stats: SatStats::default(),
         }
     }
@@ -157,6 +161,10 @@ impl SatSolver for BatSolver {
         }
     }
 
+    fn reset(&mut self) {
+        self.inner = engine();
+    }
+
     fn stats(&self) -> SatStats {
         self.stats
     }
@@ -171,6 +179,29 @@ mod tests {
         let mut s = BatSolver::new();
         pigeonhole(9).load(&mut s);
         s
+    }
+
+    #[test]
+    fn reset_drops_the_clauses_and_keeps_the_counts() {
+        let mut s = BatSolver::new();
+        let x = Lit::pos(s.new_var());
+        s.add_clause(&[x]);
+        s.add_clause(&[!x]);
+        let job = Job::default();
+        assert_eq!(
+            s.solve(&[], Budget::UNLIMITED, &job).unwrap(),
+            SatResult::Unsat(vec![])
+        );
+        s.reset();
+        assert_eq!(s.num_vars(), 0);
+        let y = Lit::pos(s.new_var());
+        assert_eq!(y.var().0, 0);
+        s.add_clause(&[!y]);
+        let SatResult::Sat(model) = s.solve(&[], Budget::UNLIMITED, &job).unwrap() else {
+            panic!("satisfiable after the reset");
+        };
+        assert!(!model.lit_value(y));
+        assert_eq!(s.stats().calls, 2);
     }
 
     #[test]

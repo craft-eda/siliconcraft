@@ -376,8 +376,11 @@ fn library_master_identity_is_not_a_module_identity() {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: vec![],
             has_liberty: false,
             liberty_footprint: None,
+            estimated: false,
+            buses: vec![],
             pins: vec![],
             obstructions: vec![],
             seq: None,
@@ -386,6 +389,11 @@ fn library_master_identity_is_not_a_module_identity() {
             footprint: FootprintId::new(0),
         }],
         families: vec![],
+        route: sc_db::library::route::RouteRules {
+            vias: vec![],
+            via_rules: vec![],
+            layers: vec![],
+        },
         footprints: vec![Footprint {
             members: vec![LibCellId::new(0)],
         }],

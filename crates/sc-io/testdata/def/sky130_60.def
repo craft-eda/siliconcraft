@@ -1,0 +1,61 @@
+VERSION 6.0 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top60 ;
+UNITS DISTANCE MICRONS 1000 ;
+PROPERTYDEFINITIONS
+  COMPONENT comp_kind STRING ;
+  COMPONENTPIN pin_note STRING ;
+  PIN pin_side STRING ;
+  PINSHAPE shape_kind STRING ;
+  BLOCKAGE blk_kind STRING ;
+  ROUTE route_kind STRING ;
+  SPECIALROUTE sroute_kind STRING ;
+  SCANCHAIN chain_kind STRING ;
+  VIA via_kind STRING ;
+  TRACK track_kind STRING ;
+END PROPERTYDEFINITIONS
+DIEAREA ( 0 0 ) ( 9200 5440 ) ;
+ROW row0 unithd 0 0 N DO 20 BY 1 STEP 460 0 ;
+ROW row1 unithd 0 2720 FS DO 20 BY 1 STEP 460 0 ;
+TRACKS X 230 DO 20 STEP 460 PROPERTY track_kind "signal" WIDTH 140 LAYER met2 ;
+TRACKS Y 170 DO 16 STEP 340 LAYER met1 ;
+VIAS 1 ;
+ - via1_gen + PROPERTY via_kind "gen" + RECT met1 ( -100 -100 ) ( 100 100 ) + RECT via ( -75 -75 ) ( 75 75 ) + RECT met2 ( -100 -100 ) ( 100 100 ) ;
+END VIAS
+COMPONENTS 3 ;
+ - tap0 sky130_fd_sc_hd__tapvpwrvgnd_1 + FIXED ( 0 0 ) N + PHYSICAL ;
+ - i0 sky130_fd_sc_hd__inv_1 + PLACED ( 460 0 ) N + PINPROPERTY A pin_note "input" ;
+ - i1 sky130_fd_sc_hd__inv_1 + PLACED ( 460 2720 ) FS + PROPERTY comp_kind "second" ;
+END COMPONENTS
+PINS 2 ;
+ - a + NET a + DIRECTION INPUT + PROPERTY pin_side "bottom" + USE SIGNAL
+   + PORT + LAYER met2 PROPERTY shape_kind "access" ( 160 0 ) ( 300 140 ) + FIXED ;
+ - y + NET y + DIRECTION OUTPUT + USE SIGNAL + LAYER met2 ( 1080 0 ) ( 1220 140 ) + PLACED ;
+END PINS
+BLOCKAGES 2 ;
+ - LAYER met1 + ONLYPGNET + NAME b0 + PROPERTY blk_kind "pg" RECT ( 6000 0 ) ( 7000 1000 ) ;
+ - PLACEMENT + NAME b1 + PROPERTY blk_kind "half" + PARTIAL 50 RECT ( 8000 0 ) ( 9200 2720 ) ;
+END BLOCKAGES
+REGIONS 1 ;
+ - r0 ( 0 2720 ) ( 4600 5440 ) + TYPE FENCE ;
+END REGIONS
+FILLS 2 ;
+ - LAYER met1 + PROPERTY sroute_kind "fill" RECT ( 8000 4000 ) ( 8200 4200 ) ;
+ - VIA via1_gen + PROPERTY sroute_kind "fill via" N ( 8500 4500 ) ;
+END FILLS
+SPECIALNETS 1 ;
+ - VPWR ( * VPWR ) + ROUTED + PROPERTY sroute_kind "rail" + SHAPE FOLLOWPIN + RECT met1 ( 0 2650 ) ( 9200 2790 ) + USE POWER ;
+END SPECIALNETS
+NETS 3 ;
+ - a ( PIN a ) ( i0 A ) + ROUTED met2 PROPERTY route_kind "trunk" ( 230 70 ) WIDTH 200 ( 230 500 ) ;
+ - n1 ( i0 Y ) ( i1 A ) + ROUTED met1 SHIELD ( 690 500 ) ( 690 3000 ) ;
+ - y ( i1 Y ) ( PIN y ) ;
+END NETS
+SCANCHAINS 1 ;
+ - chain0 + PROPERTY chain_kind "only" + START PIN a + ORDERED + NAME o1 + PROPERTY chain_kind "first" i0 ( IN A ) ( OUT Y ) + STOP PIN y ;
+END SCANCHAINS
+GROUPS 1 ;
+ - g0 + POWERDOMAIN + COMPONENTS i1 + REGION r0 ;
+END GROUPS
+END DESIGN

@@ -1,0 +1,39 @@
+sc.word 1
+module "leaf" {
+  %0 = input "d" : i8 loc "type_param_widths.sv" 302..303
+  output "q" %0 loc "type_param_widths.sv" 318..319
+}
+module "mid" {
+  %0 = input "d" : i8 loc "type_param_widths.sv" 410..411
+  %1 = inst "leaf" "u" (%0) : i8 loc "type_param_widths.sv" 447..463
+  output "q" %1 loc "type_param_widths.sv" 426..427
+}
+module "leaf__1" {
+  %0 = input "d" : i4 loc "type_param_widths.sv" 302..303
+  output "q" %0 loc "type_param_widths.sv" 318..319
+}
+module "mid__1" {
+  %0 = input "d" : i4 loc "type_param_widths.sv" 410..411
+  %1 = inst "leaf__1" "u" (%0) : i4 loc "type_param_widths.sv" 447..463
+  output "q" %1 loc "type_param_widths.sv" 426..427
+}
+module "leaf__2" {
+  %0 = input "d" : i16 loc "type_param_widths.sv" 302..303
+  output "q" %0 loc "type_param_widths.sv" 318..319
+}
+module "mid__2" {
+  %0 = input "d" : i16 loc "type_param_widths.sv" 410..411
+  %1 = inst "leaf__2" "u" (%0) : i16 loc "type_param_widths.sv" 447..463
+  output "q" %1 loc "type_param_widths.sv" 426..427
+}
+module "type_param_widths" {
+  %0 = input "a8" : i8 loc "type_param_widths.sv" 527..529
+  %1 = input "a4" : i4 loc "type_param_widths.sv" 583..585
+  %2 = input "a16" : i16 loc "type_param_widths.sv" 639..642
+  %3 = inst "mid" "m8" (%0) : i8 loc "type_param_widths.sv" 754..773
+  %4 = inst "mid__1" "m4" (%1) : i4 loc "type_param_widths.sv" 794..813
+  %5 = inst "mid__2" "m16" (%2) : i16 loc "type_param_widths.sv" 841..863
+  output "y8" %3 loc "type_param_widths.sv" 555..557
+  output "y4" %4 loc "type_param_widths.sv" 611..613
+  output "y16" %5 loc "type_param_widths.sv" 668..671
+}

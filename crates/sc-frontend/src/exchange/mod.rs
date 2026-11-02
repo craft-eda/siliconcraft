@@ -8,9 +8,9 @@
 //! - [`model`]: the types and their field order.
 //! - [`read`](mod@read): parse, canonical check and [`check`](mod@check).
 //! - [`check`](mod@check): index, width and reachability rules.
-//! - [`bundle`]: the request.
+//! - [`mod@bundle`]: the request.
 
-pub mod bundle;
+pub use sc_slang::bundle;
 pub mod check;
 pub mod model;
 pub mod read;
@@ -79,10 +79,26 @@ pub mod build {
         /// # Panics
         /// Panics when there are more than `u32::MAX` types.
         pub fn bits(&mut self, width: u32, signed: bool, four_state: bool) -> u32 {
+            self.bits_declared(width, signed, four_state, &[])
+        }
+
+        /// As [`ExBuilder::bits`], with the declared packed dimensions, outermost first, each
+        /// as the left and the right bound.
+        ///
+        /// # Panics
+        /// Panics when there are more than `u32::MAX` types.
+        pub fn bits_declared(
+            &mut self,
+            width: u32,
+            signed: bool,
+            four_state: bool,
+            packed: &[[i32; 2]],
+        ) -> u32 {
             let t = Type::Bits {
                 width,
                 signed,
                 four_state,
+                packed: packed.to_vec(),
             };
             let i = self
                 .ex

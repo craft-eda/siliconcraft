@@ -1,0 +1,950 @@
+//! The lowering of `add`, `sub`, `neg`, `icmp` and the shifts: exhaustive against the reference
+//! evaluator at small widths, against a ripple-carry reference by SAT sweeping at wide widths,
+//! the depth of the Brent-Kung adder and the out-of-range rule of the shifts.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::expect_used,
+    clippy::similar_names,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "tests; a, b, x are operands, shl, shru and shrs are the ops, and widths are small"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_bit::{BModuleId, BitIr, Lit, NodeKind, name_key};
+use sc_check::{CheckOpts, Patterns, Values, check_comb, comb_cut, pair, simulate};
+use sc_core::id::DpRegionId;
+use sc_db::{Db, DpRegionTable, LibSet, LoadedLib};
+use sc_kernel::Job;
+use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_sat::{BatSolver, Budget};
+use sc_synth::lower::check::self_check;
+use sc_synth::{DontUse, LowerOpts, Lowered, MatchLib, lower};
+use sc_word::{
+    Bits, Evaluator, OpId, OpKind, OpSpec, Pred, ValueId, VerifyOptions, WModuleId, WordIr, verify,
+};
+
+// ---- the library ------------------------------------------------------------------------------
+
+fn file(path: &std::path::Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn sky130() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let built = build(&inputs, "test").unwrap();
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(built.library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+fn match_lib() -> &'static MatchLib {
+    static M: OnceLock<MatchLib> = OnceLock::new();
+    M.get_or_init(|| MatchLib::new(sky130(), &DontUse::none()).unwrap())
+}
+
+// ---- building Word IR -------------------------------------------------------------------------
+
+fn value(ir: &WordIr, op: OpId) -> ValueId {
+    ValueId::new(ir.op_results(op).start)
+}
+
+fn input(ir: &mut WordIr, m: WModuleId, name: &str, width: u32) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Input { name, width }, None, None)
+        .unwrap();
+    value(ir, op)
+}
+
+fn output(ir: &mut WordIr, m: WModuleId, name: &str, v: ValueId) {
+    ir.add_op(m, OpSpec::Output { name, value: v }, None, None)
+        .unwrap();
+}
+
+fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Nary { kind, args }, None, None)
+        .unwrap();
+    value(ir, op)
+}
+
+fn icmp(ir: &mut WordIr, m: WModuleId, pred: Pred, a: ValueId, b: ValueId) -> ValueId {
+    let op = ir
+        .add_op(m, OpSpec::Icmp { pred, a, b }, None, None)
+        .unwrap();
+    value(ir, op)
+}
+
+fn konst(ir: &mut WordIr, m: WModuleId, width: u32, v: u64) -> ValueId {
+    let bits = Bits::from_u64(width, v).unwrap();
+    let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
+    value(ir, op)
+}
+
+const PREDS: [(&str, Pred); 10] = [
+    ("eq", Pred::Eq),
+    ("ne", Pred::Ne),
+    ("ult", Pred::Ult),
+    ("ule", Pred::Ule),
+    ("ugt", Pred::Ugt),
+    ("uge", Pred::Uge),
+    ("slt", Pred::Slt),
+    ("sle", Pred::Sle),
+    ("sgt", Pred::Sgt),
+    ("sge", Pred::Sge),
+];
+
+/// Which ops `alu` has.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Group {
+    /// `add`, `sub`, `neg` (of `a`) and the ten compares.
+    Arith,
+    /// `shl`, `shru` and `shrs`.
+    Shift,
+    /// Both.
+    All,
+}
+
+/// One module `top` with the inputs `a` and `b` of `width` bits and an output for each op of
+/// the group. Returns the module, `a`, `b` and the outputs by name.
+fn alu(width: u32, group: Group) -> (WordIr, ValueId, ValueId, Vec<(String, ValueId)>) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", width);
+    let b = input(&mut ir, m, "b", width);
+    let mut outs = Vec::new();
+    if group != Group::Shift {
+        for (name, kind) in [("add", OpKind::Add), ("sub", OpKind::Sub)] {
+            outs.push((name.to_owned(), nary(&mut ir, m, kind, &[a, b])));
+        }
+        outs.push(("neg".to_owned(), nary(&mut ir, m, OpKind::Neg, &[a])));
+        for (name, pred) in PREDS {
+            outs.push((name.to_owned(), icmp(&mut ir, m, pred, a, b)));
+        }
+    }
+    if group != Group::Arith {
+        for (name, kind) in [
+            ("shl", OpKind::Shl),
+            ("shru", OpKind::ShrU),
+            ("shrs", OpKind::ShrS),
+        ] {
+            outs.push((name.to_owned(), nary(&mut ir, m, kind, &[a, b])));
+        }
+    }
+    for (name, v) in &outs {
+        output(&mut ir, m, name, *v);
+    }
+    (ir, a, b, outs)
+}
+
+fn regions(n: u32) -> DpRegionTable {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    for i in 0..n {
+        t.add_dp_region(&format!("r{i}"));
+    }
+    let _ = t.commit("regions");
+    db.snapshot().design.dp_regions.clone()
+}
+
+fn errors(diags: &[Diagnostic]) -> Vec<&Diagnostic> {
+    diags
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect()
+}
+
+/// Lowers `ir` and verifies both IRs, without the self-check: the tests that use it assert the
+/// values themselves.
+fn lowered_plain(ir: &WordIr) -> Lowered {
+    let table = regions(4);
+    let report = verify(ir, &table, &VerifyOptions::structural(1000));
+    assert!(errors(&report.diags).is_empty(), "{:#?}", report.diags);
+    let l = lower(ir, sky130(), match_lib(), &LowerOpts::default())
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let report = sc_bit::verify(&l.bit, &table);
+    assert!(report.diags.is_empty(), "{:#?}", report.diags);
+    l
+}
+
+/// As `lowered_plain`, and runs the random self-check against the evaluator.
+fn lowered(ir: &WordIr) -> Lowered {
+    let l = lowered_plain(ir);
+    let found = self_check(ir, &l, 8, 7).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
+    l
+}
+
+fn top(bit: &BitIr) -> BModuleId {
+    bit.modules()
+        .into_iter()
+        .find(|m| bit.module_name(*m) == "top")
+        .unwrap()
+}
+
+// ---- simulating the Bit IR --------------------------------------------------------------------
+
+/// Simulates module `top` of `l` on the patterns `cases`: `cases[p][j]` is the value of
+/// `ins[j]` in pattern `p`.
+fn sim(l: &Lowered, ins: &[ValueId], cases: &[Vec<u64>]) -> Values {
+    let bit = &l.bit;
+    let m = top(bit);
+    let cut = comb_cut(bit, m);
+    let words = cases.len().div_ceil(64).max(1);
+    let mut rows = Vec::new();
+    for (_, lit) in &cut.inputs {
+        let (j, k) = ins
+            .iter()
+            .enumerate()
+            .find_map(|(j, v)| {
+                l.map
+                    .get(*v)
+                    .unwrap()
+                    .iter()
+                    .position(|x| x.node() == lit.node())
+                    .map(|k| (j, k))
+            })
+            .expect("a cut input that is not an input value");
+        let mut row = vec![0u64; words];
+        for (p, case) in cases.iter().enumerate() {
+            if case[j] >> k & 1 == 1 {
+                row[p / 64] |= 1 << (p % 64);
+            }
+        }
+        rows.extend(row);
+    }
+    let pats = Patterns::from_rows(words as u32, rows).unwrap();
+    simulate(bit, m, &cut, &pats).unwrap()
+}
+
+/// The value of `v` in pattern `p` of `vals`.
+fn read(l: &Lowered, vals: &Values, v: ValueId, p: usize) -> u64 {
+    l.map
+        .get(v)
+        .unwrap()
+        .iter()
+        .enumerate()
+        .fold(0, |acc, (k, lit)| {
+            acc | u64::from(vals.bit(*lit, p as u32).unwrap()) << k
+        })
+}
+
+/// The result `out` of one pattern.
+fn run(l: &Lowered, ins: &[ValueId], values: &[u64], out: ValueId) -> u64 {
+    let vals = sim(l, ins, &[values.to_vec()]);
+    read(l, &vals, out, 0)
+}
+
+// ---- exhaustive against the evaluator ---------------------------------------------------------
+
+/// Every pair `(a, b)` of `width` bits, every output of `alu`, against `sc_word::Evaluator`.
+/// Returns the number of values compared.
+fn exhaustive(width: u32) -> usize {
+    let (ir, a, b, outs) = alu(width, Group::All);
+    let l = lowered(&ir);
+    let n = 1u64 << (2 * width);
+    let mask = (1u64 << width) - 1;
+    let cases: Vec<Vec<u64>> = (0..n).map(|p| vec![p & mask, p >> width]).collect();
+    let vals = sim(&l, &[a, b], &cases);
+    let ev = Evaluator::new(&ir, ir.modules()[0]).unwrap();
+    let mut compared = 0;
+    for (p, case) in cases.iter().enumerate() {
+        let free = [
+            (a, Bits::from_u64(width, case[0]).unwrap()),
+            (b, Bits::from_u64(width, case[1]).unwrap()),
+        ];
+        let got = ev.eval(&free).unwrap();
+        for (name, v) in &outs {
+            let val = &got.iter().find(|(x, _)| x == v).unwrap().1;
+            let w = ir.value_width(*v);
+            for k in 0..w {
+                assert!(val.care.bit(k), "{name} bit {k} is a don't-care");
+                let want = val.bits.bit(k);
+                let have = vals
+                    .bit(l.map.get(*v).unwrap()[k as usize], p as u32)
+                    .unwrap();
+                assert_eq!(
+                    have, want,
+                    "width {width}: {name}(a = {}, b = {}) bit {k}",
+                    case[0], case[1]
+                );
+                compared += 1;
+            }
+        }
+    }
+    compared
+}
+
+#[test]
+fn exhaustive_widths_1_to_6() {
+    for width in 1..=6u32 {
+        let compared = exhaustive(width);
+        // Per pair: add, sub, shl, shru, shrs and neg have `width` bits each, the ten
+        // compares one bit each.
+        let per_pair = 6 * width as usize + 10;
+        assert_eq!(compared, per_pair << (2 * width), "width {width}");
+    }
+}
+
+// ---- the adder ---------------------------------------------------------------------------------
+
+/// The depth of every node below the outputs of `top`, in AND and XOR nodes, memoised.
+fn depths(bit: &BitIr, m: BModuleId) -> BTreeMap<String, u32> {
+    fn go(bit: &BitIr, l: Lit, memo: &mut BTreeMap<u32, u32>) -> u32 {
+        let n = l.node();
+        if let Some(d) = memo.get(&n.raw()) {
+            return *d;
+        }
+        let d = match bit.node_kind(n) {
+            NodeKind::And | NodeKind::Xor => {
+                let [a, b] = bit.fanins(n);
+                1 + go(bit, a, memo).max(go(bit, b, memo))
+            }
+            _ => 0,
+        };
+        memo.insert(n.raw(), d);
+        d
+    }
+    let mut memo = BTreeMap::new();
+    let mut out: BTreeMap<String, u32> = BTreeMap::new();
+    for p in bit.ports_of(m) {
+        let i = bit.port_info(p);
+        if i.dir == sc_bit::BitPortDir::Out {
+            let d = go(bit, Lit::from_raw(i.driver), &mut memo);
+            let e = out.entry(bit.str(i.name).to_owned()).or_insert(0);
+            *e = (*e).max(d);
+        }
+    }
+    out
+}
+
+fn single_op(width: u32, kind: OpKind) -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", width);
+    let b = input(&mut ir, m, "b", width);
+    let v = nary(&mut ir, m, kind, &[a, b]);
+    output(&mut ir, m, "y", v);
+    ir
+}
+
+#[test]
+fn brent_kung_depth() {
+    // The depth in AND and XOR nodes of the deepest sum bit: one level for the generate and
+    // propagate, two levels for each prefix operator (AND, then OR) and one XOR. Brent-Kung
+    // puts at most 2 * ceil(log2 m) - 1 operators on a carry path, so the depth is at most
+    // 4 * ceil(log2 n) for n >= 2 and grows by 4 for each doubling of the width. A ripple adder
+    // is 2 * n deep. `sub` has the carry-in as one more position, and its propagate of bit 0
+    // folds away.
+    let want = [
+        (2u32, 2u32, 3u32),
+        (4, 6, 5),
+        (8, 10, 9),
+        (16, 14, 13),
+        (32, 18, 17),
+        (64, 22, 21),
+    ];
+    for (width, add, sub) in want {
+        let bound = 4 * width.next_power_of_two().trailing_zeros();
+        let l = lowered_plain(&single_op(width, OpKind::Add));
+        let got = depths(&l.bit, top(&l.bit))["y"];
+        assert_eq!(got, add, "add of {width} bits");
+        assert!(got <= bound, "add of {width} bits: {got} > {bound}");
+        assert!(
+            got < 2 * width || width < 4,
+            "add of {width} bits is a ripple"
+        );
+        let l = lowered_plain(&single_op(width, OpKind::Sub));
+        let got = depths(&l.bit, top(&l.bit))["y"];
+        assert_eq!(got, sub, "sub of {width} bits");
+        assert!(got <= bound + 1, "sub of {width} bits: {got} > {bound} + 1");
+    }
+}
+
+#[test]
+fn add_node_count_is_linear() {
+    // Brent-Kung makes about 2n prefix operators: far fewer than a Kogge-Stone tree.
+    let nodes = |width: u32| {
+        let l = lowered(&single_op(width, OpKind::Add));
+        l.bit
+            .nodes_of(top(&l.bit))
+            .into_iter()
+            .filter(|n| matches!(l.bit.node_kind(*n), NodeKind::And | NodeKind::Xor))
+            .count()
+    };
+    let (n32, n64) = (nodes(32), nodes(64));
+    assert!(n64 <= 2 * n32 + 32, "{n32} gates at 32 bits, {n64} at 64");
+    assert!(n64 < 64 * 8, "{n64} gates at 64 bits");
+}
+
+#[test]
+fn neg_and_constant_operands_fold() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 8);
+    let zero = konst(&mut ir, m, 8, 0);
+    let one = konst(&mut ir, m, 8, 1);
+    let plus0 = nary(&mut ir, m, OpKind::Add, &[a, zero]);
+    let plus1 = nary(&mut ir, m, OpKind::Add, &[a, one]);
+    let neg = nary(&mut ir, m, OpKind::Neg, &[a]);
+    output(&mut ir, m, "plus0", plus0);
+    output(&mut ir, m, "plus1", plus1);
+    output(&mut ir, m, "neg", neg);
+    let l = lowered(&ir);
+    let bit = &l.bit;
+    let t = top(bit);
+    // `a + 0` is `a`: no gate, and the outputs are the input bits themselves.
+    for k in 0..8 {
+        let lit = l.map.get(plus0).unwrap()[k];
+        assert_eq!(bit.node_kind(lit.node()), NodeKind::Input, "bit {k}");
+        assert!(!lit.is_compl());
+    }
+    // `a + 1` carries through the trailing ones of `a` only: AND and XOR per bit.
+    let d = depths(bit, t);
+    assert!(d["plus1"] <= 5, "a + 1 is {} deep", d["plus1"]);
+    assert!(d["neg"] <= 6, "neg is {} deep", d["neg"]);
+}
+
+#[test]
+fn arithmetic_nodes_carry_the_region_tag() {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", 4);
+    let b = input(&mut ir, m, "b", 4);
+    let r = |i: u32| Some(DpRegionId::new(i));
+    let mut add = |kind: OpKind, args: &[ValueId], region| {
+        let op = ir
+            .add_op(m, OpSpec::Nary { kind, args }, region, None)
+            .unwrap();
+        value(&ir, op)
+    };
+    let s = add(OpKind::Sub, &[a, b], r(1));
+    let h = add(OpKind::Shl, &[a, b], r(2));
+    let c = {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Icmp {
+                    pred: Pred::Slt,
+                    a,
+                    b,
+                },
+                r(3),
+                None,
+            )
+            .unwrap();
+        value(&ir, op)
+    };
+    output(&mut ir, m, "s", s);
+    output(&mut ir, m, "h", h);
+    output(&mut ir, m, "c", c);
+    let l = lowered(&ir);
+    let t = top(&l.bit);
+    let mut per_region: BTreeMap<Option<u32>, usize> = BTreeMap::new();
+    for n in l.bit.nodes_of(t) {
+        if matches!(l.bit.node_kind(n), NodeKind::And | NodeKind::Xor) {
+            *per_region
+                .entry(l.bit.node_dp_region(n).map(DpRegionId::raw))
+                .or_default() += 1;
+        }
+    }
+    assert!(!per_region.contains_key(&None), "{per_region:?}");
+    for region in [1, 2, 3] {
+        assert!(per_region[&Some(region)] > 4, "{per_region:?}");
+    }
+}
+
+// ---- the shifts --------------------------------------------------------------------------------
+
+fn shift_module(width: u32) -> (WordIr, ValueId, ValueId, [ValueId; 3]) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let a = input(&mut ir, m, "a", width);
+    let b = input(&mut ir, m, "b", width);
+    let shl = nary(&mut ir, m, OpKind::Shl, &[a, b]);
+    let shru = nary(&mut ir, m, OpKind::ShrU, &[a, b]);
+    let shrs = nary(&mut ir, m, OpKind::ShrS, &[a, b]);
+    output(&mut ir, m, "shl", shl);
+    output(&mut ir, m, "shru", shru);
+    output(&mut ir, m, "shrs", shrs);
+    (ir, a, b, [shl, shru, shrs])
+}
+
+#[test]
+fn shift_amount_wider_than_width() {
+    // Width 5: three stages (1, 2, 4) and two more amount bits. Every amount from 5 up to 31
+    // is out of range and gives 0, whichever bits it sets: bit 3 or 4 alone, a stage bit with
+    // them, and the amounts 5, 6 and 7 that the stages alone would reach.
+    let (ir, a, b, [shl, shru, shrs]) = shift_module(5);
+    let l = lowered_plain(&ir);
+    let ins = [a, b];
+    for amount in 5..32u64 {
+        for x in [0b10111u64, 0b11111, 0b00001, 0b10000] {
+            assert_eq!(run(&l, &ins, &[x, amount], shl), 0, "{x:05b} << {amount}");
+            assert_eq!(run(&l, &ins, &[x, amount], shru), 0, "{x:05b} >> {amount}");
+            let fill = if x >> 4 == 1 { 0b11111 } else { 0 };
+            assert_eq!(
+                run(&l, &ins, &[x, amount], shrs),
+                fill,
+                "{x:05b} >>s {amount}"
+            );
+        }
+    }
+    // In range, for contrast.
+    assert_eq!(run(&l, &ins, &[0b10111, 4], shl), 0b10000);
+    assert_eq!(run(&l, &ins, &[0b10111, 4], shru), 0b00001);
+    assert_eq!(run(&l, &ins, &[0b10111, 1], shl), 0b01110);
+    assert_eq!(run(&l, &ins, &[0b10111, 3], shru), 0b00010);
+    assert_eq!(run(&l, &ins, &[0b10111, 3], shrs), 0b11110);
+}
+
+#[test]
+fn shrs_amount_at_width_sign_fills() {
+    for width in [1u32, 2, 3, 4, 5, 8, 9, 16] {
+        let (ir, a, b, [_, _, shrs]) = shift_module(width);
+        let l = lowered_plain(&ir);
+        let ins = [a, b];
+        let ones = (1u64 << width) - 1;
+        let negative = 1u64 << (width - 1);
+        let positive = if width == 1 { 0 } else { negative - 1 };
+        // The amount equals the width, then is above it, then has a high bit set.
+        for amount in [
+            u64::from(width),
+            u64::from(width) + 1,
+            ones,
+            1 << (width - 1),
+        ] {
+            if amount < u64::from(width) {
+                continue;
+            }
+            assert_eq!(
+                run(&l, &ins, &[negative, amount], shrs),
+                ones,
+                "width {width}: negative >>s {amount}"
+            );
+            assert_eq!(
+                run(&l, &ins, &[positive, amount], shrs),
+                0,
+                "width {width}: positive >>s {amount}"
+            );
+        }
+        // Just below the width the value is shifted: the sign bit is copied down.
+        if width > 1 {
+            let below = u64::from(width) - 1;
+            assert_eq!(
+                run(&l, &ins, &[negative, below], shrs),
+                ones,
+                "width {width}: most negative >>s {below}"
+            );
+            assert_eq!(
+                run(&l, &ins, &[negative, 1], shrs),
+                negative | negative >> 1,
+                "width {width}: most negative >>s 1"
+            );
+            assert_eq!(
+                run(&l, &ins, &[ones, 1], shrs),
+                ones,
+                "width {width}: -1 >>s 1"
+            );
+        }
+    }
+}
+
+// ---- wide: SAT sweeping against a ripple-carry reference ------------------------------------
+
+/// The reference gates, written without any prefix structure.
+struct Ref {
+    ir: BitIr,
+    m: BModuleId,
+}
+
+impl Ref {
+    fn and(&mut self, a: Lit, b: Lit) -> Lit {
+        self.ir.and(self.m, a, b, None).unwrap()
+    }
+    fn or(&mut self, a: Lit, b: Lit) -> Lit {
+        self.and(a.not(), b.not()).not()
+    }
+    fn xor(&mut self, a: Lit, b: Lit) -> Lit {
+        self.ir.xor(self.m, a, b, None).unwrap()
+    }
+    fn output(&mut self, name: &str, bits: &[Lit]) {
+        for (k, l) in bits.iter().enumerate() {
+            self.ir.add_output(self.m, name, k as u32, *l).unwrap();
+        }
+    }
+
+    /// Ripple-carry `a + b + cin`: a chain of full adders. Returns the sum.
+    fn ripple(&mut self, a: &[Lit], b: &[Lit], cin: Lit) -> Vec<Lit> {
+        let mut carry = cin;
+        let mut sum = Vec::new();
+        for (x, y) in a.iter().zip(b) {
+            let p = self.xor(*x, *y);
+            sum.push(self.xor(p, carry));
+            let g = self.and(*x, *y);
+            let t = self.and(p, carry);
+            carry = self.or(g, t);
+        }
+        sum
+    }
+
+    /// A ripple comparator, from the least significant bit: `a < b`, signed or unsigned.
+    fn less(&mut self, a: &[Lit], b: &[Lit], signed: bool) -> Lit {
+        let mut lt = Lit::FALSE;
+        for (k, (x, y)) in a.iter().zip(b).enumerate() {
+            let msb = signed && k + 1 == a.len();
+            let (x, y) = if msb { (y, x) } else { (x, y) };
+            let below = self.and(x.not(), *y);
+            let same = self.xor(*x, *y).not();
+            let carry = self.and(same, lt);
+            lt = self.or(below, carry);
+        }
+        lt
+    }
+
+    fn equal(&mut self, a: &[Lit], b: &[Lit]) -> Lit {
+        let mut eq = Lit::TRUE;
+        for (x, y) in a.iter().zip(b) {
+            let same = self.xor(*x, *y).not();
+            eq = self.and(eq, same);
+        }
+        eq
+    }
+
+    /// A shifter by decoding the amount: output bit `i` is the OR over the amounts `s` of
+    /// `(amount == s) & x[i -/+ s]`. An amount at or above the width selects nothing.
+    fn shift(&mut self, x: &[Lit], amount: &[Lit], kind: OpKind) -> Vec<Lit> {
+        let w = x.len();
+        let mut sel = Vec::new();
+        for s in 0..w {
+            let mut hit = Lit::TRUE;
+            for (k, bit) in amount.iter().enumerate() {
+                let want = if k < 64 && (s >> k) & 1 == 1 {
+                    *bit
+                } else {
+                    bit.not()
+                };
+                hit = self.and(hit, want);
+            }
+            sel.push(hit);
+        }
+        let mut any = Lit::FALSE;
+        for s in &sel {
+            any = self.or(any, *s);
+        }
+        let sign = x[w - 1];
+        let mut out = Vec::new();
+        for i in 0..w {
+            let mut acc = Lit::FALSE;
+            for (s, hit) in sel.iter().enumerate() {
+                let src = match kind {
+                    OpKind::Shl => (i >= s).then(|| x[i - s]),
+                    OpKind::ShrU => (i + s < w).then(|| x[i + s]),
+                    _ => Some(if i + s < w { x[i + s] } else { sign }),
+                };
+                if let Some(src) = src {
+                    let t = self.and(*hit, src);
+                    acc = self.or(acc, t);
+                }
+            }
+            if kind == OpKind::ShrS {
+                let t = self.and(any.not(), sign);
+                acc = self.or(acc, t);
+            }
+            out.push(acc);
+        }
+        out
+    }
+}
+
+/// The reference module `top` for `alu(width)`.
+fn reference(width: u32, group: Group) -> (BitIr, BModuleId) {
+    let mut r = Ref {
+        ir: BitIr::new(),
+        m: BModuleId::new(0),
+    };
+    r.m = r.ir.add_module("top");
+    let a: Vec<Lit> = (0..width)
+        .map(|k| r.ir.add_input(r.m, "a", k).unwrap())
+        .collect();
+    let b: Vec<Lit> = (0..width)
+        .map(|k| r.ir.add_input(r.m, "b", k).unwrap())
+        .collect();
+    let nb: Vec<Lit> = b.iter().map(|l| l.not()).collect();
+    let na: Vec<Lit> = a.iter().map(|l| l.not()).collect();
+    if group != Group::Shift {
+        let zero = vec![Lit::FALSE; width as usize];
+        let sum = r.ripple(&a, &b, Lit::FALSE);
+        r.output("add", &sum);
+        let diff = r.ripple(&a, &nb, Lit::TRUE);
+        r.output("sub", &diff);
+        let neg = r.ripple(&zero, &na, Lit::TRUE);
+        r.output("neg", &neg);
+        let eq = r.equal(&a, &b);
+        let ult = r.less(&a, &b, false);
+        let ugt = r.less(&b, &a, false);
+        let slt = r.less(&a, &b, true);
+        let sgt = r.less(&b, &a, true);
+        let le = |r: &mut Ref, lt: Lit| r.or(lt, eq);
+        let (ule, uge, sle, sge) = (
+            le(&mut r, ult),
+            le(&mut r, ugt),
+            le(&mut r, slt),
+            le(&mut r, sgt),
+        );
+        for (name, l) in [
+            ("eq", eq),
+            ("ne", eq.not()),
+            ("ult", ult),
+            ("ule", ule),
+            ("ugt", ugt),
+            ("uge", uge),
+            ("slt", slt),
+            ("sle", sle),
+            ("sgt", sgt),
+            ("sge", sge),
+        ] {
+            r.output(name, &[l]);
+        }
+    }
+    if group != Group::Arith {
+        for (name, kind) in [
+            ("shl", OpKind::Shl),
+            ("shru", OpKind::ShrU),
+            ("shrs", OpKind::ShrS),
+        ] {
+            let out = r.shift(&a, &b, kind);
+            r.output(name, &out);
+        }
+    }
+    (r.ir, r.m)
+}
+
+/// Checks `lowered` against `reference` by SAT sweeping. Returns the number of outputs proved
+/// equal.
+fn sweep(l: &Lowered, reference: &(BitIr, BModuleId)) -> usize {
+    let m = top(&l.bit);
+    let (ka, kb) = (name_key(&l.bit, m), name_key(&reference.0, reference.1));
+    let pairs = pair(
+        &comb_cut(&l.bit, m),
+        &comb_cut(&reference.0, reference.1),
+        &ka,
+        &kb,
+    )
+    .unwrap();
+    let opts = CheckOpts {
+        sim_words: 8,
+        budget: Budget::conflicts(2_000_000),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 5,
+    };
+    let mut solver = BatSolver::new();
+    let report = check_comb(
+        (&l.bit, m),
+        (&reference.0, reference.1),
+        &pairs,
+        &opts,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    for (point, status) in &report.outputs {
+        assert_eq!(status, &sc_check::OutStatus::Equal, "{point:?}");
+    }
+    report.outputs.len()
+}
+
+#[test]
+fn wide_arithmetic_matches_ripple_reference() {
+    for width in [16u32, 32, 64] {
+        let (ir, _, _, _) = alu(width, Group::Arith);
+        let l = lowered(&ir);
+        let r = reference(width, Group::Arith);
+        let proved = sweep(&l, &r);
+        // add, sub and neg have `width` bits; ten compares one each.
+        assert_eq!(proved, 3 * width as usize + 10, "width {width}");
+    }
+}
+
+#[test]
+fn wide_shifts_match_decoder_reference() {
+    // The decoder reference selects each amount by comparing all its bits, which a SAT sweep
+    // proves against the barrel shifter at 16 and 32 bits; 64 bits are covered by the native
+    // model below.
+    for width in [16u32, 32] {
+        let (ir, _, _, _) = alu(width, Group::Shift);
+        let l = lowered(&ir);
+        let r = reference(width, Group::Shift);
+        let proved = sweep(&l, &r);
+        assert_eq!(proved, 3 * width as usize, "width {width}");
+    }
+}
+
+/// `x` shifted by `amount` at `width` bits, with native integers.
+fn native_shift(width: u32, kind: OpKind, x: u64, amount: u64) -> u64 {
+    let mask = if width == 64 {
+        u64::MAX
+    } else {
+        (1 << width) - 1
+    };
+    let signed = ((x << (64 - width)) as i64) >> (64 - width);
+    match kind {
+        OpKind::Shl => {
+            if amount >= u64::from(width) {
+                0
+            } else {
+                (x << amount) & mask
+            }
+        }
+        OpKind::ShrU => {
+            if amount >= u64::from(width) {
+                0
+            } else {
+                x >> amount
+            }
+        }
+        _ => (signed >> amount.min(u64::from(width) - 1)) as u64 & mask,
+    }
+}
+
+#[test]
+fn wide_shifts_match_native_model() {
+    // Every amount from 0 to twice the width, the amounts with one high bit, and 64 values of
+    // `x` for each, against native integer shifts.
+    for width in [16u32, 32, 64] {
+        let (ir, a, b, outs) = alu(width, Group::Shift);
+        let l = lowered(&ir);
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            (1 << width) - 1
+        };
+        let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ u64::from(width);
+        let mut next = || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        let mut amounts: Vec<u64> = (0..2 * u64::from(width)).collect();
+        amounts.extend((0..width).map(|k| 1u64 << k));
+        amounts.push(mask);
+        let mut cases = Vec::new();
+        for amount in &amounts {
+            for k in 0..64 {
+                let x = match k {
+                    0 => mask,
+                    1 => 1 << (width - 1),
+                    2 => 1,
+                    _ => next() & mask,
+                };
+                cases.push(vec![x, *amount]);
+            }
+        }
+        let vals = sim(&l, &[a, b], &cases);
+        let mut checked = 0;
+        for (p, case) in cases.iter().enumerate() {
+            for (name, v) in &outs {
+                let kind = match name.as_str() {
+                    "shl" => OpKind::Shl,
+                    "shru" => OpKind::ShrU,
+                    _ => OpKind::ShrS,
+                };
+                assert_eq!(
+                    read(&l, &vals, *v, p),
+                    native_shift(width, kind, case[0], case[1]),
+                    "width {width}: {name}({:#x}, {})",
+                    case[0],
+                    case[1]
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, cases.len() * 3);
+    }
+}
+
+#[test]
+fn wide_adder_with_a_wrong_carry_is_found() {
+    // The reference with a carry-in of 1 on the add differs from the lowering: the sweep
+    // reports a difference, so the test above can fail.
+    let width = 16;
+    let (ir, _, _, _) = alu(width, Group::Arith);
+    let l = lowered_plain(&ir);
+    let mut r = Ref {
+        ir: BitIr::new(),
+        m: BModuleId::new(0),
+    };
+    r.m = r.ir.add_module("top");
+    let a: Vec<Lit> = (0..width)
+        .map(|k| r.ir.add_input(r.m, "a", k).unwrap())
+        .collect();
+    let b: Vec<Lit> = (0..width)
+        .map(|k| r.ir.add_input(r.m, "b", k).unwrap())
+        .collect();
+    let sum = r.ripple(&a, &b, Lit::TRUE);
+    r.output("add", &sum);
+    let m = top(&l.bit);
+    let (ka, kb) = (name_key(&l.bit, m), name_key(&r.ir, r.m));
+    // Compare only the `add` outputs: pair the cut of the reference with the `add` ports.
+    let mut cut_a = comb_cut(&l.bit, m);
+    cut_a
+        .outputs
+        .retain(|(p, _)| ka(p).is_some_and(|k| k.starts_with("add[")));
+    let pairs = pair(&cut_a, &comb_cut(&r.ir, r.m), &ka, &kb).unwrap();
+    let opts = CheckOpts {
+        sim_words: 4,
+        budget: Budget::conflicts(100_000),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 3,
+    };
+    let mut solver = BatSolver::new();
+    let report = check_comb(
+        (&l.bit, m),
+        (&r.ir, r.m),
+        &pairs,
+        &opts,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    assert!(
+        report
+            .outputs
+            .iter()
+            .any(|(_, s)| matches!(s, sc_check::OutStatus::Differs(_))),
+        "{:?}",
+        report.outputs
+    );
+}

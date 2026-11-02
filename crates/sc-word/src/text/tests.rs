@@ -6,6 +6,7 @@ use proptest::prelude::*;
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_core::id::DpRegionId;
 use sc_db::Db;
+use sc_irtext::harness::{check_spans, mutated, runner};
 
 use super::{MAX_CONST_WORDS, MAX_TEXT_BYTES, kind_text, parse, pred_text, print};
 use crate::verify::tests::{build, step};
@@ -25,7 +26,7 @@ module "top" {
   %1 = input "x" : i8
   %2 = const 0x2a : i8
   %3 = inst "sub" "u0" (%1, %2) : i8
-  %4 = reg %0, %3 en %5 rst async %6, %2 : i8 loc "top.sv" 120..131
+  %4 = reg "q[7:0]" %0, %3 en %5 rst async %6, %2 : i8 loc "top.sv" 120..131
   %5 = input "en" : i1
   %6 = input "rst" : i1
   output "q" %4
@@ -78,12 +79,12 @@ module "ops" {
   %40 = concat %2, %2 : i2
   %41 = onehot_mux %40, %0, %1 : i8
   %42 = tristate %2, %0 : i8
-  %43 = reg %2, %0 : i8
-  %44 = reg %2, %0 en %2 : i8
-  %45 = reg %2, %0 rst sync %2, %4 : i8
-  %46 = reg %2, %0 en %2 rst async %2, %4 : i8
-  %47 = latch %2, %0 : i8
-  %48 = clock_gate %2, %2, %2 : i1
+  %43 = reg "r1[7:0]" %2, %0 : i8
+  %44 = reg "r2[7:0]" %2, %0 en %2 : i8
+  %45 = reg "r3[7:0]" %2, %0 rst sync %2, %4 : i8
+  %46 = reg "r4[7:0]" %2, %0 en %2 rst async %2, %4 : i8
+  %47 = latch "l1[7:0]" %2, %0 : i8
+  %48 = clock_gate "g1" %2, %2, %2 : i1
   output "y" %6
   output "z" %39
 }
@@ -114,7 +115,7 @@ const FORWARD: &str = r#"sc.word 1
 module "fw" {
   %0 = input "clk" : i1
   %1 = input "x" : i8
-  %2 = reg %0, %3 : i8
+  %2 = reg "q[7:0]" %0, %3 : i8
   %3 = add %2, %1 : i8
   output "q" %2
 }
@@ -288,27 +289,30 @@ fn library(ir: &mut WordIr, name: &str, top: crate::WModuleId, x: ValueId, seed:
     ir.add_op(top, spec, None, None).unwrap();
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
-
-    #[test]
-    fn generated_ir_round_trips(
-        modules in proptest::collection::vec(proptest::collection::vec(step(), 0..40), 1..4),
-        name in "[a-z\"\\\u{a}\u{1}\u{e9} ]{0,6}",
-        (start, len, outs) in (0u32..1000, 0u32..1000, any::<u8>()),
-    ) {
-        let mut ir = build(&modules);
-        extras(&mut ir, &name, start, len, outs);
-        let mut db = Db::new();
-        let mut t = db.begin();
-        for i in 0..3 {
-            t.add_dp_region(&format!("r{i}"));
-        }
-        let _ = t.commit("regions");
-        let first = print(&ir, &db.snapshot().design);
-        let (again, db2) = read(&first).map_err(|d| TestCaseError::fail(format!("{d:?}\n{first}")))?;
-        prop_assert_eq!(print(&again, &db2.snapshot().design), first);
-    }
+#[test]
+fn generated_ir_round_trips() {
+    let strategy = (
+        proptest::collection::vec(proptest::collection::vec(step(), 0..40), 1..4),
+        "[a-z\"\\\u{a}\u{1}\u{e9} ]{0,6}",
+        (0u32..1000, 0u32..1000, any::<u8>()),
+    );
+    runner(128, 0x0770_7e87)
+        .run(&strategy, |(modules, name, (start, len, outs))| {
+            let mut ir = build(&modules);
+            extras(&mut ir, &name, start, len, outs);
+            let mut db = Db::new();
+            let mut t = db.begin();
+            for i in 0..3 {
+                t.add_dp_region(&format!("r{i}"));
+            }
+            let _ = t.commit("regions");
+            let first = print(&ir, &db.snapshot().design);
+            let (again, db2) =
+                read(&first).map_err(|d| TestCaseError::fail(format!("{d:?}\n{first}")))?;
+            prop_assert_eq!(print(&again, &db2.snapshot().design), first);
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -463,12 +467,16 @@ fn fails(text: &str) -> Vec<Diagnostic> {
 fn check(text: &str, code: &str, want: &str, msg: &str) {
     let diags = fails(text);
     for d in &diags {
-        let [Location::Span { file, start, end }] = &d.locations[..] else {
-            panic!("expected one span in {d:?}\n{text}");
-        };
-        assert_eq!(file, "t.wir");
-        assert!(start <= end && *end as usize <= text.len(), "{d:?}");
+        assert_eq!(d.locations.len(), 1, "expected one span in {d:?}\n{text}");
     }
+    check_spans(
+        &diags,
+        "t.wir",
+        text.len(),
+        &[
+            "WRD0201", "WRD0202", "WRD0203", "WRD0204", "WRD0205", "WRD0206", "WRD0207", "WRD0115",
+        ],
+    );
     let d = &diags[0];
     assert_eq!(d.code().as_str(), code, "{text}\n{diags:#?}");
     assert!(
@@ -957,38 +965,25 @@ fn limits_are_wrd0205() {
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].code().as_str(), "WRD0205");
     assert!(d[0].message.contains("words"), "{}", d[0].message);
-    let long = " ".repeat(MAX_TEXT_BYTES + 1);
-    let d = fails(&long);
+    // The guard on the length, without a text of the size of the cap.
+    assert!(super::parse::check_size(MAX_TEXT_BYTES, "t").is_ok());
+    let d = super::parse::check_size(MAX_TEXT_BYTES + 1, "t").unwrap_err();
+    assert_eq!(d.len(), 1);
     assert_eq!(d[0].code().as_str(), "WRD0205");
     assert!(d[0].message.contains("bytes"), "{}", d[0].message);
+    assert!(
+        MAX_TEXT_BYTES < u32::MAX as usize,
+        "an offset of a text at the cap must fit a span"
+    );
 }
 
 const INSERTS: &[&str] = &[
     "{", "}", "(", ")", ":", ",", "\"", "%", "#", "..", "\n", "0x", "\\", "module", "loc", "i8",
 ];
 
-/// An example index and up to 8 edits.
-fn mutated() -> impl Strategy<Value = Vec<u8>> {
-    let edit = (0..5_u8, any::<usize>(), any::<usize>(), any::<u8>());
-    (0..EXAMPLES.len(), prop::collection::vec(edit, 0..=8)).prop_map(|(i, edits)| {
-        let mut b = EXAMPLES[i].as_bytes().to_vec();
-        for (kind, a, c, byte) in edits {
-            let pos = if b.is_empty() { 0 } else { a % b.len() };
-            match kind {
-                0 if !b.is_empty() => b[pos] ^= byte | 1,
-                1 if !b.is_empty() => {
-                    let end = (pos + c % 64).min(b.len());
-                    b.drain(pos..end);
-                }
-                2 => b.truncate(pos),
-                _ => {
-                    let s = INSERTS[c % INSERTS.len()].as_bytes();
-                    b.splice(pos..pos, s.iter().copied());
-                }
-            }
-        }
-        b
-    })
+/// An example with up to 8 byte edits.
+fn mutated_examples() -> impl Strategy<Value = Vec<u8>> {
+    mutated(EXAMPLES, INSERTS)
 }
 
 proptest! {
@@ -1007,7 +1002,58 @@ proptest! {
     }
 
     #[test]
-    fn mutated_examples_never_panic(d in mutated()) {
+    fn mutated_examples_never_panic(d in mutated_examples()) {
         crate::fuzz::text(&d);
     }
+}
+
+#[test]
+fn sequential_ops_carry_their_names_in_the_text() {
+    let text = "sc.word 1\nmodule \"top\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i8\n  %2 = reg \"cnt[15:8]\" %0, %1 : i8\n  %3 = latch \"hold[0:7]\" %0, %1 : i8\n  %4 = clock_gate \"icg\" %0, %0, %0 : i1\n  output \"o\" %2\n}\n";
+    let (ir, _) = read(text).unwrap();
+    let m = ir.modules()[0];
+    let ops = ir.ops_of(m);
+    let names: Vec<&str> = ops[2..5]
+        .iter()
+        .map(|o| ir.str(crate::StrId::new(ir.op_attr(*o)[1])))
+        .collect();
+    assert_eq!(names, ["cnt[15:8]", "hold[0:7]", "icg"]);
+    assert_eq!(round(text), text);
+    // A register without a name is a syntax error.
+    let bad = text.replace("reg \"cnt[15:8]\" ", "reg ");
+    let d = read(&bad).unwrap_err();
+    assert_eq!(d[0].code().as_str(), "WRD0201");
+}
+
+/// A verifier diagnostic points at the source span of the op (`top.sv`), not at the text, so
+/// the fuzz entry must not hold it to the file name of the text.
+#[test]
+fn verifier_spans_name_the_source_file_not_the_text() {
+    let text = module(
+        "  %0 = input \"a\" : i8\n  %1 = input \"b\" : i4\n  %2 = add %0, %1 : i8 loc \"top.sv\" 3..9\n",
+    );
+    let d = fails(&text);
+    assert!(
+        d.iter().any(|d| d.locations.iter().any(|l| matches!(
+            l,
+            Location::Span { file, .. } if file == "top.sv"
+        ))),
+        "{d:?}"
+    );
+    crate::fuzz::text(text.as_bytes());
+}
+
+#[test]
+fn a_word_cycle_without_an_instance_is_wrd0104_also_when_no_bit_loops() {
+    // %1 is the low nibble of %2 and %2 is {%1, %0}: bit by bit %1 is %0, but the word graph
+    // of the module has a cycle and no instance is on it.
+    let text = "sc.word 1\nmodule \"m\" {\n  %0 = input \"a\" : i4\n  %1 = slice %2, 0 : i4\n  %2 = concat %1, %0 : i8\n  output \"y\" %2\n}\n";
+    let d = fails(text);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].code().as_str(), "WRD0104");
+    assert!(
+        d[0].message.contains("combinational cycle in m"),
+        "{}",
+        d[0].message
+    );
 }

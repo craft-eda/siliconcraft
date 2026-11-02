@@ -1,0 +1,1229 @@
+//! Tests of the netlist mapping: hand-written netlists of sky130 cells, the bit rules checked
+//! by evaluating the combinational nodes of the mapped model, every refusal, and (when the
+//! file exists) the ibex-small netlist (needs `SC_SKY130_HD`, set by `nix develop`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    reason = "test code: a failed unwrap is the failure"
+)]
+
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::cells::{CellLib, from_liberty};
+use sc_equiv_model::ir::{Bit4, Dir, InstTarget, Model, Module, Op, SigId};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_net::{CellDeps, map_netlist, map_netlist_with};
+use sc_io::liberty::{Library, SeqKind};
+use sc_io::verilog::model::Netlist;
+
+struct Lib {
+    liberty: Library,
+    cells: CellLib,
+    deps: CellDeps,
+}
+
+fn lib() -> &'static Lib {
+    static LIB: OnceLock<Lib> = OnceLock::new();
+    LIB.get_or_init(|| {
+        let dir = std::env::var("SC_SKY130_HD").expect("SC_SKY130_HD (run inside nix develop)");
+        let path = format!("{dir}/sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let bytes = std::fs::read(&path).unwrap();
+        let (lib, _) = sc_io::liberty::read(&bytes, &path).unwrap();
+        let cells = from_liberty(&lib).unwrap();
+        let deps = CellDeps::from_liberty(&lib);
+        Lib {
+            liberty: lib,
+            cells,
+            deps,
+        }
+    })
+}
+
+fn parse(src: &str) -> Netlist {
+    sc_io::verilog::read(src.as_bytes(), "t.v").unwrap().0
+}
+
+fn map(src: &str, top: &str) -> Result<Model, Vec<Diagnostic>> {
+    let l = lib();
+    map_netlist_with(&parse(src), top, &l.cells, &l.deps, &Rules::exact())
+}
+
+fn codes(r: Result<Model, Vec<Diagnostic>>) -> Vec<String> {
+    r.expect_err("a refusal")
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect()
+}
+
+fn refused(src: &str, top: &str, code: &str) {
+    let c = codes(map(src, top));
+    assert!(
+        c.iter().any(|x| x == code),
+        "{code} not in {c:?} for:\n{src}"
+    );
+}
+
+// ---- a small evaluator of the combinational nodes (constants, concat, slice, tristate) ----
+
+fn eval(m: &Module, inputs: &[(&str, u64)]) -> HashMap<SigId, Vec<Bit4>> {
+    let mut v: HashMap<SigId, Vec<Bit4>> = HashMap::new();
+    for p in m.ports.iter().filter(|p| p.dir == Dir::In) {
+        let w = m.sigs[p.sig.index()].width;
+        let val = inputs
+            .iter()
+            .find(|(n, _)| *n == p.name.to_string())
+            .map_or(0, |x| x.1);
+        v.insert(
+            p.sig,
+            (0..w)
+                .map(|i| {
+                    if val >> i & 1 == 1 {
+                        Bit4::One
+                    } else {
+                        Bit4::Zero
+                    }
+                })
+                .collect(),
+        );
+    }
+    loop {
+        let mut progress = false;
+        for n in &m.nodes {
+            if v.contains_key(&n.out) || !n.args.iter().all(|a| v.contains_key(a)) {
+                continue;
+            }
+            let val = match &n.op {
+                Op::Const(b) => b.bits().to_vec(),
+                Op::Concat => n.args.iter().rev().flat_map(|a| v[a].clone()).collect(),
+                Op::Slice { lo, width } => {
+                    v[&n.args[0]][*lo as usize..(*lo + *width) as usize].to_vec()
+                }
+                Op::Tristate { en, d } => {
+                    if !v.contains_key(en) || !v.contains_key(d) {
+                        continue;
+                    }
+                    match v[en][0] {
+                        Bit4::One => v[d].clone(),
+                        _ => vec![Bit4::Z; v[d].len()],
+                    }
+                }
+                other => panic!("the evaluator has no {other:?}"),
+            };
+            v.insert(n.out, val);
+            progress = true;
+        }
+        if !progress {
+            return v;
+        }
+    }
+}
+
+fn out_bits(m: &Module, v: &HashMap<SigId, Vec<Bit4>>, port: &str) -> String {
+    let p = m.ports.iter().find(|p| p.name.to_string() == port).unwrap();
+    v[&p.sig].iter().rev().map(|b| b.to_char()).collect()
+}
+
+// ---- hand-written netlists of sky130 cells ----
+
+const CELLS: &str = "
+module top (clk, rst_n, en, a, b, y, q, gclk);
+  input clk;
+  input rst_n;
+  input en;
+  input a;
+  input b;
+  output y;
+  output q;
+  output gclk;
+  wire n1, n2, d;
+  sky130_fd_sc_hd__inv_1 u_inv (.A(a), .Y(n1));
+  sky130_fd_sc_hd__nand2_1 u_nand (.A(n1), .B(b), .Y(y));
+  sky130_fd_sc_hd__inv_1 u_fb (.A(q), .Y(n2));
+  sky130_fd_sc_hd__nand2_1 u_d (.A(n2), .B(y), .Y(d));
+  sky130_fd_sc_hd__dfrtp_1 u_ff (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(q));
+  sky130_fd_sc_hd__dlclkp_1 u_icg (.CLK(clk), .GATE(en), .GCLK(gclk));
+endmodule
+";
+
+#[test]
+fn cells_flop_and_clock_gate_are_mapped() {
+    let m = map(CELLS, "top").unwrap();
+    // The top and one functional module for each distinct cell with a function (inv_1,
+    // nand2_1, dfrtp_1); the clock gate cell has none.
+    assert_eq!(m.modules.len(), 4);
+    let names: Vec<&str> = m.modules.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(
+        names[1..].iter().copied().collect::<HashSet<_>>(),
+        HashSet::from([
+            "sky130_fd_sc_hd__inv_1",
+            "sky130_fd_sc_hd__nand2_1",
+            "sky130_fd_sc_hd__dfrtp_1"
+        ])
+    );
+    let t = &m.modules[0];
+    // Five plain instances; the gate keeps no cell instance (no output pin is left).
+    assert_eq!(t.insts.len(), 5);
+    assert_eq!(t.clock_gates.len(), 1);
+    let by_name: HashMap<&str, _> = t.insts.iter().map(|i| (i.name.as_str(), i)).collect();
+    let InstTarget::Module(id) = by_name["u_ff"].target else {
+        panic!("a flop with a function is a module instance")
+    };
+    let ff = &m.modules[id.index()];
+    assert_eq!(ff.name, "sky130_fd_sc_hd__dfrtp_1");
+    assert_eq!(ff.regs.len(), 1);
+    let dirs: HashMap<&str, Dir> = by_name["u_ff"]
+        .conns
+        .iter()
+        .map(|c| (c.port.as_str(), c.dir))
+        .collect();
+    assert_eq!(dirs["Q"], Dir::Out);
+    assert_eq!(dirs["D"], Dir::In);
+    assert_eq!(dirs["CLK"], Dir::In);
+    // The gate cell is the gate node only: the clock, the enable and the gated clock.
+    assert!(!by_name.contains_key("u_icg"));
+    // Ports in header order with scalar names.
+    let names: Vec<String> = t.ports.iter().map(|p| p.name.to_string()).collect();
+    assert_eq!(names, ["clk", "rst_n", "en", "a", "b", "y", "q", "gclk"]);
+    // The gate has te = 0 (the cell has no test pin).
+    let g = &t.clock_gates[0];
+    let te = t.nodes.iter().find(|n| n.out == g.te).unwrap();
+    assert_eq!(
+        te.op,
+        Op::Const(sc_equiv_model::ir::Bits4::new(vec![Bit4::Zero]))
+    );
+}
+
+/// The mapped netlist computes what its cells compute: `y = !(!a & b)` is `a | !b`.
+#[test]
+fn a_netlist_of_cells_evaluates_as_the_cells_compute() {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let src = "module t (a, b, y, z); input a, b; output y, z;
+        wire n1;
+        sky130_fd_sc_hd__inv_1 u_inv (.A(a), .Y(n1));
+        sky130_fd_sc_hd__nand2_1 u_nand (.A(n1), .B(b), .Y(y));
+        sky130_fd_sc_hd__inv_1 u_z (.A(b), .Y(z)); endmodule";
+    let m = map(src, "t").unwrap();
+    let rules = Rules::exact();
+    let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let blasted = one_clock(
+        &m,
+        &nets,
+        sc_equiv_model::blast::Encoding::Two,
+        &rules,
+        &mut b,
+    )
+    .unwrap();
+    let aig = b.finish().unwrap();
+    let port = |n: &str| {
+        let p = m.modules[0]
+            .ports
+            .iter()
+            .find(|p| p.name.to_string() == n)
+            .unwrap();
+        blasted.sigs[&p.sig][0]
+    };
+    let steps: Vec<Vec<bool>> = (0..4u32)
+        .map(|i| vec![i & 1 == 1, i >> 1 & 1 == 1])
+        .collect();
+    let ev = eval(
+        &aig,
+        &Trace {
+            init: aig.latches().iter().map(|_| false).collect(),
+            steps: steps.clone(),
+        },
+    );
+    for (t, st) in steps.iter().enumerate() {
+        let (a, bb) = (st[0], st[1]);
+        assert_eq!(ev.value(t, port("y").v), a || !bb, "y at {st:?}");
+        assert_eq!(ev.value(t, port("z").v), !bb, "z at {st:?}");
+    }
+}
+
+#[test]
+fn a_clock_gate_with_a_test_enable_binds_it_to_te() {
+    let src = "module t (clk, en, tst, g); input clk, en, tst; output g;
+        sky130_fd_sc_hd__sdlclkp_1 u (.CLK(clk), .GATE(en), .SCE(tst), .GCLK(g)); endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    let port = |n: &str| {
+        t.ports
+            .iter()
+            .find(|p| p.name.to_string() == n)
+            .unwrap()
+            .sig
+    };
+    let g = &t.clock_gates[0];
+    assert_eq!(
+        (g.clk, g.en, g.te, g.gclk),
+        (port("clk"), port("en"), port("tst"), port("g"))
+    );
+    // Both are inputs of the gate node; no output pin is left, so no cell instance stays.
+    assert!(t.insts.is_empty(), "{:?}", t.insts);
+}
+
+#[test]
+fn a_ring_through_a_flop_is_no_loop_but_a_ring_of_gates_is() {
+    // The flop is a register in its functional module: q -> u_fb -> u_d -> u_ff.D -> q is no
+    // loop, with or without dependency tables.
+    let l = lib();
+    map_netlist(&parse(CELLS), "top", &l.cells, &Rules::exact()).unwrap();
+    // Two inverters in a ring are a combinational loop.
+    let src = "module t (y); output y; wire a;
+        sky130_fd_sc_hd__inv_1 u1 (.A(y), .Y(a));
+        sky130_fd_sc_hd__inv_1 u2 (.A(a), .Y(y)); endmodule";
+    assert!(codes(map(src, "t")).contains(&"EQV0303".to_owned()));
+}
+
+#[test]
+fn a_cell_that_cannot_be_built_stops_the_run_once_for_the_cell() {
+    // A flop with both clear and preset (EQV0338) and a latch (EQV0337), each used twice.
+    let src = "module t (clk, d, r, s, q1, q2, q3, q4); input clk, d, r, s; output q1, q2, q3, q4;
+        sky130_fd_sc_hd__dfbbp_1 u1 (.CLK(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q1));
+        sky130_fd_sc_hd__dfbbp_1 u2 (.CLK(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q2));
+        sky130_fd_sc_hd__dlxtp_1 u3 (.GATE(clk), .D(d), .Q(q3));
+        sky130_fd_sc_hd__dlxtp_1 u4 (.GATE(clk), .D(d), .Q(q4)); endmodule";
+    let d = map(src, "t").unwrap_err();
+    let got: Vec<(&str, bool)> = d
+        .iter()
+        .map(|d| (d.code().as_str(), d.message.contains("dfbbp_1")))
+        .collect();
+    assert_eq!(got, [("EQV0338", true), ("EQV0337", false)], "{d:?}");
+}
+
+#[test]
+fn unconnected_cell_pins_are_bound_to_undriven_nets_or_unread_signals() {
+    // A cell with a function is a module, which has every port bound.
+    let src = "module t (a, y); input a; output y;
+        sky130_fd_sc_hd__inv_1 u (.A(a), .Y(y)); endmodule";
+    let m = map(src, "t").unwrap();
+    assert_eq!(m.modules[0].insts[0].conns.len(), 2);
+    let src = "module t (a, y); input a; output y;
+        sky130_fd_sc_hd__nand2_1 u (.A(a), .B(), .Y(y)); endmodule";
+    let m = map(src, "t").unwrap();
+    let mut pins: Vec<&str> = m.modules[0].insts[0]
+        .conns
+        .iter()
+        .map(|c| c.port.as_str())
+        .collect();
+    pins.sort_unstable();
+    assert_eq!(pins, ["A", "B", "Y"]);
+    // Unused outputs are bound too.
+    let src = "module t (a, y); input a; output y;
+        sky130_fd_sc_hd__fa_1 u (.A(a), .B(a), .CIN(a), .SUM(y)); endmodule";
+    let m = map(src, "t").unwrap();
+    assert_eq!(m.modules[0].insts[0].conns.len(), 5);
+    // A cell without a function stays a black box and binds only what the netlist connects.
+    let src = "module t (a); input a;
+        sky130_fd_sc_hd__diode_2 u (.DIODE(a)); endmodule";
+    let m = map(src, "t").unwrap();
+    assert!(matches!(m.modules[0].insts[0].target, InstTarget::Cell(_)));
+}
+
+// ---- bit rules ----
+
+#[test]
+fn port_names_and_bit_order() {
+    let src = "module t (a, w, \\q[3] , y);
+        input [3:0] a; output [0:3] w; input \\q[3] ; output y;
+        assign w = a; assign y = \\q[3] ; endmodule";
+    let m = map(src, "t").unwrap();
+    let names: Vec<String> = m.modules[0]
+        .ports
+        .iter()
+        .map(|p| p.name.to_string())
+        .collect();
+    assert_eq!(names, ["a[3:0]", "w[0:3]", "q\\[3\\]", "y"]);
+    let t = &m.modules[0];
+    let v = eval(t, &[("a[3:0]", 0b0110)]);
+    // `w = a` copies position by position, from the rightmost declared bit.
+    assert_eq!(out_bits(t, &v, "w[0:3]"), "0110");
+}
+
+#[test]
+fn selects_concat_and_replication_follow_the_declared_order() {
+    let src = "module t (a, y, z, u, v);
+        input [3:0] a; output [3:0] y; output [1:0] z; output [5:0] u; output [1:0] v;
+        wire [0:3] w;
+        assign w = a;
+        assign y = {a[0], a[1], a[2], a[3]};
+        assign z = w[1:2];
+        assign u = {a[3:2], 2'b01, {2{a[0]}}};
+        assign v = {a[1], a[3]};
+      endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    // a = 1010: bit1 and bit3 set.
+    let v = eval(t, &[("a[3:0]", 0b1010)]);
+    // y bit k = a bit 3-k.
+    assert_eq!(out_bits(t, &v, "y[3:0]"), "0101");
+    // w = a; w[1:2] = {w[1], w[2]}; w[i] is model bit 3-i = a bit 3-i. w[1] = a2 = 0, w[2] = a1 = 1.
+    assert_eq!(out_bits(t, &v, "z[1:0]"), "01");
+    // {a[3:2], 01, a0, a0} = {1,0, 0,1, 0,0}.
+    assert_eq!(out_bits(t, &v, "u[5:0]"), "100100");
+    assert_eq!(out_bits(t, &v, "v[1:0]"), "11");
+}
+
+#[test]
+fn constants_x_is_x_and_z_drives_nothing() {
+    let src = "module t (y, z, u, a);
+        input a; output [2:0] y; output z; output u;
+        assign y = 3'b1x0;
+        assign z = 1'bz;
+        assign u = a;
+        assign u = 1'bz;
+      endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    let v = eval(t, &[("a", 1)]);
+    assert_eq!(out_bits(t, &v, "y[2:0]"), "1x0");
+    // A z on the driven side drives nothing: z drives the bit undriven, a real driver wins.
+    assert_eq!(out_bits(t, &v, "z"), "z");
+    assert_eq!(out_bits(t, &v, "u"), "1");
+}
+
+#[test]
+fn a_z_read_by_a_cell_input_stays_a_constant_z() {
+    let src = "module t (y); output y; sky130_fd_sc_hd__inv_1 u (.A(1'bz), .Y(y)); endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    let has_z = t
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.op, Op::Const(b) if b.bits() == [Bit4::Z]));
+    assert!(has_z);
+}
+
+#[test]
+fn undriven_nets_are_a_disabled_tristate_of_x() {
+    let src = "module t (y); output y; wire n;
+        sky130_fd_sc_hd__inv_1 u (.A(n), .Y(y)); endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    let tri: Vec<_> = t
+        .nodes
+        .iter()
+        .filter_map(|n| match n.op {
+            Op::Tristate { en, d } => Some((en, d)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tri.len(), 1);
+    let konst = |s: SigId| {
+        t.nodes
+            .iter()
+            .find(|n| n.out == s)
+            .and_then(|n| match &n.op {
+                Op::Const(b) => Some(b.bits().to_vec()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(konst(tri[0].0), [Bit4::Zero]);
+    assert_eq!(konst(tri[0].1), [Bit4::X]);
+    // A net that nothing reads has no signal and no node.
+    let src = "module t (a, y); input a; output y; wire dead; assign y = a; endmodule";
+    let m = map(src, "t").unwrap();
+    assert!(
+        m.modules[0]
+            .nodes
+            .iter()
+            .all(|n| !matches!(n.op, Op::Tristate { .. }))
+    );
+}
+
+#[test]
+fn supply_nets_are_constants() {
+    let src = "module t (y); output y; supply1 vdd; assign y = vdd; endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    let v = eval(t, &[]);
+    assert_eq!(out_bits(t, &v, "y"), "1");
+}
+
+// ---- hierarchy ----
+
+#[test]
+fn module_instances_bind_by_name_and_by_position() {
+    let src = "
+module leaf (a, b, y);
+  input [3:0] a; input b; output [3:0] y;
+  assign y = a;
+endmodule
+module unused (x); input x; endmodule
+module top (p, q, r, s);
+  input [3:0] p; input q; output [3:0] r; output [3:0] s;
+  leaf u1 (.a(p), .b(q), .y(r));
+  leaf u2 (p, , s);
+endmodule";
+    let m = map(src, "top").unwrap();
+    // `unused` is not reached.
+    assert_eq!(m.modules.len(), 2);
+    assert_eq!(m.modules[0].name, "leaf");
+    assert_eq!(m.modules[1].name, "top");
+    assert_eq!(m.top.index(), 1);
+    let t = &m.modules[1];
+    for i in &t.insts {
+        assert!(matches!(i.target, InstTarget::Module(id) if id.index() == 0));
+        let ports: Vec<&str> = i.conns.iter().map(|c| c.port.as_str()).collect();
+        assert_eq!(ports, ["a[3:0]", "b", "y[3:0]"]);
+    }
+    // The unconnected input of u2 is an undriven net.
+    assert!(t.nodes.iter().any(|n| matches!(n.op, Op::Tristate { .. })));
+}
+
+#[test]
+fn a_recursive_hierarchy_is_refused_by_the_verifier() {
+    let src = "module a (x); input x; a u (.x(x)); endmodule";
+    let c = codes(map(src, "a"));
+    assert!(c.contains(&"EQV0306".to_owned()), "{c:?}");
+}
+
+// ---- refusals ----
+
+#[test]
+fn every_refusal() {
+    refused("module t (a); input a; endmodule", "nope", "EQV0401");
+    refused(
+        "module t (a); input a; endmodule module t (b); input b; endmodule",
+        "t",
+        "EQV0402",
+    );
+    refused(
+        "module t (y); output y; assign y = ghost; endmodule",
+        "t",
+        "EQV0403",
+    );
+    refused(
+        "module t (a); input a; wire a2; assign a2 = a; assign a2 = nope; endmodule",
+        "t",
+        "EQV0403",
+    );
+    refused(
+        "module t (a); input [3:0] a; wire [2:0] a; endmodule",
+        "t",
+        "EQV0404",
+    );
+    refused("module t (a); endmodule", "t", "EQV0404");
+    refused("module t (); input a; endmodule", "t", "EQV0404");
+    refused("module t (a); inout a; endmodule", "t", "EQV0405");
+    refused(
+        "module t (a, y); input [3:0] a; output y; assign y = a[4]; endmodule",
+        "t",
+        "EQV0406",
+    );
+    refused(
+        "module t (a, y); input [3:0] a; output [1:0] y; assign y = a[0:1]; endmodule",
+        "t",
+        "EQV0406",
+    );
+    refused(
+        "module t (a, y); input a; output y; assign y = a[0]; endmodule",
+        "t",
+        "EQV0406",
+    );
+    refused(
+        "module t (a, y); input [3:0] a; output [1:0] y; assign y = a; endmodule",
+        "t",
+        "EQV0407",
+    );
+    refused(
+        "module l (x); input [1:0] x; endmodule module t (a); input a; l u (.x(a)); endmodule",
+        "t",
+        "EQV0407",
+    );
+    refused(
+        "module t (a, y); input a; output y; mystery u (.A(a), .Y(y)); endmodule",
+        "t",
+        "EQV0408",
+    );
+    refused(
+        "module t (a, y); input a; output y; sky130_fd_sc_hd__inv_1 u (.A(a), .Q(y)); endmodule",
+        "t",
+        "EQV0409",
+    );
+    refused(
+        "module t (a, y); input a; output y; sky130_fd_sc_hd__inv_1 u (a, y); endmodule",
+        "t",
+        "EQV0409",
+    );
+    refused(
+        "module t (a, y); input a; output y; sky130_fd_sc_hd__inv_1 u (.A(a), .A(a), .Y(y)); endmodule",
+        "t",
+        "EQV0409",
+    );
+    refused(
+        "module l (x); input x; endmodule module t (a); input a; l u (.z(a)); endmodule",
+        "t",
+        "EQV0409",
+    );
+    refused(
+        "module t (a, y); input a; output y; sky130_fd_sc_hd__inv_1 u (.A(a), .Y(1'b0)); endmodule",
+        "t",
+        "EQV0411",
+    );
+    refused(
+        "module t (a); input a; assign 1'b0 = a; endmodule",
+        "t",
+        "EQV0411",
+    );
+    refused(
+        "module t (g, c); input g, c; sky130_fd_sc_hd__dlclkp_1 u (.CLK(c), .GCLK(g)); endmodule",
+        "t",
+        "EQV0412",
+    );
+}
+
+#[test]
+fn two_drivers_of_one_net_bit_are_refused() {
+    // Two cells.
+    refused(
+        "module t (a, y); input a; output y;
+         sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(y));
+         sky130_fd_sc_hd__inv_1 u2 (.A(a), .Y(y)); endmodule",
+        "t",
+        "EQV0410",
+    );
+    // A cell and an assign.
+    refused(
+        "module t (a, y); input a; output y;
+         sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(y)); assign y = a; endmodule",
+        "t",
+        "EQV0410",
+    );
+    // Two assigns, in either order against a cell.
+    refused(
+        "module t (a, b, y); input a, b; output y; assign y = a; assign y = b; endmodule",
+        "t",
+        "EQV0410",
+    );
+    refused(
+        "module t (a, y); input a; output y; assign y = a;
+         sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(y)); endmodule",
+        "t",
+        "EQV0410",
+    );
+    // An input port driven inside.
+    refused(
+        "module t (a, b); input a, b; assign a = b; endmodule",
+        "t",
+        "EQV0410",
+    );
+    // A supply net driven.
+    refused(
+        "module t (a); input a; supply0 g; assign g = a; endmodule",
+        "t",
+        "EQV0410",
+    );
+    // One bit of a bus: the other bits are fine.
+    refused(
+        "module t (a, y); input a; output [1:0] y;
+         sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(y[0]));
+         sky130_fd_sc_hd__inv_1 u2 (.A(a), .Y(y[0])); endmodule",
+        "t",
+        "EQV0410",
+    );
+    map(
+        "module t (a, y); input a; output [1:0] y;
+         sky130_fd_sc_hd__inv_1 u1 (.A(a), .Y(y[0]));
+         sky130_fd_sc_hd__inv_1 u2 (.A(a), .Y(y[1])); endmodule",
+        "t",
+    )
+    .unwrap();
+}
+
+/// The names of the flops of `src` that `one_clock_shared` reports, with the polarity.
+fn flop_names(src: &str) -> Vec<(Option<String>, bool)> {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::ir::Edge;
+    use sc_equiv_model::seq::{ClockSpec, Shared, clock_nets_with, one_clock_shared};
+    let m = map(src, "t").unwrap();
+    let rules = Rules::exact();
+    let spec = ClockSpec::One {
+        port: "clk".to_owned(),
+        edge: Edge::Pos,
+    };
+    let nets = clock_nets_with(&m, &spec, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let e = one_clock_shared(&m, &nets, Encoding::Two, &rules, &mut b, &mut Shared::new()).unwrap();
+    e.regs
+        .iter()
+        .flatten()
+        .map(|r| (r.name.clone(), r.inverted))
+        .collect()
+}
+
+#[test]
+fn flops_are_named_after_the_net_bit_they_drive() {
+    let names = flop_names(
+        "module t (clk, rst_n, d, o); input clk, rst_n, d; output [1:0] o;
+           wire [3:0] q; wire s;
+           sky130_fd_sc_hd__dfrtp_1 f0 (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(q[2]));
+           sky130_fd_sc_hd__dfxbp_1 f1 (.CLK(clk), .D(d), .Q_N(q[1]));
+           sky130_fd_sc_hd__dfrtp_1 f2 (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(s));
+           sky130_fd_sc_hd__dfrtp_1 f3 (.CLK(clk), .D(d), .RESET_B(rst_n));
+           assign o = {q[2], q[1]}; endmodule",
+    );
+    let got: Vec<(Option<&str>, bool)> = names.iter().map(|(n, i)| (n.as_deref(), *i)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some("q[2]"), false),
+            (Some("q[1]"), true),
+            (Some("s"), false),
+            (Some("f3.IQ"), false),
+        ]
+    );
+}
+
+#[test]
+fn flop_names_carry_the_instance_path() {
+    let names = flop_names(
+        "module sub (clk, d, o); input clk, d; output o; wire [1:0] r;
+           sky130_fd_sc_hd__dfxtp_1 f (.CLK(clk), .D(d), .Q(r[1]));
+           assign o = r[1]; endmodule
+         module t (clk, d, o); input clk, d; output [1:0] o;
+           sub u0 (.clk(clk), .d(d), .o(o[0]));
+           sub u1 (.clk(clk), .d(d), .o(o[1])); endmodule",
+    );
+    let got: Vec<&str> = names.iter().filter_map(|(n, _)| n.as_deref()).collect();
+    assert_eq!(got, vec!["u0.r[1]", "u1.r[1]"]);
+}
+
+// ---- the ibex-small netlist ----
+
+fn ibex_netlist() -> Option<String> {
+    let mut candidates = Vec::new();
+    if let Ok(p) = std::env::var("SC_IBEX_NETLIST") {
+        candidates.push(std::path::PathBuf::from(p));
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    candidates.push(root.join("out/designs/ibex-small/netlist.v"));
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| p.display().to_string())
+}
+
+/// (cells, flops, clock gates, module instances) of one module.
+type Row = (u64, u64, u64, Vec<String>);
+fn expand(
+    name: &str,
+    rows: &HashMap<String, Row>,
+    memo: &mut HashMap<String, (u64, u64, u64)>,
+) -> (u64, u64, u64) {
+    if let Some(t) = memo.get(name) {
+        return *t;
+    }
+    let (c, f, g, kids) = &rows[name];
+    let mut t = (*c, *f, *g);
+    for k in kids {
+        let kt = expand(k, rows, memo);
+        t = (t.0 + kt.0, t.1 + kt.1, t.2 + kt.2);
+    }
+    memo.insert(name.to_owned(), t);
+    t
+}
+
+#[test]
+fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
+    let Some(path) = ibex_netlist() else {
+        assert!(
+            std::env::var_os("SC_REQUIRE_IBEX_NETLIST").is_none(),
+            "SC_REQUIRE_IBEX_NETLIST is set but there is no ibex-small netlist \
+             (out/designs/ibex-small/netlist.v or SC_IBEX_NETLIST)"
+        );
+        eprintln!("skipped: no ibex-small netlist (out/designs/ibex-small/netlist.v)");
+        return;
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let (nl, _) = sc_io::verilog::read(&bytes, &path).unwrap();
+    let l = lib();
+    let top = "ibex_top";
+    assert!(
+        nl.modules.iter().any(|m| m.name.value == top),
+        "no {top} in {path}"
+    );
+    let model = map_netlist_with(&nl, top, &l.cells, &l.deps, &Rules::exact()).unwrap();
+    // The counts, from the parse model and the Liberty cells (not from the mapping).
+    let gates: HashSet<&str> = l
+        .liberty
+        .cells
+        .iter()
+        .filter(|c| c.clock_gating_integrated_cell.is_some())
+        .map(|c| c.name.as_str())
+        .collect();
+    let flops: HashSet<&str> = l
+        .liberty
+        .cells
+        .iter()
+        .filter(|c| c.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Ff))
+        .map(|c| c.name.as_str())
+        .collect();
+    let by_name: HashMap<&str, &sc_io::verilog::model::Module> = nl
+        .modules
+        .iter()
+        .map(|m| (m.name.value.as_str(), m))
+        .collect();
+    // The modules the top reaches.
+    let mut reach: HashSet<&str> = HashSet::new();
+    let mut todo = vec![top];
+    while let Some(n) = todo.pop() {
+        if reach.insert(n) {
+            for i in &by_name[n].insts {
+                if by_name.contains_key(i.master.value.as_str()) {
+                    todo.push(i.master.value.as_str());
+                }
+            }
+        }
+    }
+    // The netlist modules come first; behind them one functional module for each distinct
+    // library cell that has a function.
+    let nmods = reach.len();
+    let extra: Vec<&str> = model.modules[nmods..]
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(
+        model.modules[..nmods]
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<HashSet<_>>(),
+        reach
+    );
+    assert!(
+        extra
+            .iter()
+            .all(|n| !by_name.contains_key(n) && l.cells.get(n).is_some()),
+        "{extra:?}"
+    );
+    assert_eq!(extra.len(), extra.iter().collect::<HashSet<_>>().len());
+    // A cell instance is a black box or an instance of a functional module.
+    let cell_name = |t: &InstTarget| -> Option<String> {
+        match t {
+            InstTarget::Cell(c) => Some(c.name.to_string()),
+            InstTarget::Module(id) if id.index() >= nmods => {
+                Some(model.modules[id.index()].name.clone())
+            }
+            InstTarget::Module(_) => None,
+        }
+    };
+    let (mut cells, mut ff, mut cg, mut subs, mut boxes) = (0, 0, 0, 0, 0);
+    for mm in &model.modules[..nmods] {
+        let vm = by_name[mm.name.as_str()];
+        let want_cells = vm
+            .insts
+            .iter()
+            .filter(|i| !by_name.contains_key(i.master.value.as_str()))
+            .count();
+        let want_ff = vm
+            .insts
+            .iter()
+            .filter(|i| flops.contains(i.master.value.as_str()))
+            .count();
+        let want_cg = vm
+            .insts
+            .iter()
+            .filter(|i| gates.contains(i.master.value.as_str()))
+            .count();
+        let want_subs = vm.insts.len() - want_cells;
+        let got_cells = mm
+            .insts
+            .iter()
+            .filter(|i| cell_name(&i.target).is_some())
+            .count();
+        let got_ff = mm
+            .insts
+            .iter()
+            .filter(|i| cell_name(&i.target).is_some_and(|n| flops.contains(n.as_str())))
+            .count();
+        let got_subs = mm
+            .insts
+            .iter()
+            .filter(|i| matches!(i.target, InstTarget::Module(id) if id.index() < nmods))
+            .count();
+        assert_eq!(got_cells, want_cells, "cells of {}", mm.name);
+        assert_eq!(got_ff, want_ff, "flops of {}", mm.name);
+        assert_eq!(mm.clock_gates.len(), want_cg, "clock gates of {}", mm.name);
+        assert_eq!(got_subs, want_subs, "module instances of {}", mm.name);
+        // Every flop is a functional module with a register.
+        for i in &mm.insts {
+            if let InstTarget::Module(id) = i.target
+                && id.index() >= nmods
+                && flops.contains(model.modules[id.index()].name.as_str())
+            {
+                assert_eq!(model.modules[id.index()].regs.len(), 1);
+            }
+        }
+        boxes += mm
+            .insts
+            .iter()
+            .filter(|i| matches!(i.target, InstTarget::Cell(_)))
+            .count();
+        cells += got_cells;
+        ff += got_ff;
+        cg += mm.clock_gates.len();
+        subs += got_subs;
+    }
+    // The only black boxes are the cell instances that the clock gates keep.
+    assert_eq!(boxes, cg, "black boxes other than clock gate cells");
+    eprintln!(
+        "{} functional cell modules, none refused, {boxes} black boxes",
+        extra.len()
+    );
+    // The totals of the design below the top, every instance counted (a module instantiated N
+    // times counts N times: the semantics of `synth_area::design_totals`). Once from the
+    // parse model and the Liberty cells, once from the mapped model; the two must agree on
+    // cells, flops and clock gates. Pinned: these three expanded numbers, not the per-file
+    // module counts.
+    let mut parse_rows: HashMap<String, Row> = HashMap::new();
+    for n in &reach {
+        let vm = by_name[n];
+        let kids: Vec<String> = vm
+            .insts
+            .iter()
+            .filter(|i| by_name.contains_key(i.master.value.as_str()))
+            .map(|i| i.master.value.clone())
+            .collect();
+        let own = |set: &HashSet<&str>| {
+            vm.insts
+                .iter()
+                .filter(|i| set.contains(i.master.value.as_str()))
+                .count() as u64
+        };
+        let cells = (vm.insts.len() - kids.len()) as u64;
+        parse_rows.insert((*n).to_owned(), (cells, own(&flops), own(&gates), kids));
+    }
+    let mut model_rows: HashMap<String, Row> = HashMap::new();
+    for mm in &model.modules[..nmods] {
+        let kids: Vec<String> = mm
+            .insts
+            .iter()
+            .filter_map(|i| match i.target {
+                InstTarget::Module(id) if id.index() < nmods => {
+                    Some(model.modules[id.index()].name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let cells = mm
+            .insts
+            .iter()
+            .filter(|i| cell_name(&i.target).is_some())
+            .count() as u64;
+        let f = mm
+            .insts
+            .iter()
+            .filter(|i| cell_name(&i.target).is_some_and(|n| flops.contains(n.as_str())))
+            .count() as u64;
+        model_rows.insert(
+            mm.name.clone(),
+            (cells, f, mm.clock_gates.len() as u64, kids),
+        );
+    }
+    let expanded_parse = expand(top, &parse_rows, &mut HashMap::new());
+    let expanded_model = expand(top, &model_rows, &mut HashMap::new());
+    assert_eq!(
+        expanded_model, expanded_parse,
+        "expanded (cells, flops, clock gates)"
+    );
+    eprintln!("expanded (cells, flops, clock gates): {expanded_model:?}");
+    eprintln!(
+        "{} modules, {cells} cell instances ({ff} flops, {cg} clock gates), {subs} module instances",
+        model.modules.len()
+    );
+    assert!(cells > 1000 && ff > 100);
+    // The one-clock encoding accepts the model: every flop is one register on `clk_i`.
+    let rules = Rules::exact();
+    let spec = sc_equiv_model::seq::ClockSpec::One {
+        port: "clk_i".into(),
+        edge: sc_equiv_model::ir::Edge::Pos,
+    };
+    let nets = sc_equiv_model::seq::clock_nets_with(&model, &spec, &rules).unwrap();
+    let mut b = sc_equiv_model::aig::AigBuilder::new();
+    sc_equiv_model::seq::one_clock(
+        &model,
+        &nets,
+        sc_equiv_model::blast::Encoding::Two,
+        &rules,
+        &mut b,
+    )
+    .unwrap();
+    let aig = b.finish().unwrap();
+    // One latch for the stored bit of each flop.
+    assert_eq!(aig.latches().len() as u64, expanded_model.1);
+    eprintln!(
+        "one-clock encoding: {} latches, {} inputs, {} and gates",
+        aig.latches().len(),
+        aig.num_inputs(),
+        aig.num_ands()
+    );
+}
+
+#[test]
+fn bits_of_one_bus_may_feed_each_other_but_an_alias_loop_is_refused() {
+    // The shape of ibex_core's `core_busy_o`: bits of an output bus copy other bits of it and
+    // a cell reads one bit that another cell drives. No bit depends on itself.
+    let src = "module t (a, b, c, o); input a, b, c; output [3:0] o;
+      assign o[1] = o[3]; assign o[0] = o[2];
+      sky130_fd_sc_hd__clkinv_1 g2 (.A(o[2]), .Y(o[3]));
+      sky130_fd_sc_hd__or3_1 g3 (.A(a), .B(b), .C(c), .X(o[2]));
+      endmodule";
+    map(src, "t").unwrap();
+    // Aliases of aliases are followed to the source.
+    let src = "module t (a, y); input a; output [1:0] y; wire w, x;
+      assign x = a; assign w = x; assign y = {w, x}; endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    let v = eval(t, &[("a", 1)]);
+    assert_eq!(out_bits(t, &v, "y[1:0]"), "11");
+    // A loop of copies is a combinational loop.
+    let c = codes(map(
+        "module t (y); output y; wire a, b; assign a = b; assign b = a; assign y = a; endmodule",
+        "t",
+    ));
+    assert!(c.contains(&"EQV0303".to_owned()), "{c:?}");
+}
+
+#[test]
+fn a_ring_through_a_three_state_enable_is_a_loop() {
+    // Z drives the inverter that drives TE_B: the output reads its own enable.
+    let src = "module t (a, y); input a; output y; wire n;
+        sky130_fd_sc_hd__ebufn_1 u (.A(a), .TE_B(n), .Z(y));
+        sky130_fd_sc_hd__inv_1 v (.A(y), .Y(n)); endmodule";
+    let c = codes(map(src, "t"));
+    assert!(c.contains(&"EQV0303".to_owned()), "{c:?}");
+    // The table lists the enable among the dependencies of Z.
+    let t = lib().deps.target("sky130_fd_sc_hd__ebufn_1");
+    let mut z = t.deps.unwrap()["Z"].clone();
+    z.sort();
+    assert_eq!(z, ["A", "TE_B"]);
+}
+
+#[test]
+fn every_x_literal_is_its_own_free_value() {
+    let src = "module t (y); output y;
+        sky130_fd_sc_hd__xor2_1 u (.A(1'bx), .B(1'bx), .X(y)); endmodule";
+    let m = map(src, "t").unwrap();
+    let t = &m.modules[0];
+    let conns = &t.insts[0].conns;
+    let sig = |p: &str| conns.iter().find(|c| c.port == p).unwrap().sig;
+    assert_ne!(sig("A"), sig("B"));
+    // Two different Const nodes, each x.
+    let is_x = |s: SigId| {
+        t.nodes
+            .iter()
+            .filter(|n| n.out == s)
+            .all(|n| matches!(&n.op, Op::Const(b) if b.bits() == [Bit4::X]))
+    };
+    assert!(is_x(sig("A")) && is_x(sig("B")));
+    // Constants without an x are still shared.
+    let src = "module t (y, z); output y, z;
+        sky130_fd_sc_hd__inv_1 u (.A(1'b0), .Y(y));
+        sky130_fd_sc_hd__inv_1 w (.A(1'b0), .Y(z)); endmodule";
+    let m = map(src, "t").unwrap();
+    let c = &m.modules[0].insts;
+    assert_eq!(c[0].conns[0].sig, c[1].conns[0].sig);
+}
+
+#[test]
+fn ibex_small_flops_are_named_after_their_nets() {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::ir::Edge;
+    use sc_equiv_model::seq::{ClockSpec, Shared, clock_nets_with, one_clock_shared};
+    let Some(path) = ibex_netlist() else {
+        eprintln!("skipped: no ibex-small netlist");
+        return;
+    };
+    let bytes = std::fs::read(&path).unwrap();
+    let (nl, _) = sc_io::verilog::read(&bytes, &path).unwrap();
+    let l = lib();
+    let rules = Rules::exact();
+    let m = map_netlist_with(&nl, "ibex_top", &l.cells, &l.deps, &rules).unwrap();
+    let spec = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    let nets = clock_nets_with(&m, &spec, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let e = one_clock_shared(&m, &nets, Encoding::Two, &rules, &mut b, &mut Shared::new()).unwrap();
+    let bits: Vec<_> = e.regs.iter().flatten().collect();
+    let named: Vec<&str> = bits
+        .iter()
+        .filter_map(|r| r.name.as_deref())
+        .filter(|n| n.rsplit_once('.').is_none_or(|(_, last)| last != "IQ"))
+        .collect();
+    let distinct: HashSet<&str> = named.iter().copied().collect();
+    let inverted = bits.iter().filter(|r| r.inverted).count();
+    let reg_suffix = named.iter().filter(|n| n.contains("_reg")).count();
+    eprintln!(
+        "flop bits {}, named after a net {}, distinct {}, inverted {}, with _reg {}",
+        bits.len(),
+        named.len(),
+        distinct.len(),
+        inverted,
+        reg_suffix
+    );
+    assert_eq!(named.len(), bits.len());
+    assert_eq!(distinct.len(), named.len());
+}
+
+/// Encodes `src` (top `t`, no clock) and returns the bits of output `port` (bit 0 first) at
+/// every assignment of the inputs (input bits in port order, bit 0 first; step `i` sets input
+/// bit `k` to bit `k` of `i`).
+fn encode_and_eval(src: &str, port: &str, inputs: u32) -> Vec<Vec<bool>> {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let m = map(src, "t").unwrap();
+    let rules = Rules::exact();
+    let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let enc = one_clock(
+        &m,
+        &nets,
+        sc_equiv_model::blast::Encoding::Two,
+        &rules,
+        &mut b,
+    )
+    .unwrap();
+    let aig = b.finish().unwrap();
+    let o = m.modules[m.top.index()]
+        .ports
+        .iter()
+        .find(|p| p.name.to_string() == port)
+        .unwrap()
+        .sig;
+    let steps: Vec<Vec<bool>> = (0..1u32 << inputs)
+        .map(|i| (0..inputs).map(|k| i >> k & 1 == 1).collect())
+        .collect();
+    let ev = eval(
+        &aig,
+        &Trace {
+            init: Vec::new(),
+            steps: steps.clone(),
+        },
+    );
+    (0..steps.len())
+        .map(|t| enc.sigs[&o].iter().map(|l| ev.value(t, l.v)).collect())
+        .collect()
+}
+
+/// A cell that reads one bit of a bus and drives another bit of it makes a cycle of words
+/// (bus, slice, cell, concatenation) but not of bits: the encoding orders the bits.
+#[test]
+fn bits_of_one_bus_that_feed_each_other_through_a_cell_encode() {
+    // The shape of ibex_core's `core_busy_o`: o[3] = !o[2], o[1] = o[3], o[0] = o[2].
+    let src = "module t (a, b, c, o); input a, b, c; output [3:0] o;
+      assign o[1] = o[3]; assign o[0] = o[2];
+      sky130_fd_sc_hd__clkinv_1 g2 (.A(o[2]), .Y(o[3]));
+      sky130_fd_sc_hd__or3_1 g3 (.A(a), .B(b), .C(c), .X(o[2]));
+      endmodule";
+    for (i, got) in encode_and_eval(src, "o[3:0]", 3).iter().enumerate() {
+        let x = i != 0;
+        assert_eq!(got, &[x, !x, x, !x], "o at inputs {i:03b}");
+    }
+    // The bit a cell reads sits inside a run of the bus copied from another bus: o[5] = !o[3]
+    // = !a[2] and o[0] = o[5].
+    let src = "module t (a, o); input [3:0] a; output [5:0] o;
+      assign o[4:1] = a;
+      sky130_fd_sc_hd__inv_1 g5 (.A(o[3]), .Y(o[5]));
+      sky130_fd_sc_hd__buf_1 g0 (.A(o[5]), .X(o[0]));
+      endmodule";
+    for (i, got) in encode_and_eval(src, "o[5:0]", 4).iter().enumerate() {
+        let a: Vec<bool> = (0..4).map(|k| i >> k & 1 == 1).collect();
+        let want = [!a[2], a[0], a[1], a[2], a[3], !a[2]];
+        assert_eq!(got, &want, "o at a = {i:04b}");
+    }
+    // Through a slice of a slice: the child reads bit 1 of the port that the parent binds to
+    // o[2:1], so o[3] = !o[2] = !a[1] and o[0] = o[3].
+    let src = "module c (i, y); input [1:0] i; output y;
+      sky130_fd_sc_hd__inv_1 g (.A(i[1]), .Y(y)); endmodule
+      module t (a, o); input [1:0] a; output [3:0] o;
+      assign o[2:1] = a;
+      c u (.i(o[2:1]), .y(o[3]));
+      sky130_fd_sc_hd__buf_1 g0 (.A(o[3]), .X(o[0]));
+      endmodule";
+    for (i, got) in encode_and_eval(src, "o[3:0]", 2).iter().enumerate() {
+        let a: Vec<bool> = (0..2).map(|k| i >> k & 1 == 1).collect();
+        assert_eq!(got, &[!a[1], a[0], a[1], !a[1]], "o at a = {i:02b}");
+    }
+    // A slice whose bits come from different sources: the child copies o[3:2] to z, where
+    // o[2] is a bit inside the input bus `a` and o[3] the output of a cell on the cycle of `o`.
+    // The copy reads the whole port, so it reads the rewritten slice. z[0] = o[2] = a[1] and
+    // z[1] = o[3] = !o[1] = !b.
+    let src = "module c (i, y); input [1:0] i; output [1:0] y; assign y = i; endmodule
+      module t (a, b, z, o); input [1:0] a; input b; output [1:0] z; output [3:0] o;
+      assign o[2] = a[1]; assign o[1] = b;
+      sky130_fd_sc_hd__inv_1 g (.A(o[1]), .Y(o[3]));
+      sky130_fd_sc_hd__buf_1 h (.A(o[3]), .X(o[0]));
+      c u (.i(o[3:2]), .y(z));
+      endmodule";
+    for (i, got) in encode_and_eval(src, "z[1:0]", 3).iter().enumerate() {
+        let (a1, b) = (i >> 1 & 1 == 1, i >> 2 & 1 == 1);
+        assert_eq!(got, &[a1, !b], "z at a, b = {i:03b}");
+    }
+}
+
+/// The rewrite of the slices keeps a real loop: the output of a register with an
+/// asynchronous reset reaches its own reset through a bus (register output, concatenation,
+/// slice, inverter, reset), and the encoding names the register.
+#[test]
+fn a_reset_loop_through_a_bus_is_still_a_reset_loop() {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::ir::Edge;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let src = "module t (clk, d, o); input clk, d; output [1:0] o;
+      sky130_fd_sc_hd__dfrtp_1 r (.CLK(clk), .D(d), .RESET_B(o[1]), .Q(o[0]));
+      sky130_fd_sc_hd__inv_1 g (.A(o[0]), .Y(o[1]));
+      endmodule";
+    let m = map(src, "t").unwrap();
+    let rules = Rules::exact();
+    let spec = ClockSpec::One {
+        port: "clk".into(),
+        edge: Edge::Pos,
+    };
+    let nets = clock_nets_with(&m, &spec, &rules).unwrap();
+    let mut b = AigBuilder::new();
+    let d = one_clock(
+        &m,
+        &nets,
+        sc_equiv_model::blast::Encoding::Two,
+        &rules,
+        &mut b,
+    )
+    .expect_err("a reset loop");
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].code().as_str(), "EQV0322", "{d:?}");
+    assert!(d[0].message.contains("instance `r`"), "{}", d[0].message);
+}
+
+#[test]
+fn a_flop_instance_named_after_its_register_names_the_flop() {
+    // Synthesis names a flop `<register>_reg[<bit>]` and may name its output net after the port
+    // it drives. The instance name wins, and it names the stored value, so a flop read only
+    // through `Q_N` is not inverted. A flop without the `_reg` form keeps its net name.
+    let names = flop_names(
+        "module sub (clk, d, rd_o, n_o); input clk, d; output [1:0] rd_o; output n_o;
+           sky130_fd_sc_hd__dfxtp_1 \\rdata_q_reg[1] (.CLK(clk), .D(d), .Q(rd_o[1]));
+           sky130_fd_sc_hd__dfxbp_1 st_reg (.CLK(clk), .D(d), .Q_N(n_o));
+           sky130_fd_sc_hd__dfxtp_1 f0 (.CLK(clk), .D(d), .Q(rd_o[0])); endmodule
+         module t (clk, d, o, n); input clk, d; output [1:0] o; output n;
+           sub u0 (.clk(clk), .d(d), .rd_o(o), .n_o(n)); endmodule",
+    );
+    let got: Vec<(Option<&str>, bool)> = names.iter().map(|(n, i)| (n.as_deref(), *i)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some("u0.rdata_q_reg[1]"), false),
+            (Some("u0.st_reg"), false),
+            (Some("u0.rd_o[0]"), false),
+        ]
+    );
+}

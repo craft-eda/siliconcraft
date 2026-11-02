@@ -1,0 +1,580 @@
+//! The selection of `cargo xtask ci --affected`: which workspace crates and which docs steps a
+//! change needs.
+//!
+//! The changed files come from git. Each file maps to the crates that own it, then the
+//! selection grows by the reverse dependency closure (every crate that depends on a selected
+//! crate through a normal, build or dev edge). A change that can alter every build selects the
+//! full run. The rules are in `xtask/AGENTS.md`; the code is a pure function of the changed
+//! paths and the workspace, so the tests need no git history.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+use crate::cmd;
+
+/// The crates of the native workstation. Nothing else depends on them, and the default members
+/// of the workspace leave them out.
+#[cfg(test)]
+pub const GUI_CRATES: [&str; 3] = ["sc-ui", "sc-render", "sc-craft-adapter"];
+
+/// Files and folders whose change selects the full run: they change every build, the toolchain
+/// or the CI itself.
+const FULL_FILES: [&str; 8] = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "clippy.toml",
+    "flake.nix",
+    "flake.lock",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "rustfmt.toml",
+];
+const FULL_PREFIXES: [&str; 4] = ["xtask/", ".github/", "nix/", ".cargo/"];
+
+/// Files at the root that only the always-run checks read.
+const TEXT_ONLY: [&str; 10] = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GLOSSARY.md",
+    "PRODUCT.md",
+    "THIRD_PARTY.md",
+    "THIRD-PARTY-NOTICES",
+    ".gitignore",
+    ".gitattributes",
+    "deny.toml",
+    "taplo.toml",
+];
+
+/// Folders outside the crates whose files only the tests of xtask read (the pinned reference
+/// designs, the worker sources, the fuzz inputs).
+const XTASK_INPUT_PREFIXES: [&str; 3] = ["bench/", "workers/", "fuzz/"];
+
+/// The folder of the runnable guide pages.
+const GUIDE_PREFIX: &str = "docs/site/src/content/docs/guide/";
+
+/// The crate whose command registry the generated reference pages, the guide examples and the
+/// help examples print.
+const CLI_CRATE: &str = "sc-cli";
+
+/// One workspace package.
+#[derive(Debug, Clone)]
+pub struct Package {
+    pub name: String,
+    /// The folder of the package, relative to the repository root, with `/`.
+    pub dir: String,
+    /// The workspace packages it depends on (normal, build and dev edges).
+    pub deps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Workspace {
+    pub packages: Vec<Package>,
+    /// Files outside a package folder that a package includes with `include_str!` or
+    /// `include_bytes!`: the path relative to the root and the package.
+    pub external_inputs: Vec<(String, String)>,
+}
+
+/// What a change needs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// Why the run is full; empty when it is not.
+    pub full: Vec<String>,
+    /// The selected crates, with the reverse dependency closure; every crate when full.
+    pub crates: BTreeSet<String>,
+    /// The docs build runs.
+    pub docs: bool,
+    /// The guide examples run.
+    pub guide: bool,
+    /// The help examples run.
+    pub help: bool,
+}
+
+impl Selection {
+    pub fn is_full(&self) -> bool {
+        !self.full.is_empty()
+    }
+}
+
+/// The crates that depend on `seeds`, directly or not, and the seeds themselves.
+pub fn closure(ws: &Workspace, seeds: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for p in &ws.packages {
+        for d in &p.deps {
+            dependents.entry(d.as_str()).or_default().push(&p.name);
+        }
+    }
+    let mut out = seeds.clone();
+    let mut todo: Vec<&str> = seeds.iter().map(String::as_str).collect();
+    while let Some(c) = todo.pop() {
+        for &d in dependents.get(c).map_or(&[][..], Vec::as_slice) {
+            if out.insert(d.to_owned()) {
+                todo.push(d);
+            }
+        }
+    }
+    out
+}
+
+/// The package whose folder holds `path` (the longest folder wins).
+fn owner<'a>(ws: &'a Workspace, path: &str) -> Option<&'a Package> {
+    ws.packages
+        .iter()
+        .filter(|p| {
+            path.strip_prefix(p.dir.as_str())
+                .is_some_and(|r| r.starts_with('/'))
+        })
+        .max_by_key(|p| p.dir.len())
+}
+
+/// The selection for the changed files (paths relative to the root, with `/`).
+pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
+    let mut full = Vec::new();
+    let mut seeds = BTreeSet::new();
+    let mut docs = false;
+    let mut guide = false;
+    let has = |name: &str| ws.packages.iter().any(|p| p.name == name);
+    for f in changed {
+        if FULL_FILES.contains(&f.as_str()) || FULL_PREFIXES.iter().any(|p| f.starts_with(p)) {
+            full.push(format!("{f} changes every build"));
+            continue;
+        }
+        let mut mapped = false;
+        if let Some(p) = owner(ws, f) {
+            seeds.insert(p.name.clone());
+            mapped = true;
+        }
+        for (_, krate) in ws.external_inputs.iter().filter(|(p, _)| p == f) {
+            seeds.insert(krate.clone());
+            mapped = true;
+        }
+        if f.starts_with("docs/") {
+            docs = true;
+            guide |= f.starts_with(GUIDE_PREFIX);
+            mapped = true;
+        }
+        if XTASK_INPUT_PREFIXES.iter().any(|p| f.starts_with(p)) && has("xtask") {
+            seeds.insert("xtask".to_owned());
+            mapped = true;
+        }
+        if TEXT_ONLY.contains(&f.as_str()) {
+            mapped = true;
+        }
+        if !mapped {
+            full.push(format!("{f} belongs to no crate and no known input folder"));
+        }
+    }
+    if !full.is_empty() {
+        return full_selection(ws, full);
+    }
+    let crates = closure(ws, &seeds);
+    let cli = crates.contains(CLI_CRATE);
+    Selection {
+        full,
+        crates,
+        docs: docs || cli,
+        guide: guide || cli,
+        help: cli,
+    }
+}
+
+/// The selection of the full run.
+pub fn full_selection(ws: &Workspace, why: Vec<String>) -> Selection {
+    Selection {
+        full: why,
+        crates: ws.packages.iter().map(|p| p.name.clone()).collect(),
+        docs: true,
+        guide: true,
+        help: true,
+    }
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    packages: Vec<MetaPackage>,
+    workspace_members: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct MetaPackage {
+    id: String,
+    name: String,
+    manifest_path: String,
+    dependencies: Vec<MetaDependency>,
+}
+
+#[derive(Deserialize)]
+struct MetaDependency {
+    name: String,
+}
+
+/// Reads the workspace: packages, edges and the files the packages include from outside their
+/// folder.
+pub fn load(root: &Path) -> Result<Workspace> {
+    let json = cmd::output(
+        "cargo",
+        &["metadata", "--format-version", "1", "--no-deps", "--locked"],
+    )?;
+    let meta: Metadata = serde_json::from_str(&json).context("invalid cargo metadata")?;
+    let mut ws = from_metadata(root, &meta);
+    for p in &ws.packages.clone() {
+        let dir = root.join(&p.dir);
+        let mut files = Vec::new();
+        rust_files(&dir, &mut files);
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            for lit in included_paths(&text) {
+                let abs = normalise(&file.parent().unwrap_or(&dir).join(lit));
+                let Ok(rel) = abs.strip_prefix(root) else {
+                    continue;
+                };
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if owner_of(&ws, &rel).is_none_or(|o| o != p.name) {
+                    ws.external_inputs.push((rel, p.name.clone()));
+                }
+            }
+        }
+    }
+    ws.external_inputs.sort();
+    ws.external_inputs.dedup();
+    Ok(ws)
+}
+
+fn owner_of(ws: &Workspace, path: &str) -> Option<String> {
+    owner(ws, path).map(|p| p.name.clone())
+}
+
+fn from_metadata(root: &Path, meta: &Metadata) -> Workspace {
+    let members: BTreeSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
+    let names: BTreeSet<&str> = meta
+        .packages
+        .iter()
+        .filter(|p| members.contains(p.id.as_str()))
+        .map(|p| p.name.as_str())
+        .collect();
+    let packages = meta
+        .packages
+        .iter()
+        .filter(|p| members.contains(p.id.as_str()))
+        .map(|p| {
+            let manifest = Path::new(&p.manifest_path);
+            let dir = manifest
+                .parent()
+                .and_then(|d| d.strip_prefix(root).ok())
+                .map(|d| d.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let deps = p
+                .dependencies
+                .iter()
+                .map(|d| d.name.as_str())
+                .filter(|d| names.contains(d) && *d != p.name)
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            Package {
+                name: p.name.clone(),
+                dir,
+                deps,
+            }
+        })
+        .collect();
+    Workspace {
+        packages,
+        external_inputs: Vec::new(),
+    }
+}
+
+/// The `.rs` files below `dir`, without build output and hidden folders.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                rust_files(&path, out);
+            }
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The string literals of `include_str!("…")` and `include_bytes!("…")` in `text`.
+fn included_paths(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for mac in ["include_str!(", "include_bytes!("] {
+        let mut rest = text;
+        while let Some(i) = rest.find(mac) {
+            rest = &rest[i + mac.len()..];
+            let Some(arg) = rest.trim_start().strip_prefix('"') else {
+                continue;
+            };
+            if let Some(end) = arg.find('"') {
+                out.push(&arg[..end]);
+            }
+        }
+    }
+    out
+}
+
+/// `path` without `.` and `..` components, without touching the file system.
+fn normalise(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The files that changed since `base` (a commit, or the merge base of it and HEAD), including
+/// the working tree and untracked files; paths relative to the root. Renames list both names.
+pub fn changed_files(base: &str) -> Result<Vec<String>> {
+    let mut out = BTreeSet::new();
+    for args in [
+        vec!["diff", "--name-only", "--no-renames", base],
+        vec!["ls-files", "--others", "--exclude-standard"],
+    ] {
+        for line in cmd::output("git", &args)?.lines() {
+            if !line.is_empty() {
+                out.insert(line.to_owned());
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// The commit to diff against: the merge base of `base` (default `origin/main`) and HEAD, or
+/// `None` when it cannot be found (no such ref, or a shallow clone without it).
+pub fn resolve_base(base: Option<&str>) -> Option<String> {
+    let base = base.unwrap_or("origin/main");
+    if base.bytes().all(|b| b == b'0') {
+        return None;
+    }
+    let sha = cmd::output("git", &["merge-base", base, "HEAD"]).ok()?;
+    let sha = sha.trim();
+    (!sha.is_empty()).then(|| sha.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pkg(name: &str, dir: &str, deps: &[&str]) -> Package {
+        Package {
+            name: name.to_owned(),
+            dir: dir.to_owned(),
+            deps: deps.iter().map(|d| (*d).to_owned()).collect(),
+        }
+    }
+
+    /// word <- app <- cli <- xtask; word <- fmt; ui <- render; ui alone at the top.
+    fn small() -> Workspace {
+        Workspace {
+            packages: vec![
+                pkg("sc-word", "crates/sc-word", &[]),
+                pkg("sc-app", "crates/sc-app", &["sc-word"]),
+                pkg("sc-cli", "crates/sc-cli", &["sc-app"]),
+                pkg("sc-fmt", "crates/sc-fmt", &["sc-word"]),
+                pkg("sc-render", "crates/sc-render", &[]),
+                pkg("sc-ui", "crates/sc-ui", &["sc-render"]),
+                pkg("xtask", "xtask", &["sc-cli"]),
+            ],
+            external_inputs: vec![(
+                "docs/site/src/content/docs/formats/word-text.md".to_owned(),
+                "sc-word".to_owned(),
+            )],
+        }
+    }
+
+    fn sel(ws: &Workspace, files: &[&str]) -> Selection {
+        select(
+            ws,
+            &files.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
+        )
+    }
+
+    fn names(s: &Selection) -> Vec<&str> {
+        s.crates.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn the_closure_adds_every_dependent_and_only_dependents() {
+        let ws = small();
+        let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
+        assert_eq!(
+            names(&s),
+            ["sc-app", "sc-cli", "sc-fmt", "sc-word", "xtask"]
+        );
+        assert!(!s.is_full());
+        // A leaf selects itself only; the middle of the chain selects the chain above it.
+        assert_eq!(names(&sel(&ws, &["crates/sc-fmt/src/a.rs"])), ["sc-fmt"]);
+        assert_eq!(
+            names(&sel(&ws, &["crates/sc-app/Cargo.toml"])),
+            ["sc-app", "sc-cli", "xtask"]
+        );
+    }
+
+    #[test]
+    fn dropping_the_closure_would_be_caught() {
+        // The selection of a seed alone differs from the closure: the dependents are the
+        // difference a mutated `closure` that returns its seeds would lose.
+        let ws = small();
+        let seeds: BTreeSet<String> = ["sc-word".to_owned()].into();
+        assert_ne!(closure(&ws, &seeds), seeds);
+        assert!(closure(&ws, &seeds).contains("xtask"));
+        let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
+        assert!(s.crates.contains("sc-cli") && s.crates.contains("sc-fmt"));
+    }
+
+    #[test]
+    fn a_gui_change_selects_only_gui_crates() {
+        let ws = small();
+        assert_eq!(names(&sel(&ws, &["crates/sc-ui/src/a.rs"])), ["sc-ui"]);
+        assert_eq!(
+            names(&sel(&ws, &["crates/sc-render/src/a.rs"])),
+            ["sc-render", "sc-ui"]
+        );
+    }
+
+    #[test]
+    fn config_files_select_the_full_run() {
+        let ws = small();
+        for f in [
+            "Cargo.lock",
+            "Cargo.toml",
+            "clippy.toml",
+            "flake.nix",
+            "nix/x.nix",
+            "xtask/src/ci.rs",
+            ".github/workflows/ci.yml",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+        ] {
+            let s = sel(&ws, &["crates/sc-ui/src/a.rs", f]);
+            assert!(s.is_full(), "{f}");
+            assert_eq!(s.crates.len(), ws.packages.len(), "{f}");
+            assert!(s.docs && s.guide && s.help, "{f}");
+        }
+        // A crate manifest is not the root manifest.
+        assert!(!sel(&ws, &["crates/sc-ui/Cargo.toml"]).is_full());
+    }
+
+    #[test]
+    fn a_docs_only_change_runs_docs_and_no_crate() {
+        let ws = small();
+        let s = sel(&ws, &["docs/site/src/content/docs/design/x.md"]);
+        assert!(s.crates.is_empty());
+        assert!(s.docs && !s.guide && !s.help);
+        let s = sel(&ws, &["docs/site/src/content/docs/guide/y.md"]);
+        assert!(s.crates.is_empty() && s.docs && s.guide && !s.help);
+        // A root text file runs nothing beyond the always-run checks.
+        let s = sel(&ws, &["GLOSSARY.md"]);
+        assert!(s.crates.is_empty() && !s.docs && !s.guide && !s.help && !s.is_full());
+    }
+
+    #[test]
+    fn the_docs_steps_follow_the_cli_closure() {
+        let ws = small();
+        let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
+        assert!(s.docs && s.guide && s.help);
+        let s = sel(&ws, &["crates/sc-fmt/src/a.rs"]);
+        assert!(!s.docs && !s.guide && !s.help);
+    }
+
+    #[test]
+    fn an_included_file_outside_its_crate_selects_the_crate() {
+        let ws = small();
+        let s = sel(&ws, &["docs/site/src/content/docs/formats/word-text.md"]);
+        assert!(s.crates.contains("sc-word") && s.docs);
+    }
+
+    #[test]
+    fn an_unknown_path_selects_the_full_run() {
+        let ws = small();
+        assert!(sel(&ws, &["mystery/file.bin"]).is_full());
+        assert!(!sel(&ws, &["bench/designs.toml"]).is_full());
+        assert!(sel(&ws, &["bench/designs.toml"]).crates.contains("xtask"));
+    }
+
+    #[test]
+    fn an_empty_change_selects_nothing() {
+        let s = sel(&small(), &[]);
+        assert!(s.crates.is_empty() && !s.is_full() && !s.docs);
+    }
+
+    #[test]
+    fn include_paths_are_found() {
+        let t = "const A: &str = include_str!(\"../data/x.tsv\"); include_bytes!( \"y.bin\" )";
+        assert_eq!(included_paths(t), ["../data/x.tsv", "y.bin"]);
+        assert_eq!(
+            normalise(Path::new("/r/crates/a/src/../../b/x")),
+            Path::new("/r/crates/b/x")
+        );
+    }
+
+    fn real() -> Workspace {
+        load(&crate::workspace_root()).expect("workspace metadata")
+    }
+
+    #[test]
+    fn the_real_workspace_selection() {
+        let ws = real();
+        let word = sel(&ws, &["crates/sc-word/src/lib.rs"]);
+        assert!(word.crates.contains("sc-word"));
+        assert!(word.crates.contains("sc-app"), "a dependent of sc-word");
+        assert!(word.crates.contains("xtask"));
+        for g in GUI_CRATES {
+            assert!(!word.crates.contains(g), "{g} must not follow sc-word");
+        }
+        let ui = sel(&ws, &["crates/sc-ui/src/lib.rs"]);
+        assert_eq!(names(&ui), ["sc-ui"]);
+        let render = sel(&ws, &["crates/sc-render/src/lib.rs"]);
+        assert!(
+            render
+                .crates
+                .iter()
+                .all(|c| GUI_CRATES.contains(&c.as_str()))
+        );
+        assert!(sel(&ws, &["Cargo.lock"]).is_full());
+        let docs = sel(&ws, &["docs/site/src/content/docs/design/index.md"]);
+        assert!(docs.docs && docs.crates.is_empty());
+    }
+
+    #[test]
+    fn the_gui_crates_are_not_default_members() {
+        let manifest = include_str!("../../Cargo.toml");
+        let table: toml::Table = toml::from_str(manifest).expect("root manifest");
+        let ws = table["workspace"].as_table().expect("workspace table");
+        let defaults: BTreeSet<String> = ws["default-members"]
+            .as_array()
+            .expect("default-members")
+            .iter()
+            .map(|v| v.as_str().expect("path").to_owned())
+            .collect();
+        for g in GUI_CRATES {
+            assert!(!defaults.contains(&format!("crates/{g}")), "{g}");
+        }
+        // Every other crate stays a default member, so a new crate cannot be left out.
+        let dir = crate::workspace_root().join("crates");
+        for e in std::fs::read_dir(dir).expect("crates folder").flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if e.path().join("Cargo.toml").exists() && !GUI_CRATES.contains(&name.as_str()) {
+                assert!(defaults.contains(&format!("crates/{name}")), "{name}");
+            }
+        }
+        assert!(defaults.contains("xtask"));
+    }
+}

@@ -65,7 +65,18 @@ pub(crate) enum Op {
     SetInstGroup(u32, Option<u32>),
     DeleteGroup(u32),
     Seg(u32, u32, i32, i32, i32, i32, i32),
+    /// A route shape that is not a plain wire: net, layer, form code, kind, status, shape
+    /// code, corners and extension.
+    RouteSeg(u32, u32, u8, bool, u8, u8, Shape, Option<i32>),
     DeleteSeg(u32),
+    /// A via definition: name, fixed (with one rectangle) or generated, and a size.
+    ViaDef(u32, bool, i32),
+    DeleteViaDef(u32),
+    /// A via: net, design definition or library via index, point, orientation code.
+    Via(u32, Option<u32>, u32, i32, i32, u8),
+    DeleteVia(u32),
+    Gcell(bool, i32, u32, i32),
+    DeleteGcell(u32),
     SetLibs(u32),
 }
 
@@ -147,7 +158,27 @@ fn arb_new_ops() -> impl Strategy<Value = Op> {
         any::<u32>().prop_map(Op::DeleteSeg),
         any::<u32>().prop_map(Op::SetLibs),
     ];
-    prop_oneof![a, b]
+    prop_oneof![a, b, arb_route_ops()]
+}
+
+/// The routing ops beyond plain wires: rectangles, virtual connections, extensions, vias,
+/// via definitions and the gcell grid. Some values break a rule on purpose.
+fn arb_route_ops() -> impl Strategy<Value = Op> {
+    let opt = || proptest::option::of(any::<u32>());
+    prop_oneof![
+        (
+            (any::<u32>(), any::<u32>(), 0u8..4, any::<bool>()),
+            (0u8..5, 0u8..14, arb_shape(), proptest::option::of(-1..4)),
+        )
+            .prop_map(|((n, l, f, k), (st, sh, r, e))| Op::RouteSeg(n, l, f, k, st, sh, r, e)),
+        (any::<u32>(), any::<bool>(), -1..4).prop_map(|(a, b, c)| Op::ViaDef(a, b, c)),
+        any::<u32>().prop_map(Op::DeleteViaDef),
+        (any::<u32>(), opt(), any::<u32>(), -9..9, -9..9, 0u8..9)
+            .prop_map(|(n, d, l, x, y, o)| Op::Via(n, d, l, x, y, o)),
+        any::<u32>().prop_map(Op::DeleteVia),
+        (any::<bool>(), -9..9, 0..4u32, -1..9).prop_map(|(a, s, c, st)| Op::Gcell(a, s, c, st)),
+        any::<u32>().prop_map(Op::DeleteGcell),
+    ]
 }
 
 /// Ops that create rows. Everything else needs a row to exist, so these come first: a net
@@ -488,19 +519,125 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
         }
         Op::Seg(k, layer, ax, ay, bx, by, width) => {
             if let Some(n) = pick(k, nets) {
-                let res = txn.add_seg(
+                let res = txn.add_seg(crate::Seg::wire(
                     NetId::new(n),
                     LayerId::new(layer % 4),
                     Point { x: ax, y: ay },
                     Point { x: bx, y: by },
                     width,
-                );
+                ));
                 log.push(line(res));
             }
         }
         Op::DeleteSeg(k) => {
             if let Some(s) = pick(k, txn.design().segs.len()) {
                 log.push(line(txn.delete_seg(SegId::new(s)).map(|()| "delete_seg")));
+            }
+        }
+        Op::RouteSeg(k, layer, form, special, status, shape, r, ext) => {
+            use crate::route_tables::{RouteKind, codes};
+            if let (Some(n), Some(form), Some(status), Some(shape)) = (
+                pick(k, nets),
+                codes::form_from(form),
+                codes::status_from(status),
+                codes::shape_from(shape),
+            ) {
+                let r = rect(r);
+                let res = txn.add_seg(crate::Seg {
+                    net: NetId::new(n),
+                    layer: LayerId::new(layer % 4),
+                    a: r.lo,
+                    b: if form == crate::SegForm::Path {
+                        Point {
+                            x: r.lo.x,
+                            y: r.hi.y,
+                        }
+                    } else {
+                        r.hi
+                    },
+                    width: if form == crate::SegForm::Path { 2 } else { 0 },
+                    ext_a: ext,
+                    ext_b: None,
+                    kind: if special {
+                        RouteKind::Special
+                    } else {
+                        RouteKind::Regular
+                    },
+                    status,
+                    shape,
+                    form,
+                });
+                log.push(line(res));
+            }
+        }
+        Op::ViaDef(k, fixed, size) => {
+            let l = |i| LayerId::new(i);
+            let name = format!("via{}", k % 5);
+            let res = if fixed {
+                let r = Rect {
+                    lo: Point { x: -size, y: -size },
+                    hi: Point { x: size, y: size },
+                };
+                txn.add_via_def(&name, l(0), l(1), l(2), vec![(l(1), r)], None)
+            } else {
+                let p = crate::library::ViaParams {
+                    rule: "r".into(),
+                    cut_size: Point { x: 2, y: 2 },
+                    cut_spacing: Point { x: 1, y: 1 },
+                    enc_bottom: Point::default(),
+                    enc_top: Point::default(),
+                    rows: u32::try_from(size).unwrap_or(0),
+                    cols: 1,
+                    origin: Point::default(),
+                    offset_bottom: Point::default(),
+                    offset_top: Point::default(),
+                    pattern: None,
+                };
+                txn.add_via_def(&name, l(0), l(1), l(2), Vec::new(), Some(&p))
+            };
+            log.push(line(res));
+        }
+        Op::DeleteViaDef(k) => {
+            if let Some(d) = pick(k, txn.design().via_defs.len()) {
+                let res = txn.delete_via_def(sc_core::id::ViaDefId::new(d));
+                log.push(line(res.map(|()| "delete_via_def")));
+            }
+        }
+        Op::Via(k, def, lib, x, y, orient) => {
+            use crate::route_tables::{RouteKind, RouteShape, RouteStatus, ViaRef};
+            let defs = txn.design().via_defs.len();
+            let via = match def {
+                Some(d) => pick(d, defs).map(|d| ViaRef::Design(sc_core::id::ViaDefId::new(d))),
+                None => Some(ViaRef::Lib(lib % 3)),
+            };
+            let o = crate::checkpoint::sections::orient_from_code(orient);
+            if let (Some(n), Some(via), Some(orient)) = (pick(k, nets), via, o) {
+                let res = txn.add_via(crate::Via {
+                    net: NetId::new(n),
+                    via,
+                    at: Point { x, y },
+                    orient,
+                    kind: RouteKind::Special,
+                    status: RouteStatus::Cover,
+                    shape: RouteShape::Ring,
+                });
+                log.push(line(res));
+            }
+        }
+        Op::DeleteVia(k) => {
+            if let Some(v) = pick(k, txn.design().vias.len()) {
+                let res = txn.delete_via(sc_core::id::ViaId::new(v));
+                log.push(line(res.map(|()| "delete_via")));
+            }
+        }
+        Op::Gcell(x, start, count, step) => {
+            let axis = if x { TrackDir::X } else { TrackDir::Y };
+            log.push(line(txn.add_gcell_grid(axis, start, count, step)));
+        }
+        Op::DeleteGcell(k) => {
+            if let Some(g) = pick(k, txn.design().gcell_grid.len()) {
+                let res = txn.delete_gcell_grid(sc_core::id::GcellGridId::new(g));
+                log.push(line(res.map(|()| "delete_gcell_grid")));
             }
         }
         Op::SetLibs(k) => match LibSet::load("tt", &[lib_path(k)]) {
@@ -629,6 +766,9 @@ mod tests {
             ("groups", d.groups.len()),
             ("segs", d.segs.len()),
             ("dp_regions", d.dp_regions.len()),
+            ("vias", d.vias.len()),
+            ("via_defs", d.via_defs.len()),
+            ("gcell_grid", d.gcell_grid.len()),
         ] {
             assert!(n > 0, "{what} is empty");
         }

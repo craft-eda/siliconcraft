@@ -37,7 +37,7 @@ target/debug/sc lib build \
 
 ```json out
 {
-  "digest": "blake3:d7e213d1e64f010d8927dc3a0f7cfe977d102ba7e3e06920956ea68a4accdbd4",
+  "digest": "blake3:0d16a1e4642e74dc4fe44214e6194ffbb351207f65d140f8f26d71d46d9ddedf",
   "input_hash": "<hash>",
   "out": "out/hd.sclib"
 }
@@ -82,7 +82,7 @@ params = { out = "out/flat.def", def_version = "5.8" }
 [[step]]
 path = "write_verilog"
 command = "io.write_verilog"
-params = { out = "out/flat.v" }
+params = { out = "out/flat.v", hierarchy = "stored" }
 ```
 
 Save it as `out/flow.toml`. The fields are in the [flow file reference](/reference/flow-file/). The parameters of each command are in the [command reference](/reference/sc/).
@@ -90,25 +90,18 @@ Save it as `out/flow.toml`. The fields are in the [flow file reference](/referen
 ## Run it
 
 ```sh run
-target/debug/sc flow run out/flow.toml --run-dir out/run1
+target/debug/sc run out/flow.toml --run-dir out/run1
 ```
 
 ```text out
-step load
-step load: ok
-step netlist
-step netlist: ok
-step place
-step place: ok
-step constraints
-step constraints: ok
-step stats
-step stats: ok
-step write_def
+✓ load
+✓ netlist
+✓ place
+✓ constraints
+✓ stats
+✓ write_def
 note[DEF0212]: bus declarations are not written, the bits are written as `name[bit]` (2 times)
-step write_def: ok
-step write_verilog
-step write_verilog: ok
+✓ write_verilog
 ```
 
 The run wrote `out/flat.def` and `out/flat.v`. `sc explain` shows what a code means:
@@ -135,6 +128,7 @@ checkpoints
 config.local
 config.lock
 events.jsonl
+live.jsonl
 metrics.parquet
 report
 work
@@ -161,25 +155,23 @@ The layout is in the [run directory reference](/reference/run-directory/), and t
 A run can start at any step from the checkpoint of an earlier run. This writes the two files again without reading the inputs:
 
 ```sh run
-target/debug/sc flow run out/flow.toml --from write_def --input-run out/run1 --run-dir out/run2
+target/debug/sc run out/flow.toml --from write_def --input-run out/run1 --run-dir out/run2
 ```
 
 ```text out
-step write_def
+✓ write_def
 note[DEF0212]: bus declarations are not written, the bits are written as `name[bit]` (2 times)
-step write_def: ok
-step write_verilog
-step write_verilog: ok
+✓ write_verilog
 ```
 
 `--to <step>` stops after a step. A resume is refused when something that the earlier steps depend on has changed. A new seed changes every step hash:
 
 ```sh run exit=1
-target/debug/sc flow run out/flow.toml --from write_def --input-run out/run1 --set run.seed=2 --run-dir out/run4
+target/debug/sc run out/flow.toml --from write_def --input-run out/run1 --set run.seed=2 --run-dir out/run4
 ```
 
 ```text out
-error[APP0602]: the stored checkpoint for step `stats` has hash f7b30559c4737b49ec0ec29cfd233cd2bc8c3a3743f6d16c42c5307c56e7468e, expected e7edc2e20dcfd6416b5198f1dd4a9142b1cffd98a5c228c1a3a02e7588ef0798: a knob, param, input file or the step path changed
+error[APP0602]: the stored checkpoint for step `stats` has hash 2618ee7e7654dfbdb82174c1bca96b070ae8cd44edd5e1abb11d3d0987beaf9b, expected cee6873ed9a6090ec4504dae6a851c6911fbe8301862838eb1e22d9a2b4eae00: a knob, param, input file or the step path changed
 ```
 
 Nothing is written for a refused resume. Read on in [Concepts](/guide/concepts/).

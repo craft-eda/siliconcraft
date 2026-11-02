@@ -1,0 +1,44 @@
+sc.word 1
+module "loop_struct_bound" {
+  %0 = input "address" : i64 loc "loop_struct_bound.sv" 829..836
+  %1 = const 0x3 : i32 loc "loop_struct_bound.sv" 922..948
+  %2 = const 0x1000 : i64 loc "loop_struct_bound.sv" 922..948
+  %3 = const 0x2000 : i64 loc "loop_struct_bound.sv" 922..948
+  %4 = const 0x3000 : i64 loc "loop_struct_bound.sv" 922..948
+  %5 = const 0x0 : i64 loc "loop_struct_bound.sv" 922..948
+  %6 = concat %5, %4, %3, %2 : i256 loc "loop_struct_bound.sv" 922..948
+  %7 = const 0x100 : i64 loc "loop_struct_bound.sv" 922..948
+  %8 = const 0x100 : i64 loc "loop_struct_bound.sv" 922..948
+  %9 = const 0x100 : i64 loc "loop_struct_bound.sv" 922..948
+  %10 = const 0x0 : i64 loc "loop_struct_bound.sv" 922..948
+  %11 = concat %10, %9, %8, %7 : i256 loc "loop_struct_bound.sv" 922..948
+  %12 = concat %11, %6, %1 : i544 loc "loop_struct_bound.sv" 922..948
+  %13 = const 0x0 : i4 loc "loop_struct_bound.sv" 595..597
+  %14 = slice %12, 32 : i64 loc "loop_struct_bound.sv" 681..690
+  %15 = icmp uge %0, %14 : i1 loc "loop_struct_bound.sv" 670..690
+  %16 = slice %12, 32 : i64 loc "loop_struct_bound.sv" 704..713
+  %17 = slice %12, 288 : i64 loc "loop_struct_bound.sv" 716..724
+  %18 = add %16, %17 : i64 loc "loop_struct_bound.sv" 704..724
+  %19 = icmp ult %0, %18 : i1 loc "loop_struct_bound.sv" 694..724
+  %20 = and %15, %19 : i1 loc "loop_struct_bound.sv" 670..724
+  %21 = slice %13, 1 : i3 loc "loop_struct_bound.sv" 660..724
+  %22 = slice %12, 96 : i64 loc "loop_struct_bound.sv" 681..690
+  %23 = icmp uge %0, %22 : i1 loc "loop_struct_bound.sv" 670..690
+  %24 = slice %12, 96 : i64 loc "loop_struct_bound.sv" 704..713
+  %25 = slice %12, 352 : i64 loc "loop_struct_bound.sv" 716..724
+  %26 = add %24, %25 : i64 loc "loop_struct_bound.sv" 704..724
+  %27 = icmp ult %0, %26 : i1 loc "loop_struct_bound.sv" 694..724
+  %28 = and %23, %27 : i1 loc "loop_struct_bound.sv" 670..724
+  %29 = slice %21, 1 : i2 loc "loop_struct_bound.sv" 660..724
+  %30 = slice %12, 160 : i64 loc "loop_struct_bound.sv" 681..690
+  %31 = icmp uge %0, %30 : i1 loc "loop_struct_bound.sv" 670..690
+  %32 = slice %12, 160 : i64 loc "loop_struct_bound.sv" 704..713
+  %33 = slice %12, 416 : i64 loc "loop_struct_bound.sv" 716..724
+  %34 = add %32, %33 : i64 loc "loop_struct_bound.sv" 704..724
+  %35 = icmp ult %0, %34 : i1 loc "loop_struct_bound.sv" 694..724
+  %36 = and %31, %35 : i1 loc "loop_struct_bound.sv" 670..724
+  %37 = slice %29, 1 : i1 loc "loop_struct_bound.sv" 660..724
+  %38 = concat %37, %36, %28, %20 : i4 loc "loop_struct_bound.sv" 746..750
+  %39 = or_r %38 : i1 loc "loop_struct_bound.sv" 745..750
+  output "hit" %39 loc "loop_struct_bound.sv" 862..865
+}

@@ -52,6 +52,22 @@ tielo = { cell = "sky130_fd_sc_hd__conb_1", pin = "LO" }
 driving_cell = "sky130_fd_sc_hd__buf_2"
 load_ff = 10.0
 
+# The sign-off equivalence check (`cargo xtask bench sec`, rIC3). Proposed values, not measured
+# defaults: a run longer than `timeout_s` is a failure, so the limit is a bound on the cost of a
+# run, not a way to pass. `per_output_s` bounds one rIC3 run for a single output (these runs
+# list the failing outputs after the run for all outputs has failed), `jobs` is the number of
+# such runs at the same time. The outputs are first proved by a register correspondence (src/sec/induct.rs):
+# `cone_jobs` combinational checks at the same time, `cone_group` goals in one check (a check that
+# fails is split), `cone_s` seconds for one check, `cone_engine` the engine for the step checks (`abc`: ABC `sat` on the miter, `ric3`: rIC3 `kind`).
+[sec]
+timeout_s = 600
+per_output_s = 120
+jobs = 2
+cone_jobs = 12
+cone_group = 8
+cone_s = 30
+cone_engine = "abc"
+
 # A design lists its sources (relative to the workspace root, or to the nix input named by
 # `root`; `BENCH/` is `bench/frontend`) or names an entry of a frontend corpus manifest.
 [design.mac4]
@@ -60,6 +76,7 @@ sources = ["bench/reference/smoke/mac4.sv"]
 top = "mac4"
 target_ps = 2000
 reset = ["rst_n=0"]
+clocks = ["clk"]
 
 # The pinned gate-level designs of the M1a gates (`cargo xtask bench ref-synth --design NAME`,
 # listed in `bench/designs.toml`).

@@ -1,0 +1,425 @@
+//! `sc run`, the entry point for flows and the interactive session, and the plain run that
+//! `sc <command>` shares.
+//!
+//! - `sc run FLOW` runs the flow and exits with its status. With a terminal (and the `tui`
+//!   feature) the run is drawn live; otherwise its result lines are printed as plain text.
+//! - `sc run` (no flow) is the interactive session; `sc run -i FLOW` runs the flow first.
+//!   Both need a terminal (`APP0405`).
+//!
+//! Every mode writes a run directory: `--run-dir`, else the next number under
+//! `./.sc/runs/` ([`Host::runs`]; the injected entry point [`crate::run`](fn@crate::run) has none, so tests
+//! write no directory of their own unless they ask).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use clap::ArgMatches;
+use sc_api::diag::Diagnostic;
+use sc_app::codes::{FLOW_EMPTY, NO_TERMINAL, TRACE_NO_RUN_DIR};
+use sc_app::flow::Flow;
+use sc_app::prepare::RunOptions;
+use sc_app::resolve::parse_set;
+use sc_app::run::{Invocation, open_execution_live};
+use sc_app::session::CancelHandle;
+use sc_app::{BuildId, Registry};
+use sc_worker::Workers;
+
+use crate::plain::PlainOut;
+use crate::view::View;
+use crate::{Host, Io, text};
+
+/// The folder under the working directory where `sc run` numbers its run directories.
+pub const RUNS: &str = ".sc/runs";
+
+/// Claims the next free run directory under `base`: one past the highest three-digit (or
+/// longer) number there, created with `create_dir`, so two runs never get the same one.
+///
+/// # Errors
+/// `IO0002` if `base` cannot be read or created.
+pub fn claim_next(base: &Path) -> Result<PathBuf, Diagnostic> {
+    let io = |what: &str, p: &Path, e: &std::io::Error| {
+        Diagnostic::new(
+            sc_io::IO0002,
+            format!("cannot {what} `{}`: {e}", p.display()),
+        )
+    };
+    std::fs::create_dir_all(base).map_err(|e| io("create", base, &e))?;
+    let mut n = std::fs::read_dir(base)
+        .map_err(|e| io("read", base, &e))?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    loop {
+        n = n.checked_add(1).ok_or_else(|| {
+            Diagnostic::new(
+                sc_io::IO0002,
+                format!("no free run number in `{}`", base.display()),
+            )
+        })?;
+        let dir = base.join(format!("{n:03}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io("create", &dir, &e)),
+        }
+    }
+}
+
+/// Removes `dir` if it is an empty folder, so a run that failed its checks leaves no default
+/// run directory behind.
+fn remove_if_empty(dir: &Path) {
+    if std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none()) {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// The trace filter of a run, checked before any directory is claimed. An explicit
+/// `--trace` must parse (`APP0415`) and needs a run directory (`APP0417`). `SC_LOG` is read
+/// only when the run has a run directory (`has_run_dir`); then it must parse too. Without
+/// one it is ignored, whatever it holds.
+///
+/// # Errors
+/// `APP0415` and `APP0417` as above.
+pub(crate) fn trace_filter(
+    m: &ArgMatches,
+    has_run_dir: bool,
+) -> Result<Option<String>, Diagnostic> {
+    let explicit = sc_app::trace::resolve_filter(text(m, "trace").as_deref(), None);
+    if let Some(f) = &explicit {
+        sc_app::trace::parse_filter(f)?;
+        if !has_run_dir {
+            return Err(Diagnostic::new(
+                TRACE_NO_RUN_DIR,
+                "`--trace` is given, but this run writes no run directory for `trace.log`; \
+                 give `--run-dir`",
+            ));
+        }
+        return Ok(explicit);
+    }
+    if !has_run_dir {
+        return Ok(None);
+    }
+    let env = std::env::var(sc_app::trace::LOG_ENV).ok();
+    let filter = sc_app::trace::resolve_filter(None, env.as_deref());
+    if let Some(f) = &filter {
+        sc_app::trace::parse_filter(f)?;
+    }
+    Ok(filter)
+}
+
+/// What a plain run prints on standard output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrintOutput {
+    /// The output of the last step, if it has one (a single command).
+    Always,
+    /// The output of the last step only if it is the last step of the flow that ran and
+    /// `--print-output` was given.
+    #[cfg_attr(
+        feature = "tui",
+        allow(
+            dead_code,
+            reason = "the terminal UI prints the output of a flow itself"
+        )
+    )]
+    Flag(bool),
+}
+
+/// Runs `inv` with plain output: the sinks of the run, `live.jsonl`, the trace and the plain
+/// lines on standard error, then the output of the last step on standard output. The exit
+/// code is 1 for a failed step or an error.
+pub(crate) fn run_plain(
+    reg: Registry,
+    inv: Invocation,
+    trace: Option<&str>,
+    print: PrintOutput,
+    io: &mut Io,
+) -> i32 {
+    let flow = inv.flow.clone();
+    let opts = inv.opts.clone();
+    let root = inv.run_dir.clone();
+    let plain = PlainOut::new(io.err.clone(), io.color, View::new(&reg));
+    let opened = open_execution_live(
+        Arc::new(reg),
+        inv,
+        vec![Box::new(plain)],
+        Vec::new(),
+        CancelHandle::default(),
+    );
+    let (mut session, mut run, _live) = match opened {
+        Ok(o) => o,
+        Err(d) => return io.fail(d),
+    };
+    if let (Some(filter), Some(root)) = (trace, &root)
+        && let Err(d) =
+            sc_app::trace::init_subscriber(Some(filter), Some(&root.join("trace.log")), false)
+    {
+        let _ = run.finish();
+        return io.fail(d);
+    }
+    let report = match run.take_checked() {
+        Some(p) => session.run_in_prepared(&mut run, &flow, &p, &opts),
+        None => session.run_in(&mut run, &flow, &opts),
+    };
+    let finished = run.finish();
+    let report = match (report, finished) {
+        (Ok(r), Ok(())) => r,
+        (Err(d), _) | (Ok(_), Err(d)) => return io.fail(d),
+    };
+    // A single command prints its output. A flow prints with `--print-output` the output
+    // of the last step that ran (`--to` ends a run early), and nothing if that step produced
+    // none (it failed or is disabled), never the output of an earlier step.
+    let last = report.outputs.last().filter(|(step, _)| match print {
+        PrintOutput::Always => true,
+        PrintOutput::Flag(on) => on && report.steps.last().is_some_and(|(last, _)| last == step),
+    });
+    if let Some((_, value)) = last
+        && let Ok(pretty) = serde_json::to_string_pretty(value)
+        && let Err(code) = io.write_out(format!("{pretty}\n").as_bytes())
+    {
+        return code;
+    }
+    i32::from(!report.ok)
+}
+
+/// The `--set` values of `m`.
+pub(crate) fn sets(m: &ArgMatches) -> Result<Vec<(String, sc_api::knob::KnobValue)>, Diagnostic> {
+    m.get_many::<String>("set")
+        .into_iter()
+        .flatten()
+        .map(|a| parse_set(a))
+        .collect()
+}
+
+/// `sc run`.
+pub(crate) fn run(
+    reg: Registry,
+    build: BuildId,
+    workers: Result<Workers, Diagnostic>,
+    m: &ArgMatches,
+    host: &Host,
+    notes: Vec<Diagnostic>,
+    io: &mut Io,
+) -> i32 {
+    let file = text(m, "flow");
+    let flag = |id: &str| {
+        m.try_get_one::<bool>(id)
+            .ok()
+            .flatten()
+            .copied()
+            .unwrap_or(false)
+    };
+    let interactive = file.is_none() || flag("interactive");
+    if interactive && !host.interactive {
+        return io.fail(Diagnostic::new(
+            NO_TERMINAL,
+            "`sc run` without a flow and `sc run -i` need a terminal on standard input and \
+             output; `sc run FLOW` runs a flow without one",
+        ));
+    }
+    let workers = match workers {
+        Ok(w) => w,
+        Err(d) => return io.fail(d),
+    };
+    let set = match sets(m) {
+        Ok(s) => s,
+        Err(d) => return io.fail(d),
+    };
+    let has_run_dir = text(m, "run_dir").is_some() || host.runs.is_some();
+    let trace = match trace_filter(m, has_run_dir) {
+        Ok(t) => t,
+        Err(d) => return io.fail(d),
+    };
+    let flow = match &file {
+        Some(f) => {
+            let text = match std::fs::read_to_string(f) {
+                Ok(t) => t,
+                Err(e) => {
+                    return io.fail(Diagnostic::new(
+                        sc_io::IO0002,
+                        format!("cannot read flow file `{f}`: {e}"),
+                    ));
+                }
+            };
+            match Flow::parse(&text, f, &reg) {
+                Ok(f) => f,
+                Err(d) => return io.fail(d),
+            }
+        }
+        None => Flow {
+            knobs: toml::Table::new(),
+            steps: Vec::new(),
+        },
+    };
+    if !interactive && flow.steps.is_empty() {
+        return io.fail(Diagnostic::new(
+            FLOW_EMPTY,
+            format!(
+                "the flow file `{}` has no step, so `sc run` has nothing to run; `sc run` \
+                 without a flow starts an interactive session",
+                file.as_deref().unwrap_or_default()
+            ),
+        ));
+    }
+    let (run_dir, claimed) = match (text(m, "run_dir"), &host.runs) {
+        (Some(d), _) => (Some(PathBuf::from(d)), false),
+        (None, Some(base)) => match claim_next(base) {
+            Ok(d) => (Some(d), true),
+            Err(d) => return io.fail(d),
+        },
+        (None, None) => (None, false),
+    };
+    let inv = Invocation {
+        flow,
+        opts: RunOptions {
+            from: text(m, "from"),
+            to: text(m, "to"),
+            set,
+            hermetic: m.get_flag("hermetic"),
+            python: false,
+            build,
+            workers,
+        },
+        run_dir: run_dir.clone(),
+        input_run: text(m, "input_run").map(PathBuf::from),
+        sarif: text(m, "sarif").map(PathBuf::from),
+        notes,
+    };
+    let print = flag("print_output");
+    let code = start(reg, inv, interactive, print, trace, host, io);
+    if claimed && let Some(d) = &run_dir {
+        remove_if_empty(d);
+    }
+    code
+}
+
+#[cfg(not(feature = "tui"))]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::needless_pass_by_value,
+    reason = "the same arguments as the terminal UI build"
+)]
+fn start(
+    reg: Registry,
+    inv: Invocation,
+    _interactive: bool,
+    print: bool,
+    trace: Option<String>,
+    _host: &Host,
+    io: &mut Io,
+) -> i32 {
+    run_plain(reg, inv, trace.as_deref(), PrintOutput::Flag(print), io)
+}
+
+#[cfg(feature = "tui")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parts of one request, taken apart by the caller"
+)]
+fn start(
+    reg: Registry,
+    inv: Invocation,
+    interactive: bool,
+    print: bool,
+    trace: Option<String>,
+    host: &Host,
+    io: &mut Io,
+) -> i32 {
+    use crate::tui::app::{
+        Ext, Headless, NoSignals, Request, Surface as _, TermSurface, install_panic_exit, run_app,
+    };
+    use crate::tui::catalog::Catalog;
+    use crate::tui::{Guard, stdout_sink};
+
+    // The guard of the terminal with SIGINT caught, and the exit of a panic of the loop.
+    let guard = |sink: crate::tui::Sink, cancel: &CancelHandle| -> Result<Guard, Diagnostic> {
+        let err = |e: std::io::Error| {
+            Diagnostic::new(
+                sc_io::IO0002,
+                format!("cannot install the signal handlers: {e}"),
+            )
+        };
+        let mut g = Guard::install(sink).map_err(err)?;
+        g.catch_interrupt().map_err(err)?;
+        install_panic_exit(cancel.clone());
+        Ok(g)
+    };
+
+    let drawn = host.interactive && crate::tui::scroll_regions_work();
+    if interactive && !drawn {
+        return io.fail(Diagnostic::new(
+            sc_app::codes::NO_SCROLL_REGIONS,
+            "the terminal does not support scroll regions, so an interactive `sc run` cannot \
+             draw; `sc run FLOW` prints plain lines on it",
+        ));
+    }
+    let build = inv.opts.build.clone();
+    let reg = Arc::new(reg);
+    let cat = Arc::new(Catalog::new(&reg, &build));
+    let req = Request {
+        reg,
+        cat,
+        inv,
+        interactive,
+        print_output: print,
+        color: io.color,
+        trace,
+        build: build.text.clone(),
+        #[cfg(test)]
+        test_sink: None,
+    };
+    let cancel = CancelHandle::default();
+    let ext = Ext { input: drawn };
+    let (code, out, diags) = if drawn {
+        let surface = crossterm::terminal::enable_raw_mode().and_then(|()| {
+            let (bg, row) = crate::tui::query_background_and_row();
+            let (w, h) = crossterm::terminal::size()?;
+            let row = row.unwrap_or(h.saturating_sub(1));
+            Ok((
+                TermSurface::new(ratatui::layout::Size::new(w, h), row, interactive)?,
+                bg,
+            ))
+        });
+        let (mut surface, bg) = match surface {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = crossterm::terminal::disable_raw_mode();
+                return io.fail(Diagnostic::new(
+                    sc_io::IO0002,
+                    format!("cannot set up the terminal: {e}"),
+                ));
+            }
+        };
+        let guard = match guard(stdout_sink(), &cancel) {
+            Ok(g) => g,
+            Err(d) => {
+                surface.restore();
+                return io.fail(d);
+            }
+        };
+        surface.keep_screen_when(guard.keep_screen());
+        let result = run_app(req, &mut surface, None, ext, &cancel, bg, &guard);
+        guard.restore_mode();
+        result
+    } else if host.process {
+        // No terminal to restore, but SIGINT cancels and SIGTERM ends the run the same way.
+        let guard = match guard(Arc::new(std::sync::Mutex::new(std::io::sink())), &cancel) {
+            Ok(g) => g,
+            Err(d) => return io.fail(d),
+        };
+        let plain = Some(Box::new(io.err.clone()) as Box<dyn std::io::Write + Send>);
+        run_app(req, &mut Headless, plain, ext, &cancel, None, &guard)
+    } else {
+        let plain = Some(Box::new(io.err.clone()) as Box<dyn std::io::Write + Send>);
+        run_app(req, &mut Headless, plain, ext, &cancel, None, &NoSignals)
+    };
+    for d in diags {
+        io.print(d);
+    }
+    for t in out {
+        if let Err(c) = io.write_out(t.as_bytes()) {
+            return c;
+        }
+    }
+    let _ = std::io::Write::flush(&mut io.err);
+    code
+}

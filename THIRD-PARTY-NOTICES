@@ -1,0 +1,21 @@
+Third-party notices
+
+SiliconCraft contains code adapted from the following projects.
+
+OpenAI Codex (https://github.com/openai/codex), licensed under the Apache License,
+Version 2.0. Files adapted from codex-rs/tui carry the Apache-2.0 header and the
+line "Modified for SiliconCraft.". The NOTICE of the project reads:
+
+    OpenAI Codex
+    Copyright 2025 OpenAI
+
+    This project includes code derived from Ratatui
+    (https://github.com/ratatui/ratatui), licensed under the MIT license.
+    Copyright (c) 2016-2022 Florian Dehau
+    Copyright (c) 2023-2025 The Ratatui Developers
+
+Ratatui (https://github.com/ratatui/ratatui), licensed under the MIT license.
+Copyright (c) 2016-2022 Florian Dehau
+Copyright (c) 2023-2025 The Ratatui Developers
+The file crates/sc-cli/src/tui/terminal.rs is derived from ratatui::Terminal
+through the Codex file custom_terminal.rs and keeps the MIT notice in its header.

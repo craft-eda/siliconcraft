@@ -13,21 +13,25 @@ pub mod design;
 pub mod dp_region;
 pub mod error;
 pub mod ext;
+pub mod flatten;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub mod fuzz;
 pub mod hier;
+pub mod hierarchy;
 pub mod journal;
 #[cfg(test)]
 mod layout_identity;
 pub mod library;
 pub mod libset;
+pub mod route_tables;
 pub mod tables;
 mod tag;
 #[cfg(test)]
 mod test_ops;
 pub mod txn;
 pub mod uniquify;
+pub mod view;
 
 pub use column::{Column, ColumnError};
 pub use command_checkpoint::{CommandCheckpoint, CommandRollbackError, RollbackIdentity};
@@ -39,8 +43,14 @@ pub use db::{CHANGE_LOG_LEN, Change, Db, DbSourceIdentity, HighWater, Snapshot, 
 pub use design::{Design, SegsByLayer};
 pub use error::{CODES, DbError, ShapeRule};
 pub use ext::{ExtReader, Extension, ExtensionDef, SectionRegistry};
+pub use flatten::{Flattened, flatten, merged_note, set_keep, unflatten, unflatten_db};
+pub use hierarchy::{HIER, HierRecord, Keep};
 pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
+pub use route_tables::{
+    GcellGridTable, RouteKind, RouteRule, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef,
+    ViaDefParams, ViaDefTable, ViaRef, ViaTable,
+};
 pub use sc_core::id::Epoch;
 pub use tables::{
     BlockageKind, BlockageTable, BusKind, BusTable, DpRegionTable, GroupTable, InstTable,

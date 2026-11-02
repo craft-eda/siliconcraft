@@ -20,26 +20,27 @@ module "comb_if_case" {
   %17 = icmp eq %0, %16 : i1 loc "comb_if_case.sv" 480..610
   %18 = or %15, %17 : i1 loc "comb_if_case.sv" 480..610
   %19 = const 0x0 : i4 loc "comb_if_case.sv" 593..597
-  %20 = mux %18, %3, %19 : i4 loc "comb_if_case.sv" 480..610
-  %21 = mux %13, %2, %20 : i4 loc "comb_if_case.sv" 480..610
-  %22 = mux %11, %1, %21 : i4 loc "comb_if_case.sv" 480..610
-  %23 = const 0x0 : i2 loc "comb_if_case.sv" 642..778
-  %24 = icmp eq %0, %23 : i1 loc "comb_if_case.sv" 642..778
-  %25 = const 0x1 : i2 loc "comb_if_case.sv" 642..778
-  %26 = icmp eq %0, %25 : i1 loc "comb_if_case.sv" 642..778
-  %27 = const 0x2 : i2 loc "comb_if_case.sv" 642..778
-  %28 = icmp eq %0, %27 : i1 loc "comb_if_case.sv" 642..778
-  %29 = const 0x3 : i2 loc "comb_if_case.sv" 642..778
-  %30 = icmp eq %0, %29 : i1 loc "comb_if_case.sv" 642..778
-  %31 = const 0x0 : i4 loc "comb_if_case.sv" 761..765
-  %32 = concat %30, %28, %26, %24 : i4 loc "comb_if_case.sv" 642..778
-  %33 = onehot_mux %32, %1, %2, %3, %31 : i4 loc "comb_if_case.sv" 642..778
-  %34 = slice %0, 0 : i1 loc "comb_if_case.sv" 823..829
-  %35 = slice %0, 1 : i1 loc "comb_if_case.sv" 856..862
-  %36 = mux %35, %2, %3 : i4 loc "comb_if_case.sv" 852..896
-  %37 = mux %34, %1, %36 : i4 loc "comb_if_case.sv" 810..896
+  %20 = or %11, %13 : i1 loc "comb_if_case.sv" 480..610
+  %21 = mux %11, %1, %2 : i4 loc "comb_if_case.sv" 480..610
+  %22 = mux %18, %3, %19 : i4 loc "comb_if_case.sv" 480..610
+  %23 = mux %20, %21, %22 : i4 loc "comb_if_case.sv" 480..610
+  %24 = const 0x0 : i2 loc "comb_if_case.sv" 642..778
+  %25 = icmp eq %0, %24 : i1 loc "comb_if_case.sv" 642..778
+  %26 = const 0x1 : i2 loc "comb_if_case.sv" 642..778
+  %27 = icmp eq %0, %26 : i1 loc "comb_if_case.sv" 642..778
+  %28 = const 0x2 : i2 loc "comb_if_case.sv" 642..778
+  %29 = icmp eq %0, %28 : i1 loc "comb_if_case.sv" 642..778
+  %30 = const 0x3 : i2 loc "comb_if_case.sv" 642..778
+  %31 = icmp eq %0, %30 : i1 loc "comb_if_case.sv" 642..778
+  %32 = const 0x0 : i4 loc "comb_if_case.sv" 761..765
+  %33 = concat %31, %29, %27, %25 : i4 loc "comb_if_case.sv" 642..778
+  %34 = onehot_mux %33, %1, %2, %3, %32 : i4 loc "comb_if_case.sv" 642..778
+  %35 = slice %0, 0 : i1 loc "comb_if_case.sv" 823..829
+  %36 = slice %0, 1 : i1 loc "comb_if_case.sv" 856..862
+  %37 = mux %36, %2, %3 : i4 loc "comb_if_case.sv" 852..896
+  %38 = mux %35, %1, %37 : i4 loc "comb_if_case.sv" 810..896
   output "y_if" %9 loc "comb_if_case.sv" 240..244
-  output "y_case" %22 loc "comb_if_case.sv" 269..275
-  output "y_unique" %33 loc "comb_if_case.sv" 300..308
-  output "y_prio" %37 loc "comb_if_case.sv" 333..339
+  output "y_case" %23 loc "comb_if_case.sv" 269..275
+  output "y_unique" %34 loc "comb_if_case.sv" 300..308
+  output "y_prio" %38 loc "comb_if_case.sv" 333..339
 }

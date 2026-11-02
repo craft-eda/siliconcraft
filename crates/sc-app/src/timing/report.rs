@@ -181,6 +181,8 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
         .with_see_also(&["timing.paths", "timing.slack", "io.read_sdc"])
         .with_diagnostics(&["TIM0404", "TIM0501", "TIM0503", "TIM0505", "TIM0507", "TIM0701", "TIM0704", "TIM0705", "TIM0706", "TIM0509", "TIM0510"])
         .with_outputs(&["out_dir"])
+        .with_phases(&["build", "update"])
+        .with_summary(&["timing.wns.setup", "timing.tns.setup", "timing.violators.setup"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
@@ -208,6 +210,14 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             ctx.env.emit(note.clone());
         }
         let rows = t.summary(SC)?;
+        let estimated = {
+            let snap = ctx.db.snapshot();
+            snap.design
+                .libs
+                .as_deref()
+                .map(|l| sc_timing::timer::estimated_instances(&snap.design, l))
+                .unwrap_or_default()
+        };
         let names: Vec<String> = t.resolved().clocks.iter().map(|c| c.name.clone()).collect();
         let endpoints = t.endpoints().len();
 
@@ -267,6 +277,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
         };
         let summary = summary_text(
             &SummaryView {
+                estimated: &estimated,
                 rows: &rows,
                 clock_names: &names,
                 endpoints,

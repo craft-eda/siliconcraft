@@ -1,14 +1,18 @@
 //! The `sc` command line.
 //!
-//! The command tree is generated from the registry (see [`args`]). [`run`] takes the
+//! The command tree is generated from the registry (see [`args`]). [`run`](fn@run) takes the
 //! registry, the build id, the arguments and the two output streams, so tests can inject
 //! all of them.
 
 pub mod args;
+pub mod plain;
+mod run;
 #[cfg(unix)]
 mod serving;
-#[cfg(feature = "shell")]
-mod shell;
+pub mod snippet;
+#[cfg(feature = "tui")]
+mod tui;
+pub mod view;
 #[cfg(feature = "tui")]
 mod watch;
 
@@ -17,20 +21,21 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::plain::item_text;
+use crate::run::{PrintOutput, run_plain};
+use crate::snippet::Snippets;
+use crate::view::HistoryItem;
 use clap::ArgMatches;
 use sc_api::diag::Diagnostic;
-use sc_api::event::{Event, EventBody};
 use sc_app::codes::{BUILD_ID_UNKNOWN, CODE_UNKNOWN};
 use sc_app::flow::{Flow, Step, StepPath};
 use sc_app::prepare::RunOptions;
-use sc_app::resolve::parse_set;
-use sc_app::run::{Invocation, execute};
-use sc_app::sink::Sink;
-use sc_app::sink::terminal::TerminalSink;
+use sc_app::run::Invocation;
+
 use sc_app::{BuildId, Registry};
 use sc_worker::Workers;
 
-/// The error stream, shared by the terminal sink and the code that prints diagnostics.
+/// The error stream, shared by the plain output and the code that prints diagnostics.
 #[derive(Clone)]
 struct Shared(Arc<Mutex<Box<dyn Write + Send>>>);
 
@@ -58,19 +63,12 @@ struct Io {
 }
 
 impl Io {
-    /// Prints a diagnostic to the error stream the way the terminal sink does.
+    /// Prints a diagnostic to the error stream the way plain output does.
     fn print(&self, d: Diagnostic) {
-        let mut sink = TerminalSink::new(Box::new(self.err.clone()), self.color);
-        let event = Event {
-            step: String::new(),
-            body: EventBody::Diagnostic {
-                task: None,
-                seq: 0,
-                diagnostic: Box::new(d),
-            },
-        };
+        let item = HistoryItem::Diag(Box::new(d));
+        let text = item_text(&item, self.color, &mut Snippets::new());
         // If the error stream itself fails, there is nowhere left to report it.
-        let _ = sink.events(&[event]);
+        let _ = self.err.clone().write_all(text.as_bytes());
     }
 
     /// Prints a diagnostic and gives exit code 1.
@@ -133,9 +131,10 @@ fn color_in_args(args: &[OsString]) -> Option<String> {
 /// `color_auto` is what `--color auto` means. Standard output never carries colour except
 /// for help and usage text, which follow `--color`.
 ///
-/// This entry point never starts an interactive command: `sc watch` and `sc shell` fail with
-/// `APP0405`, so a test does not depend on the terminal it runs in. [`main_with`] asks the
-/// real terminal.
+/// This entry point never starts an interactive command: `sc watch`, `sc run` without a flow
+/// and `sc run -i` fail with `APP0405`, so a test does not depend on the terminal it runs in,
+/// and `sc run FLOW` without `--run-dir` writes no run directory. [`main_with`] asks the real
+/// terminal and numbers the run directories under `./.sc/runs`.
 #[must_use]
 pub fn run(
     reg: Registry,
@@ -151,8 +150,10 @@ pub fn run(
         help_color_auto: false,
         width: PLAIN_WIDTH,
         interactive: false,
+        runs: None,
+        process: false,
     };
-    run_on(reg, build, workers, host, args, out, err)
+    run_on(reg, build, workers, &host, args, out, err)
 }
 
 /// The line width of help text that is not written to a terminal.
@@ -163,19 +164,23 @@ const MAX_WIDTH: usize = 100;
 
 /// The width of the terminal on standard output, or `None` if it is not a terminal.
 #[must_use]
-fn terminal_width() -> Option<usize> {
+pub(crate) fn terminal_width() -> Option<usize> {
     terminal_size::terminal_size_of(std::io::stdout()).map(|(w, _)| usize::from(w.0))
 }
 
 /// The width for help text: the terminal width (at most [`MAX_WIDTH`], at least 40), or
 /// [`PLAIN_WIDTH`] when standard output is not a terminal.
 #[must_use]
-fn help_width(terminal: Option<usize>) -> usize {
+pub(crate) fn help_width(terminal: Option<usize>) -> usize {
     terminal.map_or(PLAIN_WIDTH, |w| w.clamp(40, MAX_WIDTH))
 }
 
 /// What the program knows about the terminal it runs in.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the host, each read on its own"
+)]
 struct Host {
     /// What `--color auto` means for standard error.
     color_auto: bool,
@@ -184,19 +189,27 @@ struct Host {
     help_color_auto: bool,
     /// The line width of help text.
     width: usize,
-    /// True if standard input and output are a terminal, so `sc watch` and `sc shell` may run.
-    #[cfg_attr(
-        not(any(feature = "tui", feature = "shell")),
-        allow(dead_code, reason = "only the interactive commands read it")
-    )]
+    /// True if standard input and output are a terminal, so `sc watch` and an interactive
+    /// `sc run` may run.
     interactive: bool,
+    /// Where `sc run` numbers its run directories when `--run-dir` is not given; none in
+    /// the injected entry point, which then writes no run directory.
+    runs: Option<PathBuf>,
+    /// True for the real process (`main_with`): `sc run` may install signal handlers and a
+    /// panic hook. False in the injected entry point, so tests keep the handlers of the test
+    /// process.
+    #[cfg_attr(
+        not(feature = "tui"),
+        allow(dead_code, reason = "only the terminal UI installs handlers")
+    )]
+    process: bool,
 }
 
 fn run_on(
     reg: Registry,
     build: BuildId,
     workers: Result<Workers, Diagnostic>,
-    host: Host,
+    host: &Host,
     args: Vec<OsString>,
     out: Box<dyn Write + Send>,
     err: Box<dyn Write + Send>,
@@ -207,7 +220,7 @@ fn run_on(
         err: Shared(Arc::new(Mutex::new(err))),
         color: resolve_color(color_in_args(&args).as_deref(), color_auto),
     };
-    if let Some(code) = command_help_flag(&reg, &args, &host, &mut io) {
+    if let Some(code) = command_help_flag(&reg, &args, host, &mut io) {
         return code;
     }
     let cmd = args::command(&reg, &build);
@@ -256,7 +269,7 @@ fn run_on(
         for n in notes {
             io.print(n);
         }
-        return help_command(&reg, &build, leaf, &host, &mut io);
+        return help_command(&reg, &build, leaf, host, &mut io);
     }
     #[cfg(unix)]
     if path == ["serve"] || path == ["rpc-proxy"] {
@@ -271,73 +284,15 @@ fn run_on(
             io.print(n);
         }
         let run = required(leaf, "run");
-        return match watch::watch(std::path::Path::new(&run), host.interactive) {
-            Ok(()) => 0,
+        return match watch::watch(&reg, std::path::Path::new(&run), host.interactive) {
+            Ok(code) => code,
             Err(d) => io.fail(d),
         };
     }
-    #[cfg(feature = "shell")]
-    if path == ["shell"] {
-        for n in notes {
-            io.print(n);
-        }
-        return run_shell(reg, build, workers, leaf, host.interactive, &mut io);
+    if path == ["run"] {
+        return run::run(reg, build, workers, leaf, host, notes, &mut io);
     }
-    let target = if path == ["flow", "run"] {
-        Target::File(required(leaf, "file"))
-    } else {
-        Target::Command(path.join("."))
-    };
-    run_flow(reg, build, workers, leaf, &target, notes, &mut io)
-}
-
-#[cfg(feature = "shell")]
-fn run_shell(
-    reg: Registry,
-    build: BuildId,
-    workers: Result<Workers, Diagnostic>,
-    leaf: &ArgMatches,
-    interactive: bool,
-    io: &mut Io,
-) -> i32 {
-    if let Some(diagnostic) = shell_option(leaf) {
-        return io.fail(diagnostic);
-    }
-    let workers = match workers {
-        Ok(workers) => workers,
-        Err(diagnostic) => return io.fail(diagnostic),
-    };
-    let history = match (text(leaf, "history"), leaf.get_flag("no_history")) {
-        (_, true) => shell::History::Off,
-        (Some(file), false) => shell::History::File(PathBuf::from(file)),
-        (None, false) => shell::History::Default,
-    };
-    match shell::shell(reg, build, workers, io, &history, interactive) {
-        Ok(()) => 0,
-        Err(diagnostic) => io.fail(diagnostic),
-    }
-}
-
-/// The error for an option of `sc` that `sc shell` would ignore: it has no run directory,
-/// no sink and no hermetic mode, so the option is refused instead.
-#[cfg(feature = "shell")]
-fn shell_option(m: &ArgMatches) -> Option<Diagnostic> {
-    use clap::parser::ValueSource;
-    ["hermetic", "set", "run_dir", "sarif"]
-        .into_iter()
-        .find(|id| m.value_source(id) == Some(ValueSource::CommandLine))
-        .map(|id| {
-            Diagnostic::new(
-                sc_app::codes::SHELL_OPTION,
-                format!("`--{}` does not apply to `sc shell`", id.replace('_', "-")),
-            )
-        })
-}
-
-/// What to run: a registry command as a one-step flow, or a flow file.
-enum Target {
-    Command(String),
-    File(String),
+    run_command(reg, build, workers, leaf, &path.join("."), notes, &mut io)
 }
 
 #[allow(
@@ -356,13 +311,14 @@ fn command_help_flag(reg: &Registry, args: &[OsString], host: &Host, io: &mut Io
     let fmt = sc_app::help::Format::Text {
         width: host.width,
         bold,
+        color: bold,
     };
     let text = sc_app::help::command(reg, &id, fmt)?;
     Some(io.write_out(text.as_bytes()).err().unwrap_or(0))
 }
 
 /// The global options that take a value.
-const VALUE_OPTIONS: [&str; 4] = ["--run-dir", "--set", "--sarif", "--color"];
+const VALUE_OPTIONS: [&str; 5] = ["--run-dir", "--set", "--sarif", "--color", "--trace"];
 
 /// The registry command whose full help `sc <command> --help` shows: `--help` is in `args`,
 /// and the words before the first option of the command, global options skipped, name a
@@ -424,6 +380,7 @@ fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io
     let fmt = Format::Text {
         width: host.width,
         bold,
+        color: bold,
     };
     let unknown = |what: &str| {
         Diagnostic::new(
@@ -438,8 +395,8 @@ fn help_command(reg: &Registry, build: &BuildId, m: &ArgMatches, host: &Host, io
         None => Ok(format!(
             "Usage: sc help <command>\n       sc help knob <name>\n\nThe commands. `sc help \
              <command>` shows the full help of one; `sc <command> --help` shows the same.\n\n\
-             {}\nThe built-in commands `flow`, `explain` and `help` are described by `sc help \
-             <name>`.\n",
+             {}\nThe built-in commands `run`, `watch`, `explain` and `help` are described by \
+             `sc help <name>`.\n",
             help::command_list(reg, fmt)
         )),
         Some("knob") => match words.get(1..) {
@@ -475,17 +432,17 @@ fn explain(reg: &Registry, m: &ArgMatches, io: &mut Io) -> i32 {
     ))
 }
 
-/// Reads a flow file, or builds the one-step flow of a registry command, and runs it.
+/// Builds the one-step flow of a registry command and runs it with plain output.
 #[allow(
     clippy::expect_used,
     reason = "the command tree is built from the registry, so a parsed command exists"
 )]
-fn run_flow(
+fn run_command(
     reg: Registry,
     build: BuildId,
     workers: Result<Workers, Diagnostic>,
     m: &ArgMatches,
-    target: &Target,
+    id: &str,
     notes: Vec<Diagnostic>,
     io: &mut Io,
 ) -> i32 {
@@ -493,61 +450,43 @@ fn run_flow(
         Ok(w) => w,
         Err(d) => return io.fail(d),
     };
-    let mut set = Vec::new();
-    for arg in m.get_many::<String>("set").into_iter().flatten() {
-        match parse_set(arg) {
-            Ok(kv) => set.push(kv),
-            Err(d) => return io.fail(d),
-        }
-    }
-    let flow = match target {
-        Target::Command(id) => {
-            let cmd = reg
-                .command(id)
-                .expect("a parsed subcommand names a registry command");
-            let params = match args::params_from_matches(&cmd.params_schema(), m) {
-                Ok(p) => p,
-                Err(d) => return io.fail(d),
-            };
-            let path = match StepPath::parse(id) {
-                Ok(p) => p,
-                Err(d) => return io.fail(d),
-            };
-            Flow {
-                knobs: toml::Table::new(),
-                steps: vec![Step {
-                    path,
-                    command: id.clone(),
-                    params,
-                    knobs: toml::Table::new(),
-                    enabled: true,
-                    input: None,
-                    pre: Vec::new(),
-                    post: Vec::new(),
-                }],
-            }
-        }
-        Target::File(file) => {
-            let text = match std::fs::read_to_string(file) {
-                Ok(t) => t,
-                Err(e) => {
-                    return io.fail(Diagnostic::new(
-                        sc_io::IO0002,
-                        format!("cannot read flow file `{file}`: {e}"),
-                    ));
-                }
-            };
-            match Flow::parse(&text, file, &reg) {
-                Ok(f) => f,
-                Err(d) => return io.fail(d),
-            }
-        }
+    let set = match run::sets(m) {
+        Ok(s) => s,
+        Err(d) => return io.fail(d),
+    };
+    let trace = match run::trace_filter(m, text(m, "run_dir").is_some()) {
+        Ok(t) => t,
+        Err(d) => return io.fail(d),
+    };
+    let cmd = reg
+        .command(id)
+        .expect("a parsed subcommand names a registry command");
+    let params = match args::params_from_matches(&cmd.params_schema(), m) {
+        Ok(p) => p,
+        Err(d) => return io.fail(d),
+    };
+    let path = match StepPath::parse(id) {
+        Ok(p) => p,
+        Err(d) => return io.fail(d),
+    };
+    let flow = Flow {
+        knobs: toml::Table::new(),
+        steps: vec![Step {
+            path,
+            command: id.to_owned(),
+            params,
+            knobs: toml::Table::new(),
+            enabled: true,
+            input: None,
+            pre: Vec::new(),
+            post: Vec::new(),
+        }],
     };
     let inv = Invocation {
         flow,
         opts: RunOptions {
-            from: text(m, "from"),
-            to: text(m, "to"),
+            from: None,
+            to: None,
             set,
             hermetic: m.get_flag("hermetic"),
             python: false,
@@ -555,36 +494,11 @@ fn run_flow(
             workers,
         },
         run_dir: text(m, "run_dir").map(PathBuf::from),
-        input_run: text(m, "input_run").map(PathBuf::from),
+        input_run: None,
         sarif: text(m, "sarif").map(PathBuf::from),
-        terminal: Some((Box::new(io.err.clone()), io.color)),
         notes,
     };
-    match execute(Arc::new(reg), inv) {
-        Ok(report) => {
-            // A single command prints its output. A flow prints with `--print-output` the
-            // output of the last step that ran (`--to` ends a run early), and nothing if that
-            // step produced none (it failed or is disabled), never the output of an earlier step.
-            let print_output = m
-                .try_get_one::<bool>("print_output")
-                .ok()
-                .flatten()
-                .copied()
-                .unwrap_or(false);
-            let last = report.outputs.last().filter(|(step, _)| {
-                matches!(target, Target::Command(_))
-                    || (print_output && report.steps.last().is_some_and(|(last, _)| last == step))
-            });
-            if let Some((_, value)) = last
-                && let Ok(pretty) = serde_json::to_string_pretty(value)
-                && let Err(code) = io.write_out(format!("{pretty}\n").as_bytes())
-            {
-                return code;
-            }
-            i32::from(!report.ok)
-        }
-        Err(d) => io.fail(d),
-    }
+    run_plain(reg, inv, trace.as_deref(), PrintOutput::Always, io)
 }
 
 /// Runs `sc` with the standard registry and the given build id. `--color auto` uses colour
@@ -607,8 +521,10 @@ pub fn main_with(
                 help_color_auto: color_auto(terminal.is_some(), no_color.as_deref()),
                 width: help_width(terminal),
                 interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+                runs: Some(PathBuf::from(run::RUNS)),
+                process: true,
             };
-            run_on(reg, build, workers, host, args, out, err)
+            run_on(reg, build, workers, &host, args, out, err)
         }
         Err(d) => {
             let io = Io {

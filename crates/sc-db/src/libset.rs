@@ -265,6 +265,13 @@ impl LibSet {
         self.libs.first().map_or(&[], |l| &l.library.layers)
     }
 
+    /// The vias of the technology: those of the first library. A [`crate::ViaRef::Lib`] is
+    /// an index into this list.
+    #[must_use]
+    pub fn vias(&self) -> &[crate::library::ViaDef] {
+        self.libs.first().map_or(&[], |l| &l.library.route.vias)
+    }
+
     /// The ID of the layer named `name`.
     #[must_use]
     pub fn layer(&self, name: &str) -> Option<LayerId> {
@@ -385,8 +392,11 @@ pub(crate) mod testlib {
                 symmetry: Symmetry::default(),
                 area_um2: None,
                 dont_use: false,
+                special: Vec::new(),
                 has_liberty: false,
                 liberty_footprint: None,
+                estimated: false,
+                buses: Vec::new(),
                 pins: vec![],
                 obstructions: vec![],
                 seq: None,
@@ -399,6 +409,7 @@ pub(crate) mod testlib {
             .map(|i| sc_core::id::LibCellId::new(u32::try_from(i).unwrap()))
             .collect();
         Library {
+            route: crate::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,
             manufacturing_grid: 5,
@@ -775,8 +786,15 @@ mod tests {
                     .unwrap_err(),
                 2,
             );
-            assert!(t.add_seg(net, l(1), pt(0, 0), pt(0, 5), 1).is_ok());
-            unknown(t.add_seg(net, l(2), pt(0, 0), pt(0, 5), 1).unwrap_err(), 2);
+            assert!(
+                t.add_seg(crate::Seg::wire(net, l(1), pt(0, 0), pt(0, 5), 1))
+                    .is_ok()
+            );
+            unknown(
+                t.add_seg(crate::Seg::wire(net, l(2), pt(0, 0), pt(0, 5), 1))
+                    .unwrap_err(),
+                2,
+            );
             let port = t.add_port(top, "p", None, PortDir::Input).unwrap();
             t.set_top(Some(top)).unwrap();
             let pin = t.add_io_pin(port).unwrap();

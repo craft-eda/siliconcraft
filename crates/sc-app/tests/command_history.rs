@@ -763,8 +763,11 @@ fn tiny_library(path: &std::path::Path) {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: vec![],
             has_liberty: false,
             liberty_footprint: None,
+            estimated: false,
+            buses: vec![],
             pins: vec![],
             obstructions: vec![],
             seq: None,
@@ -773,6 +776,11 @@ fn tiny_library(path: &std::path::Path) {
             footprint: sc_core::id::FootprintId::new(0),
         }],
         families: vec![],
+        route: sc_db::library::route::RouteRules {
+            vias: vec![],
+            via_rules: vec![],
+            layers: vec![],
+        },
         footprints: vec![Footprint {
             members: vec![sc_core::id::LibCellId::new(0)],
         }],

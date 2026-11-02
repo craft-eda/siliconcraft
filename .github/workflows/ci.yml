@@ -22,11 +22,16 @@ jobs:
     # repository becomes public. Install it with `cargo xtask runner install`.
     runs-on: [self-hosted, siliconcraft-nix]
     timeout-minutes: 60
+    outputs:
+      docs: ${{ steps.docs.outputs.built }}
     env:
       # sccache cannot cache incremental builds.
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The affected selection diffs against the base commit, so it needs the history.
+          fetch-depth: 0
       # CARGO_HOME, CARGO_TARGET_DIR, SCCACHE_DIR and SCCACHE_CACHE_SIZE come
       # from the runner unit and persist between runs.
       # Keep the sky130 files between runs: the out-link is a GC root. CI does not fetch
@@ -36,9 +41,17 @@ jobs:
       # leave truncated files there that fail every later doc build. The doc
       # build is cheap, so it starts from an empty folder.
       - run: rm -rf "$CARGO_TARGET_DIR/doc"
-      - run: nix develop -c cargo xtask ci
+      # The base is the previous main commit (push) or the pull request base. Without one
+      # (a manual run, a new branch with an all-zero `before`), the base is the merge base
+      # with origin/main, and a missing base gives the full run.
+      - run: nix develop -c cargo xtask ci --affected ${BASE:+--base "$BASE"}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      # The affected run skips the docs build when no docs input changed.
+      - id: docs
+        run: if [ -d docs/site/dist ]; then echo built=true; else echo built=false; fi >> "$GITHUB_OUTPUT"
       - name: Upload documentation build
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.docs.outputs.built == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: documentation
@@ -48,7 +61,7 @@ jobs:
 
   publish-docs:
     needs: ci
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.ci.outputs.docs == 'true'
     runs-on: [self-hosted, siliconcraft-nix]
     timeout-minutes: 10
     permissions:

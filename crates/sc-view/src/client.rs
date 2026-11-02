@@ -3563,8 +3563,8 @@ mod worker_tests {
             requests_per_client: if renewal_timeout { 2 } else { 1 },
             refresh_ms: 1,
             query_soft_deadline_ms: 50,
-            lease_renew_ms: 10,
-            lease_idle_ms: if renewal_timeout { 1500 } else { 80 },
+            lease_renew_ms: if renewal_timeout { 10 } else { 1000 },
+            lease_idle_ms: 1500,
             ..Limits::default()
         };
         let (mut client, mut peer, done) = start(limits.clone());
@@ -3595,13 +3595,30 @@ mod worker_tests {
             }))
             .unwrap();
         let (id, request) = receive(&mut peer);
-        assert_eq!(id, command.0);
-        assert_eq!(request["method"], "command_request");
         let renewal = if renewal_timeout {
-            let (id, request) = receive(&mut peer);
-            assert_eq!(request["method"], "renew_lease");
-            Some(id)
+            let other = receive(&mut peer);
+            let ((command_id, command_request), (renewal_id, renewal_request)) = if id == command.0
+            {
+                ((id, request), other)
+            } else {
+                (other, (id, request))
+            };
+            assert_eq!(command_id, command.0);
+            assert_eq!(command_request["method"], "command_request");
+            assert_ne!(renewal_id, command.0);
+            assert_eq!(renewal_request["method"], "renew_lease");
+            assert_eq!(renewal_request["params"]["lease"], 7);
+            Some(renewal_id)
         } else {
+            assert_eq!(id, command.0);
+            assert_eq!(request["method"], "command_request");
+            // Start expiry and make renewal due after the command owns the wire slot.
+            let mut ledger = client.shared.leases.lock().unwrap();
+            let record = ledger.records[0].as_mut().unwrap();
+            let at = Instant::now();
+            record.deadline = at + Duration::from_millis(80);
+            record.next_renew = at;
+            drop(ledger);
             None
         };
         std::thread::sleep(Duration::from_millis(if renewal_timeout {

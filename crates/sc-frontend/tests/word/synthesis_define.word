@@ -1,0 +1,7 @@
+sc.word 1
+module "synthesis_define" {
+  %0 = input "a" : i1 loc "synthesis_define.sv" 182..183
+  %1 = input "b" : i1 loc "synthesis_define.sv" 202..203
+  %2 = and %0, %1 : i1 loc "synthesis_define.sv" 257..262
+  output "y" %2 loc "synthesis_define.sv" 222..223
+}

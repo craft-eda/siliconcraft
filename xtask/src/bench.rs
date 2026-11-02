@@ -83,10 +83,58 @@ pub enum Suite {
         #[arg(long, value_name = "SECONDS", default_value_t = 900)]
         sec_timeout: u64,
     },
+    /// The sign-off equivalence check: sequential equivalence from reset of a gate netlist
+    /// against the RTL of a pinned design, decided by rIC3 (design page
+    /// `design/frontend-and-synthesis/equivalence`). Exits non-zero unless every output bit is
+    /// proved; a time limit, a refusal and an output without a result fail it. Prints the
+    /// counts and, for each output that is not proved, the reason. Needs `nix develop .#ref`.
+    Sec {
+        /// A pinned design of `bench/reference/synth.toml`.
+        #[arg(long, value_name = "NAME", required_unless_present = "model_check")]
+        design: Option<String>,
+        /// The netlist; `out/designs/<name>/netlist.v` (from `ref-synth --design`) by default.
+        #[arg(long, value_name = "FILE", requires = "design")]
+        netlist: Option<std::path::PathBuf>,
+        /// The time limit of the whole check in seconds; `[sec] timeout_s` of
+        /// `bench/reference/synth.toml` by default.
+        #[arg(long, value_name = "SECONDS", requires = "design")]
+        timeout: Option<u64>,
+        /// Check the netlist with its first `xor2_1` swapped for an `or2_1` (the negative
+        /// control). The command then exits non-zero because the netlist is not equivalent;
+        /// the output shows the outputs that differ.
+        #[arg(long, requires = "design")]
+        negative_control: bool,
+        /// Check the hand-written clock gate model instead: against the PDK functional model
+        /// in simulation, and the flow form of the cell against the exact latch with rIC3.
+        /// Controls (mutants of the model) must be found. Needs `SC_IVERILOG` and
+        /// `SC_SKY130_MODELS`.
+        #[arg(long, conflicts_with_all = ["design", "netlist", "timeout", "negative_control"])]
+        model_check: bool,
+    },
+    /// Our synthesis flow on the pinned designs (`bench/flows/synth-area.toml`): lowering, logic
+    /// optimisation, mapping, ties and the check against the frozen Word IR, our netlist, the
+    /// timing report in both delay modes and a legal placement, run twice (the netlists must be
+    /// byte-identical). The netlist is then checked against the RTL by the sign-off (`bench sec`,
+    /// rIC3). Prints area, cells, flops and timing counts, and exits non-zero unless every
+    /// output of every design is proved. Area is reported, not gated. Needs `nix develop .#synth`
+    /// with `SC_YOSYS` and `SC_RIC3`.
+    SynthArea {
+        /// A pinned design of `bench/designs.toml`; repeatable.
+        #[arg(long = "design", value_name = "NAME")]
+        designs: Vec<String>,
+    },
     /// Writes a SPEF of a hand-built RC network with `sc_io::spef`, has `OpenSTA` read it and
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
     SpefRoundtrip,
+    /// `OpenROAD` places and routes a small generated sky130 netlist; `sc` reads the routed
+    /// DEF, writes it, reads it back and requires equal content, a fixed point and the same
+    /// `NETS` section as `OpenROAD` wrote. Needs `SC_OPENROAD` (run inside `nix develop .#ref`).
+    DefRoundtrip {
+        /// Also replace the committed fixture `bench/reference/routed-def/routed.def`.
+        #[arg(long)]
+        update_fixture: bool,
+    },
     /// The timing correlation of the pinned designs (the M1a gate): `sc` places each design
     /// and writes its SPEF; `OpenSTA` times our Verilog before placement and with our SPEF, and
     /// `OpenROAD` estimates its own parasitics from the placed DEF. Prints the endpoint slack
@@ -98,10 +146,70 @@ pub enum Suite {
         /// A pinned design of `bench/designs.toml`; repeatable. All when none is given.
         #[arg(long = "design", value_name = "NAME")]
         designs: Vec<String>,
-        /// A knob for every step of `sc` (`sc flow run --set`); repeatable. With a knob set
+        /// A knob for every step of `sc` (`sc run --set`); repeatable. With a knob set
         /// the numbers are printed and the limits are not checked.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+    },
+    /// The speed of the timer through its Rust API on the largest pinned design and a generated
+    /// netlist of a million cells: the full updates, an edit trace through the incremental
+    /// update, `Timer::evaluate` and the memory per pin, against the targets and the numbers
+    /// pinned in `bench/reference/timing-speed.toml`. Needs the netlist of `bench ref-synth
+    /// --design ibex-small` for that design (`nix develop .#ref`); run in a release build.
+    Timing {
+        /// A design: `ibex-small`, `synth-1m` or `synth-<n>k`; repeatable. The pinned designs
+        /// when none is given.
+        #[arg(long = "design", value_name = "NAME")]
+        designs: Vec<String>,
+        /// `gen` generates a trace from `--seed`; otherwise the path of a trace file.
+        #[arg(long, default_value = "gen")]
+        trace: String,
+        /// The seed of a generated trace.
+        #[arg(long, default_value_t = crate::timing::bench::SEED)]
+        seed: u64,
+        /// The steps of a generated trace. The pinned number of the design, or 1000.
+        #[arg(long)]
+        steps: Option<usize>,
+        /// Runs of each measurement; the best counts.
+        #[arg(long, default_value_t = 3)]
+        repeat: usize,
+        /// A knob for the measurement, `NAME=VALUE`; repeatable. The reference is not checked.
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// One measurement per value of a knob, `NAME=V1,V2,...`. The reference is not checked.
+        #[arg(long, value_name = "NAME=V1,V2")]
+        sweep: Option<String>,
+        /// Threads of the pool (the targets are for 16).
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
+        /// Write the generated trace here.
+        #[arg(long, value_name = "FILE")]
+        write_trace: Option<PathBuf>,
+        /// Print the `[[design]]` blocks of the measured numbers, for the reference file.
+        #[arg(long)]
+        pin: bool,
+        /// Measure how far back a reader of the change log asks before a rebuild is cheaper.
+        #[arg(long)]
+        change_log: bool,
+    },
+    /// The trade-off of `timing.pd_degree` and `timing.pd_alpha` on a placed design: wirelength
+    /// and Elmore delay of Prim-Dijkstra trees against FLUTE trees, and the time to build them.
+    /// Needs the netlist of `bench ref-synth --design ibex-small` for that design; run in a
+    /// release build.
+    SteinerPd {
+        /// A design: `ibex-small` or `synth-<n>k`; repeatable. `ibex-small` when none is given.
+        #[arg(long = "design", value_name = "NAME")]
+        designs: Vec<String>,
+        /// Runs of each time measurement; the best counts.
+        #[arg(long, default_value_t = 5)]
+        repeat: usize,
+    },
+    /// The PULP benchmark suite as a corpus (`bench/corpus/pulp.toml`, `SC_PULP_BENCH`):
+    /// generate or check the manifest, and run the elaboration targets. Results are tracking
+    /// only and go to `bench/results/corpus/pulp/`.
+    Corpus {
+        #[command(subcommand)]
+        action: crate::pulp::Action,
     },
 }
 
@@ -473,6 +581,30 @@ pub(crate) fn selected(only: Option<&str>) -> Result<Vec<&'static str>> {
     }
 }
 
+/// `bench sec`: the sign-off check of a design, or the check of the clock gate model.
+fn sec(root: &Path, suite: &Suite) -> Result<()> {
+    match suite {
+        Suite::Sec {
+            model_check: true, ..
+        } => crate::ref_designs::model_check(root),
+        Suite::Sec {
+            design: Some(design),
+            netlist,
+            timeout,
+            negative_control,
+            ..
+        } => crate::ref_designs::sec_command(
+            root,
+            design,
+            netlist.as_deref(),
+            *timeout,
+            *negative_control,
+        ),
+        _ => bail!("`bench sec` needs --design or --model-check"),
+    }
+}
+
+#[allow(clippy::too_many_lines, reason = "one arm per suite")]
 pub fn run(root: &Path, suite: &Suite) -> Result<()> {
     let (load, only, contest) = match suite {
         Suite::View(options) => return crate::view::run(root, options),
@@ -498,7 +630,44 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             designs,
             sec_timeout,
         } => return crate::ref_synth::run(root, designs, *sec_timeout),
+        Suite::Sec { .. } => return sec(root, suite),
+        Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
+        Suite::DefRoundtrip { update_fixture } => {
+            return crate::def_roundtrip::run(root, *update_fixture);
+        }
+        Suite::Corpus { action } => return crate::pulp::run(root, action),
+        Suite::Timing {
+            designs,
+            trace,
+            seed,
+            steps,
+            repeat,
+            set,
+            sweep,
+            write_trace,
+            threads,
+            pin,
+            change_log,
+        } => {
+            let o = crate::timing::bench::Opts {
+                designs: designs.clone(),
+                trace: trace.clone(),
+                seed: *seed,
+                steps: *steps,
+                repeat: *repeat,
+                set: set.clone(),
+                sweep: sweep.clone(),
+                write_trace: write_trace.clone(),
+                threads: *threads,
+                pin: *pin,
+                change_log: *change_log,
+            };
+            return crate::timing::bench::run(root, &o, &crate::ALLOC);
+        }
+        Suite::SteinerPd { designs, repeat } => {
+            return crate::timing::steiner::run(root, designs, *repeat);
+        }
         Suite::TimingCorrelate { designs, set } => {
             return crate::timing::run(root, designs, set);
         }
@@ -624,7 +793,7 @@ mod tests {
 
     #[test]
     fn checked_in_table_parses() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = crate::xtask_dir().parent().unwrap();
         let r = load_reference(root)
             .unwrap()
             .expect("the table is checked in");
@@ -636,7 +805,7 @@ mod tests {
 
     #[test]
     fn finds_files_from_aux() {
-        let tiny = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let tiny = crate::xtask_dir()
             .parent()
             .unwrap()
             .join("crates/sc-io/testdata/bookshelf/tiny");

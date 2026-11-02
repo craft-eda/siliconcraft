@@ -4,14 +4,23 @@
 //! grammar (`MACRO > PIN > PORT`), so the stack never holds more than three entries: a block
 //! opener in the wrong context is a syntax error.
 
+use std::collections::BTreeMap;
+
 use sc_api::diag::{Code, Diagnostic};
 
-use crate::codes::{LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006};
-use crate::coverage::{Support, Tally};
+use crate::codes::{
+    LEF0001, LEF0002, LEF0003, LEF0004, LEF0005, LEF0006, LEF0007, LEF0008, LEF0009, LEF0010,
+};
+use crate::coverage::{Folds, Support, Tally};
 use crate::lef::constructs;
-use crate::lef::model::{Layer, Lef, Macro, Pin, Shape, Site, Stmts};
+use crate::lef::model::{Layer, Lef, Macro, Pin, PolygonShape, Shape, Site, Stmts, Via, ViaRule};
 use crate::lef::scan::{Kind, Scanner, Tok};
+use crate::lefdef::Version;
 use crate::{ReadResult, Span, Spanned, check_len, num};
+use sc_db::library::LayerRules;
+
+#[path = "rules.rs"]
+mod rules;
 
 /// The longest construct name kept in a folded warning.
 const MAX_NAME: usize = 64;
@@ -74,6 +83,8 @@ enum Frame {
     Pin(Pin),
     Port { layer: Option<String>, start: usize },
     Obs { layer: Option<String>, start: usize },
+    Via(Via),
+    ViaRule(ViaRule),
 }
 
 impl Frame {
@@ -87,6 +98,9 @@ impl Frame {
             Frame::Pin(_) => "PIN",
             Frame::Port { .. } => "PORT",
             Frame::Obs { .. } => "OBS",
+            Frame::Via(_) => "VIA",
+            Frame::ViaRule(r) if r.generate => "VIARULE GENERATE",
+            Frame::ViaRule(_) => "VIARULE",
         }
     }
 
@@ -97,8 +111,20 @@ impl Frame {
             Frame::Layer(l) => l.span.start as usize,
             Frame::Macro(m) => m.span.start as usize,
             Frame::Pin(p) => p.span.start as usize,
+            Frame::Via(v) => v.span.start as usize,
+            Frame::ViaRule(r) => r.span.start as usize,
         }
     }
+}
+
+/// The `VERSION` a file declares, as far as the version checks are concerned.
+enum Declared {
+    /// No `VERSION` statement (yet).
+    Nothing,
+    /// A version the checks know.
+    Checked(Version),
+    /// Another version: the text and the span of the statement.
+    Other(String, Span),
 }
 
 /// The reader stopped at a syntax error (already reported).
@@ -136,6 +162,15 @@ struct Reader<'a> {
     /// Set by `skip_stmt` when the skipped statement has an `ITERATE` word.
     saw_iterate: bool,
     done: bool,
+    declared: Declared,
+    /// Version warnings (`LEF0007`) and pin rules that 6.0 ignores (`LEF0010`).
+    folds: Folds,
+    /// Constructs with a version range met while no version is checked, by (context, name):
+    /// the count and the first span. A later `VERSION` checks them. The keys come from the
+    /// version table, so the map stays small.
+    pending: BTreeMap<(String, String), (u64, Span)>,
+    /// The tokens of the statement `skip_stmt` skipped last.
+    skipped: Vec<Tok>,
 }
 
 impl<'a> Reader<'a> {
@@ -150,7 +185,110 @@ impl<'a> Reader<'a> {
             args: Vec::new(),
             saw_iterate: false,
             done: false,
+            declared: Declared::Nothing,
+            folds: Folds::default(),
+            pending: BTreeMap::new(),
+            skipped: Vec::new(),
         }
+    }
+
+    /// Warns about a construct that the declared version does not define. Without a checked
+    /// version, counts the construct for one note at the end.
+    fn version_check(&mut self, ctx: &str, name: &str, span: Span) {
+        let Some((first, removed)) = constructs::introduced(ctx, name) else {
+            return;
+        };
+        let Declared::Checked(declared) = self.declared else {
+            self.pending
+                .entry((ctx.to_owned(), name.to_owned()))
+                .or_insert((0, span))
+                .0 += 1;
+            return;
+        };
+        self.warn_outside(declared, (first, removed), ctx, name, span);
+    }
+
+    /// Warns (`LEF0007`) when `declared` is outside `range`.
+    fn warn_outside(
+        &mut self,
+        declared: Version,
+        range: (Version, Option<Version>),
+        ctx: &str,
+        name: &str,
+        span: Span,
+    ) {
+        if let Some((why, limit)) = crate::lefdef::outside(declared, range.0, range.1) {
+            self.folds.add(LEF0007, ctx, name, span, || {
+                format!(
+                    "`{name}` in `{ctx}` is {why} LEF {} but the file declares VERSION {}",
+                    limit.as_str(),
+                    declared.as_str()
+                )
+            });
+        }
+    }
+
+    /// One note when constructs with a version range were not checked: the file declares no
+    /// version (`LEF0008`) or one the checks do not know (`LEF0009`).
+    fn unchecked_note(&self) -> Option<Diagnostic> {
+        let count: u64 = self.pending.values().map(|(n, _)| n).sum();
+        let first = self
+            .pending
+            .values()
+            .map(|(_, s)| *s)
+            .min_by_key(|s| s.start)?;
+        let times = crate::coverage::times(count);
+        let d = match &self.declared {
+            Declared::Checked(_) => return None,
+            Declared::Nothing => Diagnostic::new(
+                LEF0008,
+                format!(
+                    "the file has no VERSION; constructs that only some versions define are not checked ({times})"
+                ),
+            )
+            .at(first.loc(self.file)),
+            Declared::Other(text, span) => Diagnostic::new(
+                LEF0009,
+                format!(
+                    "VERSION {} is not one of the checked versions (5.7, 5.8, 6.0); constructs that only some versions define are not checked ({times})",
+                    clip(text)
+                ),
+            )
+            .at(span.loc(self.file)),
+        };
+        Some(d.with_payload(serde_json::json!({ "count": count })))
+    }
+
+    /// Checks the clauses of a skipped `VIA [PROPERTY {name value} ...] [MASK n] ...` in a
+    /// port or obstruction against the declared version.
+    fn via_versions(&mut self, ctx: &str) {
+        let vctx = if ctx == "PORT" { "PORT VIA" } else { "OBS VIA" };
+        let toks = std::mem::take(&mut self.skipped);
+        let is = |sc: &Scanner<'_>, t: Option<&Tok>, w: &[u8]| {
+            t.is_some_and(|t| t.kind == Kind::Word && sc.bytes(*t) == w)
+        };
+        let mut i = 0;
+        if is(&self.sc, toks.first(), b"PROPERTY") {
+            self.version_check(vctx, "PROPERTY", toks[0].span());
+            // Pairs of a name and a value; a pair starts with a name, not a number or a clause.
+            i = 1;
+            while i + 1 < toks.len() {
+                i += 2;
+                let Some(t) = toks.get(i) else { break };
+                let b = self.sc.bytes(*t);
+                let name = t.kind == Kind::Word
+                    && b != b"MASK"
+                    && b != b"ITERATE"
+                    && std::str::from_utf8(b).is_ok_and(|w| num::parse_f64(w).is_none());
+                if !name {
+                    break;
+                }
+            }
+        }
+        if is(&self.sc, toks.get(i), b"MASK") {
+            self.version_check(vctx, "MASK", toks[i].span());
+        }
+        self.skipped = toks;
     }
 
     fn ctx(&self) -> &'static str {
@@ -222,18 +360,35 @@ impl<'a> Reader<'a> {
         if kw == "END" {
             return self.end(k);
         }
+        self.version_check(ctx, kw, k.span());
+        if kw == "PROPERTY"
+            && let Some(t) = self.peek()?
+            && t.kind == Kind::Word
+            && let Ok(prop) = std::str::from_utf8(self.sc.bytes(t))
+        {
+            self.version_check("PROPERTY", prop, t.span());
+        }
         if opens(ctx, kw) {
             return self.open(ctx, kw, k);
         }
+        // The wire clauses of a via rule without `GENERATE` belong to its last `LAYER`.
+        let ctx = if ctx == "VIARULE" && matches!(kw, "DIRECTION" | "WIDTH") {
+            "VIARULE LAYER"
+        } else {
+            ctx
+        };
         match constructs::find(ctx, kw) {
             Some(row) => match row.support {
                 Support::Supported => {
-                    let semi = self.collect(k, ctx)?;
+                    let semi = self.collect(k, ctx, !rules::rule_stmt(ctx, kw))?;
                     self.stmt(ctx, kw, Span::from_range(k.start, semi.end));
                     Ok(())
                 }
                 Support::Ignored | Support::Warned => {
                     let semi = self.skip_stmt(k, ctx)?;
+                    if kw == "VIA" && matches!(ctx, "PORT" | "OBS") {
+                        self.via_versions(ctx);
+                    }
                     if let Some(name) = self.iterated(ctx, kw) {
                         self.not_supported(ctx, name, Span::from_range(k.start, semi.end));
                     } else {
@@ -312,13 +467,14 @@ impl<'a> Reader<'a> {
         )
     }
 
-    /// Reads the tokens of a statement up to `;` into `self.args`; returns the `;`.
-    fn collect(&mut self, k: Tok, ctx: &str) -> Result<Tok, Halt> {
+    /// Reads the tokens of a statement up to `;` into `self.args`; returns the `;`. `strict` is
+    /// false for a statement whose clauses may be table words.
+    fn collect(&mut self, k: Tok, ctx: &str, strict: bool) -> Result<Tok, Halt> {
         self.args.clear();
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
-                Some(t) if self.starts_item(ctx, true, t) => return Err(self.missing_semi(k, t)),
+                Some(t) if self.starts_item(ctx, strict, t) => return Err(self.missing_semi(k, t)),
                 Some(t) => self.args.push(t),
                 None => return Err(self.unclosed(k)),
             }
@@ -328,11 +484,13 @@ impl<'a> Reader<'a> {
     /// Skips the tokens of a statement up to `;`; returns the `;`.
     fn skip_stmt(&mut self, k: Tok, ctx: &str) -> Result<Tok, Halt> {
         self.saw_iterate = false;
+        self.skipped.clear();
         loop {
             match self.next()? {
                 Some(t) if t.kind == Kind::Semi => return Ok(t),
                 Some(t) if self.starts_item(ctx, false, t) => return Err(self.missing_semi(k, t)),
                 Some(t) => {
+                    self.skipped.push(t);
                     if t.kind == Kind::Word && self.sc.bytes(t) == b"ITERATE" {
                         self.saw_iterate = true;
                     }
@@ -359,6 +517,17 @@ impl<'a> Reader<'a> {
         String::from_utf8_lossy(b).into_owned()
     }
 
+    /// Consumes the next token when it is the word `w`; true when it did.
+    fn eat_word(&mut self, w: &[u8]) -> Result<bool, Halt> {
+        let hit = self
+            .peek()?
+            .is_some_and(|t| t.kind == Kind::Word && self.sc.bytes(t) == w);
+        if hit {
+            self.next()?;
+        }
+        Ok(hit)
+    }
+
     /// The name token after a block keyword.
     fn header_name(&mut self, k: Tok) -> Result<Tok, Halt> {
         match self.next()? {
@@ -370,6 +539,7 @@ impl<'a> Reader<'a> {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per block kind")]
     fn open(&mut self, ctx: &'static str, kw: &str, k: Tok) -> Flow {
         if let Some(row) = constructs::find(ctx, kw).filter(|c| c.support == Support::Ignored) {
             self.tally.ignored(LEF0003, ctx, kw, k.span(), row.note);
@@ -408,6 +578,7 @@ impl<'a> Reader<'a> {
                     cpersqdist: None,
                     edge_capacitance: None,
                     cut_resistance: None,
+                    rules: LayerRules::default(),
                     span,
                     stmts: Stmts::default(),
                 })
@@ -424,6 +595,8 @@ impl<'a> Reader<'a> {
                     site: None,
                     pins: Vec::new(),
                     obs: Vec::new(),
+                    obs_polygons: Vec::new(),
+                    properties: Vec::new(),
                     span,
                     stmts: Stmts::default(),
                 })
@@ -436,11 +609,41 @@ impl<'a> Reader<'a> {
                     direction: None,
                     use_: None,
                     shapes: Vec::new(),
+                    polygons: Vec::new(),
                     span,
                     stmts: Stmts::default(),
                 })
             }
             "PORT" => Frame::Port { layer: None, start },
+            "VIA" => {
+                let t = self.header_name(k)?;
+                let name = self.name_of(t);
+                let default = self.eat_word(b"DEFAULT")?;
+                Frame::Via(Via {
+                    name,
+                    default,
+                    resistance: None,
+                    layers: Vec::new(),
+                    generated: None,
+                    span,
+                    stmts: Stmts::default(),
+                })
+            }
+            "VIARULE" => {
+                let t = self.header_name(k)?;
+                let name = self.name_of(t);
+                let generate = self.eat_word(b"GENERATE")?;
+                let default = generate && self.eat_word(b"DEFAULT")?;
+                Frame::ViaRule(ViaRule {
+                    name,
+                    generate,
+                    default,
+                    layers: Vec::new(),
+                    vias: Vec::new(),
+                    span,
+                    stmts: Stmts::default(),
+                })
+            }
             _ => Frame::Obs { layer: None, start },
         };
         self.stack.push(frame);
@@ -472,6 +675,8 @@ impl<'a> Reader<'a> {
                 End::Named(self.sc.bytes(t))
             }
         };
+        let types = kw == "PROPERTYDEFINITIONS";
+        let mut at_start = true;
         let mut cur = self.next()?;
         loop {
             let Some(t) = cur else {
@@ -482,6 +687,13 @@ impl<'a> Reader<'a> {
             };
             let word = t.kind == Kind::Word;
             let b = self.sc.bytes(t);
+            if types && at_start && word && b != b"END" {
+                // The object type of a property definition.
+                if let Ok(w) = std::str::from_utf8(b) {
+                    self.version_check("PROPERTYDEFINITIONS", w, t.span());
+                }
+            }
+            at_start = t.kind == Kind::Semi;
             match end {
                 End::Ext => {
                     if word && b == b"ENDEXT" {
@@ -535,6 +747,8 @@ impl<'a> Reader<'a> {
             Some(Frame::Layer(l)) => l.name.as_bytes().to_vec(),
             Some(Frame::Macro(m)) => m.name.as_bytes().to_vec(),
             Some(Frame::Pin(p)) => p.name.as_bytes().to_vec(),
+            Some(Frame::Via(v)) => v.name.as_bytes().to_vec(),
+            Some(Frame::ViaRule(r)) => r.name.as_bytes().to_vec(),
         };
         match self.next()? {
             Some(t) if t.kind != Kind::Semi && self.sc.bytes(t) == expected.as_slice() => {
@@ -585,6 +799,16 @@ impl<'a> Reader<'a> {
                 if let Some(Frame::Macro(m)) = self.stack.last_mut() {
                     m.pins.push(p);
                 }
+            }
+            Frame::Via(mut v) => {
+                v.span.end = end;
+                self.close_via(&v);
+                self.lef.vias.push(v);
+            }
+            Frame::ViaRule(mut r) => {
+                r.span.end = end;
+                self.close_via_rule(&r);
+                self.lef.via_rules.push(r);
             }
         }
     }
@@ -675,7 +899,22 @@ impl<'a> Reader<'a> {
         match (ctx, kw) {
             ("top", "VERSION") => {
                 let t = *Self::one(args, span)?;
-                self.lef.version = Some(self.text(t)?.to_owned());
+                let text = self.text(t)?.to_owned();
+                self.declared = match Version::parse(&text) {
+                    Some(v) => Declared::Checked(v),
+                    None => Declared::Other(text.clone(), span),
+                };
+                self.lef.version = Some(text);
+                if let Declared::Checked(declared) = self.declared {
+                    // Constructs before the statement are checked now.
+                    for ((ctx, name), (count, first)) in std::mem::take(&mut self.pending) {
+                        if let Some(range) = constructs::introduced(&ctx, &name) {
+                            for _ in 0..count {
+                                self.warn_outside(declared, range, &ctx, &name, first);
+                            }
+                        }
+                    }
+                }
             }
             ("top", "BUSBITCHARS" | "DIVIDERCHAR") => {
                 let t = *Self::one(args, span)?;
@@ -738,6 +977,10 @@ impl<'a> Reader<'a> {
             ("MACRO", _) => self.macro_stmt(kw, args, span)?,
             ("PIN", _) => self.pin_stmt(kw, args, span)?,
             ("PORT" | "OBS", _) => self.shape_stmt(ctx, kw, args, span)?,
+            ("VIA", _) => self.via_stmt(kw, args, span)?,
+            ("VIARULE" | "VIARULE GENERATE" | "VIARULE LAYER", _) => {
+                self.via_rule_stmt(kw, args, span)?;
+            }
             _ => {}
         }
         Ok(())
@@ -787,6 +1030,9 @@ impl<'a> Reader<'a> {
             l.stmts.record(kw, span);
         }
         let is_cut = matches!(self.stack.last(), Some(Frame::Layer(l)) if l.kind == "CUT");
+        if rules::RULES.contains(&kw) {
+            return self.layer_rule(kw, is_cut, args, span);
+        }
         let set = match kw {
             "TYPE" => Set::Kind(self.text(*Self::one(args, span)?)?.to_owned()),
             "DIRECTION" => Set::Direction(self.text(*Self::one(args, span)?)?.to_owned()),
@@ -851,6 +1097,28 @@ impl<'a> Reader<'a> {
                     m.symmetry = v;
                 }
             }
+            "PROPERTY" => {
+                // `PROPERTY name value ;`, or several name and value pairs.
+                if args.is_empty() || !args.len().is_multiple_of(2) {
+                    return Err(bad("expected `name value` pairs", span));
+                }
+                let mut pairs = Vec::with_capacity(args.len() / 2);
+                for pair in args.chunks(2) {
+                    let name = self.text(pair[0])?.to_owned();
+                    // A layout rule in a property (`LEF58_*`, `LEF_CDN_*`) is not modelled.
+                    if let Some(row) = constructs::find("PROPERTY", &name)
+                        .filter(|r| r.support == Support::Ignored)
+                    {
+                        self.tally
+                            .ignored(LEF0003, "PROPERTY", &name, span, row.note);
+                        continue;
+                    }
+                    pairs.push((name, self.text(pair[1])?.to_owned()));
+                }
+                if let Some(Frame::Macro(m)) = self.stack.last_mut() {
+                    m.properties.extend(pairs);
+                }
+            }
             _ => {
                 let first = *args
                     .first()
@@ -887,6 +1155,55 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// `POLYGON x1 y1 x2 y2 x3 y3 ... ;` of a port or an obstruction.
+    fn polygon_stmt(&mut self, ctx: &'static str, args: &[Tok], span: Span) -> Result<(), Bad> {
+        if let Some(first) = args.first() {
+            let word = self.sc.bytes(*first);
+            let iterated = word == b"ITERATE"
+                || (word == b"MASK"
+                    && args.get(2).is_some_and(|t| self.sc.bytes(*t) == b"ITERATE"));
+            if word == b"MASK" {
+                self.version_check(ctx, "POLYGON MASK", span);
+            }
+            if iterated {
+                self.not_supported(ctx, "POLYGON ITERATE", span);
+                return Ok(());
+            }
+            if word == b"MASK" {
+                self.not_supported(ctx, "POLYGON MASK", span);
+                return Ok(());
+            }
+        }
+        if args.len() < 6 || !args.len().is_multiple_of(2) {
+            return Err(bad("expected three or more points", span));
+        }
+        let mut points = Vec::with_capacity(args.len() / 2);
+        for c in args.chunks(2) {
+            points.push((self.float(c[0])?, self.float(c[1])?));
+        }
+        let layer = match self.stack.last() {
+            Some(Frame::Port { layer, .. } | Frame::Obs { layer, .. }) => layer.clone(),
+            _ => None,
+        };
+        let Some(layer) = layer else {
+            return Err(bad("`POLYGON` before any `LAYER`", span));
+        };
+        let shape = PolygonShape {
+            layer,
+            points,
+            span,
+        };
+        let depth = self.stack.len();
+        if depth >= 2 {
+            match &mut self.stack[depth - 2] {
+                Frame::Pin(p) => p.polygons.push(shape),
+                Frame::Macro(m) => m.obs_polygons.push(shape),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn shape_stmt(
         &mut self,
         ctx: &'static str,
@@ -897,6 +1214,9 @@ impl<'a> Reader<'a> {
         if kw == "LAYER" {
             return self.layer_shape(ctx, args, span);
         }
+        if kw == "POLYGON" {
+            return self.polygon_stmt(ctx, args, span);
+        }
         // `RECT`.
         if let Some(first) = args.first() {
             let word = self.sc.bytes(*first);
@@ -904,10 +1224,14 @@ impl<'a> Reader<'a> {
                 || (word == b"MASK"
                     && args.get(2).is_some_and(|t| self.sc.bytes(*t) == b"ITERATE"));
             if iterated {
+                if word == b"MASK" {
+                    self.version_check(ctx, "RECT MASK", span);
+                }
                 self.not_supported(ctx, "RECT ITERATE", span);
                 return Ok(());
             }
             if word == b"MASK" {
+                self.version_check(ctx, "RECT MASK", span);
                 self.not_supported(ctx, "RECT MASK", span);
                 return Ok(());
             }
@@ -966,6 +1290,22 @@ impl Reader<'_> {
                     t.span(),
                 ));
             };
+            self.version_check(clause_ctx, row.name, t.span());
+            if ctx == "PORT"
+                && matches!(row.name, "SPACING" | "DESIGNRULEWIDTH")
+                && matches!(self.declared, Declared::Checked(Version::V6_0))
+            {
+                // LEF 6.0 ignores these rules on pin shapes; the value follows.
+                let name = row.name;
+                let value = rest
+                    .next()
+                    .ok_or_else(|| bad(format!("`{name}` needs a value"), t.span()))?;
+                self.float(*value)?;
+                self.folds.add(LEF0010, clause_ctx, name, t.span(), || {
+                    format!("`{name}` on a pin port layer is ignored in LEF 6.0")
+                });
+                continue;
+            }
             if row.support == Support::Error {
                 self.not_supported(clause_ctx, row.name, span);
                 return Ok(());
@@ -973,15 +1313,25 @@ impl Reader<'_> {
             self.tally
                 .ignored(LEF0003, clause_ctx, row.name, t.span(), row.note);
             if word == "PROPERTY" {
-                // `PROPERTY {name value} ...` runs to the next clause keyword.
-                while let Some(&n) = rest.peek() {
-                    let known = self
-                        .text(*n)
-                        .is_ok_and(|w| constructs::find(clause_ctx, w).is_some());
-                    if known {
-                        break;
+                // `PROPERTY {name value} ...`: pairs of a name and a value. A later pair
+                // starts with an unquoted word that is not a clause keyword.
+                let mut first = true;
+                loop {
+                    if !first {
+                        let more = rest.peek().is_some_and(|n| {
+                            n.kind == Kind::Word
+                                && self
+                                    .text(**n)
+                                    .is_ok_and(|w| constructs::find(clause_ctx, w).is_none())
+                        });
+                        if !more {
+                            break;
+                        }
                     }
-                    rest.next();
+                    first = false;
+                    let missing = || bad("`PROPERTY` needs a name and a value", t.span());
+                    rest.next().ok_or_else(missing)?;
+                    rest.next().ok_or_else(missing)?;
                 }
             }
         }
@@ -1005,7 +1355,10 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Lef> {
     let mut r = Reader::new(src, file);
     // A syntax error is already in `r.diags`.
     let _ = r.run();
+    let note = r.unchecked_note();
     let mut diags = r.diags;
+    diags.extend(r.folds.finish(file));
+    diags.extend(note);
     diags.extend(r.tally.finish(file));
     if diags
         .iter()
@@ -1013,7 +1366,9 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Lef> {
     {
         Err(diags)
     } else {
-        Ok((r.lef, diags))
+        let mut lef = r.lef;
+        lef.bytes = src.len() as u64;
+        Ok((lef, diags))
     }
 }
 
@@ -1170,22 +1525,50 @@ END LIBRARY
     }
 
     #[test]
-    fn polygon_is_error() {
-        let src =
-            "MACRO m\n PIN a\n PORT\n LAYER l ;\n POLYGON 0 0 1 0 1 1 ;\n END\n END a\nEND m\n";
+    fn polygons_of_pins_and_obstructions_are_read() {
+        let src = "MACRO m\n PIN a\n PORT\n LAYER l ;\n RECT 0 0 1 1 ;\n POLYGON 0 0 2 0 2 1 1 1 1 2 0 2 ;\n END\n END a\n OBS\n LAYER o ;\n POLYGON 5 5 6 5 6 7 ;\n END\nEND m\n";
+        let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        let m = &lef.macros[0];
+        assert_eq!(m.pins[0].shapes.len(), 1);
+        assert_eq!(m.pins[0].polygons.len(), 1);
+        assert_eq!(m.pins[0].polygons[0].layer, "l");
+        assert_eq!(
+            m.pins[0].polygons[0].points,
+            vec![
+                (0.0, 0.0),
+                (2.0, 0.0),
+                (2.0, 1.0),
+                (1.0, 1.0),
+                (1.0, 2.0),
+                (0.0, 2.0)
+            ]
+        );
+        assert_eq!(m.obs_polygons.len(), 1);
+        assert_eq!(m.obs_polygons[0].layer, "o");
+        assert_eq!(
+            m.obs_polygons[0].points,
+            vec![(5.0, 5.0), (6.0, 5.0), (6.0, 7.0)]
+        );
+        assert_eq!(m.obs, Vec::new());
+    }
+
+    #[test]
+    fn malformed_polygons_are_errors() {
+        for inner in [
+            "POLYGON 0 0 1 0 ;",
+            "POLYGON 0 0 1 0 1 ;",
+            "POLYGON 0 0 1 0 1 1 x y ;",
+        ] {
+            for src in geometry(inner) {
+                let err = one_error(&src);
+                assert_eq!(codes(&err), vec!["LEF0005"], "{src}: {err:?}");
+            }
+        }
+        let src = "MACRO m\n OBS\n POLYGON 0 0 1 0 1 1 ;\n END\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
-        assert_eq!(codes(&err), vec!["LEF0002"]);
-        assert!(err[0].message.contains("POLYGON"), "{}", err[0].message);
-        let src =
-            "MACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\n END a\nEND m\n";
-        let err = read(src.as_bytes(), "t.lef").unwrap_err();
-        assert_eq!(codes(&err), vec!["LEF0002"]);
-        assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
-        let src = "MACRO m\n OBS\n LAYER l ;\n POLYGON 0 0 1 0 1 1 ;\n END\nEND m\n";
-        let err = read(src.as_bytes(), "t.lef").unwrap_err();
-        assert_eq!(codes(&err), vec!["LEF0002"]);
-        assert!(err[0].message.contains("POLYGON"), "{}", err[0].message);
-        let src = "MACRO m\n OBS\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\nEND m\n";
+        assert!(err[0].message.contains("before any `LAYER`"), "{err:?}");
+        let src = "VERSION 5.8 ;\nMACRO m\n PIN a\n PORT\n LAYER l ;\n RECT MASK 1 0 0 1 1 ;\n END\n END a\nEND m\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0002"]);
         assert!(err[0].message.contains("RECT MASK"), "{}", err[0].message);
@@ -1218,7 +1601,6 @@ END LIBRARY
         let src = "\
 LAYER met1
   TYPE ROUTING ;
-  ENCLOSURE BELOW WIDTH 0.1 0.2 ;
   ACCURRENTDENSITY RMS
     FREQUENCY 1 2
     WIDTH 0.1 0.2
@@ -1232,6 +1614,7 @@ END met1
 ";
         let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(lef.layers.len(), 1);
+        assert_eq!(lef.layers[0].rules.spacing_tables.len(), 1);
         assert!(diags.iter().all(|d| d.code() == LEF0003), "{diags:?}");
     }
 
@@ -1324,7 +1707,9 @@ END m
             .map(|d| (d.code().as_str(), d.message.clone()))
             .collect();
         got.sort();
-        assert_eq!(got.len(), 3, "{got:?}");
+        // The layer `SPACING` is a rule now; the top-level `SPACING` block is still noted.
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(lef.layers[0].rules.spacing[0].min, 0.14);
         assert!(got.iter().all(|(c, _)| *c == "LEF0003"));
         assert!(diags.iter().all(|d| d.severity() == Severity::Note));
     }
@@ -1351,7 +1736,9 @@ END s
 ";
         let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(lef.sites.len(), 1);
-        assert_eq!(diags.len(), 3);
+        // The via is read now; the rule and the extension are noted.
+        assert_eq!(lef.vias.len(), 1);
+        assert_eq!(diags.len(), 2, "{diags:?}");
     }
 
     #[test]
@@ -1444,8 +1831,10 @@ END m
 
     fn geometry(inner: &str) -> [String; 2] {
         [
-            format!("MACRO m\n PIN a\n  PORT\n   LAYER met1 ;\n   {inner}\n  END\n END a\nEND m\n"),
-            format!("MACRO m\n OBS\n   LAYER met1 ;\n   {inner}\n END\nEND m\n"),
+            format!(
+                "VERSION 5.8 ;\nMACRO m\n PIN a\n  PORT\n   LAYER met1 ;\n   {inner}\n  END\n END a\nEND m\n"
+            ),
+            format!("VERSION 5.8 ;\nMACRO m\n OBS\n   LAYER met1 ;\n   {inner}\n END\nEND m\n"),
         ]
     }
 
@@ -1458,7 +1847,8 @@ END m
             "RECT ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "RECT MASK 1 ITERATE 0 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "RECT MASK 1 0 0 1 1 ;",
-            "POLYGON 0 0 1 0 1 1 ;",
+            "POLYGON MASK 1 0 0 1 0 1 1 ;",
+            "POLYGON MASK 1 ITERATE 0 0 1 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "POLYGON ITERATE 0 0 1 0 1 1 DO 2 BY 2 STEP 1 1 ;",
             "VIA ITERATE 0 0 v1 DO 2 BY 2 STEP 1 1 ;",
             "VIA MASK 1 ITERATE 0 0 v1 DO 2 BY 2 STEP 1 1 ;",
@@ -1500,7 +1890,9 @@ END m
     #[test]
     fn layer_clauses_change_geometry_or_are_ignored() {
         let layer = |clause: &str| {
-            format!("MACRO m\n OBS\n  LAYER met1 {clause} ;\n  RECT 0 0 1 1 ;\n END\nEND m\n")
+            format!(
+                "VERSION 6.0 ;\nMACRO m\n OBS\n  LAYER met1 {clause} ;\n  RECT 0 0 1 1 ;\n END\nEND m\n"
+            )
         };
         for clause in [
             "SPACING 0.2",
@@ -1607,8 +1999,58 @@ END m
     }
 
     #[test]
+    fn macro_properties_are_kept_in_file_order() {
+        let src =
+            "MACRO m\n PROPERTY sc_abstract \"fit v1 area=25%\" ;\n PROPERTY a 1 b two ;\nEND m\n";
+        let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert!(d.is_empty(), "{d:?}");
+        let m = &lef.macros[0];
+        assert_eq!(
+            m.properties,
+            [
+                ("sc_abstract".to_owned(), "fit v1 area=25%".to_owned()),
+                ("a".to_owned(), "1".to_owned()),
+                ("b".to_owned(), "two".to_owned()),
+            ]
+        );
+        assert!(m.is_abstract());
+        assert_eq!(m.property("b"), Some("two"));
+    }
+
+    #[test]
+    fn layout_rule_properties_of_a_macro_are_noted_and_not_kept() {
+        let src = "MACRO m\n PROPERTY LEF58_CLASS \"x\" ;\n PROPERTY LEF_CDN_Y 1 ;\n PROPERTY keep 2 ;\nEND m\n";
+        let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            lef.macros[0].properties,
+            [("keep".to_owned(), "2".to_owned())]
+        );
+        assert_eq!(codes(&d), vec!["LEF0003", "LEF0003"]);
+        assert!(d.iter().any(|d| d.message.contains("LEF58_CLASS")), "{d:?}");
+        assert!(d.iter().any(|d| d.message.contains("LEF_CDN_Y")), "{d:?}");
+    }
+
+    #[test]
+    fn a_macro_without_the_property_is_not_abstract() {
+        let (lef, _) = read(b"MACRO m\n PROPERTY other 1 ;\nEND m\n", "t.lef").unwrap();
+        assert!(!lef.macros[0].is_abstract());
+    }
+
+    #[test]
+    fn a_macro_property_needs_name_value_pairs() {
+        let d = read(b"MACRO m\n PROPERTY lonely ;\nEND m\n", "t.lef")
+            .err()
+            .unwrap();
+        assert_eq!(codes(&d), vec!["LEF0005"]);
+        assert!(d[0].message.contains("name value"), "{}", d[0].message);
+    }
+
+    #[test]
     fn aliases_are_an_error() {
-        assert_eq!(codes(&one_error("&ALIAS &&x = 1 ;")), vec!["LEF0002"]);
+        assert_eq!(
+            codes(&one_error("VERSION 5.8 ;\n&ALIAS &&x = 1 ;")),
+            vec!["LEF0002"]
+        );
     }
 
     #[test]
@@ -1616,6 +2058,448 @@ END m
         let src = "LAYER l\n TYPE ROUTING ;\n PROPERTY LEF58_SPACING \"x\" ;\n PROPERTY LEF_CDN_X \"y\" ;\nEND l\n";
         let (_, d) = read(src.as_bytes(), "t.lef").unwrap();
         assert_eq!(codes(&d), vec!["LEF0003"]);
+    }
+
+    /// The `(context, construct)` of every diagnostic with `code`, from the payload.
+    fn constructs_of(d: &[Diagnostic], code: &Code) -> Vec<(String, String)> {
+        d.iter()
+            .filter(|d| d.code() == *code)
+            .map(|d| {
+                (
+                    d.payload["context"].as_str().unwrap_or_default().to_owned(),
+                    d.payload["construct"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
+        want.iter()
+            .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
+            .collect()
+    }
+
+    /// One construct of each kind that LEF 6.0 adds, in a file that declares `version`.
+    fn six_zero_constructs(version: &str) -> String {
+        format!(
+            "VERSION {version} ;
+SITE s
+  CLASS CORE ;
+  PROPERTY k \"v\" ;
+  SIZE 1 BY 2 ;
+END s
+LAYER m1
+  TYPE ROUTING ;
+  MANUFACTURINGGRID 0.005 ;
+END m1
+MACRO m
+  PIN a
+    PORT
+      LAYER m1 PROPERTY k \"v\" ;
+        RECT 0 0 1 1 ;
+    END
+  END a
+  OBS
+    LAYER m1 REAL ;
+      RECT 0 0 1 1 ;
+  END
+  OBSSPACING MIN ;
+END m
+"
+        )
+    }
+
+    #[test]
+    fn six_zero_additions_warn_in_an_older_file() {
+        let (_, d) = read(six_zero_constructs("6.0").as_bytes(), "t.lef").unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), vec![]);
+        for older in ["5.8", "5.7"] {
+            let (lef, d) = read(six_zero_constructs(older).as_bytes(), "t.lef").unwrap();
+            assert_eq!(lef.macros[0].obs.len(), 1);
+            assert_eq!(
+                constructs_of(&d, &LEF0007),
+                pairs(&[
+                    ("SITE", "PROPERTY"),
+                    ("LAYER", "MANUFACTURINGGRID"),
+                    ("PORT LAYER", "PROPERTY"),
+                    ("OBS LAYER", "REAL"),
+                    ("MACRO", "OBSSPACING"),
+                ]),
+                "{older}"
+            );
+            let w: Vec<_> = d.iter().filter(|d| d.code() == LEF0007).collect();
+            assert!(w.iter().all(|w| w.severity() == Severity::Warning));
+            assert!(
+                w.iter()
+                    .all(|w| w.message.contains("is defined from LEF 6.0")
+                        && w.message.contains(&format!("VERSION {older}"))),
+                "{w:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn five_eight_additions_warn_in_a_5_7_file() {
+        let src = |v: &str| {
+            format!(
+                "VERSION {v} ;\nFIXEDMASK ;\nLAYER m1\n TYPE ROUTING ;\n MASK 2 ;\nEND m1\nMACRO m\n FIXEDMASK ;\nEND m\n"
+            )
+        };
+        let (_, d) = read(src("5.7").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("top", "FIXEDMASK"),
+                ("LAYER", "MASK"),
+                ("MACRO", "FIXEDMASK")
+            ])
+        );
+        assert!(d[0].message.contains("is defined from LEF 5.8"), "{d:?}");
+        for v in ["5.8", "6.0"] {
+            let (_, d) = read(src(v).as_bytes(), "t.lef").unwrap();
+            assert_eq!(constructs_of(&d, &LEF0007), vec![], "{v}");
+        }
+        // A masked shape is an error in every version, and a 5.7 file is also warned.
+        let shape =
+            "VERSION 5.7 ;\nMACRO m\n OBS\n  LAYER m1 ;\n  RECT MASK 1 0 0 1 1 ;\n END\nEND m\n";
+        let err = one_error(shape);
+        assert_eq!(
+            constructs_of(&err, &LEF0007),
+            pairs(&[("OBS", "RECT MASK")])
+        );
+        assert_eq!(err.iter().filter(|d| d.code() == LEF0002).count(), 1);
+        let poly = "VERSION 5.7 ;\nMACRO m\n PIN a\n  PORT\n  LAYER m1 ;\n  POLYGON MASK 1 0 0 1 0 1 1 ;\n  END\n END a\nEND m\n";
+        let err = one_error(poly);
+        assert_eq!(
+            constructs_of(&err, &LEF0007),
+            pairs(&[("PORT", "POLYGON MASK")])
+        );
+        let e2: Vec<_> = err.iter().filter(|d| d.code() == LEF0002).collect();
+        assert_eq!(e2.len(), 1);
+        assert!(e2[0].message.contains("POLYGON MASK"), "{}", e2[0].message);
+    }
+
+    #[test]
+    fn removed_constructs_warn_in_a_6_0_file() {
+        let src = |v: &str| {
+            format!(
+                "VERSION {v} ;\nMACRO m\n PROPERTY LEF58_OBSSPACING \"OBSSPACING MIN ;\" ;\n PIN a\n  NETEXPR \"p VDD\" ;\n  NETEXPR \"q VDD\" ;\n END a\nEND m\nLAYER m1\n TYPE ROUTING ;\n PROPERTY LEF58_MANUFACTURINGGRID \"MANUFACTURINGGRID 0.005 ;\" ;\nEND m1\n"
+            )
+        };
+        let (_, d) = read(src("6.0").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("PROPERTY", "LEF58_OBSSPACING"),
+                ("PIN", "NETEXPR"),
+                ("PROPERTY", "LEF58_MANUFACTURINGGRID"),
+            ])
+        );
+        let netexpr = d
+            .iter()
+            .find(|d| d.code() == LEF0007 && d.payload["construct"] == "NETEXPR")
+            .unwrap();
+        assert_eq!(netexpr.payload["count"], 2);
+        assert!(
+            netexpr.message.contains("is removed in LEF 6.0"),
+            "{}",
+            netexpr.message
+        );
+        for v in ["5.7", "5.8"] {
+            let (_, d) = read(src(v).as_bytes(), "t.lef").unwrap();
+            assert_eq!(constructs_of(&d, &LEF0007), vec![], "{v}");
+        }
+        // An alias is an error in every version; 6.0 removes it.
+        let err = one_error("VERSION 6.0 ;\n&ALIAS &&x = 1 ;\n");
+        assert_eq!(constructs_of(&err, &LEF0007), pairs(&[("top", "&ALIAS")]));
+        assert!(err.iter().any(|d| d.code() == LEF0002));
+    }
+
+    #[test]
+    fn unchecked_versions_give_one_note() {
+        let body = "LAYER m1\n TYPE ROUTING ;\n MASK 2 ;\n MANUFACTURINGGRID 0.005 ;\nEND m1\n";
+        let (_, d) = read(body.as_bytes(), "t.lef").unwrap();
+        let n: Vec<_> = d.iter().filter(|d| d.code() == LEF0008).collect();
+        assert_eq!(n.len(), 1, "{d:?}");
+        assert_eq!(n[0].severity(), Severity::Note);
+        assert_eq!(n[0].payload["count"], 2);
+        assert!(d.iter().all(|d| d.code() != LEF0007 && d.code() != LEF0009));
+        let (_, d) = read(format!("VERSION 5.5 ;\n{body}").as_bytes(), "t.lef").unwrap();
+        let n: Vec<_> = d.iter().filter(|d| d.code() == LEF0009).collect();
+        assert_eq!(n.len(), 1, "{d:?}");
+        assert!(n[0].message.contains("VERSION 5.5"), "{}", n[0].message);
+        assert_eq!(n[0].payload["count"], 2);
+        assert!(d.iter().all(|d| d.code() != LEF0007 && d.code() != LEF0008));
+        // Nothing to check, nothing to say.
+        let (_, d) = read(
+            b"VERSION 5.5 ;\nLAYER m1\n TYPE ROUTING ;\nEND m1\n",
+            "t.lef",
+        )
+        .unwrap();
+        assert_eq!(d, vec![]);
+        let (_, d) = read(b"LAYER m1\n TYPE ROUTING ;\nEND m1\n", "t.lef").unwrap();
+        assert_eq!(d, vec![]);
+    }
+
+    #[test]
+    fn pin_port_rules_are_ignored_in_6_0_only() {
+        let src = |v: &str, clause: &str| {
+            format!(
+                "VERSION {v} ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 {clause} ;\n   RECT 0 0 1 1 ;\n  END\n END a\nEND m\n"
+            )
+        };
+        for clause in [
+            "SPACING 0.2",
+            "DESIGNRULEWIDTH 0.3",
+            "EXCEPTPGNET SPACING 0.2",
+        ] {
+            let (lef, d) = read(src("6.0", clause).as_bytes(), "t.lef").unwrap();
+            assert_eq!(lef.macros[0].pins[0].shapes.len(), 1, "{clause}");
+            let name = if clause.contains("DESIGNRULEWIDTH") {
+                "DESIGNRULEWIDTH"
+            } else {
+                "SPACING"
+            };
+            assert_eq!(
+                constructs_of(&d, &LEF0010),
+                pairs(&[("PORT LAYER", name)]),
+                "{clause}"
+            );
+            for v in ["5.7", "5.8", "5.5"] {
+                let err = one_error(&src(v, clause));
+                let errors: Vec<_> = err
+                    .iter()
+                    .filter(|d| d.severity() == Severity::Error)
+                    .map(Diagnostic::code)
+                    .collect();
+                assert_eq!(errors, vec![LEF0002], "{v} {clause}");
+            }
+        }
+        // Without a version, the rule is an error.
+        let none = src("6.0", "SPACING 0.2").replacen("VERSION 6.0 ;\n", "", 1);
+        let err = one_error(&none);
+        let errors: Vec<_> = err
+            .iter()
+            .filter(|d| d.severity() == Severity::Error)
+            .map(Diagnostic::code)
+            .collect();
+        assert_eq!(errors, vec![LEF0002]);
+        assert_eq!(constructs_of(&err, &LEF0010), vec![]);
+        // A missing or bad value is still an error.
+        for clause in ["SPACING", "SPACING x"] {
+            let err = one_error(&src("6.0", clause));
+            assert_eq!(codes(&err), vec!["LEF0005"], "{clause}: {err:?}");
+        }
+        // An obstruction keeps the rule as an error in 6.0 too.
+        let obs = "VERSION 6.0 ;\nMACRO m\n OBS\n  LAYER m1 SPACING 0.2 ;\n  RECT 0 0 1 1 ;\n END\nEND m\n";
+        assert_eq!(codes(&one_error(obs)), vec!["LEF0002"]);
+        // The obstruction kinds do not apply to a pin shape: noted, not an error.
+        let (_, d) = read(src("6.0", "REAL").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0003),
+            pairs(&[("PORT LAYER", "REAL")])
+        );
+    }
+
+    #[test]
+    fn hand_written_6_0_library_reads() {
+        let (lef, d) = read(crate::testdata::LEF60.as_bytes(), "lef60.lef").unwrap();
+        assert_eq!(lef.version.as_deref(), Some("6.0"));
+        assert!(
+            d.iter()
+                .all(|d| d.severity() == Severity::Note && d.code() == LEF0003),
+            "{d:#?}"
+        );
+        assert_eq!(lef.sites[0].size, (0.46, 2.72));
+        let names: Vec<_> = lef.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["li1", "mcon", "met1"]);
+        let m = &lef.macros[0];
+        assert_eq!(m.name, "inv_1");
+        assert_eq!(m.pins.len(), 2);
+        assert_eq!(m.pins[0].shapes.len(), 1);
+        assert_eq!(m.pins[1].shapes.len(), 1);
+        assert_eq!(m.obs.len(), 3);
+        let ignored = constructs_of(&d, &LEF0003);
+        for want in [
+            ("top", "PROPERTYDEFINITIONS"),
+            ("SITE", "PROPERTY"),
+            ("LAYER", "PROPERTY"),
+            ("PORT LAYER", "PROPERTY"),
+            ("PORT", "VIA"),
+            ("PIN", "PROPERTY"),
+            ("PORT LAYER", "REAL"),
+            ("OBS LAYER", "PROPERTY"),
+            ("OBS LAYER", "REAL"),
+            ("OBS LAYER", "ABSTRACT"),
+            ("OBS LAYER", "EXCEPTPGNET"),
+            ("OBS LAYER", "NOROUTE"),
+            ("MACRO", "OBSSPACING"),
+            ("PROPERTY", "LEF_CDN_CLASS"),
+        ] {
+            assert!(
+                ignored.contains(&(want.0.to_owned(), want.1.to_owned())),
+                "{want:?} not noted: {ignored:?}"
+            );
+        }
+        // The same file declared as 5.8: every 6.0 construct is warned.
+        let older = crate::testdata::LEF60.replacen("VERSION 6.0", "VERSION 5.8", 1);
+        let (_, d) = read(older.as_bytes(), "lef58.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("PROPERTYDEFINITIONS", "PORTOBS"),
+                ("PROPERTYDEFINITIONS", "SITE"),
+                ("SITE", "PROPERTY"),
+                ("LAYER", "MANUFACTURINGGRID"),
+                ("PORT LAYER", "PROPERTY"),
+                ("PORT VIA", "PROPERTY"),
+                ("PORT LAYER", "REAL"),
+                ("OBS LAYER", "PROPERTY"),
+                ("OBS LAYER", "REAL"),
+                ("OBS LAYER", "ABSTRACT"),
+                ("OBS LAYER", "NOROUTE"),
+                ("MACRO", "OBSSPACING"),
+            ])
+        );
+    }
+
+    #[test]
+    fn property_values_do_not_end_the_property() {
+        let obs = |clause: &str| {
+            format!(
+                "VERSION 6.0 ;\nMACRO m\n OBS\n  LAYER m1 {clause} ;\n  RECT 0 0 1 1 ;\n END\nEND m\n"
+            )
+        };
+        for value in [
+            "\"SPACING\"",
+            "\"MASK\"",
+            "\"REAL\"",
+            "SPACING",
+            "MASK",
+            "REAL",
+            "3",
+        ] {
+            let src = obs(&format!("PROPERTY k {value} ABSTRACT"));
+            let (lef, d) =
+                read(src.as_bytes(), "t.lef").unwrap_or_else(|e| panic!("{value}: {e:#?}"));
+            assert_eq!(lef.macros[0].obs.len(), 1, "{value}");
+            assert_eq!(
+                constructs_of(&d, &LEF0003),
+                pairs(&[("OBS LAYER", "PROPERTY"), ("OBS LAYER", "ABSTRACT")]),
+                "{value}"
+            );
+        }
+        // A keyword can name a property; several pairs follow one PROPERTY.
+        let src = obs("PROPERTY REAL 1 q \"MASK\" NOROUTE");
+        let (_, d) = read(src.as_bytes(), "t.lef").unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(
+            constructs_of(&d, &LEF0003),
+            pairs(&[("OBS LAYER", "PROPERTY"), ("OBS LAYER", "NOROUTE")])
+        );
+        // The same in a pin port: a quoted SPACING is a value, not the rule.
+        let port = "VERSION 5.8 ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 PROPERTY k \"SPACING\" ;\n   RECT 0 0 1 1 ;\n  END\n END a\nEND m\n";
+        let (_, d) = read(port.as_bytes(), "t.lef").unwrap_or_else(|e| panic!("{e:#?}"));
+        assert!(d.iter().all(|d| d.code() != LEF0002), "{d:#?}");
+        // A property needs a name and a value.
+        for clause in ["PROPERTY", "PROPERTY k"] {
+            let err = one_error(&obs(clause));
+            let errors: Vec<_> = err
+                .iter()
+                .filter(|d| d.severity() == Severity::Error)
+                .map(Diagnostic::code)
+                .collect();
+            assert_eq!(errors, vec![LEF0005], "{clause}");
+        }
+    }
+
+    #[test]
+    fn skipped_vias_and_property_types_are_checked() {
+        let port = |v: &str, via: &str| {
+            format!(
+                "VERSION {v} ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 ;\n   {via}\n  END\n END a\n OBS\n  {via}\n END\nEND m\n"
+            )
+        };
+        let (_, d) = read(
+            port("5.8", "VIA PROPERTY k \"v\" MASK 1 0 0 v1 ;").as_bytes(),
+            "t.lef",
+        )
+        .unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[("PORT VIA", "PROPERTY"), ("OBS VIA", "PROPERTY")])
+        );
+        let (_, d) = read(
+            port("5.7", "VIA PROPERTY k 2 l 3 MASK 1 0 0 v1 ;").as_bytes(),
+            "t.lef",
+        )
+        .unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("PORT VIA", "PROPERTY"),
+                ("PORT VIA", "MASK"),
+                ("OBS VIA", "PROPERTY"),
+                ("OBS VIA", "MASK"),
+            ])
+        );
+        // A via named MASK is no mask clause; 6.0 defines both clauses.
+        let (_, d) = read(port("5.7", "VIA 0 0 MASK ;").as_bytes(), "t.lef").unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), vec![]);
+        let (_, d) = read(
+            port("6.0", "VIA PROPERTY k 2 MASK 1 0 0 v1 ;").as_bytes(),
+            "t.lef",
+        )
+        .unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), vec![]);
+        let defs = |v: &str| {
+            format!(
+                "VERSION {v} ;\nPROPERTYDEFINITIONS\n  LAYER SITE STRING ;\n  PORTOBS a STRING \"PORTOBS ; SITE\" ;\n  SITE b INTEGER RANGE 1 2 ;\nEND PROPERTYDEFINITIONS\n"
+            )
+        };
+        let (_, d) = read(defs("5.8").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[
+                ("PROPERTYDEFINITIONS", "PORTOBS"),
+                ("PROPERTYDEFINITIONS", "SITE")
+            ])
+        );
+        let w = d.iter().find(|d| d.code() == LEF0007).unwrap();
+        assert_eq!(w.payload["count"], 1);
+        let (_, d) = read(defs("6.0").as_bytes(), "t.lef").unwrap();
+        assert_eq!(constructs_of(&d, &LEF0007), vec![]);
+    }
+
+    #[test]
+    fn a_mask_on_a_port_layer_warns_in_5_7() {
+        let src = "VERSION 5.7 ;\nMACRO m\n PIN a\n  PORT\n   LAYER m1 MASK 1 ;\n   RECT 0 0 1 1 ;\n  END\n END a\nEND m\n";
+        let err = one_error(src);
+        assert_eq!(
+            constructs_of(&err, &LEF0007),
+            pairs(&[("PORT LAYER", "MASK")])
+        );
+        assert_eq!(err.iter().filter(|d| d.code() == LEF0002).count(), 1);
+        let err = one_error(&src.replace("5.7", "5.8"));
+        assert_eq!(constructs_of(&err, &LEF0007), vec![]);
+    }
+
+    #[test]
+    fn constructs_before_a_late_version_are_checked() {
+        let body = "LAYER m1\n TYPE ROUTING ;\n MANUFACTURINGGRID 0.005 ;\nEND m1\n";
+        let (_, d) = read(format!("{body}VERSION 5.8 ;\n").as_bytes(), "t.lef").unwrap();
+        assert_eq!(
+            constructs_of(&d, &LEF0007),
+            pairs(&[("LAYER", "MANUFACTURINGGRID")])
+        );
+        assert!(d.iter().all(|d| d.code() != LEF0008), "{d:#?}");
+        let (_, d) = read(format!("{body}VERSION 6.0 ;\n").as_bytes(), "t.lef").unwrap();
+        assert_eq!(codes(&d), Vec::<&str>::new());
+        let (_, d) = read(format!("{body}VERSION 5.5 ;\n").as_bytes(), "t.lef").unwrap();
+        assert_eq!(codes(&d), vec!["LEF0009"]);
+        assert_eq!(d[0].payload["count"], 1);
     }
 
     #[test]
@@ -1650,6 +2534,62 @@ END m
         assert_eq!(li1.edge_capacitance, Some(40.697e-6));
         assert_eq!(li1.pitch, Some((0.46, 0.34)));
         assert_eq!(lef.macros.len(), 0);
+        // The routing data: 25 fixed vias and 25 generate rules, each with three layers.
+        assert_eq!(lef.vias.len(), 25);
+        assert_eq!(lef.via_rules.len(), 25);
+        assert!(lef.vias.iter().all(|v| v.default && v.layers.len() == 3));
+        assert!(
+            lef.via_rules
+                .iter()
+                .all(|r| r.generate && r.layers.len() == 3)
+        );
+        let v = &lef.vias[0];
+        assert_eq!(v.name, "L1M1_PR");
+        assert_eq!(v.layers[2].name, "met1");
+        assert_eq!(v.layers[2].rects, vec![[-0.145, -0.115, 0.145, 0.115]]);
+        let r = &lef.via_rules[0];
+        assert_eq!(r.layers[1].enclosure, Some((0.06, 0.03)));
+        assert_eq!(r.layers[2].spacing, Some((0.36, 0.36)));
+        let met1 = &lef.layers.iter().find(|l| l.name == "met1").unwrap().rules;
+        assert_eq!(met1.area_um2, Some(0.083));
+        assert_eq!(met1.min_enclosed_area[0].area_um2, 0.14);
+        assert_eq!(met1.max_density_pct, Some(70.0));
+        assert_eq!(met1.density_window, Some((700.0, 700.0)));
+        assert_eq!(met1.density_step, Some(70.0));
+        assert_eq!(
+            met1.spacing_tables,
+            vec![sc_db::library::SpacingTable::ParallelRunLength {
+                lengths: vec![0.0],
+                widths: vec![0.0, 3.0],
+                spacing: vec![0.14, 0.28],
+            }]
+        );
+        let mcon = &lef.layers.iter().find(|l| l.name == "mcon").unwrap().rules;
+        assert_eq!(mcon.spacing[0].min, 0.19);
+        assert_eq!(mcon.enclosure.len(), 2);
+        assert_eq!(mcon.enclosure[1].overhang2, 0.06);
+        // Nothing of the routing data is dropped: the notes left are antenna, current
+        // density, thickness, property and the top-level settings.
+        let ignored = constructs_of(&diags, &LEF0003);
+        for (ctx, name) in &ignored {
+            assert!(
+                !matches!(
+                    ctx.as_str(),
+                    "VIA" | "VIARULE" | "VIARULE GENERATE" | "LAYER SPACING"
+                ) && !matches!(
+                    name.as_str(),
+                    "SPACING"
+                        | "SPACINGTABLE"
+                        | "AREA"
+                        | "ENCLOSURE"
+                        | "MINENCLOSEDAREA"
+                        | "MAXIMUMDENSITY"
+                        | "DENSITYCHECKWINDOW"
+                        | "DENSITYCHECKSTEP"
+                ),
+                "{ctx} {name}"
+            );
+        }
     }
 
     #[test]

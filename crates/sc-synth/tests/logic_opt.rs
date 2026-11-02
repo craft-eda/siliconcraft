@@ -1,0 +1,1225 @@
+//! The logic optimisation: the jobs of a module, the `abc` exchange, and the pass with the fake
+//! worker `sc-fake-abc` (CI never runs ABC). The modes of the fake are listed in its source.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    reason = "tests; a, b, c are signals"
+)]
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_bit::aiger::export_job;
+use sc_bit::{BModuleId, BitIr, DffSpec, Lit, NodeKind};
+use sc_check::{CheckOpts, check_comb, comb_cut, id_key, pair};
+use sc_core::id::DpRegionId;
+use sc_db::{LibSet, LoadedLib};
+use sc_kernel::{Job, determinism_check};
+use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_sat::{BatSolver, Budget};
+use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A};
+use sc_synth::logic_opt::{
+    JobStatus, LogicOptOpts, OptReport, census, job_name, job_parts, jobs, logic_opt, part_name,
+};
+use sc_synth::{DontUse, MatchLib};
+use sc_worker::{Budgets, Exchange, Limits, Response, WorkerEnv, Workers};
+
+const FAKE: &str = env!("CARGO_BIN_EXE_sc-fake-abc");
+
+// ---- the library and the worker rig -----------------------------------------------------------
+
+fn file(path: &Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn sky130() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let built = build(&inputs, "test").unwrap();
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: std::sync::Arc::new(built.library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+fn match_lib() -> &'static MatchLib {
+    static M: OnceLock<MatchLib> = OnceLock::new();
+    M.get_or_init(|| MatchLib::new(sky130(), &DontUse::none()).unwrap())
+}
+
+/// A copy of the fake worker in a folder of its own, with the mode file next to it, and the
+/// manifest that pins the copy.
+struct Rig {
+    _dir: tempfile::TempDir,
+    workers: Workers,
+    scratch: PathBuf,
+    job: Job,
+}
+
+impl Rig {
+    fn new(mode: &str) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("abc");
+        std::fs::copy(FAKE, &bin).unwrap();
+        std::fs::write(dir.path().join("abc.mode"), mode).unwrap();
+        let digest = blake3::hash(&std::fs::read(&bin).unwrap())
+            .to_hex()
+            .to_string();
+        let manifest = dir.path().join("workers.json");
+        std::fs::write(
+            &manifest,
+            serde_json::json!({
+                "format": 1,
+                "workers": {"abc": {"path": bin.display().to_string(), "version": "fake", "blake3": digest}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        Rig {
+            workers: Workers::from_manifest(&manifest).unwrap(),
+            _dir: dir,
+            scratch,
+            job: Job::default(),
+        }
+    }
+
+    fn env(&self) -> WorkerEnv<'_> {
+        WorkerEnv {
+            workers: &self.workers,
+            job: &self.job,
+            scratch: &self.scratch,
+            limits: Limits {
+                hang_guard: Duration::from_secs(120),
+            },
+        }
+    }
+
+    /// The scratch folder holds no job directory: every job succeeded or none was started.
+    fn scratch_is_empty(&self) -> bool {
+        std::fs::read_dir(&self.scratch).unwrap().next().is_none()
+    }
+}
+
+fn opts() -> LogicOptOpts {
+    LogicOptOpts {
+        recipes: 1,
+        accept_gain: 0.001,
+        region_cuts: true,
+        sim_words: 4,
+        conflicts: 1000,
+        seed: 7,
+    }
+}
+
+fn run(mode: &str, ir: &mut BitIr, o: &LogicOptOpts) -> Result<OptReport, Vec<Diagnostic>> {
+    let rig = Rig::new(mode);
+    logic_opt(ir, &rig.env(), match_lib(), o)
+}
+
+// ---- circuits ---------------------------------------------------------------------------------
+
+struct Sample {
+    ir: BitIr,
+    m: BModuleId,
+    /// `a b c d` and the nodes `g1 g2 g3 q g4`.
+    n: Vec<Lit>,
+}
+
+/// Region 0 holds `g1 = a & b` and `g2 = g1 ^ c`. The rest holds `g3 = g2 & d`, a flop `q`
+/// with data `g3`, and `g4 = q & a`. The outputs are `o0 = g4` and `o1 = g2`.
+fn sample() -> Sample {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let r0 = Some(DpRegionId::new(0));
+    let g1 = ir.and(m, a, b, r0).unwrap();
+    let g2 = ir.xor(m, g1, c, r0).unwrap();
+    let g3 = ir.and(m, g2, d, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: g3,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "q", None).unwrap();
+    let g4 = ir.and(m, q, a, None).unwrap();
+    ir.add_output(m, "o0", 0, g4).unwrap();
+    ir.add_output(m, "o1", 0, g2).unwrap();
+    Sample {
+        ir,
+        m,
+        n: vec![a, b, c, d, g1, g2, g3, q, g4],
+    }
+}
+
+/// Two copies of `(a & b) & c`, each built on its own, in the region `r`.
+fn doubled(ir: &mut BitIr, m: BModuleId, ins: [Lit; 3], r: Option<DpRegionId>) -> [Lit; 2] {
+    let [a, b, c] = ins;
+    let x1 = ir.and(m, a, b, r).unwrap();
+    let x2 = ir.and(m, a, b, r).unwrap();
+    let y1 = ir.and(m, x1, c, r).unwrap();
+    let y2 = ir.and(m, x2, c, r).unwrap();
+    [y1, y2]
+}
+
+/// One module without regions: `o0` and `o1` are the same function built twice.
+fn duplicated() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let [y1, y2] = doubled(&mut ir, m, [a, b, c], None);
+    ir.add_output(m, "o0", 0, y1).unwrap();
+    ir.add_output(m, "o1", 0, y2).unwrap();
+    (ir, m)
+}
+
+/// A region `r0` of duplicated logic that feeds duplicated logic outside it, so two jobs
+/// exist and the later one reads the output of the earlier one.
+fn two_stage() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let [z1, z2] = doubled(&mut ir, m, [a, b, c], Some(DpRegionId::new(0)));
+    let [w1, w2] = doubled(&mut ir, m, [z1, z2, d], None);
+    ir.add_output(m, "o0", 0, w1).unwrap();
+    ir.add_output(m, "o1", 0, w2).unwrap();
+    (ir, m)
+}
+
+/// An `n` by `n` array multiplier of the inputs `a` and `b` of ripple adders, in AND and XOR
+/// nodes of positive literals only, so that the node of each product bit is the product bit.
+/// Returns the product bits, least significant first.
+fn multiplier(ir: &mut BitIr, m: BModuleId, n: u32) -> Vec<Lit> {
+    let a: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "a", k).unwrap()).collect();
+    let b: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "b", k).unwrap()).collect();
+    let product = product(ir, m, &a, &b);
+    for (k, &p) in product.iter().enumerate() {
+        ir.add_output(m, "p", u32::try_from(k).unwrap(), p).unwrap();
+    }
+    product
+}
+
+/// The product bits of the array multiplier of `a` and `b`, least significant first.
+fn product(ir: &mut BitIr, m: BModuleId, a: &[Lit], b: &[Lit]) -> Vec<Lit> {
+    let n = a.len();
+    let row = |ir: &mut BitIr, i: usize| -> Vec<Lit> {
+        a.iter()
+            .map(|&x| ir.and(m, x, b[i], None).unwrap())
+            .collect()
+    };
+    let mut product = Vec::new();
+    let mut cur = row(ir, 0);
+    for i in 1..n {
+        product.push(cur[0]);
+        let pp = row(ir, i);
+        let rest = cur[1..].to_vec();
+        let mut next = Vec::new();
+        let mut carry: Option<Lit> = None;
+        for (k, &bit) in pp.iter().enumerate() {
+            let x = rest.get(k).copied();
+            let (sum, cout) = adder(ir, m, bit, x, carry);
+            next.push(sum);
+            carry = cout;
+        }
+        next.extend(carry);
+        cur = next;
+    }
+    product.extend(cur);
+    product
+}
+
+/// A full adder of up to three bits; a missing bit is left out. Returns the sum and the carry.
+fn adder(
+    ir: &mut BitIr,
+    m: BModuleId,
+    a: Lit,
+    b: Option<Lit>,
+    c: Option<Lit>,
+) -> (Lit, Option<Lit>) {
+    match (b, c) {
+        (None, None) => (a, None),
+        (Some(b), None) | (None, Some(b)) => {
+            let s = ir.xor(m, a, b, None).unwrap();
+            let k = ir.and(m, a, b, None).unwrap();
+            (s, Some(k))
+        }
+        (Some(b), Some(c)) => {
+            let s1 = ir.xor(m, a, b, None).unwrap();
+            let s = ir.xor(m, s1, c, None).unwrap();
+            let g = ir.and(m, a, b, None).unwrap();
+            let t = ir.and(m, c, s1, None).unwrap();
+            let k = ir.xor(m, g, t, None).unwrap();
+            (s, Some(k))
+        }
+    }
+}
+
+fn multiplier_ir(n: u32) -> (BitIr, BModuleId, Vec<Lit>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let product = multiplier(&mut ir, m, n);
+    (ir, m, product)
+}
+
+/// Whether module `m` of `x` and of `y` are equal at their cut points, by `id_key`.
+fn equal(x: &BitIr, y: &BitIr, m: BModuleId) -> bool {
+    let key_x = id_key(x);
+    let key_y = id_key(y);
+    let pairs = pair(&comb_cut(x, m), &comb_cut(y, m), &key_x, &key_y).unwrap();
+    let opts = CheckOpts {
+        sim_words: 4,
+        budget: Budget::UNLIMITED,
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 1,
+    };
+    check_comb(
+        (x, m),
+        (y, m),
+        &pairs,
+        &opts,
+        &mut BatSolver::new(),
+        &Job::default(),
+    )
+    .unwrap()
+    .all_equal()
+}
+
+fn gates(ir: &BitIr, m: BModuleId) -> usize {
+    ir.nodes_of(m)
+        .into_iter()
+        .filter(|&n| matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor))
+        .count()
+}
+
+fn nodes(v: &[Lit]) -> Vec<u32> {
+    v.iter().map(|l| l.node().raw()).collect()
+}
+
+// ---- jobs -------------------------------------------------------------------------------------
+
+#[test]
+fn jobs_cut_at_regions_and_seq() {
+    let s = sample();
+    let [a, b, c, d, _g1, g2, g3, q, g4] = s.n[..] else {
+        unreachable!()
+    };
+    let j = jobs(&s.ir, s.m, true);
+    assert_eq!(j.len(), 2);
+    // The job outside the region reads the output of the region, so it goes first.
+    assert_eq!(j[0].region, None);
+    assert_eq!(nodes(&j[0].inputs), nodes(&[a, d, g2, q]));
+    assert_eq!(nodes(&j[0].outputs), nodes(&[g3, g4]));
+    assert_eq!(j[1].region, Some(DpRegionId::new(0)));
+    assert_eq!(nodes(&j[1].inputs), nodes(&[a, b, c]));
+    assert_eq!(nodes(&j[1].outputs), nodes(&[g2]));
+    assert_eq!(job_name(&s.ir, &j[0]), "top/rest");
+    assert_eq!(job_name(&s.ir, &j[1]), "top/dp0");
+    // Every job exports: the flop is a source for one job and a sink for the other.
+    for spec in &j {
+        export_job(&s.ir, spec).unwrap();
+    }
+}
+
+#[test]
+fn region_cuts_off_merges_jobs() {
+    let s = sample();
+    let [a, b, c, d, _g1, g2, g3, q, g4] = s.n[..] else {
+        unreachable!()
+    };
+    let j = jobs(&s.ir, s.m, false);
+    assert_eq!(j.len(), 1);
+    assert_eq!(j[0].region, None);
+    assert_eq!(nodes(&j[0].inputs), nodes(&[a, b, c, d, q]));
+    // `g2` still drives the port `o1`, so it is an output of the one job.
+    assert_eq!(nodes(&j[0].outputs), nodes(&[g2, g3, g4]));
+}
+
+#[test]
+fn regions_that_read_each_other_are_one_job() {
+    // r0 -> rest -> r0: the region is entered, left and entered again.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let r0 = Some(DpRegionId::new(0));
+    let x = ir.and(m, a, b, r0).unwrap();
+    let y = ir.xor(m, x, a, None).unwrap();
+    let z = ir.and(m, y, b, r0).unwrap();
+    ir.add_output(m, "o", 0, z).unwrap();
+    let j = jobs(&ir, m, true);
+    assert_eq!(j.len(), 1);
+    assert_eq!(j[0].region, None);
+    assert_eq!(nodes(&j[0].outputs), nodes(&[z]));
+    assert_eq!(nodes(&j[0].inputs), nodes(&[a, b]));
+}
+
+#[test]
+fn a_module_without_logic_has_no_job() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    ir.add_output(m, "o", 0, a.not()).unwrap();
+    assert_eq!(jobs(&ir, m, true).len(), 0);
+}
+
+// ---- components and parts ---------------------------------------------------------------------
+
+/// `k` cones of two gates each, `(a_i & b_i) & c_i`, on inputs of their own. Returns the root of
+/// each cone.
+fn cones(k: u32) -> (BitIr, BModuleId, Vec<Lit>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut roots = Vec::new();
+    for i in 0..k {
+        let a = ir.add_input(m, "a", i).unwrap();
+        let b = ir.add_input(m, "b", i).unwrap();
+        let c = ir.add_input(m, "c", i).unwrap();
+        let x = ir.and(m, a, b, None).unwrap();
+        let y = ir.and(m, x, c, None).unwrap();
+        ir.add_output(m, "o", i, y).unwrap();
+        roots.push(y);
+    }
+    (ir, m, roots)
+}
+
+#[test]
+fn disjoint_cones_are_split_into_parts() {
+    let (ir, m, roots) = cones(6);
+    // Target 2: one cone for each part.
+    let p = job_parts(&ir, m, true, 2);
+    assert_eq!(p.len(), 6);
+    for (i, part) in p.iter().enumerate() {
+        assert_eq!(part.part, Some(u32::try_from(i).unwrap()));
+        assert_eq!(part.gates, 2);
+        assert_eq!(nodes(&part.spec.outputs), nodes(&roots[i..=i]));
+        assert_eq!(part.spec.inputs.len(), 3);
+        export_job(&ir, &part.spec).unwrap();
+    }
+    assert_eq!(part_name(&ir, &p[3]), "top/rest.g3");
+    // Within the target the job is one part and keeps its name.
+    let one = job_parts(&ir, m, true, 12);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].part, None);
+    assert_eq!(part_name(&ir, &one[0]), "top/rest");
+    assert_eq!(jobs(&ir, m, true).len(), 1);
+}
+
+#[test]
+fn cones_that_share_a_gate_stay_together() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(|i| ir.add_input(m, "i", i).unwrap());
+    let x = ir.and(m, a, b, None).unwrap();
+    let y1 = ir.and(m, x, c, None).unwrap();
+    let y2 = ir.and(m, x, d, None).unwrap();
+    let z = ir.and(m, e, f, None).unwrap();
+    for (i, l) in [y1, y2, z].into_iter().enumerate() {
+        ir.add_output(m, "o", u32::try_from(i).unwrap(), l).unwrap();
+    }
+    let p = job_parts(&ir, m, true, 3);
+    assert_eq!(p.len(), 2);
+    assert_eq!(nodes(&p[0].spec.outputs), nodes(&[y1, y2]));
+    assert_eq!(p[0].gates, 3);
+    assert_eq!(nodes(&p[1].spec.outputs), nodes(&[z]));
+    assert_eq!(p[1].gates, 1);
+}
+
+#[test]
+fn small_components_are_packed_to_the_target() {
+    let (ir, m, roots) = cones(6);
+    let p = job_parts(&ir, m, true, 4);
+    assert_eq!(p.len(), 3);
+    for (i, part) in p.iter().enumerate() {
+        assert_eq!(part.gates, 4);
+        assert_eq!(nodes(&part.spec.outputs), nodes(&roots[2 * i..2 * i + 2]));
+        export_job(&ir, &part.spec).unwrap();
+    }
+    // A component above the target is a part of its own.
+    assert_eq!(job_parts(&ir, m, true, 1).len(), 6);
+}
+
+#[test]
+fn parts_are_packed_largest_first_in_a_fixed_order() {
+    // Cones of 3, 1, 6 and 5 gates, target 10: best fit puts the 3 into the part with the least
+    // room that holds it ([6, 3, 1]), where worst fit would put it with the 5.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut roots = Vec::new();
+    for (i, n) in [3u32, 1, 6, 5].into_iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        let mut x = ir.add_input(m, "s", i * 10).unwrap();
+        for k in 1..=n {
+            let y = ir.add_input(m, "s", i * 10 + k).unwrap();
+            x = ir.and(m, x, y, None).unwrap();
+        }
+        ir.add_output(m, "o", i, x).unwrap();
+        roots.push(x);
+    }
+    let p = job_parts(&ir, m, true, 10);
+    let got: Vec<(Vec<u32>, usize)> = p
+        .iter()
+        .map(|q| (nodes(&q.spec.outputs), q.gates))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (nodes(&[roots[0], roots[1], roots[2]]), 10),
+            (nodes(&[roots[3]]), 5)
+        ]
+    );
+    assert_eq!(job_parts(&ir.clone(), m, true, 10), p);
+}
+
+/// `k` outputs, each `(T & T') & shared` where `T` and `T'` are equal balanced trees of `n`
+/// gates over inputs of their own (so ABC removes `T'`) and `shared` is one input that all
+/// outputs read.
+fn doubled_trees(k: u32, n: u32) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let shared = ir.add_input(m, "shared", 0).unwrap();
+    for i in 0..k {
+        let leaves: Vec<Lit> = (0..=n)
+            .map(|j| ir.add_input(m, "s", i * (n + 1) + j).unwrap())
+            .collect();
+        let tree = |ir: &mut BitIr| {
+            let mut level = leaves.clone();
+            while level.len() > 1 {
+                level = level
+                    .chunks(2)
+                    .map(|c| match c {
+                        [x, y] => ir.and(m, *x, *y, None).unwrap(),
+                        [x] => *x,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+            }
+            level[0]
+        };
+        let t1 = tree(&mut ir);
+        let t2 = tree(&mut ir);
+        let both = ir.and(m, t1, t2, None).unwrap();
+        let root = ir.and(m, both, shared, None).unwrap();
+        ir.add_output(m, "o", i, root).unwrap();
+    }
+    (ir, m)
+}
+
+#[test]
+fn a_big_job_runs_as_parts_with_stable_names() {
+    // Two outputs of 6,500 + 6,500 + 2 gates: together above the target, so two parts. They
+    // share the input `shared`; ABC removes the second tree of each, so both are spliced.
+    let (ir0, m) = doubled_trees(2, 6_500);
+    let rig = Rig::new("strash");
+    let snap = determinism_check(|| {
+        let mut ir = ir0.clone();
+        let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+        let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+        let status = format!(
+            "{:?} removed {}",
+            r.jobs.iter().map(|j| j.status).collect::<Vec<_>>(),
+            r.splice.removed
+        );
+        Snap(ir, names, status)
+    });
+    assert_eq!(snap.1, ["top/rest.g0", "top/rest.g1"]);
+    assert!(
+        snap.2.starts_with("[Accepted, Accepted] removed "),
+        "{}",
+        snap.2
+    );
+    assert!(!snap.2.ends_with("removed 0"), "{}", snap.2);
+    assert!(gates(&snap.0, m) < gates(&ir0, m) / 2 + 10);
+    assert!(equal(&ir0, &snap.0, m));
+}
+
+// ---- the exchange and the estimate ------------------------------------------------------------
+
+#[test]
+fn request_has_the_command_line_of_the_pinned_package() {
+    let ex = AbcExchange::recipe_a();
+    let r = ex
+        .request(&AbcInput { aig: vec![1, 2, 3] }, Budgets { conflicts: 0 })
+        .unwrap();
+    assert_eq!(ex.worker(), "abc");
+    assert_eq!(
+        r.args,
+        [
+            "-q".to_owned(),
+            format!("read_aiger in.aig; {RECIPE_A}; write_aiger out.aig")
+        ]
+    );
+    assert_eq!(r.files, [("in.aig".to_owned(), vec![1, 2, 3])]);
+    assert_eq!(r.outputs, ["out.aig".to_owned()]);
+    assert!(RECIPE_A.starts_with("strash; balance; rewrite; refactor;"));
+    assert!(RECIPE_A.ends_with("balance; resub -K 6 -N 2"));
+    assert!(!RECIPE_A.contains("fraig") && !RECIPE_A.contains("dc2"));
+}
+
+#[test]
+fn a_failed_exit_is_syn0201_with_the_output_of_the_worker() {
+    let ex = AbcExchange::recipe_a();
+    let resp = Response {
+        exit: 1,
+        stdout: b"Error: unknown command".to_vec(),
+        ..Response::default()
+    };
+    let d = ex.response(&AbcInput { aig: vec![] }, resp).unwrap_err();
+    assert_eq!(d.code().as_str(), "SYN0201");
+    assert!(d.message.contains("code 1"), "{}", d.message);
+    assert!(d.message.contains("unknown command"), "{}", d.message);
+}
+
+#[test]
+fn census_counts_an_xor_as_one_gate() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let x = ir.xor(m, a, b, None).unwrap();
+    let y = ir.and(m, x, c, None).unwrap();
+    ir.add_output(m, "o", 0, y).unwrap();
+    let spec = &jobs(&ir, m, true)[0];
+    let (aig, _) = export_job(&ir, spec).unwrap();
+    assert_eq!(aig.ands.len(), 4);
+    let c = census(&aig);
+    assert_eq!((c.ands, c.xors), (1, 1));
+}
+
+#[test]
+fn census_keeps_a_shared_child_as_an_and() {
+    // One child of the shape, `a & !b`, is also an output, so it stays an AND: one XOR and one
+    // AND, the other child goes with the XOR.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let p = ir.and(m, a, b.not(), None).unwrap();
+    let q = ir.and(m, a.not(), b, None).unwrap();
+    let x = ir.and(m, p.not(), q.not(), None).unwrap();
+    ir.add_output(m, "x", 0, x).unwrap();
+    ir.add_output(m, "p", 0, p).unwrap();
+    let spec = &jobs(&ir, m, true)[0];
+    let (aig, _) = export_job(&ir, spec).unwrap();
+    let c = census(&aig);
+    assert_eq!((c.ands, c.xors), (1, 1));
+}
+
+#[test]
+fn a_library_without_xor_cannot_price_a_job() {
+    let d = DontUse::new(&["*xor*".to_owned(), "*xnor*".to_owned()]).unwrap();
+    let lib = MatchLib::new(sky130(), &d).unwrap();
+    let (mut ir, _) = duplicated();
+    let rig = Rig::new("");
+    let e = logic_opt(&mut ir, &rig.env(), &lib, &opts()).unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code().as_str(), "SYN0301");
+    assert!(e[0].message.contains("XOR"), "{}", e[0].message);
+    assert!(rig.scratch_is_empty());
+}
+
+// ---- the pass ---------------------------------------------------------------------------------
+
+#[test]
+fn identity_job_is_syn0202() {
+    let s = sample();
+    let before = s.ir.clone();
+    let mut ir = s.ir;
+    let r = run("", &mut ir, &opts()).unwrap();
+    assert!(ir.content_eq(&before));
+    assert_eq!(r.jobs.len(), 2);
+    assert_eq!(r.count(JobStatus::BelowGain), 2);
+    let codes: Vec<&str> = r.diags.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["SYN0202", "SYN0202"]);
+    assert_eq!(r.diags[0].severity(), Severity::Note);
+    assert!(
+        r.diags[0].message.contains("`top/rest`"),
+        "{}",
+        r.diags[0].message
+    );
+    assert!(
+        r.diags[1].message.contains("`top/dp0`"),
+        "{}",
+        r.diags[1].message
+    );
+    assert!(
+        r.diags[0].message.contains("gain of 0.0000"),
+        "{}",
+        r.diags[0].message
+    );
+    assert_eq!(r.area_before, r.area_after);
+    assert_eq!(r.splice, sc_bit::aiger::SpliceStats::default());
+}
+
+#[test]
+fn a_smaller_equal_answer_is_spliced() {
+    let (ir0, m) = duplicated();
+    let mut ir = ir0.clone();
+    assert_eq!(gates(&ir, m), 4);
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(r.count(JobStatus::Accepted), 1);
+    assert_eq!(gates(&ir, m), 2);
+    assert_eq!(r.before.ands, 4);
+    assert_eq!(r.after.ands, 2);
+    assert!(r.area_after < r.area_before);
+    assert_eq!(r.splice.removed, 4);
+    assert_eq!(r.splice.added, 2);
+    assert!(equal(&ir0, &ir, m));
+    assert!(sc_bit::verify(&ir, &sc_db::DpRegionTable::default()).is_ok());
+}
+
+#[test]
+fn a_gain_below_the_threshold_keeps_the_logic() {
+    let (ir0, _) = duplicated();
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        accept_gain: 0.9,
+        ..opts()
+    };
+    let r = run("strash", &mut ir, &o).unwrap();
+    assert!(ir.content_eq(&ir0));
+    assert_eq!(r.count(JobStatus::BelowGain), 1);
+    assert_eq!(r.diags[0].code().as_str(), "SYN0202");
+    assert!(
+        r.diags[0].message.contains("gain of 0.5000"),
+        "{}",
+        r.diags[0].message
+    );
+    assert!(
+        r.diags[0].message.contains("threshold 0.9000"),
+        "{}",
+        r.diags[0].message
+    );
+}
+
+#[test]
+fn jobs_that_read_each_other_are_spliced_in_order() {
+    let (ir0, m) = two_stage();
+    let mut ir = ir0.clone();
+    assert_eq!(jobs(&ir, m, true).len(), 2);
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(r.count(JobStatus::Accepted), 2);
+    // Both stages lose their duplicate: 8 gates become 4.
+    assert_eq!(gates(&ir, m), 4);
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn a_diamond_of_regions_is_spliced_in_order() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let r = |k| Some(DpRegionId::new(k));
+    let [z1, z2] = doubled(&mut ir, m, [a, b, c], r(0));
+    let [p1, _] = doubled(&mut ir, m, [z1, z2, d], r(1));
+    let [q1, _] = doubled(&mut ir, m, [z1, z2, c], r(2));
+    let [w1, w2] = doubled(&mut ir, m, [p1, q1, d], r(3));
+    ir.add_output(m, "o0", 0, w1).unwrap();
+    ir.add_output(m, "o1", 0, w2).unwrap();
+    let ir0 = ir.clone();
+    assert_eq!(jobs(&ir, m, true).len(), 4);
+    let rep = run("strash", &mut ir, &opts()).unwrap();
+    assert!(rep.count(JobStatus::Accepted) >= 2, "{:?}", rep.diags);
+    assert!(rep.jobs.iter().all(|j| j.status != JobStatus::Refused));
+    assert!(gates(&ir, m) < gates(&ir0, m));
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn a_loop_job_and_a_region_below_it_are_spliced() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let r0 = Some(DpRegionId::new(0));
+    // Region 0, the rest, region 0 again: one job. Built twice, so strash has work.
+    let mut z = Vec::new();
+    for _ in 0..2 {
+        let x = ir.and(m, a, b, r0).unwrap();
+        let y = ir.xor(m, x, a, None).unwrap();
+        z.push(ir.and(m, y, b, r0).unwrap());
+    }
+    let [w1, w2] = doubled(&mut ir, m, [z[0], z[1], c], Some(DpRegionId::new(1)));
+    ir.add_output(m, "o0", 0, w1).unwrap();
+    ir.add_output(m, "o1", 0, w2).unwrap();
+    let ir0 = ir.clone();
+    assert_eq!(jobs(&ir, m, true).len(), 2);
+    let rep = run("strash", &mut ir, &opts()).unwrap();
+    assert_eq!(rep.count(JobStatus::Accepted), 2, "{:?}", rep.diags);
+    assert!(gates(&ir, m) < gates(&ir0, m));
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn every_job_of_a_random_module_exports_and_splices_in_order() {
+    // A small generator with a fixed seed: gates over earlier nodes, random region tags and
+    // polarities, random outputs. Each job is exported on the original and spliced back as
+    // exported, in job order, on a copy; the copy must equal the original.
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    for round in 0..200 {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let mut lits: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+        for _ in 0..(5 + next(40)) {
+            let pick = |next: &mut dyn FnMut(u64) -> u64, lits: &[Lit]| {
+                let l = lits[usize::try_from(next(lits.len() as u64)).unwrap()];
+                if next(2) == 1 { l.not() } else { l }
+            };
+            let (x, y) = (pick(&mut next, &lits), pick(&mut next, &lits));
+            let region = match next(4) {
+                0 => None,
+                k => Some(DpRegionId::new(u32::try_from(k).unwrap())),
+            };
+            let g = if next(3) == 0 {
+                ir.xor(m, x, y, region)
+            } else {
+                ir.and(m, x, y, region)
+            };
+            lits.push(g.unwrap());
+        }
+        for k in 0..3 {
+            let l = lits[lits.len() - 1 - usize::try_from(next(6)).unwrap().min(lits.len() - 1)];
+            ir.add_output(m, "o", k, l).unwrap();
+        }
+        for cuts in [true, false] {
+            let list = jobs(&ir, m, cuts);
+            let mut work = ir.clone();
+            let exported: Vec<_> = list
+                .iter()
+                .map(|s| {
+                    export_job(&ir, s)
+                        .unwrap_or_else(|e| panic!("round {round}: {e:?}"))
+                        .0
+                })
+                .collect();
+            for (s, aig) in list.iter().zip(&exported) {
+                sc_bit::aiger::splice_job(&mut work, s, aig)
+                    .unwrap_or_else(|e| panic!("round {round} cuts {cuts}: {}", e.message));
+            }
+            assert!(equal(&ir, &work, m), "round {round} cuts {cuts}");
+        }
+    }
+}
+
+#[test]
+fn recipes_zero_runs_nothing() {
+    let (ir0, _) = duplicated();
+    let mut ir = ir0.clone();
+    let rig = Rig::new("strash");
+    let o = LogicOptOpts {
+        recipes: 0,
+        ..opts()
+    };
+    let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap();
+    assert_eq!(r.jobs.len(), 0);
+    assert!(ir.content_eq(&ir0));
+    assert!(rig.scratch_is_empty());
+}
+
+#[test]
+fn hostile_worker_answers() {
+    for (mode, detail) in [
+        (
+            "extra_input",
+            "the job has 3 inputs and 2 outputs, the answer has 4 and 2",
+        ),
+        ("garbage", "not valid AIGER"),
+    ] {
+        let (ir0, _) = duplicated();
+        let mut ir = ir0.clone();
+        let r = run(mode, &mut ir, &opts()).unwrap();
+        assert!(ir.content_eq(&ir0), "{mode}");
+        assert_eq!(r.count(JobStatus::Refused), 1, "{mode}");
+        assert_eq!(r.diags.len(), 1, "{mode}");
+        let d = &r.diags[0];
+        assert_eq!(d.code().as_str(), "SYN0203", "{mode}");
+        assert_eq!(d.severity(), Severity::Warning);
+        assert!(d.message.contains("`top/rest`"), "{mode}: {}", d.message);
+        assert!(d.message.contains(detail), "{mode}: {}", d.message);
+    }
+}
+
+#[test]
+fn a_refused_job_does_not_stop_the_others() {
+    // Both jobs of the sample get a wrong answer, and both are reported.
+    let s = sample();
+    let before = s.ir.clone();
+    let mut ir = s.ir;
+    let r = run("extra_input", &mut ir, &opts()).unwrap();
+    assert!(ir.content_eq(&before));
+    assert_eq!(r.count(JobStatus::Refused), 2);
+    let names: Vec<bool> = r
+        .diags
+        .iter()
+        .zip(["`top/rest`", "`top/dp0`"])
+        .map(|(d, n)| d.code().as_str() == "SYN0203" && d.message.contains(n))
+        .collect();
+    assert_eq!(names, [true, true]);
+}
+
+#[test]
+fn wrong_function_is_refused() {
+    let s = sample();
+    let before = s.ir.clone();
+    let mut ir = s.ir;
+    let r = run("swap", &mut ir, &opts()).unwrap();
+    assert!(ir.content_eq(&before));
+    let d = &r.diags[0];
+    assert_eq!(d.code().as_str(), "SYN0204");
+    assert_eq!(d.severity(), Severity::Warning);
+    assert!(d.message.contains("`top/rest`"), "{}", d.message);
+    assert!(
+        d.message.contains("output `o0[0]` differs"),
+        "{}",
+        d.message
+    );
+    assert!(d.message.contains("counterexample"), "{}", d.message);
+    // The region has one output only, so swapping the first two outputs changes nothing there.
+    assert_eq!(r.jobs[0].status, JobStatus::Refused);
+    assert_eq!(r.jobs[1].status, JobStatus::BelowGain);
+}
+
+#[test]
+fn undecided_is_refused() {
+    let (ir0, m, product) = multiplier_ir(6);
+    let mut ir = ir0.clone();
+    let spec = &jobs(&ir, m, true)[0];
+    assert_eq!(nodes(&spec.outputs), nodes(&product));
+    let o = LogicOptOpts {
+        conflicts: 1,
+        ..opts()
+    };
+    let r = run("hard", &mut ir, &o).unwrap();
+    assert!(ir.content_eq(&ir0));
+    let d = &r.diags[0];
+    assert_eq!(d.code().as_str(), "SYN0205");
+    assert_eq!(d.severity(), Severity::Warning);
+    assert!(d.message.contains("`top/rest`"), "{}", d.message);
+    assert!(
+        d.message.contains("within a budget of 1 conflicts"),
+        "{}",
+        d.message
+    );
+    // The check stops at the first open output; the rest is not asked.
+    assert!(
+        d.message
+            .contains("the check stopped after 2 of 12 outputs, the first open is"),
+        "{}",
+        d.message
+    );
+    assert_eq!(r.jobs[0].status, JobStatus::Refused);
+}
+
+#[test]
+fn the_hard_answer_is_the_same_function() {
+    // The same fake answer on a multiplier of 3 bits, which the solver decides: the answer is
+    // equal, so it is not refused. This keeps `undecided_is_refused` honest.
+    let (ir0, m, _) = multiplier_ir(3);
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        conflicts: 100_000,
+        ..opts()
+    };
+    let r = run("hard", &mut ir, &o).unwrap();
+    assert_eq!(r.jobs.len(), 1);
+    assert_ne!(r.jobs[0].status, JobStatus::Refused, "{:?}", r.diags);
+    assert!(equal(&ir0, &ir, m));
+}
+
+/// Outputs the ANDs of the first 10 to 16 inputs, a chain. On one word of patterns every wide
+/// AND reads 0, so these nodes share the class of the constant, whose first member is the
+/// representative.
+fn wide_chain() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let xs: Vec<Lit> = (0..16).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
+    let mut acc = xs[0];
+    let mut outs = Vec::new();
+    for &x in &xs[1..] {
+        acc = ir.and(m, acc, x, None).unwrap();
+        outs.push(acc);
+    }
+    for (k, &o) in outs[8..].iter().enumerate() {
+        ir.add_output(m, "y", u32::try_from(k).unwrap(), o).unwrap();
+    }
+    (ir, m)
+}
+
+#[test]
+fn local_matching_closes_an_answer_that_is_the_job() {
+    // The answer is the job. Its wide ANDs are refuted against the representative of the
+    // class of the constant; each is matched locally to the job node over merged points, so
+    // no SAT call has to decide the rest at a budget of one conflict.
+    let (ir0, _) = wide_chain();
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        sim_words: 1,
+        conflicts: 1,
+        ..opts()
+    };
+    let r = run("copy", &mut ir, &o).unwrap();
+    assert_eq!(r.jobs[0].status, JobStatus::BelowGain, "{:?}", r.diags);
+    assert!(
+        r.diags.iter().all(|d| d.code().as_str() == "SYN0202"),
+        "{:?}",
+        r.diags
+    );
+}
+
+/// Two multipliers of the same operands, built apart, with the outputs `p` of the first and
+/// `q` of the second.
+fn twin_multipliers(n: u32) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "a", k).unwrap()).collect();
+    let b: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "b", k).unwrap()).collect();
+    for name in ["p", "q"] {
+        let prod = product(&mut ir, m, &a, &b);
+        for (k, &x) in prod.iter().enumerate() {
+            ir.add_output(m, name, u32::try_from(k).unwrap(), x)
+                .unwrap();
+        }
+    }
+    (ir, m)
+}
+
+#[test]
+fn equal_nodes_of_the_job_are_merged_before_the_answer_is_asked() {
+    // The job holds two equal multipliers; the answer holds one. The second multiplier of
+    // the job closes on the answer only when its gates are merged with the first.
+    let (ir0, m) = twin_multipliers(5);
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        conflicts: 50,
+        ..opts()
+    };
+    let r = run("strash", &mut ir, &o).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(r.count(JobStatus::Accepted), 1);
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn a_worker_that_fails_is_syn0201() {
+    let (ir0, _) = duplicated();
+    for (mode, detail) in [
+        ("fail", "exited with code 3"),
+        ("no_output", "did not write the declared output `out.aig`"),
+    ] {
+        let mut ir = ir0.clone();
+        let rig = Rig::new(mode);
+        let e = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap_err();
+        assert_eq!(e.len(), 1, "{mode}");
+        assert_eq!(e[0].code().as_str(), "SYN0201", "{mode}");
+        assert_eq!(e[0].severity(), Severity::Error);
+        assert!(
+            e[0].message.contains("job `top/rest`"),
+            "{mode}: {}",
+            e[0].message
+        );
+        assert!(e[0].message.contains(detail), "{mode}: {}", e[0].message);
+        assert!(ir.content_eq(&ir0), "{mode}");
+        // The job directory of the failed job stays.
+        assert!(!rig.scratch_is_empty(), "{mode}");
+    }
+}
+
+#[test]
+fn a_missing_worker_passes_through() {
+    let (mut ir, _) = duplicated();
+    let rig = Rig::new("");
+    let none = Workers::default();
+    let env = WorkerEnv {
+        workers: &none,
+        ..rig.env()
+    };
+    let e = logic_opt(&mut ir, &env, match_lib(), &opts()).unwrap_err();
+    assert_eq!(e[0].code().as_str(), "WRK0001");
+}
+
+#[test]
+fn a_cancelled_run_is_not_a_worker_failure() {
+    let (mut ir, _) = duplicated();
+    let rig = Rig::new("");
+    rig.job.cancel();
+    let e = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap_err();
+    assert_eq!(e[0].code().as_str(), "KRN0003");
+}
+
+/// A Bit IR, the job names and the counts of a run, compared by content.
+#[derive(Debug)]
+struct Snap(BitIr, Vec<String>, String);
+
+impl PartialEq for Snap {
+    fn eq(&self, o: &Snap) -> bool {
+        self.0.content_eq(&o.0) && self.1 == o.1 && self.2 == o.2
+    }
+}
+
+#[test]
+fn logic_opt_is_deterministic() {
+    let (ir0, _) = two_stage();
+    let rig = Rig::new("strash");
+    let snap = determinism_check(|| {
+        let mut ir = ir0.clone();
+        let r = logic_opt(&mut ir, &rig.env(), match_lib(), &opts()).unwrap();
+        let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+        Snap(ir, names, format!("{:?} {:?}", r.splice, r.after))
+    });
+    assert_eq!(snap.1, ["top/rest", "top/dp0"]);
+    assert_eq!(gates(&snap.0, snap.0.modules()[0]), 4);
+}
+
+#[test]
+fn jobs_of_every_module_are_run() {
+    let mut ir = BitIr::new();
+    for name in ["m1", "m2"] {
+        let m = ir.add_module(name);
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let c = ir.add_input(m, "c", 0).unwrap();
+        let [y1, y2] = doubled(&mut ir, m, [a, b, c], None);
+        ir.add_output(m, "o0", 0, y1).unwrap();
+        ir.add_output(m, "o1", 0, y2).unwrap();
+    }
+    let ir0 = ir.clone();
+    let r = run("strash", &mut ir, &opts()).unwrap();
+    let names: Vec<&str> = r.jobs.iter().map(|j| j.name.as_str()).collect();
+    assert_eq!(names, ["m1/rest", "m2/rest"]);
+    for m in ir.modules() {
+        assert_eq!(gates(&ir, m), 2);
+        assert!(equal(&ir0, &ir, m));
+    }
+}
+
+// ---- the spans --------------------------------------------------------------------------------
+
+/// Records the name of every span that is opened, with its fields as text.
+#[derive(Clone, Default)]
+struct Spans(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={v:?} ", f.name());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Spans {
+    fn on_record(
+        &self,
+        _: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut f = Fields(String::new());
+        values.record(&mut f);
+        self.0.lock().unwrap().push(("record".to_owned(), f.0));
+    }
+
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        _: &tracing::span::Id,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut f = Fields(String::new());
+        attrs.record(&mut f);
+        self.0
+            .lock()
+            .unwrap()
+            .push((attrs.metadata().name().to_owned(), f.0));
+    }
+}
+
+#[test]
+fn the_passes_open_spans_and_the_result_does_not_change() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let (mut plain, _) = duplicated();
+    let want = run("strash", &mut plain, &opts()).unwrap();
+    let spans = Spans::default();
+    let sub = tracing_subscriber::registry().with(spans.clone());
+    let (mut traced, m) = duplicated();
+    let got =
+        tracing::subscriber::with_default(sub, || run("strash", &mut traced, &opts())).unwrap();
+    assert_eq!(got, want);
+    assert!(equal(&plain, &traced, m));
+    let seen = spans.0.lock().unwrap();
+    let count = |n: &str| seen.iter().filter(|(s, _)| s == n).count();
+    let jobs = want.jobs.len();
+    assert!(jobs > 0);
+    for once in ["logic_opt", "cut_jobs", "run_jobs", "splice_all"] {
+        assert_eq!(count(once), 1, "span {once}");
+    }
+    for per_job in [
+        "job",
+        "export",
+        "worker",
+        "self_check",
+        "check_simulate",
+        "check_sweep",
+        "check_outputs",
+    ] {
+        assert_eq!(count(per_job), jobs, "span {per_job}");
+    }
+    assert_eq!(count("splice"), want.count(JobStatus::Accepted));
+    let recorded = |field: &str| {
+        seen.iter()
+            .filter(|(s, f)| s == "record" && f.contains(&format!("{field}=")))
+            .count()
+    };
+    assert_eq!(recorded("and_after"), 2 * jobs + 1, "worker, job and top");
+    assert_eq!(recorded("sat_calls"), jobs, "one sweep per job");
+    let worker = seen.iter().find(|(s, _)| s == "worker").unwrap();
+    assert!(worker.1.contains("and_before="), "{}", worker.1);
+}

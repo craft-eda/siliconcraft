@@ -181,6 +181,65 @@ pub const LB0052: Code = Code::error("LB0052");
 /// A table template variable the Liberty RM does not allow in this kind of table.
 pub const LB0053: Code = Code::error("LB0053");
 
+/// A `bus` group has no `bus_type`.
+pub const LB0054: Code = Code::error("LB0054");
+
+/// A `bus_type` names no `type` group.
+pub const LB0055: Code = Code::error("LB0055");
+
+/// A `type` group cannot give the members of a bus: its attributes contradict themselves or leave
+/// the member numbers undefined.
+pub const LB0056: Code = Code::error("LB0056");
+
+/// A `bus_naming_style` is not valid.
+pub const LB0057: Code = Code::error("LB0057");
+
+/// A `pin` group inside a bus names a bit the bus does not have.
+pub const LB0058: Code = Code::error("LB0058");
+
+/// A `bundle` group lists no members.
+pub const LB0059: Code = Code::error("LB0059");
+
+/// A macro is an abstract, estimated view (note).
+pub const LB0060: Code = Code::note("LB0060");
+
+/// A bus or bundle has more members than the limit.
+pub const LB0061: Code = Code::error("LB0061");
+
+/// A cell has more pins than the limit after its buses are expanded.
+pub const LB0062: Code = Code::error("LB0062");
+
+/// A via, via rule or layer rule names a layer that the technology LEF does not define.
+pub const LB0063: Code = Code::error("LB0063");
+
+/// A via does not have one cut layer between two routing or masterslice layers.
+pub const LB0064: Code = Code::error("LB0064");
+
+/// A via names a via rule, or a via rule a via, that the technology LEF does not define.
+pub const LB0065: Code = Code::error("LB0065");
+
+/// A via polygon has an edge that is not horizontal or vertical, or too many points.
+pub const LB0066: Code = Code::error("LB0066");
+
+/// A value that the LEF reference says to ignore was ignored.
+pub const LB0067: Code = Code::note("LB0067");
+
+/// A generated via has no exact rectangles: only its parameters are stored.
+pub const LB0068: Code = Code::note("LB0068");
+
+/// A via or via rule of a cell LEF is not stored.
+pub const LB0069: Code = Code::note("LB0069");
+
+/// Two vias of the technology LEF have one name.
+pub const LB0070: Code = Code::error("LB0070");
+
+/// The generated vias of the technology LEF make more cuts than the file allows.
+pub const LB0071: Code = Code::error("LB0071");
+
+/// A pin or obstruction polygon has an edge that is not horizontal or vertical, or too many
+/// points.
+pub const LB0072: Code = Code::error("LB0072");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -607,6 +666,154 @@ pub const CODES: &[CodeInfo] = &[
                       its arc is lost. A variable the build does not support at all is \
                       LB0040. Severity: error.",
     },
+    CodeInfo {
+        code: LB0054,
+        summary: "bus without a bus_type",
+        explanation: "A `bus` group has no `bus_type` attribute, so its members are not known \
+                      (Liberty RM R-2020.09 p136-138: the attribute is required). The message \
+                      names the cell and the bus. The bus is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0055,
+        summary: "bus_type names no type group",
+        explanation: "The `bus_type` of a `bus` group is not the name of a `type` group of the \
+                      cell or of the library. The message names the type. The bus is dropped. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0056,
+        summary: "bus type group invalid",
+        explanation: "The `type` group of a bus contradicts itself or leaves the member numbers \
+                      undefined: `bit_width` does not match `bit_from` and `bit_to`, `downto` \
+                      does not match their order, a value is not a whole number, a member \
+                      number would be below 0, or `bit_width` is above 1 with neither \
+                      `bit_from` nor `bit_to` (Liberty RM R-2020.09 p91). The message names the \
+                      cell, the bus and the cause. The bus is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0057,
+        summary: "bus_naming_style not valid",
+        explanation: "A `bus_naming_style` must contain one `%s`, one `%d` and no colon \
+                      (Liberty RM R-2020.09 p21). The message names the cell and the style. \
+                      The buses of the cell are dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0058,
+        summary: "pin group names a bit the bus does not have",
+        explanation: "A `pin` group inside a `bus` or `bundle` group names something that is \
+                      not a member or a range `name[hi:lo]` of members of the bus. The message \
+                      names the cell, the bus and the name. The group is ignored. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: LB0059,
+        summary: "bundle without members",
+        explanation: "A `bundle` group has no `members` attribute or an empty one (Liberty RM \
+                      R-2020.09 p130). The bundle is dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0060,
+        summary: "macro is an abstract estimated view",
+        explanation: "The LEF macro has the property `sc_abstract`: it was generated from a \
+                      fitted model, not characterised. The message names the macro and gives \
+                      the text of the property, which names the model and its error bounds. \
+                      The master is marked `estimated`, and reports that print the macro say \
+                      so. One note per macro. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0061,
+        summary: "bus or bundle has too many members",
+        explanation: "A `bus` (by its `type` group) or a `bundle` has more than 4096 members. \
+                      The message names the cell, the bus and the count. The bus is dropped. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0062,
+        summary: "cell has too many pins after bus expansion",
+        explanation: "The pins of a cell plus the members of its buses are more than 65536. The \
+                      message names the cell. The buses from the one that passes the limit on \
+                      are dropped. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0063,
+        summary: "routing data names an unknown layer",
+        explanation: "A `VIA`, a `VIARULE` or a layer rule (such as `SPACING ... LAYER`) of the \
+                      technology LEF names a layer that the file does not define. The message \
+                      names the via, rule or layer and the unknown name. Add the layer or fix \
+                      the name. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0064,
+        summary: "via layers are not bottom, cut and top",
+        explanation: "A via has shapes on other than three layers, or its three layers are not \
+                      one cut layer and two routing or masterslice layers (LEF/DEF 6.0 p88). \
+                      The message names the via and its layers. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0065,
+        summary: "unknown via or via rule",
+        explanation: "A generated via names a `VIARULE` that is not a `VIARULE GENERATE` of the \
+                      technology LEF (or `DEFAULT` with no default rule for its layers), or a \
+                      `VIARULE` without `GENERATE` lists a via that the file does not define. \
+                      The message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0066,
+        summary: "via polygon cannot be stored",
+        explanation: "A `POLYGON` of a via has an edge that is neither horizontal nor vertical, \
+                      or more than 4096 points. The library stores a polygon as the rectangles \
+                      that cover it exactly, which needs a rectilinear outline. The message \
+                      names the via and the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0067,
+        summary: "value ignored as the LEF reference says",
+        explanation: "The technology LEF gives a value that the LEF/DEF reference says to \
+                      ignore, such as `RESISTANCE` in a generated via (LEF/DEF 6.0 p88: only the \
+                      via rule or the cut layer gives the resistance of a generated via). The \
+                      message names the value and the page. One note per value, with a count. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LB0068,
+        summary: "generated via without rectangles",
+        explanation: "A generated via has a cut `PATTERN`, a cut array whose width or height \
+                      is an odd number of DBU, so its centre is off the DBU grid, or more than \
+                      65536 cuts. The library keeps its parameters and no rectangles, and no \
+                      resistance for a pattern. One note per reason, with a count. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: LB0069,
+        summary: "via of a cell LEF not stored",
+        explanation: "A cell LEF has a `VIA` or a `VIARULE`. The library takes its vias and via \
+                      rules from the technology LEF only, so these are read and not stored. \
+                      One note per kind, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0070,
+        summary: "via name given twice",
+        explanation: "Two `VIA` statements of the technology LEF have one name; a via name must \
+                      mean one via (LEF/DEF 6.0 p88). The message names the via. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0071,
+        summary: "generated vias too large for the file",
+        explanation: "The generated vias of the technology LEF make more cuts in all than 16 per \
+                      byte of the file (at least 65536), so the library would grow without a \
+                      bound set by its input. The message names the via that passes the limit. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: LB0072,
+        summary: "pin or obstruction polygon cannot be stored",
+        explanation: "A `POLYGON` of a pin port or an obstruction has an edge that is neither \
+                      horizontal nor vertical, or more than 4096 points. The library stores a \
+                      polygon as the rectangles that cover it exactly, which needs a rectilinear \
+                      outline. The message names the macro, the pin or obstruction and the \
+                      layer. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -622,9 +829,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0053 with no gap.
-        assert_eq!(CODES.len(), 53);
-        for n in 1..=53 {
+        // LB0001 to LB0072 with no gap.
+        assert_eq!(CODES.len(), 72);
+        for n in 1..=72 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

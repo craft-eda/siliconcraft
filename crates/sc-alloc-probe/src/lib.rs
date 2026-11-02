@@ -8,6 +8,10 @@
     reason = "the one audited GlobalAlloc impl; it only forwards to the system allocator"
 )]
 
+mod live;
+
+pub use live::Live;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -1,0 +1,175 @@
+//! `synth.lower`, `synth.remove_unread`, `synth.map` and `synth.check` on a design with a
+//! register that nothing reads: the register is removed, the netlist has no flop for it, and
+//! `synth.check` passes with the register counted as unread (needs `SC_SKY130_HD`).
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::KnobValues;
+use sc_app::{BuildId, Registry};
+use sc_db::{Db, LibSet, LoadedLib};
+use sc_kernel::Ctx;
+use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_word::{OpKind, OpSpec, ValueId, WordIr};
+use serde_json::{Value, json};
+
+fn registry() -> Arc<Registry> {
+    let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    Arc::new(Registry::standard(&build).unwrap())
+}
+
+fn file(path: &Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn sky130() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let built = build(&inputs, "test").unwrap();
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(built.library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+fn value(ir: &WordIr, op: sc_word::OpId) -> ValueId {
+    ValueId::new(ir.op_results(op).start)
+}
+
+/// `q <= d` is read by the output `q`; `spare <= d ^ q` is read by nothing.
+fn word_ir() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let input = |ir: &mut WordIr, name: &str, width: u32| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width }, None, None)
+            .unwrap();
+        value(ir, op)
+    };
+    let clk = input(&mut ir, "clk", 1);
+    let d = input(&mut ir, "d", 4);
+    let reg = |ir: &mut WordIr, name: &str, d: ValueId| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Reg {
+                    name,
+                    clk,
+                    d,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    };
+    let q = reg(&mut ir, "q[3:0]", d);
+    let x = ir
+        .add_op(
+            m,
+            OpSpec::Nary {
+                kind: OpKind::Xor,
+                args: &[d, q],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let x = value(&ir, x);
+    reg(&mut ir, "spare[3:0]", x);
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "q",
+            value: q,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    ir
+}
+
+fn ctx(reg: &Registry) -> Ctx {
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    let ir = word_ir();
+    let golden = ir.golden();
+    let mut t = c.db.begin();
+    t.set_libs(sky130().clone()).unwrap();
+    t.set_extension(Arc::new(ir)).unwrap();
+    t.set_extension(Arc::new(golden)).unwrap();
+    let _ = t.commit("setup");
+    c
+}
+
+fn call(reg: &Registry, c: &mut Ctx, id: &str) -> Result<Value, Diagnostic> {
+    reg.command(id).unwrap().run_json(c, json!({}))
+}
+
+fn flops(c: &Ctx) -> usize {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    (0..d.insts.len())
+        .filter(|&i| match *d.insts.master.get(i) {
+            sc_db::MasterRef::LibCell(m) => libs.master(m).name.contains("__df"),
+            sc_db::MasterRef::Module(_) => false,
+        })
+        .count()
+}
+
+#[test]
+fn the_flow_removes_an_unread_register_and_check_passes() {
+    let reg = registry();
+    let mut c = ctx(&reg);
+    call(&reg, &mut c, "synth.lower").unwrap();
+    let out = call(&reg, &mut c, "synth.remove_unread").unwrap();
+    assert_eq!(out["registers_removed"], 4, "{out}");
+    assert_eq!(out["registers_before"], 8);
+    assert_eq!(out["registers_after"], 4);
+    assert_eq!(out["modules"], 1);
+    call(&reg, &mut c, "synth.map").unwrap();
+    assert_eq!(flops(&c), 4, "the netlist has a flop for `q` only");
+    let checked = call(&reg, &mut c, "synth.check").unwrap();
+    assert_eq!(checked["registers"], 4, "{checked}");
+    assert_eq!(checked["unread_registers"], 4, "{checked}");
+}
+
+#[test]
+fn without_the_removal_the_netlist_keeps_it_and_check_pairs_it() {
+    let reg = registry();
+    let mut c = ctx(&reg);
+    call(&reg, &mut c, "synth.lower").unwrap();
+    call(&reg, &mut c, "synth.map").unwrap();
+    assert_eq!(flops(&c), 8);
+    let checked = call(&reg, &mut c, "synth.check").unwrap();
+    assert_eq!(checked["registers"], 8, "{checked}");
+    assert_eq!(checked["unread_registers"], 0, "{checked}");
+}

@@ -5,7 +5,7 @@ use sc_api::diag::{Code, Diagnostic, Location, Severity};
 use sc_worker::{Budgets, Exchange as _, Outcome, Response};
 
 use super::build::{ExBuilder, span};
-use super::bundle::{BundleInput, CompilationUnit, SLANG_LIMITS, bundle};
+use super::bundle::{BundleInput, Compat, CompilationUnit, SLANG_LIMITS, SlangOptions, bundle};
 use super::model::*;
 use super::read::{read, read_limited, write};
 use crate::codes;
@@ -354,6 +354,13 @@ fn every_kind() -> Exchange {
         span: sp,
     });
     let a = t.r0();
+    t.e(Expr::Reorder {
+        a,
+        block: 3,
+        ty: T8,
+        span: sp,
+    });
+    let a = t.r0();
     t.e(Expr::Conv {
         kind: ConvKind::Resize,
         a,
@@ -520,6 +527,7 @@ fn every_kind() -> Exchange {
         width: 8,
         signed: false,
         four_state,
+        packed: vec![],
     };
     let module = Module {
         def: "all".into(),
@@ -613,6 +621,7 @@ fn every_kind() -> Exchange {
                 width: 1,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             },
             Type::Array {
                 elem: 0,
@@ -634,16 +643,19 @@ fn every_kind() -> Exchange {
                 width: 16,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             },
             Type::Bits {
                 width: 4,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             },
             Type::Bits {
                 width: 9,
                 signed: true,
                 four_state: false,
+                packed: vec![],
             },
         ],
         modules: vec![module],
@@ -713,7 +725,7 @@ const PINNED: &str = concat!(
     r#""diags":[{"severity":"warning","name":"unused","msg":"x","span":{"file":0,"start":1,"end":2}},"#,
     r#"{"severity":"note","name":"n","msg":"","span":null}],"#,
     r#""constructs":[{"context":"module","name":"initial","span":{"file":0,"start":3,"end":4}}],"#,
-    r#""types":[{"k":"bits","width":8,"signed":false,"four_state":false}],"modules":["#,
+    r#""types":[{"k":"bits","width":8,"signed":false,"four_state":false,"packed":[]}],"modules":["#,
     r#"{"def":"l\u0001af","params":[{"name":"W","value":"8"}],"span":{"file":0,"start":0,"end":9},"#,
     r#""ports":[{"name":"a","dir":"in","var":0},{"name":"y","dir":"out","var":1}],"#,
     r#""vars":[{"name":"a","kind":"wire","ty":0,"init":null,"span":{"file":0,"start":0,"end":1}},"#,
@@ -1150,6 +1162,7 @@ fn hostile_exchanges() {
                     width: w,
                     signed: false,
                     four_state: false,
+                    packed: vec![],
                 });
             }),
             &codes::TYPE_WIDTH,
@@ -1216,6 +1229,7 @@ fn hostile_exchanges() {
                 width: 1,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             });
             let (base, index) = (rd(e, 0, I8), rd(e, 0, I8));
             push(
@@ -1334,6 +1348,7 @@ fn hostile_exchanges() {
                 width: 8,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             },
             1,
             2,
@@ -1402,6 +1417,33 @@ fn hostile_exchanges() {
         &cast(ConvKind::Resize, I8),
         &codes::WIDTH_RULE,
         "a size conversion has operand width 8 and result width 8; a conversion that keeps the width is written as `keep`",
+    );
+    // A reorder keeps the width and cuts blocks of at least one bit (IEEE 1800-2023 11.4.14.2).
+    let reorder = |block: u32, ty: u32| {
+        mutated(|e| {
+            let a = rd(e, 0, I8);
+            push(
+                e,
+                Expr::Reorder {
+                    a,
+                    block,
+                    ty,
+                    span: span(),
+                },
+            );
+        })
+    };
+    assert!(read(&reorder(1, I8)).is_ok());
+    assert!(read(&reorder(3, I8)).is_ok());
+    rule(
+        &reorder(0, I8),
+        &codes::REORDER_BLOCK,
+        "a reorder has a block of 0 bits",
+    );
+    rule(
+        &reorder(4, I4),
+        &codes::WIDTH_RULE,
+        "a reorder has operand width 8 and result width 4",
     );
     // A local variable's initialiser is in its `local` statement, not in the variable.
     let local = |kind: VarKind, init: Option<u32>| {
@@ -1568,6 +1610,7 @@ fn hostile_exchanges() {
                 width: 12,
                 signed: false,
                 four_state: false,
+                packed: vec![],
             });
             let items = vec![rd(&mut ex, 0, I8), rd(&mut ex, 1, I4)];
             push(
@@ -1965,6 +2008,7 @@ fn the_first_failing_rule_wins() {
             width: 0,
             signed: false,
             four_state: false,
+            packed: vec![],
         });
     });
     assert_eq!(err(&bytes).code(), codes::SHARED_NODE);
@@ -2098,16 +2142,23 @@ fn bundle_is_canonical() {
         top: &top,
         params: &[],
         limits: &SLANG_LIMITS,
+        options: &SlangOptions::default(),
     };
     let want = concat!(
-        r#"{"format":"sc-slang-request","version":1,"unit":"single","#,
+        r#"{"format":"sc-slang-request","version":2,"unit":"single","#,
         r#""sources":[{"path":"a.sv","text":"module a; endmodule"}],"headers":[],"include_dirs":[],"#,
         r#""defines":[{"name":"X","value":null},{"name":"Y","value":"1\"2"}],"top":["a"],"params":[],"#,
         r#""limits":{"max_hierarchy_depth":128,"max_checker_instance_depth":64,"#,
         r#""max_generate_steps":131072,"max_constexpr_depth":128,"max_constexpr_steps":1000000,"#,
         r#""max_constant_size":8388608,"max_defparam_steps":128,"max_defparam_blocks":4294967295,"#,
         r#""max_instance_array":65535,"max_enum_values":65535,"#,
-        r#""max_recursive_class_specialization":8,"error_limit":64}}"#
+        r#""max_recursive_class_specialization":8,"error_limit":64},"#,
+        r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null,"translate_off":true,"synthesis_define":true},"#,
+        r#""settings":{"language_version":"1800-2023","ignore_unknown_modules":true,"#,
+        r#""translate_off_formats":["pragma,synthesis_off,synthesis_on","pragma,translate_off,translate_on","#,
+        r#""synopsys,synthesis_off,synthesis_on","synopsys,translate_off,translate_on","#,
+        r#""synthesis,translate_off,translate_on","xilinx,translate_off,translate_on"],"#,
+        r#""synthesis_macro":"SYNTHESIS=1","analysis":false}}"#
     );
     assert_eq!(String::from_utf8(bundle(&input)).unwrap_or_default(), want);
     assert_eq!(bundle(&input), bundle(&input));
@@ -2119,6 +2170,24 @@ fn bundle_is_canonical() {
         String::from_utf8(bundle(&per_file))
             .unwrap_or_default()
             .contains("\"unit\":\"per_file\"")
+    );
+    let on = SlangOptions {
+        compat: Compat::Vcs,
+        allow_use_before_declare: true,
+        default_timescale: Some("1ns/1ns".to_owned()),
+        translate_off: false,
+        synthesis_define: false,
+    };
+    let text = String::from_utf8(bundle(&BundleInput {
+        options: &on,
+        ..input
+    }))
+    .unwrap_or_default();
+    assert!(
+        text.contains(
+            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns","translate_off":false,"synthesis_define":false},"settings":{"#
+        ),
+        "{text}"
     );
 }
 

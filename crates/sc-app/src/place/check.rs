@@ -165,6 +165,7 @@ params = { require = "legal" }
         ]})
         .with_see_also(&["place.legalize", "place.detailed", "io.read_placed_def"])
         .with_diagnostics(&["PLC0101", "PLC0102", "PLC0103", "PLC0104", "PLC0105", "PLC0106", "PLC0107", "PLC0001"])
+        .with_summary(&["place.hpwl.dbu", "place.violations.truncated"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 

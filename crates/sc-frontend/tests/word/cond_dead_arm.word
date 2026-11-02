@@ -1,0 +1,13 @@
+sc.word 1
+module "cond_dead_leaf" {
+  %0 = input "d" : i1 loc "cond_dead_arm.sv" 328..329
+  %1 = not %0 : i1 loc "cond_dead_arm.sv" 366..368
+  output "q" %1 loc "cond_dead_arm.sv" 348..349
+}
+module "cond_dead_arm" {
+  %0 = input "a" : i4 loc "cond_dead_arm.sv" 469..470
+  %1 = input "b" : i1 loc "cond_dead_arm.sv" 495..496
+  %2 = inst "cond_dead_leaf" "u" (%1) : i1 loc "cond_dead_arm.sv" 798..830
+  output "y" %0 loc "cond_dead_arm.sv" 521..522
+  output "z" %2 loc "cond_dead_arm.sv" 547..548
+}

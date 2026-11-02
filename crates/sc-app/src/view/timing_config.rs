@@ -23,6 +23,7 @@ pub struct ResolvedTimingConfig {
 pub enum FrozenDelayCalculation {
     Estimate,
     Correlate,
+    Gain,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrozenNetModel {
@@ -44,6 +45,7 @@ pub enum FrozenTimingBackend {
 pub struct FrozenTimingConfig {
     pub grain: i64,
     pub delay_calc: FrozenDelayCalculation,
+    pub gain_target: f64,
     pub pd_degree: i64,
     pub pd_alpha: f64,
     pub net_model: FrozenNetModel,
@@ -53,6 +55,9 @@ pub struct FrozenTimingConfig {
     pub latch_iterations: i64,
     pub exc_states: i64,
     pub check_full: bool,
+    pub level_spare: f64,
+    pub overflow_rebuild: f64,
+    pub cone_limit: i64,
     pub wire_layers: i64,
     pub backend: FrozenTimingBackend,
     pub digest: Digest32,
@@ -66,8 +71,10 @@ impl FrozenTimingConfig {
             delay_calc: match t.delay_calc.as_str() {
                 "estimate" => FrozenDelayCalculation::Estimate,
                 "correlate" => FrozenDelayCalculation::Correlate,
+                "gain" => FrozenDelayCalculation::Gain,
                 _ => unreachable!("validated delay_calc"),
             },
+            gain_target: t.gain_target,
             pd_degree: t.pd_degree,
             pd_alpha: t.pd_alpha,
             net_model: match t.net_model.as_str() {
@@ -85,6 +92,9 @@ impl FrozenTimingConfig {
             latch_iterations: t.latch_iterations,
             exc_states: t.exc_states,
             check_full: t.check_full,
+            level_spare: t.level_spare,
+            overflow_rebuild: t.overflow_rebuild,
+            cone_limit: t.cone_limit,
             wire_layers: config.wire().layers,
             backend: FrozenTimingBackend::Cpu,
             digest: config.digest(),
@@ -191,7 +201,7 @@ impl ResolvedTimingConfig {
 mod tests {
     use super::*;
     fn fields() -> BTreeMap<String, KnobValue> {
-        serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap()
+        serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap()
     }
     #[test]
     #[allow(
@@ -208,10 +218,12 @@ mod tests {
                         match f.delay_calc {
                             FrozenDelayCalculation::Estimate => "estimate",
                             FrozenDelayCalculation::Correlate => "correlate",
+                            FrozenDelayCalculation::Gain => "gain",
                         }
                         .into(),
                     ),
                 ),
+                ("timing.gain_target", KnobValue::Float(f.gain_target)),
                 ("timing.pd_degree", KnobValue::Int(f.pd_degree)),
                 ("timing.pd_alpha", KnobValue::Float(f.pd_alpha)),
                 (
@@ -245,6 +257,12 @@ mod tests {
                 ),
                 ("timing.exc_states", KnobValue::Int(f.exc_states)),
                 ("timing.check_full", KnobValue::Bool(f.check_full)),
+                ("timing.level_spare", KnobValue::Float(f.level_spare)),
+                (
+                    "timing.overflow_rebuild",
+                    KnobValue::Float(f.overflow_rebuild),
+                ),
+                ("timing.cone_limit", KnobValue::Int(f.cone_limit)),
                 ("wire.layers", KnobValue::Int(f.wire_layers)),
                 (
                     "kernel.backend.sta",
@@ -260,7 +278,8 @@ mod tests {
             .map(|(name, value)| (name.into(), value))
             .collect()
         }
-        for alternate in [false, true] {
+        for mode in ["estimate", "correlate", "gain"] {
+            let alternate = mode != "estimate";
             let mut input = fields();
             if alternate {
                 for (name, value) in [
@@ -275,11 +294,16 @@ mod tests {
                     ("timing.latch_iterations", KnobValue::Int(23)),
                     ("timing.exc_states", KnobValue::Int(1023)),
                     ("timing.check_full", KnobValue::Bool(true)),
+                    ("timing.gain_target", KnobValue::Float(7.5)),
+                    ("timing.level_spare", KnobValue::Float(0.3)),
+                    ("timing.overflow_rebuild", KnobValue::Float(0.04)),
+                    ("timing.cone_limit", KnobValue::Int(20001)),
                     ("wire.layers", KnobValue::Int(3)),
                 ] {
                     input.insert(name.into(), value);
                 }
             }
+            input.insert("timing.delay_calc".into(), KnobValue::Str(mode.into()));
             let resolved = ResolvedTimingConfig::resolve(input.clone()).unwrap();
             let frozen = FrozenTimingConfig::from_resolved(&resolved);
             let digest = resolved.digest();

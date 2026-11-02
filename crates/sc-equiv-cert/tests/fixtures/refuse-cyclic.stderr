@@ -1,0 +1,2 @@
+Error reading witness 'cyclic.aag': cyclic definition for and gate 3
+.check_unsat-wrapped: Error: certifaiger failed with exit code 1)

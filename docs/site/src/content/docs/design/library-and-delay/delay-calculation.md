@@ -4,12 +4,13 @@ title: Delay calculation
 
 ## Decision
 
-The timer reads cell delays from a packed library through one trait, `DelayCalc`, in one of two modes. The knob `timing.delay_calc` chooses the mode; the default is `estimate`.
+The timer reads cell delays from a packed library through one trait, `DelayCalc`, in one of three modes. The knob `timing.delay_calc` chooses the mode; the default is `estimate`.
 
 | Mode | Cell delay and slew | Use |
 |---|---|---|
 | `estimate` | the fitted plane and slew line of the arc (see "Cell delay model"), with the gain clamped to the fit range | placement, synthesis and optimisation loops |
 | `correlate` | the NLDM tables: bilinear inside, linear extrapolation outside, never clipped | correlation and reports |
+| `gain` | the fitted plane at the actual gain, unclamped; above the target gain `timing.gain_target` the plane at the target plus an ideal tree of the reference buffer | timing a netlist before buffering (the `gain` mode of the synthesis provider) |
 
 ### Packed library
 
@@ -22,7 +23,7 @@ The timer reads cell delays from a packed library through one trait, `DelayCalc`
 
 Arcs that share one table record or one fit in the library share one packed copy. Each arc keeps the fit and the tables of its own library, so a set with two threshold-voltage libraries needs no global choice.
 
-`TIM0305` (error) is raised when a delay table has no transition table for the same edge; the reference requires them together [@liberty-rm, p. 329]. `TIM0306` (error) is raised when a table axis has a variable that its table kind does not allow [@liberty-rm, p. 67]: a delay or transition table takes the input transition and the output load, a constraint table the constrained and the related pin transition. Both name the cell, the arc and the table. A table that breaks the shape rules (axes finite and strictly increasing, `var_2` and `index_2` agreeing, the value count matching the axes, all values finite) is `TIM0001`, since a validated `LibSet` never has one. `TIM0304` (note) counts the arcs of each kind that M1a does not time: recovery and removal (#123), minimum pulse width and non-sequential checks (#124). They stay in the arc list.
+`TIM0305` (error) is raised when a delay table has no transition table for the same edge; the reference requires them together [@liberty-rm, p. 329]. `TIM0306` (error) is raised when a table axis has a variable that its table kind does not allow [@liberty-rm, p. 67]: a delay or transition table takes the input transition and the output load, a constraint table the constrained and the related pin transition. Both name the cell, the arc and the table. A table that breaks the shape rules (axes finite and strictly increasing, `var_2` and `index_2` agreeing, the value count matching the axes, all values finite) is `TIM0001`, since a validated `LibSet` never has one. `TIM0304` (note) counts the arcs of each kind that M1a does not time: recovery and removal, minimum pulse width and non-sequential checks. They stay in the arc list.
 
 ### Admitted packed construction
 
@@ -58,7 +59,11 @@ The gain is `h = C_load / C_in`, where `C_in` is the plain capacitance of the `f
 
 The clamp also applies to the zero-load query of a driving cell: an input port with `set_driving_cell` gets the cell's delay at the port load minus its delay at load 0 (see [Timing graph](/design/timing/timing-graph/)), and in estimate mode gain 0 lies below the fit range, so the second delay is the fit at `gain_lo`, not at zero load, and the query counts in `TIM0303`. The incremental delay of estimate mode is therefore the difference between the port load and the lowest sampled load, not zero. The golden test `estimate_drive_cell_zero_load_is_the_lowest_sampled_gain` pins this.
 
-An arc that has a delay table but no usable fit reads its tables in estimate mode, with extrapolation and no clamping. A fit needs at least one delay table and a `from` pin with capacitance; an arc with a table for one output edge only has a fit for that edge. `PackedLib::estimate_fallback_note` gives one `TIM0302` note with the count and the first three arcs. `line_at_slew` is `None` for these arcs. An arc has no model for an output edge when its table and its fit for that edge are missing (an asynchronous clear arc with a `cell_fall` table only): `DelayCalc::arc` returns `None` in both modes and no value is invented.
+An arc that has a delay table but no usable fit reads its tables in estimate mode, with extrapolation and no clamping. A fit needs at least one delay table and a `from` pin with capacitance; an arc with a table for one output edge only has a fit for that edge. `PackedLib::estimate_fallback_note` gives one `TIM0302` note with the count and the first three arcs. `line_at_slew` is `None` for these arcs. An arc has no model for an output edge when its table and its fit for that edge are missing (an asynchronous clear arc with a `cell_fall` table only): `DelayCalc::arc` returns `None` in every mode and no value is invented.
+
+### Gain
+
+Gain mode times a netlist as if buffering had already run: the stage gain is held at a target and delay no longer depends on unbuffered fanout [@otten98; @hu03]. An arc whose gain `H = C_load / C_in` is at most the target `h` (`timing.gain_target`, default 4, the fanout-of-4 point [@sutherland99]) has the fitted plane at `H`, without the clamp of estimate mode, and the slew line at `H`. Above the target the driver drives the root of an ideal buffer tree at gain `h`: its delay is the plane at `h`, plus `k - 1` stages of the reference buffer, where `k` is the smallest whole number with `h^k >= H`; the output slew is the slew of one buffer stage. A stage is the reference buffer's plane and slew line at gain `h` and the reference slew of its library, the larger over its arcs. With `C_in` the input capacitance of the tree root, which the driver loads at gain `h`, `k - 1` is the `ceil(log_h(C / C_in))` stages of logical effort [@sutherland99]. The reference buffer is the buffer of the smallest area that is not marked dont_use, ties by name, named in the note `TIM0307`; a buffer is a core cell with one signal input, one output whose function is that input and a positive-unate arc between them. A library set without one is `TIM0308`. The knobs have no string type, so no knob names another buffer. An arc without a fit reads its tables as in estimate mode (`TIM0302`); constraint arcs read their tables. Gain mode never counts `TIM0303`.
 
 `PackedLib::line_at_slew` returns the logical-effort line `d = p + g*h` of an arc at a fixed input slew, for sizing loops.
 
@@ -200,4 +205,4 @@ The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the 
 - extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative results (`negative_results`) turn out to be frequent;
 - a sizing loop needs gains beyond the fit range;
 - a netlist whose drivers stay in their gain range correlates below the shares of "Estimate mode: correlation with the tables";
-- derating (#122) or case analysis (#127) changes the merge of `when` arcs.
+- derating or case analysis changes the merge of `when` arcs.

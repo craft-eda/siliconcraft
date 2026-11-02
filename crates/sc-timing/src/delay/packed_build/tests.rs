@@ -181,6 +181,10 @@ fn verify(libs: &LibSet) -> (PackedBuildBounds, usize, usize) {
         assert!(retained <= bounds.retained);
         match (&expected, admitted.outcome()) {
             (Ok((p, n)), Ok((actual, notes))) => {
+                assert!(
+                    actual.gain.is_none(),
+                    "admitted packing does not construct a gain timer"
+                );
                 compare_bits(actual, p);
                 assert_eq!(notes, n);
             }

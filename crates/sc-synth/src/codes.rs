@@ -1,0 +1,654 @@
+//! The diagnostic codes of this crate.
+//!
+//! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
+//! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
+//! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider.
+
+use sc_api::diag::{Code, CodeInfo};
+
+/// The result of a pass fails the IR verifier.
+pub const SYN0001: Code = Code::error("SYN0001");
+/// The result of a pass does not refine its input.
+pub const SYN0002: Code = Code::error("SYN0002");
+/// The self-check cannot pair the result with its input.
+pub const SYN0003: Code = Code::error("SYN0003");
+/// The self-check cannot evaluate a module.
+pub const SYN0004: Code = Code::error("SYN0004");
+/// The self-check is off.
+pub const SYN0005: Code = Code::note("SYN0005");
+/// The input of a pass fails the IR verifier.
+pub const SYN0006: Code = Code::error("SYN0006");
+/// An op has no lowering to the Bit IR.
+pub const SYN0101: Code = Code::error("SYN0101");
+/// A `dontcare` was lowered to 0.
+pub const SYN0102: Code = Code::note("SYN0102");
+/// No usable cell drives a tri-state port.
+pub const SYN0103: Code = Code::error("SYN0103");
+/// A tri-state driver does not drive a port.
+pub const SYN0105: Code = Code::error("SYN0105");
+/// An instantiated module has a tri-state port.
+pub const SYN0106: Code = Code::error("SYN0106");
+/// The ops of a module cannot be ordered.
+pub const SYN0107: Code = Code::error("SYN0107");
+/// A library module names a cell that the loaded library does not have.
+pub const SYN0108: Code = Code::error("SYN0108");
+/// The design has no Word IR to lower.
+pub const SYN0109: Code = Code::error("SYN0109");
+/// The design has no library set to lower with.
+pub const SYN0110: Code = Code::error("SYN0110");
+/// A library module has a port that the cell has no pin for.
+pub const SYN0111: Code = Code::error("SYN0111");
+/// A port of a library module is wider than one bit.
+pub const SYN0112: Code = Code::error("SYN0112");
+/// The controls taken from the data of a register are not exact.
+pub const SYN0114: Code = Code::error("SYN0114");
+/// A register keeps its multiplexers: the check of its controls did not finish.
+pub const SYN0115: Code = Code::note("SYN0115");
+/// The SAT model of the check of register controls is not a difference.
+pub const SYN0116: Code = Code::error("SYN0116");
+/// A hold removed from a register as redundant was not redundant.
+pub const SYN0117: Code = Code::error("SYN0117");
+/// A register keeps a hold: the proof that its data already holds did not finish.
+pub const SYN0118: Code = Code::note("SYN0118");
+/// The SAT model of the proof of a redundant hold is not a difference.
+pub const SYN0119: Code = Code::error("SYN0119");
+/// A worker job of the logic optimisation failed.
+pub const SYN0201: Code = Code::error("SYN0201");
+/// A job result was not accepted: its gain is below the threshold.
+pub const SYN0202: Code = Code::note("SYN0202");
+/// The AIGER answer of a worker is not valid or has the wrong shape.
+pub const SYN0203: Code = Code::warning("SYN0203");
+/// The self-check found that a worker result differs from its job.
+pub const SYN0204: Code = Code::warning("SYN0204");
+/// The self-check could not decide whether a worker result equals its job.
+pub const SYN0205: Code = Code::warning("SYN0205");
+/// The design has no Bit IR to optimise.
+pub const SYN0206: Code = Code::error("SYN0206");
+/// The design has no library set to price a logic optimisation job with.
+pub const SYN0207: Code = Code::error("SYN0207");
+/// A divide or remainder by the constant 0 was lowered to 0.
+pub const SYN0113: Code = Code::note("SYN0113");
+/// No usable cell implements a function the synthesis needs.
+pub const SYN0301: Code = Code::error("SYN0301");
+/// A cell that the RTL instantiates is not usable (no pass raises it yet).
+pub const SYN0302: Code = Code::note("SYN0302");
+/// A pattern of `synth.dont_use` is not valid.
+pub const SYN0303: Code = Code::error("SYN0303");
+/// The libraries have no usable inverter.
+pub const SYN0304: Code = Code::error("SYN0304");
+/// A cell that the RTL instantiates has a special purpose.
+pub const SYN0305: Code = Code::note("SYN0305");
+
+/// No cell of the libraries, usable or not, covers a node.
+pub const SYN0401: Code = Code::error("SYN0401");
+/// A latch enable needs an inverter.
+pub const SYN0402: Code = Code::note("SYN0402");
+/// No usable clock-gate cell for a clock gate.
+pub const SYN0403: Code = Code::error("SYN0403");
+/// No usable flop for a register.
+pub const SYN0404: Code = Code::error("SYN0404");
+/// Only cells that may not be chosen cover a node.
+pub const SYN0405: Code = Code::error("SYN0405");
+/// No usable latch for a latch.
+pub const SYN0406: Code = Code::error("SYN0406");
+/// Only special-purpose cells cover a node.
+pub const SYN0407: Code = Code::error("SYN0407");
+/// A node of the cover reads a node that was not covered before it.
+pub const SYN0408: Code = Code::error("SYN0408");
+/// How the registers of a module were built.
+pub const SYN0409: Code = Code::note("SYN0409");
+
+/// A literal that a cell pin or a port reads has no driver in the cover.
+pub const SYN0501: Code = Code::error("SYN0501");
+/// A tri-state cell has no pins the netlist can connect.
+pub const SYN0502: Code = Code::error("SYN0502");
+/// A cell of the Bit IR is not a fixed cell and has no pin names.
+pub const SYN0503: Code = Code::error("SYN0503");
+/// The cover or the sequential mapping does not match the Bit IR.
+pub const SYN0504: Code = Code::error("SYN0504");
+/// The design has a netlist already.
+pub const SYN0505: Code = Code::error("SYN0505");
+/// An element of the Bit IR has no cell binding.
+pub const SYN0508: Code = Code::error("SYN0508");
+/// A gate has another number of inputs than its cell has input pins.
+pub const SYN0509: Code = Code::error("SYN0509");
+/// A gate names a cell that is not a combinational cell.
+pub const SYN0510: Code = Code::error("SYN0510");
+/// A cell or a callee has no pin for what the netlist connects.
+pub const SYN0511: Code = Code::error("SYN0511");
+/// A port bit does not fit a bit index.
+pub const SYN0512: Code = Code::error("SYN0512");
+/// Several modules are not instantiated, so the netlist has no top.
+pub const SYN0513: Code = Code::warning("SYN0513");
+/// The design has no Bit IR to map.
+pub const SYN0506: Code = Code::error("SYN0506");
+/// The design has no library set to map with.
+pub const SYN0507: Code = Code::error("SYN0507");
+/// A cell of the netlist whose function or sequential data the import cannot read.
+pub const SYN0514: Code = Code::error("SYN0514");
+/// A net of the netlist that is read but has no driver.
+pub const SYN0515: Code = Code::error("SYN0515");
+/// A net of the netlist with more than one driver.
+pub const SYN0516: Code = Code::error("SYN0516");
+/// A combinational loop in the netlist.
+pub const SYN0517: Code = Code::error("SYN0517");
+/// The netlist has no top module.
+pub const SYN0518: Code = Code::error("SYN0518");
+/// A construct of the netlist that the Bit IR cannot hold.
+pub const SYN0519: Code = Code::error("SYN0519");
+/// A port of the netlist has a negative bit index.
+pub const SYN0520: Code = Code::error("SYN0520");
+/// An instance has a pin that its cell or module lacks.
+pub const SYN0521: Code = Code::error("SYN0521");
+/// A module instantiates itself.
+pub const SYN0522: Code = Code::error("SYN0522");
+/// A three-state output of the netlist is read as a signal.
+pub const SYN0523: Code = Code::error("SYN0523");
+/// A three-state port in a module that is flattened.
+pub const SYN0524: Code = Code::error("SYN0524");
+/// A connected pin of a cell that is neither an input nor an output.
+pub const SYN0525: Code = Code::error("SYN0525");
+/// A cell kept as it is has another master in the netlist.
+pub const SYN0526: Code = Code::error("SYN0526");
+/// An instance has another module in the netlist.
+pub const SYN0527: Code = Code::error("SYN0527");
+/// A module of the netlist has other ports than the Bit IR.
+pub const SYN0528: Code = Code::error("SYN0528");
+/// The self-check of the netlist cannot decide an output.
+pub const SYN0529: Code = Code::error("SYN0529");
+/// A register has no partner in the check of the netlist against the frozen Word IR.
+pub const SYN0530: Code = Code::error("SYN0530");
+/// The check of the netlist against the frozen Word IR cannot decide outputs.
+pub const SYN0531: Code = Code::error("SYN0531");
+/// The design holds no frozen Word IR.
+pub const SYN0532: Code = Code::error("SYN0532");
+/// The frozen Word IR has no module for the top of the netlist.
+pub const SYN0533: Code = Code::error("SYN0533");
+/// Register bits that nothing reads were removed from a module.
+pub const SYN0601: Code = Code::note("SYN0601");
+/// The design has no Bit IR to remove unread registers from.
+pub const SYN0602: Code = Code::error("SYN0602");
+/// The nodes that a pass removed cannot be removed from the input together.
+pub const SYN0603: Code = Code::error("SYN0603");
+/// A pass that removes nodes changed the number of nodes.
+pub const SYN0604: Code = Code::error("SYN0604");
+/// A pass that removes nodes made a dead node live again.
+pub const SYN0605: Code = Code::error("SYN0605");
+/// A pass that removes nodes changed more than which nodes are live.
+pub const SYN0606: Code = Code::error("SYN0606");
+
+/// Required times of tags with different exception states were collapsed at cut points.
+pub const SYN0701: Code = Code::note("SYN0701");
+/// The delay mode `nldm_drc` cannot run.
+pub const SYN0702: Code = Code::error("SYN0702");
+/// The wire model gives a net a wire that the provider cannot apply.
+pub const SYN0703: Code = Code::error("SYN0703");
+/// The table from literals to nets does not match the timed netlist.
+pub const SYN0704: Code = Code::error("SYN0704");
+
+/// The codes of this crate.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: SYN0001,
+        summary: "the result of a pass fails the verifier",
+        explanation: "A synthesis pass finished, and the IR it left fails the IR verifier. The \
+                      verifier diagnostics are reported first; the payload names the pass and \
+                      the number of verifier errors. The pass is a bug. The IR is as it was \
+                      before the pass. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0002,
+        summary: "the result of a pass does not refine its input",
+        explanation: "The self-check ran the module before and after a pass on the same random \
+                      patterns, and a value after the pass differs from the value before it on \
+                      a bit that the value before cares about, or no longer cares about it. The \
+                      message names the module, the compared value and the pattern; the payload \
+                      holds both values. A pass may fix a don't-care bit but must keep every \
+                      care bit. The pass is a bug. The IR is as it was before the pass. This is \
+                      a check of our own work; sign-off is the external checker. Severity: \
+                      error.",
+    },
+    CodeInfo {
+        code: SYN0003,
+        summary: "the self-check cannot pair the result with its input",
+        explanation: "The self-check pairs modules by name, inputs and outputs by port name, and \
+                      registers, latches, clock gates and instances by kind and position in \
+                      their module. After the pass a module, a port or one of these ops is \
+                      missing, was added, or has another width. A pass that adds or removes \
+                      such an op cannot be compared by value and must not use this check. The \
+                      message names the module and the unpaired object. The IR is as it was \
+                      before the pass. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0004,
+        summary: "the self-check cannot evaluate a module",
+        explanation: "The reference evaluator refused a module, before or after the pass, for \
+                      example because of a combinational cycle. The message names the module \
+                      and carries the evaluator message; the payload holds its code. The IR is \
+                      as it was before the pass. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0005,
+        summary: "the self-check is off",
+        explanation: "The knob `synth.self_check` is false, so the result of the pass was \
+                      verified but not compared with its input. Turn the knob on for any run \
+                      whose result is used. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0006,
+        summary: "the input of a pass fails the verifier",
+        explanation: "A synthesis pass was given an IR that fails the IR verifier, so the pass \
+                      did not run. The verifier diagnostics are reported first. An earlier step \
+                      left a bad IR. The IR is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0101,
+        summary: "op has no lowering to the Bit IR",
+        explanation: "The lowering from the Word IR to the Bit IR has no rule for this op or for this `icmp` predicate. Every op kind and predicate of a Word IR that passes its verifier has a rule, so the code reports an IR that the verifier would have refused. The message names the module, the op, its kind and its number of operands. The command fails and the design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0102,
+        summary: "dontcare lowered to 0",
+        explanation: "A `dontcare` value may take any value, and the lowering takes 0, the value that costs the least: every candidate has the same cost, so the tie goes to 0. The note is raised once per module and counts the bits. The Word IR leaves the bit open, so the self-check does not compare it. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0103,
+        summary: "no usable tri-state cell",
+        explanation: "A module drives an output port with a tri-state driver, and no usable cell of the loaded libraries has a three-state output. The port node of the Bit IR binds the smallest usable tri-state cell. A cell is usable when its Liberty `dont_use` flag is off, no pattern of `synth.dont_use` matches its name and it has no special purpose (isolation, level shifter, always-on, retention, power switch or backup supply), so a pattern that is too wide can cause this. The message names the module and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0105,
+        summary: "tri-state driver does not drive a port",
+        explanation: "A `tristate` op feeds something other than an output port of its own module, directly or through `concat` only: it feeds a logic op, a register, an instance or nothing. The Bit IR holds a tri-state driver only as a port node. Lowering of tri-state nets inside a module is not available. The message names the module and the tri-state op. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0106,
+        summary: "an instantiated module has a tri-state port",
+        explanation: "A module has an output port driven by a tri-state driver, and another module instantiates it. The Bit IR does not instantiate a module with a tri-state port, because the port node has no value to hand to the parent. The message names the module that instantiates, the instance and the callee. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0107,
+        summary: "the ops of a module cannot be ordered",
+        explanation: "The lowering orders the ops of a module so that each op comes after the ops it reads, and a register, latch, clock gate or instance may read a value that depends on its own result. The ops that remain have a combinational loop, which the Word IR verifier refuses, so the Word IR was edited after it was verified. The message names the module and the first op that remains. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0108,
+        summary: "a library module names a cell that the library does not have",
+        explanation: "A module of the Word IR stands for a library cell, and the loaded library set has no cell of that name. The library set was replaced after the Word IR was made, or the Word IR does not come from this tool. The message names the instance and the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0111,
+        summary: "a library module has a port that the cell has no pin for",
+        explanation: "A module of the Word IR stands for a library cell, and a port of the module has the name of no pin of the cell in the loaded library set. The library set was replaced after the Word IR was made, or the Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0112,
+        summary: "a port of a library module is wider than one bit",
+        explanation: "A module of the Word IR stands for a library cell, and one of its ports is wider than one bit. A pin of a cell is one bit, and a fixed cell of the Bit IR binds one literal to each pin. The Word IR does not come from this tool. The message names the instance, the cell and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0114,
+        summary: "register controls taken from the data are not exact",
+        explanation: "`take_controls` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset, and then checks every register it changed exactly: the selects of the multiplexers and of the controls are the variables, the arms (the data, the constants, the register itself) are opaque, and for every value of the selects the old data and controls and the new ones must choose the same arm. The check tries every value when there are at most 8 selects and proves it with the SAT solver when there are more. The register here chooses another arm for the select values the message names, or its flags are not valid, or its clock or asynchronous reset changed. A check that does not finish within its bounds is not this code but the note `SYN0115`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0115,
+        summary: "a register keeps its multiplexers: the check of its controls did not finish",
+        explanation: "`take_controls` makes the hold multiplexers and constant reset branches of a register its enable and synchronous reset only when its exact check (see `SYN0114`) finishes. The check of one register is bounded: at most 10000 multiplexers on its selects and ops of its controls and, for more than 8 selects, at most 10000 conflicts of the SAT proof. The register here reached a bound, so it keeps its operands as they were and its multiplexers stay in the data; the result is exact either way, and the flops of this register get no enable or synchronous reset from the pass. The message names the module, the register, the number of selects and the bound. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0116,
+        summary: "the SAT model of the check of register controls is not a difference",
+        explanation: "The exact check of the controls that `take_controls` took (see `SYN0114`) proves a register with more than 8 selects with the SAT solver, and turns a model of the solver back into select values that it walks through the register before and after. Here the walk chooses the same arm on both sides, so the clauses of the check do not describe the register as the walk reads it. The fault is in the check, not in the design or in the pass; the Word IR is left as it was. The message names the module and the register. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0117,
+        summary: "a hold removed from a register as redundant was not redundant",
+        explanation: "After it takes the controls, `take_controls` removes a hold of a register that its data already makes: a hold multiplexer on top of the data, or the enable, whose data is the register itself on every bit wherever the hold does not load. It then checks the register exactly against its operands before: the data is cut into runs of bits that no `concat` splits, each run is followed through `slice`, `concat` and the multiplexers of one-bit selects, and for every value of the atoms of the selects and controls the two sides must reach the same bits. The register here reaches other bits for the select values and the bits the message names, or its clock or reset changed. A check that does not finish is not this code but the note `SYN0118`. The fault is in the pass, not in the design; the Word IR is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0118,
+        summary: "a register keeps a hold: the proof that its data already holds did not finish",
+        explanation: "`take_controls` removes a hold of a register (a hold multiplexer on top of its data, or its enable) only when it proves that the data is the register itself on every bit wherever the hold does not load (see `SYN0117`). The proof of one register is bounded like the check of the controls: at most 10000 multiplexers and control ops read and, for more than 8 atoms, at most 10000 conflicts of the SAT proof. The register here reached a bound, so it keeps the hold; the result is exact either way. The message names the module, the register, the number of atoms and the bound. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0119,
+        summary: "the SAT model of the proof of a redundant hold is not a difference",
+        explanation: "The proof that a hold of a register is redundant, and the check after its removal (see `SYN0117`), use the SAT solver above 8 atoms, and turn a model of the solver back into atom values that they walk through both sides. Here the walk reaches the same bits on both sides, so the clauses do not describe the register as the walk reads it. The fault is in the check, not in the design or in the pass; the Word IR is left as it was. The message names the module and the register. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0113,
+        summary: "divide by the constant 0 lowered to 0",
+        explanation: "A `divu`, `divs`, `modu` or `mods` has the constant 0 as divisor. The Word IR leaves every bit of the result open, and the lowering takes 0 for each bit. The note is raised once per module and counts the bits. The self-check does not compare the open bits. A divisor that is not constant is not reported: no gate is made for zero. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0109,
+        summary: "the design has no Word IR",
+        explanation: "`synth.lower` lowers the Word IR of the design, and the design has none. Run `synth.elaborate` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0110,
+        summary: "the design has no library set",
+        explanation: "`synth.lower` binds library cells that the RTL instantiates and the cell of each tri-state port, so it needs the loaded library set, and the design has none. Run `lib.load` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0201,
+        summary: "a worker job of the logic optimisation failed",
+        explanation: "The `abc` worker could not run a job of `synth.logic_opt`: it did not start, ended on a signal, exited with a non-zero code, wrote no `out.aig`, wrote one above the size limit, or hit the hang guard. The message names the job and the cause; the payload holds the cause code, the job directory and the tail of standard error. The job directory is kept. The design is as it was before the command. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0202,
+        summary: "a job result was not accepted, the gain is below the threshold",
+        explanation: "The worker answered a job, the answer is equal to the job, and its estimated area is not smaller by at least `logic_opt.accept_gain` (a share of the area before). The estimate prices each 2-input AND and XOR at the smallest usable cell of its class. The job keeps its logic. The message names the job, the area before and after, and the gain. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0203,
+        summary: "the AIGER answer of a worker is not valid or has the wrong shape",
+        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The job is refused and keeps its logic, and the run goes on with the other jobs. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0204,
+        summary: "the self-check found that a worker result differs from its job",
+        explanation: "The answer of a job is valid AIGER of the right shape, but the self-check (`sc_check::check_comb` on the job and the answer, paired by input and output position) found an output with another function. The message names the job, the output and a counterexample. The job is refused and keeps its logic, and the run goes on with the other jobs. The worker is wrong, not this pass, so this is not `CHK0001`. The self-check is a check of our own work; sign-off is the external checker. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0205,
+        summary: "the self-check could not decide whether a worker result equals its job",
+        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it did not prove equality within the conflict budget of a solver call (`sat.inproc_conflicts`). The check stops at the first open output, so the outputs after it may not have been asked. The message names the job, the first open output and the budget. The job is refused and keeps its logic, because an answer that is not proved is not used; larger budgets may decide it. The run goes on with the other jobs. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0206,
+        summary: "the design has no Bit IR to optimise",
+        explanation: "`synth.logic_opt` reads the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0207,
+        summary: "the design has no library set to price a logic optimisation job with",
+        explanation: "`synth.logic_opt` prices each job by the smallest usable 2-input AND and XOR cell of the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0301,
+        summary: "no usable cell implements a function",
+        explanation: "A function that the synthesis must implement has no usable cell in the loaded libraries, in any input order or phase (no member of its NPN class). The message names the function and the number of inputs. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. Load a library that has a cell for the function, or narrow the patterns. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0302,
+        summary: "a cell that the RTL instantiates is not usable",
+        explanation: "The RTL instantiates a library cell by name, and the cell is marked `dont_use` in Liberty or a pattern of `synth.dont_use` matches its name. The instance stays as written, because an explicit choice wins over `dont_use`: synthesis never replaces a cell that the design names, and never chooses it for another function. The message names the instance, the cell and the reason. No pass raises this note yet. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0305,
+        summary: "a cell that the RTL instantiates has a special purpose",
+        explanation: "The RTL instantiates a library cell by name, and the Liberty cell declares a special purpose: isolation, clock isolation, level shifting, an always-on supply, retention, power switching or a backup supply pin. Such a cell is no general-purpose gate, flop or latch, so synthesis never chooses it for a function of the design. The instance stays as written, because an explicit choice wins: synthesis never replaces a cell that the design names. The message names the instance and the cell. No pass raises this note yet. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0303,
+        summary: "a dont_use pattern is not valid",
+        explanation: "An entry of `synth.dont_use` is empty or ends in a lone backslash. A pattern is a cell name pattern: `*` stands for any run of characters, `?` for one character and a backslash makes the next character plain. The message names the position of the entry and its text. Fix the entry. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0304,
+        summary: "the libraries have no usable inverter",
+        explanation: "No usable cell of the loaded libraries has one input and the negated input as its output. Mapping inserts inverters to fix the phase of a signal, so it cannot run. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name, so a pattern that is too wide can cause this. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0401,
+        summary: "no cell of the libraries covers a node",
+        explanation: "The area cover cannot implement a node of the Bit IR. Every cut of the node was matched against the libraries, and no cell implements the function of any cut in any input order or phase, not even a cell that `dont_use` or its special purpose keeps out. The message names the module, the node, and the function of its smallest cut by its truth table and number of inputs. A library without a cell of the function cannot map this design: load one that has it. When a cell exists but a `dont_use` rule keeps it out, the code is SYN0405 instead, and when only cells with a special purpose exist, SYN0407. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0402,
+        summary: "a latch enable needs an inverter",
+        explanation: "A latch of the Bit IR is transparent while its enable literal is 1. The usable latch cell that suits the design best is transparent at the other level of the pin, so the pin is driven by the complement of the net and the netlist gets an inverter on the enable. The message names the module, the latch, the net polarity and the cell polarity. Mapping goes on. A library with a latch of the other enable polarity removes the inverter. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0403,
+        summary: "no usable clock-gate cell",
+        explanation: "A `clock_gate` of the Bit IR is `clk & latch(en | te)` with the latch transparent while the clock is low. No usable integrated clock-gate cell implements it: the cell must be latch-based, suit rising-edge registers and have a usable output. A cell of the falling edge computes the complement of this gate and is not used. The message names the module, the clock gate and how many usable clock-gate cells the libraries have. The fallback of a latch and an AND gate is not built. Load a library with a clock-gate cell or instantiate one in the RTL. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0404,
+        summary: "no usable flop for a register",
+        explanation: "A register (`dff`) of the Bit IR has no usable flop cell. The flop must have a next state that is the data, or the data with an enable pin, a synchronous set or reset pin, or both in either priority (each pin of one level), a clock pin of one level, an asynchronous clear when the register resets and an asynchronous preset when it sets, and an output that carries the stored value. Scan flops are not used. The message names the module, the register, what the register needs and what the usable flops lack. Load a library with such a flop or change the `dont_use` patterns. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0405,
+        summary: "only cells that may not be chosen cover a node",
+        explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, but cells that implement a function of one of its cuts exist and are kept out: their Liberty `dont_use` flag is set or a pattern of `synth.dont_use` matches their name. The message names the module, the node and the cells with the reason for each. Synthesis never chooses such a cell. When the only cells that would cover the node are kept out for their special purpose, the code is SYN0407 instead. Narrow the patterns, load a library with a usable cell, or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0406,
+        summary: "no usable latch for a latch",
+        explanation: "A `latch` of the Bit IR has no usable latch cell. The cell must have a data input, an enable pin of one level, no asynchronous clear or preset, and an output that carries the stored value. The message names the module, the latch and how many usable latch cells the libraries have. Load a library with a latch or change the `dont_use` patterns. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0407,
+        summary: "only special-purpose cells cover a node",
+        explanation: "The area cover cannot implement a node of the Bit IR with a usable cell, and the cells that implement a function of one of its cuts are all kept out for their special purpose: isolation, level shifting, an always-on supply, retention, power switching or a backup supply pin, as the Liberty cell declares. No such cell is a general-purpose gate. The message names the module, the node and the cells. Synthesis never chooses such a cell. Load a library with a general-purpose cell of the function or instantiate the cell in the RTL, where an explicit choice wins. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0408,
+        summary: "a node of the cover reads a node that has no implementation yet",
+        explanation: "The area cover visits the nodes of a module with the fanins first, and every cut of a node reads only nodes that come before it. A node has cuts, but a node that one of its cuts reads comes later in the order, so it had no implementation when the node was visited and the node cannot be covered. The cuts do not belong to the Bit IR they are covered with: they were enumerated before the IR was edited, or for another IR. The message names the module, the node and the node its cut reads. Enumerate the cuts again on the IR that is covered. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0409,
+        summary: "how the registers of a module were built",
+        explanation: "The register mapping chose, for each flop of the module with an enable or a synchronous set or reset, a library flop that has the control on a pin or a plain flop with the control as logic in front of its data pin, by area and by the delay of the data path. The message names the module and counts the flop bits: enables on a pin and in the data, synchronous controls on a pin and in the data, and the bits where the delay and not the area decided. Mapping goes on. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0501,
+        summary: "a pin reads a literal that nothing drives",
+        explanation: "The netlist writer connects a pin of a cell, an instance or a port to the net of the literal it reads, and no cell, wire, source or constant of the cover implements that literal. The cover covers every literal that `netlist::demands` lists, so this is a fault of the mapping and not of the design. The message names the module, the consumer and the literal. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0502,
+        summary: "a tri-state cell has pins the netlist cannot connect",
+        explanation: "A tri-state port node is bound to a library cell, and the cell has no output that is a buffer of one input with a three-state condition on one other pin. The netlist connects the data, the enable and the output by those pins. The enable pin is driven by the enable or its complement, as the three-state condition says. The message names the module, the port and the cell. Load a library whose three-state cell has that shape. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0503,
+        summary: "a cell of the Bit IR has no pin names",
+        explanation: "The Bit IR holds a cell that is not a fixed cell (a full adder, a half adder or a 4:2 compressor). Only a fixed cell keeps its pins by master pin index, so the netlist cannot connect any other kind. Lowering does not make them. The message names the module and the kind. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0504,
+        summary: "a module of the Bit IR has no cover",
+        explanation: "The netlist writer got no cover for a module of the Bit IR. Every module is covered before it is written, so this is a fault of the caller. The message names the module. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0505,
+        summary: "the design has a netlist already",
+        explanation: "The design holds a module, so the mapped netlist cannot be written next to it. Mapping makes the netlist of the Bit IR and nothing else; it does not merge into a netlist read from a file. Start from a design without a netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0508,
+        summary: "a flop, latch or clock gate has no cell binding",
+        explanation: "The netlist writer found a sequential element of the Bit IR that the sequential mapping gave no cell, so it cannot name the cell or connect its pins. The mapping binds every element or fails, so this is a fault of the caller. The message names the module and the element. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0509,
+        summary: "a gate has another number of inputs than its cell",
+        explanation: "A gate of the cover lists a different number of input literals than the cell has input pins, the pins being the variables of its function. The cover builds each gate from a match of that cell, so this is a fault of the caller. The message names the module, the gate, the cell and both counts. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0510,
+        summary: "a gate uses a cell that is not a combinational cell",
+        explanation: "A gate of the cover names a cell whose first output has no function over its pins only (a flop or latch, for example), so the writer cannot tell the input pins from the state. The cover chooses combinational cells only, so this is a fault of the caller. The message names the module, the gate and the cell. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0511,
+        summary: "a cell or a callee has no pin that the netlist connects",
+        explanation: "The netlist connects a pin by its index in the master of a cell, or an instance output to the port of the callee, and the master or the callee has no such pin or port. A fixed cell of the Bit IR keeps the pin indices the RTL used, so a cell instantiated with a pin that its master lacks ends here. The message names the module, the cell or instance and the index. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0512,
+        summary: "a port bit does not fit a bit index",
+        explanation: "A port of a module is a vector, and one of its bits is above the largest bit index that the design stores (2147483647). The message names the module and the port bit. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0513,
+        summary: "several modules are not instantiated, so the netlist has no top",
+        explanation: "The Bit IR has more than one module that no other module instantiates, as when `synth.elaborate` was given several top modules. The design stores one top, so the netlist is written without it and the modules stay as they are. With `synth.self_check` on, `synth.map` then fails with `SYN0518`, because the self-check imports the netlist from its top and does not guess one; with it off, the netlist is written and this warning names the modules. Elaborate one top module or instantiate the others under it. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0506,
+        summary: "the design has no Bit IR to map",
+        explanation: "`synth.map` maps the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0507,
+        summary: "the design has no library set to map with",
+        explanation: "`synth.map` chooses cells from the loaded libraries, and the design holds no library set. Run `lib.load` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0514,
+        summary: "the import cannot read a cell",
+        explanation: "The netlist import (the self-check of `synth.map`) turns each library cell into Bit IR from its Liberty data. A cell named like a mapped gate has no output function that is a truth table or an AIG of its own pins, or a cell named like a mapped flop, latch or clock gate has sequential data that the import does not read (a flop without a clock pin, data pin and output, with a second clock condition, with two active asynchronous controls, a latch with a clear, a clock gate that is not latch based on the rising edge). The message names the instance, the cell and the reason. The netlist is not imported and the pass that wrote it fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0515,
+        summary: "a net of the netlist has no driver",
+        explanation: "The netlist import follows each net that a pin or an output port reads to the pin, input port or constant that drives it. A net with none, an input pin of a cell that is not connected, or an output port with no net, cannot be turned into Bit IR. The message names the module and the net, pin or port. The netlist is not imported and the pass that wrote it fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0516,
+        summary: "a net of the netlist has several drivers",
+        explanation: "Two output pins, or an output pin and an input port, drive one net of a module. The Bit IR is strictly 2-state with one driver per signal, so the netlist is not imported. The message names the module, the net and both drivers. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0517,
+        summary: "a combinational loop in the netlist",
+        explanation: "Following the gates of a module from a net back to its sources reaches the net again without passing a flop, a latch, a clock gate, a cell kept as it is or an instance. The netlist is not imported. The message names the module and a net on the loop. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0518,
+        summary: "the netlist has no top module",
+        explanation: "The import starts at the top module of the design, and the design has none: it has no module, or several modules that no other module instantiates, so the top was left unset (`SYN0513`). The import does not guess one. The message names the modules that nothing instantiates. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0519,
+        summary: "a port of the netlist is an inout port",
+        explanation: "The netlist has an inout port. The Bit IR has only input, output and three-state output ports, so the netlist is not imported. The message names the module and the port. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0520,
+        summary: "a port of the netlist has a negative bit index",
+        explanation: "A port of a vector in the netlist has a negative bit index, and the Bit IR numbers port bits from 0. The message names the module and the port bit. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0521,
+        summary: "an instance has a pin its master lacks",
+        explanation: "An instance in the netlist has a pin that the library cell, or the module it instantiates, does not have. The pin is not skipped, because it could carry a signal. The message names the module, the instance, the pin and the master. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0522,
+        summary: "a module instantiates itself",
+        explanation: "Following the instances of the netlist from the top reaches a module again. The Bit IR has no recursion, so the netlist is not imported. The message names the module. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0523,
+        summary: "a three-state output is read as a signal",
+        explanation: "The output of a three-state cell drives a net that a gate, a flop or a pin reads. The Bit IR holds a three-state output only as a port, so the netlist is not imported. The message names the module and the net. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0524,
+        summary: "a three-state port in a flattened module",
+        explanation: "A module that is flattened into its parent has an output port driven by a three-state cell. A three-state port cannot be inlined, so the netlist is not imported flat. The message names the module and the port. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0525,
+        summary: "a connected pin of a cell is neither an input nor an output",
+        explanation: "A cell kept as it is has an inout or internal pin with a net. The Bit IR has input and output pins of cells only, so the netlist is not imported. The message names the module, the instance, the cell and the pin. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0526,
+        summary: "a cell kept as it is has another master",
+        explanation: "The cell that the RTL instantiated by name is paired with the instance of the same name in the netlist, and the two are instances of different library cells. A cell kept as it is must stay what it was, whatever its pins are. The message names the module, the instance and both cells. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0527,
+        summary: "an instance has another module",
+        explanation: "An instance of the Bit IR is paired with the instance of the same name in the netlist, and the two instantiate different modules. The message names the module, the instance and both modules. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0528,
+        summary: "a module of the netlist has other ports than the Bit IR",
+        explanation: "The ports of a module of the netlist (name, bit and direction) are not the ports of the Bit IR module of the same name. The import reads instance pins by the port names of the module, so the lists must agree. The message names the module and the first port that differs. The pass that wrote the netlist fails. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0529,
+        summary: "the self-check of the netlist cannot decide an output",
+        explanation: "The solver used all the conflicts it may spend on an output of the netlist (`sat.inproc_conflicts` a call, then the rounds of doubled budgets within `check.escalation_conflicts` per module) and found neither equality nor a difference. A netlist that is not proved equal to its Bit IR is not committed, like an answer of the worker that the self-check cannot decide. The message names the module and the output. Raise `check.escalation_conflicts`. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0530,
+        summary: "a register has no partner in the check against the frozen Word IR",
+        explanation: "`synth.check` pairs the registers, latches and clock gates of the Bit IR lowered from the frozen Word IR with those of the netlist by name (`sc_bit::name_key`). A register has a name on one side and none on the other. The only registers a pass may remove are the ones that nothing reads (`synth.remove_unread`); such a register of the Word IR side is not paired and is not reported, because the check proves on the lowered Word IR that nothing reads it. `synth.remove_unread` must run before `synth.logic_opt`. Any other register without a partner is a bug in a pass. The message names the module, the register and the side that has it. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0531,
+        summary: "the check against the frozen Word IR cannot decide outputs",
+        explanation: "The solver used all the conflicts it may spend on some outputs (`sat.inproc_conflicts` a call, then the rounds of doubled budgets within `check.escalation_conflicts` per module) and found neither equality nor a difference, so the netlist is not shown equal to the frozen Word IR. An unchecked result is never a pass: the query fails. A warning `CHK0002` names each undecided output. The message gives their number. Raise `check.escalation_conflicts`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0532,
+        summary: "the design holds no frozen Word IR",
+        explanation: "`synth.check` compares the netlist with the frozen copy of the Word IR that `synth.elaborate` makes, and the design has none. Run `synth.elaborate` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0533,
+        summary: "the frozen Word IR has no module for the top of the netlist",
+        explanation: "`synth.check` compares the modules of the netlist with the modules of the frozen Word IR of the same name, starting at the top of the netlist. The frozen Word IR has no module with the name of that top, so nothing would be compared and the check would pass without checking. The message names the top. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0601,
+        summary: "register bits that nothing reads were removed",
+        explanation: "`synth.remove_unread` removed flops, latches and clock gates of a module that no output port bit, instance input, cell input or tri-state port node reads, directly or through other unread registers, together with the AND and XOR gates that fed only them. The message names the module and gives the number of register bits and of gates; the payload has the same counts. One note for each module that lost a register bit. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0602,
+        summary: "the design has no Bit IR to remove unread registers from",
+        explanation: "`synth.remove_unread` reads the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0603,
+        summary: "the nodes a pass removed cannot be removed from the input together",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) pairs the input and the result by node ID. The nodes that are live in the input and dead in the result must be removable together from a copy of the input, and a live row outside the set still reads one of them (or the set has a node that cannot be removed, such as an input or a cell output). The result would change what a remaining cut point reads. The message names the node. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0604,
+        summary: "a pass that removes nodes changed the number of nodes",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR pairs the input and the result by node ID, and the two have a different number of nodes, so they cannot be paired. A pass of this kind only marks nodes dead and never adds a row. The message gives both numbers. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0605,
+        summary: "a pass that removes nodes made a dead node live again",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR pairs the input and the result by node ID, and a node that is dead in the input is live in the result. A pass of this kind only kills nodes. The message names the node. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0606,
+        summary: "a pass that removes nodes changed more than which nodes are live",
+        explanation: "The self-check of a pass that removes nodes from the Bit IR (`synth.remove_unread`) kills the removed nodes in a copy of the input and compares the copy with the result row for row, and they differ: the pass changed something besides which nodes are live. The pass is a bug and the design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0701,
+        summary: "required times of different exception states collapsed at cut points",
+        explanation: "The timing provider gives one required time per cut point: the earliest over the timing tags that have one, so a false path does not count. At the cut points the message counts, tags with different exception states have different required times: an exception covers only some of the launches that reach them, and the cut point keeps the tighter required time, which is pessimistic for the other launches. One note per module. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0702,
+        summary: "the delay mode nldm_drc cannot run",
+        explanation: "The delay mode `nldm_drc` times the netlist after design-rule buffering of a scratch copy. This build has no design-rule buffering, so the mode cannot run. Use `nldm` or `gain`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0703,
+        summary: "a wire model gives a wire the provider cannot apply",
+        explanation: "The wire model of the timing provider gave a net a wire capacitance and resistance, and the provider times nets with their pin capacitances and `set_load` only. The message names the model and the net. Use the wire model `none`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0704,
+        summary: "the literal table does not match the timed netlist",
+        explanation: "The timing provider reads the table from literals to nets that the mapping wrote, and the table names a module or a net that the timed netlist lacks: the table belongs to another netlist. The message names the module or the net. Give the provider the table of the netlist it times. Severity: error.",
+    },
+];

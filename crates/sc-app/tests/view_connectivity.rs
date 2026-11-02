@@ -338,8 +338,11 @@ fn library() -> sc_db::LibSet {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: vec![],
             has_liberty: false,
             liberty_footprint: None,
+            estimated: false,
+            buses: vec![],
             pins: vec![MasterPin {
                 name: "a".into(),
                 direction: PinDirection::Input,
@@ -370,6 +373,11 @@ fn library() -> sc_db::LibSet {
             footprint: FootprintId::new(0),
         }],
         families: vec![],
+        route: sc_db::library::route::RouteRules {
+            vias: vec![],
+            via_rules: vec![],
+            layers: vec![],
+        },
         footprints: vec![Footprint {
             members: vec![LibCellId::new(0)],
         }],

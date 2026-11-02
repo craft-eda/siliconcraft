@@ -20,6 +20,9 @@ use crate::codes::{
 };
 use crate::def::{Version, constructs};
 
+#[path = "write_route.rs"]
+mod route;
+
 type R<T> = Result<T, Diagnostic>;
 
 fn fail<T>(code: Code, msg: impl Into<String>) -> R<T> {
@@ -116,6 +119,8 @@ enum Pos {
     TrackLayer,
     /// A layer of a blockage, where `RECT` and `POLYGON` start a shape.
     BlockLayer,
+    /// A layer or via in wiring, where the wiring keywords and orientations stand.
+    Wire,
 }
 
 impl Pos {
@@ -125,6 +130,28 @@ impl Pos {
             Pos::Comp => name == "PIN",
             Pos::TrackLayer => constructs::find("TRACKS", name).is_some(),
             Pos::BlockLayer => matches!(name, "RECT" | "POLYGON"),
+            Pos::Wire => matches!(
+                name,
+                "NEW"
+                    | "RECT"
+                    | "VIRTUAL"
+                    | "WIDTH"
+                    | "MASK"
+                    | "STYLE"
+                    | "TAPER"
+                    | "TAPERRULE"
+                    | "SHIELD"
+                    | "PROPERTY"
+                    | "DO"
+                    | "N"
+                    | "S"
+                    | "E"
+                    | "W"
+                    | "FN"
+                    | "FS"
+                    | "FE"
+                    | "FW"
+            ),
             Pos::Plain | Pos::Member => false,
         }
     }
@@ -249,8 +276,10 @@ struct Writer<'a> {
 /// cannot be written, `DEF0205` for a pin or port on a constant net, `DEF0206` for content
 /// DEF cannot express, `DEF0207` for a design without a top module or library set (an empty library set has 0
 /// database units per micron), `DEF0208`
-/// for two objects of one kind with one name, `DEF0209` for route segments or several I/O pins
-/// on a port and `DEF0210` for tables that disagree.
+/// for two objects of one kind with one name, `DEF0209` for several I/O pins on a port,
+/// `DEF0210` for tables that disagree, `DEF0217` for a regular wire whose width DEF 5.8
+/// cannot write, `DEF0218` for a route row with no form in the version and `DEF0219` for a
+/// path of zero length.
 pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
     if version == Version::V5_7 {
         return fail(
@@ -275,13 +304,6 @@ pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
     let Some(die) = d.die else {
         return fail(DEF0202, "the design has no die area");
     };
-    let segs = (0..d.segs.len()).filter(|&i| *d.segs.alive.get(i)).count();
-    if segs > 0 {
-        return fail(
-            DEF0209,
-            format!("the design has {segs} route segments, which the DEF writer does not write"),
-        );
-    }
     let mut w = Writer {
         d,
         libs,
@@ -305,14 +327,18 @@ pub fn write(d: &Design, version: Version) -> Result<Written, Diagnostic> {
         version.as_str(),
         rect_text(die),
     );
+    let rows = w.net_rows()?;
     let sections = [
         w.rows()?,
         w.tracks()?,
+        w.gcell_grid(),
+        Writer::section("VIAS", w.vias()?),
         Writer::section("REGIONS", w.regions()?),
         Writer::section("COMPONENTS", w.components(&cells)?),
         Writer::section("PINS", w.pins()?),
         Writer::section("BLOCKAGES", w.blockages()?),
-        Writer::section("NETS", w.nets()?),
+        Writer::section("SPECIALNETS", w.special_nets(&rows)?),
+        Writer::section("NETS", w.nets(&rows)?),
         Writer::section("GROUPS", w.groups()?),
     ];
     for s in sections.iter().filter(|s| !s.is_empty()) {
@@ -632,7 +658,7 @@ impl Writer<'_> {
         Ok(out)
     }
 
-    fn nets(&mut self) -> R<Vec<String>> {
+    fn nets(&mut self, rows: &route::NetRows) -> R<Vec<String>> {
         let d = self.d;
         let pins = d.net_pins();
         let mut ports: Vec<Vec<PortId>> = vec![Vec::new(); d.nets.len() as usize];
@@ -681,6 +707,7 @@ impl Writer<'_> {
                 )?;
                 let _ = write!(line, " ( PIN {pn} )");
             }
+            line.push_str(&self.regular_wiring(id, rows)?);
             line.push_str(" ;");
             out.push(line);
         }
@@ -832,7 +859,11 @@ mod tests {
     use sc_db::{BusKind, Db, PlaceStatus, RegionKind};
 
     use super::*;
-    use crate::codes::{DEF0008, DEF0013};
+    use crate::codes::{DEF0008, DEF0013, DEF0217, DEF0218};
+
+    fn pt(x: i32, y: i32) -> Point {
+        Point { x, y }
+    }
     use crate::def::load::tests::{HEAD, db_with_libs, opts, parse};
     use crate::def::{WRITTEN, load, read};
 
@@ -850,6 +881,14 @@ ROW rv core 5000 0 W DO 1 BY 3 STEP 0 1360 ;
 ROW r3 core 0 6000 E ;
 TRACKS X 100 DO 50 STEP 340 LAYER M1 ;
 TRACKS Y 170 DO 20 STEP 340 LAYER M1 M2 ;
+GCELLGRID X 0 DO 4 STEP 10000 ;
+GCELLGRID Y 0 DO 3 STEP 10000 ;
+VIAS 2 ;
+ - VFIX + RECT M1 ( -100 -100 ) ( 100 100 ) + RECT V12 ( -50 -50 ) ( 50 50 )
+   + RECT M2 ( -100 -100 ) ( 100 100 ) ;
+ - VGEN + VIARULE GEN12 + CUTSIZE 100 100 + LAYERS M1 V12 M2 + CUTSPACING 100 100
+   + ENCLOSURE 10 20 30 40 + ROWCOL 1 2 + ORIGIN 0 0 + OFFSET 0 0 0 0 + PATTERN 1_C ;
+END VIAS
 COMPONENTS 12 ;
  - u1 BUF + PLACED ( 1000 2720 ) FS ;
  - u2 INV + FIXED ( 3000 0 ) N ;
@@ -871,8 +910,18 @@ PINS 5 ;
  - c + NET n3 + DIRECTION INPUT ;
  - e + NET n4 + DIRECTION FEEDTHRU + LAYER M1 ( 0 0 ) ( 40 40 ) ;
 END PINS
+SPECIALNETS 1 ;
+ - n5 + ROUTED M1 200 + SHAPE STRIPE ( 0 100 ) ( 2000 100 ) VGEN NEW M2 200 ( 2000 100 50 ) ( 2000 900 )
+   + FIXED + SHAPE FOLLOWPIN + RECT M1 ( 0 0 ) ( 100 50 )
+   + COVER + VIA VIA12 FS ( 100 100 ) ( 200 200 )
+   + ROUTED M2 0 ( 3000 3000 ) VFIX DO 2 BY 2 STEP 500 500 ;
+END SPECIALNETS
 NETS 8 ;
- - n1 ( PIN a ) ( u1 A ) ( u2 A ) ;
+ - n1 ( PIN a ) ( u1 A ) ( u2 A )
+   + ROUTED M1 ( 100 100 ) ( 1000 100 0 ) ( 1000 500 ) VIA12 ( 1000 800 )
+     NEW M1 ( 50 50 ) RECT ( -10 -10 10 10 ) VIRTUAL ( 50 300 )
+   + FIXED M2 ( 0 0 ) ( 0 900 )
+   + COVER M1 ( 5 5 ) ( 5 15 ) ;
  - n2 ( u1 Y ) ( PIN y ) ;
  - d[0] ( PIN b[0] ) ( u3 A ) ;
  - d[1] ( u3 Y ) ;
@@ -1348,19 +1397,19 @@ END DESIGN
         });
         assert_eq!(code(&d, Version::V5_8), DEF0206);
         assert_eq!(code(&d, Version::V6_0), DEF0206);
-        // A route segment is not written.
+        // A wire narrower than its layer has no DEF 5.8 form.
         let d = edit(&|t| {
             let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
-            t.add_seg(
+            t.add_seg(sc_db::Seg::wire(
                 NetId::new(0),
                 m1,
                 Point { x: 0, y: 0 },
                 Point { x: 100, y: 0 },
                 10,
-            )
+            ))
             .unwrap();
         });
-        assert_eq!(code(&d, Version::V5_8), DEF0209);
+        assert_eq!(code(&d, Version::V5_8), DEF0217);
         // Rows: a step that is not along the row; a site the library lacks; no sites.
         let row = |name: &'static str, site: &'static str, n: u32, step: Point| {
             edit(&move |t| {
@@ -1402,11 +1451,148 @@ END DESIGN
         assert_eq!(code(&d, Version::V5_8), DEF0206);
     }
 
+    /// `RICH` with routing that only one version writes: `NOSHIELD` (5.8) or a wire that is
+    /// not as wide as its layer (6.0).
+    fn rich_for(v: Version) -> String {
+        let extra = if v == Version::V5_8 {
+            " + NOSHIELD M1 ( 0 0 ) ( 100 0 )"
+        } else {
+            " + ROUTED M1 ( 0 0 ) WIDTH 400 ( 100 0 )"
+        };
+        // DEF 6.0 keeps the pins exactly only when they are upright.
+        let base = if v == Version::V5_8 {
+            RICH.to_owned()
+        } else {
+            upright()
+        };
+        base.replacen(
+            " - d[1] ( u3 Y ) ;",
+            &format!(" - d[1] ( u3 Y ){extra} ;"),
+            1,
+        )
+    }
+
+    /// The routing round-trips in both versions: rows, order, extensions, kinds, statuses,
+    /// shapes, via definitions and the gcell grid.
+    #[test]
+    fn round_trip_routing() {
+        for v in [Version::V5_8, Version::V6_0] {
+            let db = build(&rich_for(v));
+            let d = design(&db);
+            assert_eq!(d.via_defs.len(), 2);
+            assert_eq!(d.gcell_grid.len(), 2);
+            // Special: 2 paths and a rectangle; regular: 3 + 1 + 1 paths, a rectangle, a
+            // virtual connection and the extra wire.
+            assert_eq!(d.segs.len(), 3 + 7 + 1, "{v:?}");
+            // Special: a VGEN, two VIA12 and a 2 by 2 array of VFIX; regular: one VIA12.
+            assert_eq!(d.vias.len(), 1 + 2 + 4 + 1);
+            let (text, db2) = round(&db, v);
+            assert_same(&db, &db2, &text);
+            // A second round gives the same text.
+            assert_eq!(written(&db2, v), text);
+        }
+    }
+
+    #[test]
+    fn route_rows_follow_the_file() {
+        use sc_db::{RouteKind, RouteShape, RouteStatus, SegForm, ViaRef};
+        let db = build(&rich_for(Version::V5_8));
+        let d = design(&db);
+        let n5 = net_named(&db, "n5");
+        let n1 = net_named(&db, "n1");
+        // Net n1 comes before n5, so its rows come first, in file order.
+        let rows: Vec<_> = (0..d.segs.len())
+            .map(|i| d.segs.row(sc_core::id::SegId::new(i)))
+            .collect();
+        assert_eq!(rows[0].net, n1);
+        assert_eq!(
+            (rows[0].a, rows[0].b, rows[0].ext_a, rows[0].ext_b),
+            (pt(200, 200), pt(2000, 200), None, Some(0))
+        );
+        assert_eq!((rows[1].ext_a, rows[1].ext_b), (Some(0), None));
+        // After VIA12 the path is on M2.
+        assert_eq!(
+            d.libs.as_ref().unwrap().layers()[rows[2].layer.index()].name,
+            "M2"
+        );
+        assert_eq!(rows[3].form, SegForm::Rect);
+        assert_eq!((rows[3].a, rows[3].b), (pt(80, 80), pt(120, 120)));
+        assert_eq!(rows[4].form, SegForm::Virtual);
+        assert_eq!(rows[5].status, RouteStatus::Fixed);
+        assert_eq!(rows[6].status, RouteStatus::Cover);
+        let special: Vec<_> = rows.iter().filter(|r| r.net == n5).collect();
+        assert!(special.iter().all(|r| r.kind == RouteKind::Special));
+        assert_eq!(special[0].shape, RouteShape::Stripe);
+        assert_eq!(special[0].width, 400);
+        // The extension of the point after the via starts the next wire.
+        assert_eq!(special[1].ext_a, Some(100));
+        assert_eq!(special[2].form, SegForm::Rect);
+        assert_eq!(special[2].shape, RouteShape::FollowPin);
+        assert_eq!(special[2].status, RouteStatus::Fixed);
+        let vias: Vec<_> = (0..d.vias.len())
+            .map(|i| d.vias.row(sc_core::id::ViaId::new(i)))
+            .collect();
+        assert_eq!(vias[0].net, n1);
+        assert_eq!(vias[0].via, ViaRef::Lib(0));
+        assert_eq!(vias[2].orient, Orient::FS);
+        assert_eq!(vias[2].status, RouteStatus::Cover);
+        let arr: Vec<_> = vias
+            .iter()
+            .filter(|v| v.via == ViaRef::Design(sc_core::id::ViaDefId::new(0)))
+            .map(|v| v.at)
+            .collect();
+        assert_eq!(
+            arr,
+            vec![
+                pt(6000, 6000),
+                pt(7000, 6000),
+                pt(6000, 7000),
+                pt(7000, 7000)
+            ]
+        );
+    }
+
+    #[test]
+    fn route_errors() {
+        let d = build(&rich_for(Version::V6_0));
+        // A wire wider than its layer needs DEF 6.0.
+        assert_eq!(error(&d, Version::V5_8).code(), DEF0217);
+        let d = build(&rich_for(Version::V5_8));
+        assert_eq!(error(&d, Version::V6_0).code(), DEF0218);
+        // A path of zero length, which the database holds, has no DEF form.
+        let mut db = build(RICH);
+        let mut t = db.begin();
+        let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
+        let n = NetId::new(0);
+        t.add_seg(sc_db::Seg::wire(n, m1, pt(5, 5), pt(5, 5), 140))
+            .unwrap();
+        let _ = t.commit("zero");
+        let e = error(&db, Version::V6_0);
+        assert_eq!(e.code(), crate::codes::DEF0219);
+        assert!(
+            e.message.contains("zero length at ( 5 5 )"),
+            "{}",
+            e.message
+        );
+        // A live row on a deleted net is a table that disagrees.
+        let mut db = build(RICH);
+        let mut t = db.begin();
+        let m1 = t.design().libs.as_ref().unwrap().layer("M1").unwrap();
+        t.add_seg(sc_db::Seg::wire(n, m1, pt(5, 5), pt(5, 9), 140))
+            .unwrap();
+        let _ = t.commit("seg");
+        let mut d = design(&db);
+        d.nets.alive.set(n.raw(), false);
+        let e = write(&d, Version::V6_0).unwrap_err();
+        assert_eq!(e.code(), DEF0210);
+        assert!(e.message.contains("which is not live"), "{}", e.message);
+    }
+
     #[test]
     fn writer_emits_written_rows() {
-        let db = build(RICH);
         let mut met: BTreeSet<(&str, &str)> = BTreeSet::new();
         for v in [Version::V5_8, Version::V6_0] {
+            let db = build(&rich_for(v));
             let text = written(&db, v);
             let (res, rows) = read::read_with(text.as_bytes(), "w.def");
             res.unwrap_or_else(|d| panic!("{d:#?}\n{text}"));

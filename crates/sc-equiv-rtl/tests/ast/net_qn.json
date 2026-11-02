@@ -1,0 +1,343 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "net_qn",
+"kind": "Instance",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "net_qn",
+"kind": "InstanceBody",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk_i",
+"kind": "Port",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 28,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 clk_i"
+},
+{
+"name": "clk_i",
+"kind": "Net",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 28,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "rst_ni",
+"kind": "Port",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 47,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 rst_ni"
+},
+{
+"name": "rst_ni",
+"kind": "Net",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 47,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "ld_i",
+"kind": "Port",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 67,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "12 ld_i"
+},
+{
+"name": "ld_i",
+"kind": "Net",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 67,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "d_i",
+"kind": "Port",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 85,
+"addr": 13,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "14 d_i"
+},
+{
+"name": "d_i",
+"kind": "Net",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 85,
+"addr": 14,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "q_o",
+"kind": "Port",
+"source_file": "net_qn.sv",
+"source_line": 4,
+"source_column": 29,
+"addr": 15,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "16 q_o"
+},
+{
+"name": "q_o",
+"kind": "Variable",
+"source_file": "net_qn.sv",
+"source_line": 4,
+"source_column": 29,
+"addr": 16,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "net_qn.sv",
+"source_line": 5,
+"source_column": 3,
+"addr": 17,
+"procedureKind": "AlwaysFF",
+"body": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 5,
+"source_line_end": 7,
+"source_column_start": 13,
+"source_column_end": 6,
+"kind": "Timed",
+"timing": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 15,
+"source_column_end": 28,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 23,
+"source_column_end": 28,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk_i"
+},
+"edge": "PosEdge"
+},
+"stmt": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 5,
+"source_column_end": 26,
+"kind": "Block",
+"blockKind": "Sequential",
+"body": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 5,
+"source_column_end": 26,
+"kind": "Conditional",
+"conditions": [
+{
+"expr": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 9,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 ld_i"
+}
+}
+],
+"check": "None",
+"ifTrue": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 15,
+"source_column_end": 26,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 15,
+"source_column_end": 25,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 15,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "16 q_o"
+},
+"right": {
+"source_file_start": "net_qn.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 22,
+"source_column_end": 25,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "14 d_i"
+},
+"isNonBlocking": true
+}
+}
+}
+}
+}
+}
+],
+"definition": "18 net_qn"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "net_qn",
+"kind": "Definition",
+"source_file": "net_qn.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 18,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

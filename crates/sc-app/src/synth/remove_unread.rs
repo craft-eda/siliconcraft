@@ -1,0 +1,165 @@
+//! `synth.remove_unread`: the registers that nothing reads, removed from the Bit IR.
+//!
+//! The command runs `sc_synth::RemoveUnread` through the pass runner on a copy of the Bit IR
+//! (verify, pass, verify, self-check) and opens its transaction only at the end, so a failure
+//! of any step leaves the design as it was.
+
+use std::sync::Arc;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_bit::{BIT, BitIr};
+use sc_kernel::Ctx;
+use sc_synth::codes::SYN0602;
+use sc_synth::{BitRefinement, BitSubject, RemoveUnread, run_pass};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::rtl::contract;
+use crate::registry::Registry;
+
+pub(super) fn add(reg: &mut Registry) {
+    reg.add(Box::new(RemoveUnreadCmd));
+}
+
+/// The parameters of `synth.remove_unread`: none. The knobs `synth` steer it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveUnreadParams {}
+
+/// The output of `synth.remove_unread`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnreadRemoval {
+    /// The number of modules that lost a register bit.
+    pub modules: u32,
+    /// The register bits removed: flops, latches and clock gates.
+    pub registers_removed: u32,
+    /// The AND and XOR gates removed, which fed only unread nodes, in every module (also in a
+    /// module that lost no register bit).
+    pub gates_removed: u32,
+    /// The register bits of the design before.
+    pub registers_before: u32,
+    /// The register bits of the design after.
+    pub registers_after: u32,
+}
+
+struct RemoveUnreadCmd;
+
+/// The live register bits of a Bit IR.
+fn registers(ir: &BitIr) -> u32 {
+    (0..ir.node_count())
+        .map(sc_bit::NodeId::new)
+        .filter(|&n| ir.is_alive(n) && ir.node_kind(n).is_seq())
+        .count()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
+impl Command<Ctx> for RemoveUnreadCmd {
+    type Params = RemoveUnreadParams;
+    type Output = UnreadRemoval;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "synth.remove_unread",
+            "Remove the registers that nothing reads from the Bit IR",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["synth"],
+            &[],
+        )
+        .with_description(
+            "Removes the flops, latches and clock gates of the Bit IR whose output nothing reads, and the AND and XOR gates that fed only them. A node is read when an output port bit, an instance input, a cell input or a tri-state port node reaches it through the operands, clocks, enables, data and controls of nodes that are themselves read. A register that only feeds itself, or only other unread registers, is unread too. The walk is one pass over the module and is linear in its size.\n\n\
+            The check is local to a module. An output port bit of a module counts as read, and so does every instance input, whatever the callee does with it, so a module keeps its interface and nothing is removed because of what its parents do. A clock gate is removed only when nothing reads its output, which includes the clocks of the registers that are kept.\n\n\
+            The pass runs through the pass runner. With `synth.self_check` on, which is the default, the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. A self-check that fails is `SYN0603` to `SYN0606`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.",
+        )
+        .with_examples(const { &[
+            Example::flow(
+                "Lower two registers and remove the one that nothing reads",
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "rtl"
+command = "rtl.read"
+params = { sources = ["crates/sc-app/help/data/unread_reg.sv"], compilation_unit = "single" }
+
+[[step]]
+path = "elaborate"
+command = "synth.elaborate"
+params = { top = ["unread_reg"] }
+
+[[step]]
+path = "lower"
+command = "synth.lower"
+
+[[step]]
+path = "sweep"
+command = "synth.remove_unread"
+"#,
+            ).with_worker(),
+        ]})
+        .with_see_also(&["synth.lower", "synth.logic_opt", "synth.check"])
+        .with_diagnostics(&[
+            "SYN0001", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
+            "SYN0605", "SYN0606",
+        ])
+        .with_undoable(true)
+        .with_cancellable(true)
+        .with_summary(&["synth.remove_unread.registers_removed", "synth.remove_unread.gates_removed"])
+        .with_facts(
+            contract("synth.remove_unread").requires,
+            contract("synth.remove_unread").provides,
+            contract("synth.remove_unread").invalidates,
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, _: RemoveUnreadParams) -> Result<UnreadRemoval, Diagnostic> {
+        ctx.env.job.check()?;
+        let snap = ctx.db.snapshot();
+        let design = &snap.design;
+        let Some(bit) = design.ext::<BitIr>(&BIT) else {
+            return Err(Diagnostic::new(
+                SYN0602,
+                "the design holds no Bit IR: run `synth.lower` first",
+            ));
+        };
+        let mut subject = BitSubject {
+            ir: bit.clone(),
+            regions: design.dp_regions.clone(),
+        };
+        let mut pass = RemoveUnread::default();
+        run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
+        let out = UnreadRemoval {
+            modules: u32::try_from(pass.removed.iter().filter(|r| r.registers > 0).count())
+                .unwrap_or(u32::MAX),
+            registers_removed: pass.registers(),
+            gates_removed: pass.removed.iter().map(|r| r.gates).sum(),
+            registers_before: registers(bit),
+            registers_after: registers(&subject.ir),
+        };
+        for (name, v) in [
+            ("registers_removed", out.registers_removed),
+            ("gates_removed", out.gates_removed),
+        ] {
+            ctx.env
+                .events
+                .metric(None, &format!("synth.remove_unread.{name}"), f64::from(v));
+        }
+        for d in pass.notes() {
+            ctx.env.emit(d);
+        }
+        if pass.removed.is_empty() {
+            return Ok(out);
+        }
+        let mut t = ctx.db.begin();
+        if let Err(e) = t.set_extension(Arc::new(subject.ir)) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("synth.remove_unread");
+        Ok(out)
+    }
+}

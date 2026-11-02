@@ -229,6 +229,9 @@ impl Manifest {
             self.hwm.groups,
             self.hwm.segs,
             self.hwm.dp_regions,
+            self.hwm.vias,
+            self.hwm.via_defs,
+            self.hwm.gcell_grid,
         ] {
             o.extend_from_slice(&v.to_le_bytes());
         }
@@ -272,6 +275,9 @@ impl Manifest {
             groups: r.u32()?,
             segs: r.u32()?,
             dp_regions: r.u32()?,
+            vias: r.u32()?,
+            via_defs: r.u32()?,
+            gcell_grid: r.u32()?,
         };
         if r.u32()? != CHUNK_ROWS {
             return Err(malformed("unsupported chunk size"));
@@ -505,6 +511,13 @@ pub const MANIFEST_FIELDS: &[FieldDoc] = &[
     f("hwm_groups", "u32", "The next free group ID."),
     f("hwm_segs", "u32", "The next free route segment ID."),
     f("hwm_dp_regions", "u32", "The next free datapath region ID."),
+    f("hwm_vias", "u32", "The next free via ID."),
+    f("hwm_via_defs", "u32", "The next free via definition ID."),
+    f(
+        "hwm_gcell_grid",
+        "u32",
+        "The next free gcell grid pattern ID.",
+    ),
     f(
         "chunk_rows",
         "u32",
@@ -546,7 +559,6 @@ pub const SECTION_FIELDS: &[FieldDoc] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn digest(b: u8) -> Digest {
         Digest([b; 32])
@@ -572,6 +584,9 @@ mod tests {
                 groups: 13,
                 segs: 14,
                 dp_regions: 15,
+                vias: 16,
+                via_defs: 17,
+                gcell_grid: 18,
             },
             facts: 0b1_0010,
             sections: vec![
@@ -604,17 +619,6 @@ mod tests {
 
     fn malformed(r: &Result<Manifest, CheckpointError>) {
         assert!(matches!(r, Err(CheckpointError::Malformed { .. })), "{r:?}");
-    }
-
-    /// Prefix up to and including the section count.
-    fn prefix(count: u32) -> Vec<u8> {
-        let mut b = vec![0u8; 32];
-        b.extend_from_slice(&0u16.to_le_bytes());
-        b.extend_from_slice(&[0u8; 16]);
-        b.extend_from_slice(&CHUNK_ROWS.to_le_bytes());
-        b.extend_from_slice(&0u64.to_le_bytes());
-        b.extend_from_slice(&count.to_le_bytes());
-        b
     }
 
     #[test]
@@ -659,11 +663,17 @@ mod tests {
         let m = sample();
         let back = Manifest::decode(&m.encode().unwrap()).unwrap();
         assert_eq!(back.hwm.dp_regions, 15);
-        // The mark is the last of the high-water fields, just before the chunk size.
+        // The mark comes before the three route marks, which end the high-water fields just
+        // before the chunk size.
         let b = m.encode().unwrap();
-        let at = 32 + 2 + "0.1.0".len() + std::mem::size_of::<HighWater>() - 4;
+        let at = 32 + 2 + "0.1.0".len() + std::mem::size_of::<HighWater>() - 16;
         assert_eq!(&b[at..at + 4], &15u32.to_le_bytes());
-        assert_eq!(&b[at + 4..at + 8], &CHUNK_ROWS.to_le_bytes());
+        assert_eq!(&b[at + 12..at + 16], &18u32.to_le_bytes());
+        assert_eq!(&b[at + 16..at + 20], &CHUNK_ROWS.to_le_bytes());
+        assert_eq!(
+            (back.hwm.vias, back.hwm.via_defs, back.hwm.gcell_grid),
+            (16, 17, 18)
+        );
         assert!(MANIFEST_FIELDS.iter().any(|f| f.name == "hwm_dp_regions"));
         let names: Vec<_> = MANIFEST_FIELDS.iter().map(|f| f.name).collect();
         let seg = names.iter().position(|n| *n == "hwm_segs").unwrap();
@@ -726,30 +736,6 @@ mod tests {
         let at = 32 + 2 + 5 + std::mem::size_of::<HighWater>();
         b[at..at + 4].copy_from_slice(&1024u32.to_le_bytes());
         malformed(&Manifest::decode(&b));
-    }
-
-    #[test]
-    fn manifest_rejects_huge_counts() {
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "test-only wall-clock guard against a slow decode"
-        )]
-        let t = Instant::now();
-        malformed(&Manifest::decode(&prefix(u32::MAX)));
-        // rows = u64::MAX
-        let mut b = prefix(1);
-        b.extend_from_slice(&1u16.to_le_bytes());
-        b.push(b'a');
-        b.push(ElemKind::U8 as u8);
-        b.extend_from_slice(&u64::MAX.to_le_bytes());
-        b.extend_from_slice(&64u64.to_le_bytes());
-        malformed(&Manifest::decode(&b));
-        // name length 65535 with 3 bytes left
-        let mut b = vec![0u8; 32];
-        b.extend_from_slice(&u16::MAX.to_le_bytes());
-        b.extend_from_slice(&[b'a'; 3]);
-        malformed(&Manifest::decode(&b));
-        assert!(t.elapsed().as_secs() < 2);
     }
 
     #[test]

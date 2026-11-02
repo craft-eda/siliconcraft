@@ -4,7 +4,7 @@ title: Timing graph
 
 ## Decision
 
-The timer builds one levelised pin graph from a `TimingSource`. The core never reads the database: it reads flat pins, nets and cells in the source's own ID order, so a source that is not a database (the test source, later the Bit IR and Word IR of M2, #117) feeds it the same way.
+The timer builds one levelised pin graph from a `TimingSource`. The core never reads the database: it reads flat pins, nets and cells in the source's own ID order, so a source that is not a database (the test source, a Bit IR or a Word IR) feeds it the same way.
 
 ### The source
 
@@ -23,7 +23,7 @@ The timer builds one levelised pin graph from a `TimingSource`. The core never r
 
 Flat names join the levels with `/` (`u1/g/A` is pin `A` of instance `g` in instance `u1`; a bus bit is `name[3]`). A source pin is the `PinId` of a leaf pin, or the number of pin rows plus the `PortId` of a port of the top module, so pins are in ascending order. The pins of module instances are not pins of the source. A net that a module boundary joins is found by the flat name of every member net and listed once, under its own name (that of the lowest-numbered member). A register for `all_registers` is a flop or a latch; clock gates are not.
 
-A pin whose name is not a signal pin of its cell is `TIM0106`. A net with two drivers that drive whatever else is on the net (cell outputs, input ports) is `TIM0104`. A bidirectional pin or port (`inout`) drives its net only when no such pin does, and then the one with the lowest ID drives and the others are sinks; otherwise every bidirectional pin is a sink. A model of tri-state buses is #198, and until it lands the timer does not see contention between bidirectional drivers. A design with library cell instances and no library set is `TIM0108`. A net with sinks and no driver is one folded `TIM0105` note: its sinks are unconstrained startpoints. A net tied to a constant has no such note.
+A pin whose name is not a signal pin of its cell is `TIM0106`. A net with two drivers that drive whatever else is on the net (cell outputs, input ports) is `TIM0104`. A bidirectional pin or port (`inout`) drives its net only when no such pin does, and then the one with the lowest ID drives and the others are sinks; otherwise every bidirectional pin is a sink. The timer has no model of tri-state buses and does not see contention between bidirectional drivers. A design with library cell instances and no library set is `TIM0108`. A net with sinks and no driver is one folded `TIM0105` note: its sinks are unconstrained startpoints. A net tied to a constant has no such note.
 
 `location` is the instance position plus the centre of the pin shapes, with the orientation applied (`sc_core::geom::oriented2`, shared with placement) and rounded down; a port of the top module uses its placed I/O pin.
 
@@ -138,9 +138,9 @@ The ledger and evidence must be revisited if prefix ownership, source numbering,
 | `Net` | driver to sink | yes |
 | not in the graph | recovery, removal, minimum pulse width and non-sequential arcs (`TIM0304`) | |
 
-Vertices are numbered by level, then by source pin ID, so a level is a contiguous range (`level_start`) and the numbering does not depend on the thread count. Fan-in and fan-out are stored as CSR, each in arc ID order. The `ArcTable` has `from`, `to`, `kind`, `disabled` and `cut`; the model of a cell or check arc is in `Graph::models`. The net table has the driver vertex, the sink vertices in ascending vertex order and whether the net is a constant.
+Vertices are numbered by level, then by source pin ID, so a level is a contiguous range (`level_start`) and the numbering does not depend on the thread count. Each range ends with `ceil(len * timing.level_spare)` spare slots (`Graph::free`), which hold no pin; a topology edit gives a new vertex a spare slot of its level (see [Incremental timing](/design/timing/incremental-timing/)). The level of each vertex is in `Graph::vlevel`; a vertex whose level is not that of its range (added without a spare slot, past the last range, or moved by an edit) is in the overflow list of its level (`Graph::overflow`), and a pass runs a level as its range and then its overflow list (`Graph::level_verts`). The order of a graph as built is `Graph::key`, the level then the source pin; `Graph::canonical` gives the live vertices in that order whatever the layout. Fan-in and fan-out are stored as CSR with the rows an edit replaced kept apart (`graph::Rows`), each in source order: the arcs of the cell of the vertex in `.sclib` order, then its net arcs by the source pin of the sink, which in a graph as built is arc ID order. The `ArcTable` has `from`, `to`, `kind`, `disabled` and `cut`; the model of a cell or check arc is in `Graph::models`. The net table has the driver vertex, the sink vertices in the order of `Graph::key` (ascending vertex order in a graph as built) and whether the net is a constant.
 
-**Constant nets.** A net tied to 0 or 1 (`SrcNet::constant`) or driven by the output of a tie cell (a library output whose function has no variable and that has no three-state condition, `PinRec::tie`) is a constant (`NetTable::tie`). Its net arcs are made disabled, so they do not count for levels and carry no arrival: the arc enable of scenario 0, the hook that case analysis (#127) will use too. Constants are not propagated through logic: a gate with a constant input and a timed input is timed through the timed one. A vertex that only constant nets reach (a sink of one, or a vertex whose fan-in arcs are all timed arcs from such vertices; clock pins and cut arcs never count) is tied (`constants::tied_vertices`), and an endpoint that is tied is not timed (`TIM0275`, see `timing-engine`). This is the minimal rule of spec section 4.
+**Constant nets.** A net tied to 0 or 1 (`SrcNet::constant`) or driven by the output of a tie cell (a library output whose function has no variable and that has no three-state condition, `PinRec::tie`) is a constant (`NetTable::tie`). Its net arcs are made disabled, so they do not count for levels and carry no arrival: the arc enable of scenario 0, the hook that case analysis would use too. Constants are not propagated through logic: a gate with a constant input and a timed input is timed through the timed one. A vertex that only constant nets reach (a sink of one, or a vertex whose fan-in arcs are all timed arcs from such vertices; clock pins and cut arcs never count) is tied (`constants::tied_vertices`), and an endpoint that is tied is not timed (`TIM0275`, see `timing-engine`). This is the minimal rule of spec section 4.
 
 ### Levels
 
@@ -152,13 +152,13 @@ Loops are the strongly connected components of the counting arcs with more than 
 
 ### Values
 
-`Values` holds the arrays of one scenario: arrival and required times `(slot * 2 + el) * 2 + rf`, slew `(vertex * 2 + el) * 2 + rf`, the tag offsets and slots. What an incremental update must compute again is kept apart, as ordered sets of vertices (see [Incremental timing](/design/timing/incremental-timing/)). A value that was not computed is NaN. The slew array has four values per vertex from the start; the tag slots, and the arrival and required arrays that follow them, are rebuilt by every full update and have one slot per tag that reaches a vertex (none for a vertex that no launch reaches, and for the pins of the clock network).
+`Values` holds the arrays of one scenario: arrival and required times `(slot * 2 + el) * 2 + rf`, slew `(vertex * 2 + el) * 2 + rf`, the first and the end slot of each vertex (`tag_lo`, `tag_hi`) and the tag of each slot. A full update lays out the slots level by level, in the order each level runs its vertices; an incremental update gives a vertex with no slots its run in the append area after them. What an incremental update must compute again is kept apart, as ordered sets of vertices (see [Incremental timing](/design/timing/incremental-timing/)). A value that was not computed is NaN. The slew array has four values per vertex from the start; the tag slots, and the arrival and required arrays that follow them, are rebuilt by every full update and have one slot per tag that reaches a vertex (none for a vertex that no launch reaches, and for the pins of the clock network).
 
 | Array | Element | Count per pin at one tag slot | Bytes |
 |---|---|---|---|
 | arrival, required | `f64` | 4 each | 64 |
 | slew | `f64` | 4 | 32 |
-| tag offset, tag slot | `u32` | 1 each | 8 |
+| tag first and end slot, tag slot | `u32` | 1 each | 12 |
 | arcs: from, to | `u32` | per arc | 8 |
 | arcs: kind | 8 bytes | per arc | 8 |
 | arcs: disabled, cut | `u8` | per arc | 2 |
@@ -166,7 +166,7 @@ Loops are the strongly connected components of the counting arcs with more than 
 | models | 24 bytes | per cell arc | 24 |
 | vertex source, source vertex | `u32` | 1 each | 8 |
 
-The bytes per pin with real arc counts are not measured yet; the budget is 320 bytes per pin at two tag slots.
+The budget is 320 bytes per pin. Measured with the counting allocator (page [Timing speed](/design/timing/timing-speed/)): 333 bytes per pin on `ibex-small` and 406 on a generated netlist of a million cells, the database excluded.
 
 ### Clock network
 
@@ -182,9 +182,9 @@ A tag is the launch clock, the edge of the clock at its source, the origin of th
 
 ### Propagation
 
-Both passes are block-oriented, a level at a time (the timer's own formulation). A level reads only lower levels (forward) or higher levels (backward), so its vertices are independent.
+Both passes are block-oriented, a level at a time: the blocks are processed in level order, where a block is in level `k` when the longest path back to a primary input has `k` blocks [@hit82]. The parallel split of a level and its barrier are the timer's own formulation. A level reads only lower levels (forward) or higher levels (backward), so its vertices are independent.
 
-**Forward.** `for_chunks_mut` over the vertices of a level, in chunks of `timing.grain`, gives each vertex a result record (its tags with their arrivals, its slew, the delays of its fan-in arcs). The barrier of the level then interns the new tags, scans the per-vertex slot counts into offsets (`exclusive_scan`) and writes the arrays in vertex order. A vertex reads its fan-in arcs in arc order:
+**Forward.** `for_chunks_mut` over the vertices of a level, in chunks of `timing.grain`, gives each vertex a result record (its tags with their arrivals, its slew, the delays of its fan-in arcs). The barrier of the level then interns the new tags, scans the per-vertex slot counts into offsets (`exclusive_scan`) and writes the arrays in the order the level runs its vertices. A vertex reads its fan-in arcs in arc order:
 
 - the clock-to-output arc of a register starts the paths of its output at the ideal arrival of the clock pin, for each clock that reaches the pin;
 - an input port starts a path for each input delay (`clock`, `-clock_fall`, early or late, rise or fall), with the incremental delay of its driving cell due to the load of the port added [@bc09, section 7.7.1, p. 213] (we read it as the delay of the arc of `set_driving_cell` at the load of the port's net minus its delay at load 0; the reading is ours, the book does not say how the incremental delay is computed; in estimate mode load 0 lies below the fit range and is clamped, see [Delay calculation](/design/library-and-delay/delay-calculation/)) and the slew of the driving cell or of `set_input_transition`;
@@ -249,7 +249,7 @@ No crate gives a levelised CSR with arrays of values (see "Timing engine crate")
 ## Revisit when
 
 - the speed task measures more than the budget per pin, or a level pass is not balanced (level sizes are in `level_start`);
-- tri-state buses get a model (#198; `TIM0104` and the rule for bidirectional pins then change);
-- case analysis (#127) disables more arcs: `disabled` is the hook (the constant nets already use it, at build time), and levels would have to be rebuilt when it changes;
+- tri-state buses get a model (`TIM0104` and the rule for bidirectional pins then change);
+- case analysis disables more arcs: `disabled` is the hook (the constant nets already use it, at build time), and levels would have to be rebuilt when it changes;
 - the shared-module error is lifted by flattening shared modules in the timer;
 - a held source states the precedence of exceptions, or a comparison with a reference timer disagrees on it; path segmentation makes internal pins startpoints and endpoints of a maximum delay; designs with many `-through` exceptions show many tag slots per pin, or real constraint sets need more states than `timing.exc_states` (then the default is measured).

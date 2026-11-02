@@ -20,7 +20,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     (
         "knobs",
         "knobs [PREFIX]",
-        "list the knobs and the values set in this shell",
+        "list the knobs and the values set in this session",
     ),
     (
         "set",
@@ -29,16 +29,16 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ),
     ("unset", "unset NAME", "drop a knob set with `set`"),
     ("log", "log", "list the lines run so far"),
-    ("undo", "undo", "take back the last line"),
+    ("undo", "undo", "take back the last step"),
     ("redo", "redo", "put back the line that `undo` took back"),
     (
         "save",
         "save FILE",
-        "write the lines as a flow file for `sc flow run`",
+        "write the steps as a flow file for `sc run`",
     ),
     ("explain", "explain CODE", "explain a diagnostic code"),
-    ("quit", "quit", "leave the shell"),
-    ("exit", "exit", "leave the shell"),
+    ("quit", "quit", "end the session"),
+    ("exit", "exit", "end the session"),
 ];
 
 /// What a line asks for.
@@ -79,7 +79,7 @@ fn err<T>(msg: impl Into<String>) -> Result<T, LineError> {
 }
 
 /// The options of `sc` that make no sense on a line: the shell owns the run.
-const GLOBAL: [&str; 4] = ["run_dir", "hermetic", "set", "sarif"];
+const GLOBAL: [&str; 5] = ["run_dir", "hermetic", "set", "sarif", "trace"];
 
 /// The first phase: an owned built-in action, or a selected ID and lexical arguments.
 #[derive(Debug, Clone, PartialEq)]

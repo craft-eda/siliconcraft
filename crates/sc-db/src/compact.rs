@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use sc_api::diag::ObjRef;
 use sc_core::id::{
-    BlockageId, BusId, GroupId, InstId, IoPinId, ModuleId, NetId, PinId, PortId, RegionId, RowId,
-    SegId, TrackId,
+    BlockageId, BusId, GcellGridId, GroupId, InstId, IoPinId, ModuleId, NetId, PinId, PortId,
+    RegionId, RowId, SegId, TrackId, ViaDefId, ViaId,
 };
 
 use crate::db::{Db, HighWater};
 use crate::design::Design;
 use crate::error::DbError;
+use crate::route_tables::ViaRef;
 use crate::tables::MasterRef;
 
 /// Where each row went. Indexed by old ID; `None` means the row was dropped.
@@ -42,6 +43,12 @@ pub struct Remap {
     pub groups: Vec<Option<GroupId>>,
     /// New ID of each old route segment.
     pub segs: Vec<Option<SegId>>,
+    /// New ID of each old via.
+    pub vias: Vec<Option<ViaId>>,
+    /// New ID of each old via definition.
+    pub via_defs: Vec<Option<ViaDefId>>,
+    /// New ID of each old gcell grid pattern.
+    pub gcell_grid: Vec<Option<GcellGridId>>,
 }
 
 /// Maps each live row to its rank among live rows.
@@ -104,6 +111,9 @@ impl Db {
             segs: new.segs.len(),
             // The datapath region table is kept whole, so the mark stays.
             dp_regions: self.hwm.dp_regions,
+            vias: new.vias.len(),
+            via_defs: new.via_defs.len(),
+            gcell_grid: new.gcell_grid.len(),
         };
         self.install_compacted(new);
         Ok(remap)
@@ -198,17 +208,44 @@ fn compact_physical(
         new.groups.push(*t.name.get(i), region);
     }
     for i in (0..old.segs.len()).filter(|&i| sm[i as usize].is_some()) {
-        let t = &old.segs;
-        let net = *t.net.get(i);
-        new.segs.push(
-            live(nm, net.raw(), NetId::new, ObjRef::Net(net))?,
-            *t.layer.get(i),
-            *t.a.get(i),
-            *t.b.get(i),
-            *t.width.get(i),
-        );
+        let mut s = old.segs.row(SegId::new(i));
+        s.net = live(nm, s.net.raw(), NetId::new, ObjRef::Net(s.net))?;
+        new.segs.push(&s);
     }
     Ok([km, em, sm])
+}
+
+/// Copies the live via definitions, vias and gcell grid patterns of `old` to `new`. `nm`
+/// holds the ranks of nets. Returns the ranks of vias, via definitions and grid patterns.
+fn compact_route(
+    old: &Design,
+    new: &mut Design,
+    nm: &[Option<u32>],
+) -> Result<[Vec<Option<u32>>; 3], DbError> {
+    let vm = ranks(old.vias.len(), |i| *old.vias.alive.get(i));
+    let dm = ranks(old.via_defs.len(), |i| *old.via_defs.alive.get(i));
+    let cm = ranks(old.gcell_grid.len(), |i| *old.gcell_grid.alive.get(i));
+    for i in (0..old.via_defs.len()).filter(|&i| dm[i as usize].is_some()) {
+        new.via_defs.push(&old.via_defs.row(ViaDefId::new(i)));
+    }
+    for i in (0..old.vias.len()).filter(|&i| vm[i as usize].is_some()) {
+        let mut v = old.vias.row(ViaId::new(i));
+        v.net = live(nm, v.net.raw(), NetId::new, ObjRef::Net(v.net))?;
+        if let ViaRef::Design(d) = v.via {
+            v.via = ViaRef::Design(live(&dm, d.raw(), ViaDefId::new, ObjRef::ViaDef(d))?);
+        }
+        new.vias.push(&v);
+    }
+    for i in (0..old.gcell_grid.len()).filter(|&i| cm[i as usize].is_some()) {
+        let t = &old.gcell_grid;
+        new.gcell_grid.push(
+            *t.axis.get(i),
+            *t.start.get(i),
+            *t.count.get(i),
+            *t.step.get(i),
+        );
+    }
+    Ok([vm, dm, cm])
 }
 
 #[allow(clippy::too_many_lines, reason = "one loop per table")]
@@ -314,6 +351,7 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
     }
     compact_floorplan(old, &mut new, [&rm, &tm, &xm], &om)?;
     let [km, em, sm] = compact_physical(old, &mut new, &gm, &nm)?;
+    let [vm, dm, cm] = compact_route(old, &mut new, &nm)?;
     new.top = old.top.map(module).transpose()?;
     new.rebuild_pin_links();
     let remap = Remap {
@@ -330,6 +368,9 @@ fn compacted(old: &Design) -> Result<(Design, Remap), DbError> {
         regions: em.iter().map(|r| r.map(RegionId::new)).collect(),
         groups: gm.iter().map(|r| r.map(GroupId::new)).collect(),
         segs: sm.iter().map(|r| r.map(SegId::new)).collect(),
+        vias: vm.iter().map(|r| r.map(ViaId::new)).collect(),
+        via_defs: dm.iter().map(|r| r.map(ViaDefId::new)).collect(),
+        gcell_grid: cm.iter().map(|r| r.map(GcellGridId::new)).collect(),
     };
     Ok((new, remap))
 }
@@ -630,10 +671,10 @@ mod tests {
         t.delete_group(g0).unwrap();
         t.delete_region(r0).unwrap();
         let s0 = t
-            .add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 8), 2)
+            .add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(0, 0), pt(0, 8), 2))
             .unwrap();
         let s1 = t
-            .add_seg(n1, LayerId::new(2), pt(3, 4), pt(9, 4), 5)
+            .add_seg(crate::Seg::wire(n1, LayerId::new(2), pt(3, 4), pt(9, 4), 5))
             .unwrap();
         t.delete_seg(s0).unwrap();
         t.delete_inst(ua).unwrap();

@@ -4,8 +4,8 @@ use std::borrow::Cow;
 
 use sc_core::geom::Point;
 use sc_core::id::{
-    BlockageId, BusId, DpRegionId, Epoch, GroupId, InstId, IoPinId, LibCellId, ModuleId, NetId,
-    PinId, PortId, RegionId, RowId, SegId, TrackId,
+    BlockageId, BusId, DpRegionId, Epoch, GcellGridId, GroupId, InstId, IoPinId, LibCellId,
+    ModuleId, NetId, PinId, PortId, RegionId, RowId, SegId, TrackId, ViaDefId, ViaId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -232,6 +232,12 @@ pub enum ObjRef {
     LibCell(LibCellId),
     /// A datapath region.
     DpRegion(DpRegionId),
+    /// A via instance of the routing.
+    Via(ViaId),
+    /// A via definition of the design.
+    ViaDef(ViaDefId),
+    /// A gcell grid pattern.
+    GcellGrid(GcellGridId),
 }
 
 impl std::fmt::Display for ObjRef {
@@ -252,6 +258,9 @@ impl std::fmt::Display for ObjRef {
             Self::Seg(id) => id.fmt(f),
             Self::LibCell(id) => id.fmt(f),
             Self::DpRegion(id) => id.fmt(f),
+            Self::Via(id) => id.fmt(f),
+            Self::ViaDef(id) => id.fmt(f),
+            Self::GcellGrid(id) => id.fmt(f),
         }
     }
 }

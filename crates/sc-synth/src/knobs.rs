@@ -1,0 +1,169 @@
+//! The knob sets of the synthesis commands.
+//!
+//! `SynthKnobs` is registered by `sc-app`, because the pass runner reads it. The other sets are
+//! registered by the command that first reads them.
+
+sc_api::knobs! {
+    /// Knobs shared by every synthesis pass.
+    pub struct SynthKnobs in "synth" {
+        /// Check the result of every synthesis pass against its input on random patterns, and
+        /// fail the pass when it breaks refinement. This is a check of our own work, not
+        /// sign-off. Turning it off gives the note `SYN0005`.
+        self_check: bool = true, any, proposed, experimental, semantic;
+        /// The number of random patterns of the self-check. The first two are all zeros and
+        /// all ones. More patterns find more faults and cost more work units.
+        self_check_patterns: i64 = 64, range(2, 1_000_000), proposed, experimental, semantic;
+        /// Library cells that synthesis must not choose, as name patterns on top of the
+        /// Liberty `dont_use` flag: `*` stands for any run of characters, `?` for one
+        /// character and `\` makes the next character plain. A pattern matches the whole cell
+        /// name; an empty pattern or one that ends in `\` is `SYN0303`. A cell that the RTL
+        /// instantiates by name stays and is noted (`SYN0302`). The default is the empty list:
+        /// only the Liberty flag keeps a cell out.
+        dont_use: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the datapath lowering.
+    pub struct DatapathKnobs in "datapath" {
+        /// The adder structure that lowering uses for every width.
+        default_adder: String = "brent_kung", one_of("brent_kung"), literature("Brent and Kung, IEEE Transactions on Computers, 1982"), experimental, semantic;
+        /// The multiplier structure that lowering uses for every width: an AND array of
+        /// partial products, reduced by a Dadda tree and added by a Brent-Kung adder.
+        default_multiplier: String = "and_array_dadda_brent_kung", one_of("and_array_dadda_brent_kung"), literature("Dadda, Alta Frequenza, 1965; Brent and Kung, IEEE Transactions on Computers, 1982"), experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the hierarchy handling.
+    pub struct HierKnobs in "hier" {
+        /// What happens to the module hierarchy: `keep` leaves every module as it is.
+        mode: String = "keep", one_of("keep"), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the timing provider of synthesis (`timing::TimingProvider`). Registered by the
+    /// first command that reads them.
+    pub struct ProviderKnobs in "synth.provider" {
+        /// The delay mode: `nldm` the timer on the NLDM tables, `gain` the fitted line at the
+        /// actual gain with an ideal buffer tree above `timing.gain_target`, `nldm_drc` the
+        /// tables after design-rule buffering. Proposed; the default is set by the rank
+        /// correlation of the modes against slack after sizing and after place and route.
+        delay: String = "nldm", one_of("nldm", "gain", "nldm_drc"), proposed, experimental, semantic;
+        /// The wire model: `none` times nets by their pin capacitances and `set_load`.
+        wire: String = "none", one_of("none"), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the technology mapper.
+    pub struct MapKnobs in "map" {
+        /// The most inputs of a cut.
+        cut_size: i64 = 6, range(2, 6), proposed, experimental, semantic;
+        /// The most cuts kept per node.
+        priority_cuts: i64 = 8, range(1, 64), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of the technology-independent optimisation.
+    pub struct LogicOptKnobs in "logic_opt" {
+        /// The number of optimisation recipes tried per job: 0 runs nothing, 1 runs recipe A of
+        /// the ABC worker.
+        recipes: i64 = 1, range(0, 1), proposed, experimental, semantic;
+        /// The smallest relative area gain that accepts a result.
+        accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
+        /// Cut the circuit into one job per region instead of one job per module.
+        region_cuts: bool = true, any, proposed, experimental, semantic;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::knob::{KnobClass, KnobDef, KnobType, KnobValue, Knobs, Provenance};
+
+    use super::*;
+
+    fn all() -> Vec<KnobDef> {
+        let mut v = SynthKnobs::defs();
+        v.extend(DatapathKnobs::defs());
+        v.extend(HierKnobs::defs());
+        v.extend(MapKnobs::defs());
+        v.extend(LogicOptKnobs::defs());
+        v
+    }
+
+    fn by(n: &str) -> KnobDef {
+        all().into_iter().find(|d| d.name == n).unwrap()
+    }
+
+    #[test]
+    fn every_default_passes_its_own_check_and_has_help() {
+        for d in all() {
+            assert_eq!(d.check(&d.default).unwrap(), d.default, "{}", d.name);
+            assert!(d.doc.len() > 20, "{} has no help text", d.name);
+        }
+    }
+
+    #[test]
+    fn names_defaults_and_ranges_follow_the_plan() {
+        assert_eq!(by("synth.self_check").default, KnobValue::Bool(true));
+        assert_eq!(by("synth.self_check_patterns").default, KnobValue::Int(64));
+        assert_eq!(
+            by("datapath.default_adder").ty,
+            KnobType::Choice {
+                values: vec!["brent_kung".into()]
+            }
+        );
+        assert_eq!(
+            by("datapath.default_multiplier").default,
+            KnobValue::Str("and_array_dadda_brent_kung".into())
+        );
+        assert_eq!(by("hier.mode").default, KnobValue::Str("keep".into()));
+        assert_eq!(by("map.cut_size").default, KnobValue::Int(6));
+        assert_eq!(by("map.cut_size").ty, KnobType::Int { min: 2, max: 6 });
+        assert_eq!(by("map.priority_cuts").default, KnobValue::Int(8));
+        assert_eq!(
+            by("map.priority_cuts").ty,
+            KnobType::Int { min: 1, max: 64 }
+        );
+        assert_eq!(by("logic_opt.recipes").default, KnobValue::Int(1));
+        assert_eq!(by("logic_opt.recipes").ty, KnobType::Int { min: 0, max: 1 });
+        assert_eq!(by("logic_opt.accept_gain").default, KnobValue::Float(0.001));
+        assert_eq!(by("logic_opt.region_cuts").default, KnobValue::Bool(true));
+    }
+
+    #[test]
+    fn provenance_and_class() {
+        assert!(matches!(
+            by("datapath.default_adder").provenance,
+            Provenance::Literature(_)
+        ));
+        assert!(matches!(
+            by("datapath.default_multiplier").provenance,
+            Provenance::Literature(c) if c.contains("Dadda")
+        ));
+        assert_eq!(by("map.cut_size").provenance, Provenance::Proposed);
+        for d in all() {
+            assert_eq!(d.class, KnobClass::Semantic, "{}", d.name);
+        }
+    }
+
+    #[test]
+    fn out_of_range_values_are_refused() {
+        assert!(by("map.cut_size").check(&KnobValue::Int(7)).is_err());
+        assert!(by("map.cut_size").check(&KnobValue::Int(1)).is_err());
+        assert!(by("logic_opt.recipes").check(&KnobValue::Int(2)).is_err());
+        assert!(
+            by("synth.self_check_patterns")
+                .check(&KnobValue::Int(1))
+                .is_err()
+        );
+        assert!(
+            by("hier.mode")
+                .check(&KnobValue::Str("flatten".into()))
+                .is_err()
+        );
+    }
+}

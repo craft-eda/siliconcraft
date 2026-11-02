@@ -219,3 +219,37 @@ fn any_int_spans_i64() {
     );
     assert_eq!(d.default, KnobValue::Int(-3));
 }
+
+sc_api::knobs! {
+    /// List knobs.
+    pub struct ListKnobs in "lst" {
+        /// Patterns.
+        patterns: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// A list with a choice constraint, which is unsupported.
+        bad: Vec<String> = Vec::<String>::new(), one_of("a"), proposed, experimental, semantic;
+    }
+}
+
+#[test]
+fn list_knob_is_a_list_of_strings() {
+    let defs = ListKnobs::defs();
+    assert_eq!(defs[0].ty, KnobType::List);
+    assert_eq!(defs[0].default, KnobValue::List(Vec::new()));
+    assert!(defs[0].check(&defs[0].default).is_ok());
+    // A constraint a list cannot have gives a type whose default fails, so the registry
+    // refuses it.
+    assert!(defs[1].check(&defs[1].default).is_err());
+    let mut v = KnobValues::new();
+    v.insert(
+        "lst.patterns".into(),
+        KnobValue::List(vec!["x*".into(), "y".into()]),
+    );
+    v.insert("lst.bad".into(), KnobValue::List(Vec::new()));
+    let k = ListKnobs::from_values(&v).unwrap();
+    assert_eq!(k.patterns, ["x*", "y"]);
+    v.insert("lst.patterns".into(), KnobValue::Str("x".into()));
+    assert_eq!(
+        ListKnobs::from_values(&v).unwrap_err().code(),
+        sc_api::diag::API0003
+    );
+}

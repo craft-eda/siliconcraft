@@ -149,6 +149,19 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 pub struct WriteVerilogParams {
     /// The Verilog file to write.
     pub out: String,
+    /// `stored` writes the modules the database has. `recorded` writes the logical hierarchy
+    /// that `design.flatten` recorded, built from the cells and nets the flat design has now.
+    pub hierarchy: WriteHierarchy,
+}
+
+/// Which hierarchy `io.write_verilog` writes.
+#[derive(Copy, Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteHierarchy {
+    /// The modules the database has.
+    Stored,
+    /// The hierarchy recorded by `design.flatten`, rebuilt from the flat design.
+    Recorded,
 }
 
 /// The output of `io.write_verilog`.
@@ -181,6 +194,7 @@ impl Command<Ctx> for WriteVerilogCmd {
         .with_description(
             "Writes the netlist of the design as structural Verilog. Reading the file again with the same libraries gives an equal netlist.\n\n\
             The result names the top module. Pass it as `top` to `io.read_verilog` to get the same top back.\n\n\
+            `hierarchy` has no default: `stored` writes the modules the database has. With `hierarchy = \"recorded\"`, a design that was flattened is written with its logical hierarchy: one module for each module of the recorded tree, the cells and nets of the flat design as they are now, and the modules of kept definitions. Instances of one module that were changed apart are written as separate modules named `<module>_<k>`.\n\n\
             It changes no design state. A name that cannot be written as a Verilog identifier, or a cell that is not in the library set, is an error.",
         )
         .with_examples(const { &[
@@ -199,25 +213,33 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
 [[step]]
 path = "write"
 command = "io.write_verilog"
-params = { out = "out/help/flat.v" }
+params = { out = "out/help/flat.v", hierarchy = "stored" }
 "#,
             ),
         ]})
         .with_see_also(&["io.read_verilog", "io.write_def"])
-        .with_diagnostics(&["VLG0201", "VLG0202", "VLG0204"])
+        .with_diagnostics(&[
+            "VLG0201", "VLG0202", "VLG0204", "DB0025", "DB0026", "DB0030", "DB0031",
+        ])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: WriteVerilogParams) -> Result<VerilogWritten, Diagnostic> {
         let snap = ctx.db.snapshot();
-        let (text, modules) = verilog::write_counted(&snap.design)?;
+        let recorded;
+        let design = match p.hierarchy {
+            WriteHierarchy::Recorded => {
+                recorded = sc_db::unflatten(&snap.design).map_err(Diagnostic::from)?;
+                &recorded
+            }
+            WriteHierarchy::Stored => &snap.design,
+        };
+        let (text, modules) = verilog::write_counted(design)?;
         std::fs::write(&p.out, &text)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {}: {e}", p.out)))?;
-        let top = snap.design.top.map_or_else(String::new, |m| {
-            ctx.db
-                .name(*snap.design.modules.name.get(m.raw()))
-                .to_owned()
+        let top = design.top.map_or_else(String::new, |m| {
+            sc_core::names::NameLookup::name(design, *design.modules.name.get(m.raw())).to_owned()
         });
         Ok(VerilogWritten {
             out: p.out,
@@ -397,7 +419,13 @@ mod tests {
         )
         .unwrap();
         let out = dir.path().join("out.v").display().to_string();
-        let w = run(&reg, "io.write_verilog", &mut a, json!({"out": out})).unwrap();
+        let w = run(
+            &reg,
+            "io.write_verilog",
+            &mut a,
+            json!({"out": out, "hierarchy": "stored"}),
+        )
+        .unwrap();
         assert_eq!(w["out"], json!(out));
         assert_eq!(w["modules"], 2);
         let dir2 = tempfile::tempdir().unwrap();
@@ -406,9 +434,21 @@ mod tests {
         assert!(a.db.snapshot().design.content_eq(&b.db.snapshot().design));
         // The text is the same bytes every time, and from either session.
         let again = dir.path().join("again.v").display().to_string();
-        run(&reg, "io.write_verilog", &mut a, json!({"out": again})).unwrap();
+        run(
+            &reg,
+            "io.write_verilog",
+            &mut a,
+            json!({"out": again, "hierarchy": "stored"}),
+        )
+        .unwrap();
         let out_b = dir2.path().join("out.v").display().to_string();
-        run(&reg, "io.write_verilog", &mut b, json!({"out": out_b})).unwrap();
+        run(
+            &reg,
+            "io.write_verilog",
+            &mut b,
+            json!({"out": out_b, "hierarchy": "stored"}),
+        )
+        .unwrap();
         let bytes = std::fs::read(&out).unwrap();
         assert_eq!(bytes, std::fs::read(&again).unwrap());
         assert_eq!(bytes, std::fs::read(&out_b).unwrap());
@@ -427,7 +467,13 @@ mod tests {
         )
         .unwrap();
         let out = dir.path().join("out.v").display().to_string();
-        let written = run(&reg, "io.write_verilog", &mut first, json!({"out": out})).unwrap();
+        let written = run(
+            &reg,
+            "io.write_verilog",
+            &mut first,
+            json!({"out": out, "hierarchy": "stored"}),
+        )
+        .unwrap();
         assert_eq!(written["top"], "stage");
         let read_back = |top: Option<&str>| {
             let dir2 = tempfile::tempdir().unwrap();
@@ -611,7 +657,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx();
         let out = dir.path().join("o.v").display().to_string();
-        let e = run(&reg, "io.write_verilog", &mut ctx, json!({"out": out})).unwrap_err();
+        let e = run(
+            &reg,
+            "io.write_verilog",
+            &mut ctx,
+            json!({"out": out, "hierarchy": "stored"}),
+        )
+        .unwrap_err();
         assert_eq!(e.code().as_str(), "VLG0201");
         assert!(!std::path::Path::new(&out).exists());
         let mut c = session(&reg, dir.path());
@@ -626,7 +678,7 @@ mod tests {
             &reg,
             "io.write_verilog",
             &mut c,
-            json!({"out": "/nonexistent/dir/o.v"}),
+            json!({"out": "/nonexistent/dir/o.v", "hierarchy": "stored"}),
         )
         .unwrap_err();
         assert_eq!(e.code().as_str(), "IO0002");

@@ -1,0 +1,1177 @@
+//! `Timer::evaluate`: the effect of a move on a local cone, without committing it.
+//!
+//! An optimiser asks what a [`Move`] would do to the setup slack of the endpoints before it
+//! changes the design. The answer comes from the cone of the move: the vertices whose inputs
+//! the move changes and, from them, the vertices whose arrivals or slews then change, as far
+//! as they change, cut at a limit. The timer brings itself up to date first. Then it patches
+//! what the move touches (the arc models and the pin records of a resized instance, the loads
+//! and the wire models of the nets on its pins) and computes the cone with the code of the
+//! forward pass (`prop::fwd::eval`), level by level, in the order of `Graph::key`. The values
+//! around the cone are its frozen boundary: the arrivals, slews and tags (exception states
+//! included) of the vertices outside it are read as they are. No required time is computed:
+//! the slack of an endpoint is its required time from its check rows
+//! (`checks::flop::required_at`) minus its arrival, which only the cone moves.
+//!
+//! Every value the cone writes is saved first, and every table the patch touches too; they
+//! are put back before `evaluate` returns, error or not, so the timer is bit for bit as it
+//! was.
+//!
+//! A [`Move::Resize`] to a cell of the same shape equals the committed resize bit for bit when
+//! the cone covers the whole effect (`Delta::truncated` is false): it is the same patch, the
+//! same code and the same early stop as the incremental update. What it leaves out even then:
+//! the time borrowing of latches is not iterated (the borrows of the update before are held,
+//! so the departures of the latches are frozen), and the required times of the vertices behind
+//! the cone are not computed, so an endpoint with fan-out (a latch data pin) reads the
+//! required times behind it as they are.
+//!
+//! A [`Move::Buffer`] changes the topology, and the graph is not changed. The buffer and the
+//! net behind it are a scratch overlay: the net keeps its driver and the sinks that stay with
+//! the load and the wire model of the net with the buffer input in place of the sinks that
+//! move (`prop::wire::hypothetical_net` for a Steiner tree through the pin locations and the
+//! point of the buffer), and the moved sinks take the arrival through the buffer: net arc to
+//! the buffer input, the buffer arc, and net arc from the buffer output (the functions of the
+//! forward pass, `prop::fwd::sink_hop` and `cell_hop`). The cone goes on from there. What it
+//! approximates against a committed buffer: the pin IDs that order the pins of the new nets
+//! in a Steiner tree (a tie between equal trees may differ), the levels of the vertices
+//! behind the buffer (the cone runs in the levels of the graph as it is, which is a valid
+//! order), and the fallbacks of the models of the new nets (not recorded). Without a wire
+//! model (`timing.wire = none`) it equals the committed buffer bit for bit, as a test pins.
+//!
+//! The statistic [`ConeStats`] compares the last evaluation of a move with the sync that
+//! commits it.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "d is a driver, m a moved sink, j the journal, n a net, w a wire input, as in the passes"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::{Orient, Point};
+use sc_core::id::{DpRegionId, InstId, LibCellId, NetId, PinId};
+use sc_db::MasterRef;
+use sc_db::library::{ArcKind as LibArcKind, Sense};
+use sc_kernel::Job;
+
+use crate::checks::flop::required_at;
+use crate::codes::{MOVE_NO_DATAPATH, MOVE_SHAPE, MOVE_TAGS, MOVE_UNUSABLE};
+use crate::delay::{ArcModel, ArcRec, PinThr};
+use crate::graph::{ArcKind, NONE, Values};
+use crate::incr::dirty::{plain, same_shape};
+use crate::path::{Acc, TNS_SCALE};
+use crate::prop::fwd::{cell_hop, eval, id_row, sink_hop, slots};
+use crate::prop::wire::{HypoPin, NetWire, WireIn, hypothetical_net, sink_caps};
+use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, VOut, exc, merge_into, out_edges};
+use crate::source::netlist::NetlistSource;
+use crate::source::{PinKind, SrcPin};
+use crate::timer::{Timer, invariant, net_load, sinks_load};
+use crate::types::{El, Rf, VertexId};
+use crate::wire::Fallback;
+use sc_steiner::Lut;
+
+/// A change to the design that an optimiser asks the timer to judge before it commits it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Move {
+    /// Instance `inst` takes library cell `to`, a cell that times like its own
+    /// ([`same_shape`]).
+    Resize {
+        /// The instance.
+        inst: InstId,
+        /// The new cell.
+        to: LibCellId,
+    },
+    /// A buffer of `cell` at `at` takes `sinks` off `net`: the net keeps its driver and the
+    /// other sinks and the input of the buffer, and the buffer drives a new net with `sinks`.
+    Buffer {
+        /// The net.
+        net: NetId,
+        /// The buffer cell: one input, one output, one positive unate combinational arc.
+        cell: LibCellId,
+        /// The sink pins that move behind the buffer.
+        sinks: Vec<PinId>,
+        /// Where the buffer is placed: the lower-left corner of its bounding box, as
+        /// `Txn::place` takes it, with orientation `N`.
+        at: Point,
+    },
+    /// Candidate `candidate` of a datapath region; the timer has no datapath source yet, so it
+    /// is `TIM0604`.
+    SwapCandidate {
+        /// The region.
+        region: DpRegionId,
+        /// The candidate.
+        candidate: u32,
+    },
+}
+
+/// What a move does to the setup slack of the endpoints it reaches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delta {
+    /// The endpoints whose setup slack changes, in the order of `Graph::key`, with the change
+    /// by edge at the endpoint (new minus old, `-0.0` written as `0.0`; the worst over the
+    /// tags of the endpoint, as `Timer::slack`).
+    pub endpoints: Vec<(VertexId, [f64; 2])>,
+    /// The change of the worst setup slack over the timed endpoints the cone reached: the
+    /// worst after minus the worst before. It is the change of the design's WNS when the
+    /// worst endpoint is among them. 0 when the cone reached none.
+    pub wns: f64,
+    /// The change of the total negative setup slack over the same endpoints (the sums in fixed
+    /// point at `TNS_SCALE`, as `Timer::wns_tns`). It is the change of the design's TNS when
+    /// the cone covers the whole effect.
+    pub tns: f64,
+    /// The cone does not show the whole effect: it was cut at the limit and the vertices
+    /// behind the cut are not computed, or it reached a latch output, which holds its
+    /// departure (the time borrowing is not iterated).
+    pub truncated: bool,
+}
+
+/// How often the cone of a move agreed with the commit of that move. The comparison covers
+/// the endpoints the cone reached only: an endpoint it did not reach is not checked, so a
+/// cone that is `truncated` can agree and still have missed a change. `truncated` counts
+/// those samples; read the agreement of the others and of these apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConeStats {
+    /// Moves that were evaluated and then committed, one commit each, and compared.
+    pub evaluated: u64,
+    /// Of those: the committed slack changes of the endpoints the cone reached differ from the
+    /// evaluated ones in some bit.
+    pub disagreed: u64,
+    /// Of those: the evaluation was `Delta::truncated`.
+    pub truncated: u64,
+}
+
+/// An endpoint a cone reached: where it is, its setup slack before the move, and the
+/// evaluated change of that slack as bits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Reach {
+    /// The source pin of a cell pin, or the index of a port: the IDs of the ports follow the
+    /// pin rows, so a buffer that adds two pin rows moves them.
+    pub(crate) pin: u32,
+    pub(crate) port: bool,
+    pub(crate) old: [f64; 2],
+    pub(crate) pred: [u64; 2],
+}
+
+/// The last evaluation of a move since the last sync.
+#[derive(Clone, Debug)]
+pub(crate) struct Evaluated {
+    pub(crate) reached: Vec<Reach>,
+    pub(crate) truncated: bool,
+}
+
+/// The comparison of the evaluation of one move with its commit, made when the update after
+/// the sync that saw the commit ends: the endpoints the cone reached.
+#[derive(Clone, Debug)]
+pub(crate) struct ConeCheck {
+    reached: Vec<Reach>,
+    truncated: bool,
+}
+
+/// The values a cone wrote and the tables it patched, as they were.
+#[derive(Default)]
+struct Journal {
+    verts: Vec<Saved>,
+    models: Vec<(usize, ArcModel)>,
+    info: Vec<(usize, VInfo)>,
+    loads: Vec<(usize, NetLoad)>,
+    wire: Vec<(usize, Option<NetWire>)>,
+    fallbacks: Option<Vec<(u32, Fallback)>>,
+    /// The masters the source reads, which a resize changes for the locations of the pins.
+    masters: Vec<(InstId, MasterRef)>,
+}
+
+/// The values of one vertex before the cone wrote them.
+struct Saved {
+    v: usize,
+    lo: usize,
+    arrival: Vec<f64>,
+    slew: [f64; 4],
+    arcs: Vec<(usize, ArcDelay)>,
+}
+
+/// The buffer of a [`Move::Buffer`] between the driver and the sinks that move.
+struct Hop {
+    driver: u32,
+    /// The moved sinks and the place of each among the sinks of the net behind the buffer.
+    moved: BTreeMap<u32, usize>,
+    rec: ArcRec,
+    in_thr: PinThr,
+    out_thr: PinThr,
+    /// The model of the net in front of the buffer, with the buffer input as its last sink.
+    front: Option<NetWire>,
+    buf_ix: usize,
+    /// The model of the net behind the buffer.
+    back: Option<NetWire>,
+    /// The load of the net behind the buffer.
+    back_load: NetLoad,
+}
+
+/// The vertices a resize seeds the cone with and the endpoints whose check it changes.
+type Touched = (BTreeSet<u32>, BTreeSet<u32>);
+
+/// What a cone found before it is put back.
+#[derive(Default)]
+struct Raw {
+    /// The setup slack by edge of each timed endpoint the cone reached, by endpoint index.
+    news: Vec<(u32, [f64; 2])>,
+    truncated: bool,
+}
+
+/// Puts the journal back when it is dropped, so a panic in a cone leaves the timer as it was.
+struct Restore<'a> {
+    t: &'a mut Timer,
+    j: Journal,
+}
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        let j = std::mem::take(&mut self.j);
+        self.t.restore(j);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test hook: panic when the cone starts the level of this index.
+    pub(crate) static PANIC_AT_LEVEL: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The change from `old` to `new` of a slack, `-0.0` written as `0.0`; 0 for an edge with no
+/// slack on either side.
+fn slack_delta(old: f64, new: f64) -> f64 {
+    if old.is_finite() || new.is_finite() {
+        (new - old) + 0.0
+    } else {
+        0.0
+    }
+}
+
+fn bits2(a: [f64; 2]) -> [u64; 2] {
+    a.map(f64::to_bits)
+}
+
+impl Timer {
+    /// The cone limit the knob `timing.cone_limit` sets, for callers of [`Timer::evaluate`].
+    #[must_use]
+    pub fn cone_limit(&self) -> u32 {
+        u32::try_from(self.knobs.cone_limit).unwrap_or(u32::MAX)
+    }
+
+    /// How the evaluated moves compared with their commits, on the endpoints each cone reached
+    /// (an endpoint it did not reach is not compared; `ConeStats::truncated` counts the
+    /// samples whose cone was cut or held a latch output). A comparison is made when the
+    /// update after the sync that saw one move committed (alone, in one sync) ends, so call
+    /// [`Timer::update`] first.
+    #[must_use]
+    pub fn cone_stats(&self) -> ConeStats {
+        self.cone_stats
+    }
+
+    /// The change of the setup slack of the endpoints that `mv` would make, from the cone of
+    /// the move cut at `cone_limit` vertices (in the order of level, then source pin). The
+    /// timer is brought up to date first; its values, tables and caches are as they were when
+    /// this returns, error or not. The move is kept (with its answer) until the next sync, for
+    /// [`Timer::cone_stats`].
+    ///
+    /// Charges `job` one unit per vertex of the cone, before the vertex is computed.
+    ///
+    /// # Errors
+    /// `TIM0604` for [`Move::SwapCandidate`]; `TIM0605` for a resize to a cell of another
+    /// shape; `TIM0606` for a move that names an instance, net, pin or cell it cannot use;
+    /// `TIM0607` when the move changes the tags of a vertex; `TIM0401` for a pin of a changed
+    /// net without a location under `timing.wire = steiner`; the errors of [`Timer::update`];
+    /// `KRN0002` or `KRN0003` from the job.
+    pub fn evaluate(&mut self, mv: &Move, cone_limit: u32, job: &Job) -> Result<Delta, Diagnostic> {
+        if let Move::SwapCandidate { region, candidate } = mv {
+            return Err(Diagnostic::new(
+                MOVE_NO_DATAPATH,
+                format!(
+                    "candidate {candidate} of datapath region {region}: the timer has no \
+                     datapath source to read it from"
+                ),
+            ));
+        }
+        self.update(job)?;
+        let run = {
+            let mut g = Restore {
+                t: self,
+                j: Journal::default(),
+            };
+            g.t.run_cone(mv, cone_limit, job, &mut g.j)
+            // Dropped here, error or not: the journal is put back.
+        };
+        let raw = run?;
+        // The state is the one before: the old slack of each endpoint the cone reached.
+        let mut rows: Vec<(VertexId, [f64; 2])> = Vec::new();
+        let mut reached: Vec<Reach> = Vec::new();
+        let (mut old_acc, mut new_acc) = (Acc::new(TNS_SCALE), Acc::new(TNS_SCALE));
+        for &(ei, new) in &raw.news {
+            let e = ei as usize;
+            let old = self.setup_slack(e, Some(&self.init[e]));
+            let delta = [slack_delta(old[0], new[0]), slack_delta(old[1], new[1])];
+            for (acc, s) in [(&mut old_acc, old), (&mut new_acc, new)] {
+                if s[0].is_finite() || s[1].is_finite() {
+                    acc.add(s[0].min(s[1]) + 0.0)?;
+                }
+            }
+            let v = self.endpoints[e].vertex;
+            let src = self.graph.vertex_src[v.0 as usize].0;
+            let base = self
+                .src
+                .as_netlist()
+                .map_or(u32::MAX, NetlistSource::pin_base);
+            reached.push(Reach {
+                pin: if src >= base { src - base } else { src },
+                port: src >= base,
+                old,
+                pred: bits2(delta),
+            });
+            if delta.iter().any(|d| d.to_bits() != 0) {
+                rows.push((v, delta));
+            }
+        }
+        rows.sort_by_key(|r| self.graph.key(r.0.0));
+        let wns = if old_acc.wns.is_finite() && new_acc.wns.is_finite() {
+            (new_acc.wns - old_acc.wns) + 0.0
+        } else {
+            0.0
+        };
+        let delta = Delta {
+            endpoints: rows,
+            wns,
+            tns: (new_acc.tns_ps() - old_acc.tns_ps()) + 0.0,
+            truncated: raw.truncated,
+        };
+        // A move the design already holds is not kept: nothing will commit it. A move
+        // evaluated again replaces its earlier answer.
+        let held = self
+            .src
+            .as_netlist()
+            .is_some_and(|nl| holds(mv, nl.design()));
+        if !held {
+            self.last_eval.insert(
+                mv.clone(),
+                Evaluated {
+                    reached,
+                    truncated: delta.truncated,
+                },
+            );
+        }
+        Ok(delta)
+    }
+
+    /// Patches what `mv` touches, computes the cone and reads the new slack of the endpoints it
+    /// reached. The journal has what to put back, whatever the outcome.
+    fn run_cone(
+        &mut self,
+        mv: &Move,
+        limit: u32,
+        job: &Job,
+        j: &mut Journal,
+    ) -> Result<Raw, Diagnostic> {
+        let (seeds, ends, hop) = match mv {
+            Move::Resize { inst, to } => match self.prepare_resize(*inst, *to, j)? {
+                Some((seeds, ends)) => (seeds, ends, None),
+                None => return Ok(Raw::default()),
+            },
+            Move::Buffer {
+                net,
+                cell,
+                sinks,
+                at,
+            } => {
+                let (seeds, hop) = self.prepare_buffer(*net, *cell, sinks, *at, j)?;
+                (seeds, BTreeSet::new(), Some(hop))
+            }
+            Move::SwapCandidate { .. } => return Err(invariant("a swap reached the cone")),
+        };
+        self.propagate(seeds, ends, hop.as_ref(), limit, job, j)
+    }
+
+    /// The resize of `inst` to `to`, as `apply` patches it into the timer: the cell of its
+    /// pins, the models of their arcs, and the load and wire model of the nets on them. The
+    /// seeds are its pins and the driver and sinks of those nets; the endpoints are those of
+    /// the instance. `None` when the instance has the cell already.
+    fn prepare_resize(
+        &mut self,
+        inst: InstId,
+        to: LibCellId,
+        j: &mut Journal,
+    ) -> Result<Option<Touched>, Diagnostic> {
+        let bad = |m: String| Diagnostic::new(MOVE_UNUSABLE, m);
+        let nl = self
+            .src
+            .as_netlist()
+            .ok_or_else(|| invariant("a cone of a timer whose source is not a netlist"))?;
+        let d = nl.design();
+        if inst.raw() >= d.insts.len() || !d.insts.is_alive(inst) {
+            return Err(bad(format!("{inst} is not an instance of the design")));
+        }
+        let name = || d.names.get(d.insts.name.get(inst.raw()).raw()).to_string();
+        let verts: Vec<u32> = d
+            .pins_of(inst)
+            .into_iter()
+            .filter_map(|p| self.graph.vertex(SrcPin(p.raw())))
+            .collect();
+        let Some(old) = verts.iter().find_map(|&v| self.info[v as usize].cell) else {
+            return Err(bad(format!(
+                "instance `{}` has no pin of a library cell in the timing graph",
+                name()
+            )));
+        };
+        let libs = d
+            .libs
+            .as_ref()
+            .ok_or_else(|| invariant("a design with a netlist source has no library set"))?;
+        if to.raw() as usize >= self.lib.cells.len() {
+            return Err(bad(format!("{to} is not a library cell")));
+        }
+        if !same_shape(libs, &self.lib, old, to) {
+            return Err(Diagnostic::new(
+                MOVE_SHAPE,
+                format!(
+                    "instance `{}` of `{}` cannot become `{}`: the cells have other pins or \
+                     arcs",
+                    name(),
+                    libs.master(old).name,
+                    libs.master(to).name
+                ),
+            ));
+        }
+        if old == to {
+            return Ok(None);
+        }
+        let (o, n) = (
+            self.lib.cells[old.raw() as usize].arcs.start,
+            self.lib.cells[to.raw() as usize].arcs.start,
+        );
+        let mut ends: BTreeSet<u32> = BTreeSet::new();
+        let mut nets: BTreeSet<u32> = BTreeSet::new();
+        for &v in &verts {
+            let vi = v as usize;
+            j.info.push((vi, self.info[vi]));
+            self.info[vi].cell = Some(to);
+            for &a in self.graph.fanin.row(vi) {
+                if let ArcKind::Cell(m) | ArcKind::Check(m) = self.graph.arcs.kind[a.0 as usize]
+                    && let ArcModel::Lib(x) = self.graph.models[m as usize]
+                {
+                    j.models.push((m as usize, self.graph.models[m as usize]));
+                    self.graph.models[m as usize] = ArcModel::Lib(x - o + n);
+                }
+            }
+            if self.ep_of[vi] != NONE {
+                ends.insert(self.ep_of[vi]);
+            }
+            self.nets_of(v, &mut nets);
+        }
+        let mut seeds: BTreeSet<u32> = verts.iter().copied().collect();
+        let list: Vec<u32> = nets.into_iter().collect();
+        for &net in &list {
+            let ni = net as usize;
+            j.loads.push((ni, self.loads[ni]));
+            self.loads[ni] = net_load(&self.graph, &self.lib, &self.res, &self.info, ni);
+            let driver = self.graph.nets.driver[ni];
+            // A net of the ideal clock network has no wire model, and its pins have the ideal
+            // arrival whatever the net.
+            if driver != NONE && self.clk.is_ideal(VertexId(driver)) {
+                continue;
+            }
+            if driver != NONE {
+                seeds.insert(driver);
+            }
+            seeds.extend(self.graph.nets.sinks.row(ni).iter().copied());
+        }
+        // The pins of the new cell are elsewhere in the cell, and the wire model reads where.
+        if let Some(nl) = self.src.as_netlist_mut() {
+            let old = nl.swap_master(inst, MasterRef::LibCell(to));
+            j.masters.push((inst, old));
+        }
+        if let Some(m) = &self.wire {
+            j.fallbacks = Some(m.fallbacks.clone());
+            for &net in &list {
+                j.wire.push((net as usize, m.nets[net as usize].clone()));
+            }
+        }
+        self.rebuild_wire(&list)?;
+        Ok(Some((seeds, ends)))
+    }
+
+    /// The buffer overlay of a [`Move::Buffer`]: the load and wire model of the net with the
+    /// buffer input in place of the sinks that move, and the [`Hop`] that computes the moved
+    /// sinks. The seeds are the driver, the sinks that stay and the sinks that move.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the checks of the move, then the overlay"
+    )]
+    fn prepare_buffer(
+        &mut self,
+        net: NetId,
+        cell: LibCellId,
+        sinks: &[PinId],
+        at: Point,
+        j: &mut Journal,
+    ) -> Result<(BTreeSet<u32>, Hop), Diagnostic> {
+        let bad = |m: String| Diagnostic::new(MOVE_UNUSABLE, m);
+        let nl = self
+            .src
+            .as_netlist()
+            .ok_or_else(|| invariant("a cone of a timer whose source is not a netlist"))?;
+        let names = self.src.names();
+        let g = &self.graph;
+        let n = nl
+            .flat_net_of(net)
+            .ok_or_else(|| bad(format!("{net} is not a net of the timing graph")))?;
+        let ni = n as usize;
+        let net_name = names.net(g.nets.name_id[ni]);
+        let driver = g.nets.driver[ni];
+        if driver == NONE {
+            return Err(bad(format!("net `{net_name}` has no driver")));
+        }
+        if self.clk.is_ideal(VertexId(driver)) {
+            return Err(bad(format!("net `{net_name}` is on the clock network")));
+        }
+        if g.nets.tie[ni] {
+            return Err(bad(format!("net `{net_name}` is a constant")));
+        }
+        // The cell: one input, one output and one positive unate combinational arc.
+        let libs = nl
+            .design()
+            .libs
+            .as_ref()
+            .ok_or_else(|| invariant("a design with a netlist source has no library set"))?;
+        if cell.raw() as usize >= self.lib.cells.len() {
+            return Err(bad(format!("{cell} is not a library cell")));
+        }
+        let cell_name = &libs.master(cell).name;
+        let arcs = self.lib.arcs_of(cell);
+        let is_buffer = plain(libs, &self.lib, cell)
+            && arcs.len() == 1
+            && arcs[0].kind == LibArcKind::Combinational
+            && arcs[0].sense == Sense::Positive;
+        if !is_buffer {
+            return Err(bad(format!(
+                "cell `{cell_name}` is not a buffer: it needs one input, one output and one \
+                 positive unate combinational arc"
+            )));
+        }
+        let rec = arcs[0].clone();
+        let pins = self.lib.pins_of(cell);
+        let (in_thr, out_thr) = (
+            pins[usize::from(rec.from_pin)].thresholds,
+            pins[usize::from(rec.to_pin)].thresholds,
+        );
+        let in_cap = [Rf::Rise, Rf::Fall].map(|rf| self.lib.pin_cap_ff(cell, rec.from_pin, rf));
+        // The sinks.
+        let row = g.nets.sinks.row(ni);
+        let mut moved_set: BTreeSet<u32> = BTreeSet::new();
+        for &p in sinks {
+            let pin_name = if p.raw() < nl.pin_base() {
+                names.pin(SrcPin(p.raw()))
+            } else {
+                format!("{p}")
+            };
+            let v = g.vertex(SrcPin(p.raw())).filter(|v| row.contains(v));
+            let Some(v) = v else {
+                return Err(bad(format!(
+                    "pin `{pin_name}` is not a sink of net `{net_name}`"
+                )));
+            };
+            if self.info[v as usize].kind == PinKind::InOutPort {
+                return Err(bad(format!(
+                    "pin `{pin_name}` is bidirectional and cannot move behind a buffer"
+                )));
+            }
+            moved_set.insert(v);
+        }
+        if moved_set.is_empty() {
+            return Err(bad(format!(
+                "no sink of net `{net_name}` moves behind the buffer"
+            )));
+        }
+        let retained: Vec<u32> = row
+            .iter()
+            .copied()
+            .filter(|v| !moved_set.contains(v))
+            .collect();
+        let moved: Vec<u32> = row
+            .iter()
+            .copied()
+            .filter(|v| moved_set.contains(v))
+            .collect();
+        // Where the buffer input sits among the sinks in front of it: the order of the graph
+        // that has the buffer, by level and then source pin. Its pin row is the next one, so it
+        // follows every cell pin and precedes the ports.
+        let buf_key = (g.vlevel[driver as usize] + 1, SrcPin(nl.pin_base()));
+        let buf_ix = retained.partition_point(|&v| g.key(v) < buf_key);
+        // The load of the net in front of the buffer and of the net behind it.
+        let front_load = sinks_load(
+            &self.lib,
+            &self.res,
+            &self.info,
+            retained.iter().copied(),
+            Some(in_cap),
+        );
+        let back_load = sinks_load(
+            &self.lib,
+            &self.res,
+            &self.info,
+            moved.iter().copied(),
+            None,
+        );
+        // The models of the two nets, through the pin locations and the point of the buffer.
+        let (mut front, mut back) = (None, None);
+        if self.wire.is_some() {
+            let ctx = self
+                .wire_ctx
+                .ok_or_else(|| invariant("a wire model without its context"))?;
+            let lut = Lut::load()?;
+            let w = WireIn {
+                graph: &self.graph,
+                lib: &self.lib,
+                clk: &self.clk,
+                info: &self.info,
+                res: &self.res,
+                src: &*self.src,
+                names,
+                unit: &ctx.unit,
+                dbu_per_um: ctx.dbu_per_um,
+                knobs: ctx.knobs,
+                lut,
+            };
+            let pin = |v: u32, cap: [f64; 2]| {
+                let s = self.graph.vertex_src[v as usize];
+                HypoPin {
+                    at: self.src.location(s),
+                    id: s.0,
+                    name: names.pin(s),
+                    cap,
+                }
+            };
+            // The pins of the buffer where a placed instance has them, with the IDs the next
+            // two pin rows would have.
+            let master = libs.master(cell);
+            let buf = |pin: u16, id: u32, what: &str| HypoPin {
+                at: NetlistSource::point_in(master, usize::from(pin), at, Orient::N),
+                id,
+                name: format!("the {what} of the buffer"),
+                cap: [0.0; 2],
+            };
+            let mut s_front: Vec<HypoPin> =
+                retained.iter().map(|&v| pin(v, sink_caps(&w, v))).collect();
+            s_front.insert(
+                buf_ix,
+                HypoPin {
+                    cap: in_cap,
+                    ..buf(rec.from_pin, nl.pin_base(), "input")
+                },
+            );
+            let s_back: Vec<HypoPin> = moved.iter().map(|&v| pin(v, sink_caps(&w, v))).collect();
+            front = Some(hypothetical_net(&w, &net_name, &pin(driver, [0.0; 2]), &s_front)?.0);
+            back = Some(
+                hypothetical_net(
+                    &w,
+                    &format!("{net_name} behind the buffer"),
+                    &buf(rec.to_pin, nl.pin_base() + 1, "output"),
+                    &s_back,
+                )?
+                .0,
+            );
+        }
+        // Install the net in front of the buffer: its sinks keep their place in the sink
+        // order, the moved ones have no delay (they are not computed from this model).
+        j.loads.push((ni, self.loads[ni]));
+        self.loads[ni] = front_load;
+        if let (Some(model), Some(f)) = (self.wire.as_mut(), front.as_ref()) {
+            let mut elmore = [vec![f64::NAN; row.len()], vec![f64::NAN; row.len()]];
+            let mut k = 0;
+            for (i, v) in row.iter().enumerate() {
+                if !moved_set.contains(v) {
+                    // The buffer input sits at `buf_ix` among the sinks in front of it.
+                    let at = k + usize::from(k >= buf_ix);
+                    for rf in Rf::ALL {
+                        elmore[rf.idx()][i] = f.elmore[rf.idx()][at];
+                    }
+                    k += 1;
+                }
+            }
+            j.wire.push((ni, model.nets[ni].clone()));
+            model.nets[ni] = Some(NetWire { pi: f.pi, elmore });
+        }
+        let mut seeds: BTreeSet<u32> = BTreeSet::new();
+        seeds.insert(driver);
+        seeds.extend(row.iter().copied());
+        let hop = Hop {
+            driver,
+            moved: moved.iter().enumerate().map(|(i, &v)| (v, i)).collect(),
+            rec,
+            in_thr,
+            out_thr,
+            front,
+            buf_ix,
+            back,
+            back_load,
+        };
+        Ok((seeds, hop))
+    }
+
+    /// Computes the frontier from `seeds` level by level, like the forward propagation, until
+    /// it is empty or `limit` vertices were computed, then reads the setup slack of the
+    /// timed endpoints it reached (and of `ends`, whose check the move changed).
+    #[allow(clippy::too_many_lines, reason = "the level loop, then the endpoints")]
+    fn propagate(
+        &mut self,
+        seeds: BTreeSet<u32>,
+        mut ends: BTreeSet<u32>,
+        hop: Option<&Hop>,
+        limit: u32,
+        job: &Job,
+        j: &mut Journal,
+    ) -> Result<Raw, Diagnostic> {
+        let mut frontier: BTreeSet<((u32, SrcPin), u32)> = seeds
+            .into_iter()
+            .filter(|&v| self.graph.is_live(v))
+            .map(|v| (self.graph.key(v), v))
+            .collect();
+        let limit = limit as usize;
+        let mut done = 0_usize;
+        let mut truncated = false;
+        let mut held = false;
+        #[cfg(test)]
+        let mut levels = 0_usize;
+        while let Some(&((level, _), _)) = frontier.first() {
+            #[cfg(test)]
+            {
+                assert!(
+                    PANIC_AT_LEVEL.with(std::cell::Cell::get) != Some(levels),
+                    "a forced panic in a cone"
+                );
+                levels += 1;
+            }
+            let room = limit - done;
+            if room == 0 {
+                truncated = true;
+                break;
+            }
+            let mut batch: Vec<u32> = frontier
+                .iter()
+                .take_while(|e| e.0.0 == level)
+                .map(|e| e.1)
+                .collect();
+            if batch.len() > room {
+                batch.truncate(room);
+                truncated = true;
+            }
+            job.charge(batch.len() as u64)?;
+            for &v in &batch {
+                frontier.remove(&(self.graph.key(v), v));
+            }
+            done += batch.len();
+            let (moved, plain): (Vec<u32>, Vec<u32>) = batch
+                .iter()
+                .partition(|v| hop.is_some_and(|h| h.moved.contains_key(v)));
+            let mut outs: BTreeMap<u32, VOut> = BTreeMap::new();
+            {
+                let env = self.env();
+                let done_outs = eval(&env, &self.vals, &self.tags, &plain, self.grain);
+                outs.extend(plain.iter().copied().zip(done_outs));
+            }
+            if let Some(h) = hop {
+                for &m in &moved {
+                    outs.insert(m, self.buffer_out(h, m));
+                }
+            }
+            for (&v, o) in &outs {
+                if self.cone_place(v, o, j)? {
+                    let all: Vec<u32> = self
+                        .graph
+                        .fanout
+                        .row(v as usize)
+                        .iter()
+                        .map(|a| a.0 as usize)
+                        .filter(|&ai| {
+                            !self.graph.arcs.disabled[ai]
+                                && !matches!(self.graph.arcs.kind[ai], ArcKind::Check(_))
+                        })
+                        .map(|ai| self.graph.arcs.to[ai])
+                        .filter(|&t| self.graph.is_live(t))
+                        .collect();
+                    // A target not above the vertex is behind a cut arc (a latch output):
+                    // its departure is held, and the cone does not show the whole effect.
+                    let (targets, behind): (Vec<u32>, Vec<u32>) = all.into_iter().partition(|&t| {
+                        self.graph.vlevel[t as usize] > self.graph.vlevel[v as usize]
+                    });
+                    held |= !behind.is_empty();
+                    for t in targets {
+                        frontier.insert((self.graph.key(t), t));
+                    }
+                    if self.ep_of[v as usize] != NONE {
+                        ends.insert(self.ep_of[v as usize]);
+                    }
+                }
+            }
+            if truncated {
+                break;
+            }
+        }
+        // The slack of the endpoints the cone reached, from their check rows as they would
+        // be.
+        let mut news = Vec::new();
+        for ei in ends {
+            let e = ei as usize;
+            if !self.constrained[e] {
+                continue;
+            }
+            let mut row = {
+                let ce = self.check_env_of(&self.tags, &self.vals);
+                required_at(&ce, &self.endpoints[e])
+            };
+            if self.untimed.binary_search(&ei).is_ok() {
+                row.clear();
+            }
+            news.push((ei, self.setup_slack(e, Some(&row))));
+        }
+        Ok(Raw {
+            news,
+            truncated: truncated || held,
+        })
+    }
+
+    /// The arrivals, slew and arc delays of vertex `v` that the cone computed, written in
+    /// place after the old ones are saved. `true` when an arrival or slew changed bit for bit.
+    fn cone_place(&mut self, v: u32, o: &VOut, j: &mut Journal) -> Result<bool, Diagnostic> {
+        let vi = v as usize;
+        let row = id_row(&self.tags, o);
+        let slot_range = self.vals.slots(vi);
+        let same = row.as_ref().is_some_and(|row| {
+            row.len() == slot_range.len()
+                && row
+                    .iter()
+                    .zip(slot_range.clone())
+                    .all(|(r, s)| r.0 == self.vals.tag_slots[s])
+        });
+        let Some(row) = row.filter(|_| same) else {
+            return Err(Diagnostic::new(
+                MOVE_TAGS,
+                format!(
+                    "the move gives vertex `{}` other tags than it has",
+                    self.name(VertexId(v))
+                ),
+            ));
+        };
+        let lo = self.vals.tag_lo[vi] as usize;
+        j.verts.push(Saved {
+            v: vi,
+            lo,
+            arrival: self.vals.arrival[lo * 4..(lo + row.len()) * 4].to_vec(),
+            slew: std::array::from_fn(|k| self.vals.slew[vi * 4 + k]),
+            arcs: o
+                .arcs
+                .iter()
+                .map(|&(a, _)| (a as usize, self.arc_delay[a as usize]))
+                .collect(),
+        });
+        let mut changed = false;
+        for (k, (_, arr)) in row.iter().enumerate() {
+            for el in El::ALL {
+                for rf in Rf::ALL {
+                    let ix = Values::time_ix(lo + k, el, rf);
+                    let x = arr[el.idx()][rf.idx()];
+                    changed |= self.vals.arrival[ix].to_bits() != x.to_bits();
+                    self.vals.arrival[ix] = x;
+                }
+            }
+        }
+        for el in El::ALL {
+            for rf in Rf::ALL {
+                let ix = Values::slew_ix(vi, el, rf);
+                let x = o.slew[el.idx()][rf.idx()];
+                changed |= self.vals.slew[ix].to_bits() != x.to_bits();
+                self.vals.slew[ix] = x;
+            }
+        }
+        for &(a, d) in &o.arcs {
+            self.arc_delay[a as usize] = d;
+        }
+        Ok(changed)
+    }
+
+    /// The arrivals and slew of sink `m` of a net, which moves behind the buffer of `hop`:
+    /// the net in front of the buffer, the buffer arc and the net behind it, in the order of
+    /// the additions in a graph that has the buffer.
+    fn buffer_out(&self, hop: &Hop, m: u32) -> VOut {
+        let env = self.env();
+        let (vals, tags) = (&self.vals, &self.tags);
+        let (d, mi) = (hop.driver as usize, m as usize);
+        let ix = hop.moved[&m];
+        let mut out = VOut::new();
+        let nan = [[f64::NAN; 2]; 2];
+        let (mut t1, mut rd, mut t2) = (nan, nan, nan);
+        for el in El::ALL {
+            for rf in Rf::ALL {
+                let s_in = vals.slew[Values::slew_ix(d, el, rf)];
+                if !s_in.is_finite() {
+                    continue;
+                }
+                let (a, s1, _) = sink_hop(
+                    env.ceff,
+                    hop.front.as_ref(),
+                    hop.buf_ix,
+                    env.thresholds(d),
+                    Some(&hop.in_thr),
+                    rf,
+                    s_in,
+                );
+                // The buffer is positive unate: the edge is the same behind it.
+                for &out_rf in out_edges(hop.rec.sense, rf) {
+                    let (pi, load) = match &hop.back {
+                        Some(w) => (Some(w.pi[out_rf.idx()]), w.pi[out_rf.idx()].total()),
+                        None => (
+                            None,
+                            hop.back_load.pin[out_rf.idx()] + hop.back_load.port[el.idx()],
+                        ),
+                    };
+                    let (r, _) = cell_hop(&env, &hop.rec, Some(&hop.out_thr), pi, load, s1, out_rf);
+                    let Some(r) = r else { continue };
+                    let (b, s2, _) = sink_hop(
+                        env.ceff,
+                        hop.back.as_ref(),
+                        ix,
+                        Some(&hop.out_thr),
+                        env.thresholds(mi),
+                        out_rf,
+                        r.slew,
+                    );
+                    t1[el.idx()][out_rf.idx()] = a;
+                    rd[el.idx()][out_rf.idx()] = r.delay;
+                    t2[el.idx()][out_rf.idx()] = b;
+                    merge_into(el, &mut out.slew[el.idx()][out_rf.idx()], s2);
+                }
+            }
+        }
+        for slot in slots(vals, d) {
+            let Some(tag) = tags.get(vals.tag_slots[slot]) else {
+                continue;
+            };
+            let mut arr: Arr = NAN_ARR;
+            for el in El::ALL {
+                for rf in Rf::ALL {
+                    let x = vals.arrival[Values::time_ix(slot, el, rf)];
+                    let (a, r, b) = (
+                        t1[el.idx()][rf.idx()],
+                        rd[el.idx()][rf.idx()],
+                        t2[el.idx()][rf.idx()],
+                    );
+                    if x.is_finite() && a.is_finite() && r.is_finite() && b.is_finite() {
+                        arr[el.idx()][rf.idx()] = ((x + a) + r) + b;
+                    }
+                }
+            }
+            out.tags.push((tag, arr));
+        }
+        exc::settle(&env, tags, &mut out, m);
+        out
+    }
+
+    /// The worst setup slack by edge of endpoint `e` with the check rows `init` (the rows the
+    /// full pass starts the required times from), from the arrivals as they are and the
+    /// required times behind the endpoint as they are. `INFINITY` for an edge with none.
+    pub(crate) fn setup_slack(&self, e: usize, init: Option<&[(usize, Arr)]>) -> [f64; 2] {
+        let v = self.endpoints[e].vertex;
+        let cells = self.required_from(v.0 as usize, init);
+        let mut best = [f64::INFINITY; 2];
+        for (k, slot) in self.vals.slots(v.0 as usize).enumerate() {
+            for rf in Rf::ALL {
+                let a = self.vals.arrival[Values::time_ix(slot, El::Late, rf)];
+                let r = cells[k][El::Late.idx() * 2 + rf.idx()];
+                if a.is_finite() && r.is_finite() {
+                    best[rf.idx()] = best[rf.idx()].min(r - a);
+                }
+            }
+        }
+        best
+    }
+
+    /// Puts back what a cone wrote and what its patch changed, newest first.
+    fn restore(&mut self, j: Journal) {
+        for s in j.verts.into_iter().rev() {
+            self.vals.arrival[s.lo * 4..s.lo * 4 + s.arrival.len()].copy_from_slice(&s.arrival);
+            self.vals.slew[s.v * 4..s.v * 4 + 4].copy_from_slice(&s.slew);
+            for (a, d) in s.arcs.into_iter().rev() {
+                self.arc_delay[a] = d;
+            }
+        }
+        for (inst, old) in j.masters.into_iter().rev() {
+            if let Some(nl) = self.src.as_netlist_mut() {
+                nl.swap_master(inst, old);
+            }
+        }
+        for (m, old) in j.models.into_iter().rev() {
+            self.graph.models[m] = old;
+        }
+        for (v, old) in j.info.into_iter().rev() {
+            self.info[v] = old;
+        }
+        for (n, old) in j.loads.into_iter().rev() {
+            self.loads[n] = old;
+        }
+        if let Some(model) = self.wire.as_mut() {
+            for (n, old) in j.wire.into_iter().rev() {
+                model.nets[n] = old;
+            }
+            if let Some(f) = j.fallbacks {
+                model.fallbacks = f;
+            }
+        }
+    }
+
+    /// Notes which of the moves evaluated since the last sync the changes `dirty` commit,
+    /// before the sync patches anything: when it is exactly one, the change set touches
+    /// nothing but the objects of that move, and the values are up to date, the endpoints its
+    /// cone reached are kept for the comparison at the end of the next update. The evaluated
+    /// moves are then forgotten. Costs one pass over the evaluated moves.
+    pub(crate) fn take_cone_check(
+        &mut self,
+        snap: &sc_db::Snapshot,
+        dirty: Option<&sc_db::Dirty>,
+    ) -> Option<ConeCheck> {
+        let evaluated = std::mem::take(&mut self.last_eval);
+        let up_to_date =
+            !self.stale && self.failed.is_none() && self.pending == crate::incr::Pending::default();
+        let dirty = dirty?;
+        let mut matched = evaluated
+            .iter()
+            .filter(|(mv, _)| committed(mv, &snap.design, dirty));
+        let (Some((_, e)), None) = (matched.next(), matched.next()) else {
+            return None;
+        };
+        up_to_date.then(|| ConeCheck {
+            reached: e.reached.clone(),
+            truncated: e.truncated,
+        })
+    }
+
+    /// Compares the committed change of the setup slack of the endpoints the cone reached
+    /// with the evaluated one, once the update after the commit has ended. Charges `job` one
+    /// unit per endpoint; when that fails the comparison stays for the next update.
+    ///
+    /// # Errors
+    /// `KRN0002` or `KRN0003` from the job.
+    pub(crate) fn settle_cone_check(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        let Some(n) = self.cone_check.as_ref().map(|c| c.reached.len()) else {
+            return Ok(());
+        };
+        job.charge(n as u64)?;
+        let Some(check) = self.cone_check.take() else {
+            return Ok(());
+        };
+        let mut disagreed = false;
+        for r in &check.reached {
+            let src = if r.port {
+                self.src
+                    .as_netlist()
+                    .map_or(u32::MAX, NetlistSource::pin_base)
+                    .saturating_add(r.pin)
+            } else {
+                r.pin
+            };
+            let Some(v) = self.graph.vertex(SrcPin(src)) else {
+                disagreed = true;
+                continue;
+            };
+            let e = self.ep_of[v as usize];
+            if e == NONE || !self.constrained[e as usize] {
+                disagreed = true;
+                continue;
+            }
+            let new = self.setup_slack(e as usize, Some(&self.init[e as usize]));
+            let got = bits2([slack_delta(r.old[0], new[0]), slack_delta(r.old[1], new[1])]);
+            disagreed |= got != r.pred;
+        }
+        self.cone_stats.evaluated += 1;
+        self.cone_stats.disagreed += u64::from(disagreed);
+        self.cone_stats.truncated += u64::from(check.truncated);
+        Ok(())
+    }
+}
+
+/// Whether the design already has the cell `mv` gives an instance: nothing will commit it.
+fn holds(mv: &Move, design: &sc_db::Design) -> bool {
+    match mv {
+        Move::Resize { inst, to } => {
+            inst.raw() < design.insts.len()
+                && design.insts.is_alive(*inst)
+                && *design.insts.master.get(inst.raw()) == MasterRef::LibCell(*to)
+        }
+        Move::Buffer { .. } | Move::SwapCandidate { .. } => false,
+    }
+}
+
+/// Whether the changes `dirty`, which lead to `design`, are the commit of `mv` and nothing
+/// else: for a resize, the one instance has the new cell and is the only record changed; for
+/// a buffer, a new instance of the cell drives the net the sinks moved to, and the records
+/// changed are that instance, the owners of the sinks, the net and the new net.
+fn committed(mv: &Move, design: &sc_db::Design, dirty: &sc_db::Dirty) -> bool {
+    let quiet = dirty.dp_regions.is_empty()
+        && dirty.extensions.is_empty()
+        && !dirty.all_placement
+        && !dirty.floorplan
+        && !dirty.constraints;
+    if !quiet {
+        return false;
+    }
+    match mv {
+        Move::Resize { inst, .. } => {
+            holds(mv, design) && dirty.insts == [*inst] && dirty.nets.is_empty()
+        }
+        Move::Buffer {
+            net,
+            cell,
+            sinks,
+            at,
+        } => {
+            let live = |p: &PinId| p.raw() < design.pins.len() && design.pins.is_alive(*p);
+            if !sinks.iter().all(live) {
+                return false;
+            }
+            let nets: BTreeSet<_> = sinks
+                .iter()
+                .map(|p| *design.pins.net.get(p.raw()))
+                .collect();
+            let (Some(Some(behind)), 1) = (nets.first().copied(), nets.len()) else {
+                return false;
+            };
+            let owners: BTreeSet<InstId> = sinks
+                .iter()
+                .map(|p| *design.pins.inst.get(p.raw()))
+                .collect();
+            // The one instance that is not the owner of a sink is the buffer.
+            let others: Vec<InstId> = dirty
+                .insts
+                .iter()
+                .copied()
+                .filter(|i| !owners.contains(i))
+                .collect();
+            let [buf] = others[..] else {
+                return false;
+            };
+            behind != *net
+                && owners.iter().all(|o| dirty.insts.contains(o))
+                && buf.raw() < design.insts.len()
+                && design.insts.is_alive(buf)
+                && *design.insts.master.get(buf.raw()) == MasterRef::LibCell(*cell)
+                && (
+                    *design.insts.x.get(buf.raw()),
+                    *design.insts.y.get(buf.raw()),
+                ) == (at.x, at.y)
+                && *design.insts.orient.get(buf.raw()) == Orient::N
+                && design
+                    .pins_of(buf)
+                    .iter()
+                    .any(|p| *design.pins.net.get(p.raw()) == Some(behind))
+                && dirty.nets.iter().all(|n| n == net || *n == behind)
+                && dirty.nets.contains(&behind)
+        }
+        Move::SwapCandidate { .. } => false,
+    }
+}

@@ -319,7 +319,9 @@ impl Run<'_> {
             opts: self.opts,
             layouts: self.layouts,
             known: std::collections::BTreeMap::new(),
+            known_expr: std::collections::BTreeMap::new(),
         };
+        let folded_before = cx.fold.folded();
         let mut units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
         super::temp::share(&mut cx, &md.procs, &mut units);
         // The instances of a module need what its outputs read, also when it is a top.
@@ -389,18 +391,24 @@ impl Run<'_> {
         }
         output_ports(&mut cx, &mut drivers, &leaves, &mut errs);
         let merged = drivers.take_merged_ops();
+        let const_merged = drivers.merged_constants();
         (self.check)().map_err(|d| vec![d])?;
         if errs.is_empty() {
-            if let Err(mut e) = drivers.resolve(&mut cx) {
-                errs.append(&mut e);
-            } else if let Err(e) = split_cycles(&mut cx) {
-                errs.push(e);
-            } else if (!md.procs.is_empty() || !md.subs.is_empty())
-                && let Err(e) = remove_dead_ops(&mut cx)
-            {
-                errs.push(e);
-            } else if let Err(e) = tristate::remove_merged(&mut cx, &merged) {
-                errs.push(e);
+            match drivers.resolve(&mut cx) {
+                Err(mut e) => errs.append(&mut e),
+                Ok(refolded) => {
+                    // An op built as its value leaves the operand that decided it unread.
+                    let folded = refolded || const_merged || cx.fold.folded() > folded_before;
+                    if let Err(e) = split_cycles(&mut cx) {
+                        errs.push(e);
+                    } else if (folded || !md.procs.is_empty() || !md.subs.is_empty())
+                        && let Err(e) = remove_dead_ops(&mut cx)
+                    {
+                        errs.push(e);
+                    } else if let Err(e) = tristate::remove_merged(&mut cx, &merged) {
+                        errs.push(e);
+                    }
+                }
             }
         }
         if !errs.is_empty() {
@@ -1114,3 +1122,6 @@ fn instance(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scaling;

@@ -1,0 +1,714 @@
+//! The usable cells of the loaded libraries, ready for mapping.
+//!
+//! [`MatchLib::new`] reads a [`LibSet`] once and keeps:
+//!
+//! - every usable combinational cell with one output and a truth table of at most 6 inputs,
+//!   grouped by NPN class (Burch and Long, ICCAD 1992) and sorted by area, then by `LibCellId`;
+//! - the smallest inverter;
+//! - the usable flops, latches and clock gates with their [`Sequential`] data;
+//! - the usable cells with a three-state output;
+//! - the usable tie cells.
+//!
+//! A cell is usable when its Liberty `dont_use` flag is off, no pattern of
+//! `synth.dont_use` matches its name and it has no special purpose ([`usable`]). A cell
+//! without a Liberty area cannot be priced and is left out.
+
+pub mod delay;
+pub mod dont_use;
+pub mod npn;
+pub mod tie;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_core::id::LibCellId;
+use sc_db::LibSet;
+use sc_db::library::{
+    FnVar, Function, Library, Master, MasterClass, PinDirection, PinUse, SeqKind, Sequential,
+};
+
+pub use delay::DelayEstimate;
+pub use dont_use::{DontUse, Reason, unusable_reason, usable};
+pub use tie::{TieCell, best_tie, tie_cell, tie_output};
+
+use crate::codes::{SYN0301, SYN0304};
+use npn::{Transform, between, canonical, canonical_all, mask};
+
+/// A library cell that implements a target function.
+///
+/// With `f` the target of `k` leaves: variable `i` of the cell function (the `i`-th entry of
+/// `vars` of the truth table of its output pin) is fed by leaf `perm[i]`, negated when bit `i`
+/// of `in_neg` is set, and the output is negated when `out_neg` is set. Then
+/// `f(x) = out_neg ^ cell(x[perm[0]] ^ in_neg[0], x[perm[1]] ^ in_neg[1], ...)`. Entries of
+/// `perm` from `k` on are the identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Match {
+    /// The cell.
+    pub cell: LibCellId,
+    /// The leaf that feeds each input of the cell.
+    pub perm: [u8; 6],
+    /// Bit `i` negates the leaf at input `i` of the cell.
+    pub in_neg: u8,
+    /// The output of the cell is negated.
+    pub out_neg: bool,
+    /// The area of the cell in square microns.
+    pub area: f64,
+}
+
+/// A combinational cell in an NPN class, with the transform from its function to the
+/// canonical form of the class.
+#[derive(Clone, Debug)]
+struct Member {
+    cell: LibCellId,
+    area: f64,
+    to_canonical: Transform,
+}
+
+/// A cell that is left out of the classes because it is not usable, kept so that a mapper can
+/// say that only such cells would have covered a function.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Excluded {
+    /// The cell.
+    pub cell: LibCellId,
+    /// The cell name.
+    pub name: String,
+    /// Why it is not usable.
+    pub reason: Reason,
+}
+
+/// A usable flop, latch or clock gate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeqCell {
+    /// The cell.
+    pub cell: LibCellId,
+    /// The area in square microns.
+    pub area: f64,
+    /// Its sequential data: clock, next state, clear, preset and the clock-gate roles.
+    pub seq: Sequential,
+    /// The index in `Master::pins` of the output that carries the stored value (for a clock
+    /// gate, the gated clock). `None` when the cell has no such output, for example a latch
+    /// with only an inverted output.
+    pub q_pin: Option<u16>,
+    /// The setup time of each input pin with a setup arc, in ps, ascending by pin
+    /// ([`delay::setup_ps`]).
+    pub setup_ps: Vec<(u16, f64)>,
+}
+
+impl SeqCell {
+    /// The setup time of input pin `pin` in ps, 0 when it has no setup arc.
+    #[must_use]
+    pub fn setup(&self, pin: u16) -> f64 {
+        self.setup_ps
+            .iter()
+            .find(|(p, _)| *p == pin)
+            .map_or(0.0, |(_, s)| *s)
+    }
+}
+
+/// A usable cell with a three-state output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TriStateCell {
+    /// The cell.
+    pub cell: LibCellId,
+    /// The area in square microns.
+    pub area: f64,
+}
+
+/// The areas that the technology-independent optimisation prices a node by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AreaEstimate {
+    /// The smallest area of a usable cell whose function is a 2-input AND in any phase (an
+    /// AND, NAND, OR or NOR of two inputs, each input negated or not), in square microns.
+    /// `None` when no usable cell is one.
+    pub and2_um2: Option<f64>,
+    /// The smallest area of a usable 2-input XOR or XNOR cell, in square microns. `None` when
+    /// no usable cell is one.
+    pub xor2_um2: Option<f64>,
+}
+
+/// The usable cells of a library set. See the module documentation.
+#[derive(Clone, Debug)]
+pub struct MatchLib {
+    classes: BTreeMap<(u8, u64), Vec<Member>>,
+    inverter: (LibCellId, f64),
+    flops: Vec<SeqCell>,
+    latches: Vec<SeqCell>,
+    clock_gates: Vec<SeqCell>,
+    tristates: Vec<TriStateCell>,
+    ties: Vec<TieCell>,
+    estimate: AreaEstimate,
+    delays: DelayEstimate,
+    /// The pin of `Master::pins` that feeds each variable of the function of a usable cell.
+    var_pins: BTreeMap<LibCellId, Vec<u16>>,
+    /// The cells of the classes that are not usable, by class.
+    excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
+    /// The signatures (`npn::signature`) of the classes, so a function of no class is known
+    /// without its canonical form.
+    signatures: BTreeSet<(u8, u128)>,
+}
+
+/// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs, each
+/// of its signal input pins a variable of the function.
+pub(crate) fn comb_function(m: &Master) -> Option<(u8, u64)> {
+    // The supply pins are `inout` pins with the use power or ground; any other `inout` pin
+    // makes the cell not a plain gate.
+    if m.pins
+        .iter()
+        .any(|p| p.direction == PinDirection::Inout && p.use_ == PinUse::Signal)
+    {
+        return None;
+    }
+    let mut outs = m
+        .pins
+        .iter()
+        .filter(|p| p.direction == PinDirection::Output);
+    let out = outs.next()?;
+    if outs.next().is_some() || out.use_ != PinUse::Signal || out.three_state.is_some() {
+        return None;
+    }
+    let Some(Function::TruthTable { vars, bits }) = &out.function else {
+        return None;
+    };
+    let k = u8::try_from(vars.len())
+        .ok()
+        .filter(|k| (1..=6).contains(k))?;
+    // A signal input that the function does not use would float in a netlist.
+    let signal_inputs = m
+        .pins
+        .iter()
+        .filter(|p| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+        .count();
+    if signal_inputs != vars.len() {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    for v in vars {
+        let FnVar::Pin(p) = v else {
+            return None;
+        };
+        let pin = m.pins.get(usize::from(*p))?;
+        if pin.direction != PinDirection::Input || !seen.insert(*p) {
+            return None;
+        }
+    }
+    Some((k, bits & mask(k)))
+}
+
+/// The output pin that carries the stored value: the pin whose function is the first state
+/// variable, or the gated clock output of a clock gate.
+pub(crate) fn q_pin_of(m: &Master, seq: &Sequential) -> Option<u16> {
+    if let Some(g) = &seq.clock_gate {
+        return Some(g.out);
+    }
+    m.pins
+        .iter()
+        .position(|p| {
+            p.direction == PinDirection::Output
+                && matches!(
+                    &p.function,
+                    Some(Function::TruthTable { vars, bits })
+                        if vars.as_slice() == [FnVar::State(0)] && bits & 3 == 2
+                )
+        })
+        .and_then(|i| u16::try_from(i).ok())
+}
+
+fn has_tri_state_output(m: &Master) -> bool {
+    m.pins
+        .iter()
+        .any(|p| p.direction == PinDirection::Output && p.three_state.is_some())
+}
+
+fn by_area<T>(v: &mut [T], key: impl Fn(&T) -> (f64, LibCellId)) {
+    v.sort_by(|a, b| {
+        let (aa, ai) = key(a);
+        let (ba, bi) = key(b);
+        aa.total_cmp(&ba).then(ai.cmp(&bi))
+    });
+}
+
+/// The cells found so far, by kind.
+#[derive(Default)]
+struct Found {
+    classes: BTreeMap<(u8, u64), Vec<Member>>,
+    inverter: Option<(LibCellId, f64)>,
+    flops: Vec<SeqCell>,
+    latches: Vec<SeqCell>,
+    clock_gates: Vec<SeqCell>,
+    tristates: Vec<TriStateCell>,
+    ties: Vec<TieCell>,
+    var_pins: BTreeMap<LibCellId, Vec<u16>>,
+    excluded: BTreeMap<(u8, u64), Vec<Excluded>>,
+}
+
+/// The output pin of a combinational cell and the pins of the variables of its function in
+/// variable order, if every variable is a pin. This is the one place that reads the pins of a
+/// combinational cell; the netlist writer uses it too.
+pub(crate) fn comb_pins(m: &Master) -> Option<(u16, Vec<u16>)> {
+    let (out, pin) = m
+        .pins
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.direction == PinDirection::Output)?;
+    let Some(Function::TruthTable { vars, .. }) = &pin.function else {
+        return None;
+    };
+    let vars = vars
+        .iter()
+        .map(|v| match v {
+            FnVar::Pin(p) => Some(*p),
+            FnVar::State(_) => None,
+        })
+        .collect::<Option<Vec<u16>>>()?;
+    Some((u16::try_from(out).ok()?, vars))
+}
+
+fn pins_of(m: &Master) -> Option<Vec<u16>> {
+    comb_pins(m).map(|(_, vars)| vars)
+}
+
+impl Found {
+    /// Files a cell that is not usable, for the report of a mapper.
+    fn add_excluded(&mut self, id: LibCellId, m: &Master, why: Reason) {
+        if m.seq.is_some() || m.area_um2.is_none_or(|a| !a.is_finite()) {
+            return;
+        }
+        let entry = Excluded {
+            cell: id,
+            name: m.name.clone(),
+            reason: why,
+        };
+        if m.class != MasterClass::Core || has_tri_state_output(m) {
+            return;
+        }
+        if let Some((k, bits)) = comb_function(m) {
+            self.excluded
+                .entry((k, canonical(bits, k).0))
+                .or_default()
+                .push(entry);
+        }
+    }
+}
+
+impl Found {
+    /// Files a usable cell of area `area` under its kind.
+    fn add(&mut self, id: LibCellId, m: &Master, lib: &Library, area: f64, d: &DontUse) {
+        if let Some(seq) = &m.seq {
+            if m.class == MasterClass::Core {
+                let setup_ps = (0u16..)
+                    .zip(&m.pins)
+                    .filter(|(_, p)| p.direction == PinDirection::Input)
+                    .map(|(i, _)| (i, delay::setup_ps(lib, m, i)))
+                    .filter(|(_, s)| *s > 0.0)
+                    .collect();
+                let cell = SeqCell {
+                    cell: id,
+                    area,
+                    seq: seq.clone(),
+                    q_pin: q_pin_of(m, seq),
+                    setup_ps,
+                };
+                match seq.kind {
+                    SeqKind::Flop => self.flops.push(cell),
+                    SeqKind::Latch => self.latches.push(cell),
+                    SeqKind::ClockGate => self.clock_gates.push(cell),
+                }
+            }
+            return;
+        }
+        if let Some(tie) = tie_cell(id, m, d) {
+            self.ties.push(tie);
+            return;
+        }
+        if m.class != MasterClass::Core {
+            return;
+        }
+        if has_tri_state_output(m) {
+            self.tristates.push(TriStateCell { cell: id, area });
+            return;
+        }
+        let Some((k, bits)) = comb_function(m) else {
+            return;
+        };
+        // The function `!A`: row 0 gives 1, row 1 gives 0.
+        if k == 1
+            && bits == 0b01
+            && self
+                .inverter
+                .is_none_or(|(c, a)| area.total_cmp(&a).then(id.cmp(&c)).is_lt())
+        {
+            self.inverter = Some((id, area));
+        }
+        if let Some(pins) = pins_of(m) {
+            self.var_pins.insert(id, pins);
+        }
+        let (canon, to_canonical) = canonical(bits, k);
+        self.classes.entry((k, canon)).or_default().push(Member {
+            cell: id,
+            area,
+            to_canonical,
+        });
+    }
+}
+
+impl MatchLib {
+    /// Reads the usable cells of `libs`.
+    ///
+    /// # Errors
+    /// `SYN0304` when no usable cell is an inverter. A library without a 2-input AND or XOR
+    /// class is accepted; [`MatchLib::estimate`] then has no price for it.
+    pub fn new(libs: &LibSet, d: &DontUse) -> Result<MatchLib, Vec<Diagnostic>> {
+        let mut f = Found::default();
+        for i in 0..libs.cell_count() {
+            let id = LibCellId::new(i);
+            let m = libs.master(id);
+            let Some(area) = m.area_um2.filter(|a| a.is_finite()) else {
+                continue;
+            };
+            if !m.has_liberty {
+                continue;
+            }
+            let lib = &libs.libs[libs.lib_of(id).0].library;
+            match unusable_reason(m, d) {
+                None => f.add(id, m, lib, area, d),
+                Some(why) => f.add_excluded(id, m, why),
+            }
+        }
+        for v in f.classes.values_mut() {
+            by_area(v, |m| (m.area, m.cell));
+        }
+        for v in [&mut f.flops, &mut f.latches, &mut f.clock_gates] {
+            by_area(v, |c| (c.area, c.cell));
+        }
+        by_area(&mut f.tristates, |c| (c.area, c.cell));
+        by_area(&mut f.ties, |c| (c.area, c.cell));
+
+        let smallest = |bits: u64| {
+            f.classes
+                .get(&(2, canonical(bits, 2).0))
+                .and_then(|v| v.first())
+                .map(|m| m.area)
+        };
+        let (and2, xor2) = (smallest(0b1000), smallest(0b0110));
+        let delay_of = |k: u8, bits: u64| {
+            f.classes
+                .get(&(k, canonical(bits, k).0))
+                .and_then(|v| v.first())
+                .map(|m| {
+                    let lib = &libs.libs[libs.lib_of(m.cell).0].library;
+                    delay::cell_delay_ps(lib, libs.master(m.cell))
+                })
+        };
+        let level_ps = delay_of(2, 0b1000).unwrap_or(0.0);
+        let delays = DelayEstimate {
+            level_ps,
+            mux_ps: delay_of(3, 0xCA).unwrap_or(2.0 * level_ps),
+        };
+        let Some(inverter) = f.inverter else {
+            return Err(vec![Diagnostic::new(
+                SYN0304,
+                "the libraries have no usable inverter: no cell with one input whose output is the negated input",
+            )]);
+        };
+        let signatures = f
+            .classes
+            .keys()
+            .map(|&(k, canon)| (k, npn::signature(canon, k)))
+            .collect();
+        Ok(MatchLib {
+            signatures,
+            classes: f.classes,
+            inverter,
+            flops: f.flops,
+            latches: f.latches,
+            clock_gates: f.clock_gates,
+            tristates: f.tristates,
+            ties: f.ties,
+            estimate: AreaEstimate {
+                and2_um2: and2,
+                xor2_um2: xor2,
+            },
+            delays,
+            var_pins: f.var_pins,
+            excluded: f.excluded,
+        })
+    }
+
+    /// Checks that some usable cell implements the function `tt` of `k` leaves, in any input
+    /// order and phase.
+    ///
+    /// # Errors
+    /// `SYN0301` when no cell does.
+    pub fn require(&self, tt: u64, k: u8) -> Result<(), Diagnostic> {
+        if self.matches(tt, k).is_empty() {
+            return Err(Diagnostic::new(
+                SYN0301,
+                format!(
+                    "no usable cell implements the function {:#x} of {k} inputs, in any input order or phase",
+                    tt & mask(k)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The cells that implement the function `tt` of `k` leaves (1 to 6), smallest area
+    /// first, then by `LibCellId`. Row `r` of `tt` is the value when leaf `i` is bit `i` of
+    /// `r`; only the low `2^k` bits count. No cell gives an empty list.
+    ///
+    /// The list is built per call, not borrowed: the pin assignment of a match depends on the
+    /// target, not only on its class.
+    #[must_use]
+    pub fn matches(&self, tt: u64, k: u8) -> Vec<Match> {
+        if !(1..=6).contains(&k) {
+            return Vec::new();
+        }
+        if !self.may_match(tt, k) {
+            return Vec::new();
+        }
+        let (canon, from_target) = canonical(tt & mask(k), k);
+        let Some(class) = self.classes.get(&(k, canon)) else {
+            return Vec::new();
+        };
+        class
+            .iter()
+            .map(|m| {
+                let t = between(&m.to_canonical, &from_target, k);
+                Match {
+                    cell: m.cell,
+                    perm: t.perm,
+                    in_neg: t.in_neg,
+                    out_neg: t.out_neg,
+                    area: m.area,
+                }
+            })
+            .collect()
+    }
+
+    /// The cells that would implement the function `tt` of `k` leaves if they were usable: the
+    /// members of its class that the Liberty `dont_use` flag, `synth.dont_use` or a
+    /// special purpose keep out, by `LibCellId`. A mapper that finds no usable match uses this
+    /// to tell "no cell at all" from "only cells that may not be chosen".
+    #[must_use]
+    pub fn excluded(&self, tt: u64, k: u8) -> &[Excluded] {
+        if !(1..=6).contains(&k) {
+            return &[];
+        }
+        let (canon, _) = canonical(tt & mask(k), k);
+        self.excluded.get(&(k, canon)).map_or(&[], Vec::as_slice)
+    }
+
+    /// False when no usable class has the NPN signature of `tt`, so no cell implements it and
+    /// the canonical form (92160 transforms for six inputs) need not be searched.
+    fn may_match(&self, tt: u64, k: u8) -> bool {
+        self.signatures
+            .contains(&(k, npn::signature(tt & mask(k), k)))
+    }
+
+    /// The pin of `Master::pins` that feeds each variable of the function of a usable
+    /// combinational cell: entry `i` is the pin of the `i`-th variable of the truth table,
+    /// which is the `i`-th cell input of a [`Match`]. `None` for any other cell.
+    #[must_use]
+    pub fn var_pins(&self, cell: LibCellId) -> Option<&[u16]> {
+        self.var_pins.get(&cell).map(Vec::as_slice)
+    }
+
+    /// As [`MatchLib::matches`], with every way to wire each cell, not only the first one the
+    /// search reaches: a cell whose function has symmetries (the two data inputs of a
+    /// multiplexer with the select negated, the inputs of a NAND) implements the target with
+    /// different input and output negations, and a mapper that prices the inverters picks the
+    /// cheapest. Cells in the order of [`MatchLib::matches`], and per cell the wirings in the
+    /// order of the search; wirings of one cell that differ only by which of two equal
+    /// literals feeds which pin are one entry per distinct (output negation, leaf and
+    /// negation of each input).
+    #[must_use]
+    pub fn matches_all(&self, tt: u64, k: u8) -> Vec<Match> {
+        if !(1..=6).contains(&k) {
+            return Vec::new();
+        }
+        if !self.may_match(tt, k) {
+            return Vec::new();
+        }
+        let (canon, _) = canonical(tt & mask(k), k);
+        let Some(class) = self.classes.get(&(k, canon)) else {
+            return Vec::new();
+        };
+        // The search for every transform costs as much as the one above; only a hit needs it.
+        let (_, targets) = canonical_all(tt & mask(k), k);
+        let kk = usize::from(k);
+        let mut out = Vec::new();
+        for m in class {
+            let mut seen: BTreeSet<(bool, Vec<(u8, bool)>)> = BTreeSet::new();
+            for target in &targets {
+                let t = between(&m.to_canonical, target, k);
+                let mut wiring: Vec<(u8, bool)> = (0..kk)
+                    .map(|i| (t.perm[i], t.in_neg >> i & 1 == 1))
+                    .collect();
+                wiring.sort_unstable();
+                if seen.insert((t.out_neg, wiring)) {
+                    out.push(Match {
+                        cell: m.cell,
+                        perm: t.perm,
+                        in_neg: t.in_neg,
+                        out_neg: t.out_neg,
+                        area: m.area,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Every cell that some call of [`MatchLib::matches`] can return, by `LibCellId`.
+    #[must_use]
+    pub fn matchable(&self) -> Vec<LibCellId> {
+        let all: BTreeSet<LibCellId> = self.classes.values().flatten().map(|m| m.cell).collect();
+        all.into_iter().collect()
+    }
+
+    /// The smallest inverter (area, then `LibCellId`) and its area.
+    #[must_use]
+    pub fn inverter(&self) -> (LibCellId, f64) {
+        self.inverter
+    }
+
+    /// The usable flops, smallest first.
+    #[must_use]
+    pub fn flops(&self) -> &[SeqCell] {
+        &self.flops
+    }
+
+    /// The usable latches, smallest first.
+    #[must_use]
+    pub fn latches(&self) -> &[SeqCell] {
+        &self.latches
+    }
+
+    /// The usable clock gates, smallest first.
+    #[must_use]
+    pub fn clock_gates(&self) -> &[SeqCell] {
+        &self.clock_gates
+    }
+
+    /// The usable cells with a three-state output, smallest first.
+    #[must_use]
+    pub fn tristates(&self) -> &[TriStateCell] {
+        &self.tristates
+    }
+
+    /// The usable tie cells, smallest first.
+    #[must_use]
+    pub fn ties(&self) -> &[TieCell] {
+        &self.ties
+    }
+
+    /// The smallest usable tie cell with an output that is constant `value`, and the index of
+    /// that output in `Master::pins`.
+    #[must_use]
+    pub fn tie(&self, value: bool) -> Option<(LibCellId, usize)> {
+        best_tie(&self.ties, value)
+    }
+
+    /// The area of a 2-input AND and of a 2-input XOR, the smallest cell of each class. A class
+    /// with no usable cell has no price.
+    #[must_use]
+    pub fn estimate(&self) -> AreaEstimate {
+        self.estimate
+    }
+
+    /// The delays that the register mapping prices a build by ([`delay`]).
+    #[must_use]
+    pub fn delays(&self) -> DelayEstimate {
+        self.delays
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        reason = "a test panics on failure; shifts and counts are small"
+    )]
+
+    use std::sync::Arc;
+
+    use sc_db::LoadedLib;
+    use sc_libbuild::{LibInputs, SourceFile, build};
+
+    use super::*;
+
+    fn sky130() -> LibSet {
+        let file = |p: &std::path::Path| SourceFile {
+            bytes: std::fs::read(p).unwrap(),
+            path: p.display().to_string(),
+        };
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(build(&inputs, "test").unwrap().library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    }
+
+    /// A function of six inputs that no cell implements costs no search of its canonical
+    /// form: its signature rules it out. Every member of every class, under a random
+    /// transform, still gets the cells of its class.
+    #[test]
+    fn a_function_of_no_class_costs_no_search() {
+        let lib = MatchLib::new(&sky130(), &DontUse::none()).unwrap();
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        // The search without the filter: every transform of six inputs once.
+        let unfiltered = |tt: u64, k: u8| {
+            let (canon, _) = canonical(tt & mask(k), k);
+            lib.classes.get(&(k, canon)).map_or(0, Vec::len)
+        };
+        let before = npn::work::steps();
+        for _ in 0..200 {
+            let tt = next();
+            assert_eq!(lib.matches(tt, 6).len(), unfiltered(tt, 6), "{tt:#x}");
+            assert!(lib.matches_all(tt, 6).is_empty(), "{tt:#x}");
+        }
+        assert_eq!(
+            npn::work::steps() - before,
+            200 * 46080,
+            "only the unfiltered reference searched"
+        );
+        for (&(k, canon), class) in &lib.classes {
+            let mut perm = [0u8, 1, 2, 3, 4, 5];
+            for i in (1..usize::from(k)).rev() {
+                perm.swap(i, (next() % (i as u64 + 1)) as usize);
+            }
+            let t = npn::Transform {
+                perm,
+                in_neg: (next() as u8) & ((1u16 << k) - 1) as u8,
+                out_neg: next() & 1 == 1,
+            };
+            let f = npn::apply(canon, k, &t);
+            assert_eq!(
+                lib.matches(f, k).len(),
+                class.len(),
+                "k {k} canon {canon:#x}"
+            );
+            assert!(lib.matches_all(f, k).len() >= class.len());
+        }
+    }
+}

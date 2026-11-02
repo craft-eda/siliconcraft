@@ -9,6 +9,7 @@ use std::time::Duration;
 use sc_alloc_probe::Counting;
 use sc_frontend::exchange::MAX_EXCHANGE_BYTES;
 use sc_frontend::exchange::bundle::CompilationUnit;
+use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::rtl::{Rtl, RtlInput};
 use sc_frontend::slang::elaborate;
 use sc_kernel::Job;
@@ -59,7 +60,7 @@ fn oversized_exchange_is_rtl0107_without_reading_it() {
         },
     };
     ALLOC.reset();
-    let d = elaborate(&env, &rtl, &["m".to_owned()], &[]).unwrap_err();
+    let d = elaborate(&env, &rtl, &["m".to_owned()], &[], &SlangOptions::default()).unwrap_err();
     let largest = ALLOC.largest();
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].code().as_str(), "RTL0107");

@@ -10,10 +10,14 @@
 //!   (`Task::Sink`).
 //! - `if` and `case` run each branch on a copy of the state and merge (see `state`). A constant
 //!   condition, or a case item that is constant against a constant selector, takes its branch
-//!   alone. `unique` and `unique0` merge with a `onehot_mux`, `priority` and plain selections
-//!   with a chain of `mux` in source order.
+//!   alone. `unique` and `unique0` merge with a `onehot_mux`. A plain or `priority` `case`
+//!   whose items are constants with no x or z bit, compared against one selector, drops the
+//!   labels that an earlier label already has and merges with a balanced tree of `mux`
+//!   (`Merge::Tree`); every other selection with a chain of `mux` in source order.
 //! - A loop unrolls: its condition must be a constant (`RTL0210`) once the constants of the
-//!   loop variables are propagated (`Cx::known`), and a procedure unrolls at most
+//!   loop variables are propagated (`Cx::known`) unless a conjunct of it bounds the loop
+//!   (`loop_bound`), when the rest is a guard like a `break` at the top of the iteration, and
+//!   a procedure unrolls at most
 //!   `frontend.unroll_limit` iterations (`RTL0209`). `break` and `continue` under a condition
 //!   clear `State::live` for those paths, so the rest of the iteration is guarded by it.
 //! - A call inlines the body of the subroutine on the same state: the arguments and the locals
@@ -29,17 +33,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use sc_api::diag::Diagnostic;
-use sc_word::{OpKind, OpSpec, ValueId};
+use sc_word::{Bits, OpKind, OpSpec, ValueId};
 
 use super::Cx;
 use super::Reads;
+use super::expr::affine::affine;
 use super::expr::expr;
 use super::expr::support::{
-    case_hit, case_range_hit, compound, const_cone, const_of, const_value, covers_all, emit_op,
-    expr_kids, expr_node, expr_span, four_state_sel, kval, packed_type, slice_value, static_hit,
-    static_range_hit, sx, truth_value, value_width,
+    CaseKey, KConst, LoopBound, case_hit, case_key, case_range_hit, compound, const_cone, const_of,
+    const_slice, const_value, covers_all, emit_op, expr_kids, expr_node, expr_span, four_state_sel,
+    kval, loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
+    value_width, xz_const,
 };
-use super::expr::{BitSel, Level};
+use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
 use super::lvalue::{Target, targets};
 use super::name::Layouts;
 use super::state::{Cond, Ctl, Seg, State, implied, meet_opt, merge2, onehot, write_map};
@@ -48,13 +54,180 @@ use crate::codes::{
     RTL0252, WIDTH_RULE,
 };
 use crate::exchange::check::expr_ty;
-use crate::exchange::model::{BinOp, Check, Expr, InsideItem, PortDir, Span, Stmt, Type, VarKind};
+use crate::exchange::model::{
+    BinOp, CaseItem, CaseKind, Check, Expr, InsideItem, PortDir, Span, Stmt, Type, UnaryOp, VarKind,
+};
 
 type R<T> = Result<T, Diagnostic>;
 
 /// The most ops that one write with a computed index may make: the width of the variable times
 /// the width of the select (proposed).
 const MAX_DYNAMIC_OPS: u64 = 1 << 22;
+
+/// The window of a write at a computed offset when everything about it is constant after all:
+/// its offset `p` and the bits `[j0, j1)` of the value that are inside every value of `extents`.
+/// `None` when the offset or an extent is not a constant.
+fn const_window(
+    cx: &Cx<'_>,
+    offset: ValueId,
+    width: u32,
+    extents: &[Extent],
+) -> Option<(i128, (i128, i128))> {
+    let (ow, raw) = const_cone(cx, offset)?;
+    let (mut j0, mut j1) = (0i128, i128::from(width));
+    for e in extents {
+        let (dw, raw) = const_cone(cx, e.d)?;
+        let d = sx(raw, dw);
+        // Bit `j` is inside the value when `0 <= d + j < len`.
+        j0 = j0.max(-d);
+        j1 = j1.min(i128::from(e.len) - d);
+    }
+    Some((sx(raw, ow), (j0, j1)))
+}
+
+/// An offset that a write at a computed offset can reach: `p = c * x + d` for the bits `bits`
+/// of the value `x` below the affine form of the offset ([`affine`]).
+struct Row {
+    p: i128,
+    x: ValueId,
+    bits: u128,
+}
+
+/// The offsets in `[a, b]` that the signed offset `offset` can reach, by its affine form
+/// `c * x + d`, ascending in `x`; `None` when the form does not narrow the `n_pos` offsets of
+/// `[a, b]` (then every offset is a candidate, compared on `offset` itself).
+fn reachable(cx: &Cx<'_>, offset: ValueId, (a, b): (i128, i128), n_pos: u32) -> Option<Vec<Row>> {
+    let f = affine(cx, offset, true);
+    if f.c == 0 {
+        return None;
+    }
+    let (xl, xh) = f.x_range(cx)?;
+    // `c * x + d` in `[a, b]`, with `x` in `[xl, xh]`.
+    let ceil = |n: i128, m: i128| -> i128 { -((-n).div_euclid(m)) };
+    let (lo, hi) = if f.c > 0 {
+        (
+            ceil(a.checked_sub(f.d)?, f.c),
+            b.checked_sub(f.d)?.div_euclid(f.c),
+        )
+    } else {
+        let m = f.c.checked_neg()?;
+        (
+            ceil(f.d.checked_sub(b)?, m),
+            f.d.checked_sub(a)?.div_euclid(m),
+        )
+    };
+    let (lo, hi) = (lo.max(xl), hi.min(xh));
+    let count = if hi >= lo { hi - lo + 1 } else { 0 };
+    if count >= i128::from(n_pos) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(usize::try_from(count).ok()?);
+    for xv in lo..=hi {
+        out.push(Row {
+            p: f.c * xv + f.d,
+            x: f.x,
+            bits: f.x_bits(cx, xv),
+        });
+    }
+    Some(out)
+}
+
+/// Where the offset is each of the `n_pos` candidates from `first_p` up: for the `rows` that
+/// [`reachable`] found, a compare of the value below the affine form of the offset, and no
+/// compare for the others, which it cannot reach; without rows, a compare of the offset (of
+/// `ow` bits) with every candidate.
+fn candidates(
+    cx: &mut Cx<'_>,
+    (offset, ow): (ValueId, u32),
+    rows: Option<&[Row]>,
+    (first_p, n_pos): (i128, u32),
+    span: &Span,
+) -> R<Vec<Option<ValueId>>> {
+    let mut eq: Vec<Option<ValueId>> = vec![None; n_pos as usize];
+    let icmp = |cx: &mut Cx<'_>, a: ValueId, b: ValueId| {
+        emit_op(
+            cx,
+            OpSpec::Icmp {
+                pred: sc_word::Pred::Eq,
+                a,
+                b,
+            },
+            span,
+        )
+    };
+    if let Some(rows) = rows {
+        for r in rows {
+            let xw = value_width(cx, r.x);
+            let c = const_value(cx, xw, r.bits, span)?;
+            let hit = icmp(cx, r.x, c)?;
+            let k = usize::try_from(r.p - first_p).unwrap_or(usize::MAX);
+            if let Some(e) = eq.get_mut(k) {
+                *e = Some(hit);
+            }
+        }
+    } else {
+        for (k, e) in eq.iter_mut().enumerate() {
+            let p = first_p + i128::try_from(k).unwrap_or(0);
+            let c = const_value(cx, ow, p.cast_unsigned(), span)?;
+            *e = Some(icmp(cx, offset, c)?);
+        }
+    }
+    Ok(eq)
+}
+
+/// For each bit `j` of a window of `width` bits, the paths where it is inside every value of
+/// `extents`: `0 <= d + j < len` (IEEE 1800-2023 11.5.1). Empty when there is no extent. An
+/// extent with a constant `d` gives a constant; for a computed one the compares are signed, in
+/// the width of `d`, which holds `d` and the constants `-j` and `len - j` (their magnitude is
+/// below `2^25`, and `d` has at least 58 bits).
+fn window_inside(cx: &mut Cx<'_>, extents: &[Extent], width: u32, span: &Span) -> R<Vec<Cond>> {
+    if extents.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(width as usize);
+    for j in 0..width {
+        let mut ok = Cond::Always;
+        for e in extents {
+            let (lo, hi) = (-i128::from(j), i128::from(e.len) - i128::from(j));
+            let here = if let Some((dw, raw)) = const_cone(cx, e.d) {
+                let d = sx(raw, dw);
+                if lo <= d && d < hi {
+                    Cond::Always
+                } else {
+                    Cond::Never
+                }
+            } else {
+                let dw = value_width(cx, e.d);
+                let (kl, kh) = (
+                    const_value(cx, dw, lo.cast_unsigned(), span)?,
+                    const_value(cx, dw, hi.cast_unsigned(), span)?,
+                );
+                let ge = emit_op(
+                    cx,
+                    OpSpec::Icmp {
+                        pred: sc_word::Pred::Sge,
+                        a: e.d,
+                        b: kl,
+                    },
+                    span,
+                )?;
+                let lt = emit_op(
+                    cx,
+                    OpSpec::Icmp {
+                        pred: sc_word::Pred::Slt,
+                        a: e.d,
+                        b: kh,
+                    },
+                    span,
+                )?;
+                Cond::Val(ge).and(Cond::Val(lt), cx, span)?
+            };
+            ok = ok.and(here, cx, span)?;
+        }
+        out.push(ok);
+    }
+    Ok(out)
+}
 
 /// A read of bits of a local variable that were not assigned.
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +302,36 @@ enum Task {
     LoopExit,
 }
 
+/// The keys of the labels of a plain or `priority` `case` whose labels are all constants with no
+/// x or z bit (one list per item, see [`case_key`]), so that two labels with different keys
+/// never match together; `None` for any other selection (`unique` and `unique0` keep their
+/// one-hot merge and every label).
+fn disjoint_keys(
+    cx: &Cx<'_>,
+    (kind, check): (CaseKind, Check),
+    sel: u32,
+    items: &[CaseItem],
+) -> R<Option<Vec<Vec<CaseKey>>>> {
+    if kind != CaseKind::Case
+        || matches!(check, Check::Unique | Check::Unique0)
+        || items.iter().any(|it| !it.ranges.is_empty())
+    {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        let mut keys = Vec::with_capacity(it.matches.len());
+        for m in &it.matches {
+            match case_key(cx, sel, *m)? {
+                Some(k) => keys.push(k),
+                None => return Ok(None),
+            }
+        }
+        out.push(keys);
+    }
+    Ok(Some(out))
+}
+
 /// One selection that runs: its entries with their match conditions and bodies.
 struct SelFrame {
     base: State,
@@ -137,9 +340,21 @@ struct SelFrame {
     entries: Vec<(Cond, Option<u32>)>,
     results: Vec<State>,
     next: usize,
-    /// Merge with a one-hot select; else a priority chain, the last entry being the else.
-    onehot: bool,
+    merge: Merge,
     span: Span,
+}
+
+/// How a selection merges the states of its entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Merge {
+    /// A priority chain of `mux` in entry order, the last entry being the else.
+    Chain,
+    /// A balanced tree of `mux`: a node takes its left half where any entry of that half
+    /// matches, else its right half, the last entry being the else. The left half holds the
+    /// earlier entries, so the first entry that matches wins, as in the chain.
+    Tree,
+    /// A `onehot_mux` over the matches.
+    OneHot,
 }
 
 #[derive(Clone, Debug)]
@@ -198,6 +413,8 @@ struct Env<'a> {
     ext_reads: &'a mut BTreeSet<u32>,
     undef: &'a mut Vec<Undef>,
     local_x: bool,
+    /// Reads of the variables of `Cx::known` are their constants.
+    subst: bool,
 }
 
 fn var_at<'m>(cx: &Cx<'m>, var: u32) -> R<&'m crate::exchange::model::Var> {
@@ -248,6 +465,13 @@ impl Env<'_> {
 
 impl Reads for Env<'_> {
     fn read(&mut self, cx: &mut Cx<'_>, var: u32, lo: u32, width: u32, span: &Span) -> R<ValueId> {
+        if self.subst
+            && lo == 0
+            && let Some(k) = cx.known.get(&var).copied()
+            && k.width == width
+        {
+            return const_value(cx, k.width, k.bits, span);
+        }
         let hi = lo + width;
         let st = self.st;
         let segs: Vec<Seg> = st.cur.overlap(var, lo, hi);
@@ -359,7 +583,7 @@ pub(crate) fn effects(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
             Step::Enter(i, cond) => {
                 let e = expr_node(cx, i)?;
                 steps.push(Step::Exit(i, cond));
-                let kids = expr_kids(e);
+                let kids = expr_kids(cx, e);
                 // The operands that may not run.
                 let from = match e {
                     Expr::Cond { .. }
@@ -425,7 +649,7 @@ fn refs(cx: &Cx<'_>, root: u32) -> R<Vec<u32>> {
         if let Expr::Ref { var, .. } = e {
             out.push(*var);
         }
-        stack.extend(expr_kids(e));
+        stack.extend(expr_kids(cx, e));
     }
     Ok(out)
 }
@@ -565,6 +789,7 @@ impl<'e> Exec<'e> {
     /// lowering.
     fn set_known(&self, cx: &mut Cx<'_>, roots: &[u32]) -> R<()> {
         cx.known.clear();
+        cx.known_expr.clear();
         if self.st.ctl.is_empty() {
             return Ok(());
         }
@@ -578,6 +803,38 @@ impl<'e> Exec<'e> {
         Ok(())
     }
 
+    /// The selects of `roots` that read bits of a variable and are known constants on the live
+    /// paths, for [`kval`]: a field of a struct that was passed to a subroutine as a constant
+    /// is one, though the struct is wider than a known variable may be. Only bits that every
+    /// path assigned count.
+    fn set_known_fields(&self, cx: &mut Cx<'_>, roots: &[u32]) -> R<()> {
+        let mut stack: Vec<u32> = roots.to_vec();
+        while let Some(i) = stack.pop() {
+            let e = expr_node(cx, i)?;
+            if let Some((var, lo, width, signed)) = static_window(cx, i)? {
+                let segs = self.st.cur.overlap(var, lo, lo + width);
+                if let [sg] = segs.as_slice()
+                    && sg.lo <= lo
+                    && sg.hi >= lo + width
+                    && sg.asg == Cond::Always
+                    && let Some(bits) = const_slice(cx, sg.value, lo - sg.lo, width)
+                {
+                    cx.known_expr.insert(
+                        i,
+                        KConst {
+                            width,
+                            signed,
+                            bits,
+                        },
+                    );
+                }
+                continue;
+            }
+            stack.extend(expr_kids(cx, e));
+        }
+        Ok(())
+    }
+
     fn env(&mut self) -> Env<'_> {
         Env {
             assumed: None,
@@ -587,6 +844,7 @@ impl<'e> Exec<'e> {
             ext_reads: &mut self.ext_reads,
             undef: &mut self.undef,
             local_x: false,
+            subst: false,
         }
     }
 
@@ -615,6 +873,16 @@ impl<'e> Exec<'e> {
 
     /// The truth of expression `e` as a condition.
     fn cond_of(&mut self, cx: &mut Cx<'_>, e: u32) -> R<Cond> {
+        // A constant condition with an x or z bit takes the `else` branch unless a known bit
+        // is 1 (IEEE 1800-2023 12.4), not a mux on a don't-care; the worker warns (`RTL0422`).
+        if let Some(t) = unknown_cond(cx, e)? {
+            return Ok(if t { Cond::Always } else { Cond::Never });
+        }
+        // A condition that mixes an x or z constant with signals is read three-valued: the
+        // branch is taken only when the condition is a known 1.
+        if let Some(t) = self.known_true(cx, e)? {
+            return Ok(t);
+        }
         self.set_known(cx, &[e])?;
         let k = kval(cx, e);
         cx.known.clear();
@@ -629,6 +897,214 @@ impl<'e> Exec<'e> {
         let v = self.lower_expr(cx, e)?;
         let t = truth_value(cx, v, &span)?;
         Ok(Cond::of(cx, t))
+    }
+
+    /// The paths where condition `root` is a known 1 when a constant with an x or z bit reaches
+    /// it through `&&`, `||`, `!` or `==` and `!=` against a signal (IEEE 1800-2023 11.4.7,
+    /// 11.4.5, 12.4): only the bits of that constant are unknown, the signals are not. `None`
+    /// when no such constant is there, or when it reaches the condition through any other
+    /// operator (or `==` against a value of another width): the whole condition is then
+    /// lowered once as it is, and the unknown bits are don't-cares.
+    ///
+    /// The cost is linear in the condition: one walk, which lowers each operand that no x or z
+    /// constant reaches once and gives up at the first operator that is not handled (the ops it
+    /// built are dead and are dropped), after which the whole condition is lowered once.
+    #[allow(clippy::too_many_lines, reason = "one walk on an explicit stack")]
+    fn known_true(&mut self, cx: &mut Cx<'_>, root: u32) -> R<Option<Cond>> {
+        /// What a sub-condition is.
+        enum Rail {
+            /// No x or z constant reaches it: it is lowered as it is.
+            Clean,
+            /// The paths where it is a known 1 and where it is a known 0.
+            Rails(Cond, Cond),
+        }
+        enum Step {
+            Enter(u32),
+            Exit(u32, usize),
+        }
+        let short = || Diagnostic::new(RTL0252, "the operand stack of a condition ran short");
+        let mut steps = vec![Step::Enter(root)];
+        let mut out: Vec<Rail> = Vec::new();
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Enter(i) => {
+                    if let Some(c) = xz_const(cx, i)? {
+                        out.push(if c.known_one {
+                            Rail::Rails(Cond::Always, Cond::Never)
+                        } else {
+                            Rail::Rails(Cond::Never, Cond::Never)
+                        });
+                        continue;
+                    }
+                    let n = expr_node(cx, i)?;
+                    match n {
+                        Expr::Binary {
+                            op: BinOp::Land | BinOp::Lor,
+                            a,
+                            b,
+                            ..
+                        } => {
+                            steps.push(Step::Exit(i, 2));
+                            steps.push(Step::Enter(*b));
+                            steps.push(Step::Enter(*a));
+                        }
+                        Expr::Unary {
+                            op: UnaryOp::Lnot,
+                            a,
+                            ..
+                        } => {
+                            steps.push(Step::Exit(i, 1));
+                            steps.push(Step::Enter(*a));
+                        }
+                        Expr::Binary {
+                            op: BinOp::Eq | BinOp::Ne,
+                            a,
+                            b,
+                            ..
+                        } if xz_const(cx, *a)?.is_some() != xz_const(cx, *b)?.is_some() => {
+                            let other = if xz_const(cx, *a)?.is_some() { *b } else { *a };
+                            steps.push(Step::Exit(i, 1));
+                            steps.push(Step::Enter(other));
+                        }
+                        // The right side holds wildcards, and `===` compares x and z bits.
+                        Expr::Binary {
+                            op: BinOp::Weq | BinOp::Wne | BinOp::Ceq | BinOp::Cne,
+                            ..
+                        }
+                        | Expr::Inside { .. } => out.push(Rail::Clean),
+                        other => {
+                            let kids = expr_kids(cx, other);
+                            steps.push(Step::Exit(i, kids.len()));
+                            for k in kids.iter().rev() {
+                                steps.push(Step::Enter(*k));
+                            }
+                        }
+                    }
+                }
+                Step::Exit(i, count) => {
+                    let at = out.len().checked_sub(count).ok_or_else(short)?;
+                    let kids: Vec<Rail> = out.drain(at..).collect();
+                    let n = expr_node(cx, i)?;
+                    let span = expr_span(n);
+                    let any_rails = kids.iter().any(|k| matches!(k, Rail::Rails(..)));
+                    let all_clean = kids.iter().all(|k| matches!(k, Rail::Clean));
+                    match n {
+                        Expr::Binary {
+                            op: op @ (BinOp::Land | BinOp::Lor),
+                            a,
+                            b,
+                            ..
+                        } if any_rails => {
+                            let Ok([ra, rb]) = <[Rail; 2]>::try_from(kids) else {
+                                return Err(short());
+                            };
+                            let rail = |this: &mut Self,
+                                        cx: &mut Cx<'_>,
+                                        k: Rail,
+                                        child: u32|
+                             -> R<(Cond, Cond)> {
+                                Ok(match k {
+                                    Rail::Rails(t, f) => (t, f),
+                                    // No x or z constant reaches it: its truth, lowered once.
+                                    Rail::Clean => {
+                                        let sp = expr_span(expr_node(cx, child)?);
+                                        let v = this.lower_expr(cx, child)?;
+                                        let t = truth_value(cx, v, &sp)?;
+                                        let t = Cond::of(cx, t);
+                                        (t, t.not(cx, &sp)?)
+                                    }
+                                })
+                            };
+                            let (ta, fa) = rail(self, cx, ra, *a)?;
+                            let (tb, fb) = rail(self, cx, rb, *b)?;
+                            out.push(if *op == BinOp::Land {
+                                Rail::Rails(ta.and(tb, cx, &span)?, fa.or(fb, cx, &span)?)
+                            } else {
+                                Rail::Rails(ta.or(tb, cx, &span)?, fa.and(fb, cx, &span)?)
+                            });
+                        }
+                        Expr::Unary {
+                            op: UnaryOp::Lnot, ..
+                        } if any_rails => {
+                            let Ok([Rail::Rails(t, f)]) = <[Rail; 1]>::try_from(kids) else {
+                                return Err(short());
+                            };
+                            out.push(Rail::Rails(f, t));
+                        }
+                        Expr::Binary {
+                            op: op @ (BinOp::Eq | BinOp::Ne),
+                            a,
+                            b,
+                            ..
+                        } if !any_rails && all_clean => {
+                            if let Some((t, f)) =
+                                self.eq_rails(cx, *op == BinOp::Eq, (*a, *b), &span)?
+                            {
+                                out.push(Rail::Rails(t, f));
+                            } else {
+                                return Ok(None);
+                            }
+                        }
+                        // A constant with an x or z bit reaches this node through an operator
+                        // that is not handled.
+                        _ if !all_clean => return Ok(None),
+                        _ => out.push(Rail::Clean),
+                    }
+                }
+            }
+        }
+        Ok(match out.pop() {
+            Some(Rail::Rails(t, _)) => Some(t),
+            _ => None,
+        })
+    }
+
+    /// `a == b` (`eq`) or `a != b` as the paths where it is a known 1 and a known 0, when one
+    /// operand is a constant with x or z bits and the other has the same width: it is known
+    /// to differ when a known bit differs, and is x otherwise.
+    fn eq_rails(
+        &mut self,
+        cx: &mut Cx<'_>,
+        eq: bool,
+        (a, b): (u32, u32),
+        span: &Span,
+    ) -> R<Option<(Cond, Cond)>> {
+        let (c, other) = match (xz_const(cx, a)?, xz_const(cx, b)?) {
+            (Some(c), None) => (c, b),
+            (None, Some(c)) => (c, a),
+            _ => return Ok(None),
+        };
+        let v = self.lower_expr(cx, other)?;
+        if value_width(cx, v) != c.width {
+            return Ok(None);
+        }
+        let value = Bits::from_words(c.width, &c.value)?;
+        let known = Bits::from_words(c.width, &c.known)?;
+        let cv = emit_op(cx, OpSpec::Const(&value), span)?;
+        let ck = emit_op(cx, OpSpec::Const(&known), span)?;
+        let diff = emit_op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::Xor,
+                args: &[v, cv],
+            },
+            span,
+        )?;
+        let masked = emit_op(
+            cx,
+            OpSpec::Nary {
+                kind: OpKind::And,
+                args: &[diff, ck],
+            },
+            span,
+        )?;
+        let t = truth_value(cx, masked, span)?;
+        let mismatch = Cond::of(cx, t);
+        Ok(Some(if eq {
+            (Cond::Never, mismatch)
+        } else {
+            (mismatch, Cond::Never)
+        }))
     }
 
     /// The bits of variable `var`, as the state and the world outside give them.
@@ -806,17 +1282,16 @@ impl<'e> Exec<'e> {
                 width,
                 lo: rlo,
                 hi: rhi,
+                extents,
             } => {
                 self.check_writable(cx, var, span)?;
-                if let Some((ow, raw)) = const_cone(cx, offset) {
+                if let Some(window) = const_window(cx, offset, width, &extents) {
                     // A start that is a constant after all. The offset is a signed number (a
                     // start before the variable is negative): the bits of the window that are
-                    // inside the variable are written, and nothing else (IEEE 1800-2023 11.5.1).
-                    let p = sx(raw, ow);
-                    let (lo, hi) = (
-                        p.max(i128::from(rlo)),
-                        (p + i128::from(width)).min(i128::from(rhi)),
-                    );
+                    // inside every value it is taken from and inside the variable are written,
+                    // and nothing else (IEEE 1800-2023 11.5.1).
+                    let (p, (j0, j1)) = window;
+                    let (lo, hi) = ((p + j0).max(i128::from(rlo)), (p + j1).min(i128::from(rhi)));
                     if lo >= hi {
                         self.outside_writes.push((var, *span));
                         return Ok(());
@@ -836,7 +1311,7 @@ impl<'e> Exec<'e> {
                 self.write_dynamic(
                     cx,
                     (var, region),
-                    (offset, width),
+                    (offset, width, &extents),
                     part,
                     (nonblocking, Cond::Always),
                     span,
@@ -945,7 +1420,7 @@ impl<'e> Exec<'e> {
                 self.write_dynamic(
                     cx,
                     (var, (lo, lo + b.region)),
-                    (abs, width),
+                    (abs, width, &b.extents),
                     value,
                     (nonblocking, hit),
                     span,
@@ -979,19 +1454,31 @@ impl<'e> Exec<'e> {
     /// no offset covers it do not write it.
     ///
     /// The bits written are those of the region `[lo, hi)` of the variable (the value that the
-    /// select is taken from), and only on the paths where `extra` holds as well.
+    /// select is taken from), and only on the paths where `extra` holds as well. Bit `j` of the
+    /// value is written only when it is inside every value of `extents` (11.5.1).
     #[allow(clippy::too_many_arguments, reason = "a write has these parts")]
     fn write_dynamic(
         &mut self,
         cx: &mut Cx<'_>,
         (var, (rlo, rhi)): (u32, (u32, u32)),
-        (offset, width): (ValueId, u32),
+        (offset, width, extents): (ValueId, u32, &[Extent]),
         value: ValueId,
         (nonblocking, extra): (bool, Cond),
         span: &Span,
     ) -> R<()> {
         let total = rhi - rlo;
-        let ops = u64::from(total) * u64::from(width);
+        // The offsets that put a bit of the window into the region run from `lo + 1 - width`
+        // to `hi - 1`; the offset is a signed number.
+        let ow = value_width(cx, offset);
+        let first_p = i128::from(rlo) + 1 - i128::from(width);
+        let n_pos = total + width - 1;
+        let rows = reachable(cx, offset, (first_p, i128::from(rhi) - 1), n_pos);
+        let cands_per_bit = rows.as_ref().map_or(u64::from(width), |r| {
+            u64::try_from(r.len())
+                .unwrap_or(u64::MAX)
+                .min(u64::from(width))
+        });
+        let ops = u64::from(total) * cands_per_bit;
         if ops > MAX_DYNAMIC_OPS {
             return Err(error(
                 cx,
@@ -1003,62 +1490,75 @@ impl<'e> Exec<'e> {
                 ),
             ));
         }
-        // The offsets that put a bit of the window into the region run from `lo + 1 - width`
-        // to `hi - 1`; the offset is a signed number.
-        let ow = value_width(cx, offset);
-        let first_p = i128::from(rlo) + 1 - i128::from(width);
-        let n_pos = total + width - 1;
-        let mut eq: Vec<ValueId> = Vec::with_capacity(n_pos as usize);
-        for k in 0..n_pos {
-            let p = first_p + i128::from(k);
-            let c = const_value(cx, ow, p.cast_unsigned(), span)?;
-            eq.push(emit_op(
+        let eq = candidates(cx, (offset, ow), rows.as_deref(), (first_p, n_pos), span)?;
+        if let Some(rows) = &rows
+            && extents.is_empty()
+        {
+            return self.write_rows(
                 cx,
-                OpSpec::Icmp {
-                    pred: sc_word::Pred::Eq,
-                    a: offset,
-                    b: c,
-                },
+                (var, (rlo, rhi)),
+                (rows, &eq, first_p, width),
+                value,
+                (nonblocking, extra),
                 span,
-            )?);
+            );
         }
         let mut vbit: Vec<ValueId> = Vec::with_capacity(width as usize);
         for j in 0..width {
             vbit.push(slice_value(cx, value, j, 1, span)?);
         }
+        // Where bit `j` of the value is inside every value that the window is clipped at.
+        let inside = window_inside(cx, extents, width, span)?;
         let mut per_bit: Vec<(ValueId, Cond)> = Vec::with_capacity(total as usize);
         for b in 0..total {
-            // Bit `j` of the value goes to bit `b` when the offset is `b - j`.
-            let cands: Vec<u32> = (0..width).map(|j| b + width - 1 - j).collect();
-            let at = |k: u32| (k as usize, (b + width - 1 - k) as usize);
-            let (_, j0) = at(cands[cands.len() - 1]);
-            let mut val = vbit[j0];
-            for k in cands.iter().rev().skip(1) {
-                let (ki, ji) = at(*k);
+            // Bit `j` of the value goes to bit `b` when the offset is `b - j`; an offset that
+            // cannot be reached is no candidate.
+            let cands: Vec<(u32, ValueId)> = (0..width)
+                .map(|j| b + width - 1 - j)
+                .filter_map(|k| eq[k as usize].map(|e| (k, e)))
+                .collect();
+            let at = |k: u32| (b + width - 1 - k) as usize;
+            let Some(&(k0, _)) = cands.last() else {
+                per_bit.push((vbit[0], Cond::Never));
+                continue;
+            };
+            let mut val = vbit[at(k0)];
+            for (k, e) in cands.iter().rev().skip(1) {
                 val = emit_op(
                     cx,
                     OpSpec::Mux {
-                        sel: eq[ki],
-                        t: vbit[ji],
+                        sel: *e,
+                        t: vbit[at(*k)],
                         f: val,
                     },
                     span,
                 )?;
             }
-            let hit = if let [one] = cands.as_slice() {
-                eq[*one as usize]
+            let hit = if inside.is_empty() {
+                if let [(_, one)] = cands.as_slice() {
+                    Cond::Val(*one)
+                } else {
+                    let terms: Vec<ValueId> = cands.iter().map(|(_, e)| *e).collect();
+                    Cond::Val(emit_op(
+                        cx,
+                        OpSpec::Nary {
+                            kind: OpKind::Or,
+                            args: &terms,
+                        },
+                        span,
+                    )?)
+                }
             } else {
-                let terms: Vec<ValueId> = cands.iter().map(|k| eq[*k as usize]).collect();
-                emit_op(
-                    cx,
-                    OpSpec::Nary {
-                        kind: OpKind::Or,
-                        args: &terms,
-                    },
-                    span,
-                )?
+                // The offset is one of the candidates, and bit `j` counts only where it is
+                // inside; the candidates are exclusive, so the terms are `or`ed.
+                let mut hit = Cond::Never;
+                for (k, e) in &cands {
+                    let term = Cond::Val(*e).and(inside[at(*k)], cx, span)?;
+                    hit = hit.or(term, cx, span)?;
+                }
+                hit
             };
-            per_bit.push((val, Cond::Val(hit)));
+            per_bit.push((val, hit));
         }
         let guard = self.st.live.and(extra, cx, span)?;
         let map = if nonblocking {
@@ -1067,6 +1567,52 @@ impl<'e> Exec<'e> {
             &mut self.st.cur
         };
         write_bits(cx, map, var, rlo, &per_bit, guard, span)?;
+        if !nonblocking {
+            self.st.ctl.remove(var);
+        }
+        Ok(())
+    }
+
+    /// A write of `width` bits at a computed offset whose values are known ([`reachable`]):
+    /// for each offset `p` that it can reach, the bits of the window at `p` that are inside the
+    /// region take the value on the paths where the offset is `p`. The offsets are exclusive,
+    /// so overlapping windows (a stride below the width) still write each bit from the one
+    /// offset that holds. An offset that puts no bit inside the region is no row ([`reachable`]
+    /// leaves it out): the write does nothing there (IEEE 1800-2023 11.5.1).
+    #[allow(clippy::too_many_arguments, reason = "a write has these parts")]
+    fn write_rows(
+        &mut self,
+        cx: &mut Cx<'_>,
+        (var, (rlo, rhi)): (u32, (u32, u32)),
+        (rows, eq, first_p, width): (&[Row], &[Option<ValueId>], i128, u32),
+        value: ValueId,
+        (nonblocking, extra): (bool, Cond),
+        span: &Span,
+    ) -> R<()> {
+        let base = self.st.live.and(extra, cx, span)?;
+        for r in rows {
+            let k = usize::try_from(r.p - first_p).unwrap_or(usize::MAX);
+            let Some(Some(hit)) = eq.get(k) else {
+                continue;
+            };
+            let lo = r.p.max(i128::from(rlo));
+            // `reachable` keeps only offsets in `[rlo + 1 - width, rhi - 1]`, so the window
+            // has at least one bit inside the region.
+            let hi = (r.p + i128::from(width)).min(i128::from(rhi));
+            let skip = u32::try_from(lo - r.p).unwrap_or(0);
+            let (lo, hi) = (
+                u32::try_from(lo).unwrap_or(0),
+                u32::try_from(hi).unwrap_or(0),
+            );
+            let sub = slice_value(cx, value, skip, hi - lo, span)?;
+            let guard = base.and(Cond::Val(*hit), cx, span)?;
+            let map = if nonblocking {
+                &mut self.st.nba
+            } else {
+                &mut self.st.cur
+            };
+            write_map(cx, map, var, (lo, hi), sub, guard, span)?;
+        }
         if !nonblocking {
             self.st.ctl.remove(var);
         }
@@ -1482,7 +2028,7 @@ impl<'e> Exec<'e> {
                     Cond::Val(_) => {
                         self.start_selection(
                             vec![(c, Some(*then_)), (Cond::Always, *else_)],
-                            false,
+                            Merge::Chain,
                             *span,
                         );
                     }
@@ -1495,7 +2041,7 @@ impl<'e> Exec<'e> {
                 for r in roots {
                     hits.push(self.cond_of(cx, *r)?);
                 }
-                self.select(cx, hits, bodies, tail, check, &span, false)
+                self.select(cx, hits, bodies, tail, check, &span, (false, false))
             }
             Sink::Case(s) => self.sink_case(cx, s, roots),
             Sink::LoopCond => {
@@ -1529,8 +2075,10 @@ impl<'e> Exec<'e> {
                     return Ok(());
                 };
                 self.set_known(cx, &[roots[0]])?;
+                self.set_known_fields(cx, &[roots[0]])?;
                 let k = kval(cx, roots[0]);
                 cx.known.clear();
+                cx.known_expr.clear();
                 let Some(k) = k? else {
                     return Err(error(
                         cx,
@@ -1594,12 +2142,21 @@ impl<'e> Exec<'e> {
         else {
             return Ok(());
         };
+        let keys = disjoint_keys(cx, (*kind, *check), *sel, items)?;
+        let mut seen: BTreeSet<&[u32]> = BTreeSet::new();
         let mut sel_value: Option<ValueId> = None;
         let mut hits: Vec<Cond> = Vec::with_capacity(items.len());
         let mut bodies: Vec<u32> = Vec::with_capacity(items.len());
-        for it in items {
+        for (i, it) in items.iter().enumerate() {
             let mut item_hit = Cond::Never;
-            for m in &it.matches {
+            for (j, m) in it.matches.iter().enumerate() {
+                // A constant that an earlier item has matches nothing here: the first item
+                // that matches wins (IEEE 1800-2023 12.5).
+                if let Some(Some(k)) = keys.as_ref().map(|ks| ks[i][j].as_deref())
+                    && !seen.insert(k)
+                {
+                    continue;
+                }
                 self.set_known(cx, &[*sel, *m])?;
                 let st = static_hit(cx, *kind, *sel, *m);
                 cx.known.clear();
@@ -1672,12 +2229,15 @@ impl<'e> Exec<'e> {
         if covered && four && default.is_none() {
             self.xz_cases.push(*span);
         }
-        self.select(cx, hits, bodies, *default, *check, span, covered && !four)
+        let flags = (covered && !four, keys.is_some());
+        self.select(cx, hits, bodies, *default, *check, span, flags)
     }
 
     /// Sets up the run of a selection with the conditions `hits` of its items: prunes what the
     /// constants decide, then runs the bodies and merges. `full` says that some item always
-    /// matches, so there is no path that matches none.
+    /// matches, so there is no path that matches none; `disjoint` that no two items can
+    /// match together (the labels are distinct constants), so a selection that is not
+    /// one-hot merges as a tree.
     #[allow(
         clippy::too_many_arguments,
         reason = "the parts of one selection statement, as the case and if chains give them"
@@ -1690,7 +2250,7 @@ impl<'e> Exec<'e> {
         default: Option<u32>,
         check: Check,
         span: &Span,
-        full: bool,
+        (full, disjoint): (bool, bool),
     ) -> R<()> {
         let onehot = matches!(check, Check::Unique | Check::Unique0);
         let mut kept: Vec<(Cond, u32)> = Vec::new();
@@ -1751,17 +2311,24 @@ impl<'e> Exec<'e> {
                 entries.push((Cond::Always, default));
             }
         }
-        self.start_selection(entries, onehot, *span);
+        let merge = if onehot {
+            Merge::OneHot
+        } else if disjoint {
+            Merge::Tree
+        } else {
+            Merge::Chain
+        };
+        self.start_selection(entries, merge, *span);
         Ok(())
     }
 
-    fn start_selection(&mut self, entries: Vec<(Cond, Option<u32>)>, onehot: bool, span: Span) {
+    fn start_selection(&mut self, entries: Vec<(Cond, Option<u32>)>, merge: Merge, span: Span) {
         self.sels.push(SelFrame {
             base: std::mem::replace(&mut self.st, State::new()),
             entries,
             results: Vec::new(),
             next: 0,
-            onehot,
+            merge,
             span,
         });
         self.tasks.push(Task::SelMerge);
@@ -1776,26 +2343,64 @@ impl<'e> Exec<'e> {
             base,
             entries,
             mut results,
-            onehot: one,
+            merge,
             span,
             ..
         } = f;
-        let merged = if one {
-            let mut hits = Vec::with_capacity(entries.len());
-            for (c, _) in &entries {
-                hits.push(c.value(cx, &span)?);
-            }
-            onehot(cx, &hits, &results, &span)?
+        if results.is_empty() {
+            self.st = base;
+            return Ok(());
+        }
+        // Below four entries a tree is no shallower than the chain.
+        let merge = if merge == Merge::Tree && entries.len() < 4 {
+            Merge::Chain
         } else {
-            let Some(mut acc) = results.pop() else {
-                self.st = base;
-                return Ok(());
-            };
-            while let Some(st) = results.pop() {
-                let c = entries[results.len()].0;
-                acc = merge2(cx, c, st, acc, &span)?;
+            merge
+        };
+        let merged = match merge {
+            Merge::OneHot => {
+                let mut hits = Vec::with_capacity(entries.len());
+                for (c, _) in &entries {
+                    hits.push(c.value(cx, &span)?);
+                }
+                onehot(cx, &hits, &results, &span)?
             }
-            acc
+            Merge::Chain => {
+                let mut acc = results.pop().unwrap_or_else(State::new);
+                while let Some(st) = results.pop() {
+                    let c = entries[results.len()].0;
+                    acc = merge2(cx, c, st, acc, &span)?;
+                }
+                acc
+            }
+            Merge::Tree => {
+                // Level by level, each pair of neighbours becomes one node: the left one
+                // where any of its entries matches, else the right one. An odd last one goes
+                // up alone, so the last entry stays the rightmost leaf, the else. Only the
+                // rightmost node is never a left one, so its match is not built.
+                let mut level: Vec<(Cond, State)> =
+                    entries.iter().map(|(c, _)| *c).zip(results).collect();
+                while level.len() > 1 {
+                    let n = level.len();
+                    let mut up = Vec::with_capacity(n.div_ceil(2));
+                    let mut it = level.into_iter().enumerate();
+                    while let Some((_, (ca, a))) = it.next() {
+                        match it.next() {
+                            Some((k, (cb, b))) => {
+                                let any = if k + 1 < n {
+                                    ca.or(cb, cx, &span)?
+                                } else {
+                                    Cond::Always
+                                };
+                                up.push((any, merge2(cx, ca, a, b, &span)?));
+                            }
+                            None => up.push((ca, a)),
+                        }
+                    }
+                    level = up;
+                }
+                level.pop().map_or_else(State::new, |(_, st)| st)
+            }
         };
         self.st = merged.rebase(base);
         Ok(())
@@ -1847,12 +2452,62 @@ impl<'e> Exec<'e> {
         Ok(())
     }
 
-    /// The value of a loop condition, which must be a constant.
+    /// The truth of the condition `e` of a loop as ops that are not a constant. With `subst`
+    /// (a bounded loop) the known constants stand for the reads of their variables: the value
+    /// only matters on the live paths, where the constants hold, because the result is
+    /// combined with `live` by `and`.
+    fn lowered_cond(&mut self, cx: &mut Cx<'_>, e: u32, subst: bool) -> R<Cond> {
+        self.set_known(cx, &[e])?;
+        let v = {
+            let mut env = self.env();
+            env.subst = subst;
+            expr(cx, &mut env, e)
+        };
+        cx.known.clear();
+        let v = v?;
+        let span = expr_span(expr_node(cx, e)?);
+        let t = truth_value(cx, v, &span)?;
+        Ok(Cond::of(cx, t))
+    }
+
+    /// Whether the loop goes on, from its condition `e`. A constant condition decides. A
+    /// condition that is not constant but has a static bound (see [`loop_bound`]) is a break
+    /// at the top of the iteration: the paths where it is false leave the loop with the
+    /// constants they have, the others go on, and the loop ends where the static part of the
+    /// condition is false (IEEE 1800-2023 12.7.1; the iterations past the dynamic end do
+    /// nothing, also not to the loop variables). A loop with no static bound is `RTL0210`.
     fn loop_condition(&mut self, cx: &mut Cx<'_>, e: u32) -> R<bool> {
-        let c = self.cond_of(cx, e)?;
+        self.set_known(cx, &[e])?;
+        self.set_known_fields(cx, &[e])?;
+        let known = kval(cx, e);
+        let bound = match &known {
+            Ok(None) => loop_bound(cx, e),
+            _ => Ok(LoopBound::Bounded),
+        };
+        cx.known.clear();
+        cx.known_expr.clear();
+        if let Some(k) = known? {
+            return Ok(k.bits != 0);
+        }
+        let bound = bound?;
+        if bound == LoopBound::Over {
+            return Ok(false);
+        }
+        let c = self.lowered_cond(cx, e, bound == LoopBound::Bounded)?;
         match c {
             Cond::Always => Ok(true),
             Cond::Never => Ok(false),
+            Cond::Val(_) if bound == LoopBound::Bounded => {
+                // The paths where the condition is false leave the loop: they are in `live`
+                // before this and not after it, so `brk` (the paths of `break`) needs no
+                // change and only their constants are kept.
+                let span = expr_span(expr_node(cx, e)?);
+                let live = self.st.live;
+                let snap = Some(self.st.ctl.fork());
+                self.st.brk_ctl = meet_opt(self.st.brk_ctl.take(), snap);
+                self.st.live = live.and(c, cx, &span)?;
+                Ok(true)
+            }
             Cond::Val(_) => {
                 let span = expr_span(expr_node(cx, e)?);
                 let which = self

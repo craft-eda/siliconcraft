@@ -13,10 +13,10 @@ use sc_kernel::Job;
 use super::{ClockCx, Resolved, Target, pin_kinds, resolve};
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CLOCK_NO_WAVEFORM, CLOCK_TWICE, DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN,
-    DRIVING_PIN_UNCLEAR, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, LIBS_REQUIRED, LOAD_NOT_PIN,
-    LOOKUP_BUDGET, NAME_AMBIGUOUS, OPTIONS_CONTRADICT, PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW,
-    QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, UNIT_NAME, UNITS_CONFLICT, UNITS_FROM_LIBRARY,
-    UNITS_UNKNOWN, WRONG_KIND,
+    DRIVING_PIN_UNCLEAR, GROUPS_ALLOW_PATHS, GROUPS_SINGLE, INVARIANT, KIND_UNSUPPORTED,
+    LIBS_REQUIRED, LOAD_NOT_PIN, LOOKUP_BUDGET, NAME_AMBIGUOUS, OPTIONS_CONTRADICT, PORT_DIRECTION,
+    PORT_NO_LOAD, PORT_NO_SLEW, QUERY_EMPTY, QUERY_FLAG, REGISTER_NO_LIB_CELL, UNIT_NAME,
+    UNITS_CONFLICT, UNITS_FROM_LIBRARY, UNITS_UNKNOWN, WRONG_KIND,
 };
 use crate::delay::testlib::{a_y, library, master, set};
 use crate::graph::Graph;
@@ -1280,6 +1280,80 @@ impl crate::source::ObjectIndex for NoLibCell<'_> {
     fn lib_cell(&self, _: u32) -> Option<sc_core::id::LibCellId> {
         None
     }
+}
+
+/// A source that answers every kind but registers.
+struct NoRegisters<'a>(&'a dyn crate::source::ObjectIndex);
+
+impl crate::source::ObjectIndex for NoRegisters<'_> {
+    fn kinds(&self) -> crate::source::ObjKinds {
+        use crate::source::QueryKind as K;
+        let all = self.0.kinds();
+        [K::Port, K::Pin, K::Cell, K::Net]
+            .into_iter()
+            .filter(|&k| all.contains(k))
+            .fold(
+                crate::source::ObjKinds::none(),
+                crate::source::ObjKinds::with,
+            )
+    }
+    fn find(
+        &self,
+        kind: crate::source::QueryKind,
+        p: &sc_io::glob::Pattern,
+        budget: &mut u64,
+    ) -> Result<Vec<ObjRef>, Diagnostic> {
+        self.0.find(kind, p, budget)
+    }
+    fn name(&self, o: ObjRef) -> String {
+        self.0.name(o)
+    }
+    fn all_names(&self, o: ObjRef) -> Vec<String> {
+        self.0.all_names(o)
+    }
+    fn port_kind(&self, p: crate::source::SrcPin) -> Option<crate::source::PinKind> {
+        self.0.port_kind(p)
+    }
+    fn lib_cell(&self, c: u32) -> Option<sc_core::id::LibCellId> {
+        self.0.lib_cell(c)
+    }
+}
+
+#[test]
+fn all_registers_on_a_source_without_registers_is_tim0217() {
+    let fx = with_flop();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let text = format!("{U}set_false_path -to [all_registers]\n");
+    let cons = parse(&[("t.sdc", &text)]);
+    let libs = snap.design.libs.clone();
+    let run = |idx: &dyn crate::source::ObjectIndex| {
+        resolve(
+            &cons,
+            idx,
+            &g,
+            &lib,
+            libs.as_deref(),
+            clk_of(&src, &pin_kinds(&input, &g)),
+        )
+    };
+    // The same file resolves against a source that answers registers.
+    assert!(run(src.objects()).is_ok());
+    let d = run(&NoRegisters(src.objects())).unwrap_err();
+    let d: Vec<_> = d
+        .into_iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    assert_eq!(codes(&d), [KIND_UNSUPPORTED.as_str()]);
+    assert!(
+        d[0].message.ends_with(": the timing source names no cells"),
+        "{}",
+        d[0].message
+    );
+    assert_eq!(span_text(&text, &d[0]), "[all_registers]");
 }
 
 #[test]

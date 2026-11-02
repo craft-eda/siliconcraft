@@ -1,10 +1,14 @@
 //! The forward pass: arrival times and slews.
 //!
-//! One level at a time. The vertices of a level are computed in parallel by
+//! One level at a time, the levelised order of Hitchcock (HIT82, "Timing Verification and the
+//! Timing Analysis Program", DAC 1982): the blocks are processed in level order, a block being
+//! in level k when the longest path back to a primary input has k blocks. The split of a level
+//! over threads and its barrier are the timer's own. The vertices of a level are computed in parallel by
 //! [`for_chunks_mut`], each into its own [`VOut`], reading only lower levels. At the barrier of
 //! the level the new tags are interned in sorted order, the per-vertex counts of tag slots are
-//! scanned into offsets (`exclusive_scan`) and the values are written in vertex order, so the
-//! arrays do not depend on the thread count.
+//! scanned into offsets (`exclusive_scan`) and the values are written in the order the level
+//! runs its vertices ([`Graph::level_verts`](crate::graph::Graph::level_verts)), so the arrays
+//! do not depend on the thread count.
 //!
 //! - Startpoints. The clock pin of a register has an ideal arrival (the edge time plus the
 //!   source and network latency) and slew 0; the clock-to-output arc starts the paths of its
@@ -32,14 +36,16 @@ use sc_kernel::{Job, exclusive_scan, for_chunks_mut};
 
 use super::exc;
 use super::tags::{ExcState, Origin, Tag, TagTable};
+use super::wire::NetWire;
 use super::{ArcDelay, Arr, Env, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
 use crate::checks::{clock_arrival, first_edge, network_latency, source_latency};
 use crate::codes::INVARIANT;
-use crate::delay::{ArcOut, ArcRec};
+use crate::delay::{ArcOut, ArcRec, PinThr};
 use crate::graph::{ArcKind, NONE, Values};
 use crate::types::{ArcId, El, Rf, TagId, VertexId};
 use crate::wire::Fallback;
 use crate::wire::ceff::ceff;
+use crate::wire::pi::Pi;
 use crate::wire::sink::{SinkOut, sink_ceff, sink_lumped};
 
 /// The fallbacks of the wire model that one vertex found: the kind, the net and the residual
@@ -62,7 +68,7 @@ pub struct FwdOut {
 /// The tag slots of vertex `v`.
 #[must_use]
 pub fn slots(vals: &Values, v: usize) -> std::ops::Range<usize> {
-    vals.tag_off[v] as usize..vals.tag_off[v + 1] as usize
+    vals.slots(v)
 }
 
 /// The total load of the net that vertex `v` drives, for analysis kind `el` and edge `rf` at
@@ -95,39 +101,60 @@ fn eval_cell(
     out: &mut VOut,
 ) -> Option<ArcOut> {
     let n = env.drives[v];
-    if n != NONE
-        && env.ceff
-        && let Some(w) = env.wire
-        && let Some(nw) = &w.nets[n as usize]
-        && let Some(thr) = env.thresholds(v)
-    {
-        let co = ceff(
-            env.lib,
-            rec,
-            thr,
-            out_rf,
-            in_slew,
-            nw.pi[out_rf.idx()],
-            env.calc,
-            env.iters,
-        )?;
-        if let Some(f) = co.fallback {
-            let resid = (f == Fallback::CeffNoConverge).then_some(co.residual);
-            out.fallbacks.push((f, n, resid));
-        }
-        return Some(ArcOut {
-            delay: co.drv_delay,
-            slew: co.drv_slew,
-            clamped: co.clamped,
-        });
-    }
-    env.calc.arc(
-        env.lib,
+    let pi = (n != NONE)
+        .then(|| env.wire.and_then(|w| w.nets[n as usize].as_ref()))
+        .flatten()
+        .map(|nw| nw.pi[out_rf.idx()]);
+    let (r, fb) = cell_hop(
+        env,
         rec,
-        in_slew,
+        env.thresholds(v),
+        pi,
         total_load(env, v, el, out_rf),
+        in_slew,
         out_rf,
-    )
+    );
+    if let Some(f) = fb {
+        out.fallbacks.push((f.0, n, f.1));
+    }
+    r
+}
+
+/// The evaluation of a cell arc `rec` driving a net, for output edge `out_rf` and input slew
+/// `in_slew`: with `timing.net_model = ceff`, the pi model `pi` of the net and the output
+/// thresholds `thr` of the driver pin, the effective capacitance solve; otherwise the table
+/// at the total load `load` in fF. The second value is the fallback of the solve, with its
+/// residual when it did not converge.
+pub(crate) fn cell_hop(
+    env: &Env<'_>,
+    rec: &ArcRec,
+    thr: Option<&PinThr>,
+    pi: Option<Pi>,
+    load: f64,
+    in_slew: f64,
+    out_rf: Rf,
+) -> (Option<ArcOut>, Option<(Fallback, Option<f64>)>) {
+    if env.ceff
+        && let Some(pi) = pi
+        && let Some(thr) = thr
+    {
+        let Some(co) = ceff(env.lib, rec, thr, out_rf, in_slew, pi, env.calc, env.iters) else {
+            return (None, None);
+        };
+        let fb = co.fallback.map(|f| {
+            let resid = (f == Fallback::CeffNoConverge).then_some(co.residual);
+            (f, resid)
+        });
+        return (
+            Some(ArcOut {
+                delay: co.drv_delay,
+                slew: co.drv_slew,
+                clamped: co.clamped,
+            }),
+            fb,
+        );
+    }
+    (env.calc.arc(env.lib, rec, in_slew, load, out_rf), None)
 }
 
 /// The delay and slew of the sink arc of net `n` into sink vertex `v` from driver vertex `u`
@@ -141,19 +168,40 @@ fn net_eval(
     rf: Rf,
     drv_slew: f64,
 ) -> (f64, f64, Option<Fallback>) {
-    let Some(w) = env.wire else {
-        return (0.0, drv_slew, None);
-    };
-    let Some(nw) = &w.nets[n as usize] else {
+    let nw = env.wire.and_then(|w| w.nets[n as usize].as_ref());
+    sink_hop(
+        env.ceff,
+        nw,
+        sink,
+        env.thresholds(u),
+        env.thresholds(v),
+        rf,
+        drv_slew,
+    )
+}
+
+/// The delay and slew of the sink `sink` (its place in the sink order of the net) of a net
+/// with the wire model `nw`, for edge `rf`, when the driver slew is `drv_slew` and the driver
+/// and sink pins have the thresholds `dthr` and `sthr`. Without a wire model the net has no
+/// delay and passes the slew on.
+pub(crate) fn sink_hop(
+    ceff: bool,
+    nw: Option<&NetWire>,
+    sink: usize,
+    dthr: Option<&PinThr>,
+    sthr: Option<&PinThr>,
+    rf: Rf,
+    drv_slew: f64,
+) -> (f64, f64, Option<Fallback>) {
+    let Some(nw) = nw else {
         return (0.0, drv_slew, None);
     };
     let t = nw.elmore[rf.idx()][sink];
-    let (dthr, sthr) = (env.thresholds(u), env.thresholds(v));
     let (Some(a), Some(b)) = (sthr.or(dthr), dthr.or(sthr)) else {
         // A net between two ports: no thresholds to take the waveform from.
         return (t, drv_slew, Some(Fallback::Sink));
     };
-    let r: SinkOut = if env.ceff {
+    let r: SinkOut = if ceff {
         sink_ceff(t, drv_slew, b, a, rf)
     } else {
         sink_lumped(t, drv_slew, a, rf)
@@ -313,7 +361,7 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             ArcKind::Check(_) => {}
             ArcKind::Net(n) => {
                 let sinks = g.nets.sinks.row(n.0 as usize);
-                let Ok(sink) = sinks.binary_search(&v) else {
+                let Ok(sink) = sinks.binary_search_by_key(&g.key(v), |&s| g.key(s)) else {
                     continue;
                 };
                 let mut ad = NAN_DELAY;
@@ -660,7 +708,8 @@ pub fn forward(
 ) -> Result<FwdOut, Diagnostic> {
     let g = env.graph;
     let nv = g.vertices();
-    vals.tag_off = vec![0; nv + 1];
+    vals.tag_lo = vec![0; nv];
+    vals.tag_hi = vec![0; nv];
     vals.tag_slots.clear();
     vals.arrival.clear();
     vals.required.clear();
@@ -684,10 +733,9 @@ pub fn forward(
         .collect();
     tags.intern_level(clock_tags);
     for l in 0..g.levels() {
-        let range = g.level_range(l);
-        job.charge(range.len() as u64)?;
-        let n = range.len();
-        let verts: Vec<u32> = range.clone().collect();
+        let verts = g.level_verts(l);
+        job.charge(verts.len() as u64)?;
+        let n = verts.len();
         let mut outs = eval(env, vals, tags, &verts, grain);
         // The barrier. New exception states first, then new tags, each in sorted order.
         exc::intern_states(tags, &mut outs, env.exc_states)?;
@@ -712,8 +760,9 @@ pub fn forward(
         let base = u32::try_from(vals.tag_slots.len())
             .map_err(|_| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
         for (i, (row, o)) in placed.iter().zip(outs).enumerate() {
-            let v = range.start as usize + i;
-            vals.tag_off[v] = base + offs[i];
+            let v = verts[i] as usize;
+            vals.tag_lo[v] = base + offs[i];
+            vals.tag_hi[v] = base + offs[i + 1];
             for (id, arr) in row {
                 vals.tag_slots.push(*id);
                 for e in arr {
@@ -735,7 +784,6 @@ pub fn forward(
                     .insert(u32::try_from(v).unwrap_or(u32::MAX), o.fallbacks);
             }
         }
-        vals.tag_off[range.end as usize] = base + offs[n];
     }
     vals.required = vec![f64::NAN; vals.arrival.len()];
     Ok(res)

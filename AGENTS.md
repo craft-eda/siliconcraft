@@ -19,11 +19,17 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - CI is reproducible: property tests run with a fixed seed in `cargo xtask ci`; exploration belongs in `cargo xtask fuzz`.
 - Helpers are `cargo xtask` commands. No one-off shell or Python scripts.
 - Tools come from `nix develop`. CI runs `cargo xtask ci`.
+- Gate: `cargo xtask ci` (changed crates, their dependents and the cheap checks) passes on the exact commit before merge; `cargo xtask ci --full` runs nightly and for workspace-wide changes (Cargo.toml/lock, xtask, CI, toolchain, nix). Agents run the affected mode, not repeated full runs.
+- Reviews: one review round per change; a second only when the first finds a soundness problem; polish findings become issues.
+- Focus: follow-up and clean-up issues wait for a later iteration; work stays on the milestones.
 - Prefer agent-driven implementation. Give each job to the cheapest agent that can do it.
 - Short, simple technical language everywhere.
 - Each crate (and `xtask/`) carries its own `AGENTS.md` with crate rules and a one-line `CLAUDE.md` that imports it. A new crate gets both. Run a crate's tests with `nix develop -c cargo nextest run -p <crate>`.
 - Tests must be able to fail. Write them first and see them fail, or prove them with a mutation. Assert codes and message details; a test that only counts diagnostics is not a test.
 - One meaning per diagnostic code. Never widen a code's explanation to cover a new case; add a code. A code constant carries its severity (`Code::error("X")`, `Code::warning(..)`, `Code::note(..)`), and `Diagnostic::new(CODE, ..)` takes the severity from it, so a raise site cannot choose one. The last sentence of the explanation is `Severity: <error|warning|note>.`, appears nowhere else and names the severity of the code (checked for every code). A case that needs another severity needs another code. Only the severity policy changes a severity.
+- Scale: a pass costs time and memory in proportion to the work it does, not to the design. A per-module or per-region step sizes its arrays by its own nodes (a dense local index), never by the design's node count. No loops over modules times design nodes.
+- Parallel work: output is identical at any thread count, errors and notes come in input order, and peak memory is bounded by threads times the largest unit of work. The code states the bound; the change measures peak RSS and CPU at 1 and N threads against main, back to back, with the load average.
+- Instrumentation (profilers, tracing, probes) costs nothing when compiled out and stays bounded when on: no buffering that grows with run time.
 - Determinism: no `HashMap` iteration order in any output, IDs in creation order, floats written exactly, `-0.0` normalised, canonical encodings only.
 - Readers and checkpoint loaders never panic on file content and never allocate by a count read from the file.
 

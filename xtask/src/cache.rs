@@ -21,7 +21,10 @@ fn gcroots_dir(home: &Path) -> PathBuf {
 }
 
 /// The packages `cargo xtask ci` needs, each as `(flake attribute, out-link name)`.
-const CI_PACKAGES: [(&str, &str); 1] = [(".#sky130-hd", "sky130-hd")];
+const CI_PACKAGES: [(&str, &str); 2] = [
+    (".#sky130-hd", "sky130-hd"),
+    (".#sky130-sram", "sky130-sram"),
+];
 
 /// The packages that only `nix develop .#bench` needs: the ISPD 2005 benchmarks, the contest
 /// scripts and Limbo.
@@ -33,24 +36,35 @@ const BENCH_PACKAGES: [(&str, &str); 4] = [
 ];
 
 /// The packages that only `nix develop .#ref` needs: the external timing references
-/// (`OpenSTA`, `OpenROAD`), the reference synthesis tools (Yosys, kepler-formal) and the RTL
-/// of the pinned gate-level designs (Ibex and `common_cells`).
-const REF_PACKAGES: [(&str, &str); 6] = [
+/// (`OpenSTA`, `OpenROAD`), the reference synthesis tools (Yosys, kepler-formal), the sign-off
+/// checker rIC3 with the PDK clock gate model it is checked against, and the RTL of the pinned
+/// gate-level designs (Ibex and `common_cells`), and the PULP suite, whose elaboration flow
+/// Yosys runs.
+const REF_PACKAGES: [(&str, &str); 10] = [
     (".#opensta", "opensta"),
     (".#openroad", "openroad"),
     (".#yosys", "yosys"),
     (".#kepler-formal", "kepler-formal"),
+    (".#ric3", "ric3"),
+    (".#sky130-models", "sky130-models"),
     (".#ibex-src", "ibex-src"),
     (".#common-cells-src", "common-cells-src"),
+    (".#pulp-bench", "pulp-bench"),
+    (".#equiv-tools", "equiv-tools"),
 ];
 
-/// The packages that only `nix develop .#synth` needs: the pinned workers (slang) and the RTL
-/// corpus (Ibex, the EPFL suite and sv-tests).
-const SYNTH_PACKAGES: [(&str, &str); 4] = [
+/// The packages that only `nix develop .#synth` needs: the pinned workers (slang), the
+/// equivalence tools (the slang driver, certifaiger with `CaDiCaL` and lrat-trim; the manifest
+/// roots their closure) and the RTL corpus (Ibex, the EPFL suite, sv-tests, `common_cells` and
+/// the PULP suite).
+const SYNTH_PACKAGES: [(&str, &str); 7] = [
     (".#sc-workers", "sc-workers"),
+    (".#equiv-tools", "equiv-tools"),
     (".#ibex-src", "ibex-src"),
     (".#epfl", "epfl"),
     (".#sv-tests", "sv-tests"),
+    (".#common-cells-src", "common-cells-src"),
+    (".#pulp-bench", "pulp-bench"),
 ];
 
 /// The packages that `--gcroots` roots: those of CI, with `bench` also those of the
@@ -108,11 +122,12 @@ mod tests {
                 .map(|p| p.1)
                 .collect()
         };
-        assert_eq!(names(false), ["sky130-hd"]);
+        assert_eq!(names(false), ["sky130-hd", "sky130-sram"]);
         assert_eq!(
             names(true),
             [
                 "sky130-hd",
+                "sky130-sram",
                 "ispd2005",
                 "ispd2005-scripts",
                 "limbo-src",
@@ -129,7 +144,17 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["sky130-hd", "sc-workers", "ibex-src", "epfl", "sv-tests"]
+            [
+                "sky130-hd",
+                "sky130-sram",
+                "sc-workers",
+                "equiv-tools",
+                "ibex-src",
+                "epfl",
+                "sv-tests",
+                "common-cells-src",
+                "pulp-bench"
+            ]
         );
     }
 
@@ -143,14 +168,35 @@ mod tests {
             names,
             [
                 "sky130-hd",
+                "sky130-sram",
                 "opensta",
                 "openroad",
                 "yosys",
                 "kepler-formal",
+                "ric3",
+                "sky130-models",
                 "ibex-src",
-                "common-cells-src"
+                "common-cells-src",
+                "pulp-bench",
+                "equiv-tools"
             ]
         );
+    }
+
+    #[test]
+    fn synth_and_ref_root_equiv_tools() {
+        for (synth, reference) in [(true, false), (false, true)] {
+            let packages = gcroot_packages(false, synth, reference);
+            assert!(
+                packages.contains(&(".#equiv-tools", "equiv-tools")),
+                "synth {synth}, ref {reference}: {packages:?}"
+            );
+        }
+        let ci: Vec<&str> = gcroot_packages(false, false, false)
+            .iter()
+            .map(|p| p.1)
+            .collect();
+        assert!(!ci.contains(&"equiv-tools"));
     }
 
     #[test]

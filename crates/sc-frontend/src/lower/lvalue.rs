@@ -10,7 +10,7 @@ use sc_api::diag::Diagnostic;
 use sc_word::ValueId;
 
 use super::expr::{
-    BitSel, Dynamic, ElemTarget, Fixed, Level, clipped_target, dynamic_target, elem_target,
+    BitSel, Dynamic, ElemTarget, Extent, Fixed, Level, clipped_target, dynamic_target, elem_target,
     fixed_target, invalid_select, packed_width, static_prefix, target_error, target_var,
 };
 use super::{Cx, Reads};
@@ -29,7 +29,7 @@ pub(crate) enum Target {
         width: u32,
     },
     /// A range whose start is computed: `offset` is the bit offset from bit 0 of the variable,
-    /// an unsigned value wide enough that a start before the variable is above its width.
+    /// a signed value wide enough that a start before the variable is negative.
     Dynamic {
         /// The variable.
         var: u32,
@@ -41,6 +41,8 @@ pub(crate) enum Target {
         lo: u32,
         /// One past the highest of them.
         hi: u32,
+        /// The values between the variable and the window that the window is clipped at.
+        extents: Vec<Extent>,
     },
     /// An element of an unpacked array with a computed index: the element whose position
     /// equals each computed position is written, and no element when the index is outside its
@@ -167,9 +169,9 @@ pub(crate) fn written(cx: &Cx<'_>, lhs: u32) -> Result<Vec<Written>, Diagnostic>
 /// 7.4.5), and one that sticks out of its variable is a [`Target::Clipped`] (11.5.1).
 ///
 /// # Errors
-/// `RTL0255` for a left side that is not a variable or a select of one, `RTL0256` for a select
-/// above a select with a computed start, `RTL0257` for a constant select that sticks out of an
-/// element with a computed index, and the errors of lowering a computed start.
+/// `RTL0255` for a left side that is not a variable or a select of one, `RTL0257` for a
+/// constant select that sticks out of an element with a computed index, and the errors of
+/// lowering a computed start.
 pub(crate) fn targets(
     cx: &mut Cx<'_>,
     rd: &mut dyn Reads,
@@ -228,6 +230,7 @@ pub(crate) fn targets(
             hi,
             offset,
             width,
+            extents,
         }) = dynamic_target(cx, rd, leaf)?
         {
             out.push((
@@ -237,6 +240,7 @@ pub(crate) fn targets(
                     width,
                     lo,
                     hi,
+                    extents,
                 },
                 w,
             ));
@@ -338,6 +342,7 @@ mod tests {
             opts: &OPTS,
             layouts: &layouts,
             known: std::collections::BTreeMap::new(),
+            known_expr: std::collections::BTreeMap::new(),
         };
         let parts = targets(&mut cx, &mut Index(i), e)?;
         for (k, (t, _)) in parts.iter().enumerate() {
@@ -420,7 +425,7 @@ mod tests {
     #[test]
     fn computed_starts_give_the_bit_offset() {
         // Descending `y[7:0]`: `y[i]` is bit i, `y[i +: 3]` starts at i and `y[i -: 3]` at i - 2.
-        let cases: [Case; 7] = [
+        let cases: [Case; 6] = [
             ("y[i]", |m, y| select(m, y, 7, 0, 1), 1, |i| i),
             (
                 "y[i +: 3]",
@@ -448,13 +453,6 @@ mod tests {
                 3,
                 |i| 7 - i,
             ),
-            // Four elements of two bits: `y[3:0]` of 2-bit elements.
-            (
-                "y[i] of 2-bit elements",
-                |m, y| select(m, y, 3, 0, 2),
-                2,
-                |i| 2 * i,
-            ),
         ];
         for (name, f, width, want) in cases {
             let (ex, e) = exchange(f);
@@ -468,6 +466,31 @@ mod tests {
                 assert_eq!(*g, want(i as i128), "{name}: i = {i}");
             }
         }
+    }
+
+    #[test]
+    fn a_computed_element_wider_than_a_bit_as_the_whole_left_side_is_a_row() {
+        // `y[i]` of the 2-bit elements of `y[3:0]` writes one row per value of `i`, not every
+        // bit of the value at every bit offset; a single bit (`y[i]` above) stays an offset.
+        let (ex, e) = exchange(|m, y| select(m, y, 3, 0, 2));
+        let (parts, _) = lowered(&ex, e).unwrap();
+        assert_eq!(parts.len(), 1);
+        let (t, w) = &parts[0];
+        assert_eq!(*w, 2);
+        let Target::Elem {
+            var,
+            lo,
+            width,
+            skip,
+            levels,
+            bit,
+        } = t
+        else {
+            panic!("{t:?}");
+        };
+        assert_eq!((*var, *lo, *width, *skip, bit), (1, 0, 2, 0, &None));
+        assert_eq!(levels.len(), 1);
+        assert_eq!((levels[0].count, levels[0].stride), (4, 2));
     }
 
     #[test]

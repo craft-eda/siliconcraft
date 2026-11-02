@@ -1,0 +1,48 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "read_empty",
+"kind": "Instance",
+"source_file": "read_empty.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "read_empty",
+"kind": "InstanceBody",
+"source_file": "read_empty.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"definition": "5 read_empty"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "read_empty",
+"kind": "Definition",
+"source_file": "read_empty.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 5,
+"defaultNetType": "6 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

@@ -1,16 +1,21 @@
 //! The CI entry point. The workflow runs only `cargo xtask ci`, so a local run
-//! checks exactly what CI checks.
+//! checks exactly what CI checks. The default is `--affected` (see `affected.rs`); `--full`
+//! runs the whole workspace.
 //!
 //! Property tests run with the fixed seed `PROPTEST_RNG_SEED=20261025`, so a CI
 //! failure repeats locally. To try another seed, run
 //! `PROPTEST_RNG_SEED=<number> cargo nextest run --workspace`. Open-ended
 //! exploration belongs in `cargo xtask fuzz`.
 
+use std::path::Path;
+
 use anyhow::{Context, Result};
 use clap::CommandFactory;
 
+use crate::affected::{self, Selection};
 use crate::{
-    Cli, cache, cmd, coverage, docs, examples, help_examples, layers, lints, workspace_root,
+    Cli, cache, cmd, conflict, coverage, docs, examples, help_examples, layers, lints, trailers,
+    workspace_root,
 };
 
 /// The fixed seed of property tests in CI.
@@ -78,31 +83,238 @@ fn dependency_policy() -> Result<()> {
     )
 }
 
-pub fn run() -> Result<()> {
+/// What `cargo xtask ci` checks.
+pub enum Mode {
+    /// Everything, the native workstation included.
+    Full,
+    /// The crates a change touches, their dependents and the cheap checks.
+    Affected { base: Option<String> },
+}
+
+/// Which crates the cargo steps cover.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Every workspace member, the native workstation included.
+    Workspace,
+    /// The listed crates.
+    Packages(Vec<String>),
+}
+
+impl Scope {
+    fn of(sel: &Selection) -> Self {
+        if sel.is_full() {
+            Self::Workspace
+        } else {
+            Self::Packages(sel.crates.iter().cloned().collect())
+        }
+    }
+
+    fn args(&self) -> Vec<String> {
+        match self {
+            Self::Workspace => vec!["--workspace".to_owned()],
+            Self::Packages(p) => p
+                .iter()
+                .flat_map(|c| ["-p".to_owned(), c.clone()])
+                .collect(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Packages(p) if p.is_empty())
+    }
+}
+
+/// `cargo <head> <scope> <tail>`.
+fn cargo_scoped(head: &[&str], scope: &Scope, tail: &[&str], env: &[(&str, &str)]) -> Result<()> {
+    let mut args: Vec<String> = head.iter().map(|s| (*s).to_owned()).collect();
+    args.extend(scope.args());
+    args.extend(tail.iter().map(|s| (*s).to_owned()));
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    cmd::run_with("cargo", &refs, None, env)
+}
+
+/// Prints why a step does not run.
+fn skip(step: &str, why: &str) {
+    eprintln!("ci: skip {step}: {why}");
+}
+
+/// The checks of the repository's text: files and commit messages.
+fn repo_text_checks(root: &Path) -> Result<()> {
+    conflict::check(root)?;
+    trailers::check(root)
+}
+
+/// The selection of this run, with the reasons printed.
+fn selection(root: &Path, mode: &Mode) -> Result<Selection> {
+    let ws = affected::load(root)?;
+    let why = match mode {
+        Mode::Full => return Ok(report(affected::full_selection(&ws, vec!["--full".into()]))),
+        Mode::Affected { base } => {
+            if let Some(b) = affected::resolve_base(base.as_deref()) {
+                let changed = affected::changed_files(&b)?;
+                eprintln!("ci: affected since {b}: {} changed file(s)", changed.len());
+                return Ok(report(affected::select(&ws, &changed)));
+            }
+            format!(
+                "no base commit for {} (fetch the full history or pass --base)",
+                base.as_deref().unwrap_or("origin/main")
+            )
+        }
+    };
+    Ok(report(affected::full_selection(&ws, vec![why])))
+}
+
+fn report(sel: Selection) -> Selection {
+    if sel.is_full() {
+        eprintln!("ci: full run, whole workspace");
+        for w in &sel.full {
+            eprintln!("ci:   because {w}");
+        }
+    } else {
+        let list: Vec<&str> = sel.crates.iter().map(String::as_str).collect();
+        eprintln!("ci: selected {} crate(s): {}", list.len(), list.join(" "));
+    }
+    sel
+}
+
+pub fn run(mode: &Mode) -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
+    let sel = selection(&root, mode)?;
+    let scope = Scope::of(&sel);
     cmd::run("taplo", &["fmt", "--check"])?;
     cmd::run("cargo", &["fmt", "--all", "--check"])?;
-    cmd::run(
-        "cargo",
-        &[
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--all-features",
-            "--locked",
-            "--",
-            "-D",
-            "warnings",
-        ],
-    )?;
+    cargo_checks(&sel, &scope)?;
+    dependency_policy()?;
+    isolated_tests(&root)?;
+    layers::check(&root)?;
+    coverage::run()?;
+    lints::check(&root)?;
+    repo_text_checks(&root)?;
+    if sel.guide {
+        examples::run(&root, false, None)?;
+    } else {
+        skip(
+            "guide examples",
+            "no change in the guide pages or the sc-cli closure",
+        );
+    }
+    if sel.help {
+        help_examples::run(&root, false)?;
+    } else {
+        skip("help examples", "the sc-cli closure is not affected");
+    }
+    if sel.docs {
+        docs::run(&root, docs::Action::Build, &Cli::command())?;
+    } else {
+        skip("docs build", "no change in docs/ or the sc-cli closure");
+    }
+    cache::stats()
+}
+
+/// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
+fn cargo_checks(sel: &Selection, scope: &Scope) -> Result<()> {
+    let has = |c: &str| sel.crates.contains(c);
+    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED)];
+    if scope.is_empty() {
+        skip("clippy, rustdoc and tests", "no crate is affected");
+    } else {
+        cargo_scoped(
+            &["clippy"],
+            scope,
+            &[
+                "--all-targets",
+                "--all-features",
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            &[],
+        )?;
+    }
     // The optional features of sc-app must keep building and passing on their own.
+    if has("sc-app") {
+        cmd::run(
+            "cargo",
+            &[
+                "clippy",
+                "-p",
+                "sc-app",
+                "--no-default-features",
+                "--all-targets",
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        )?;
+    } else {
+        skip("sc-app without default features", "sc-app is not affected");
+    }
+    // The profiling feature must keep building.
+    for krate in ["sc-app", "sc-cli"] {
+        if has(krate) {
+            cmd::run(
+                "cargo",
+                &["check", "-p", krate, "--features", "tracy", "--locked"],
+            )?;
+        } else {
+            skip(
+                &format!("tracy check of {krate}"),
+                "the crate is not affected",
+            );
+        }
+    }
+    if has("sc-cli") {
+        sc_cli_without_tui()?;
+    } else {
+        skip("sc-cli without default features", "sc-cli is not affected");
+    }
+    if !scope.is_empty() {
+        cargo_scoped(
+            &["doc"],
+            scope,
+            &["--no-deps", "--document-private-items", "--locked"],
+            &[("RUSTDOCFLAGS", "-D warnings")],
+        )?;
+    }
+    cmd::run("cargo-machete", &[])?;
+    if !scope.is_empty() {
+        cargo_scoped(
+            &["nextest", "run"],
+            scope,
+            &["--locked", "--no-tests=pass"],
+            &seed,
+        )?;
+    }
+    if has("sc-app") {
+        cmd::run_with(
+            "cargo",
+            &[
+                "nextest",
+                "run",
+                "-p",
+                "sc-app",
+                "--no-default-features",
+                "--locked",
+            ],
+            None,
+            &seed,
+        )?;
+    }
+    Ok(())
+}
+
+/// The terminal UI is the default feature `tui` of sc-cli; without it `sc run FLOW` still
+/// builds and prints plain lines. The scoped runs cover the default.
+fn sc_cli_without_tui() -> Result<()> {
     cmd::run(
         "cargo",
         &[
             "clippy",
             "-p",
-            "sc-app",
+            "sc-cli",
             "--no-default-features",
             "--all-targets",
             "--locked",
@@ -111,17 +323,6 @@ pub fn run() -> Result<()> {
             "warnings",
         ],
     )?;
-    cmd::run(
-        "cargo",
-        &["check", "-p", "sc-app", "--features", "tracy", "--locked"],
-    )?;
-    cmd::run(
-        "cargo",
-        &["check", "-p", "sc-cli", "--features", "tracy", "--locked"],
-    )?;
-    isolated_tests(&root)?;
-    // `sc watch` is behind the `tui` feature and `sc shell` behind the `shell` feature. The
-    // clippy run above covers both (all features); the workspace tests below do not.
     cmd::run_with(
         "cargo",
         &[
@@ -129,57 +330,47 @@ pub fn run() -> Result<()> {
             "run",
             "-p",
             "sc-cli",
-            "--features",
-            "tui,shell",
-            "--locked",
-        ],
-        None,
-        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
-    )?;
-    cmd::run_with(
-        "cargo",
-        &[
-            "doc",
-            "--workspace",
-            "--no-deps",
-            "--document-private-items",
-            "--locked",
-        ],
-        None,
-        &[("RUSTDOCFLAGS", "-D warnings")],
-    )?;
-    cmd::run("cargo-machete", &[])?;
-    cmd::run_with(
-        "cargo",
-        &[
-            "nextest",
-            "run",
-            "--workspace",
-            "--locked",
-            "--no-tests=pass",
-        ],
-        None,
-        &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
-    )?;
-    cmd::run_with(
-        "cargo",
-        &[
-            "nextest",
-            "run",
-            "-p",
-            "sc-app",
             "--no-default-features",
             "--locked",
         ],
         None,
         &[("PROPTEST_RNG_SEED", PROPTEST_SEED)],
-    )?;
-    dependency_policy()?;
-    layers::check(&root)?;
-    coverage::run()?;
-    lints::check(&root)?;
-    examples::run(&root, false, None)?;
-    help_examples::run(&root, false)?;
-    docs::run(&root, docs::Action::Build, &Cli::command())?;
-    cache::stats()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mutation controls of `sc-equiv-model` run in the nextest step: the crate names
+    /// itself as a dev-dependency with the feature, so its test builds have it on, and
+    /// `tests/mutations.rs` does not compile without it. The full run covers the whole
+    /// workspace, an affected run every selected crate.
+    #[test]
+    fn ci_runs_mutation_controls() {
+        assert_eq!(Scope::Workspace.args(), ["--workspace"]);
+        let manifest = include_str!("../../crates/sc-equiv-model/Cargo.toml");
+        let dev = manifest
+            .split("[dev-dependencies]")
+            .nth(1)
+            .unwrap_or_default();
+        assert!(
+            dev.lines().any(|l| l.starts_with("sc-equiv-model")
+                && l.contains("features = [\"mutation-controls\"]")),
+            "the self dev-dependency that turns on mutation-controls is missing"
+        );
+    }
+
+    #[test]
+    fn scope_follows_the_selection() {
+        let ws = affected::Workspace::default();
+        let full = affected::full_selection(&ws, vec!["x".into()]);
+        assert_eq!(Scope::of(&full), Scope::Workspace);
+        let part = Selection {
+            crates: ["a".to_owned(), "b".to_owned()].into(),
+            ..Selection::default()
+        };
+        assert_eq!(Scope::of(&part).args(), ["-p", "a", "-p", "b"]);
+        assert!(Scope::of(&Selection::default()).is_empty());
+    }
 }

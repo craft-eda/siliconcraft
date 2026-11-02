@@ -281,6 +281,18 @@ define_id!(
     /// Identifies a datapath region.
     DpRegionId, "dp_region"
 );
+define_id!(
+    /// Identifies a via instance of the routing.
+    ViaId, "via"
+);
+define_id!(
+    /// Identifies a via definition of a design (DEF `VIAS`).
+    ViaDefId, "via_def"
+);
+define_id!(
+    /// Identifies a gcell grid pattern (DEF `GCELLGRID`).
+    GcellGridId, "gcell_grid"
+);
 
 /// The version number of a published design. Every commit, undo and redo publishes a new,
 /// strictly higher epoch, so an epoch never names two different contents.

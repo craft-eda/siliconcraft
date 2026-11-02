@@ -82,6 +82,7 @@ fn register_and_clock_gate_cut_summary_paths() {
     let en = input(&mut ir, m, "en");
     let te = input(&mut ir, m, "te");
     let spec = OpSpec::Reg {
+        name: "r1",
         clk,
         d,
         en: None,
@@ -89,7 +90,17 @@ fn register_and_clock_gate_cut_summary_paths() {
     };
     let r = ir.add_op(m, spec, None, None).unwrap();
     let cg = ir
-        .add_op(m, OpSpec::ClockGate { clk, en, te }, None, None)
+        .add_op(
+            m,
+            OpSpec::ClockGate {
+                name: "c1",
+                clk,
+                en,
+                te,
+            },
+            None,
+            None,
+        )
         .unwrap();
     let g = nary(&mut ir, m, OpKind::And, &[d, en]);
     let v = val(&ir, r);
@@ -223,6 +234,7 @@ fn build(specs: &[Spec]) -> WordIr {
                 2 => nary(&mut ir, m, OpKind::Not, &[x]),
                 3 => {
                     let spec = OpSpec::Reg {
+                        name: "r2",
                         clk: pool[0],
                         d: x,
                         en: None,
@@ -232,6 +244,7 @@ fn build(specs: &[Spec]) -> WordIr {
                 }
                 _ => {
                     let spec = OpSpec::ClockGate {
+                        name: "c2",
                         clk: x,
                         en: y,
                         te: pool[0],
@@ -375,7 +388,7 @@ fn build_reference(ctx: &Ctx<'_>, m: u32, summaries: &[Option<Summary>]) -> Grap
     }
     let targets = edges.iter().map(|e| e.1).collect();
     Graph {
-        vals,
+        rank: crate::rank::ValueRank::new(vals),
         offsets,
         targets,
     }
@@ -399,7 +412,7 @@ fn graph_equals_pair_list_reference() {
             for m in order {
                 let new = Graph::build(&ctx, m, &summaries);
                 let old = build_reference(&ctx, m, &summaries);
-                prop_assert_eq!(&new.vals, &old.vals);
+                prop_assert_eq!(new.rank.values(), old.rank.values());
                 prop_assert_eq!(&new.offsets, &old.offsets);
                 prop_assert_eq!(&new.targets, &old.targets);
                 summaries[m as usize] = Some(new.summary(&ctx, m));

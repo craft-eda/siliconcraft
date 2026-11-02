@@ -964,8 +964,11 @@ fn icg_set() -> LibSet {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: Vec::new(),
             has_liberty: false,
             liberty_footprint: None,
+            estimated: false,
+            buses: Vec::new(),
             pins,
             obstructions: vec![],
             seq: None,
@@ -1001,6 +1004,7 @@ fn icg_set() -> LibSet {
             next_state: Some(pins(1)),
             clear: None,
             preset: None,
+            clocked_on_also: None,
             clock_gate: None,
         });
         lat.arcs = vec![
@@ -1017,6 +1021,7 @@ fn icg_set() -> LibSet {
             next_state: None,
             clear: None,
             preset: None,
+            clocked_on_also: None,
             clock_gate: Some(ClockGate {
                 latch_based: false,
                 edge: GateEdge::Rising,
@@ -1038,6 +1043,7 @@ fn icg_set() -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let library = Library {
+        route: sc_db::library::RouteRules::default(),
         name: "cells".to_owned(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
@@ -2356,3 +2362,216 @@ fn arithmetic_shift_by_a_constant_splits_exhaustively() {
         }
     }
 }
+
+/// A parent that feeds field `hi` of the output of an instance back into field `hi` of its
+/// input, as a struct port does. The callee's field `hi` is the other field (`x[0]`), or
+/// with `real` the xor of both, which reads `x[1]` and so closes a loop of bits.
+fn field_ring(real: bool) -> Lowered {
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let t2 = b.bits(2, false, false);
+    let mut c = b.module("callee");
+    let x = c.input("x", t2);
+    let y = c.output("y", t2);
+    let lo = bit(&mut c, x, 2, 0, false);
+    let hi = if real {
+        let h = bit(&mut c, x, 2, 1, false);
+        c.binary(BinOp::Xor, lo, h)
+    } else {
+        lo
+    };
+    let zero = c.konst(t1, "0");
+    let cat = c.expr(Expr::Concat {
+        items: vec![hi, zero],
+        ty: t2,
+        span: span(),
+    });
+    let ly = c.refv(y);
+    c.assign(ly, cat);
+    let callee = c.done();
+    let mut top = b.module("top");
+    let a = top.input("a", t1);
+    let o = top.output("o", t2);
+    let p = top.var("p", VarKind::Wire, t2);
+    let q = top.var("q", VarKind::Wire, t2);
+    let (rp, rq) = (top.refv(p), top.refv(q));
+    top.inst("u", callee, &[Some(rp), Some(rq)]);
+    let q1 = bit(&mut top, q, 2, 1, false);
+    let ra = top.refv(a);
+    let joined = top.expr(Expr::Concat {
+        items: vec![q1, ra],
+        ty: t2,
+        span: span(),
+    });
+    let lp = top.refv(p);
+    top.assign(lp, joined);
+    copy(&mut top, o, q);
+    top.done();
+    lowered(&b.finish(&[1]))
+}
+
+fn cycle_diags(l: &Lowered) -> Vec<String> {
+    verify(l)
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "WRD0104")
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn fields_of_a_port_through_an_instance_are_no_loop() {
+    let l = field_ring(false);
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+}
+
+#[test]
+fn a_field_that_reads_itself_through_an_instance_is_a_loop() {
+    let l = field_ring(true);
+    let d = cycle_diags(&l);
+    assert_eq!(d.len(), 1, "{}", text(&l));
+    assert!(d[0].starts_with("combinational cycle in top: "), "{d:?}");
+}
+
+/// `v = {v[from] + x[0], x[1]}`: a cycle by width through an `add`, which is not a bitwise op.
+/// With `from` 0 bit 1 of `v` reads bit 0, which `x` drives, so no bit depends on itself; with
+/// `from` 1 bit 1 reads itself.
+fn through_add(from: u32) -> Lowered {
+    let ex = simple(&[("x", 2)], &[("y", 2)], &[("v", 2)], |m, vars| {
+        let (x, y, v) = (vars[0], vars[1], vars[2]);
+        let vb = bit(m, v, 2, from, false);
+        let x0 = bit(m, x, 2, 0, false);
+        let sum = m.binary(BinOp::Add, vb, x0);
+        let x1 = bit(m, x, 2, 1, false);
+        let t2 = m.bits(2, false, false);
+        let cat = m.expr(Expr::Concat {
+            items: vec![sum, x1],
+            ty: t2,
+            span: span(),
+        });
+        let lv = m.refv(v);
+        m.assign(lv, cat);
+        copy(m, y, v);
+    });
+    lowered(&ex)
+}
+
+#[test]
+fn a_cycle_by_width_through_an_add_is_split() {
+    let l = through_add(0);
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+    // The add stays and the value is joined from one-bit pieces.
+    assert!(text(&l).contains("= add "), "{}", text(&l));
+    // v = {v[0] + x[0], x[1]}, so y[1] = x[1] ^ x[0] and y[0] = x[1]; all inputs.
+    for x in 0..4u128 {
+        let (x0, x1) = (x & 1, x >> 1);
+        let want = ((x1 ^ x0) << 1) | x1;
+        assert_eq!(run(&l, &[("x", x)])["y"], want, "x = {x}");
+    }
+}
+
+#[test]
+fn an_operand_outside_the_set_is_not_sliced_bit_by_bit() {
+    // v = {sh[0], x[1]} and sh = w + v[0]: the add stays in the cycle, and its wide operand
+    // `w` comes from outside the set, so no bit of it is sliced.
+    let ex = simple(
+        &[("x", 2), ("w", 4096)],
+        &[("y", 2)],
+        &[("v", 2), ("sh", 4096)],
+        |m, vars| {
+            let (x, w, y, v, sh) = (vars[0], vars[1], vars[2], vars[3], vars[4]);
+            let v0 = bit(m, v, 2, 0, false);
+            let rw = m.refv(w);
+            let wide = m.bits(4096, false, false);
+            let v0w = m.expr(Expr::Conv {
+                kind: ConvKind::Resize,
+                a: v0,
+                ty: wide,
+                span: span(),
+            });
+            let sum = m.binary(BinOp::Add, rw, v0w);
+            let lsh = m.refv(sh);
+            m.assign(lsh, sum);
+            let s0 = bit(m, sh, 4096, 0, false);
+            let x1 = bit(m, x, 2, 1, false);
+            let t2 = m.bits(2, false, false);
+            let cat = m.expr(Expr::Concat {
+                items: vec![s0, x1],
+                ty: t2,
+                span: span(),
+            });
+            let lv = m.refv(v);
+            m.assign(lv, cat);
+            copy(m, y, v);
+        },
+    );
+    let l = lowered(&ex);
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+    let top = l.tops[0];
+    let sliced_w =
+        l.ir.ops_of(top)
+            .into_iter()
+            .filter(|o| l.ir.op_kind(*o) == OpKind::Slice)
+            .filter(|o| {
+                let src = l.ir.value_op(l.ir.op_args(*o)[0]);
+                l.ir.op_kind(src) == OpKind::Input && l.ir.value_width(l.ir.op_args(*o)[0]) == 4096
+            })
+            .count();
+    assert_eq!(sliced_w, 0, "bits of the wide operand were sliced");
+}
+
+#[test]
+fn a_bit_that_reaches_itself_through_an_add_is_a_loop() {
+    let l = through_add(1);
+    assert_eq!(cycle_diags(&l).len(), 1, "{}", text(&l));
+}
+
+#[test]
+fn a_path_through_one_instance_several_times_settles_in_the_harness() {
+    // The callee shifts its input left by one: y = {x[2], x[1], x[0], 0}. The parent feeds the
+    // outputs back, w = {y[3], y[2], y[1], a}, so a travels through the instance four times and
+    // the result is {a, a, a, 0}. The word graph has a cycle through the instance and no bit
+    // does.
+    let mut b = ExBuilder::new();
+    let (t1, t4) = (b.bits(1, false, false), b.bits(4, false, false));
+    let mut c = b.module("shift");
+    let x = c.input("x", t4);
+    let y = c.output("y", t4);
+    let xs: Vec<u32> = (0..3).rev().map(|i| bit(&mut c, x, 4, i, false)).collect();
+    let zero = c.konst(t1, "0");
+    let cat = c.expr(Expr::Concat {
+        items: vec![xs[0], xs[1], xs[2], zero],
+        ty: t4,
+        span: span(),
+    });
+    let ly = c.refv(y);
+    c.assign(ly, cat);
+    let callee = c.done();
+    let mut top = b.module("top");
+    let a = top.input("a", t1);
+    let o = top.output("o", t4);
+    let w = top.var("w", VarKind::Wire, t4);
+    let yv = top.var("yv", VarKind::Wire, t4);
+    let (rw, ryv) = (top.refv(w), top.refv(yv));
+    top.inst("u", callee, &[Some(rw), Some(ryv)]);
+    let ys: Vec<u32> = (1..4)
+        .rev()
+        .map(|i| bit(&mut top, yv, 4, i, false))
+        .collect();
+    let ra = top.refv(a);
+    let joined = top.expr(Expr::Concat {
+        items: vec![ys[0], ys[1], ys[2], ra],
+        ty: t4,
+        span: span(),
+    });
+    let lw = top.refv(w);
+    top.assign(lw, joined);
+    copy(&mut top, o, yv);
+    top.done();
+    let l = lowered(&b.finish(&[1]));
+    assert_eq!(cycle_diags(&l), Vec::<String>::new(), "{}", text(&l));
+    assert_eq!(run(&l, &[("a", 0)])["o"], 0);
+    assert_eq!(run(&l, &[("a", 1)])["o"], 0b1110);
+}
+
+mod konst;

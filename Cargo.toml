@@ -2,12 +2,56 @@
 resolver = "3"
 members = ["xtask", "crates/*"]
 exclude = ["third-party/rayon-core"]
+# The native workstation (sc-ui, sc-render, sc-craft-adapter: egui, eframe, wgpu) builds only
+# with `-p` or `--workspace`. A new crate needs an entry here.
+default-members = [
+  "xtask",
+  "crates/sc-aiger",
+  "crates/sc-alloc-probe",
+  "crates/sc-api",
+  "crates/sc-app",
+  "crates/sc-bit",
+  "crates/sc-check",
+  "crates/sc-cli",
+  "crates/sc-core",
+  "crates/sc-db",
+  "crates/sc-equiv",
+  "crates/sc-equiv-aig",
+  "crates/sc-equiv-cert",
+  "crates/sc-equiv-model",
+  "crates/sc-equiv-net",
+  "crates/sc-equiv-rtl",
+  "crates/sc-equiv-search",
+  "crates/sc-equiv-word",
+  "crates/sc-floorplan",
+  "crates/sc-frontend",
+  "crates/sc-io",
+  "crates/sc-irtext",
+  "crates/sc-kernel",
+  "crates/sc-libbuild",
+  "crates/sc-mmap",
+  "crates/sc-place",
+  "crates/sc-sat",
+  "crates/sc-slang",
+  "crates/sc-steiner",
+  "crates/sc-synth",
+  "crates/sc-timing",
+  "crates/sc-word",
+  "crates/sc-worker",
+  "crates/sc-view",
+]
 
 [workspace.dependencies]
 # One feature set for every crate, so test and release builds hash the same bytes.
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 # Pure-Rust ln and pow at an exact version, so fits give the same bits on every host.
 libm = { version = "=0.2.16", default-features = false }
+# AIGER 1.9 reader and writer for the equivalence checker (0BSD).
+flussab-aiger = "0.1.1"
+# Its buffered writer, the carrier type of the AIGER writer (0BSD, a dependency of flussab-aiger).
+flussab = "0.3.1"
+# VCD writer for the equivalence checker waveforms (MIT, no dependencies).
+vcd = "0.7.0"
 
 # Native workstation shares the pinned Craft dependency family.
 egui = { version = "0.37", features = ["default_fonts", "serde"] }

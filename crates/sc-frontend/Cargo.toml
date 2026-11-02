@@ -19,6 +19,7 @@ testing = []
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
+sc-slang = { path = "../sc-slang" }
 sc-word = { path = "../sc-word" }
 sc-worker = { path = "../sc-worker" }
 rpds = "1.2.1"
@@ -32,4 +33,5 @@ proptest = "1.12.0"
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-frontend = { path = ".", features = ["testing"] }
 sc-kernel = { path = "../sc-kernel" }
+sc-word = { path = "../sc-word", features = ["testing"] }
 tempfile = "3.27.0"

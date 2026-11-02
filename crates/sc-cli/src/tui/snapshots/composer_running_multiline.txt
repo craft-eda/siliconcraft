@@ -1,0 +1,6 @@
+
+ › synth.map --effort high
+   db.stats
+
+  .sc/runs/003 · 2/4 synth.map · 0:42                                  ⚠ 1 · ✗ 0
+  ⏎ queue (runs after synth.map) · ⇧⏎ newline · Tab complete · Esc cancel step

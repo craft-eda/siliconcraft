@@ -1,0 +1,25 @@
+sc.word 1
+module "stream_stream" {
+  %0 = input "a" : i16 loc "stream_stream.sv" 166..167
+  %1 = input "b" : i8 loc "stream_stream.sv" 193..194
+  %2 = slice %0, 0 : i8 loc "stream_stream.sv" 390..398
+  %3 = slice %0, 8 : i8 loc "stream_stream.sv" 390..398
+  %4 = concat %2, %3 : i16 loc "stream_stream.sv" 390..398
+  %5 = slice %4, 8 : i8 loc "stream_stream.sv" 375..398
+  %6 = slice %4, 0 : i8 loc "stream_stream.sv" 375..398
+  %7 = concat %1, %1 : i16 loc "stream_stream.sv" 445..455
+  %8 = slice %7, 12 : i4 loc "stream_stream.sv" 409..455
+  %9 = slice %7, 8 : i4 loc "stream_stream.sv" 409..455
+  %10 = slice %7, 4 : i4 loc "stream_stream.sv" 409..455
+  %11 = slice %7, 3 : i1 loc "stream_stream.sv" 409..455
+  %12 = slice %7, 2 : i1 loc "stream_stream.sv" 409..455
+  %13 = slice %7, 1 : i1 loc "stream_stream.sv" 409..455
+  %14 = slice %7, 0 : i1 loc "stream_stream.sv" 409..455
+  output "hi" %5 loc "stream_stream.sv" 220..222
+  output "lo" %6 loc "stream_stream.sv" 248..250
+  %15 = concat %14, %13, %12, %11 : i4 loc "stream_stream.sv" 276..278
+  output "n0" %15 loc "stream_stream.sv" 276..278
+  output "n1" %10 loc "stream_stream.sv" 304..306
+  output "n2" %9 loc "stream_stream.sv" 332..334
+  output "n3" %8 loc "stream_stream.sv" 360..362
+}

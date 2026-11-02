@@ -1,0 +1,914 @@
+//! Tests of `cells::functional_module`: Liberty cell functions blasted into model modules.
+//!
+//! The sky130 tests read the library from `SC_SKY130_HD` (set by `nix develop`). The truth
+//! tables are checked against `Eval`, an evaluator of the Liberty function string written
+//! here from the operator table of the Liberty Reference Manual R-2020.09, p. 248; it shares
+//! no code with the crate under test (not even the expression parser).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::type_complexity,
+    reason = "test code: a failed unwrap is the failure"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::aig::{AigBuilder, Init, Trace, eval};
+use sc_equiv_model::blast::{Encoding, XLit};
+use sc_equiv_model::cells::{CellLib, ModuleCache, from_liberty, functional_module};
+use sc_equiv_model::ir::{Dir, Edge, Model, Module, ModuleId, Op};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+use sc_equiv_model::verify::verify;
+
+// ---- the library --------------------------------------------------------------------------
+
+fn sky() -> &'static (CellLib, Vec<(String, String)>) {
+    static L: OnceLock<(CellLib, Vec<(String, String)>)> = OnceLock::new();
+    L.get_or_init(|| {
+        let dir = std::env::var_os("SC_SKY130_HD").expect("SC_SKY130_HD is set by nix develop");
+        let path = std::path::PathBuf::from(dir).join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let bytes = std::fs::read(&path).unwrap();
+        let (lib, _) = sc_io::liberty::read(&bytes, "sky130.lib").unwrap();
+        // The function and three_state text of every output pin, by (cell, pin), for the
+        // independent evaluator.
+        let mut texts = Vec::new();
+        for c in &lib.cells {
+            for p in &c.pins {
+                if let Some(f) = &p.function {
+                    texts.push((format!("{}/{}", c.name, p.name), f.value.clone()));
+                }
+            }
+        }
+        (from_liberty(&lib).unwrap(), texts)
+    })
+}
+
+fn lib_of(text: &str) -> CellLib {
+    let (lib, _) = sc_io::liberty::read(text.as_bytes(), "t.lib").unwrap();
+    from_liberty(&lib).unwrap()
+}
+
+fn codes(d: &[Diagnostic]) -> Vec<(&str, &str)> {
+    d.iter()
+        .map(|d| (d.code().as_str(), d.message.as_str()))
+        .collect()
+}
+
+fn refused(lib: &CellLib, cell: &str, code: &str, needle: &str) {
+    let d = functional_module(lib, cell).expect_err(cell);
+    assert!(
+        d.len() == 1 && d[0].code().as_str() == code && d[0].message.contains(needle),
+        "{cell}: expected {code} with `{needle}`, found {:?}",
+        codes(&d)
+    );
+}
+
+// ---- an independent evaluator of Liberty function strings ---------------------------------
+
+/// Recursive descent over the text. Grammar from the operator table (p. 248): inversion first
+/// (prefix `!`, postfix `'`), then `^`, then and (`&`, `*`, a space), then or (`+`, `|`).
+struct Eval<'a> {
+    s: &'a [u8],
+    i: usize,
+    env: &'a BTreeMap<String, bool>,
+}
+
+impl Eval<'_> {
+    fn ws(&mut self) {
+        while self.i < self.s.len() && self.s[self.i] == b' ' {
+            self.i += 1;
+        }
+    }
+    fn or(&mut self) -> bool {
+        let mut v = self.and();
+        loop {
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b'+' | b'|') => {
+                    self.i += 1;
+                    let r = self.and();
+                    v |= r;
+                }
+                _ => return v,
+            }
+        }
+    }
+    fn and(&mut self) -> bool {
+        let mut v = self.xor();
+        loop {
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b'*' | b'&') => {
+                    self.i += 1;
+                    let r = self.xor();
+                    v &= r;
+                }
+                // A space between operands is an and.
+                Some(c) if c.is_ascii_alphanumeric() || matches!(c, b'!' | b'(' | b'_') => {
+                    let r = self.xor();
+                    v &= r;
+                }
+                _ => return v,
+            }
+        }
+    }
+    fn xor(&mut self) -> bool {
+        let mut v = self.not();
+        loop {
+            self.ws();
+            if self.s.get(self.i) == Some(&b'^') {
+                self.i += 1;
+                let r = self.not();
+                v ^= r;
+            } else {
+                return v;
+            }
+        }
+    }
+    fn not(&mut self) -> bool {
+        self.ws();
+        if self.s.get(self.i) == Some(&b'!') {
+            self.i += 1;
+            return !self.not();
+        }
+        let mut v = self.atom();
+        while self.s.get(self.i) == Some(&b'\'') {
+            self.i += 1;
+            v = !v;
+        }
+        v
+    }
+    fn atom(&mut self) -> bool {
+        self.ws();
+        if self.s[self.i] == b'(' {
+            self.i += 1;
+            let v = self.or();
+            self.ws();
+            assert_eq!(self.s[self.i], b')');
+            self.i += 1;
+            return v;
+        }
+        let st = self.i;
+        while self.i < self.s.len()
+            && (self.s[self.i].is_ascii_alphanumeric() || self.s[self.i] == b'_')
+        {
+            self.i += 1;
+        }
+        let w = std::str::from_utf8(&self.s[st..self.i]).unwrap();
+        match w {
+            "0" => false,
+            "1" => true,
+            _ => *self
+                .env
+                .get(w)
+                .unwrap_or_else(|| panic!("no value for `{w}`")),
+        }
+    }
+}
+
+fn liberty_eval(text: &str, env: &BTreeMap<String, bool>) -> bool {
+    let mut e = Eval {
+        s: text.as_bytes(),
+        i: 0,
+        env,
+    };
+    let v = e.or();
+    e.ws();
+    assert_eq!(e.i, text.len(), "trailing text in `{text}`");
+    v
+}
+
+// ---- a harness over the AIG -------------------------------------------------------------
+
+struct Sim {
+    aig: sc_equiv_model::aig::Aig,
+    outs: Vec<(String, Vec<XLit>)>,
+    /// The drive literal of an output port, when a three-state driver drives it.
+    drives: BTreeMap<String, XLit>,
+    inputs: Vec<String>,
+}
+
+fn sim(m: &Module, clock: &ClockSpec, enc: Encoding) -> Result<Sim, String> {
+    let model = Model {
+        modules: vec![m.clone()],
+        top: ModuleId(0),
+    };
+    verify(&model).map_err(|d| format!("verify: {:?}", codes(&d)))?;
+    let rules = Rules::exact();
+    let fmt = |d: Vec<Diagnostic>| format!("{:?}", codes(&d));
+    let nets = clock_nets_with(&model, clock, &rules).map_err(fmt)?;
+    let mut b = AigBuilder::new();
+    let blasted = one_clock(&model, &nets, enc, &rules, &mut b).map_err(fmt)?;
+    let clk_name = match clock {
+        ClockSpec::One { port, .. } => Some(port.as_str()),
+        ClockSpec::None => None,
+    };
+    let inputs = m
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::In && Some(p.name.to_string().as_str()) != clk_name)
+        .map(|p| p.name.to_string())
+        .collect();
+    let mut outs = Vec::new();
+    let mut drives = BTreeMap::new();
+    for p in m.ports.iter().filter(|p| p.dir == Dir::Out) {
+        outs.push((p.name.to_string(), blasted.sigs[&p.sig].clone()));
+        if let Some(d) = blasted.drives.get(&p.sig) {
+            drives.insert(p.name.to_string(), d[0]);
+        }
+    }
+    Ok(Sim {
+        aig: b.finish().map_err(|e| e.to_string())?,
+        outs,
+        drives,
+        inputs,
+    })
+}
+
+/// Per step, per output: `Some(bit)` or `None` for x. `init` is the start value of every
+/// free latch. The drive of a three-state output is in the entry `<pin>.drive`.
+fn run(s: &Sim, init: bool, steps: &[BTreeMap<&str, bool>]) -> Vec<BTreeMap<String, Option<bool>>> {
+    let init: Vec<bool> = s
+        .aig
+        .latches()
+        .iter()
+        .map(|l| match l.init {
+            Init::One => true,
+            Init::Zero => false,
+            Init::Free => init,
+        })
+        .collect();
+    let steps: Vec<Vec<bool>> = steps
+        .iter()
+        .map(|st| s.inputs.iter().map(|n| st[n.as_str()]).collect())
+        .collect();
+    let trace = Trace {
+        init,
+        steps: steps.clone(),
+    };
+    trace.check_shape(&s.aig).unwrap();
+    let ev = eval(&s.aig, &trace);
+    (0..steps.len())
+        .map(|t| {
+            let mut row = BTreeMap::new();
+            for (n, bits) in &s.outs {
+                let b = &bits[0];
+                row.insert(n.clone(), (!ev.value(t, b.x)).then(|| ev.value(t, b.v)));
+            }
+            for (n, d) in &s.drives {
+                row.insert(
+                    format!("{n}.drive"),
+                    (!ev.value(t, d.x)).then(|| ev.value(t, d.v)),
+                );
+            }
+            row
+        })
+        .collect()
+}
+
+fn step<'a>(kv: &[(&'a str, bool)]) -> BTreeMap<&'a str, bool> {
+    kv.iter().copied().collect()
+}
+
+// ---- every sky130 cell ----------------------------------------------------------------------
+
+/// The ibex-small netlist (`out/designs/ibex-small/netlist.v`) is a build product and is not in
+/// the repository, so the test covers every cell of the library, a superset of the cells that
+/// the netlist uses (`bench/reference/synth.toml` lists the library and its `dont_use` cells).
+#[test]
+fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
+    let (lib, _) = sky();
+    let mut built = 0;
+    let mut flops = 0;
+    let mut gates_or_empty = 0;
+    let mut refused_latch = Vec::new();
+    let mut refused_both = Vec::new();
+    let mut refused_other = Vec::new();
+    for c in lib.cells() {
+        match functional_module(lib, &c.name) {
+            Ok(Some(m)) => {
+                verify(&Model {
+                    modules: vec![m.clone()],
+                    top: ModuleId(0),
+                })
+                .unwrap_or_else(|d| panic!("{}: {:?}", c.name, codes(&d)));
+                assert_eq!(m.name, c.name);
+                // One port per input or output pin, in file order, one bit each.
+                let ports: Vec<_> = m
+                    .ports
+                    .iter()
+                    .map(|p| (p.name.to_string(), p.dir))
+                    .collect();
+                let (mut ports, mut pins) = (ports, c.pins.clone());
+                ports.sort();
+                pins.sort();
+                assert_eq!(ports, pins, "{}", c.name);
+                flops += m.regs.len();
+                built += 1;
+            }
+            Ok(None) => gates_or_empty += 1,
+            Err(d) => {
+                assert_eq!(d.len(), 1, "{}", c.name);
+                let code = d[0].code().as_str();
+                if code == "EQV0337" && d[0].message.contains("latch") {
+                    refused_latch.push(c.name.clone());
+                } else if code == "EQV0338" {
+                    refused_both.push(c.name.clone());
+                } else {
+                    refused_other.push((c.name.clone(), code.to_owned()));
+                }
+            }
+        }
+    }
+    eprintln!(
+        "built {built}, flops {flops}, none {gates_or_empty}, latch {}, other {refused_other:?}",
+        refused_latch.len()
+    );
+    // The cells that every synthesized netlist of the benchmark uses build.
+    for name in [
+        "inv_1", "nand2_1", "nor2_1", "xor2_1", "xnor2_1", "mux2_1", "a21oi_1", "o21ai_0",
+        "a22o_1", "and3_1", "or4_1", "dfxtp_1", "dfrtp_1", "dfstp_1", "edfxtp_1", "buf_1",
+        "conb_1", "ebufn_1", "einvp_1", "fa_1", "ha_1", "maj3_1", "mux4_1", "sdfxtp_1",
+    ] {
+        let full = format!("sky130_fd_sc_hd__{name}");
+        assert!(
+            matches!(functional_module(lib, &full), Ok(Some(_))),
+            "{full}: {:?}",
+            functional_module(lib, &full).err().map(|d| codes(&d)
+                .iter()
+                .map(|(c, m)| format!("{c} {m}"))
+                .collect::<Vec<_>>())
+        );
+    }
+    // The refused cells: the latches (not the clock gate) and nothing else.
+    assert_eq!(refused_latch.len(), 18, "{refused_latch:?}");
+    assert!(
+        refused_other.is_empty(),
+        "refused for another reason: {refused_other:?}"
+    );
+    assert_eq!(refused_both.len(), 6, "{refused_both:?}");
+    assert_eq!((built, flops, gates_or_empty), (386, 39, 18));
+}
+
+#[test]
+fn clock_gates_and_fillers_need_no_module() {
+    let (lib, _) = sky();
+    for n in ["dlclkp_1", "sdlclkp_1", "decap_3", "diode_2"] {
+        let full = format!("sky130_fd_sc_hd__{n}");
+        assert!(matches!(functional_module(lib, &full), Ok(None)), "{full}");
+    }
+    refused(lib, "no_such_cell", "EQV0336", "has no cell");
+}
+
+#[test]
+fn combinational_cells_match_an_independent_evaluation_of_their_function() {
+    let (lib, texts) = sky();
+    let texts: BTreeMap<&str, &str> = texts
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let mut cells = 0;
+    let mut rows = 0;
+    for c in lib.cells() {
+        let logic = lib.logic(&c.name).unwrap();
+        if logic.seq.is_some()
+            || logic.outputs.is_empty()
+            || logic
+                .outputs
+                .iter()
+                .any(|o| o.three_state.is_some() || o.function.is_none())
+            || c.clock_gate.is_some()
+        {
+            continue;
+        }
+        let Ok(Some(m)) = functional_module(lib, &c.name) else {
+            continue;
+        };
+        let ins: Vec<&str> = c
+            .pins
+            .iter()
+            .filter(|p| p.1 == Dir::In)
+            .map(|p| p.0.as_str())
+            .collect();
+        assert!(ins.len() <= 8, "{}", c.name);
+        for enc in [Encoding::Dual, Encoding::Two] {
+            let s = sim(&m, &ClockSpec::None, enc).unwrap_or_else(|e| panic!("{}: {e}", c.name));
+            let steps: Vec<_> = (0..1u32 << ins.len())
+                .map(|a| {
+                    ins.iter()
+                        .enumerate()
+                        .map(|(i, n)| (*n, a >> i & 1 == 1))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let got = run(
+                &s,
+                false,
+                &steps.iter().map(|s| step(s)).collect::<Vec<_>>(),
+            );
+            for (st, row) in steps.iter().zip(&got) {
+                let env: BTreeMap<String, bool> =
+                    st.iter().map(|(n, v)| ((*n).to_owned(), *v)).collect();
+                for (pin, _) in c.pins.iter().filter(|p| p.1 == Dir::Out) {
+                    let want = liberty_eval(texts[format!("{}/{pin}", c.name).as_str()], &env);
+                    assert_eq!(
+                        row[pin],
+                        Some(want),
+                        "{} pin {pin} inputs {st:?} ({enc:?})",
+                        c.name
+                    );
+                    rows += 1;
+                }
+            }
+        }
+        cells += 1;
+    }
+    eprintln!("{cells} combinational cells, {rows} rows");
+    assert!(cells > 250, "{cells}");
+}
+
+// ---- x --------------------------------------------------------------------------------------
+
+#[test]
+fn a_flop_starts_free_in_both_encodings() {
+    let (lib, _) = sky();
+    let m = functional_module(lib, "sky130_fd_sc_hd__dfxtp_1")
+        .unwrap()
+        .unwrap();
+    let clk = ClockSpec::One {
+        port: "CLK".into(),
+        edge: Edge::Pos,
+    };
+    let steps = [
+        step(&[("D", true)]),
+        step(&[("D", false)]),
+        step(&[("D", false)]),
+    ];
+    // Dual: the free start (x rail 0) is what the trace gives.
+    let dual = sim(&m, &clk, Encoding::Dual).unwrap();
+    for start in [false, true] {
+        assert_eq!(
+            run(&dual, start, &steps)
+                .iter()
+                .map(|r| r["Q"])
+                .collect::<Vec<_>>(),
+            [Some(start), Some(true), Some(false)]
+        );
+    }
+    // Two-valued: the free initial value is what the trace gives.
+    let two = sim(&m, &clk, Encoding::Two).unwrap();
+    assert_eq!(run(&two, true, &steps)[0]["Q"], Some(true));
+    assert_eq!(run(&two, false, &steps)[0]["Q"], Some(false));
+}
+
+// ---- flip-flops: clear, preset and next_state -------------------------------------------------
+
+const FF: &str = r#"
+library (t) {
+  cell (DFF) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; }
+  }
+  cell (DFFR) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; }
+  }
+  cell (DFFS) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; preset : "!SB"; }
+  }
+  cell (DFFH) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : H; clear_preset_var2 : L; }
+  }
+  cell (DFFL) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (RB) { direction : input; }
+    pin (SB) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    pin (QN) { direction : output; function : "IQN"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; clear : "!RB"; preset : "!SB";
+                   clear_preset_var1 : L; clear_preset_var2 : H; }
+  }
+  cell (DFFN) {
+    pin (CLK_N) { direction : input; }
+    pin (D) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "!CLK_N"; next_state : "D"; }
+  }
+  cell (DFFE) {
+    pin (CLK) { direction : input; }
+    pin (D) { direction : input; }
+    pin (DE) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "(D&DE) | (IQ&!DE)"; }
+  }
+}
+"#;
+
+fn pos() -> ClockSpec {
+    ClockSpec::One {
+        port: "CLK".into(),
+        edge: Edge::Pos,
+    }
+}
+
+/// The values of `out` after each step for the inputs `rows` (name, value) per step.
+fn q_of(
+    lib: &CellLib,
+    cell: &str,
+    clock: &ClockSpec,
+    out: &str,
+    rows: &[Vec<(&str, bool)>],
+) -> Vec<Option<bool>> {
+    let m = functional_module(lib, cell).unwrap().unwrap();
+    let s = sim(&m, clock, Encoding::Two).unwrap_or_else(|e| panic!("{cell}: {e}"));
+    let steps: Vec<_> = rows.iter().map(|r| step(r)).collect();
+    run(&s, false, &steps).iter().map(|r| r[out]).collect()
+}
+
+#[test]
+fn clear_gives_zero_at_once_and_the_state_is_kept_after_it() {
+    // Table 11, p. 161: clear active gives 0 without a clock edge.
+    let lib = lib_of(FF);
+    let r = |d, rb| vec![("D", d), ("RB", rb)];
+    let got = q_of(
+        &lib,
+        "DFFR",
+        &pos(),
+        "Q",
+        &[
+            r(true, true),
+            r(true, true),
+            r(true, false),
+            r(true, true),
+            r(true, true),
+        ],
+    );
+    // Step 0: initial 0 (free = false). Step 1 shows the captured 1. Step 2: clear is active, Q
+    // is 0 in that step. Step 3: the stored value is 0 (clear loaded it). Step 4: D = 1 is in.
+    assert_eq!(
+        got,
+        [
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(false),
+            Some(true)
+        ]
+    );
+}
+
+#[test]
+fn preset_gives_one_at_once() {
+    let lib = lib_of(FF);
+    let r = |d, sb| vec![("D", d), ("SB", sb)];
+    let got = q_of(
+        &lib,
+        "DFFS",
+        &pos(),
+        "Q",
+        &[
+            r(false, true),
+            r(false, true),
+            r(false, false),
+            r(false, true),
+            r(false, true),
+        ],
+    );
+    assert_eq!(
+        got,
+        [
+            Some(false),
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(false)
+        ]
+    );
+}
+
+#[test]
+fn next_state_may_read_the_state_variable() {
+    let lib = lib_of(FF);
+    let r = |d, de| vec![("D", d), ("DE", de)];
+    let got = q_of(
+        &lib,
+        "DFFE",
+        &pos(),
+        "Q",
+        &[
+            r(true, true),
+            r(false, false),
+            r(false, false),
+            r(false, true),
+            r(false, true),
+        ],
+    );
+    // D = 1 loaded (visible at step 1), held while DE = 0, then D = 0 loaded.
+    assert_eq!(
+        got,
+        [Some(false), Some(true), Some(true), Some(true), Some(false)]
+    );
+}
+
+#[test]
+fn the_inverted_clock_is_a_falling_edge() {
+    let lib = lib_of(FF);
+    let m = functional_module(&lib, "DFFN").unwrap().unwrap();
+    assert_eq!(m.regs[0].edge, Edge::Neg);
+    let m = functional_module(&lib, "DFF").unwrap().unwrap();
+    assert_eq!(m.regs[0].edge, Edge::Pos);
+    // One-clock mode follows T18: a falling-edge cell is refused on a rising clock, accepted
+    // on a falling one.
+    let m = functional_module(&lib, "DFFN").unwrap().unwrap();
+    let model = Model {
+        modules: vec![m],
+        top: ModuleId(0),
+    };
+    let pos_clk = ClockSpec::One {
+        port: "CLK_N".into(),
+        edge: Edge::Pos,
+    };
+    let d = clock_nets_with(&model, &pos_clk, &Rules::exact())
+        .and_then(|n| {
+            one_clock(
+                &model,
+                &n,
+                Encoding::Two,
+                &Rules::exact(),
+                &mut AigBuilder::new(),
+            )
+            .map(|_| ())
+        })
+        .unwrap_err();
+    assert!(
+        d.iter().any(|d| d.code().as_str() == "EQV0317"),
+        "{:?}",
+        codes(&d)
+    );
+    let neg = ClockSpec::One {
+        port: "CLK_N".into(),
+        edge: Edge::Neg,
+    };
+    let got = q_of(
+        &lib,
+        "DFFN",
+        &neg,
+        "Q",
+        &[vec![("D", true)], vec![("D", false)], vec![("D", false)]],
+    );
+    assert_eq!(got, [Some(false), Some(true), Some(false)]);
+}
+
+#[test]
+fn flops_with_clear_and_preset_are_refused() {
+    let (lib, _) = sky();
+    for c in ["dfbbp_1", "dfbbn_1"] {
+        refused(
+            lib,
+            &format!("sky130_fd_sc_hd__{c}"),
+            "EQV0338",
+            "has both `clear` and `preset`",
+        );
+    }
+    let flib = lib_of(FF);
+    refused(&flib, "DFFH", "EQV0338", "one asynchronous control");
+    refused(&flib, "DFFL", "EQV0338", "one asynchronous control");
+}
+
+// ---- three-state ------------------------------------------------------------------------------
+
+#[test]
+fn three_state_output_drives_while_the_condition_is_false() {
+    let (lib, _) = sky();
+    let m = functional_module(lib, "sky130_fd_sc_hd__ebufn_1")
+        .unwrap()
+        .unwrap();
+    assert!(m.nodes.iter().any(|n| matches!(n.op, Op::Tristate { .. })));
+    let s = sim(&m, &ClockSpec::None, Encoding::Two).unwrap();
+    let rows = run(
+        &s,
+        false,
+        &[
+            step(&[("A", true), ("TE_B", false)]),
+            step(&[("A", false), ("TE_B", false)]),
+            step(&[("A", true), ("TE_B", true)]),
+        ],
+    );
+    let z: Vec<_> = rows.iter().map(|r| r["Z.drive"]).collect();
+    assert_eq!(
+        z,
+        [Some(true), Some(true), Some(false)],
+        "driven while TE_B is 0"
+    );
+    assert_eq!(rows[0]["Z"], Some(true));
+    assert_eq!(rows[1]["Z"], Some(false));
+    // einvp: three_state is TE' (postfix not), function !A.
+    let m = functional_module(lib, "sky130_fd_sc_hd__einvp_1")
+        .unwrap()
+        .unwrap();
+    let s = sim(&m, &ClockSpec::None, Encoding::Two).unwrap();
+    let rows = run(
+        &s,
+        false,
+        &[
+            step(&[("A", true), ("TE", true)]),
+            step(&[("A", true), ("TE", false)]),
+        ],
+    );
+    assert_eq!(
+        (rows[0]["Z.drive"], rows[0]["Z"]),
+        (Some(true), Some(false))
+    );
+    assert_eq!(rows[1]["Z.drive"], Some(false));
+}
+
+// ---- refusals ---------------------------------------------------------------------------------
+
+#[test]
+fn unsupported_cells_are_refused_with_their_code() {
+    let lib = lib_of(
+        r#"
+library (t) {
+  cell (LAT) {
+    pin (G) { direction : input; } pin (D) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    latch (IQ, IQN) { enable : "G"; data_in : "D"; }
+  }
+  cell (TWO) {
+    pin (C1) { direction : input; } pin (C2) { direction : input; } pin (D) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "C1"; clocked_on_also : "C2"; next_state : "D"; }
+  }
+  cell (GCLK) {
+    pin (C) { direction : input; } pin (E) { direction : input; } pin (D) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "C&E"; next_state : "D"; }
+  }
+  cell (NOCLK) {
+    pin (D) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { next_state : "D"; }
+  }
+  cell (QNNEXT) {
+    pin (C) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "C"; next_state : "IQN"; }
+  }
+  cell (NOVAR) {
+    pin (C) { direction : input; } pin (D) { direction : input; } pin (R) { direction : input; } pin (S) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; }
+    ff (IQ, IQN) { clocked_on : "C"; next_state : "D"; clear : "R"; preset : "S"; }
+  }
+  cell (INOUT) {
+    pin (A) { direction : input; } pin (IO) { direction : inout; }
+    pin (Z) { direction : output; function : "A"; }
+  }
+  cell (INTERNAL) {
+    pin (A) { direction : input; } pin (N) { direction : internal; }
+    pin (Z) { direction : output; function : "A"; }
+  }
+  cell (NODIR) {
+    pin (A) { direction : input; } pin (P) { capacitance : 1; }
+    pin (Z) { direction : output; function : "A"; }
+  }
+  cell (UNK) {
+    pin (A) { direction : input; }
+    pin (Z) { direction : output; function : "A & VPWR"; }
+  }
+  cell (BAD) {
+    pin (A) { direction : input; }
+    pin (Z) { direction : output; function : "A &"; }
+  }
+  cell (HALF) {
+    pin (A) { direction : input; }
+    pin (Z) { direction : output; function : "A"; }
+    pin (Y) { direction : output; }
+  }
+  cell (BUS) {
+    bus (D) { bus_type : t4; direction : input; }
+    pin (Z) { direction : output; function : "D[0]"; }
+  }
+  cell (STT) {
+    pin (A) { direction : input; }
+    pin (Z) { direction : output; function : "A"; }
+    statetable ("A", "M") { table : "H : - : H"; }
+  }
+  cell (FILLER) { pin (A) { direction : input; } }
+  cell (CONST) { pin (HI) { direction : output; function : "1"; } pin (LO) { direction : output; function : "0"; } }
+}
+"#,
+    );
+    refused(&lib, "LAT", "EQV0337", "latch");
+    refused(&lib, "TWO", "EQV0337", "clocked_on_also");
+    refused(&lib, "GCLK", "EQV0337", "not a pin or the inverse of a pin");
+    refused(&lib, "NOCLK", "EQV0337", "without `clocked_on`");
+    refused(&lib, "QNNEXT", "EQV0337", "second state variable `IQN`");
+    refused(&lib, "NOVAR", "EQV0338", "has both `clear` and `preset`");
+    refused(&lib, "INOUT", "EQV0336", "direction `inout`");
+    refused(&lib, "INTERNAL", "EQV0336", "direction `internal`");
+    refused(&lib, "NODIR", "EQV0336", "direction `(none)`");
+    refused(&lib, "UNK", "EQV0336", "names `VPWR`");
+    refused(&lib, "BAD", "EQV0336", "function of pin `Z`");
+    refused(&lib, "HALF", "EQV0336", "pin `Y` has no function");
+    refused(&lib, "BUS", "EQV0336", "bus");
+    refused(&lib, "STT", "EQV0336", "statetable");
+    assert!(functional_module(&lib, "FILLER").unwrap().is_none());
+    // Constants: no inputs, outputs from constant nodes.
+    let m = functional_module(&lib, "CONST").unwrap().unwrap();
+    let s = sim(&m, &ClockSpec::None, Encoding::Dual).unwrap();
+    let rows = run(&s, false, &[BTreeMap::new()]);
+    assert_eq!((rows[0]["HI"], rows[0]["LO"]), (Some(true), Some(false)));
+}
+
+#[test]
+fn a_library_without_liberty_data_has_no_function() {
+    let lib = CellLib::from_cells(vec![sc_equiv_model::cells::CellInfo {
+        name: "X".into(),
+        pins: vec![("A".into(), Dir::In)],
+        clock_gate: None,
+    }]);
+    assert!(functional_module(&lib, "X").unwrap().is_none());
+}
+
+// ---- the cache ----------------------------------------------------------------------------------
+
+#[test]
+fn the_cache_builds_each_cell_once() {
+    let (lib, _) = sky();
+    let mut cache = ModuleCache::new(lib);
+    let a = std::ptr::from_ref(cache.get("sky130_fd_sc_hd__nand2_1").unwrap().unwrap());
+    for _ in 0..1000 {
+        let b = std::ptr::from_ref(cache.get("sky130_fd_sc_hd__nand2_1").unwrap().unwrap());
+        assert_eq!(a, b);
+    }
+    assert_eq!(cache.built(), 1);
+    assert!(cache.get("sky130_fd_sc_hd__dlxtp_1").is_err());
+    assert!(cache.get("sky130_fd_sc_hd__dlxtp_1").is_err());
+    assert_eq!(cache.built(), 2);
+}
+
+/// Every operator of Table 19 (p. 248), including the ones sky130 does not use (`^`, the
+/// postfix `'`, `*`, `+`, a space), against the independent evaluator on all inputs.
+#[test]
+fn every_liberty_operator_matches_the_independent_evaluator() {
+    let funcs = [
+        "A ^ B",
+        "(A ^ B)'",
+        "A B + C'",
+        "!A*B + C | D",
+        "A ^ B & C",
+        "A & B ^ C + D",
+        "!(A + B) ^ C'",
+        "A'B'",
+        "A + 1",
+        "B * 0 + A",
+    ];
+    for f in funcs {
+        let text = format!(
+            "library (t) {{ cell (X) {{ pin (A) {{ direction : input; }} pin (B) {{ direction : input; }} \
+             pin (C) {{ direction : input; }} pin (D) {{ direction : input; }} \
+             pin (Z) {{ direction : output; function : \"{f}\"; }} }} }}"
+        );
+        let lib = lib_of(&text);
+        let m = functional_module(&lib, "X").unwrap().unwrap();
+        let s = sim(&m, &ClockSpec::None, Encoding::Two).unwrap();
+        let rows: Vec<Vec<(&str, bool)>> = (0..16u32)
+            .map(|a| {
+                ["A", "B", "C", "D"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (*n, a >> i & 1 == 1))
+                    .collect()
+            })
+            .collect();
+        let got = run(&s, false, &rows.iter().map(|r| step(r)).collect::<Vec<_>>());
+        for (r, g) in rows.iter().zip(&got) {
+            let env = r.iter().map(|(n, v)| ((*n).to_owned(), *v)).collect();
+            assert_eq!(g["Z"], Some(liberty_eval(f, &env)), "{f} at {r:?}");
+        }
+    }
+}

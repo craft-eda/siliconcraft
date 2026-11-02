@@ -1,0 +1,329 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "cells_gate_dup",
+"kind": "Instance",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "cells_gate_dup",
+"kind": "InstanceBody",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk",
+"kind": "Port",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 36,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 clk"
+},
+{
+"name": "clk",
+"kind": "Net",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 36,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "other",
+"kind": "Port",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 53,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 other"
+},
+{
+"name": "other",
+"kind": "Net",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 53,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "en",
+"kind": "Port",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 72,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "12 en"
+},
+{
+"name": "en",
+"kind": "Net",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 72,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 89,
+"addr": 13,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "14 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 89,
+"addr": 14,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "gclk",
+"kind": "Variable",
+"source_file": "cells_gate_dup.sv",
+"source_line": 3,
+"source_column": 9,
+"addr": 15,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "g0",
+"kind": "UninstantiatedDef",
+"source_file": "cells_gate_dup.sv",
+"source_line": 4,
+"source_column": 29,
+"addr": 16,
+"definitionName": "sky130_fd_sc_hd__dlclkp_1",
+"parameters": [
+],
+"ports": [
+{
+"name": "CLK",
+"expr": {
+"source_file_start": "cells_gate_dup.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 38,
+"source_column_end": 41,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk"
+}
+},
+{
+"name": "CLK",
+"expr": {
+"source_file_start": "cells_gate_dup.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 49,
+"source_column_end": 54,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 other"
+}
+},
+{
+"name": "GATE",
+"expr": {
+"source_file_start": "cells_gate_dup.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 63,
+"source_column_end": 65,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 en"
+}
+},
+{
+"name": "GCLK",
+"expr": {
+"source_file_start": "cells_gate_dup.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 74,
+"source_column_end": 78,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "15 gclk"
+}
+}
+]
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "cells_gate_dup.sv",
+"source_line": 5,
+"source_column": 10,
+"addr": 17,
+"assignment": {
+"source_file_start": "cells_gate_dup.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "cells_gate_dup.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "14 y"
+},
+"right": {
+"source_file_start": "cells_gate_dup.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 en"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "18 cells_gate_dup"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "cells_gate_dup",
+"kind": "Definition",
+"source_file": "cells_gate_dup.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 18,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

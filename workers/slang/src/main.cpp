@@ -1,6 +1,7 @@
 // sc-slang-worker: elaborates a request bundle with slang and writes a slang exchange.
 //
 //   sc-slang-worker --request bundle.json --out exchange.json
+//   sc-slang-worker --request bundle.json --ast-json ast.json
 //   sc-slang-worker --list-kinds
 //   sc-slang-worker --version
 //
@@ -9,8 +10,12 @@
 // system sandbox cannot be set up.
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
+#include <functional>
 #include <fstream>
+#include <fcntl.h>
+#include <unistd.h>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -18,16 +23,20 @@
 #include <variant>
 #include <sstream>
 
+#include "astjson.h"
 #include "emit.h"
 #include "request.h"
 #include "sandbox.h"
 #include "slang/diagnostics/PreprocessorDiags.h"
+#include "slang/driver/CompatSettings.h"
+#include "slang/numeric/Time.h"
 #include "slang/parsing/Lexer.h"
 #include "slang/parsing/Parser.h"
 #include "slang/util/LanguageVersion.h"
 #include "slang/ast/Compilation.h"
 #include "slang/parsing/Preprocessor.h"
 #include "slang/syntax/SyntaxTree.h"
+#include "slang/syntax/SyntaxVisitor.h"
 #include "slang/text/SourceManager.h"
 #include "slang/util/Bag.h"
 
@@ -42,6 +51,8 @@ namespace {
 constexpr int kExitInvalid = 2;
 constexpr int kExitInternal = 1;
 constexpr int kExitNoSandbox = 4;
+// `--ast-json` found errors: slang's, or the worker's own. The file is written all the same.
+constexpr int kExitErrors = 3;
 
 // The parses of the sources after the first one. Each parse resolves the misses of one level
 // of nested includes whose spelling needs normalising (`../inc/x.svh` from `inc/y.svh`), so
@@ -52,7 +63,7 @@ constexpr int kExitNoSandbox = 4;
 constexpr int kMaxReparses = 8;
 
 int usage() {
-    std::cerr << "usage: sc-slang-worker --request bundle.json --out exchange.json\n"
+    std::cerr << "usage: sc-slang-worker --request bundle.json (--out exchange.json | --ast-json ast.json)\n"
                  "       sc-slang-worker --list-kinds | --version\n";
     return kExitInvalid;
 }
@@ -64,6 +75,63 @@ bool readFile(const std::string& path, std::string& out) {
     ss << in.rdbuf();
     out = ss.str();
     return true;
+}
+
+// Counts the regions that a translate-off comment skipped. The lexer keeps a region, the
+// comment that starts it included, as one disabled-text trivia; the text that an inactive
+// `ifdef branch skips is the same kind of trivia, so the count looks at the first two words
+// of the comment, as the lexer does.
+struct SkippedRegions : slang::syntax::SyntaxVisitor<SkippedRegions> {
+    explicit SkippedRegions(const std::vector<sc::TranslateOffFormat>& formats) : formats(formats) {}
+    size_t count = 0;
+    void visitToken(slang::parsing::Token t) {
+        using slang::parsing::TriviaKind;
+        for (auto& tr : t.trivia())
+            if (tr.kind == TriviaKind::DisabledText && startsRegion(tr.getRawText())) count++;
+    }
+
+private:
+    const std::vector<sc::TranslateOffFormat>& formats;
+    bool startsRegion(std::string_view text) const {
+        if (text.size() < 2 || text[0] != '/' || (text[1] != '/' && text[1] != '*')) return false;
+        size_t i = 2;
+        auto word = [&]() {
+            while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) i++;
+            size_t start = i;
+            while (i < text.size() &&
+                   (std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '_' || text[i] == '-'))
+                i++;
+            return text.substr(start, i - start);
+        };
+        std::string_view first = word();
+        std::string_view second = word();
+        for (auto& f : formats)
+            if (first == f.common && second == f.start) return true;
+        return false;
+    }
+};
+
+// "a, b or c" of the words in `words`.
+std::string orList(const std::vector<std::string>& words) {
+    std::string out;
+    for (size_t i = 0; i < words.size(); i++) {
+        if (i != 0) out += i + 1 == words.size() ? " or " : ", ";
+        out += words[i];
+    }
+    return out;
+}
+
+// The words of the formats of the bundle for the note of `translate_off`: the common words in
+// the order of the formats, then the start words, last in the alphabet first.
+std::string formatWords(const std::vector<sc::TranslateOffFormat>& formats) {
+    if (formats.empty()) return "no format";
+    std::vector<std::string> commons, starts;
+    for (auto& f : formats) {
+        if (std::find(commons.begin(), commons.end(), f.common) == commons.end()) commons.push_back(f.common);
+        if (std::find(starts.begin(), starts.end(), f.start) == starts.end()) starts.push_back(f.start);
+    }
+    std::sort(starts.begin(), starts.end(), std::greater<std::string>());
+    return orList(commons) + ", then " + orList(starts);
 }
 
 // One definition text: "NAME=VALUE", with an empty value for a define that has none.
@@ -90,11 +158,12 @@ struct Parsed {
 // index of the file it names.
 Parsed parseAll(const sc::Request& req, const sc::FileTable& table,
                 const std::map<std::string, uint32_t>& aliases,
-                const slang::Bag& bag) {
+                const slang::Bag& bag, bool incDirFirst) {
     using namespace slang;
     Parsed p;
     p.sm = std::make_unique<SourceManager>();
     p.sm->setDisableProximatePaths(true);
+    p.sm->setIncDirFirst(incDirFirst);
     p.files = table;
     std::vector<SourceBuffer> sourceBuffers;
     auto fileIndex = [&](const std::string& path) {
@@ -144,15 +213,40 @@ Parsed parseAll(const sc::Request& req, const sc::FileTable& table,
 }
 
 // The spellings under which slang looks an include up, in its order: relative to the directory
-// of the including file, then to each include directory. It does not normalise them.
-std::vector<std::string> spellingsOf(const std::string& from, const std::string& path,
+// of the including file, then to each include directory (the other way round with `incDirFirst`,
+// the search order of `--compat=vcs`). It does not normalise them.
+std::vector<std::string> spellingsOf(const std::string& from, const std::string& path, bool incDirFirst,
                                      const std::vector<std::string>& includeDirs) {
     std::vector<std::string> out;
     fs::path p(path);
     if (p.is_absolute()) return out;
-    out.push_back((fs::path(from).parent_path() / p).string());
+    std::string local = (fs::path(from).parent_path() / p).string();
+    if (!incDirFirst) out.push_back(local);
     for (auto& d : includeDirs) out.push_back((fs::path(d) / p).string());
+    if (incDirFirst) out.push_back(local);
     return out;
+}
+
+// The command line option of slang that sets `flag`, for the note of compat mode.
+const char* flagOption(slang::ast::CompilationFlags flag) {
+    using slang::ast::CompilationFlags;
+    switch (flag) {
+    case CompilationFlags::AllowHierarchicalConst: return "--allow-hierarchical-const";
+    case CompilationFlags::RelaxEnumConversions: return "--relax-enum-conversions";
+    case CompilationFlags::AllowUseBeforeDeclare: return "--allow-use-before-declare";
+    case CompilationFlags::RelaxStringConversions: return "--relax-string-conversions";
+    case CompilationFlags::AllowRecursiveImplicitCall: return "--allow-recursive-implicit-call";
+    case CompilationFlags::AllowBareValParamAssignment: return "--allow-bare-value-param-assigment";
+    case CompilationFlags::AllowSelfDeterminedStreamConcat:
+        return "--allow-self-determined-stream-concat";
+    case CompilationFlags::AllowMergingAnsiPorts: return "--allow-merging-ansi-ports";
+    case CompilationFlags::AllowArrayConcatAssignPattern:
+        return "--allow-array-concat-assign-pattern";
+    case CompilationFlags::AllowLibModuleRedefinition: return "--allow-lib-module-redef";
+    case CompilationFlags::AllowCrossAutoBinMax: return "--allow-cross-auto-bin-max";
+    case CompilationFlags::InferInputPortsAsVars: return "--infer-input-ports-as-vars";
+    default: return "a flag that this worker does not name";
+    }
 }
 
 bool leavesBundle(const std::string& spelling) {
@@ -170,12 +264,23 @@ bool leavesBundle(const std::string& spelling) {
 // misses in turn, so the parse repeats, at most `kMaxReparses` times. A miss that is still
 // resolvable after the last parse is `IncludeChainTooDeep`. A chain that includes itself ends
 // at the include depth limit of slang, which is an error of its own.
-int run(const std::string& requestPath, const std::string& outPath) {
+//
+// With `astJson` the same request is read and the same options are set, and the output is
+// slang's own AST JSON (`astjson.cpp`); the emitter is not called.
+int run(const std::string& requestPath, const std::string& outPath, bool astJson) {
     // The output exists, empty, before anything else can fail, and stays open: the sandbox
     // below allows no new file.
     std::ofstream outFile(outPath, std::ios::binary | std::ios::trunc);
     if (!outFile) {
         std::cerr << "cannot create " << outPath << "\n";
+        return kExitInvalid;
+    }
+    // A second descriptor of the same file, for `ftruncate`: a file opened before the sandbox
+    // keeps the right to be truncated, a file opened after it is denied. Only `--ast-json`
+    // truncates, when it has to leave no output.
+    int truncateFd = astJson ? ::open(outPath.c_str(), O_WRONLY | O_CLOEXEC) : -1;
+    if (astJson && truncateFd < 0) {
+        std::cerr << "cannot open " << outPath << " again\n";
         return kExitInvalid;
     }
     std::string bytes;
@@ -209,21 +314,34 @@ int run(const std::string& requestPath, const std::string& outPath) {
 
     Bag bag;
     parsing::PreprocessorOptions pp;
-    pp.languageVersion = LanguageVersion::v1800_2023;
+    pp.languageVersion = req.settings.languageVersion;
     for (auto& d : req.defines) pp.predefines.push_back(predefine(d));
+    // `read_slang` defines the macro of `synthesis_macro` unless told not to; a define of the
+    // request with the same name wins.
+    bool synthesisByRequest = false;
+    for (auto& d : req.defines)
+        if (d.name == req.settings.synthesisName) synthesisByRequest = true;
+    if (req.options.synthesisDefine && !synthesisByRequest)
+        pp.predefines.push_back(req.settings.synthesisMacro);
     for (auto& d : req.includeDirs) pp.additionalIncludePaths.emplace_back(d);
     bag.set(pp);
     parsing::LexerOptions lo;
-    lo.languageVersion = LanguageVersion::v1800_2023;
+    lo.languageVersion = req.settings.languageVersion;
+    // `--compat=vcs` of the slang driver also lets a macro continuation have a trailing space.
+    lo.allowMacroTrailingSpace = req.options.compatVcs;
+    if (req.options.translateOff)
+        for (auto& f : req.settings.translateOffFormats)
+            lo.commentHandlers[f.common][f.start] =
+                parsing::CommentHandler(parsing::CommentHandler::TranslateOff, f.end);
     bag.set(lo);
     parsing::ParserOptions po;
-    po.languageVersion = LanguageVersion::v1800_2023;
+    po.languageVersion = req.settings.languageVersion;
     bag.set(po);
 
     ast::CompilationOptions co;
-    co.languageVersion = LanguageVersion::v1800_2023;
+    co.languageVersion = req.settings.languageVersion;
     // An instance of an undefined module is a library cell, not an error.
-    co.flags |= ast::CompilationFlags::IgnoreUnknownModules;
+    if (req.settings.ignoreUnknownModules) co.flags |= ast::CompilationFlags::IgnoreUnknownModules;
     co.maxInstanceDepth = req.limits.maxHierarchyDepth;
     co.maxCheckerInstanceDepth = req.limits.maxCheckerInstanceDepth;
     co.maxGenerateSteps = req.limits.maxGenerateSteps;
@@ -236,6 +354,54 @@ int run(const std::string& requestPath, const std::string& outPath) {
     co.maxEnumValues = req.limits.maxEnumValues;
     co.maxRecursiveClassSpecialization = req.limits.maxRecursiveClassSpecialization;
     co.errorLimit = req.limits.errorLimit;
+    // The options of the request. The notes say what each one lets slang accept.
+    std::vector<sc::WorkerDiag> notes;
+    if (req.options.compatVcs) {
+        slang::driver::CompatSettings compat;
+        compat.setMode(slang::driver::CompatMode::Vcs);
+        std::string flags;
+        for (auto flag : compat.getCompilationFlags()) {
+            co.flags |= flag;
+            if (!flags.empty()) flags += ", ";
+            flags += flagOption(flag);
+        }
+        sc::WorkerDiag w;
+        w.name = "CompatModeApplied";
+        w.sev = "note";
+        w.msg = "compat mode vcs: slang accepts what other tools accept and IEEE 1800-2023 does "
+                "not (" + flags + "), ignores some of its warnings, takes a space after the "
+                "backslash of a macro line continuation and searches the include directories "
+                "before the directory of the including file; the analysis option "
+                "--allow-multi-driven-locals has no effect, because the worker runs no analysis";
+        notes.push_back(std::move(w));
+    }
+    if (req.options.allowUseBeforeDeclare) {
+        // Compat mode vcs sets this flag too, and its note says so.
+        co.flags |= ast::CompilationFlags::AllowUseBeforeDeclare;
+    }
+    if (req.options.allowUseBeforeDeclare && !req.options.compatVcs) {
+        sc::WorkerDiag w;
+        w.name = "UseBeforeDeclareAllowed";
+        w.sev = "note";
+        w.msg = "a name may be used before its declaration (--allow-use-before-declare of slang); "
+                "IEEE 1800-2023 does not allow it, and such a name binds to that declaration, "
+                "not to a declaration of an outer scope";
+        notes.push_back(std::move(w));
+    }
+    if (req.options.defaultTimescale) {
+        auto ts = TimeScale::fromString(*req.options.defaultTimescale);
+        if (!ts) {
+            std::cerr << "invalid request: option `default_timescale` is not a time scale\n";
+            return kExitInvalid;
+        }
+        co.defaultTimeScale = ts;
+        sc::WorkerDiag w;
+        w.name = "DefaultTimeScaleApplied";
+        w.sev = "note";
+        w.msg = "design elements without a time scale have " + *req.options.defaultTimescale +
+                " (--timescale of slang); a time scale does not change the synthesised logic";
+        notes.push_back(std::move(w));
+    }
     for (auto& t : req.top) co.topModules.emplace(t);
     for (auto& p : req.params) co.paramOverrides.push_back(p.name + "=" + p.value);
     bag.set(co);
@@ -245,7 +411,7 @@ int run(const std::string& requestPath, const std::string& outPath) {
     // The spellings of a miss that name a file of the request and that no buffer holds yet.
     auto resolvable = [&](const Parsed& p, const Parsed::Miss& m) {
         std::vector<std::pair<std::string, uint32_t>> out;
-        for (auto& sp : spellingsOf(m.from, m.path, req.includeDirs)) {
+        for (auto& sp : spellingsOf(m.from, m.path, req.options.compatVcs, req.includeDirs)) {
             if (p.index.count(sp)) continue;
             std::string norm = fs::path(sp).lexically_normal().generic_string();
             auto it = std::lower_bound(table.paths.begin(), table.paths.end(), norm);
@@ -256,7 +422,7 @@ int run(const std::string& requestPath, const std::string& outPath) {
     };
     bool tooDeep = false;
     for (int round = 0;; round++) {
-        parsed = parseAll(req, table, aliases, bag);
+        parsed = parseAll(req, table, aliases, bag, req.options.compatVcs);
         bool added = false;
         for (auto& m : parsed.misses)
             for (auto& [sp, file] : resolvable(parsed, m)) {
@@ -294,7 +460,8 @@ int run(const std::string& requestPath, const std::string& outPath) {
         if (fs::path(m.path).is_absolute()) {
             why = "an absolute path";
         } else {
-            auto sps = spellingsOf(m.from, m.path, req.includeDirs);
+            // The spelling relative to the including file decides, in either search order.
+            auto sps = spellingsOf(m.from, m.path, false, req.includeDirs);
             if (!sps.empty() && leavesBundle(sps.front())) why = "a path that leaves the bundle";
         }
         if (why.empty()) {
@@ -322,11 +489,76 @@ int run(const std::string& requestPath, const std::string& outPath) {
         extra.push_back(std::move(w));
     }
 
+    if (req.options.translateOff) {
+        SkippedRegions regions(req.settings.translateOffFormats);
+        for (auto& t : parsed.trees) t->root().visit(regions);
+        sc::WorkerDiag w;
+        w.name = "TranslateOffApplied";
+        w.sev = "note";
+        w.msg = "text between a start and an end comment is skipped, as read_slang does "
+                "(--translate-off-format of slang: " + formatWords(req.settings.translateOffFormats) +
+                "): " + std::to_string(regions.count) +
+                (regions.count == 1 ? " region" : " regions") +
+                " skipped, an included file once for each inclusion";
+        notes.push_back(std::move(w));
+    }
+    if (req.options.synthesisDefine) {
+        std::string list;
+        for (auto& d : req.defines) {
+            if (!list.empty()) list += ", ";
+            list += d.name + (d.value ? "=" + *d.value : "");
+        }
+        if (!synthesisByRequest) list += (list.empty() ? "" : ", ") + req.settings.synthesisMacro;
+        sc::WorkerDiag w;
+        w.name = "SynthesisDefineApplied";
+        w.sev = "note";
+        w.msg = synthesisByRequest
+                    ? "the macro " + req.settings.synthesisName + " is defined by the request, which wins; defines in effect: " + list
+                    : "the macro " + req.settings.synthesisName + " is defined as " +
+                          req.settings.synthesisMacro.substr(req.settings.synthesisName.size() + 1) +
+                          ", as read_slang does; defines in effect: " + list;
+        notes.push_back(std::move(w));
+    }
+
     ast::Compilation compilation(bag);
     for (auto& t : parsed.trees) compilation.addSyntaxTree(t);
 
+    if (astJson) {
+        // The errors of the exchange mode (slang's and the worker's own) are the errors here:
+        // each one on standard error, a count, and exit code 3. `extra` holds only errors now.
+        size_t errors = sc::reportAstErrors(compilation, sm, req.options.compatVcs, suppressed, std::cerr);
+        for (auto& w : extra) {
+            std::cerr << "error: " << w.name << ": " << w.msg << "\n";
+            errors++;
+        }
+        std::string astProblem;
+        if (!sc::writeAstJson(compilation, outFile, astProblem)) {
+            // The text may hold slots that were not filled, or a type name that is not
+            // renumbered: no consumer may read it.
+            std::cerr << "error: " << astProblem << "\n";
+            errors++;
+            outFile.flush();
+            if (ftruncate(truncateFd, 0) != 0) {
+                std::cerr << "cannot empty " << outPath << "\n";
+                return kExitInternal;
+            }
+        }
+        outFile.flush();
+        if (!outFile) {
+            std::cerr << "cannot write " << outPath << "\n";
+            return kExitInternal;
+        }
+        if (errors != 0) {
+            std::cerr << errors << (errors == 1 ? " error" : " errors") << "\n";
+            return kExitErrors;
+        }
+        return 0;
+    }
+
+    for (auto& n : notes) extra.push_back(std::move(n));
     std::string out = sc::emitExchange(compilation, sm, parsed.files, SC_WORKER_VERSION,
-                                       req.limits.errorLimit, extra, suppressed);
+                                       req.limits.errorLimit, req.options.compatVcs, extra,
+                                       suppressed);
     outFile.write(out.data(), static_cast<std::streamsize>(out.size()));
     outFile.flush();
     if (!outFile) {
@@ -340,12 +572,15 @@ int run(const std::string& requestPath, const std::string& outPath) {
 
 int main(int argc, char** argv) {
     std::string request, out;
-    bool list = false, version = false;
+    bool list = false, version = false, astJson = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--request" && i + 1 < argc) request = argv[++i];
         else if (a == "--out" && i + 1 < argc) out = argv[++i];
-        else if (a == "--list-kinds") list = true;
+        else if (a == "--ast-json" && i + 1 < argc) {
+            out = argv[++i];
+            astJson = true;
+        } else if (a == "--list-kinds") list = true;
         else if (a == "--version") version = true;
         else return usage();
     }
@@ -359,7 +594,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (request.empty() || out.empty()) return usage();
-        return run(request, out);
+        return run(request, out, astJson);
     } catch (const std::exception& e) {
         std::cerr << "internal error: " << e.what() << "\n";
         return kExitInternal;

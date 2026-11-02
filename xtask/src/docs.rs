@@ -127,6 +127,18 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let caps = capabilities::parse(&read("docs/capabilities.toml")?)?;
     let caps_page = capabilities::page(&caps, MARKER);
     capabilities::check_page(&caps_page)?;
+    let keys: Vec<String> = references.keys().cloned().collect();
+    let archs =
+        capabilities::parse_architectures(&read("docs/capabilities.toml")?, &caps, &keys, root)?;
+    let lowering_path = root.join(capabilities::BIT_LOWERING_PAGE);
+    let lowering = std::fs::read_to_string(&lowering_path)
+        .with_context(|| format!("cannot read {}", lowering_path.display()))?;
+    let lowering_fresh =
+        capabilities::splice_architectures(&lowering, &capabilities::architecture_table(&archs))?;
+    if lowering_fresh != lowering {
+        std::fs::write(&lowering_path, lowering_fresh)
+            .with_context(|| format!("cannot write {}", lowering_path.display()))?;
+    }
     write_pages(&out, &pages)?;
     let command_files = command_pages(&reg);
     let command_refs: Vec<(&str, String)> = command_files
@@ -659,6 +671,7 @@ fn knob_type(ty: &KnobType) -> String {
         KnobType::Float { .. } => format!("float, {}", ty.range_text().unwrap_or_default()),
         KnobType::Choice { values } => format!("one of {}", values.join(", ")),
         KnobType::Map { values } => format!("table to one of {}", values.join(", ")),
+        KnobType::List => "list of strings".to_owned(),
     }
 }
 
@@ -679,8 +692,9 @@ fn knobs_page(reg: &Registry) -> String {
 Class and stability are shown as they are written in `config.lock`. `sc help knob <name>` prints the same facts for one knob.\n\n\
 ## Precedence\n\n\
 A knob value comes from the default, then the flow `[knobs]` table, then the `knobs` of a step, \
-then `--set`. A value at a higher level replaces the lower one as a whole. A table knob is \
-replaced, never merged. `run.threads` applies to the whole run, so a step may not set it.\n\n\
+then `--set`. A value at a higher level replaces the lower one as a whole. A table knob or a \
+list knob is replaced, never merged. A list knob is an array of strings in the order given: \
+`--set 'name=[\"a\", \"b\"]'`. `run.threads` applies to the whole run, so a step may not set it.\n\n\
 ## Knobs\n\n\
 | Name | Type | Default | Class | Stability | Provenance | Read by | Description |\n\
 |---|---|---|---|---|---|---|---|\n",
@@ -1170,7 +1184,9 @@ mod tests {
         let mut at = core;
         for (name, about) in [
             ("bit", "The Bit IR"),
+            ("hier", "The recorded hierarchy"),
             ("rtl", "The RTL sources"),
+            ("slang.bundle", "request bundle"),
             ("word", "The Word IR: word-level modules, ops and values."),
             ("word.golden", "frozen copy"),
         ] {
@@ -1180,7 +1196,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 4);
+        assert_eq!(page.matches("### Extension `").count(), 6);
     }
 
     #[test]
@@ -1497,7 +1513,7 @@ mod tests {
         assert!(page.contains("`--hermetic`"));
         assert!(page.contains("`--color"));
         assert!(page.contains("`sc db stats`"));
-        assert!(page.contains("`sc flow run`"));
+        assert!(page.contains("`sc run`"));
         assert!(page.find("`--hermetic`") < page.find("`sc db stats`"));
         assert!(!page.contains('\u{2014}'));
     }
@@ -1872,7 +1888,7 @@ mod tests {
             .collect();
         texts.push(("index".into(), coverage_index().unwrap()));
         texts.push(("codes".into(), codes_page()));
-        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/site/src/content/docs");
+        let docs = crate::xtask_dir().join("../docs/site/src/content/docs");
         for dir in ["design", "overview", "contributing"] {
             let mut todo = vec![docs.join(dir)];
             while let Some(d) = todo.pop() {
@@ -1908,14 +1924,14 @@ mod tests {
         assert!(text.contains("| `aag` | <span class=\"cov-status cov-supported\"><span class=\"cov-mark\" aria-hidden=\"true\">\u{25a0}</span> supported</span> |"), "{text}");
         assert!(text.contains("| `binary AND delta` | <span class=\"cov-status cov-supported\""));
         assert!(text.contains("| `j` | <span class=\"cov-status cov-supported\""));
-        assert!(text.contains("sc_bit::aiger::CONSTRUCTS"));
+        assert!(text.contains("sc_aiger::CONSTRUCTS"));
     }
 
     /// A design page is named by its group path (`design/<group>/<page>`). A file outside the
     /// docs that names `design/<page>` without the group points at nothing.
     #[test]
     fn no_file_names_a_design_page_without_its_group() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = crate::xtask_dir().join("..");
         let mut slugs = Vec::new();
         // `design/<group>/<page>.<ext>` with the extension the file does not have.
         let mut wrong_ext = Vec::new();

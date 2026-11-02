@@ -329,3 +329,448 @@ fn btree_bound_includes_padding_before_internal_edges() {
     a.btree_map(&map).unwrap();
     assert!(a.bytes() >= size_of::<Internal>());
 }
+
+#[test]
+fn route_columns_charge_their_actual_backing_in_both_walkers() {
+    let mut seed = Design::new();
+    seed.segs.push_tombstone();
+    seed.vias.push_tombstone();
+    seed.via_defs.push_tombstone();
+    seed.gcell_grid.push_tombstone();
+    let sizes = |d: &Design| {
+        let full = d.retained_size(100_000).unwrap().core;
+        let nested = crate::accounting::NestedCertificate::new(d, Some(100_000));
+        let cached = d.cached_snapshot_bound(Ok(0), &nested).unwrap().core;
+        [full, cached]
+    };
+    let before = sizes(&seed);
+    macro_rules! column {
+        ($table:ident, $field:ident) => {{
+            let mut d = seed.clone();
+            let mut old = Accounting::new(100);
+            d.$table.$field.account_retained(&mut old).unwrap();
+            let mut values = Vec::with_capacity(32_768);
+            values.push(d.$table.$field.get(0).clone());
+            d.$table.$field = Column::from_chunks(vec![values]).unwrap();
+            let mut new = Accounting::new(100);
+            d.$table.$field.account_retained(&mut new).unwrap();
+            let delta = new.bytes() - old.bytes();
+            assert!(delta > 0);
+            for (after, before) in sizes(&d).into_iter().zip(before) {
+                assert!(
+                    after >= before + delta,
+                    "{}.{}: {after} < {before} + {delta}",
+                    stringify!($table),
+                    stringify!($field)
+                );
+            }
+        }};
+    }
+    column!(segs, ext_a);
+    column!(segs, ext_b);
+    column!(segs, kind);
+    column!(segs, status);
+    column!(segs, shape);
+    column!(segs, form);
+    column!(vias, net);
+    column!(vias, via);
+    column!(vias, at);
+    column!(vias, orient);
+    column!(vias, kind);
+    column!(vias, status);
+    column!(vias, shape);
+    column!(vias, alive);
+    column!(via_defs, name);
+    column!(via_defs, bottom);
+    column!(via_defs, cut);
+    column!(via_defs, top);
+    column!(via_defs, rects);
+    column!(via_defs, generated);
+    column!(via_defs, params);
+    column!(via_defs, alive);
+    column!(gcell_grid, axis);
+    column!(gcell_grid, start);
+    column!(gcell_grid, count);
+    column!(gcell_grid, step);
+    column!(gcell_grid, alive);
+}
+
+#[test]
+fn via_definition_nested_shape_storage_is_charged() {
+    let mut d = Design::new();
+    d.via_defs.push_tombstone();
+    let before = d.retained_size(100_000).unwrap().core;
+    let shapes = vec![
+        (
+            sc_core::id::LayerId::new(0),
+            sc_core::geom::Rect::new(
+                sc_core::geom::Point::default(),
+                sc_core::geom::Point::default()
+            )
+        );
+        32_768
+    ];
+    let minimum = shapes.len() * size_of::<(sc_core::id::LayerId, sc_core::geom::Rect)>();
+    d.via_defs.rects.set(0, shapes.into());
+    let after = d.retained_size(100_000).unwrap().core;
+    assert!(after >= before + minimum, "{after} < {before} + {minimum}");
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "exercise each nested routing and master owner"
+)]
+fn routing_library_and_master_nested_capacity_is_charged() {
+    use crate::library::route::{
+        LayerRules, SpacingTable, TwoWidthsRow, ViaDef, ViaParams, ViaRule,
+    };
+    use sc_core::geom::Point;
+    use sc_core::id::LayerId;
+    fn retained(lib: crate::library::Library) -> usize {
+        let d = Design {
+            libs: Some(Arc::new(LibSet {
+                corner: "tt".into(),
+                libs: vec![LoadedLib {
+                    path: "lib".into(),
+                    digest: [0; 32],
+                    library: Arc::new(lib),
+                }],
+            })),
+            ..Design::new()
+        };
+        let measured = d.retained_size(100_000).unwrap().library;
+        let certificate =
+            crate::accounting::certify_library(d.libs.as_deref(), Some(100_000)).unwrap();
+        assert_eq!(measured, certificate);
+        measured
+    }
+    fn capacity<T>(v: &Vec<T>) -> usize {
+        v.capacity() * size_of::<T>()
+    }
+    let layer = LayerId::new(0);
+    let mut seed = crate::libset::testlib::tiny("lib", &["cell"], &[]);
+    seed.route.vias.push(ViaDef {
+        name: "via".into(),
+        default: false,
+        bottom: layer,
+        cut: layer,
+        top: layer,
+        shapes: vec![],
+        r_kohm: None,
+        generated: Some(ViaParams {
+            rule: "rule".into(),
+            cut_size: Point::default(),
+            cut_spacing: Point::default(),
+            enc_bottom: Point::default(),
+            enc_top: Point::default(),
+            rows: 1,
+            cols: 1,
+            origin: Point::default(),
+            offset_bottom: Point::default(),
+            offset_top: Point::default(),
+            pattern: Some("pattern".into()),
+        }),
+    });
+    seed.route.via_rules.push(ViaRule {
+        name: "rule".into(),
+        generate: false,
+        default: false,
+        layers: vec![],
+        vias: vec![],
+    });
+    seed.route.layers.push(LayerRules::default());
+    seed.masters[0].buses.push(crate::library::MasterBus {
+        name: "bus".into(),
+        pins: vec![],
+    });
+    macro_rules! vector {
+        ($($path:tt)+) => {{
+            let mut lib = seed.clone();
+            let before = retained(lib.clone());
+            let old = capacity(&lib.$($path)+);
+            lib.$($path)+.reserve(32_768);
+            let added = capacity(&lib.$($path)+) - old;
+            assert!(retained(lib) >= before + added, stringify!($($path)+));
+        }};
+    }
+    macro_rules! string {
+        ($($path:tt)+) => {{
+            let mut lib = seed.clone();
+            let before = retained(lib.clone());
+            let old = lib.$($path)+.capacity();
+            lib.$($path)+.reserve(32_768);
+            let added = lib.$($path)+.capacity() - old;
+            assert!(retained(lib) >= before + added, stringify!($($path)+));
+        }};
+    }
+    vector!(route.vias);
+    vector!(route.via_rules);
+    vector!(route.layers);
+    vector!(route.vias[0].shapes);
+    vector!(route.via_rules[0].layers);
+    vector!(route.via_rules[0].vias);
+    vector!(route.layers[0].spacing);
+    vector!(route.layers[0].spacing_tables);
+    vector!(route.layers[0].min_step);
+    vector!(route.layers[0].min_enclosed_area);
+    vector!(route.layers[0].enclosure);
+    vector!(masters[0].special);
+    vector!(masters[0].buses);
+    vector!(masters[0].buses[0].pins);
+    string!(route.vias[0].name);
+    string!(route.via_rules[0].name);
+    string!(masters[0].buses[0].name);
+    {
+        let mut lib = seed.clone();
+        let before = retained(lib.clone());
+        let p = lib.route.vias[0].generated.as_mut().unwrap();
+        let old = p.rule.capacity() + p.pattern.as_ref().unwrap().capacity();
+        p.rule.reserve(32_768);
+        p.pattern.as_mut().unwrap().reserve(32_768);
+        let added = p.rule.capacity() + p.pattern.as_ref().unwrap().capacity() - old;
+        assert!(retained(lib) >= before + added);
+    }
+    for mut table in [
+        SpacingTable::ParallelRunLength {
+            lengths: vec![],
+            widths: vec![],
+            spacing: vec![],
+        },
+        SpacingTable::TwoWidths {
+            rows: vec![TwoWidthsRow {
+                width: 1,
+                prl: None,
+                spacing: vec![],
+            }],
+        },
+        SpacingTable::Influence { rows: vec![] },
+        SpacingTable::Orthogonal { rows: vec![] },
+    ] {
+        let mut lib = seed.clone();
+        lib.route.layers[0].spacing_tables.push(table.clone());
+        let before = retained(lib);
+        let added = match &mut table {
+            SpacingTable::ParallelRunLength {
+                lengths,
+                widths,
+                spacing,
+            } => {
+                lengths.reserve(32_768);
+                widths.reserve(32_768);
+                spacing.reserve(32_768);
+                capacity(lengths) + capacity(widths) + capacity(spacing)
+            }
+            SpacingTable::TwoWidths { rows } => {
+                let old = capacity(rows);
+                rows.reserve(32_768);
+                rows[0].spacing.reserve(32_768);
+                capacity(rows) - old + capacity(&rows[0].spacing)
+            }
+            SpacingTable::Influence { rows } => {
+                rows.reserve(32_768);
+                capacity(rows)
+            }
+            SpacingTable::Orthogonal { rows } => {
+                rows.reserve(32_768);
+                capacity(rows)
+            }
+        };
+        let mut lib = seed.clone();
+        lib.route.layers[0].spacing_tables.push(table);
+        assert!(retained(lib) >= before + added);
+    }
+}
+
+#[test]
+fn appending_a_via_definition_accounts_only_new_payload_owners() {
+    use sc_core::geom::{Point, Rect};
+    use sc_core::id::LayerId;
+    let shapes = || {
+        vec![(
+            LayerId::new(1),
+            Rect::new(Point::default(), Point { x: 2, y: 2 }),
+        )]
+    };
+    for existing in [32, 128] {
+        let mut db = crate::Db::new();
+        db.configure_view_accounting(100_000);
+        let mut txn = db.begin();
+        for i in 0..existing {
+            txn.add_via_def(
+                &format!("v{i}"),
+                LayerId::new(0),
+                LayerId::new(1),
+                LayerId::new(2),
+                shapes(),
+                None,
+            )
+            .unwrap();
+        }
+        let _ = txn.commit("existing definitions");
+        crate::accounting::take_via_rect_visits();
+        let mut txn = db.begin();
+        txn.add_via_def(
+            "last",
+            LayerId::new(0),
+            LayerId::new(1),
+            LayerId::new(2),
+            shapes(),
+            None,
+        )
+        .unwrap();
+        let _ = txn.commit("one definition");
+        assert_eq!(
+            crate::accounting::take_via_rect_visits(),
+            1,
+            "existing={existing}"
+        );
+        let check = |db: &crate::Db| {
+            let bound = db.view_bound().unwrap();
+            let actual = db.capture_view().retained_size(100_000).unwrap();
+            assert!(bound.core >= actual.core, "{bound:?} < {actual:?}");
+        };
+        check(&db);
+        crate::accounting::take_via_rect_visits();
+        db.undo().unwrap();
+        db.redo().unwrap();
+        assert_eq!(crate::accounting::take_via_rect_visits(), 0);
+        check(&db);
+    }
+}
+
+#[test]
+fn appended_via_certificates_keep_tombstone_owners_and_refusal_semantics() {
+    use crate::accounting::{certify_appended_via_rects, certify_via_rects, take_via_rect_visits};
+    use sc_core::geom::{Point, Rect};
+    use sc_core::id::LayerId;
+    let mut db = crate::Db::new();
+    db.configure_view_accounting(100_000);
+    let add = |txn: &mut crate::Txn<'_>, name: &str| {
+        txn.add_via_def(
+            name,
+            LayerId::new(0),
+            LayerId::new(1),
+            LayerId::new(2),
+            vec![(
+                LayerId::new(1),
+                Rect::new(Point::default(), Point { x: 2, y: 2 }),
+            )],
+            None,
+        )
+        .unwrap()
+    };
+    let reserved = add(&mut db.begin(), "dropped");
+    take_via_rect_visits();
+    let mut txn = db.begin();
+    let added = add(&mut txn, "accepted");
+    let _ = txn.commit("definition after dropped reservation");
+    assert!(added.raw() > reserved.raw());
+    assert_eq!(take_via_rect_visits(), 2);
+    let snapshot = db.capture_view();
+    let vias = &snapshot.design.via_defs;
+    let full = certify_via_rects(vias, Some(2)).unwrap();
+    let mut first = crate::ViaDefTable::default();
+    first.push_tombstone();
+    let prefix = certify_via_rects(&first, Some(2));
+    assert_eq!(
+        certify_appended_via_rects(prefix.clone(), vias, 1, Some(2)),
+        Ok(full)
+    );
+    assert_eq!(
+        certify_appended_via_rects(prefix.clone(), vias, 1, Some(1)),
+        Err(AccountingError::WorkLimit)
+    );
+    assert_eq!(
+        certify_appended_via_rects(prefix, vias, 1, None),
+        Err(AccountingError::Unconfigured)
+    );
+    assert_eq!(
+        certify_appended_via_rects(Ok(usize::MAX), vias, 1, Some(2)),
+        Err(AccountingError::Overflow)
+    );
+    let bound = db.view_bound().unwrap();
+    let actual = snapshot.retained_size(100_000).unwrap();
+    assert!(bound.core >= actual.core, "{bound:?} < {actual:?}");
+}
+
+fn assert_second_clock_function_backing_is_charged(clock: crate::library::Function) {
+    use crate::library::{Function, SeqKind, Sequential};
+    fn bytes(lib: &Arc<crate::library::Library>) -> usize {
+        let design = Design {
+            libs: Some(Arc::new(LibSet {
+                corner: "tt".into(),
+                libs: vec![LoadedLib {
+                    path: "lib".into(),
+                    digest: [0; 32],
+                    library: Arc::clone(lib),
+                }],
+            })),
+            ..Design::new()
+        };
+        let full = design.retained_size(100_000).unwrap().library;
+        let cached =
+            crate::accounting::certify_library(design.libs.as_deref(), Some(100_000)).unwrap();
+        assert_eq!(full, cached);
+        full
+    }
+    let constant = || Function::TruthTable {
+        vars: Vec::new(),
+        bits: 0,
+    };
+    let mut library = crate::libset::testlib::tiny("lib", &["cell"], &[]);
+    library.masters[0].seq = Some(Sequential {
+        kind: SeqKind::Flop,
+        clocked_on: Some(constant()),
+        next_state: Some(constant()),
+        clear: None,
+        preset: None,
+        clocked_on_also: Some(clock),
+        clock_gate: None,
+    });
+    let mut library = Arc::new(library);
+    let before = bytes(&library);
+    let clock = Arc::get_mut(&mut library).unwrap().masters[0]
+        .seq
+        .as_mut()
+        .unwrap()
+        .clocked_on_also
+        .as_mut()
+        .unwrap();
+    let added = match clock {
+        Function::TruthTable { vars, .. } => {
+            vars.reserve(32_768);
+            vars.capacity() * size_of::<crate::library::FnVar>()
+        }
+        Function::Aig(graph) => {
+            graph.vars.reserve(32_768);
+            graph.ands.reserve(32_768);
+            graph.vars.capacity() * size_of::<crate::library::FnVar>()
+                + graph.ands.capacity() * size_of::<[u32; 2]>()
+        }
+    };
+    let after = bytes(&library);
+    assert!(
+        after >= before + added,
+        "{before} -> {after}, missing {added} second-clock bytes"
+    );
+}
+
+#[test]
+fn second_clock_truth_table_storage_is_charged() {
+    assert_second_clock_function_backing_is_charged(crate::library::Function::TruthTable {
+        vars: Vec::new(),
+        bits: 0,
+    });
+}
+
+#[test]
+fn second_clock_aig_storage_is_charged() {
+    assert_second_clock_function_backing_is_charged(crate::library::Function::Aig(
+        crate::library::Aig {
+            vars: Vec::new(),
+            ands: Vec::new(),
+            output: 0,
+        },
+    ));
+}

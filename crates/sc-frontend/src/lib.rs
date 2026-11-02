@@ -28,6 +28,7 @@
 
 pub mod codes;
 pub mod constructs;
+pub mod elab_bundle;
 pub mod exchange;
 pub(crate) mod fold;
 #[cfg(any(test, feature = "testing"))]
@@ -41,3 +42,4 @@ pub mod slang;
 pub use codes::CODES;
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, lookup};
 pub use knobs::FrontendKnobs;
+pub use sc_slang::SlangKnobs;

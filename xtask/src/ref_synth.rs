@@ -20,7 +20,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 /// The script, relative to the workspace root.
-const SCRIPT: &str = "bench/reference/synth.ys";
+pub(crate) const SCRIPT: &str = "bench/reference/synth.ys";
 /// The script of the golden form of the RTL and its gate map, relative to the workspace root.
 pub(crate) const GOLDEN: &str = "bench/reference/golden.ys";
 const GOLDEN_MAP: &str = "bench/reference/golden_map.v";
@@ -120,6 +120,11 @@ pub struct Design {
     /// The reset ports of the sequential equivalence check, `port=level`.
     #[serde(default)]
     pub reset: Vec<String>,
+    /// The clock ports of the sequential equivalence check of a design that `bench/designs.toml`
+    /// does not list (the smoke design). A listed design takes its clocks from there, and a
+    /// design with both is an error.
+    #[serde(default)]
+    pub clocks: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -517,6 +522,10 @@ pub fn run(root: &Path, designs: &[String], sec_limit: u64) -> Result<()> {
     }
     let (cells, area) = result.context("no run")?;
     println!("{SMOKE} (sky130_hd, 2 runs identical): {cells} cells, area {area} um^2");
+    // The netlist stays for `bench sec --design mac4`.
+    let keep = root.join("out/designs").join(SMOKE);
+    std::fs::create_dir_all(&keep)?;
+    std::fs::write(keep.join("netlist.v"), &netlists[0])?;
     if cells != EXPECTED_CELLS || area != EXPECTED_AREA {
         bail!(
             "{SMOKE}: {cells} cells, area {area}, expected {EXPECTED_CELLS} cells, area \
@@ -694,7 +703,7 @@ mod tests {
     }
 
     fn workspace() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+        crate::xtask_dir().join("..")
     }
 
     #[test]

@@ -1,0 +1,40 @@
+sc.word 1
+module "two_state_child" {
+  %0 = input "a" : i1 loc "two_state_x.sv" 342..343
+  %1 = not %0 : i1 loc "two_state_x.sv" 388..390
+  output "y" %1 loc "two_state_x.sv" 362..363
+}
+module "two_state_leaf" {
+  %0 = input "c" : i1 loc "two_state_x.sv" 444..445
+  output "y" %0 loc "two_state_x.sv" 464..465
+}
+module "two_state_x" {
+  %0 = input "a" : i1 loc "two_state_x.sv" 731..732
+  %1 = input "clk" : i1 loc "two_state_x.sv" 895..898
+  %2 = const 0x0 : i1 loc "two_state_x.sv" 1073..1077
+  %3 = dontcare : i1 loc "two_state_x.sv" 1161..1165
+  %4 = and %3, %0 : i1 loc "two_state_x.sv" 1161..1169
+  %5 = const 0x0 : i32 loc "two_state_x.sv" 1237..1247
+  %6 = slice %5, 0 : i1 loc "two_state_x.sv" 1267..1274
+  %7 = const 0x0 : i1 loc "two_state_x.sv" 552..556
+  %8 = const 0x0 : i1 loc "two_state_x.sv" 1325..1329
+  %9 = xor %8, %0 : i1 loc "two_state_x.sv" 636..641
+  %10 = xor %7, %9 : i1 loc "two_state_x.sv" 1292..1333
+  %11 = const 0x0 : i1 loc "two_state_x.sv" 1354..1358
+  %12 = const 0x0 : i1 loc "two_state_x.sv" 1393..1395
+  %13 = reg "qn" %1, %12 : i1 loc "two_state_x.sv" 1362..1396
+  %14 = const 0x0 : i1 loc "two_state_x.sv" 1429..1433
+  %15 = xor %14, %0 : i1 loc "two_state_x.sv" 1449..1454
+  %16 = inst "two_state_child" "u" (%0) : i1 loc "two_state_x.sv" 1119..1141
+  %17 = const 0x0 : i1 loc "two_state_x.sv" 1195..1199
+  %18 = inst "two_state_leaf" "u2" (%17) : i1 loc "two_state_x.sv" 1188..1213
+  output "y_child" %16 loc "two_state_x.sv" 751..758
+  output "y_free" %4 loc "two_state_x.sv" 777..783
+  output "q" %2 loc "two_state_x.sv" 802..803
+  output "y_leaf" %18 loc "two_state_x.sv" 822..828
+  output "y_cast" %6 loc "two_state_x.sv" 847..853
+  output "y_fn" %10 loc "two_state_x.sv" 872..876
+  output "q2" %11 loc "two_state_x.sv" 917..919
+  output "qn" %13 loc "two_state_x.sv" 938..940
+  output "y_local" %15 loc "two_state_x.sv" 959..966
+}

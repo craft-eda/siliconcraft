@@ -3,7 +3,8 @@
 //! Arcs are made in source order, before any vertex is renumbered: the arcs of each cell in
 //! cell order (and in `.sclib` order within a cell), then the connections of each net in net
 //! order, to its sinks in ascending order. Arc IDs are those positions. Then loops are broken,
-//! levels are counted and the vertices are renumbered by `(level, source pin ID)`.
+//! levels are counted and the vertices are renumbered by `(level, source pin ID)`, each level
+//! range followed by its spare slots.
 
 use sc_api::diag::Diagnostic;
 use sc_db::Csr;
@@ -13,7 +14,7 @@ use sc_kernel::{Job, csr_from_pairs, sort_by_key};
 use super::index_build::{GraphIndex, legacy_index};
 use super::level::levelise;
 use super::loops::break_loops;
-use super::{ArcKind, ArcTable, Graph, NONE, NetTable};
+use super::{ArcKind, ArcTable, Graph, NO_PIN, NONE, NetTable, Rows};
 use crate::build::checkpoint;
 use crate::codes::{FLOATING_NET, INVARIANT};
 use crate::delay::{ArcModel, PackedLib};
@@ -22,6 +23,22 @@ use crate::types::{ArcId, NetIdx};
 
 /// The most nets a floating-net note names.
 const NAMED: usize = 5;
+
+/// The spare slots of a level of `len` vertices: `ceil(len * spare)`, none for an empty
+/// level.
+fn spare_slots(len: usize, spare: f64) -> usize {
+    if len == 0 || spare <= 0.0 {
+        return 0;
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a level count and a fraction below 1; the product is small and not negative"
+    )]
+    let k = (len as f64 * spare).ceil() as usize;
+    k
+}
 
 fn bad(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::new(INVARIANT, msg)
@@ -67,7 +84,22 @@ fn role(kind: LibArcKind, latch: bool) -> Role {
 }
 
 impl Graph {
-    /// Builds the graph of `input`.
+    /// Builds the graph of `input` with no spare slots: [`Graph::build_with`] with a spare
+    /// fraction of 0.
+    ///
+    /// # Errors
+    /// As [`Graph::build_with`].
+    pub fn build(
+        input: &GraphInput,
+        lib: &PackedLib,
+        job: &Job,
+        names: &dyn Names,
+    ) -> Result<(Graph, Vec<Diagnostic>), Diagnostic> {
+        Graph::build_with(input, lib, job, names, 0.0)
+    }
+
+    /// Builds the graph of `input`, each level range followed by `ceil(len * spare)` spare
+    /// slots (`timing.level_spare`).
     ///
     /// The diagnostics are `TIM0103` for each loop that was broken and one folded `TIM0105`
     /// for nets with sinks and no driver. A cell arc whose pins are not both in the graph (a pin
@@ -82,11 +114,12 @@ impl Graph {
         clippy::too_many_lines,
         reason = "one pass per table, in the order the tables depend on each other"
     )]
-    pub fn build(
+    pub fn build_with(
         input: &GraphInput,
         lib: &PackedLib,
         job: &Job,
         names: &dyn Names,
+        spare: f64,
     ) -> Result<(Graph, Vec<Diagnostic>), Diagnostic> {
         let n = input.pins.len();
         let mut diags = Vec::new();
@@ -243,31 +276,43 @@ impl Graph {
         }
 
         // Loops, then levels, then the order of the vertices.
-        diags.extend(break_loops(n, &mut arcs, &src, names, job)?);
+        let broken = break_loops(n, &mut arcs, &src, names, job)?;
+        let loops = !broken.is_empty();
+        diags.extend(broken);
         let level = levelise(n, &arcs, job)?;
         let mut order: Vec<u32> = (0..to_u32(n, "pins")?).collect();
         checkpoint(Some(job), "graph.order.before")?;
         // The sort is stable and `order` starts in source order, so ties keep the source order.
         sort_by_key(&mut order, |&p| level[p as usize]);
         checkpoint(Some(job), "graph.order.after")?;
-        let mut vertex_of = vec![NONE; n];
-        for (v, &p) in order.iter().enumerate() {
-            checkpoint(Some(job), "graph.remap")?;
-            vertex_of[p as usize] = to_u32(v, "pins")?;
-        }
         let mut levels = 0;
         for &l in &level {
             checkpoint(Some(job), "graph.level_count")?;
             levels = levels.max(l as usize + 1);
         }
-        let mut level_start = vec![0_u32; levels + 1];
+        let mut count = vec![0_usize; levels];
         for &l in &level {
             checkpoint(Some(job), "graph.level_size")?;
-            level_start[l as usize + 1] += 1;
+            count[l as usize] += 1;
         }
+        // Each range holds its vertices and then its spare slots.
+        let mut level_start = vec![0_u32; levels + 1];
+        let mut free = Vec::with_capacity(levels);
         for l in 0..levels {
             checkpoint(Some(job), "graph.level_start")?;
-            level_start[l + 1] += level_start[l];
+            let slots = count[l] + spare_slots(count[l], spare);
+            let start = level_start[l];
+            level_start[l + 1] = to_u32(start as usize + slots, "vertices")?;
+            free.push((start + to_u32(count[l], "pins")?..level_start[l + 1]).collect::<Vec<_>>());
+        }
+        let total = level_start[levels] as usize;
+        let mut vertex_of = vec![NONE; n];
+        let mut next = level_start.clone();
+        for &p in &order {
+            checkpoint(Some(job), "graph.remap")?;
+            let l = level[p as usize] as usize;
+            vertex_of[p as usize] = next[l];
+            next[l] += 1;
         }
 
         // Renumber the arcs' vertices and make fan-in and fan-out.
@@ -286,7 +331,7 @@ impl Graph {
                 pairs.push((v, ArcId(u32::try_from(a).unwrap_or(u32::MAX))));
             }
             checkpoint(Some(job), "graph.end_csr.before")?;
-            let csr = csr_from_pairs(n, &pairs)?;
+            let csr = csr_from_pairs(total, &pairs)?;
             checkpoint(Some(job), "graph.end_csr.after")?;
             Ok(csr)
         };
@@ -321,26 +366,30 @@ impl Graph {
         let nets = NetTable {
             name_id,
             driver,
-            sinks,
+            sinks: Rows::new(sinks),
             tie: ties,
         };
 
-        let mut vertex_src = Vec::with_capacity(order.len());
-        for &p in &order {
-            checkpoint(Some(job), "graph.vertex_source")?;
-            vertex_src.push(src[p as usize]);
-        }
+        let mut vertex_src = vec![NO_PIN; total];
+        let mut vlevel = vec![NONE; total];
         let mut src_vertex = vec![NONE; max_id];
-        for (v, s) in vertex_src.iter().enumerate() {
+        for (p, &v) in vertex_of.iter().enumerate() {
             checkpoint(Some(job), "graph.source_vertex")?;
-            src_vertex[s.0 as usize] = to_u32(v, "pins")?;
+            vertex_src[v as usize] = src[p];
+            vlevel[v as usize] = level[p];
+            src_vertex[src[p].0 as usize] = v;
         }
         job.charge(n as u64)?;
         Ok((
             Graph {
                 level_start,
-                fanin,
-                fanout,
+                vlevel,
+                overflow: vec![Vec::new(); levels],
+                free,
+                loops,
+                edited: false,
+                fanin: Rows::new(fanin),
+                fanout: Rows::new(fanout),
                 arcs,
                 models,
                 vertex_src,

@@ -12,7 +12,7 @@ use sc_db::{ExtReader, Extension, ExtensionDef};
 
 use crate::bits::Bits;
 use crate::ids::{MAX_WIDTH, NONE};
-use crate::ir::{Role, WordIr};
+use crate::ir::{Counted, Role, WordIr};
 use crate::op::{OpKind, Pred};
 
 /// The sections of one extension, for the prefix `$p`. Sorted by name.
@@ -178,12 +178,12 @@ fn load(
     let modules_alive = r.column(n(MODULES_ALIVE), flag)?;
     let modules_library = r.column(n(MODULES_LIBRARY), flag)?;
     let modules_name = r.column(n(MODULES_NAME), Some::<u32>)?;
-    let ops_alive = r.column(n(OPS_ALIVE), flag)?;
+    let ops_alive = Counted::from_column(r.column(n(OPS_ALIVE), flag)?);
     let ops_args = r.column(n(OPS_ARGS), Some::<[u32; 2]>)?;
     let ops_attr = r.column(n(OPS_ATTR), Some::<[u32; 2]>)?;
     let ops_dp_region = r.dp_region_tags(n(OPS_DP_REGION))?;
     let ops_kind = r.column(n(OPS_KIND), OpKind::from_code)?;
-    let ops_module = r.column(n(OPS_MODULE), Some::<u32>)?;
+    let ops_module = Counted::from_column(r.column(n(OPS_MODULE), Some::<u32>)?);
     let ops_results = r.column(n(OPS_RESULTS), Some::<[u32; 2]>)?;
     let ops_span = r.column(n(OPS_SPAN), Some::<[u32; 2]>)?;
     let ops_span_file = r.column(n(OPS_SPAN_FILE), Some::<u32>)?;
@@ -234,8 +234,8 @@ fn load(
         }
     }
     for i in 0..n_ops {
-        let [start, count] = *ops_args.get(i);
-        if u64::from(start) + u64::from(count) > u64::from(n_pool) {
+        let [arg_start, arg_count] = *ops_args.get(i);
+        if u64::from(arg_start) + u64::from(arg_count) > u64::from(n_pool) {
             return Err(r.malformed(n(OPS_ARGS), "an operand range is past the operand pool"));
         }
         let [first, count] = *ops_results.get(i);
@@ -244,6 +244,13 @@ fn load(
         }
         if *ops_module.get(i) >= n_mod {
             return Err(r.malformed(n(OPS_MODULE), "a module is out of range"));
+        }
+        // An op reads values of its own module only; the edits of one module rely on it.
+        for j in arg_start..arg_start + arg_count {
+            let owner = *values_op.get(*args_value.get(j));
+            if *ops_module.get(owner) != *ops_module.get(i) {
+                return Err(r.malformed(n(ARGS_VALUE), "an operand is a value of another module"));
+            }
         }
         let file = *ops_span_file.get(i);
         if file != NONE && file >= n_str {
@@ -278,6 +285,22 @@ fn load(
                     "an instance names a module or string out of range",
                 ));
             }
+            OpKind::Reg | OpKind::Latch | OpKind::ClockGate => {
+                // The name lists the bits of the op. A file of an older layout holds the
+                // string 0 here, which does not name the bits, so it is refused.
+                let [first, _] = *ops_results.get(i);
+                let fits = a1 < n_str
+                    && first < n_val
+                    && crate::seqname::bit_count(strings.get(a1))
+                        == Some(u64::from(*values_width.get(first)));
+                if !fits {
+                    return Err(r.malformed(
+                        n(OPS_ATTR),
+                        "the name of a register, latch or clock gate does not name the bits \
+                         of the op",
+                    ));
+                }
+            }
             OpKind::Icmp if Pred::from_code(a0).is_none() => {
                 return Err(r.malformed(n(OPS_ATTR), "a comparison has an unknown predicate"));
             }
@@ -311,6 +334,10 @@ fn load(
             ports[*ops_module.get(i) as usize].push(i);
         }
     }
+    let mut mod_ops = vec![Vec::new(); n_mod as usize];
+    for i in 0..n_ops {
+        mod_ops[*ops_module.get(i) as usize].push(i);
+    }
     let mut intern = BTreeMap::new();
     for (i, s) in strings.iter().enumerate() {
         intern
@@ -338,6 +365,7 @@ fn load(
         values_width,
         intern: Arc::new(intern),
         ports: Arc::new(ports),
+        mod_ops: Arc::new(mod_ops.into_iter().map(Arc::new).collect()),
     }))
 }
 
@@ -378,6 +406,7 @@ impl Extension for WordIr {
             values_width,
             intern,
             ports,
+            mod_ops,
         } = self;
         args_value.account_retained(a)?;
         consts_words.account_retained(a)?;
@@ -403,6 +432,12 @@ impl Extension for WordIr {
         a.btree_map(intern)?;
         for s in intern.keys() {
             a.arc_str(s)?;
+        }
+        a.arc::<Vec<Arc<Vec<u32>>>>()?;
+        a.vec(mod_ops)?;
+        for ops in mod_ops.iter() {
+            a.arc::<Vec<u32>>()?;
+            a.vec(ops)?;
         }
         a.arc::<Vec<Vec<u32>>>()?;
         a.vec(ports)?;

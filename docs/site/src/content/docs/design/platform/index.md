@@ -3,7 +3,7 @@ title: Platform and database
 description: The design tables, names, extensions and worker processes under every other group.
 ---
 
-This group covers the parts of the design database that every engine uses: how names and buses are stored, how instances own their pins, how route segments are kept, how higher layers add their own data to a design, and how solvers and front ends run outside the tool process.
+This group covers the parts of the design database that every engine uses: how names and buses are stored, how instances own their pins, how route segments are kept, how higher layers add their own data to a design, and how solvers and front ends run outside the tool process, and how the flat view keeps the logical hierarchy.
 
 ```mermaid
 flowchart LR
@@ -31,3 +31,4 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 6. [Snapshot retained-size accounting](/design/platform/snapshot-accounting/): bounded accounting of snapshot allocations.
 7. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
 8. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
+9. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.

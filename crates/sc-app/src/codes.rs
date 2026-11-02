@@ -110,6 +110,12 @@ pub(crate) const HELP_CODE_DUPLICATE: Code = Code::error("APP0028");
 pub(crate) const HELP_SEE_ALSO_SELF: Code = Code::error("APP0029");
 /// A command lists a related command twice.
 pub(crate) const HELP_SEE_ALSO_DUPLICATE: Code = Code::error("APP0030");
+/// A command lists a phase twice.
+pub(crate) const PHASE_DUPLICATE: Code = Code::error("APP0031");
+/// A command lists a summary metric twice.
+pub(crate) const SUMMARY_DUPLICATE: Code = Code::error("APP0032");
+/// A command gives a progress unit to a phase it does not list.
+pub(crate) const PROGRESS_UNKNOWN_PHASE: Code = Code::error("APP0033");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -165,26 +171,39 @@ pub(crate) const HERMETIC_OPT_OUT: Code = Code::error("APP0402");
 pub(crate) const HERMETIC_PYTHON: Code = Code::error("APP0403");
 /// A Python hook needs the Python front-end.
 pub(crate) const PYTHON_FRONT_END: Code = Code::error("APP0404");
-/// An interactive command (`sc watch`, `sc shell`) needs a terminal.
+/// An interactive command (`sc watch`, `sc run` without a flow, `sc run -i`) needs a terminal.
 pub const NO_TERMINAL: Code = Code::error("APP0405");
-/// A line typed in `sc shell` cannot be run.
+/// A line typed in `sc run` cannot be run.
 pub const SHELL_LINE: Code = Code::error("APP0406");
-/// `undo` in `sc shell` with no line to take back.
+/// `undo` in `sc run` with no line to take back.
 pub const SHELL_NOTHING_TO_UNDO: Code = Code::error("APP0407");
-/// `redo` in `sc shell` with no line that `undo` took back.
+/// `redo` in `sc run` with no line that `undo` took back.
 pub const SHELL_NOTHING_TO_REDO: Code = Code::error("APP0408");
-/// `save` in `sc shell` would overwrite a file.
+/// `save` in `sc run` would overwrite a file.
 pub const SHELL_SAVE_EXISTS: Code = Code::error("APP0409");
-/// `unset` in `sc shell` names a knob that is not set there.
+/// `unset` in `sc run` names a knob that is not set there.
 pub const SHELL_KNOB_NOT_SET: Code = Code::error("APP0410");
-/// `save` in `sc shell` with no line that ran.
+/// `save` in `sc run` with no line that ran.
 pub const SHELL_NOTHING_TO_SAVE: Code = Code::error("APP0411");
-/// `sc shell` holds the most lines it keeps.
-pub const SHELL_LINE_LIMIT: Code = Code::error("APP0412");
-/// An option of `sc` does not apply to `sc shell`.
-pub const SHELL_OPTION: Code = Code::error("APP0413");
-/// `sc help` or `help` in `sc shell` names no command, knob or built-in.
+// `APP0412` (the interactive session held the most lines it kept) and `APP0413` (an option
+// of `sc` did not apply to the interactive session) are retired and never reused: the
+// session writes a run directory, so it keeps every line and takes every option.
+/// `sc help` or `help` in `sc run` names no command, knob or built-in.
 pub const HELP_TOPIC_UNKNOWN: Code = Code::error("APP0414");
+/// The trace filter (`--trace` or `SC_LOG`) is not valid.
+pub const BAD_TRACE_FILTER: Code = Code::error("APP0415");
+/// A trace filter was given, but a `tracing` subscriber is installed already.
+pub const TRACE_ALREADY_SET: Code = Code::error("APP0416");
+/// `--trace` was given to a run that writes no run directory.
+pub const TRACE_NO_RUN_DIR: Code = Code::error("APP0417");
+/// The terminal of an interactive `sc run` does not support scroll regions.
+pub const NO_SCROLL_REGIONS: Code = Code::error("APP0418");
+/// `sc run FLOW` was given a flow file with no step.
+pub const FLOW_EMPTY: Code = Code::error("APP0419");
+/// `save` in an interactive `sc run` under `--hermetic`: the mode is not in the file.
+pub const SAVE_HERMETIC: Code = Code::note("APP0420");
+/// The session of `sc run` panicked outside a command.
+pub const SESSION_PANICKED: Code = Code::error("APP0421");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -232,31 +251,49 @@ pub(crate) const TIE_CELL_CHOICE: Code = Code::error("APP0902");
 pub(crate) const TIE_CONSTANT_DRIVEN: Code = Code::error("APP0903");
 /// Tie cells were added to a placed design and are unplaced.
 pub(crate) const TIE_UNPLACED: Code = Code::note("APP0904");
+/// The tie cell named by the `cell` parameter is flagged `dont_use` in Liberty and used.
+pub(crate) const TIE_CELL_FLAGGED: Code = Code::note("APP0905");
+/// The tie cell named by the `cell` parameter is excluded by `synth.dont_use`.
+pub(crate) const TIE_CELL_EXCLUDED: Code = Code::error("APP0906");
+
+/// `equiv.clock` has no value.
+pub(crate) const EQUIV_CLOCK_MISSING: Code = Code::error("APP1001");
+/// `equiv.clock` is neither `["none"]` nor a port and an edge.
+pub(crate) const EQUIV_CLOCK_BAD: Code = Code::error("APP1002");
+/// A knob of the equivalence commands has the value of its default.
+pub(crate) const EQUIV_KNOB_DEFAULT: Code = Code::note("APP1003");
+/// A file of an equivalence command cannot be written.
+pub(crate) const EQUIV_FILE: Code = Code::error("APP1004");
+
+/// The design holds no frozen Word IR for an equivalence command.
+pub(crate) const EQUIV_NO_GOLDEN: Code = Code::error("APP1005");
+/// The design holds no record of the request that made the frozen Word IR.
+pub(crate) const EQUIV_NO_BUNDLE: Code = Code::error("APP1006");
 
 /// View input is not parseable.
-pub const VIEW_PARSE: Code = Code::error("APP1001");
+pub const VIEW_PARSE: Code = Code::error("APP1201");
 /// A view request envelope is invalid.
-pub const VIEW_INVALID_REQUEST: Code = Code::error("APP1002");
+pub const VIEW_INVALID_REQUEST: Code = Code::error("APP1202");
 /// A view method is unknown.
-pub const VIEW_METHOD: Code = Code::error("APP1003");
+pub const VIEW_METHOD: Code = Code::error("APP1203");
 /// A view parameter or local session-file constraint is invalid.
-pub const VIEW_PARAMS: Code = Code::error("APP1004");
+pub const VIEW_PARAMS: Code = Code::error("APP1204");
 /// View protocol versions are incompatible.
-pub const VIEW_PROTOCOL: Code = Code::error("APP1005");
+pub const VIEW_PROTOCOL: Code = Code::error("APP1205");
 /// A view session or key is stale.
-pub const VIEW_STALE: Code = Code::error("APP1006");
+pub const VIEW_STALE: Code = Code::error("APP1206");
 /// A view lease expired.
-pub const VIEW_LEASE: Code = Code::error("APP1007");
+pub const VIEW_LEASE: Code = Code::error("APP1207");
 /// A view resource allowance is exhausted.
-pub const VIEW_RESOURCE: Code = Code::error("APP1008");
+pub const VIEW_RESOURCE: Code = Code::error("APP1208");
 /// View work was cancelled.
-pub const VIEW_CANCELLED: Code = Code::error("APP1009");
+pub const VIEW_CANCELLED: Code = Code::error("APP1209");
 /// A view mutation was refused by read-only policy.
-pub const VIEW_READ_ONLY: Code = Code::error("APP1010");
+pub const VIEW_READ_ONLY: Code = Code::error("APP1210");
 /// A view service resource has another active owner.
-pub const VIEW_BUSY: Code = Code::error("APP1011");
+pub const VIEW_BUSY: Code = Code::error("APP1211");
 /// A view service resource is unavailable.
-pub const VIEW_UNAVAILABLE: Code = Code::error("APP1012");
+pub const VIEW_UNAVAILABLE: Code = Code::error("APP1212");
 /// A view service invariant failed.
 pub const VIEW_INTERNAL: Code = Code::error("APP1013");
 /// The view service selected omitted application policy values.
@@ -519,7 +556,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: COMMAND_RESERVED,
         summary: "command ID starts with a reserved word",
-        explanation: "A command ID starts with `flow`, `explain` or `help`. These words are subcommands of the CLI. Rename the command. Severity: error.",
+        explanation: "A command ID starts with `flow`, `explain`, `help` or `run`. These words name built-in commands of the CLI or are kept for them. Rename the command. Severity: error.",
     },
     CodeInfo {
         code: COMMAND_PREFIX,
@@ -657,6 +694,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The `see_also` list of a command holds the same id more than once. List each command once. Severity: error.",
     },
     CodeInfo {
+        code: PHASE_DUPLICATE,
+        summary: "command lists a phase twice",
+        explanation: "The `phases` and `optional_phases` lists of a command hold the same name more than once, in one list or in both. A phase name identifies a phase of the step in the terminal view, so list each name once. Severity: error.",
+    },
+    CodeInfo {
+        code: SUMMARY_DUPLICATE,
+        summary: "command lists a summary metric twice",
+        explanation: "The `summary_metrics` list of a command holds the same metric name more than once. List each name once. Severity: error.",
+    },
+    CodeInfo {
+        code: PROGRESS_UNKNOWN_PHASE,
+        summary: "progress unit for a phase the command does not list",
+        explanation: "The `progress` list of a command gives a unit to a phase that is in neither `phases` nor `optional_phases`, or gives one phase two units. Name a listed phase once. Severity: error.",
+    },
+    CodeInfo {
         code: FLOW_READ,
         summary: "flow file cannot be read",
         explanation: "The flow file has a TOML syntax error, does not match the flow schema (a missing or unknown field, or a value of the wrong type), or a hook has both or neither of `command` and `python`, or the params of a step or hook hold a TOML date, a time or a non-finite float (nan, inf). Dates and times are only allowed in knobs. Fix the file at the reported place. Severity: error.",
@@ -709,7 +761,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: KNOB_VALUE,
         summary: "knob value cannot be parsed",
-        explanation: "The value of a knob is a TOML date or time, an array, a non-finite float (nan, inf), or a table with values that are not strings. Knob values are booleans, integers, finite floats, strings, or a table of strings for a map knob. The message names the knob. Severity: error.",
+        explanation: "The value of a knob is a TOML date or time, an array with an entry that is not a string, a non-finite float (nan, inf), or a table with values that are not strings. Knob values are booleans, integers, finite floats, strings, a table of strings for a map knob, or an array of strings for a list knob. The message names the knob. Severity: error.",
     },
     CodeInfo {
         code: KNOB_TWICE,
@@ -784,52 +836,77 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_TERMINAL,
         summary: "an interactive command needs a terminal",
-        explanation: "`sc watch` draws a dashboard and `sc shell` reads lines with a line editor, so standard input and standard output must both be a terminal. The command was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal. Instead of `sc watch`, read `events.jsonl` of the run directory; instead of `sc shell`, run the commands with `sc <command>` or a flow file with `sc flow run`. Severity: error.",
+        explanation: "`sc watch`, `sc run` without a flow and `sc run -i` draw on the terminal and read keys, so standard input and standard output must both be a terminal. The command was started with one of them redirected, for example in a pipe or a CI job. Run it in an interactive terminal. Instead of `sc watch`, read `events.jsonl` of the run directory; instead of an interactive `sc run`, run the commands with `sc <command>` or a flow file with `sc run FLOW`, which prints plain lines without a terminal. Severity: error.",
     },
     CodeInfo {
         code: SHELL_LINE,
-        summary: "a line of sc shell cannot be run",
-        explanation: "The line typed in `sc shell` is not a built-in or a registry command with valid options: a name is unknown (a command, or the topic of `help`), a quote is not closed, an option is unknown, missing or has a value of the wrong type, or the line uses an option of `sc` that does not apply in the shell (`--set`, `--hermetic`, `--run-dir`, `--sarif`). The message says which, and `help <command>` shows the options. The session is unchanged. Severity: error.",
+        summary: "a line of sc run cannot be run",
+        explanation: "The line typed in an interactive `sc run` is not a built-in or a registry command with valid options: a name is unknown (a command, or the topic of `help`), a quote is not closed, an option is unknown, missing or has a value of the wrong type, or the line uses an option of `sc` that belongs to the whole run (`--set`, `--hermetic`, `--run-dir`, `--sarif`, `--trace`); give those to `sc run` itself, or use `set NAME=VALUE` for a knob. The message says which, and `help <command>` shows the options. The session is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_UNDO,
-        summary: "sc shell has no line to undo",
-        explanation: "`undo` takes back the last line that ran, and no line that ran is left. Lines that failed are not kept, so they cannot be undone. Severity: error.",
+        summary: "sc run has no line to undo",
+        explanation: "`undo` in an interactive `sc run` takes back the last step of the session, and no step is left. Lines that failed are not kept in the flow of the session, so they cannot be undone. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_REDO,
-        summary: "sc shell has no line to redo",
-        explanation: "`redo` puts back the line that `undo` took back last. Nothing was undone, or a new line ran after the `undo` and cleared what could be redone. Severity: error.",
+        summary: "sc run has no line to redo",
+        explanation: "`redo` in an interactive `sc run` puts back the step that `undo` took back last. Nothing was undone, or a new line ran after the `undo` and cleared what could be redone. Severity: error.",
     },
     CodeInfo {
         code: SHELL_SAVE_EXISTS,
-        summary: "sc shell save would overwrite a file",
-        explanation: "`save <file>` writes the lines of the session as a flow file and does not replace a file that exists. Give another name or remove the file. Severity: error.",
+        summary: "sc run save would overwrite a file",
+        explanation: "`save <file>` in an interactive `sc run` writes the steps of the session as a flow file and does not replace a file that exists. Give another name or remove the file. Severity: error.",
     },
     CodeInfo {
         code: SHELL_KNOB_NOT_SET,
-        summary: "sc shell unset names a knob that is not set",
-        explanation: "`unset <name>` drops a knob that `set` gave in this shell. The knob was not set, or was unset before. `knobs` marks the knobs that are set. Severity: error.",
+        summary: "sc run unset names a knob that is not set",
+        explanation: "`unset <name>` in an interactive `sc run` drops a knob that `set` gave in this session. The knob was not set, or was unset before. `knobs` marks the knobs that are set. Severity: error.",
     },
     CodeInfo {
         code: SHELL_NOTHING_TO_SAVE,
-        summary: "sc shell save has no line to write",
-        explanation: "`save <file>` writes the lines that ran as a flow file, and no line has run (or all were undone). A flow file with no step is not written. Severity: error.",
-    },
-    CodeInfo {
-        code: SHELL_LINE_LIMIT,
-        summary: "sc shell holds the most lines it keeps",
-        explanation: "Each line that ran keeps a checkpoint of the design in a temporary folder, so the number of lines is limited (200). The line was not run. `save <file>` writes the session, and a new `sc shell` starts without the checkpoints. Severity: error.",
-    },
-    CodeInfo {
-        code: SHELL_OPTION,
-        summary: "an option of sc does not apply to sc shell",
-        explanation: "`sc shell` was started with `--hermetic`, `--set`, `--run-dir` or `--sarif`. The shell has no run directory and no sink, and it runs every line as a step with the default checks, so these options would have no effect. Use `set NAME=VALUE` inside the shell for a knob, or run a flow file with `sc flow run` for the others. Severity: error.",
+        summary: "sc run save has no line to write",
+        explanation: "`save <file>` in an interactive `sc run` writes the steps of the session as a flow file, and the session has no step (none has run, or all were undone). A flow file with no step is not written. Severity: error.",
     },
     CodeInfo {
         code: HELP_TOPIC_UNKNOWN,
         summary: "unknown help topic",
-        explanation: "`sc help` or `help` in `sc shell` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `sc help` lists the commands and `sc help knob` the knobs. Severity: error.",
+        explanation: "`sc help` or `help` in an interactive `sc run` was given words that name no command, no group of commands, no built-in and no knob. A command is written `place.legalize` or `place legalize`, and a knob as `knob run.seed`; a knob has no topic of its own without the word `knob`. `sc help` lists the commands and `sc help knob` the knobs. Severity: error.",
+    },
+    CodeInfo {
+        code: BAD_TRACE_FILTER,
+        summary: "trace filter is not valid",
+        explanation: "The filter of `--trace`, or the value of `SC_LOG` when `--trace` is not given, is not a valid filter expression. A filter is a list of directives separated by commas, such as `synth.logic_opt=debug,info`; a directive is a level (`error`, `warn`, `info`, `debug`, `trace`, `off`) or a target and a level. Severity: error.",
+    },
+    CodeInfo {
+        code: TRACE_ALREADY_SET,
+        summary: "trace output cannot start, a subscriber exists",
+        explanation: "A trace filter was given (`--trace`, or `SC_LOG`) and `trace.log` should be written, but this process has a `tracing` subscriber already, so a second one cannot be installed. Start the run without the other subscriber, or without a trace filter. Severity: error.",
+    },
+    CodeInfo {
+        code: TRACE_NO_RUN_DIR,
+        summary: "--trace without a run directory",
+        explanation: "`--trace FILTER` was given, and the trace is written to `trace.log` of the run directory, but this run writes none: `sc <command>` writes a run directory only with `--run-dir`. Give `--run-dir`, or leave out `--trace`. `SC_LOG` alone is read only by a run that has a run directory, so it never raises this. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_SCROLL_REGIONS,
+        summary: "the terminal does not support scroll regions",
+        explanation: "An interactive `sc run` keeps its input and live area at the bottom of the screen and writes finished lines into the scrollback above it with a scroll region, and the terminal did not honour one (the check sets a region and asks for the cursor position). Use a terminal or multiplexer that supports scroll regions, or run a flow file with `sc run FLOW`, which prints plain lines on such a terminal. Severity: error.",
+    },
+    CodeInfo {
+        code: FLOW_EMPTY,
+        summary: "the flow file has no step",
+        explanation: "`sc run FLOW` runs the steps of a flow file, and the file has no `[[step]]` table, so there is nothing to run. Nothing is written, not even a run directory. Add a step, or run `sc run` without a flow for an interactive session. Severity: error.",
+    },
+    CodeInfo {
+        code: SAVE_HERMETIC,
+        summary: "save under --hermetic does not record the mode",
+        explanation: "`save FILE` in an interactive `sc run` started with `--hermetic` wrote the flow, and a flow file has no place for hermetic mode, so a replay of the file checks the determinism opt-outs, Python hooks and the build id only if it is run with `--hermetic` again. The knobs of `--set` are in the file. Severity: note.",
+    },
+    CodeInfo {
+        code: SESSION_PANICKED,
+        summary: "the session of sc run panicked",
+        explanation: "The thread that runs the session of `sc run` panicked outside a command: while it opened the run directory, wrote to a sink or rewrote `config.lock`. A command that panics is `KRN0004` instead and the session goes on. The message holds the text of the panic; the run ends with exit code 101 and the files of the run directory may be incomplete. This is a bug: report it with the message. Severity: error.",
     },
     CodeInfo {
         code: FACT_MISSING,
@@ -886,6 +963,46 @@ pub const CODES: &[CodeInfo] = &[
         summary: "tie cells are unplaced in a placed design",
         explanation: "`synth.insert_ties` added tie cells to a design that has placed instances. The new cells have no position, so the placement is no longer complete and the `placed` fact no longer holds. Place or legalise the design again. The message gives the number of cells. Severity: note.",
     },
+    CodeInfo {
+        code: TIE_CELL_FLAGGED,
+        summary: "the tie.cell choice has the Liberty dont_use flag",
+        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell whose Liberty `dont_use` flag is set. An explicit choice wins over the flag, so the cell is used as named. The flag still keeps the cell out of the choice by function. The message names the cell. Severity: note.",
+    },
+    CodeInfo {
+        code: TIE_CELL_EXCLUDED,
+        summary: "the tie.cell choice is excluded by synth.dont_use",
+        explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that a pattern of the knob `synth.dont_use` matches. Both knobs are the user's own choice and they contradict each other, so neither wins. Remove the cell from one of them. The message names the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_CLOCK_MISSING,
+        summary: "equiv.clock has no value",
+        explanation: "An equivalence command needs the clock of the run and `equiv.clock` has no default. Give `[\"none\"]` for a design without a register, or the clock port of the top module and its edge, for example `[\"clk_i\", \"posedge\"]`. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_CLOCK_BAD,
+        summary: "equiv.clock is not none or a port and an edge",
+        explanation: "The knob `equiv.clock` is a list of one entry, `none`, or of two: a port name and `posedge` or `negedge`. The message names what is wrong. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_KNOB_DEFAULT,
+        summary: "an equivalence knob has the value of its default",
+        explanation: "A knob `equiv.*` has the value of its default, so the run uses it as stated in the message. The knobs cannot tell a value that was given from the default, so a value that was given and equals the default is noted too. Set the knob to choose another value. Severity: note.",
+    },
+    CodeInfo {
+        code: EQUIV_FILE,
+        summary: "a file of the equivalence command cannot be written",
+        explanation: "An equivalence command cannot create its output directory or write the Word IR text or the request bundle there. The message names the file and the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_NO_GOLDEN,
+        summary: "the design holds no frozen Word IR",
+        explanation: "`equiv.frontend` checks the frozen copy of the Word IR that `synth.elaborate` makes, and the design has none. Run `synth.elaborate` first. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_NO_BUNDLE,
+        summary: "the design holds no record of the elaboration request",
+        explanation: "`equiv.frontend` runs the slang worker on the exact request that `synth.elaborate` sent for the frozen Word IR, so that it checks the RTL the Word IR came from. The design has the frozen Word IR but not that request, for example because it was made by an earlier build. Run `synth.elaborate` again. Severity: error.",
+    },
 ];
 
 /// One crate's codes: the crate name, what the codes are for and its code tables.
@@ -898,10 +1015,43 @@ pub struct CrateCodes {
     pub codes: &'static [&'static [CodeInfo]],
 }
 
-/// The codes of every crate that has any, in a fixed order.
+/// The code tables of the five `sc-equiv*` crates that raise codes, from `sc_equiv::ALL_CODES`.
+fn equiv_codes() -> Vec<CrateCodes> {
+    vec![
+        CrateCodes {
+            krate: "sc-equiv",
+            about: "The equivalence run (`EQV0001` to `EQV0099`).",
+            codes: &sc_equiv::ALL_CODES[0..1],
+        },
+        CrateCodes {
+            krate: "sc-equiv-rtl",
+            about: "The equivalence RTL mapping (`EQV0100` to `EQV0199`).",
+            codes: &sc_equiv::ALL_CODES[1..2],
+        },
+        CrateCodes {
+            krate: "sc-equiv-word",
+            about: "The equivalence Word IR mapping (`EQV0200` to `EQV0299`).",
+            codes: &sc_equiv::ALL_CODES[2..3],
+        },
+        CrateCodes {
+            krate: "sc-equiv-model",
+            about: "The equivalence model (`EQV0300` to `EQV0399`).",
+            codes: &sc_equiv::ALL_CODES[3..4],
+        },
+        CrateCodes {
+            krate: "sc-equiv-net",
+            about: "The equivalence netlist mapping (`EQV0400` to `EQV0499`).",
+            codes: &sc_equiv::ALL_CODES[4..5],
+        },
+    ]
+}
+
+/// The codes of every crate that has any, in a fixed order: the platform crates from the lowest
+/// layer up, then the equivalence group (`EQV`, in the order of `sc_equiv::ALL_CODES`), then
+/// `sc-app` last. A group of crates with one prefix is registered together, as a block.
 #[must_use]
 pub fn registered() -> Vec<CrateCodes> {
-    vec![
+    let mut all = vec![
         CrateCodes {
             krate: "sc-api",
             about: "Commands, knobs and metrics (`API`).",
@@ -933,8 +1083,13 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_word::CODES],
         },
         CrateCodes {
+            krate: "sc-aiger",
+            about: "AIGER reading and writing (`BIT`).",
+            codes: &[sc_aiger::CODES],
+        },
+        CrateCodes {
             krate: "sc-bit",
-            about: "The Bit IR and AIGER (`BIT`).",
+            about: "The Bit IR and the AIGER conversions (`BIT`).",
             codes: &[sc_bit::CODES],
         },
         CrateCodes {
@@ -946,6 +1101,21 @@ pub fn registered() -> Vec<CrateCodes> {
             krate: "sc-sat",
             about: "SAT solving (`SAT`).",
             codes: &[sc_sat::CODES],
+        },
+        CrateCodes {
+            krate: "sc-check",
+            about: "The simulation and SAT self-checks (`CHK`).",
+            codes: &[sc_check::CODES],
+        },
+        CrateCodes {
+            krate: "sc-synth",
+            about: "The synthesis passes (`SYN`).",
+            codes: &[sc_synth::CODES],
+        },
+        CrateCodes {
+            krate: "sc-steiner",
+            about: "The Steiner tree builder (`STN`).",
+            codes: &[sc_steiner::CODES],
         },
         CrateCodes {
             krate: "sc-timing",
@@ -967,10 +1137,41 @@ pub fn registered() -> Vec<CrateCodes> {
             about: "The floorplan (`FLP`).",
             codes: &[sc_floorplan::CODES],
         },
-        CrateCodes {
-            krate: "sc-app",
-            about: "The registry and the application (`APP`).",
-            codes: &[CODES],
-        },
-    ]
+    ];
+    all.extend(equiv_codes());
+    all.push(CrateCodes {
+        krate: "sc-app",
+        about: "The registry and the application (`APP`).",
+        codes: &[CODES],
+    });
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::registered;
+
+    #[test]
+    fn equivalence_group_is_one_block_before_the_app() {
+        let names: Vec<&str> = registered().iter().map(|c| c.krate).collect();
+        let first = names
+            .iter()
+            .position(|n| *n == "sc-equiv")
+            .expect("sc-equiv registered");
+        assert_eq!(
+            names[first..],
+            [
+                "sc-equiv",
+                "sc-equiv-rtl",
+                "sc-equiv-word",
+                "sc-equiv-model",
+                "sc-equiv-net",
+                "sc-app"
+            ]
+        );
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len());
+    }
 }

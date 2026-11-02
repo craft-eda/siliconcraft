@@ -498,7 +498,6 @@ checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
  "num-traits",
- "serde",
  "windows-link",
 ]
 
@@ -872,7 +871,6 @@ dependencies = [
  "mio",
  "parking_lot",
  "rustix 1.1.5",
- "serde",
  "signal-hook",
  "signal-hook-mio",
  "winapi",
@@ -1357,17 +1355,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
 
 [[package]]
-name = "fd-lock"
-version = "4.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
-dependencies = [
- "cfg-if",
- "rustix 1.1.5",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1421,6 +1408,28 @@ name = "float-cmp"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
+
+[[package]]
+name = "flussab"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fcd46d8f41aa1e4d79ba21282dd39a9c539d610ab336fc56a48dccdd7c82b12f"
+dependencies = [
+ "itoap",
+ "num-traits",
+]
+
+[[package]]
+name = "flussab-aiger"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b02e7477c54279a2b99ede3a9248a66a254a1f55ba377ac465329af596737a89"
+dependencies = [
+ "flussab",
+ "num-traits",
+ "thiserror 1.0.69",
+ "zwohash",
+]
 
 [[package]]
 name = "fnv"
@@ -2091,6 +2100,12 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "itoap"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9028f49264629065d057f340a86acb84867925865f73bbf8d47b4d149a7e88b8"
 
 [[package]]
 name = "jni"
@@ -3433,6 +3448,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratatui-textarea"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6cf7263fbb7f37caa4bcfd00fc604ff1409f70456a833fbdff99282e88fdfe92"
+dependencies = [
+ "ratatui-core",
+ "ratatui-crossterm",
+ "ratatui-widgets",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "ratatui-widgets"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3524,23 +3552,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
-]
-
-[[package]]
-name = "reedline"
-version = "0.52.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc0282eb061a7d039435f10075f22988e0dd7468901ee247a803021786afc662"
-dependencies = [
- "chrono",
- "crossterm",
- "fd-lock",
- "nu-ansi-term",
- "serde",
- "strip-ansi-escapes",
- "strum",
- "unicode-segmentation",
- "unicode-width",
 ]
 
 [[package]]
@@ -3750,6 +3761,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-aiger"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+]
+
+[[package]]
 name = "sc-alloc-probe"
 version = "0.0.0"
 
@@ -3763,13 +3782,13 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "tracing",
 ]
 
 [[package]]
 name = "sc-app"
 version = "0.0.0"
 dependencies = [
- "ariadne",
  "blake3",
  "getrandom 0.4.3",
  "libc",
@@ -3778,11 +3797,14 @@ dependencies = [
  "rayon",
  "rstar",
  "rustix 1.1.5",
+ "sc-aiger",
  "sc-alloc-probe",
  "sc-api",
  "sc-bit",
+ "sc-check",
  "sc-core",
  "sc-db",
+ "sc-equiv",
  "sc-floorplan",
  "sc-frontend",
  "sc-io",
@@ -3790,6 +3812,8 @@ dependencies = [
  "sc-libbuild",
  "sc-place",
  "sc-sat",
+ "sc-steiner",
+ "sc-synth",
  "sc-timing",
  "sc-view",
  "sc-word",
@@ -3810,24 +3834,41 @@ version = "0.0.0"
 dependencies = [
  "divan",
  "proptest",
+ "sc-aiger",
  "sc-alloc-probe",
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-irtext",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "sc-check"
+version = "0.0.0"
+dependencies = [
+ "sc-alloc-probe",
+ "sc-api",
+ "sc-bit",
+ "sc-core",
+ "sc-kernel",
+ "sc-sat",
+ "tracing",
 ]
 
 [[package]]
 name = "sc-cli"
 version = "0.0.0"
 dependencies = [
+ "ariadne",
  "blake3",
  "clap",
  "crossterm",
  "proptest",
  "ratatui",
- "reedline",
+ "ratatui-textarea",
+ "rustix 1.1.5",
  "sc-api",
  "sc-app",
  "sc-core",
@@ -3889,6 +3930,89 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-equiv"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "sc-api",
+ "sc-equiv",
+ "sc-equiv-aig",
+ "sc-equiv-cert",
+ "sc-equiv-model",
+ "sc-equiv-net",
+ "sc-equiv-rtl",
+ "sc-equiv-search",
+ "sc-equiv-word",
+ "sc-io",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "sc-equiv-aig"
+version = "0.0.0"
+dependencies = [
+ "flussab",
+ "flussab-aiger",
+ "sc-aiger",
+ "serde_json",
+ "vcd",
+]
+
+[[package]]
+name = "sc-equiv-cert"
+version = "0.0.0"
+
+[[package]]
+name = "sc-equiv-model"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-aig",
+ "sc-equiv-model",
+ "sc-io",
+]
+
+[[package]]
+name = "sc-equiv-net"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-model",
+ "sc-io",
+]
+
+[[package]]
+name = "sc-equiv-rtl"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-model",
+ "sc-equiv-rtl",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sc-equiv-search"
+version = "0.0.0"
+dependencies = [
+ "sc-check",
+ "sc-equiv-aig",
+ "sc-kernel",
+ "sc-sat",
+]
+
+[[package]]
+name = "sc-equiv-word"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-equiv-model",
+ "sc-word",
+]
+
+[[package]]
 name = "sc-floorplan"
 version = "0.0.0"
 dependencies = [
@@ -3910,6 +4034,7 @@ dependencies = [
  "sc-db",
  "sc-frontend",
  "sc-kernel",
+ "sc-slang",
  "sc-word",
  "sc-worker",
  "schemars",
@@ -3928,6 +4053,16 @@ dependencies = [
  "sc-db",
  "serde_json",
  "winnow",
+]
+
+[[package]]
+name = "sc-irtext"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "sc-api",
+ "sc-core",
+ "sc-db",
 ]
 
 [[package]]
@@ -4004,6 +4139,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-slang"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-worker",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sc-steiner"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "proptest",
+ "sc-api",
+ "sc-core",
+ "sc-io",
+]
+
+[[package]]
+name = "sc-synth"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "sc-alloc-probe",
+ "sc-api",
+ "sc-bit",
+ "sc-check",
+ "sc-core",
+ "sc-db",
+ "sc-io",
+ "sc-kernel",
+ "sc-libbuild",
+ "sc-sat",
+ "sc-word",
+ "sc-worker",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "sc-timing"
 version = "0.0.0"
 dependencies = [
@@ -4017,6 +4198,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-steiner",
  "tempfile",
 ]
 
@@ -4059,10 +4241,14 @@ name = "sc-word"
 version = "0.0.0"
 dependencies = [
  "divan",
+ "num-bigint",
  "proptest",
+ "sc-alloc-probe",
  "sc-api",
  "sc-core",
  "sc-db",
+ "sc-irtext",
+ "sc-word",
  "serde_json",
  "tempfile",
 ]
@@ -4402,15 +4588,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 dependencies = [
  "float-cmp",
-]
-
-[[package]]
-name = "strip-ansi-escapes"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a8f8038e7e7969abb3f1b7c2a811225e9296da208539e0f79c5251d6cac0025"
-dependencies = [
- "vte",
 ]
 
 [[package]]
@@ -4979,6 +5156,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "vcd"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4505774fc84de82eb04caa74d859342b0daa376f4c6df45149593245dd62c004"
+
+[[package]]
 name = "vello_common"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5010,15 +5193,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vte"
-version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "231fdcd7ef3037e8330d8e17e61011a2c244126acc0a982f4040ac3f9f0bc077"
-dependencies = [
- "memchr",
-]
 
 [[package]]
 name = "wait-timeout"
@@ -5910,20 +6084,29 @@ dependencies = [
  "anyhow",
  "clap",
  "icns",
+ "nix",
  "parquet",
+ "proc-macro2",
  "pulldown-cmark",
  "resvg",
+ "sc-aiger",
+ "sc-alloc-probe",
  "sc-api",
  "sc-app",
  "sc-bit",
  "sc-cli",
  "sc-core",
  "sc-db",
+ "sc-equiv-net",
+ "sc-equiv-rtl",
+ "sc-equiv-search",
  "sc-frontend",
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
  "sc-sat",
+ "sc-steiner",
+ "sc-timing",
  "sc-view",
  "sc-word",
  "sc-worker",
@@ -5931,6 +6114,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "tempfile",
  "toml",
 ]
@@ -6068,3 +6252,9 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]
+
+[[package]]
+name = "zwohash"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beaf63e0740cea93ca85de39611a8bc8262a50adacd6321cd209a123676d0447"

@@ -257,6 +257,15 @@ pub enum Op {
         /// The new blockage.
         id: BlockageId,
     },
+    /// `delete_modules`.
+    DeleteModules {
+        /// The modules, sorted.
+        modules: Vec<ModuleId>,
+        /// The live instances the call deleted, in ascending order.
+        insts: Vec<InstId>,
+        /// The live nets the call deleted, in ascending order.
+        nets: Vec<NetId>,
+    },
     /// `delete_blockage`.
     DeleteBlockage {
         /// The blockage.
@@ -342,18 +351,44 @@ pub enum Op {
     },
     /// `add_seg`.
     AddSeg {
-        /// The net.
-        net: NetId,
-        /// The layer.
-        layer: LayerId,
-        /// One end.
-        a: Point,
-        /// The other end.
-        b: Point,
-        /// The wire width.
-        width: Dbu,
+        /// The values of the segment.
+        seg: crate::route_tables::Seg,
         /// The new segment.
         id: SegId,
+    },
+    /// `add_via`.
+    AddVia {
+        /// The values of the via.
+        via: crate::route_tables::Via,
+        /// The new via.
+        id: sc_core::id::ViaId,
+    },
+    /// `delete_via`.
+    DeleteVia {
+        /// The via.
+        via: sc_core::id::ViaId,
+        /// The net it belonged to.
+        net: NetId,
+    },
+    /// `add_via_def`.
+    AddViaDef {
+        /// The new via definition.
+        id: sc_core::id::ViaDefId,
+    },
+    /// `delete_via_def`.
+    DeleteViaDef {
+        /// The via definition.
+        def: sc_core::id::ViaDefId,
+    },
+    /// `add_gcell_grid`.
+    AddGcellGrid {
+        /// The new pattern.
+        id: sc_core::id::GcellGridId,
+    },
+    /// `delete_gcell_grid`.
+    DeleteGcellGrid {
+        /// The pattern.
+        grid: sc_core::id::GcellGridId,
     },
     /// `delete_seg`.
     DeleteSeg {
@@ -516,8 +551,10 @@ impl Group {
                 | Op::SetLibs { .. }
                 | Op::AddGroup { .. } => {}
                 Op::SetNetConstant { net, .. }
-                | Op::AddSeg { net, .. }
-                | Op::DeleteSeg { net, .. } => d.nets.push(*net),
+                | Op::DeleteSeg { net, .. }
+                | Op::DeleteVia { net, .. } => d.nets.push(*net),
+                Op::AddSeg { seg, .. } => d.nets.push(seg.net),
+                Op::AddVia { via, .. } => d.nets.push(via.net),
                 Op::ConnectPort { net, prev, .. } => d.nets.extend(net.iter().chain(prev.iter())),
                 Op::DeletePort { net, io_pins, .. } => {
                     d.nets.extend(net);
@@ -536,7 +573,11 @@ impl Group {
                 | Op::DeleteBlockage { .. }
                 | Op::AddRegion { .. }
                 | Op::AddRegionRect { .. }
-                | Op::DeleteRegion { .. } => d.floorplan = true,
+                | Op::DeleteRegion { .. }
+                | Op::AddViaDef { .. }
+                | Op::DeleteViaDef { .. }
+                | Op::AddGcellGrid { .. }
+                | Op::DeleteGcellGrid { .. } => d.floorplan = true,
                 Op::AddConstraints { .. } => d.constraints = true,
                 Op::DeleteGroup { members, .. } => d.insts.extend(members),
                 Op::AddDpRegion { id, .. } => d.dp_regions.push(*id),
@@ -547,6 +588,10 @@ impl Group {
                 Op::MergeDpRegions { into, from, insts } => {
                     d.dp_regions.extend([*into, *from]);
                     d.insts.extend(insts);
+                }
+                Op::DeleteModules { insts, nets, .. } => {
+                    d.insts.extend(insts);
+                    d.nets.extend(nets);
                 }
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),
@@ -1025,11 +1070,7 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::AddSeg {
-                    net: n,
-                    layer,
-                    a: point,
-                    b: point,
-                    width: 1,
+                    seg: crate::Seg::wire(n, layer, point, point, 1),
                     id: seg,
                 },
                 d!(nets: vec![n]),

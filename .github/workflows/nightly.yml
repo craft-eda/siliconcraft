@@ -13,6 +13,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  full-ci:
+    # The whole workspace, the native workstation included.
+    runs-on: [self-hosted, siliconcraft-nix]
+    timeout-minutes: 90
+    env:
+      # sccache cannot cache incremental builds.
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # CARGO_HOME, CARGO_TARGET_DIR, SCCACHE_DIR and SCCACHE_CACHE_SIZE come from the runner
+      # unit and persist between runs.
+      - run: nix develop -c cargo xtask cache --gcroots
+      # rustdoc reuses its output folder; start from an empty one (see ci.yml).
+      - run: rm -rf "$CARGO_TARGET_DIR/doc"
+      - run: nix develop -c cargo xtask ci --full
+
   frontend-check:
     # The real slang worker: builds it in `.#synth` and compares its output with the fixtures.
     # The runner needs Landlock (Linux 5.13 or later, with landlock in the active LSM list,
@@ -26,6 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: nix develop .#synth -c cargo xtask frontend check
+      - run: nix develop .#synth -c cargo xtask equiv kinds --check
+      - run: nix develop .#synth -c cargo xtask equiv check
+      # The certificate check with the real certifaiger, CaDiCaL and lrat-trim.
+      - run: nix develop .#synth -c cargo xtask equiv cert-real
       - run: nix develop .#synth -c cargo xtask frontend corpus
       # Records of the examples that need the worker (synth.elaborate) are checked only here.
       - run: nix develop .#synth -c cargo xtask help-examples

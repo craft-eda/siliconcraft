@@ -9,9 +9,15 @@
 //! its operands, and a bit of a `slice`, `concat`, `replicate`, extension or shift by a constant is the
 //! bit it selects, with no op. A set that nothing outside it reads is dead and is killed. A set
 //! whose results have more than [`MAX_SPLIT_BITS`] bits together is not split (note `RTL0233`).
+//! A bit of a `mux` whose two data bits are the same signal (the same one-bit value, or bits
+//! of one source seen through `slice`, `concat` and muxes whose two data bits are the same
+//! signal) is that signal and does not read the select: the merge of a guarded write muxes a whole register, and the fields that the
+//! write leaves alone are equal in both arms.
 //! If the bit-level graph still has a cycle, the set is left as it is and
-//! the verifier reports the cycle (`WRD0104`). A cycle through another op (an `add`, a shift, a
-//! register) is not touched. Every walk uses an explicit stack.
+//! the verifier reports the cycle (`WRD0104`). A set may also hold ops that are not bitwise (an
+//! `add`, a comparison, a shift by a variable amount): such an op stays, reads every bit of its
+//! operands, and gets its operands as a `concat` of the bit values. A cycle through a register or
+//! an instance is not touched. Every walk uses an explicit stack.
 
 #![allow(
     clippy::many_single_char_names,
@@ -21,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{Bits, OpId, OpKind, OpSpec, SrcSpan, ValueId, WordIr};
+use sc_word::{Bits, OpId, OpKind, OpSpec, SrcSpan, ValueId, ValueRank, WordIr};
 
 use super::Cx;
 use crate::codes::RTL0233;
@@ -51,6 +57,24 @@ fn bitwise(ir: &WordIr, op: OpId) -> bool {
             .is_some_and(|a| ir.op_kind(ir.value_op(*a)) == OpKind::Const),
         _ => false,
     }
+}
+
+/// Whether an op is combinational and not a bitwise op: it reads all bits of its operands to
+/// make each of its results. It stays as it is in a split set, and the bits of its operands
+/// are joined again.
+fn opaque(ir: &WordIr, op: OpId) -> bool {
+    !bitwise(ir, op)
+        && !matches!(
+            ir.op_kind(op),
+            OpKind::Input
+                | OpKind::Output
+                | OpKind::Const
+                | OpKind::DontCare
+                | OpKind::Reg
+                | OpKind::Latch
+                | OpKind::ClockGate
+                | OpKind::Inst
+        )
 }
 
 /// The amount of a shift by a constant, saturated at `u32::MAX`.
@@ -149,6 +173,90 @@ struct BitOps {
     open: BTreeSet<(u32, u32)>,
     /// Every op made, to remove them when the set cannot be split.
     created: Vec<OpId>,
+    /// The opaque ops whose operand bits are being worked out, and those that are done.
+    open_ops: BTreeSet<u32>,
+    done_ops: BTreeSet<u32>,
+    /// The bits of a `mux` whose two data bits are the same one-bit value: the bit is that
+    /// value and does not read the select.
+    same: BTreeSet<(u32, u32)>,
+    /// The answers of `root_bit`, of the whole module: they are about the ops as they are, which
+    /// a split does not change for the bits it asks about.
+    roots: BTreeMap<(u32, u32), (u32, u32)>,
+}
+
+/// The steps of `root_bit` since the process started (test builds and the `testing` feature).
+#[cfg(any(test, feature = "testing"))]
+pub(crate) static ROOT_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The signal that bit `j` of `v` is, as a (value, bit) that is not made by a `slice`, a
+/// `concat` or a `mux` whose two data bits are the same signal. `cache` holds the answers, and
+/// a bit is its own signal while its sources are being worked out, so a bit that depends on
+/// itself ends the walk as its own signal (the answer is then a different signal, never a
+/// wrong equal one). Every (value, bit) is expanded once. Walks with an explicit stack.
+fn root_bit(
+    ir: &WordIr,
+    cache: &mut BTreeMap<(u32, u32), (u32, u32)>,
+    v0: ValueId,
+    j0: u32,
+) -> (u32, u32) {
+    // The operand bits that a bit comes from, or none when the bit is a signal of its own.
+    let sources = |v: ValueId, j: u32| -> Vec<(ValueId, u32)> {
+        let op = ir.value_op(v);
+        let args = ir.op_args(op);
+        match ir.op_kind(op) {
+            OpKind::Slice => vec![(args[0], ir.op_attr(op)[0] + j)],
+            OpKind::Concat => {
+                // The first operand is the most significant.
+                let mut rest = j;
+                for a in args.iter().rev() {
+                    let w = ir.value_width(*a);
+                    if rest < w {
+                        return vec![(*a, rest)];
+                    }
+                    rest -= w;
+                }
+                Vec::new()
+            }
+            OpKind::Mux => vec![(args[1], j), (args[2], j)],
+            _ => Vec::new(),
+        }
+    };
+    // (value, bit, whether its sources are done)
+    let mut stack = vec![(v0, j0, false)];
+    while let Some((v, j, done)) = stack.pop() {
+        #[cfg(any(test, feature = "testing"))]
+        ROOT_STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key = (v.raw(), j);
+        if !done && cache.contains_key(&key) {
+            continue;
+        }
+        let from = sources(v, j);
+        if from.is_empty() {
+            cache.insert(key, key);
+        } else if !done {
+            cache.insert(key, key);
+            stack.push((v, j, true));
+            for (a, b) in &from {
+                stack.push((*a, *b, false));
+            }
+        } else {
+            let roots: Vec<(u32, u32)> = from
+                .iter()
+                .map(|(a, b)| cache.get(&(a.raw(), *b)).copied().unwrap_or((a.raw(), *b)))
+                .collect();
+            let is_mux = from.len() == 2;
+            let root = match roots.as_slice() {
+                [one] => *one,
+                [t, f] if is_mux && t == f => *t,
+                _ => key,
+            };
+            cache.insert(key, root);
+        }
+    }
+    cache
+        .get(&(v0.raw(), j0))
+        .copied()
+        .unwrap_or((v0.raw(), j0))
 }
 
 type Span3 = Option<(String, u32, u32)>;
@@ -180,12 +288,19 @@ impl BitOps {
         &mut self,
         cx: &mut Cx<'_>,
         in_set: &BTreeSet<u32>,
+        opaque_set: &BTreeSet<u32>,
         v0: ValueId,
         j0: u32,
     ) -> Result<Option<ValueId>, Diagnostic> {
         enum Step {
             Enter(ValueId, u32),
             Exit(ValueId, u32),
+            /// The operands of an opaque op are done.
+            ExitOp(OpId),
+            /// The data bits of a `mux` are done: its select is needed only if they differ.
+            MuxSelect(ValueId, u32),
+            /// The one-bit view of a result of an opaque op.
+            View(ValueId, u32),
         }
         let mut steps = vec![Step::Enter(v0, j0)];
         while let Some(step) = steps.pop() {
@@ -199,6 +314,29 @@ impl BitOps {
                         return Ok(None);
                     }
                     let op = cx.ir.value_op(v);
+                    if opaque_set.contains(&op.raw()) {
+                        // Every bit of every operand is needed once; the op stays.
+                        if self.done_ops.contains(&op.raw()) {
+                            steps.push(Step::View(v, j));
+                        } else if self.open_ops.contains(&op.raw()) {
+                            return Ok(None);
+                        } else {
+                            self.open_ops.insert(op.raw());
+                            steps.push(Step::View(v, j));
+                            steps.push(Step::ExitOp(op));
+                            for a in cx.ir.op_args(op) {
+                                // An operand from outside the set stays as it is.
+                                let from = cx.ir.value_op(a).raw();
+                                if !in_set.contains(&from) && !opaque_set.contains(&from) {
+                                    continue;
+                                }
+                                for b in 0..cx.ir.value_width(a) {
+                                    steps.push(Step::Enter(a, b));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if !in_set.contains(&op.raw()) {
                         // A value that is not in the set is a boundary: its bit is a slice.
                         let b = if cx.ir.value_width(v) == 1 {
@@ -249,7 +387,9 @@ impl BitOps {
                             steps.push(Step::Enter(args[0], j.min(wa(cx, 0) - 1)));
                         }
                         OpKind::Mux => {
-                            steps.push(Step::Enter(args[0], 0));
+                            // The data bits first: a bit that is the same in both is that
+                            // bit for either select, and then the select is not read.
+                            steps.push(Step::MuxSelect(v, j));
                             steps.push(Step::Enter(args[1], j));
                             steps.push(Step::Enter(args[2], j));
                         }
@@ -263,6 +403,49 @@ impl BitOps {
                         }
                         _ => steps.extend(args.iter().map(|a| Step::Enter(*a, j))),
                     }
+                }
+                Step::ExitOp(op) => {
+                    self.open_ops.remove(&op.raw());
+                    self.done_ops.insert(op.raw());
+                }
+                Step::MuxSelect(v, j) => {
+                    let args = cx.ir.op_args(cx.ir.value_op(v));
+                    let bit = |me: &BitOps, a: ValueId| me.memo.get(&(a.raw(), j)).copied();
+                    let (t, f) = (bit(self, args[1]), bit(self, args[2]));
+                    // The roots are asked for only here, where a select may be left out.
+                    let same_bit = t.is_some()
+                        && f.is_some()
+                        && (t == f
+                            || root_bit(cx.ir, &mut self.roots, args[1], j)
+                                == root_bit(cx.ir, &mut self.roots, args[2], j));
+                    if same_bit {
+                        self.same.insert((v.raw(), j));
+                    } else {
+                        steps.push(Step::Enter(args[0], 0));
+                    }
+                }
+                Step::View(v, j) => {
+                    let key = (v.raw(), j);
+                    if self.memo.contains_key(&key) {
+                        continue;
+                    }
+                    let b = if cx.ir.value_width(v) == 1 {
+                        v
+                    } else {
+                        let sp = span_of(cx, cx.ir.value_op(v));
+                        let b = make(
+                            cx,
+                            OpSpec::Slice {
+                                a: v,
+                                low: j,
+                                width: 1,
+                            },
+                            &sp,
+                        )?;
+                        self.made(cx, b);
+                        b
+                    };
+                    self.memo.insert(key, b);
                 }
                 Step::Exit(v, j) => {
                     let key = (v.raw(), j);
@@ -311,6 +494,7 @@ impl BitOps {
                             let (t, f) = (at(self, args[1], j), at(self, args[2], j));
                             let sel = at(self, args[0], 0);
                             match (sel, t, f) {
+                                _ if self.same.contains(&key) => t,
                                 (Some(sel), Some(t), Some(f)) => {
                                     let m = make(cx, OpSpec::Mux { sel, t, f }, &sp)?;
                                     self.made(cx, m);
@@ -357,17 +541,16 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         .ir
         .ops_of(cx.m)
         .into_iter()
-        .filter(|o| bitwise(cx.ir, *o))
+        .filter(|o| bitwise(cx.ir, *o) || opaque(cx.ir, *o))
         .collect();
-    let mut index = vec![u32::MAX; cx.ir.op_count() as usize];
-    for (i, o) in ops.iter().enumerate() {
-        index[o.index()] = u32::try_from(i).unwrap_or(u32::MAX);
-    }
+    // The ops are in ID order, so an op finds its index by its rank.
+    let rank = ValueRank::new(ops.iter().map(|o| o.raw()).collect());
+    let index = |o: OpId| rank.rank(o.raw()).unwrap_or(u32::MAX);
     // The edges run from the op that makes a value to the op that reads it.
     let mut edges: Vec<(u32, u32)> = Vec::new();
     for (i, o) in ops.iter().enumerate() {
         for a in cx.ir.op_args(*o) {
-            let from = index[cx.ir.value_op(a).index()];
+            let from = index(cx.ir.value_op(a));
             if from != u32::MAX {
                 edges.push((from, u32::try_from(i).unwrap_or(u32::MAX)));
             }
@@ -401,9 +584,16 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             }
         }
     }
+    let mut roots: BTreeMap<(u32, u32), (u32, u32)> = BTreeMap::new();
     for set in sets {
-        let set_ops: Vec<OpId> = set.iter().map(|i| ops[*i]).collect();
+        let all_ops: Vec<OpId> = set.iter().map(|i| ops[*i]).collect();
+        let (set_ops, opaque_ops): (Vec<OpId>, Vec<OpId>) =
+            all_ops.iter().partition(|o| bitwise(cx.ir, **o));
+        if set_ops.is_empty() {
+            continue;
+        }
         let in_set: BTreeSet<u32> = set_ops.iter().map(|o| o.raw()).collect();
+        let opaque_set: BTreeSet<u32> = opaque_ops.iter().map(|o| o.raw()).collect();
         let needed: Vec<ValueId> = set_ops
             .iter()
             .flat_map(|o| cx.ir.op_results(*o))
@@ -414,12 +604,17 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             })
             .map(ValueId::new)
             .collect();
+        if needed.is_empty() && !opaque_ops.is_empty() {
+            continue;
+        }
         if needed.is_empty() {
             // Nothing outside the set reads it: it is dead.
             cx.ir.kill_ops(&set_ops)?;
             continue;
         }
-        let bits_of_set: u64 = set_ops
+        // The bits of the ops that are rewritten, and the one-bit views of the results of the
+        // ops that stay.
+        let bits_of_set: u64 = all_ops
             .iter()
             .flat_map(|o| cx.ir.op_results(*o))
             .map(|v| u64::from(cx.ir.value_width(ValueId::new(v))))
@@ -451,16 +646,21 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
             memo: BTreeMap::new(),
             open: BTreeSet::new(),
             created: Vec::new(),
+            open_ops: BTreeSet::new(),
+            done_ops: BTreeSet::new(),
+            same: BTreeSet::new(),
+            roots: std::mem::take(&mut roots),
         };
         let mut split = true;
         'values: for v in &needed {
             for j in 0..cx.ir.value_width(*v) {
-                if bits.bit(cx, &in_set, *v, j)?.is_none() {
+                if bits.bit(cx, &in_set, &opaque_set, *v, j)?.is_none() {
                     split = false;
                     break 'values;
                 }
             }
         }
+        roots = std::mem::take(&mut bits.roots);
         if !split {
             // The bits depend on themselves: the cycle is real and the verifier reports it.
             cx.ir.kill_ops(&bits.created)?;
@@ -492,4 +692,64 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
         cx.ir.kill_ops(&set_ops)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use sc_word::{OpKind, ValueId};
+
+    use super::root_bit;
+    use crate::exchange::build::ExBuilder;
+    use crate::exchange::model::VarKind;
+    use crate::lower::{LowerOptions, lower};
+
+    /// `assign x = s ? x : y;` (two bits) is a loop through the data operand of a mux. The walk
+    /// for the signal of its bits must end, and a bit that depends on itself is its own signal:
+    /// without the mark of a bit whose sources are being worked out the walk never ends (a
+    /// thread that is given 30 seconds, so that it fails the test instead of hanging it).
+    #[test]
+    fn the_signal_walk_ends_on_a_bit_that_depends_on_itself() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("root-bit".to_owned())
+            .spawn(move || {
+                let mut b = ExBuilder::new();
+                let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+                let mut m = b.module("core");
+                let s = m.input("s", t1);
+                let y = m.input("y", t2);
+                let o = m.output("o", t2);
+                let x = m.var("x", VarKind::Wire, t2);
+                let (rs, rx2, ry) = (m.refv(s), m.refv(x), m.refv(y));
+                let c = m.cond(rs, rx2, ry);
+                let lx = m.refv(x);
+                m.assign(lx, c);
+                let (lo, rx3) = (m.refv(o), m.refv(x));
+                m.assign(lo, rx3);
+                m.done();
+                let l = lower(&b.finish(&[0]), &LowerOptions::defaults(), None).unwrap();
+                let module = *l.ir.modules().last().unwrap();
+                let mut found = 0;
+                for op in l.ir.ops_of(module) {
+                    if l.ir.op_kind(op) != OpKind::Mux {
+                        continue;
+                    }
+                    let v = ValueId::new(l.ir.op_results(op).start);
+                    for j in 0..l.ir.value_width(v) {
+                        let mut cache = BTreeMap::new();
+                        // A bit that depends on itself is its own signal.
+                        assert_eq!(root_bit(&l.ir, &mut cache, v, j), (v.raw(), j));
+                        found += 1;
+                    }
+                }
+                let _ = tx.send(found);
+            })
+            .expect("the thread starts");
+        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(found) => assert_eq!(found, 2),
+            Err(e) => panic!("the signal walk did not end: {e}"),
+        }
+    }
 }

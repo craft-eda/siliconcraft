@@ -22,20 +22,71 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 73] = [
+const RECORDED: [&str; 181] = [
     "arrays",
     "case_inside_value_range",
+    "case_xz_selector",
+    "case_xz_wild",
     "casez_casex_inside",
     "clog2_runtime",
     "comb_if_case",
     "concat_repl",
+    "cond_const_arms",
+    "cond_dead_arm",
+    "cond_defined_if",
+    "cond_unknown_compound",
+    "cond_unknown_if",
+    "cond_unknown_reach",
+    "cond_unknown_ternary",
     "const_xz",
     "dpi",
+    "enum_default_pattern",
     "ff_async_reset",
+    "ff_reset_break_signal",
+    "ff_reset_flow",
+    "ff_reset_for_array",
+    "ff_reset_high_partial",
+    "ff_reset_if_param",
+    "ff_reset_if_same",
+    "ff_reset_if_signal",
+    "ff_reset_nested",
+    "ff_reset_partial_hold",
+    "ff_reset_partial_signal",
+    "ff_reset_read_nba",
+    "ff_reset_sync_forms",
+    "ff_reset_unique_equal",
+    "ff_reset_var_const",
+    "ff_reset_var_signal",
     "ff_sync_reset",
     "functions",
+    "gen_instances",
     "gen_names",
+    "hier_ref_block",
+    "hier_ref_down",
+    "hier_ref_ignored",
+    "hier_ref_interface",
+    "hier_ref_local",
+    "hier_ref_up",
+    "hier_ref_write",
     "hier_uniquify",
+    "iface_alias",
+    "iface_alias_pattern",
+    "iface_array",
+    "iface_array2d",
+    "iface_basic",
+    "iface_desc",
+    "iface_escape",
+    "iface_func",
+    "iface_func_unused",
+    "iface_generic",
+    "iface_in_iface",
+    "iface_mismatch",
+    "iface_nomodport",
+    "iface_of_iface",
+    "iface_pass",
+    "iface_ports",
+    "iface_static",
+    "ignored_blocks",
     "include_abs",
     "include_abs_here",
     "include_abs_nope",
@@ -58,20 +109,40 @@ const RECORDED: [&str; 73] = [
     "latch",
     "library_cell",
     "library_params",
+    "loop_dynamic_bound",
+    "loop_struct_bound",
+    "loop_unbounded",
     "loops",
     "ops_arith",
     "ops_compare",
     "ops_logic",
     "ops_shift",
+    "opt_enum_conv",
+    "opt_enum_conv_vcs",
+    "opt_synthesis_define_off",
+    "opt_timescale",
+    "opt_timescale_default",
+    "opt_translate_off_ifdef_nosyn",
+    "opt_translate_off_off",
+    "opt_use_before_decl",
+    "opt_use_before_decl_allowed",
+    "opt_use_before_decl_outer",
     "packages_structs",
     "params_generate",
     "positional_cell",
+    "pow_loop",
     "recursive_instance",
     "redefinition",
     "rom_param",
     "rom_param_big",
     "rom_param_shapes",
+    "sel_nested_hand_read",
+    "sel_nested_hand_write",
+    "sel_nested_member",
+    "sel_nested_read",
+    "sel_nested_write",
     "selects",
+    "seq_names",
     "static_case_decoder",
     "static_case_xz",
     "static_generate",
@@ -83,13 +154,50 @@ const RECORDED: [&str; 73] = [
     "static_subroutines",
     "static_three_contexts",
     "static_two_calls",
+    "stream_narrow",
+    "stream_nested",
+    "stream_operands",
+    "stream_oracle",
+    "stream_oracle_b",
+    "stream_oracle_c",
+    "stream_pack",
+    "stream_ports",
+    "stream_select",
+    "stream_select_asc",
+    "stream_select_wide",
+    "stream_stream",
+    "stream_unpack",
+    "stream_unpacked",
+    "stream_widen",
+    "stream_with",
+    "string_assign_expr",
+    "string_call",
+    "string_format_packed",
+    "string_incr",
+    "string_nonblocking",
+    "string_only",
+    "string_port",
+    "string_random",
+    "string_read",
+    "string_timing",
     "struct_init",
     "struct_init_unsupported",
     "struct_member_init",
+    "synthesis_define",
     "too_many_errors",
+    "translate_off_ifdef",
+    "translate_off_ifdef_col0",
+    "translate_off_modules",
+    "translate_off_nested",
+    "translate_off_regions",
+    "translate_off_unclosed",
     "tristate",
     "tristate_var_output",
     "tristate_var_plain",
+    "two_state_x",
+    "type_param_nested",
+    "type_param_structs",
+    "type_param_widths",
     "unpacked_array_slice",
     "unsupported_mix",
     "unsupported_ports",
@@ -101,10 +209,28 @@ const RECORDED: [&str; 73] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 37] = [
+const NO_GOLDEN: [(&str, &str); 75] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
+    ("enum_default_pattern", "exchange:NoImplicitConversion"),
+    ("ff_reset_break_signal", "RTL0262"),
+    ("ff_reset_high_partial", "RTL0262"),
+    ("ff_reset_if_signal", "RTL0206"),
+    ("ff_reset_partial_signal", "RTL0262"),
+    ("ff_reset_read_nba", "RTL0206"),
+    ("ff_reset_var_signal", "RTL0206"),
+    ("hier_ref_down", "exchange:HierarchicalReference"),
+    ("hier_ref_up", "exchange:HierarchicalReference"),
+    ("hier_ref_write", "exchange:HierarchicalReference"),
+    ("iface_alias", "exchange:InterfacePortAlias"),
+    ("iface_alias_pattern", "exchange:InterfacePortAlias"),
+    ("iface_func", "RTL0302"),
+    ("iface_generic", "exchange:GenericInterfacePort"),
+    ("iface_in_iface", "exchange:InterfaceInInterface"),
+    ("iface_mismatch", "exchange:PortConnDimensionsMismatch"),
+    ("iface_nomodport", "exchange:InterfacePortNoModport"),
+    ("iface_of_iface", "exchange:InterfaceOfInterface"),
     ("include_abs", "exchange:IncludeOutsideBundle"),
     ("include_abs_here", "exchange:IncludeOutsideBundle"),
     ("include_abs_nope", "exchange:IncludeOutsideBundle"),
@@ -122,6 +248,11 @@ const NO_GOLDEN: [(&str, &str); 37] = [
     ("invalid_node", "exchange:UndeclaredIdentifier"),
     ("library_cell", "RTL0226"),
     ("library_params", "exchange:ParameterOnLibraryCell"),
+    ("opt_enum_conv", "exchange:NoImplicitConversion"),
+    ("opt_timescale", "exchange:MissingTimeScale"),
+    ("loop_unbounded", "RTL0210"),
+    ("opt_translate_off_off", "RTL0302"),
+    ("opt_use_before_decl", "exchange:UsedBeforeDeclared"),
     (
         "positional_cell",
         "exchange:PositionalConnectionToUndefinedModule",
@@ -135,11 +266,26 @@ const NO_GOLDEN: [(&str, &str); 37] = [
     ("static_read_first", "RTL0258"),
     ("static_result_path", "RTL0258"),
     ("static_two_calls", "RTL0258"),
+    ("stream_narrow", "RTL0302"),
+    ("stream_select_asc", "RTL0302"),
+    ("stream_select_wide", "RTL0302"),
+    ("stream_unpacked", "RTL0302"),
+    ("stream_with", "RTL0302"),
+    ("string_assign_expr", "RTL0302"),
+    ("string_call", "RTL0302"),
+    ("string_format_packed", "RTL0302"),
+    ("string_incr", "RTL0302"),
+    ("string_port", "RTL0302"),
+    ("string_random", "RTL0302"),
+    ("string_read", "RTL0302"),
+    ("string_timing", "RTL0302"),
     (
         "struct_init_unsupported",
         "exchange:ConstEvalNonConstVariable",
     ),
     ("too_many_errors", "exchange:UndeclaredIdentifier"),
+    ("translate_off_modules", "exchange:UndeclaredIdentifier"),
+    ("translate_off_unclosed", "exchange:ExpectedToken"),
     ("tristate_var_output", "RTL0261"),
     ("unsupported_mix", "RTL0302"),
     ("unsupported_ports", "RTL0302"),
@@ -325,6 +471,104 @@ fn recorded_cases_without_golden_fail_as_listed() {
     }
 }
 
+/// The id (`%n`) of input `inp` in the Word text.
+fn input_id(text: &str, inp: &str) -> String {
+    let pat = format!(" = input \"{inp}\"");
+    text.lines()
+        .find_map(|l| l.trim().split_once(&pat).map(|(id, _)| id.to_owned()))
+        .unwrap_or_else(|| panic!("no input {inp}"))
+}
+
+/// The id of the value that output `out` drives.
+fn driver(text: &str, out: &str) -> String {
+    let pat = format!("output \"{out}\" ");
+    text.lines()
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix(&pat)?;
+            rest.split(' ').next().map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no output {out}"))
+}
+
+/// The op of value `id` without its type and place: `mux %7, %1, %2`.
+fn defn(text: &str, id: &str) -> String {
+    let pat = format!("{id} = ");
+    text.lines()
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix(&pat)?;
+            rest.split(" : ").next().map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no value {id}"))
+}
+
+/// Whether output `out` of the lowered recorded case is driven by the input `inp` itself.
+fn output_is_input(case: &str, out: &str, inp: &str) -> bool {
+    let text = lowered_text(&recorded(case), &[]);
+    driver(&text, out) == input_id(&text, inp)
+}
+
+/// A condition that reads a constant with x or z bits is false where it is unknown (IEEE
+/// 1800-2023 12.4): the branch is taken only where the condition is a known 1, with no
+/// don't-care in the logic. `&&&` with a known 0 is the else value.
+#[test]
+fn an_unknown_constant_in_a_condition_is_three_valued_and_never_a_dont_care() {
+    // The else value `b` is the output.
+    for (case, out) in [
+        ("cond_unknown_if", "y_proc"),
+        ("cond_unknown_if", "y_gen"),
+        ("cond_unknown_if", "y_dec"),
+        ("cond_unknown_reach", "y_eq"),
+        ("cond_unknown_reach", "y_lo"),
+        ("cond_unknown_reach", "y_zero"),
+        ("cond_unknown_reach", "y_land"),
+        ("cond_unknown_reach", "y_split"),
+        ("case_xz_selector", "y_def"),
+        ("case_xz_selector", "y_sig"),
+    ] {
+        assert!(output_is_input(case, out, "b"), "{case} {out}");
+    }
+    // The then value `a` is the output of a known 1 bit among the x bits, and of the item of a
+    // case on an unknown selector that has the same bits (and not of an item that differs in the
+    // z bit only).
+    assert!(output_is_input("cond_unknown_if", "y_mix", "a"));
+    assert!(output_is_input("case_xz_selector", "y_hit", "a"));
+    assert!(output_is_input("case_xz_selector", "y_z", "a"));
+    let text = lowered_text(&recorded("cond_unknown_reach"), &[]);
+    let (en, a, b) = (
+        input_id(&text, "en"),
+        input_id(&text, "a"),
+        input_id(&text, "b"),
+    );
+    // `en || x` is `en`.
+    assert_eq!(
+        defn(&text, &driver(&text, "y_or")),
+        format!("mux {en}, {a}, {b}")
+    );
+    // `!(en && x)` is `!en`.
+    let nand = defn(&text, &driver(&text, "y_nand"));
+    let (sel, rest) = nand
+        .strip_prefix("mux ")
+        .and_then(|r| r.split_once(", "))
+        .unwrap_or_else(|| panic!("{nand}"));
+    assert_eq!(rest, format!("{a}, {b}"));
+    assert_eq!(defn(&text, sel), format!("not {en}"));
+    // `en && (a != x bits)` is `en` and a difference of the known bits.
+    let ne = defn(&text, &driver(&text, "y_ne"));
+    let sel = ne
+        .strip_prefix("mux ")
+        .and_then(|r| r.split(',').next())
+        .unwrap_or_else(|| panic!("{ne}"));
+    let and = defn(&text, sel);
+    let diff = and
+        .strip_prefix(&format!("and {en}, "))
+        .unwrap_or_else(|| panic!("{and}"));
+    assert!(defn(&text, diff).starts_with("or_r "), "{and}");
+    // `<` against x bits is a don't care: one in `y_opq`; in `y_opmix` and `y_dead` the whole
+    // condition is lowered as it is, so each unknown part is one (the golden holds no op that a
+    // three-valued part built before the walk gave up).
+    assert_eq!(text.matches("dontcare").count(), 5, "{text}");
+}
+
 #[test]
 fn static_reads_name_the_x_or_z_path_of_a_case_only_when_there_is_one() {
     // A four-state selector whose items cover every two-state value: only x or z matches none.
@@ -412,6 +656,42 @@ fn recorded_unsupported_mix_gives_rtl0302_and_rtl0301() {
     assert!(has("RTL0301", Severity::Note, "ignored `"), "{got:?}");
 }
 
+/// The messages of the errors of lowering `case`.
+fn error_messages(case: &str) -> Vec<(String, String)> {
+    lower(&recorded(case), &LowerOptions::defaults(), None)
+        .unwrap_err()
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect()
+}
+
+#[test]
+fn a_stream_form_outside_the_exchange_is_an_error_with_its_own_construct() {
+    // A `with` clause: the record is the clause, not the streaming concatenation.
+    let got = error_messages("stream_with");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "RTL0302");
+    assert!(
+        got[0]
+            .1
+            .starts_with("`stream with clause` in `expression` is not supported (1 time)"),
+        "{got:?}"
+    );
+    // An unpacked array and an unpacked structure as operands, and an unpacked array as the
+    // target of a stream source: three uses of one record, not a record of the supported row.
+    let got = error_messages("stream_unpacked");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "RTL0302");
+    assert!(
+        got[0].1.starts_with(
+            "`stream of an unpacked value` in `expression` is not supported (3 times)"
+        ),
+        "{got:?}"
+    );
+    assert!(!got[0].1.contains("`streaming concatenation`"), "{got:?}");
+}
+
 #[test]
 fn peaks_record_the_largest_unroll() {
     let l = lower(&recorded("loops"), &LowerOptions::defaults(), None).unwrap();
@@ -433,6 +713,34 @@ fn peaks_record_the_largest_unroll() {
         errs.iter().any(|d| d.code().as_str() == "RTL0209"),
         "{errs:?}"
     );
+}
+
+/// The package's `--ignore-initial`, `--ignore-assertions` and `--ignore-timing` need no option
+/// here: initial and final procedures, assertions and delays are ignored, each with the note
+/// `RTL0301`, and what an initial procedure holds is not read (the `$fopen` in it is no error).
+#[test]
+fn initial_assertions_and_delays_are_ignored_with_notes() {
+    let l = lower(&recorded("ignored_blocks"), &LowerOptions::defaults(), None).unwrap();
+    let notes: Vec<&str> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0301")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(l.diags.len(), notes.len(), "{:?}", l.diags);
+    for construct in [
+        "ignored `initial` in `procedure`",
+        "ignored `final` in `procedure`",
+        "ignored `assert property` in `verification`",
+        "ignored `immediate assert` in `verification`",
+        "ignored `delay #` in `statement`",
+    ] {
+        assert!(
+            notes.iter().any(|m| m.starts_with(construct)),
+            "{construct} in {notes:?}"
+        );
+    }
+    assert!(!notes.iter().any(|m| m.contains("$fopen")), "{notes:?}");
 }
 
 #[test]
@@ -465,4 +773,189 @@ fn unsupported_mix_fails_with_codes_and_notes() {
         .map(sc_api::diag::Diagnostic::severity)
         .collect();
     assert_eq!(sev, [Severity::Note]);
+}
+
+/// The source text of a fixture case.
+fn source(case: &str) -> String {
+    std::fs::read_to_string(dir().join(format!("rtl/{case}.sv"))).unwrap()
+}
+
+/// The start offset of the first span of `d`.
+fn span_start(d: &sc_api::diag::Diagnostic) -> u32 {
+    match &d.locations[0] {
+        sc_api::diag::Location::Span { start, .. } => *start,
+        other @ sc_api::diag::Location::Object { .. } => panic!("not a span: {other:?}"),
+    }
+}
+
+#[test]
+fn string_only_logic_is_dropped_with_one_note_per_construct() {
+    let l = lower(&recorded("string_only"), &LowerOptions::defaults(), None).unwrap();
+    let notes: Vec<&str> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0304")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(notes.len(), 3, "{:?}", l.diags);
+    for (what, count) in [
+        ("`string variable` in `type`", "2 times"),
+        ("`string assignment` in `statement`", "3 times"),
+        ("`string formatting` in `system`", "1 time"),
+    ] {
+        assert!(
+            notes.iter().any(|m| m.contains(what) && m.contains(count)),
+            "{what} {count}: {notes:?}"
+        );
+    }
+    // A dropped string is a note of its own code, never the note of an ignored construct, and
+    // nothing else is reported for it.
+    assert!(
+        l.diags.iter().all(
+            |d| d.severity() != Severity::Error && !d.message.contains("`string")
+                || d.code().as_str() == "RTL0304"
+        ),
+        "{:?}",
+        l.diags
+    );
+}
+
+#[test]
+fn a_string_that_reaches_logic_is_an_error_at_the_read() {
+    // `if (s == "go")`: the read of the variable, not its declaration, is reported.
+    let src = source("string_read");
+    let read = u32::try_from(src.find("s == \"go\"").unwrap()).unwrap();
+    let errs = lower(&recorded("string_read"), &LowerOptions::defaults(), None).unwrap_err();
+    let e: Vec<_> = errs
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    // The read of the variable, and the literal converted to a string for the compare.
+    assert_eq!(e.len(), 2, "{errs:?}");
+    assert!(e.iter().all(|d| d.code().as_str() == "RTL0302"), "{e:?}");
+    let var = e
+        .iter()
+        .find(|d| d.message.starts_with("`string variable` in `type`"))
+        .unwrap_or_else(|| panic!("{e:?}"));
+    assert!(
+        var.message.starts_with(
+            "`string variable` in `type` is not supported where its value is needed (1 time)"
+        ),
+        "{}",
+        var.message
+    );
+    assert_eq!(span_start(var), read, "{:?}", var.locations);
+    assert!(
+        e.iter()
+            .any(|d| d.message.starts_with("`string` in `type` is not supported")),
+        "{e:?}"
+    );
+    // The writes before the read are still dropped with notes.
+    assert!(
+        errs.iter().any(|d| d.code().as_str() == "RTL0304"),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn a_string_write_that_may_have_effects_or_a_packed_target_is_not_dropped() {
+    // `$sformat` into a packed variable writes bits.
+    let got = error_messages("string_format_packed");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "RTL0302");
+    assert!(
+        got[0]
+            .1
+            .starts_with("`$sformat` in `system` is not supported (1 time)"),
+        "{got:?}"
+    );
+    // A call of a user function in the assigned value.
+    let got = error_messages("string_call");
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|g| g.0 == "RTL0302"), "{got:?}");
+    assert!(
+        got.iter()
+            .any(|g| g.1.starts_with("`string` in `type` is not supported")),
+        "{got:?}"
+    );
+    assert!(
+        got.iter().any(|g| g
+            .1
+            .starts_with("`string variable` in `type` is not supported where its value is needed")),
+        "{got:?}"
+    );
+    // A string port is the interface of the module.
+    let got = error_messages("string_port");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].1.starts_with("`string` in `type` is not supported"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_string_assignment_with_effects_or_timing_is_not_dropped() {
+    let has = |case: &str, text: &str| {
+        let got = error_messages(case);
+        assert!(!got.is_empty(), "{case}: no error");
+        assert!(got.iter().all(|g| g.0 == "RTL0302"), "{case}: {got:?}");
+        assert!(
+            got.iter().any(|g| g.1.starts_with(text)),
+            "{case}: {text}: {got:?}"
+        );
+    };
+    // An event control inside the assignment changes the timing of what follows it.
+    has(
+        "string_timing",
+        "`intra-assignment event control` in `statement` is not supported (1 time)",
+    );
+    // `$random(seed)` writes its seed.
+    has(
+        "string_random",
+        "`string variable` in `type` is not supported where its value is needed",
+    );
+    // An increment among the arguments of `$swrite`.
+    has(
+        "string_incr",
+        "`$swrite` in `system` is not supported (1 time)",
+    );
+    // An assignment inside the value.
+    has(
+        "string_assign_expr",
+        "`string variable` in `type` is not supported where its value is needed",
+    );
+}
+
+#[test]
+fn a_nonblocking_string_write_with_a_pure_value_is_dropped_and_the_register_stays() {
+    let l = lower(
+        &recorded("string_nonblocking"),
+        &LowerOptions::defaults(),
+        None,
+    )
+    .unwrap();
+    let notes: Vec<&str> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0304")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|m| m.contains("`string assignment` in `statement` (1 time)")),
+        "{notes:?}"
+    );
+    assert!(
+        l.diags.iter().all(|d| d.severity() != Severity::Error),
+        "{:?}",
+        l.diags
+    );
+    // The register `q` is in the lowered IR, clocked by `clk` and fed by `d`.
+    let text = print(&l.ir, &Design::new());
+    assert!(
+        text.lines()
+            .any(|ln| ln.contains("= reg \"q[3:0]\" ") && ln.contains(": i4")),
+        "{text}"
+    );
 }

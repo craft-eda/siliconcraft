@@ -1,0 +1,191 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "init_delay",
+"kind": "Instance",
+"source_file": "init_delay.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "init_delay",
+"kind": "InstanceBody",
+"source_file": "init_delay.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "init_delay.sv",
+"source_line": 2,
+"source_column": 32,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "init_delay.sv",
+"source_line": 2,
+"source_column": 32,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "init_delay.sv",
+"source_line": 2,
+"source_column": 48,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "10 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "init_delay.sv",
+"source_line": 2,
+"source_column": 48,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "init_delay.sv",
+"source_line": 3,
+"source_column": 13,
+"addr": 11,
+"assignment": {
+"source_file_start": "init_delay.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 13,
+"source_column_end": 18,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "init_delay.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 13,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 y"
+},
+"right": {
+"source_file_start": "init_delay.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+},
+"isNonBlocking": false
+},
+"delay": {
+"source_file_start": "init_delay.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 10,
+"source_column_end": 12,
+"kind": "Delay",
+"expr": {
+"source_file_start": "init_delay.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 11,
+"source_column_end": 12,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 12,
+"isSigned": true
+},
+"value": "1"
+}
+}
+}
+],
+"definition": "13 init_delay"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "init_delay",
+"kind": "Definition",
+"source_file": "init_delay.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 13,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

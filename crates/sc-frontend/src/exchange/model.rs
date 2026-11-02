@@ -114,6 +114,12 @@ pub enum Type {
         signed: bool,
         /// True for a four-state type.
         four_state: bool,
+        /// The declared packed dimensions, outermost first, each as the left and the right
+        /// bound (`[7:0]` is `[7, 0]`, `[0:7]` is `[0, 7]`). Empty for a type with no declared
+        /// range (a scalar, `int`). They name the bits of a variable by their declared index;
+        /// when the sizes of the dimensions do not multiply to the width, as for an array of
+        /// a packed struct, the dimensions are not used.
+        packed: Vec<[i32; 2]>,
     },
     /// One unpacked array dimension.
     Array {
@@ -600,6 +606,20 @@ pub enum Expr {
         count: u32,
         /// The replicated value.
         a: u32,
+        /// The result type.
+        ty: u32,
+        /// Where it appears.
+        span: Span,
+    },
+    /// The reordering of a stream (IEEE 1800-2023 11.4.14.2, page 292): `a` is cut into blocks
+    /// of `block` bits from the right, the last (left-most) block may be shorter, and the
+    /// blocks are written in reverse order, each keeping the order of its bits. The result has
+    /// the width of `a`.
+    Reorder {
+        /// The stream.
+        a: u32,
+        /// The number of bits of a block, at least 1.
+        block: u32,
         /// The result type.
         ty: u32,
         /// Where it appears.

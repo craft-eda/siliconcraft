@@ -4,7 +4,7 @@ title: Pinned designs
 
 ## Decision
 
-The M1a gates run on two sky130 hd gate-level designs. Both are synthesised from public RTL with the [reference synthesis](/design/frontend-and-synthesis/reference-synthesis/) flow (Yosys 0.70, the `sky130_fd_sc_hd` typical library), so no netlist is stored in the repository. The RTL comes from nix inputs that are only fetched in `nix develop .#ref`, and each design is listed in `bench/designs.toml` (name, top, source pin, parameters, SDC path, clocks) with an SDC in `bench/designs/<name>/`. A test reads the SDC and requires the listed clocks, the pin of the nix file, the parameters of the synthesis entry and an `abc` delay target equal to the shortest clock period.
+The M1a gates run on two sky130 hd gate-level designs. Both are synthesised from public RTL with the [reference synthesis](/design/frontend-and-synthesis/reference-synthesis/) flow (Yosys 0.70, the `sky130_fd_sc_hd` typical library), so no netlist is stored in the repository. The RTL comes from nix inputs that are only fetched in `nix develop .#ref`, and each design is listed in `bench/designs.toml` (name, top, source pin, parameters, SDC path, clocks) with an SDC in `bench/designs/<name>/`. A test reads the SDC and requires the listed clocks, the pin of the nix file, the parameters of the synthesis entry and an `abc` delay target equal to the shortest clock period. Each design also names its `frontend` entry, the design of a corpus manifest that runs it through our own frontend (`ibex-small-icg` of `bench/frontend/ibex.toml`, `cdc-fifo-gray` of `bench/frontend/common-cells.toml`); a test requires its sources (with the clock gate replacement applied), top, parameters, defines and include directories to equal the ones of the reference synthesis.
 
 | Design | RTL | Top | Parameters |
 | --- | --- | --- | --- |
@@ -17,10 +17,10 @@ Both designs use the script and the library entries of the reference synthesis. 
 
 - `read_liberty -lib` declares the library cells as blackboxes, so a design can instantiate one.
 - `ibex-small` uses `bench/reference/ibex/prim_clock_gating.sv`, which instantiates the library clock gate `sky130_fd_sc_hd__dlclkp_1`, in place of the behavioural latch of the frontend corpus (`BENCH/ibex/prim_clock_gating.sv`). A latch and an `and2` give a clock that `sc` cannot follow: it then times 102 of 2653 endpoints (#238).
-- `read_slang` rejects `logic unused_scramble_inputs = <nets>;` in `ibex_top` ("reading net during design initialization"; #236 tracks net initialisers in our frontend). The variable is unused (lint only), so a copy of `ibex_top.sv` in `out/` turns the initialiser into `logic x; assign x = ...;`. The original stays as fetched.
+- `read_slang` rejects `logic unused_scramble_inputs = <nets>;` in `ibex_top` ("reading net during design initialization"). The variable is unused (lint only), so a copy of `ibex_top.sv` in `out/` turns the initialiser into `logic x; assign x = ...;`. The original stays as fetched. Only the Yosys side needs this: our frontend reads the original `ibex_top.sv`.
 - The `abc` delay target is the shortest clock period of the SDC: 17500 ps for Ibex, 2400 ps for the FIFO.
 
-Regenerate with `nix develop .#ref -c cargo xtask bench ref-synth --design ibex-small --design cdc-fifo-gray`. The command writes `out/designs/<name>/netlist.v` (ignored by git), synthesises twice and requires byte-identical netlists, runs the sequential check, runs OpenSTA and runs `sc`. `--sec-timeout` limits the sequential check (900 s by default). `cargo xtask cache --gcroots --ref` keeps the RTL inputs in the nix store with the tools.
+Regenerate with `nix develop .#ref -c cargo xtask bench ref-synth --design ibex-small --design cdc-fifo-gray`. The command writes `out/designs/<name>/netlist.v` (ignored by git), synthesises twice and requires byte-identical netlists, runs the sign-off check (rIC3, 600 s), the sequential check of kepler-formal (`--sec-timeout` limits it, 900 s by default), OpenSTA and `sc`. A design that is not fully proved fails the command after the other columns are printed. `cargo xtask cache --gcroots --ref` keeps the RTL inputs in the nix store with the tools.
 
 ## Results
 
@@ -54,12 +54,45 @@ The two tools count endpoints differently: each tool counts endpoints by its own
 
 On the FIFO both timers read the full SDC, so no path between the two asynchronous clocks is timed. In `correlate` mode `sc` matches OpenSTA on the worst setup and hold slack to the printed digit and on TNS to 0.1 ps (-7.4193 against -7.4192 ns, the rounding of the sum), with the same 108 timed endpoints. The 8 endpoints `sc` does not time are the first flops of the synchronisers, which only the other clock reaches (`TIM0510`); the recovery and removal pins of the resets are listed as not checked (`TIM0509`). `estimate` has no violation on the FIFO and is 0.42 ns more optimistic than OpenSTA on the worst setup slack. On Ibex `correlate` also matches OpenSTA on the worst setup and hold slack to the printed digit and on TNS to 0.1 ps; per endpoint the two agree within 0.0042 ps on both designs (see [Timing correlation references](/design/timing/timing-correlation/)). `estimate` has no violation on Ibex and is 2.2 ns more optimistic than OpenSTA on the worst setup slack, from the gain clamp of the fitted model on unbuffered high-fanout nets: estimate mode clamps the gain to the fit range, so a driver outside it (an unsized, overloaded gate) is optimistic; optimisation is what brings such drivers back in range.
 
+### Our synthesis flow
+
+`cargo xtask bench synth-area --design ibex-small --design cdc-fifo-gray` (`nix develop .#synth`) runs our own flow on the `frontend` entry of each design: `lib.load`, `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `io.read_sdc`, `synth.map`, `synth.insert_ties`, `synth.check`, `io.write_verilog`, `design.flatten`, `timing.report` (`timing.wire = none`, both delay modes), `floorplan.init`, `place.global`, `place.legalize`, `place.detailed` and `place.check` (`require = legal`), from `bench/flows/synth-area.toml`. `synth.dont_use` is the `dont_use` list of the library entry of `bench/reference/synth.toml`. The flow runs twice and the netlists must be byte-identical (they are). The netlist is then checked against the RTL by the sign-off (rIC3, [Equivalence](/design/frontend-and-synthesis/equivalence/)), and the command exits non-zero unless the placement is legal and every output is proved. Area has no gate and the flow has no delay target.
+
+| Design | Cells | Flip-flops | Clock gates | Area (um^2) | Reference area (um^2) | Flow time (s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ibex-small` | 17357 | 2093 | 1 | 134871.852800 | 123990.166400 | 78 |
+| `cdc-fifo-gray` | 444 | 106 | 0 | 4539.353600 | 4638.198400 | 0.5 |
+
+Cells, flip-flops, clock gates and area are those of the design with every module instance counted (a module instantiated twice counts twice; the netlist keeps its modules, and the reference netlist is flat); the reference columns are `bench/reference/synth-area.toml`. The flow time is that of `lower` to the timing report. Timing of our netlist, no wires, same columns as the table above (`sc` only):
+
+| Design | Mode | Setup worst | Setup TNS | Violators | Hold worst | Endpoints | Timed setup / hold |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ibex-small` | `sc` correlate | -13.9821 | -19181.7912 | 1992 | 0.3096 | 2522 | 2353 / 2353 |
+| `ibex-small` | `sc` estimate | 5.0063 | 0.0000 | 0 | 0.3126 | 2522 | 2353 / 2353 |
+| `cdc-fifo-gray` | `sc` correlate | -1.1485 | -22.8862 | 77 | 0.3312 | 116 | 108 / 108 |
+| `cdc-fifo-gray` | `sc` estimate | 0.2395 | 0.0000 | 0 | 0.3337 | 116 | 108 / 108 |
+
+The clock reaches the flops through the library clock gate of Ibex (2353 timed setup endpoints, not 102), and the FIFO times both clocks (108 timed endpoints, the 8 first synchroniser flops are reached only by the other clock). The Ibex netlist has 142 flip-flops more than the reference and 129 fewer timed setup endpoints than its 2482; 169 endpoints are reached only from constant nets (the reference netlist has 171).
+
+| Design | Outputs | Proved | Differs | Vacuous | Undecided | `place.check` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | not run: `FLP0006` |
+| `ibex-small` | 428 | 168 | 0 | 0 | 260 | not run: `FLP0006` |
+
+`cdc-fifo-gray` is proved in 2.3 s. On `ibex-small` the sign-off proves 168 outputs and decides nothing for 260 within the 600 s limit; no output differs. `floorplan.init` stops on both designs with `FLP0006` ("flatten the design first"): `synth.map` keeps the module hierarchy and the floorplan takes a flat top module, so the placement steps after it do not run.
+
 ### Equivalence
 
-kepler-formal `-v sec` of the golden RTL form (`bench/reference/golden.ys`) against the netlist, one reset cycle with the reset ports `rst_ni=0` (Ibex) and `src_rst_ni=0 dst_rst_ni=0` (FIFO):
+The sign-off is rIC3 on the RTL against the netlist (`cargo xtask bench sec`, [Equivalence](/design/frontend-and-synthesis/equivalence/)): sequential equivalence from reset, gold flops without reset at x, reset ports `rst_ni=0` (Ibex) and `src_rst_ni=0 dst_rst_ni=0` (FIFO). The time limit is 600 s per design.
 
-- `ibex-small`: partial, 169 of 428 outputs proved at k = 0, in 2 s. The others depend on the clock gate cell, for which the tool has no usable model (`opaque internal cell core_clock_gate_i.u_clock_gate ... no initialized combinational truth table`), so they are reported inconclusive. No difference was found.
-- `cdc-fifo-gray`: not run. The tool stops with `SEC cannot run on this design pair`: every output depends on a register whose next-state cone crosses clock domains (the synchronisers and the data multiplexer), and the tool does not check such cones.
+| Design | Outputs | Proved | Differs | Vacuous | Undecided | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cdc-fifo-gray` | 10 | 10 | 0 | 0 | 0 | proved, 2.3 s |
+| `ibex-small` | 428 | 168 | 0 | 0 | 260 | timeout |
+
+`cdc-fifo-gray` passes. `ibex-small` fails: 260 outputs have no result within the limit. No output differs. The failure stays until the owner waives it. The negative control (the first `xor2_1` swapped for an `or2_1`) is found for `cdc-fifo-gray` (6.2 s). For `ibex-small` it is not found within the limit at a load average of 220 (model building took 237 s of the 600 s), and the check does not claim it.
+
+kepler-formal `-v sec` of the golden form (`bench/reference/golden.ys`) is a column that decides nothing: `ibex-small` 169 of 428 outputs, the others inconclusive because the tool has no model of the clock gate cell; `cdc-fifo-gray` refused, because every output depends on a register whose next-state cone crosses clock domains.
 
 ## Evidence
 

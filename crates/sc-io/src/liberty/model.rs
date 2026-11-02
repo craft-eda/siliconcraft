@@ -18,6 +18,10 @@ pub struct Library {
     pub thresholds: Thresholds,
     /// The `lu_table_template` groups.
     pub templates: Vec<Template>,
+    /// `bus_naming_style`: how a bus member is named. `None` means the default `%s[%d]`.
+    pub bus_naming_style: Option<Spanned<String>>,
+    /// The bus `type` groups.
+    pub types: Vec<BusType>,
     /// The cells.
     pub cells: Vec<Cell>,
     /// The `library` group.
@@ -80,6 +84,10 @@ pub struct Template {
 
 /// A cell.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag for each Liberty cell attribute"
+)]
 pub struct Cell {
     /// The cell name.
     pub name: String,
@@ -93,8 +101,28 @@ pub struct Cell {
     pub clock_gating_integrated_cell: Option<Spanned<String>>,
     /// `is_clock_gating_cell`.
     pub is_clock_gating_cell: Option<bool>,
+    /// `is_isolation_cell`.
+    pub is_isolation_cell: bool,
+    /// `is_clock_isolation_cell`.
+    pub is_clock_isolation_cell: bool,
+    /// `is_level_shifter`.
+    pub is_level_shifter: bool,
+    /// `level_shifter_type`, as written.
+    pub level_shifter_type: Option<String>,
+    /// `always_on` of the cell.
+    pub always_on: bool,
+    /// `retention_cell`, the style name.
+    pub retention_cell: Option<String>,
+    /// `switch_cell_type`, as written.
+    pub switch_cell_type: Option<String>,
     /// The pins.
     pub pins: Vec<Pin>,
+    /// `bus_naming_style` of the cell, which overrides the library's.
+    pub bus_naming_style: Option<Spanned<String>>,
+    /// The `type` groups of the cell, which hide those of the library of the same name.
+    pub types: Vec<BusType>,
+    /// The `bus` and `bundle` groups, in file order.
+    pub buses: Vec<Bus>,
     /// The power and ground pins.
     pub pg_pins: Vec<PgPin>,
     /// The `ff` or `latch` group.
@@ -102,6 +130,56 @@ pub struct Cell {
     /// The cell has a `statetable` group (ignored, but recorded).
     pub has_statetable: bool,
     /// The cell group.
+    pub span: Span,
+}
+
+/// A `type` group: the shape of a bus (Reference Manual R-2020.09, p91).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusType {
+    /// The type name.
+    pub name: String,
+    /// `base_type`, as written.
+    pub base_type: Option<String>,
+    /// `data_type`, as written.
+    pub data_type: Option<String>,
+    /// `bit_width`.
+    pub bit_width: Option<Num>,
+    /// `bit_from`.
+    pub bit_from: Option<Num>,
+    /// `bit_to`.
+    pub bit_to: Option<Num>,
+    /// `downto`.
+    pub downto: Option<bool>,
+    /// The group.
+    pub span: Span,
+}
+
+/// Whether a [`Bus`] is a `bus` or a `bundle` group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusKind {
+    /// A `bus` group: its members come from a `type` group.
+    Bus,
+    /// A `bundle` group: its members are listed in `members`.
+    Bundle,
+}
+
+/// A `bus` or `bundle` group. Its pin attributes and timing groups are the defaults of every
+/// member (`attrs`); a `pin` group inside it holds the values of one member or of a range
+/// (`pins`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bus {
+    /// Bus or bundle.
+    pub kind: BusKind,
+    /// The pin attributes and timing groups written directly in the group. Its name is the
+    /// bus name.
+    pub attrs: Pin,
+    /// `bus_type`, for a bus.
+    pub bus_type: Option<Spanned<String>>,
+    /// `members`, for a bundle.
+    pub members: Vec<String>,
+    /// The `pin` groups inside, in file order. A name may be a range such as `d[7:0]`.
+    pub pins: Vec<Pin>,
+    /// The group.
     pub span: Span,
 }
 
@@ -141,6 +219,13 @@ pub struct Seq {
     pub clear: Option<Spanned<String>>,
     /// `preset`.
     pub preset: Option<Spanned<String>>,
+    /// `clocked_on_also` of an `ff`: the slave clock of a two-stage flip-flop.
+    pub clocked_on_also: Option<Spanned<String>>,
+    /// `clear_preset_var1` of an `ff`: the value of the first state variable while `clear` and
+    /// `preset` are both active, as written (`L`, `H`, `N`, `T` or `X`).
+    pub clear_preset_var1: Option<Spanned<String>>,
+    /// `clear_preset_var2` of an `ff`: the same for the second state variable.
+    pub clear_preset_var2: Option<Spanned<String>>,
     /// The group.
     pub span: Span,
 }

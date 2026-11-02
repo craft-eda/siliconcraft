@@ -1,0 +1,472 @@
+//! Unpacked arrays and instance arrays.
+//!
+//! The rules follow IEEE 1800-2023 clauses 7.4 (arrays), 7.6 (array assignment), 11.5.1
+//! (selects) and 23.3.2 (instance arrays).
+//!
+//! - An unpacked array of packed elements, of one or more dimensions, is laid out as the packed
+//!   array of the same dimensions: one signal of `elements * element width` bits, the first
+//!   declared element in the most significant bits. That is the order of an array assignment
+//!   (7.6: the leftmost element of the source goes to the leftmost element of the target, whatever
+//!   the declared indices), and the order of the names of its bits (`mem[3][5]` is bit 5 of the
+//!   element 3). Everything that reads or writes a packed array then reads or writes the array,
+//!   with the rules of the expression and statement modules: a constant index selects the
+//!   element; an index that is x or outside the array reads x (a two-state element: 0, 11.5.1,
+//!   p. 295); a computed index selects through a dynamic slice; a slice or a whole array is a
+//!   range of elements; a write follows the write rule of the combinational blocks (the index is
+//!   read at its place in the block, an index outside the array writes nothing, an index that may
+//!   be x merges, and one into a two-state array is `EQV0151`).
+//! - The declared name of an array is one item with a range for each dimension, `mem[0:3][7:0]`
+//!   for `logic [7:0] mem [4]`, so the bit names are those of the elements. A port and a register
+//!   are named for each element instead ([`elements`]): `mem[3][7:0]`, with the indices as
+//!   declared, in the declaration order of the elements.
+//! - A port of an unpacked array is one port for each element (the miter pairs them by name and
+//!   width, the key of an element port is `mem[3]`). An input element port is a signal of its own
+//!   and the signal of the array is their concatenation; an output element port is a slice of the
+//!   signal of the array. Only the directions input and output are read; another direction is
+//!   `EQV0133`.
+//! - A register array is one register for each element that a block writes ([`crate::map::proc_ff`]
+//!   splits the registers at the element boundaries and names each by its indices).
+//! - A parameter that is an array is a table: its value is read from the printed assignment
+//!   pattern `'{a, b, ...}` (nested for several dimensions) by [`table`], the first value being
+//!   the first declared element. A table is a constant, so a read with a constant index folds to
+//!   a constant, and a computed index selects among constants.
+//! - An instance array is one instance for each element, named `u[i]` with the declared index
+//!   (`u[2][1]` for two dimensions). The elements are listed in the order of the declared range,
+//!   the first instance taking the most significant bits of a connection that is wider than the
+//!   port (23.3.3.5); slang has already split the connections.
+//! - `foreach` over an unpacked array is unrolled by the loop rules.
+//!
+//! Costs. `N` is the number of elements and `W` the width of one. A constant read is one slice,
+//! `O(W)` bits. A read through a computed index of rows wider than one bit is one select over
+//! the rows ([`select_read`]), `index == k ? row k : ...`: four nodes for each row, so `O(N)` nodes
+//! and `O(N * W)` bits, which blast to `O(N * W)` gates (a dynamic slice blasts to `O(N * W * W)`).
+//! An index with an x bit reads all x and one outside the array reads x (0 for a two-state array). A write through a computed index
+//! is one select for each element, `index == k ? new : old`: one constant, one comparison, two
+//! slices and one mux, five nodes of at most `W` bits for each element and one concatenation of
+//! the `N` results, so `O(N)` nodes and `O(N * W)` bits; there is no select for each bit of the
+//! array, and the number of nodes does not depend on `W`. The same holds for a packed array of
+//! rows. A write with a constant index is one concatenation of three parts, `O(N * W)` bits. A
+//! table is read once, `O(len)` for a text of `len` bytes. Naming the elements of a port or a
+//! register array costs `O(N)` names. An instance array costs `O(N)` instances, each as an
+//! instance of its module. The recursion depth is the number of dimensions, at most the nesting
+//! of a type (64).
+
+use sc_api::coverage::Construct;
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::ir::{Bit4, Bits4, DeclName, NamePiece, Op, SelectForm, Selector, SigId};
+
+use crate::ast::{Node, NodeId};
+use crate::codes::EQV0119;
+use crate::codes::{EQV0107, EQV0133};
+use crate::map::constant::{Target, parse_int};
+use crate::map::expr::{ExprCtx, TypeInfo, index_const, parse_range};
+
+/// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
+pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
+    Supported("SymbolKind", "a fixed-size unpacked array type of packed elements: laid out as the packed array of the same dimensions, 7.4"; "FixedSizeUnpackedArrayType");
+    Supported("SymbolKind", "an instance array, 23.3.2: one instance for each element"; "InstanceArray");
+};
+
+type R<T> = Result<T, Vec<Diagnostic>>;
+
+/// The deepest nesting of array dimensions the mapping follows.
+const MAX_DIMS: usize = 64;
+
+/// Maps an element read or a slice whose value has a type the mapping cannot read as an array
+/// of packed elements (for example an array of unpacked structures).
+///
+/// # Errors
+///
+/// `EQV0133`, always.
+pub fn map_select(
+    _ctx: &mut ExprCtx<'_>,
+    e: &Node,
+) -> Result<sc_equiv_model::ir::SigId, Vec<Diagnostic>> {
+    Err(vec![Diagnostic::new(
+        EQV0133,
+        format!(
+            "the select `{}::{}` is on an array whose elements are not packed",
+            e.context, e.kind
+        ),
+    )])
+}
+
+/// An unpacked array type: the declared range of each unpacked dimension, outermost first, the
+/// type that holds the packed element, and its width.
+struct Shape {
+    dims: Vec<(i64, i64)>,
+    /// The type node whose member `elementType` is the packed element.
+    last: NodeId,
+    leaf: TypeInfo,
+}
+
+impl Shape {
+    fn count(d: (i64, i64)) -> u64 {
+        u64::try_from((i128::from(d.0) - i128::from(d.1)).unsigned_abs())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1)
+    }
+}
+
+/// The shape of the type that the member `key` of `holder` names, `None` if it is not an
+/// unpacked array.
+fn shape(ctx: &mut ExprCtx<'_>, holder: &Node, key: &str) -> R<Option<Shape>> {
+    let ast = ctx.ast;
+    let mut id = ctx.resolved_type(holder, key)?;
+    let mut dims = Vec::new();
+    let mut last = id;
+    loop {
+        let t = ast.node(id).map_err(|d| vec![d])?;
+        if t.kind != "FixedSizeUnpackedArrayType" {
+            break;
+        }
+        if dims.len() >= MAX_DIMS {
+            return Err(vec![Diagnostic::new(
+                EQV0133,
+                "an array has more dimensions than the mapping follows",
+            )]);
+        }
+        let range = match t.get("range") {
+            Some(crate::ast::Value::Str(s)) => parse_range(s),
+            _ => None,
+        };
+        let Some(range) = range else {
+            return Err(vec![Diagnostic::new(
+                crate::codes::EQV0104,
+                "an unpacked array type lacks its range",
+            )]);
+        };
+        dims.push(range);
+        last = id;
+        id = ctx.resolved_type(t, "elementType")?;
+    }
+    if dims.is_empty() {
+        return Ok(None);
+    }
+    let leaf = ctx.type_node(id, 0)?;
+    Ok(Some(Shape { dims, last, leaf }))
+}
+
+/// The outermost dimension of the unpacked array type `t`: the number of elements and the
+/// resolved type of one element. The first element holds the most significant bits, the layout
+/// of [`elements`]. `None` if `t` is no unpacked array type.
+///
+/// # Errors
+///
+/// `EQV0104` for a type without its range, and the errors of the type reading.
+pub(crate) fn outer_level(ctx: &ExprCtx<'_>, t: &Node) -> R<Option<(u64, NodeId)>> {
+    if t.kind != "FixedSizeUnpackedArrayType" {
+        return Ok(None);
+    }
+    let range = match t.get("range") {
+        Some(crate::ast::Value::Str(s)) => parse_range(s),
+        _ => None,
+    };
+    let Some(range) = range else {
+        return Err(vec![Diagnostic::new(
+            crate::codes::EQV0104,
+            "an unpacked array type lacks its range",
+        )]);
+    };
+    let elem = ctx.resolved_type(t, "elementType")?;
+    Ok(Some((Shape::count(range), elem)))
+}
+
+/// One element of an unpacked array, for the names of ports and registers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Element {
+    /// The declared name of the element: the path with the declared indices, then the declared
+    /// range of the packed element (`mem[3][7:0]`).
+    pub name: DeclName,
+    /// The lowest bit of the element in the signal of the array.
+    pub lo: u32,
+    /// The number of bits of the element.
+    pub width: u32,
+}
+
+/// The elements of the unpacked array that the member `type` of `holder` names, in declaration
+/// order (the first element holds the most significant bits), or `None` if the type is not an
+/// unpacked array. `path` is the declared name of the symbol (the last piece without
+/// selectors).
+///
+/// Cost: `O(elements)` names.
+///
+/// # Errors
+///
+/// The errors of the type reading, `EQV0133` for more dimensions than the mapping follows.
+pub fn elements(
+    ctx: &mut ExprCtx<'_>,
+    holder: &Node,
+    path: &[NamePiece],
+) -> R<Option<Vec<Element>>> {
+    let Some(sh) = shape(ctx, holder, "type")? else {
+        return Ok(None);
+    };
+    let ast = ctx.ast;
+    let last = ast.node(sh.last).map_err(|d| vec![d])?;
+    let leaf_sel = ctx.selectors_from(last, "elementType")?;
+    let counts: Vec<u64> = sh.dims.iter().map(|d| Shape::count(*d)).collect();
+    let total = counts
+        .iter()
+        .try_fold(1u64, |a, c| a.checked_mul(*c))
+        .filter(|t| *t <= u64::from(crate::map::constant::MAX_WIDTH))
+        .ok_or_else(|| {
+            vec![Diagnostic::new(
+                crate::codes::EQV0135,
+                "an array has more elements than the mapping builds",
+            )]
+        })?;
+    let mut out = Vec::with_capacity(usize::try_from(total).unwrap_or(0));
+    for k in 0..total {
+        let mut rest = k;
+        let mut stride = total;
+        let mut selectors = Vec::with_capacity(sh.dims.len() + leaf_sel.len());
+        for (d, c) in sh.dims.iter().zip(&counts) {
+            stride /= c;
+            let pos = i64::try_from(rest / stride).unwrap_or(i64::MAX);
+            rest %= stride;
+            let index = if d.0 <= d.1 { d.0 + pos } else { d.0 - pos };
+            selectors.push(Selector::Index(index));
+        }
+        selectors.extend(leaf_sel.iter().copied());
+        let mut pieces = path.to_vec();
+        if let Some(l) = pieces.last_mut() {
+            l.selectors = selectors;
+        }
+        let lo = u32::try_from((total - 1 - k) * u64::from(sh.leaf.width)).map_err(|_| {
+            vec![Diagnostic::new(
+                crate::codes::EQV0135,
+                "an array is wider than the mapping builds",
+            )]
+        })?;
+        out.push(Element {
+            name: DeclName { pieces },
+            lo,
+            width: sh.leaf.width,
+        });
+    }
+    Ok(Some(out))
+}
+
+/// The value of the parameter `n` read from its printed assignment pattern, if the type of `n`
+/// is an unpacked array: the first element in the most significant bits. `None` for any other
+/// type.
+///
+/// # Errors
+///
+/// `EQV0107` for a text that is not an assignment pattern of the shape of the type, with the
+/// elements in the form the constant reader accepts.
+pub fn table(ctx: &mut ExprCtx<'_>, n: &Node, text: &str) -> R<Option<Bits4>> {
+    let Some(sh) = shape(ctx, n, "type")? else {
+        return Ok(None);
+    };
+    let target = Target {
+        width: sh.leaf.width,
+        signed: sh.leaf.signed,
+    };
+    let mut bits = Vec::new();
+    table_level(text, &sh.dims, target, &mut bits)?;
+    Ok(Some(Bits4::new(bits)))
+}
+
+fn refuse(text: &str, why: &str) -> Vec<Diagnostic> {
+    let shown: String = text.chars().take(48).collect();
+    vec![Diagnostic::new(
+        EQV0107,
+        format!("table `{shown}` is not an assignment pattern of the shape of its type: {why}"),
+    )]
+}
+
+/// Appends the bits of the pattern `text` for the dimensions `dims`, least significant first
+/// (the last element first).
+fn table_level(text: &str, dims: &[(i64, i64)], leaf: Target, out: &mut Vec<Bit4>) -> R<()> {
+    let Some((first, rest)) = dims.split_first() else {
+        let bits = parse_int(text.trim(), leaf).map_err(|d| vec![d])?;
+        out.extend(bits.bits().iter().copied());
+        return Ok(());
+    };
+    let inner = text
+        .trim()
+        .strip_prefix("'{")
+        .and_then(|r| r.strip_suffix('}'))
+        .ok_or_else(|| refuse(text, "not `'{...}`"))?;
+    let parts = split_top(inner).ok_or_else(|| refuse(text, "unbalanced braces"))?;
+    if parts.len() as u64 != Shape::count(*first) {
+        return Err(refuse(
+            text,
+            "the number of elements differs from the range",
+        ));
+    }
+    for p in parts.iter().rev() {
+        table_level(p, rest, leaf, out)?;
+    }
+    Ok(())
+}
+
+/// The parts of `s` split at the commas outside braces and quotes; `None` if the braces do not
+/// balance.
+fn split_top(s: &str) -> Option<Vec<&str>> {
+    let (mut depth, mut quoted, mut start) = (0u32, false, 0usize);
+    let mut parts = Vec::new();
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '{' if !quoted => depth += 1,
+            '}' if !quoted => depth = depth.checked_sub(1)?,
+            ',' if !quoted && depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 || quoted {
+        return None;
+    }
+    parts.push(&s[start..]);
+    Some(parts)
+}
+
+/// The rows of an array or packed array of rows that a read selects from.
+#[derive(Clone, Copy, Debug)]
+pub struct Rows {
+    /// The declared left bound.
+    pub left: i64,
+    /// The declared right bound.
+    pub right: i64,
+    /// The width of one row, above 1.
+    pub elem: u32,
+    /// Whether the rows have x and z values.
+    pub four_state: bool,
+}
+
+/// A read of one row through an index that is not a constant: one select over the rows,
+/// `index == k ? row k : (rows after it)`, with the value of an index outside the array (x, 0 for
+/// two-state rows) at the end. An index with an x bit reads x in every bit (IEEE 1800-2023
+/// 11.5.1, p. 295): with an x bit in the index no comparison is 1, so the select ends in the
+/// value for no match, all x, and the merge of any row with all x is x in every bit. A two-state
+/// array needs a provably defined index (`EQV0119`).
+///
+/// When the rows cover every value of the index type, no defined index is outside the array, so
+/// the last row is the end of the select instead of the value for no match, and an index that
+/// may be x (four-state rows) gets an explicit guard: the result is xored with `index_x` in every bit, where
+/// `index_x = ^index ^ ^index` is 0 for a defined index and x for an index with an x bit. The
+/// four-state value is the same; the select then has no x constant that the zero latch prune
+/// of the search would have to take as reachable.
+///
+/// Cost: for `N` rows of `W` bits, four nodes for each row (a slice, a constant, a comparison and
+/// a mux): `O(N)` nodes, `O(N * W)` bits, which blast to `O(N * W + N * log
+/// N)` gates; the dynamic slice it replaces blasts to `O(W * N * W)` gates.
+///
+/// # Errors
+///
+/// `EQV0119` for an index that may be x on a two-state array, and the errors of the signal builders.
+pub fn select_read(
+    ctx: &mut ExprCtx<'_>,
+    at: &Node,
+    value: SigId,
+    rows: &Rows,
+    idx: SigId,
+    idx_signed: bool,
+) -> R<SigId> {
+    let defined = ctx.is_defined(idx);
+    if !rows.four_state && !defined {
+        return Err(vec![Diagnostic::new(
+            EQV0119,
+            format!(
+                "a two-state value is selected with an index that may be x at {}",
+                at.span.map_or_else(String::new, |s| format!(
+                    "line {} column {}",
+                    s.line, s.column
+                ))
+            ),
+        )]);
+    }
+    let fill = if rows.four_state { Bit4::X } else { Bit4::Zero };
+    let iw = ctx.width(idx);
+    let count = (i128::from(rows.left) - i128::from(rows.right)).unsigned_abs() + 1;
+    let index_at = |pos: u128| {
+        if rows.left >= rows.right {
+            i128::from(rows.right) + i128::try_from(pos).unwrap_or(0)
+        } else {
+            i128::from(rows.right) - i128::try_from(pos).unwrap_or(0)
+        }
+    };
+    let covered = covers_index(count, iw, idx_signed, index_at);
+    let mut out = if covered {
+        None
+    } else {
+        Some(ctx.constant(Bits4::repeat(fill, rows.elem))?)
+    };
+    // From the last row to the first, so that the first row is the outermost select.
+    for pos in (0..count).rev() {
+        let index = index_at(pos);
+        let Some(bits) = index_const(index, iw, idx_signed) else {
+            continue;
+        };
+        let lo = u32::try_from(pos * u128::from(rows.elem)).map_err(|_| {
+            vec![Diagnostic::new(
+                crate::codes::EQV0135,
+                "an array is wider than the mapping builds",
+            )]
+        })?;
+        let row = ctx.emit(
+            Op::Slice {
+                lo,
+                width: rows.elem,
+            },
+            &[value],
+            rows.elem,
+        )?;
+        let Some(rest) = out else {
+            out = Some(row);
+            continue;
+        };
+        let key = ctx.constant(bits)?;
+        let hit = ctx.emit(Op::Eq, &[idx, key], 1)?;
+        out = Some(ctx.emit(
+            Op::Mux {
+                form: SelectForm::Cond,
+            },
+            &[hit, row, rest],
+            rows.elem,
+        )?);
+    }
+    // A cover has a row for each index value, so `out` is set; without one, no row matches.
+    let Some(out) = out else {
+        return ctx.constant(Bits4::repeat(fill, rows.elem));
+    };
+    // The guard also for an index the mapping takes as defined (a top input): the four-state
+    // function stays that of the select with the value for no match.
+    if !covered || !rows.four_state {
+        return Ok(out);
+    }
+    let parity = ctx.emit(Op::RedXor, &[idx], 1)?;
+    let index_x = ctx.emit(Op::Xor, &[parity, parity], 1)?;
+    let mask = ctx.emit(Op::Repl(rows.elem), &[index_x], rows.elem)?;
+    ctx.emit(Op::Xor, &[out, mask], rows.elem)
+}
+
+/// Whether the `count` rows, row `pos` at index `index_at(pos)`, hold every value of an index of
+/// `width` bits. Only an index of at most 20 bits is checked (a larger one counts as not
+/// covered); the cost is `O(count)`.
+fn covers_index(count: u128, width: u32, signed: bool, index_at: impl Fn(u128) -> i128) -> bool {
+    if width > 20 || count < 1u128 << width {
+        return false;
+    }
+    let mut seen = vec![false; 1usize << width];
+    let mut hits = 0usize;
+    for pos in 0..count {
+        let Some(bits) = index_const(index_at(pos), width, signed) else {
+            continue;
+        };
+        let v = bits.bits().iter().enumerate().fold(0usize, |acc, (i, b)| {
+            acc | (usize::from(*b == Bit4::One) << i)
+        });
+        if !seen[v] {
+            seen[v] = true;
+            hits += 1;
+        }
+    }
+    hits == seen.len()
+}

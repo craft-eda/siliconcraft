@@ -311,7 +311,7 @@ clear	ff	2020.09	RM p158, Simple Attributes
 clear_preset_var1	ff	2020.09	RM p158, Simple Attributes	
 clear_preset_var2	ff	2020.09	RM p158, Simple Attributes	
 clocked_on	ff	2020.09	RM p158, Simple Attributes	
-clocked_on_also	ff	2020.09	RM p158, Simple Attributes	
+clocked_on_also	ff	2020.09	RM p159, clocked_on and clocked_on_also Simple Attributes	
 next_state	ff	2020.09	RM p158, Simple Attributes	
 preset	ff	2020.09	RM p158, Simple Attributes	
 clocked_on	ff_bank	2020.09	RM p164, Simple Attributes	
@@ -398,7 +398,7 @@ start_setting	pg_setting_transition	2020.09	RM p208, start_setting Simple Attrib
 end_setting	pg_setting_transition	2020.09	RM p208, end_setting Simple Attribute	
 pg_pin	cell	2020.09	RM p209, pg_pin Group	
 voltage_name	pg_pin	2020.09	RM p209, Simple Attributes	
-pg_type	pg_pin	2020.09	RM p209, Simple Attributes	
+pg_type	pg_pin	2020.09	RM p210, pg_type Simple Attribute	
 user_pg_type	pg_pin	2020.09	RM p209, Simple Attributes	
 physical_connection	pg_pin	2020.09	RM p209, Simple Attributes	
 related_bias_pin	pg_pin	2020.09	RM p209, Simple Attributes	
@@ -1535,3 +1535,9 @@ memory	cell	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)
 ccsn_last_stage	bus	CCSN-1.4	CCSN p31, CCS Noise Liberty Extension (June 2016)	
 phys_library	top	UG2-2007.03	UG2 p28, phys_library Group	
 physical_library	top	UG2-2007.03	UG2 p325, .plib Format	the .plib example of the user guide names the top group so
+resistance_unit	library	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+memory_write	bus	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+memory_read	bus	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+address	memory_write	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+clocked_on	memory_write	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	
+address	memory_read	extra	written by the OpenRAM memory compiler in its Liberty files (the efabless sky130 SRAM macros); not printed in the 2020.09 manuals, kept so that those files give no unknown construct	

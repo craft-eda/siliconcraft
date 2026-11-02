@@ -1,0 +1,209 @@
+//! Helpers of the run tests: recorded gold ASTs, Word IR texts and a fake certifaiger.
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test code"
+)]
+
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sc_equiv::budget::Budget;
+use sc_equiv::model::seq::ClockSpec;
+use sc_equiv::run::FrontendJob;
+use sc_equiv::runner::{ProcessResult, Tool, ToolIdentity};
+use sc_equiv::testing::FakeRunner;
+
+pub fn ast(name: &str) -> Vec<u8> {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sc-equiv-rtl/tests/ast")
+        .join(format!("{name}.json"));
+    std::fs::read(p).unwrap()
+}
+
+pub const MUX: &str = "sc.word 1\nmodule \"run_mux\" {\n  %0 = input \"c\" : i1\n  \
+    %1 = input \"a\" : i2\n  %2 = input \"b\" : i2\n  %3 = mux %0, %1, %2 : i2\n  \
+    output \"y\" %3\n}\n";
+pub const MUX_SWAPPED: &str = "sc.word 1\nmodule \"run_mux\" {\n  %0 = input \"c\" : i1\n  \
+    %1 = input \"a\" : i2\n  %2 = input \"b\" : i2\n  %3 = mux %0, %2, %1 : i2\n  \
+    output \"y\" %3\n}\n";
+pub const IFX: &str = "sc.word 1\nmodule \"run_ifx\" {\n  %0 = input \"a\" : i1\n  \
+    %1 = input \"b\" : i1\n  output \"y\" %0\n}\n";
+pub const VAC: &str = "sc.word 1\nmodule \"run_vac\" {\n  %0 = input \"a\" : i1\n  \
+    output \"y\" %0\n}\n";
+pub const FF: &str = "sc.word 1\nmodule \"ff_async\" {\n  %0 = input \"clk_i\" : i1\n  \
+    %1 = input \"rst_ni\" : i1\n  %2 = input \"en_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+    %4 = not %1 : i1\n  %5 = const 0x5 : i4\n  \
+    %6 = reg \"q_o[3:0]\" %0, %3 en %2 rst async %4, %5 : i4\n  output \"q_o\" %6\n}\n";
+pub const FF_FLIPPED: &str = "sc.word 1\nmodule \"ff_async\" {\n  %0 = input \"clk_i\" : i1\n  \
+    %1 = input \"rst_ni\" : i1\n  %2 = input \"en_i\" : i1\n  %3 = input \"d_i\" : i4\n  \
+    %4 = not %1 : i1\n  %5 = const 0x4 : i4\n  \
+    %6 = reg \"q_o[3:0]\" %0, %3 en %2 rst async %4, %5 : i4\n  output \"q_o\" %6\n}\n";
+pub const UNRESET_READ: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = reg \"q_o[3:0]\" %0, %3 en %2 : i4\n  output \"q_o\" %4\n}\n";
+/// `UNRESET_READ` with a register name that pairs with no gold register.
+pub const UNRESET_READ_UNPAIRED: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = reg \"other_q[3:0]\" %0, %3 en %2 : i4\n  \
+    output \"q_o\" %4\n}\n";
+/// `UNRESET_READ` that stores the complement and reads it back: the outputs agree after a
+/// load, and before it only when gold starts at the complement of the paired impl start.
+pub const UNRESET_READ_COMPLEMENT: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = not %3 : i4\n  %5 = reg \"q_o[3:0]\" %0, %4 en %2 : i4\n  \
+    %6 = not %5 : i4\n  output \"q_o\" %6\n}\n";
+/// `UNRESET_READ` that loads the complement of the data: after a load it differs whatever
+/// the gold start.
+pub const UNRESET_READ_WRONG: &str = "sc.word 1\nmodule \"run_unreset_read\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = not %3 : i4\n  %5 = reg \"q_o[3:0]\" %0, %4 en %2 : i4\n  \
+    output \"q_o\" %5\n}\n";
+/// The impl of `run_two_reads`: `a_o` reads `!r` until a load (out of reset) sets `v`, `b_o`
+/// reads `r`.
+/// Before a load each output alone matches some gold start of `r`, both together none.
+pub const TWO_READS: &str = "sc.word 1\nmodule \"run_two_reads\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i1\n  %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  \
+    %6 = const 0x1 : i1\n  %11 = and %2, %1 : i1\n  \
+    %7 = reg \"v\" %0, %6 en %11 rst async %4, %5 : i1\n  %8 = reg \"r\" %0, %3 en %11 : i1\n  %9 = not %8 : i1\n  %10 = mux %7, %8, %9 : i1\n  \
+    output \"a_o\" %10\n  output \"b_o\" %8\n}\n";
+/// The impl of `run_two_state`: the same register with a free start.
+pub const TWO_STATE: &str = "sc.word 1\nmodule \"run_two_state\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = reg \"q_o[3:0]\" %0, %3 en %2 : i4\n  \
+    output \"q_o\" %4\n}\n";
+pub const VALID_DATA: &str = "sc.word 1\nmodule \"run_valid_data\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i4\n  %4 = not %1 : i1\n  %5 = const 0x0 : i1\n  \
+    %6 = const 0x1 : i1\n  %7 = reg \"valid_q\" %0, %6 en %2 rst async %4, %5 : i1\n  \
+    %8 = reg \"data_q[3:0]\" %0, %3 en %2 : i4\n  %9 = const 0x0 : i4\n  \
+    %10 = mux %7, %8, %9 : i4\n  output \"q_o\" %10\n}\n";
+/// `run_x_load` with 5 stored where gold stores x.
+pub const X_LOAD_5: &str = "sc.word 1\nmodule \"run_x_load\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"kill_i\" : i1\n  %4 = input \"d_i\" : i4\n  %5 = not %1 : i1\n  \
+    %6 = const 0x0 : i4\n  %7 = const 0x5 : i4\n  %8 = mux %3, %7, %4 : i4\n  \
+    %9 = or %3, %2 : i1\n  %10 = reg \"q_o[3:0]\" %0, %8 en %9 rst async %5, %6 : i4\n  \
+    output \"q_o\" %10\n}\n";
+/// `run_x_load` with 0 stored where gold stores x.
+pub const X_LOAD_0: &str = "sc.word 1\nmodule \"run_x_load\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"kill_i\" : i1\n  %4 = input \"d_i\" : i4\n  %5 = not %1 : i1\n  \
+    %6 = const 0x0 : i4\n  %8 = mux %3, %6, %4 : i4\n  \
+    %9 = or %3, %2 : i1\n  %10 = reg \"q_o[3:0]\" %0, %8 en %9 rst async %5, %6 : i4\n  \
+    output \"q_o\" %10\n}\n";
+pub const EMPTY: &str = "sc.word 1\nmodule \"read_empty\" {\n}\n";
+
+pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
+    let word = dir.join("impl.wir");
+    std::fs::write(&word, text).unwrap();
+    FrontendJob {
+        ast_json: ast(gold),
+        bundle_hash: "bundle-hash".to_owned(),
+        word_text: word,
+        top: gold.to_owned(),
+        clock: ClockSpec::None,
+        resets: vec![],
+        reset_steps: 1,
+        liberty: vec![],
+        run_dir: dir.to_owned(),
+        budget: Budget {
+            time: Duration::from_secs(120),
+            memory_bytes: 1 << 30,
+            conflicts: None,
+            jobs: NonZeroUsize::new(1).unwrap(),
+        },
+        sim_rounds: 4,
+        bmc_depth: 4,
+        x_rate_limit: (1, 2),
+        seed: 7,
+        unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
+        sim_scope: sc_equiv::search::sim::SimScope::Latches,
+        engine: sc_equiv::run::Engine::Induct,
+    }
+}
+
+pub fn certifaiger_result(name: &str) -> ProcessResult {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-cert/tests/fixtures");
+    let read = |ext: &str| std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
+    ProcessResult {
+        exit: Some(
+            String::from_utf8(read("exit"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap(),
+        ),
+        stdout: read("stdout"),
+        stderr: read("stderr"),
+        truncated: false,
+        wall: Duration::ZERO,
+        peak_rss_bytes: None,
+        stopped: None,
+    }
+}
+
+/// A runner whose certifaiger answers with the recorded output `name`.
+pub fn runner(dir: &Path, name: &str) -> FakeRunner {
+    runner_with(dir, certifaiger_result(name))
+}
+
+/// A runner whose certifaiger answers with `result`.
+pub fn runner_with(dir: &Path, result: ProcessResult) -> FakeRunner {
+    let eq = dir.join("equiv/cert");
+    let abs = |p: PathBuf| std::path::absolute(p).unwrap();
+    FakeRunner::new()
+        .with_identity(
+            Tool::Certifaiger,
+            ToolIdentity {
+                path: PathBuf::from("/nix/store/x/bin/check"),
+                version: "10.4.0".to_owned(),
+                blake3: "00".repeat(32),
+            },
+        )
+        .with_run(
+            Tool::Certifaiger,
+            [abs(eq.join("model.aig")), abs(eq.join("witness.aig"))],
+            result,
+        )
+}
+
+/// A runner that must not be called.
+pub fn no_runner() -> FakeRunner {
+    FakeRunner::new()
+}
+
+/// The Sky130 Liberty file (needs `SC_SKY130_HD`, which `nix develop` sets).
+pub fn sky130_lib() -> PathBuf {
+    let dir = std::env::var("SC_SKY130_HD").expect("SC_SKY130_HD (run inside nix develop)");
+    PathBuf::from(dir).join("sky130_fd_sc_hd__tt_025C_1v80.lib")
+}
+
+/// A netlist job for the recorded gold `gold` (its name is the top) and the netlist `text`.
+pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::NetlistJob {
+    let file = dir.join("impl.v");
+    std::fs::write(&file, text).unwrap();
+    let f = job(dir, gold, "");
+    sc_equiv::run::NetlistJob {
+        ast_json: f.ast_json,
+        bundle_hash: f.bundle_hash,
+        netlist: file,
+        top: f.top,
+        clock: f.clock,
+        resets: f.resets,
+        reset_steps: f.reset_steps,
+        liberty: vec![sky130_lib()],
+        run_dir: f.run_dir,
+        budget: f.budget,
+        sim_rounds: f.sim_rounds,
+        bmc_depth: f.bmc_depth,
+        x_rate_limit: f.x_rate_limit,
+        seed: f.seed,
+        unroll_cap: f.unroll_cap,
+        sim_scope: f.sim_scope,
+        engine: f.engine,
+    }
+}

@@ -1,0 +1,336 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "subprog_string",
+"kind": "Instance",
+"source_file": "subprog_string.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "subprog_string",
+"kind": "InstanceBody",
+"source_file": "subprog_string.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "subprog_string.sv",
+"source_line": 3,
+"source_column": 25,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[15:0]"
+},
+"direction": "In",
+"internalSymbol": "8 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "subprog_string.sv",
+"source_line": 3,
+"source_column": 25,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "m",
+"kind": "Port",
+"source_file": "subprog_string.sv",
+"source_line": 4,
+"source_column": 25,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"direction": "Out",
+"internalSymbol": "11 m"
+},
+{
+"name": "m",
+"kind": "Variable",
+"source_file": "subprog_string.sv",
+"source_line": 4,
+"source_column": 25,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"lifetime": "Static"
+},
+{
+"name": "s",
+"kind": "Port",
+"source_file": "subprog_string.sv",
+"source_line": 5,
+"source_column": 25,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[23:0]"
+},
+"direction": "Out",
+"internalSymbol": "14 s"
+},
+{
+"name": "s",
+"kind": "Variable",
+"source_file": "subprog_string.sv",
+"source_line": 5,
+"source_column": 25,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "subprog_string.sv",
+"source_line": 7,
+"source_column": 10,
+"addr": 15,
+"assignment": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 25,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"left": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"symbol": "11 m"
+},
+"right": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 15,
+"source_column_end": 24,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"op": "Equality",
+"left": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+},
+"right": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 20,
+"source_column_end": 24,
+"kind": "Conversion",
+"conversionKind": "Propagated"     ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"operand": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 20,
+"source_column_end": 24,
+"kind": "StringLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 17,
+"isSigned": false
+},
+"range": "[15:0]"
+},
+"literal": "AB",
+"constant": "16'd16706"
+},
+"constant": "16'd16706"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "subprog_string.sv",
+"source_line": 8,
+"source_column": 10,
+"addr": 18,
+"assignment": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 19,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"left": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"symbol": "14 s"
+},
+"right": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 14,
+"source_column_end": 19,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"operand": {
+"source_file_start": "subprog_string.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 14,
+"source_column_end": 19,
+"kind": "StringLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 19,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 17
+},
+"range": "[23:0]"
+},
+"literal": "xyz",
+"constant": "24'd7895418"
+},
+"constant": "24'd7895418"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "20 subprog_string"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "subprog_string",
+"kind": "Definition",
+"source_file": "subprog_string.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 20,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

@@ -1,0 +1,200 @@
+sc.word 1
+module "stream_oracle_c" {
+  %0 = input "i16" : i16 loc "stream_oracle_c.sv" 447..450
+  %1 = input "i13" : i13 loc "stream_oracle_c.sv" 476..479
+  %2 = input "i10" : i10 loc "stream_oracle_c.sv" 505..508
+  %3 = input "i24" : i24 loc "stream_oracle_c.sv" 534..537
+  %4 = input "i7" : i7 loc "stream_oracle_c.sv" 563..565
+  %5 = input "a8" : i8 loc "stream_oracle_c.sv" 591..593
+  %6 = input "b4" : i4 loc "stream_oracle_c.sv" 619..621
+  %7 = input "c1" : i1 loc "stream_oracle_c.sv" 647..649
+  %8 = input "x4" : i4 loc "stream_oracle_c.sv" 675..677
+  %9 = input "y5" : i5 loc "stream_oracle_c.sv" 703..705
+  %10 = const 0x7fff : i16 loc "stream_oracle_c.sv" 2603..2609
+  %11 = const 0xdfff : i16 loc "stream_oracle_c.sv" 2631..2637
+  %12 = const 0xefff : i16 loc "stream_oracle_c.sv" 2659..2665
+  %13 = const 0xfeff : i16 loc "stream_oracle_c.sv" 2687..2693
+  %14 = const 0xaab : i13 loc "stream_oracle_c.sv" 2715..2721
+  %15 = const 0x1555 : i13 loc "stream_oracle_c.sv" 2743..2749
+  %16 = const 0x37f : i10 loc "stream_oracle_c.sv" 2771..2777
+  %17 = const 0xbadcfe : i24 loc "stream_oracle_c.sv" 2799..2805
+  %18 = const 0x7f : i7 loc "stream_oracle_c.sv" 2827..2832
+  %19 = const 0x1e60 : i13 loc "stream_oracle_c.sv" 2854..2858
+  %20 = const 0x1f80 : i13 loc "stream_oracle_c.sv" 2880..2884
+  %21 = const 0x4 : i4 loc "stream_oracle_c.sv" 2906..2910
+  %22 = const 0xfff : i12 loc "stream_oracle_c.sv" 2932..2936
+  %23 = slice %0, 0 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %24 = slice %0, 1 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %25 = slice %0, 2 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %26 = slice %0, 3 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %27 = slice %0, 4 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %28 = slice %0, 5 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %29 = slice %0, 6 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %30 = slice %0, 7 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %31 = slice %0, 8 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %32 = slice %0, 9 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %33 = slice %0, 10 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %34 = slice %0, 11 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %35 = slice %0, 12 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %36 = slice %0, 13 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %37 = slice %0, 14 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %38 = slice %0, 15 : i1 loc "stream_oracle_c.sv" 2959..2968
+  %39 = concat %23, %24, %25, %26, %27, %28, %29, %30, %31, %32, %33, %34, %35, %36, %37, %38 : i16 loc "stream_oracle_c.sv" 2959..2968
+  %40 = slice %0, 0 : i3 loc "stream_oracle_c.sv" 2990..3000
+  %41 = slice %0, 3 : i3 loc "stream_oracle_c.sv" 2990..3000
+  %42 = slice %0, 6 : i3 loc "stream_oracle_c.sv" 2990..3000
+  %43 = slice %0, 9 : i3 loc "stream_oracle_c.sv" 2990..3000
+  %44 = slice %0, 12 : i3 loc "stream_oracle_c.sv" 2990..3000
+  %45 = slice %0, 15 : i1 loc "stream_oracle_c.sv" 2990..3000
+  %46 = concat %40, %41, %42, %43, %44, %45 : i16 loc "stream_oracle_c.sv" 2990..3000
+  %47 = slice %0, 0 : i4 loc "stream_oracle_c.sv" 3022..3032
+  %48 = slice %0, 4 : i4 loc "stream_oracle_c.sv" 3022..3032
+  %49 = slice %0, 8 : i4 loc "stream_oracle_c.sv" 3022..3032
+  %50 = slice %0, 12 : i4 loc "stream_oracle_c.sv" 3022..3032
+  %51 = concat %47, %48, %49, %50 : i16 loc "stream_oracle_c.sv" 3022..3032
+  %52 = slice %0, 0 : i8 loc "stream_oracle_c.sv" 3054..3064
+  %53 = slice %0, 8 : i8 loc "stream_oracle_c.sv" 3054..3064
+  %54 = concat %52, %53 : i16 loc "stream_oracle_c.sv" 3054..3064
+  %55 = slice %1, 0 : i4 loc "stream_oracle_c.sv" 3086..3096
+  %56 = slice %1, 4 : i4 loc "stream_oracle_c.sv" 3086..3096
+  %57 = slice %1, 8 : i4 loc "stream_oracle_c.sv" 3086..3096
+  %58 = slice %1, 12 : i1 loc "stream_oracle_c.sv" 3086..3096
+  %59 = concat %55, %56, %57, %58 : i13 loc "stream_oracle_c.sv" 3086..3096
+  %60 = slice %1, 0 : i5 loc "stream_oracle_c.sv" 3118..3128
+  %61 = slice %1, 5 : i5 loc "stream_oracle_c.sv" 3118..3128
+  %62 = slice %1, 10 : i3 loc "stream_oracle_c.sv" 3118..3128
+  %63 = concat %60, %61, %62 : i13 loc "stream_oracle_c.sv" 3118..3128
+  %64 = slice %2, 0 : i3 loc "stream_oracle_c.sv" 3150..3160
+  %65 = slice %2, 3 : i3 loc "stream_oracle_c.sv" 3150..3160
+  %66 = slice %2, 6 : i3 loc "stream_oracle_c.sv" 3150..3160
+  %67 = slice %2, 9 : i1 loc "stream_oracle_c.sv" 3150..3160
+  %68 = concat %64, %65, %66, %67 : i10 loc "stream_oracle_c.sv" 3150..3160
+  %69 = slice %3, 0 : i8 loc "stream_oracle_c.sv" 3182..3192
+  %70 = slice %3, 8 : i8 loc "stream_oracle_c.sv" 3182..3192
+  %71 = slice %3, 16 : i8 loc "stream_oracle_c.sv" 3182..3192
+  %72 = concat %69, %70, %71 : i24 loc "stream_oracle_c.sv" 3182..3192
+  %73 = slice %4, 0 : i2 loc "stream_oracle_c.sv" 3214..3223
+  %74 = slice %4, 2 : i2 loc "stream_oracle_c.sv" 3214..3223
+  %75 = slice %4, 4 : i2 loc "stream_oracle_c.sv" 3214..3223
+  %76 = slice %4, 6 : i1 loc "stream_oracle_c.sv" 3214..3223
+  %77 = concat %73, %74, %75, %76 : i7 loc "stream_oracle_c.sv" 3214..3223
+  %78 = concat %5, %6, %7 : i13 loc "stream_oracle_c.sv" 3245..3262
+  %79 = slice %78, 0 : i4 loc "stream_oracle_c.sv" 3245..3262
+  %80 = slice %78, 4 : i4 loc "stream_oracle_c.sv" 3245..3262
+  %81 = slice %78, 8 : i4 loc "stream_oracle_c.sv" 3245..3262
+  %82 = slice %78, 12 : i1 loc "stream_oracle_c.sv" 3245..3262
+  %83 = concat %79, %80, %81, %82 : i13 loc "stream_oracle_c.sv" 3245..3262
+  %84 = concat %5, %6, %7 : i13 loc "stream_oracle_c.sv" 3284..3301
+  %85 = slice %84, 0 : i3 loc "stream_oracle_c.sv" 3284..3301
+  %86 = slice %84, 3 : i3 loc "stream_oracle_c.sv" 3284..3301
+  %87 = slice %84, 6 : i3 loc "stream_oracle_c.sv" 3284..3301
+  %88 = slice %84, 9 : i3 loc "stream_oracle_c.sv" 3284..3301
+  %89 = slice %84, 12 : i1 loc "stream_oracle_c.sv" 3284..3301
+  %90 = concat %85, %86, %87, %88, %89 : i13 loc "stream_oracle_c.sv" 3284..3301
+  %91 = slice %8, 0 : i1 loc "stream_oracle_c.sv" 3328..3336
+  %92 = slice %8, 1 : i1 loc "stream_oracle_c.sv" 3328..3336
+  %93 = slice %8, 2 : i1 loc "stream_oracle_c.sv" 3328..3336
+  %94 = slice %8, 3 : i1 loc "stream_oracle_c.sv" 3328..3336
+  %95 = concat %91, %92, %93, %94 : i4 loc "stream_oracle_c.sv" 3328..3336
+  %96 = slice %95, 0 : i2 loc "stream_oracle_c.sv" 3323..3338
+  %97 = slice %95, 2 : i2 loc "stream_oracle_c.sv" 3323..3338
+  %98 = concat %96, %97 : i4 loc "stream_oracle_c.sv" 3323..3338
+  %99 = slice %4, 0 : i2 loc "stream_oracle_c.sv" 3365..3374
+  %100 = slice %4, 2 : i2 loc "stream_oracle_c.sv" 3365..3374
+  %101 = slice %4, 4 : i2 loc "stream_oracle_c.sv" 3365..3374
+  %102 = slice %4, 6 : i1 loc "stream_oracle_c.sv" 3365..3374
+  %103 = concat %99, %100, %101, %102 : i7 loc "stream_oracle_c.sv" 3365..3374
+  %104 = concat %103, %9 : i12 loc "stream_oracle_c.sv" 3360..3386
+  %105 = slice %104, 0 : i3 loc "stream_oracle_c.sv" 3360..3386
+  %106 = slice %104, 3 : i3 loc "stream_oracle_c.sv" 3360..3386
+  %107 = slice %104, 6 : i3 loc "stream_oracle_c.sv" 3360..3386
+  %108 = slice %104, 9 : i3 loc "stream_oracle_c.sv" 3360..3386
+  %109 = concat %105, %106, %107, %108 : i12 loc "stream_oracle_c.sv" 3360..3386
+  %110 = const 0x7fff : i16 loc "stream_oracle_c.sv" 4668..4675
+  %111 = const 0xefff : i16 loc "stream_oracle_c.sv" 4698..4705
+  %112 = const 0x2ff : i10 loc "stream_oracle_c.sv" 4728..4735
+  %113 = const 0x1555 : i13 loc "stream_oracle_c.sv" 4758..4765
+  %114 = const 0x1ff : i10 loc "stream_oracle_c.sv" 4788..4793
+  %115 = const 0x1ff : i10 loc "stream_oracle_c.sv" 4816..4820
+  %116 = slice %0, 15 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %117 = slice %0, 14 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %118 = slice %0, 13 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %119 = slice %0, 12 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %120 = slice %0, 11 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %121 = slice %0, 10 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %122 = slice %0, 9 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %123 = slice %0, 8 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %124 = slice %0, 7 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %125 = slice %0, 6 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %126 = slice %0, 5 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %127 = slice %0, 4 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %128 = slice %0, 3 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %129 = slice %0, 2 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %130 = slice %0, 1 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %131 = slice %0, 0 : i1 loc "stream_oracle_c.sv" 5015..5032
+  %132 = slice %0, 12 : i4 loc "stream_oracle_c.sv" 5043..5061
+  %133 = slice %0, 8 : i4 loc "stream_oracle_c.sv" 5043..5061
+  %134 = slice %0, 4 : i4 loc "stream_oracle_c.sv" 5043..5061
+  %135 = slice %0, 0 : i4 loc "stream_oracle_c.sv" 5043..5061
+  %136 = slice %2, 6 : i4 loc "stream_oracle_c.sv" 5072..5090
+  %137 = slice %2, 2 : i4 loc "stream_oracle_c.sv" 5072..5090
+  %138 = slice %2, 0 : i2 loc "stream_oracle_c.sv" 5072..5090
+  %139 = slice %1, 8 : i5 loc "stream_oracle_c.sv" 5101..5119
+  %140 = slice %1, 3 : i5 loc "stream_oracle_c.sv" 5101..5119
+  %141 = slice %1, 0 : i3 loc "stream_oracle_c.sv" 5101..5119
+  %142 = slice %2, 7 : i3 loc "stream_oracle_c.sv" 5130..5149
+  %143 = slice %2, 4 : i3 loc "stream_oracle_c.sv" 5130..5149
+  %144 = slice %2, 1 : i3 loc "stream_oracle_c.sv" 5130..5149
+  %145 = slice %2, 0 : i1 loc "stream_oracle_c.sv" 5130..5149
+  %146 = slice %2, 6 : i4 loc "stream_oracle_c.sv" 5160..5189
+  %147 = slice %2, 2 : i4 loc "stream_oracle_c.sv" 5160..5189
+  %148 = slice %2, 1 : i1 loc "stream_oracle_c.sv" 5160..5189
+  %149 = slice %2, 0 : i1 loc "stream_oracle_c.sv" 5160..5189
+  %150 = concat %131, %130, %129, %128, %127, %126, %125, %124, %123, %122, %121, %120, %119, %118, %117, %116 : i16 loc "stream_oracle_c.sv" 5212..5217
+  %151 = concat %135, %134, %133, %132 : i16 loc "stream_oracle_c.sv" 5240..5245
+  %152 = concat %138, %137, %136 : i10 loc "stream_oracle_c.sv" 5268..5273
+  %153 = concat %141, %140, %139 : i13 loc "stream_oracle_c.sv" 5296..5301
+  %154 = concat %145, %144 : i4 loc "stream_oracle_c.sv" 5323..5325
+  %155 = concat %143, %142 : i6 loc "stream_oracle_c.sv" 5327..5329
+  %156 = concat %154, %155 : i10 loc "stream_oracle_c.sv" 5322..5330
+  %157 = concat %149, %148 : i2 loc "stream_oracle_c.sv" 5351..5353
+  %158 = concat %157, %147, %146 : i10 loc "stream_oracle_c.sv" 5350..5362
+  output "ref_16_1" %10 loc "stream_oracle_c.sv" 731..739
+  output "dut_16_1" %39 loc "stream_oracle_c.sv" 741..749
+  output "ref_16_3" %11 loc "stream_oracle_c.sv" 775..783
+  output "dut_16_3" %46 loc "stream_oracle_c.sv" 785..793
+  output "ref_16_4" %12 loc "stream_oracle_c.sv" 819..827
+  output "dut_16_4" %51 loc "stream_oracle_c.sv" 829..837
+  output "ref_16_8" %13 loc "stream_oracle_c.sv" 863..871
+  output "dut_16_8" %54 loc "stream_oracle_c.sv" 873..881
+  output "ref_13_4" %14 loc "stream_oracle_c.sv" 907..915
+  output "dut_13_4" %59 loc "stream_oracle_c.sv" 917..925
+  output "ref_13_5" %15 loc "stream_oracle_c.sv" 951..959
+  output "dut_13_5" %63 loc "stream_oracle_c.sv" 961..969
+  output "ref_10_3" %16 loc "stream_oracle_c.sv" 995..1003
+  output "dut_10_3" %68 loc "stream_oracle_c.sv" 1005..1013
+  output "ref_24_8" %17 loc "stream_oracle_c.sv" 1039..1047
+  output "dut_24_8" %72 loc "stream_oracle_c.sv" 1049..1057
+  output "ref_7_2" %18 loc "stream_oracle_c.sv" 1083..1090
+  output "dut_7_2" %77 loc "stream_oracle_c.sv" 1092..1099
+  output "ref_m4" %19 loc "stream_oracle_c.sv" 1125..1131
+  output "dut_m4" %83 loc "stream_oracle_c.sv" 1133..1139
+  output "ref_m3" %20 loc "stream_oracle_c.sv" 1165..1171
+  output "dut_m3" %90 loc "stream_oracle_c.sv" 1173..1179
+  output "ref_n2" %21 loc "stream_oracle_c.sv" 1205..1211
+  output "dut_n2" %98 loc "stream_oracle_c.sv" 1213..1219
+  output "ref_n3" %22 loc "stream_oracle_c.sv" 1245..1251
+  output "dut_n3" %109 loc "stream_oracle_c.sv" 1253..1259
+  output "ref_u16_1" %110 loc "stream_oracle_c.sv" 1285..1294
+  output "dut_u16_1" %150 loc "stream_oracle_c.sv" 1296..1305
+  output "ref_u16_4" %111 loc "stream_oracle_c.sv" 1331..1340
+  output "dut_u16_4" %151 loc "stream_oracle_c.sv" 1342..1351
+  output "ref_u10_4" %112 loc "stream_oracle_c.sv" 1377..1386
+  output "dut_u10_4" %152 loc "stream_oracle_c.sv" 1388..1397
+  output "ref_u13_5" %113 loc "stream_oracle_c.sv" 1423..1432
+  output "dut_u13_5" %153 loc "stream_oracle_c.sv" 1434..1443
+  output "ref_um3" %114 loc "stream_oracle_c.sv" 1469..1476
+  output "dut_um3" %156 loc "stream_oracle_c.sv" 1478..1485
+  output "ref_un" %115 loc "stream_oracle_c.sv" 1511..1517
+  output "dut_un" %158 loc "stream_oracle_c.sv" 1519..1525
+}

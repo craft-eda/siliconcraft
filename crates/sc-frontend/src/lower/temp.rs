@@ -239,7 +239,7 @@ fn names(cx: &Cx<'_>, exprs: &[u32], stmts: &[u32]) -> Result<BTreeSet<u32>, Sto
                 }
                 _ => {}
             }
-            es.extend(expr_kids(e));
+            es.extend(expr_kids(cx, e));
             continue;
         }
         let Some(s) = ss.pop() else { break };
@@ -557,7 +557,7 @@ impl<'a, 'm> Flow<'a, 'm> {
                     stack.extend(args.iter().map(|a| (*a, None)));
                     calls.push(*sub);
                 }
-                other => stack.extend(expr_kids(other).into_iter().map(|k| (k, None))),
+                other => stack.extend(expr_kids(self.cx, other).into_iter().map(|k| (k, None))),
             }
         }
         Ok((adds, calls))

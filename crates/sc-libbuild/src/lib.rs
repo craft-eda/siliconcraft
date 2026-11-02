@@ -2,15 +2,19 @@
 
 mod bookshelf;
 mod build;
+mod bus;
 pub mod codes;
 mod ctx;
 mod electrical;
 mod family;
 mod fit;
 mod function;
+#[cfg(any(test, feature = "testing"))]
+pub mod fuzz;
 mod knobs;
 mod merge;
 mod physical;
+mod route;
 mod synthetic;
 mod units;
 

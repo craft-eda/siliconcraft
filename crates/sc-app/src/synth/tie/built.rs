@@ -15,6 +15,8 @@ use sc_db::{Db, LibSet, LoadedLib, MasterRef, PortDir};
 use sc_kernel::Ctx;
 use serde_json::json;
 
+use sc_synth::{DontUse, SynthKnobs};
+
 use super::{TieKnobs, pick_from};
 use crate::{BuildId, Registry};
 
@@ -47,8 +49,11 @@ fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
         symmetry: Symmetry::default(),
         area_um2: Some(area),
         dont_use: false,
+        special: Vec::new(),
         has_liberty: true,
         liberty_footprint: None,
+        estimated: false,
+        buses: Vec::new(),
         pins,
         obstructions: Vec::new(),
         seq: None,
@@ -80,6 +85,7 @@ fn library(mut masters: Vec<Master>) -> Library {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     Library {
+        route: sc_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 5,
@@ -114,6 +120,7 @@ fn pick_name(masters: Vec<Master>, value: bool) -> Option<String> {
     pick_from(
         (0..n).map(|i| (LibCellId::new(i), libs.master(LibCellId::new(i)))),
         value,
+        &DontUse::none(),
     )
     .map(|c| libs.master(c.cell).name.clone())
 }
@@ -152,6 +159,7 @@ fn unusable_cells_are_not_picked() {
         }),
         clear: None,
         preset: None,
+        clocked_on_also: None,
         clock_gate: None,
     });
     let mut three_state = tie("c_tri", 0.1);
@@ -191,7 +199,11 @@ fn unusable_cells_are_not_picked() {
 
 fn new_ctx() -> Ctx {
     let mut ctx = Ctx::new(Db::new());
-    for d in TieKnobs::defs() {
+    // The command declares only `synth.dont_use` of the `synth` knobs, so a step has only that.
+    let synth = SynthKnobs::defs()
+        .into_iter()
+        .filter(|d| d.name == "synth.dont_use");
+    for d in TieKnobs::defs().into_iter().chain(synth) {
         ctx.env.knobs.insert(d.name, d.default);
     }
     ctx
@@ -728,4 +740,158 @@ fn every_load_net_is_driven_by_the_pin_of_its_value() {
             assert_eq!(drivers, [if *v { "Z1" } else { "Z0" }], "{case}: {n}");
         }
     }
+}
+
+fn set_dont_use(b: &mut Built, patterns: &[&str]) {
+    let list = patterns.iter().map(|p| (*p).to_owned()).collect();
+    b.ctx
+        .env
+        .knobs
+        .insert("synth.dont_use".into(), KnobValue::List(list));
+}
+
+#[test]
+fn pick_from_skips_cells_the_knob_names() {
+    let libs = libset(vec![tie("a_small", 1.0), tie("b_big", 2.0)]);
+    let n = libs.cell_count();
+    let all = || (0..n).map(|i| (LibCellId::new(i), libs.master(LibCellId::new(i))));
+    let name = |d: &DontUse| pick_from(all(), true, d).map(|c| libs.master(c.cell).name.clone());
+    assert_eq!(name(&DontUse::none()).as_deref(), Some("a_small"));
+    let d = DontUse::new(&["a_*".to_owned()]).unwrap();
+    assert_eq!(name(&d).as_deref(), Some("b_big"));
+    let d = DontUse::new(&["?_*".to_owned()]).unwrap();
+    assert_eq!(name(&d), None);
+}
+
+#[test]
+fn tie_insert_honours_knob() {
+    let mut b = built(vec![
+        tie("tie_small", 1.0),
+        tie("tie_big", 2.0),
+        load_cell("load"),
+    ]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    b.load(top, "l1", false);
+    // Without the knob the smaller cell serves both constants.
+    let out = b.run().unwrap();
+    assert_eq!(out["cell_high"], "tie_small");
+    assert_eq!(out["cell_low"], "tie_small");
+
+    // With the knob the other cell does, and the design holds its instance.
+    let mut b = built(vec![
+        tie("tie_small", 1.0),
+        tie("tie_big", 2.0),
+        load_cell("load"),
+    ]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    b.load(top, "l1", false);
+    set_dont_use(&mut b, &["tie_s*"]);
+    let out = b.run().unwrap();
+    assert_eq!(out["cell_high"], "tie_big");
+    assert_eq!(out["cell_low"], "tie_big");
+    let snap = b.ctx.db.snapshot();
+    let d = &snap.design;
+    let used: Vec<String> = (0..d.insts.len())
+        .filter(|&i| b.ctx.db.name(*d.insts.name.get(i)).starts_with("tie_"))
+        .filter_map(|i| match *d.insts.master.get(i) {
+            MasterRef::LibCell(c) => Some(b.libs.master(c).name.clone()),
+            MasterRef::Module(_) => None,
+        })
+        .collect();
+    assert_eq!(used, ["tie_big"]);
+}
+
+#[test]
+fn knob_and_flag_together_leave_no_tie_cell() {
+    let mut flagged = tie("tie_flag", 1.0);
+    flagged.dont_use = true;
+    let mut b = built(vec![flagged, tie("tie_knob", 2.0), load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    // The flag alone leaves `tie_knob`.
+    let out = b.run().unwrap();
+    assert_eq!(out["cell_high"], "tie_knob");
+
+    let mut flagged = tie("tie_flag", 1.0);
+    flagged.dont_use = true;
+    let mut b = built(vec![flagged, tie("tie_knob", 2.0), load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    set_dont_use(&mut b, &["tie_knob"]);
+    let before = b.ctx.db.snapshot().epoch;
+    let e = b.run().unwrap_err();
+    assert_eq!(e.code().as_str(), "APP0901", "{e:?}");
+    assert_eq!(b.ctx.db.snapshot().epoch, before);
+}
+
+#[test]
+fn an_invalid_dont_use_pattern_is_syn0303_and_changes_nothing() {
+    let mut b = built(vec![tie("tie1", 1.0), load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    set_dont_use(&mut b, &["tie1", ""]);
+    let before = b.ctx.db.snapshot().epoch;
+    let e = b.run().unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN0303", "{e:?}");
+    assert!(e.message.contains("entry 1"), "{}", e.message);
+    assert_eq!(b.ctx.db.snapshot().epoch, before);
+}
+
+#[test]
+fn a_named_tie_cell_wins_over_the_liberty_flag_but_not_over_the_knob() {
+    // Excluded by a pattern of the knob and named: contradictory knobs.
+    let mut b = built(vec![tie("tie1", 2.0), tie("tie2", 3.0), load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    set_cells(&mut b, &[("tie2", "both")]);
+    set_dont_use(&mut b, &["tie2"]);
+    let before = b.ctx.db.snapshot().epoch;
+    let e = b.run().unwrap_err();
+    assert_eq!(e.code().as_str(), "APP0906", "{e:?}");
+    assert!(
+        e.message.contains("tie2") && e.message.contains("synth.dont_use"),
+        "{}",
+        e.message
+    );
+    assert_eq!(b.ctx.db.snapshot().epoch, before);
+
+    // Flagged in Liberty and named: used, with a note. The flag still keeps the cell out of
+    // the choice by function.
+    let mut flagged = tie("tie2", 3.0);
+    flagged.dont_use = true;
+    let mut b = built(vec![tie("tie1", 2.0), flagged, load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    let out = b.run().unwrap();
+    assert_eq!(out["cell_high"], "tie1");
+    assert_eq!(b.ctx.env.events.take_sorted().0.len(), 0);
+
+    let mut flagged = tie("tie2", 3.0);
+    flagged.dont_use = true;
+    let mut b = built(vec![tie("tie1", 2.0), flagged, load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    set_cells(&mut b, &[("tie2", "both")]);
+    let out = b.run().unwrap();
+    assert_eq!(out["cell_high"], "tie2");
+    let (events, _) = b.ctx.env.events.take_sorted();
+    let notes: Vec<_> = events.into_iter().map(|(_, _, d)| d).collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].code().as_str(), "APP0905");
+    assert_eq!(notes[0].severity(), sc_api::diag::Severity::Note);
+    assert!(
+        notes[0].message.contains("tie2") && notes[0].message.contains("Liberty"),
+        "{}",
+        notes[0].message
+    );
+
+    // A usable named cell is taken even when a smaller one exists, with no note.
+    let mut b = built(vec![tie("tie1", 2.0), tie("tie2", 3.0), load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    set_cells(&mut b, &[("tie2", "both")]);
+    assert_eq!(b.run().unwrap()["cell_high"], "tie2");
+    assert_eq!(b.ctx.env.events.take_sorted().0.len(), 0);
 }

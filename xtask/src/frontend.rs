@@ -9,14 +9,17 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use sc_frontend::exchange::bundle::{BundleInput, CompilationUnit, SLANG_LIMITS, bundle};
+pub(crate) mod ast;
+use sc_frontend::exchange::bundle::{
+    BundleInput, CompilationUnit, SLANG_LIMITS, SlangOptions, bundle,
+};
 
 /// The local text of IEEE 1800-2023 (pdftotext), relative to the workspace root.
 const DEFAULT_TEXT: &str = ".scratch/refs/ieee1800/ieee1800-2023.txt";
 /// The worker sources, relative to the workspace root.
 const WORKER_DIR: &str = "workers/slang";
 /// The RTL cases of the fixtures.
-const RTL_DIR: &str = "crates/sc-frontend/tests/rtl";
+pub(crate) const RTL_DIR: &str = "crates/sc-frontend/tests/rtl";
 /// The exchanges that the pinned worker wrote for the cases.
 const EXCHANGE_DIR: &str = "crates/sc-frontend/tests/exchange";
 /// The Word IR text that lowering the recorded exchanges gives.
@@ -47,7 +50,11 @@ pub enum Action {
     /// bytes; require `--list-kinds` and `--version` to match their files. Needs
     /// `nix develop .#synth`.
     Check,
-    /// Run the corpus of `bench/frontend` (Ibex, the EPFL suite and the sv-tests subset)
+    /// Run only the settings probes of the `--ast-json` mode and of the note of
+    /// `translate_off` (they are also part of `check`): a worker that ignores a setting of the
+    /// bundle fails. Needs `nix develop .#synth`.
+    AstProbes,
+    /// Run the corpus of `bench/frontend` (Ibex with both clock gates, the pinned `cdc-fifo-gray`, the EPFL suite and the sv-tests subset)
     /// through `rtl.read` and `synth.elaborate` with the pinned worker and print the report.
     /// Needs `nix develop .#synth`.
     Corpus {
@@ -86,6 +93,17 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         Action::Kinds => kinds(root),
         Action::Record { case } => record(root, case.as_deref()),
         Action::Check => check(root),
+        Action::AstProbes => {
+            let failures = ast::probes(&Worker::from_env()?)?;
+            if failures.is_empty() {
+                println!("ast-probes: every setting of the bundle changes what the worker does");
+                return Ok(());
+            }
+            for f in &failures {
+                eprintln!("ast-probes: {f}");
+            }
+            bail!("{} probes failed", failures.len())
+        }
         Action::Corpus {
             design,
             bless,
@@ -183,6 +201,11 @@ impl Worker {
         })
     }
 
+    /// The path of the worker binary.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Runs the worker with `args` in `dir`, with the cleared environment of a worker job.
     fn run(&self, dir: &Path, args: &[&str]) -> Result<std::process::Output> {
         Command::new(&self.path)
@@ -197,15 +220,33 @@ impl Worker {
 
     /// The exchange bytes for the request `bundle`.
     pub(crate) fn elaborate(&self, bundle: &[u8]) -> Result<Vec<u8>> {
+        self.write(bundle, "--out", "exchange.json")
+    }
+
+    /// What the worker does in its `--ast-json` mode on the request `bundle`: the file, the exit
+    /// code (0, or 3 with errors) and standard error.
+    pub(crate) fn ast_json(&self, bundle: &[u8]) -> Result<ast::AstRun> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("bundle.json"), bundle)?;
+        let out = self.run(
+            dir.path(),
+            &["--request", "bundle.json", "--ast-json", "ast.json"],
+        )?;
+        Ok(ast::AstRun {
+            json: std::fs::read(dir.path().join("ast.json")).unwrap_or_default(),
+            exit: out.status.code().unwrap_or(-1),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+
+    /// Runs the worker with the output flag `flag` and returns the file `file` it wrote.
+    fn write(&self, bundle: &[u8], flag: &str, file: &str) -> Result<Vec<u8>> {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("bundle.json"), bundle)?;
         // A file that an include of `Cargo.toml` would find if the worker could read the
         // directory it runs in. The case `include_cwd_cargo` fails when the worker reads it.
         std::fs::write(dir.path().join("Cargo.toml"), "canary = true\n")?;
-        let out = self.run(
-            dir.path(),
-            &["--request", "bundle.json", "--out", "exchange.json"],
-        )?;
+        let out = self.run(dir.path(), &["--request", "bundle.json", flag, file])?;
         if !out.status.success() {
             bail!(
                 "the worker exited with {}: {}",
@@ -213,7 +254,7 @@ impl Worker {
                 String::from_utf8_lossy(&out.stderr).trim()
             );
         }
-        Ok(std::fs::read(dir.path().join("exchange.json"))?)
+        Ok(std::fs::read(dir.path().join(file))?)
     }
 }
 
@@ -221,14 +262,15 @@ impl Worker {
 // Cases
 
 /// One RTL case: its source files and header files as (logical path, text).
-struct Case {
-    name: String,
-    sources: Vec<(String, String)>,
-    headers: Vec<(String, String)>,
+pub(crate) struct Case {
+    pub(crate) name: String,
+    pub(crate) sources: Vec<(String, String)>,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) options: SlangOptions,
 }
 
 /// True when `name` has the extension `ext` (without the dot).
-fn has_ext(name: &str, ext: &str) -> bool {
+pub(crate) fn has_ext(name: &str, ext: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e == ext)
 }
 
@@ -249,9 +291,13 @@ fn sorted_files(dir: &Path, keep: impl Fn(&str) -> bool) -> Result<Vec<String>> 
 /// The cases of `tests/rtl`. A case `x` is the file `x.sv` (no dot in the stem). Its sidecar
 /// sources are `x.<name>.sv` and its headers are `inc/x.<name>.svh`, which `include` finds in
 /// the directory `inc`.
-fn load_cases(root: &Path, only: Option<&str>) -> Result<Vec<Case>> {
-    let rtl = root.join(RTL_DIR);
-    let all = sorted_files(&rtl, |n| has_ext(n, "sv"))?;
+pub(crate) fn load_cases(root: &Path, only: Option<&str>) -> Result<Vec<Case>> {
+    load_cases_in(&root.join(RTL_DIR), only)
+}
+
+/// The cases of the directory `rtl`, as [`load_cases`].
+pub(crate) fn load_cases_in(rtl: &Path, only: Option<&str>) -> Result<Vec<Case>> {
+    let all = sorted_files(rtl, |n| has_ext(n, "sv"))?;
     let mut cases = Vec::new();
     for file in &all {
         let stem = file.trim_end_matches(".sv");
@@ -278,22 +324,32 @@ fn load_cases(root: &Path, only: Option<&str>) -> Result<Vec<Case>> {
         } else {
             Vec::new()
         };
+        // The slang options of a case are the optional sidecar `<case>.options.json`; a case
+        // without one is read with every option off.
+        let options_file = rtl.join(format!("{stem}.options.json"));
+        let options = if options_file.is_file() {
+            serde_json::from_str(&std::fs::read_to_string(&options_file)?)
+                .with_context(|| format!("reading {}", options_file.display()))?
+        } else {
+            SlangOptions::default()
+        };
         cases.push(Case {
             name: stem.to_owned(),
             sources,
             headers,
+            options,
         });
     }
     if let Some(o) = only
         && cases.is_empty()
     {
-        bail!("no case `{o}` in {RTL_DIR}");
+        bail!("no case `{o}` in {}", rtl.display());
     }
     Ok(cases)
 }
 
 /// The request for `case`: one compilation unit per file, the case as top.
-fn case_bundle(case: &Case, reverse: bool) -> Vec<u8> {
+pub(crate) fn case_bundle(case: &Case, reverse: bool) -> Vec<u8> {
     let mut sources: Vec<(&str, &str)> = case
         .sources
         .iter()
@@ -318,6 +374,7 @@ fn case_bundle(case: &Case, reverse: bool) -> Vec<u8> {
         top: std::slice::from_ref(&case.name),
         params: &[],
         limits: &SLANG_LIMITS,
+        options: &case.options,
     })
 }
 
@@ -422,6 +479,7 @@ fn check(root: &Path) -> Result<()> {
         let fixture = root.join(EXCHANGE_DIR).join(format!("{}.json", case.name));
         match std::fs::read(&fixture) {
             Ok(want) => {
+                failures.extend(ast::check_case(&worker, &case, &want)?);
                 if let Some(at) = first_difference(&first, &want) {
                     std::fs::write(tmp.path().join(format!("{}.json", case.name)), &first)?;
                     failures.push(format!(
@@ -444,6 +502,10 @@ fn check(root: &Path) -> Result<()> {
             }
         }
     }
+    failures.extend(ast::link_members_check()?);
+    failures.extend(ast::probes(&worker)?);
+    let (controlled, differences) = ast::driver_control(&worker, &load_cases(root, None)?)?;
+    failures.extend(differences);
     let wdir = root.join(WORKER_DIR);
     let listed = worker.run(tmp.path(), &["--list-kinds"])?;
     let want = std::fs::read(wdir.join("kinds-list.txt"))?;
@@ -464,7 +526,7 @@ fn check(root: &Path) -> Result<()> {
     }
     if failures.is_empty() {
         println!(
-            "check: {count} cases are stable, equal to the fixtures and independent of source order ({reversed_cases} with several files, run reversed); kinds and version match"
+            "check: {count} cases are stable, equal to the fixtures and independent of source order ({reversed_cases} with several files, run reversed); --ast-json is stable and agrees with the slang driver on {controlled} cases; kinds and version match"
         );
         return Ok(());
     }
@@ -647,7 +709,7 @@ mod tests {
 
     #[test]
     fn kinds_inc_is_current() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = crate::xtask_dir().join("..");
         let tsv = std::fs::read_to_string(root.join(WORKER_DIR).join("kinds.tsv")).unwrap();
         let inc = std::fs::read_to_string(root.join(WORKER_DIR).join("src/kinds.inc")).unwrap();
         assert_eq!(

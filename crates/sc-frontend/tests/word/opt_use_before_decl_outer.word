@@ -1,0 +1,5 @@
+sc.word 1
+module "opt_use_before_decl_outer" {
+  %0 = const 0x0 : i1 loc "opt_use_before_decl_outer.sv" 374..375
+  output "y" %0 loc "opt_use_before_decl_outer.sv" 356..357
+}

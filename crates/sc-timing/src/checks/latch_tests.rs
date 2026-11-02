@@ -684,7 +684,12 @@ fn a_latch_loop_without_fixed_point_is_clipped() {
 fn all_bits(t: &mut Timer) -> (Vec<u64>, u32, String) {
     t.update(&Job::new(None)).unwrap();
     let v = t.values().unwrap();
-    let mut bits: Vec<u64> = v.tag_off.iter().map(|&x| u64::from(x)).collect();
+    let mut bits: Vec<u64> = v
+        .tag_lo
+        .iter()
+        .chain(&v.tag_hi)
+        .map(|&x| u64::from(x))
+        .collect();
     bits.extend(v.tag_slots.iter().map(|x| u64::from(x.0)));
     for a in [&v.arrival, &v.required, &v.slew] {
         bits.extend(a.iter().map(|x| x.to_bits()));

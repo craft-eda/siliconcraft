@@ -1,0 +1,27 @@
+// The sources of `translate_off_regions` read with `translate_off = false`: the regions are
+// read, so the constructs in them are records. The directives are comments. Six regions.
+module opt_translate_off_off (
+    input  logic a,
+    output logic y
+);
+  // pragma translate_off
+  integer f;
+  always @(posedge a) f = $fopen("trace.log", "w");
+  // pragma translate_on
+  // synopsys translate_off
+  string s;
+  // synopsys translate_on
+  /* synthesis translate_off */
+  real r;
+  /* synthesis translate_on */
+  // pragma synthesis_off
+  logic dead;
+  // pragma synthesis_on
+  // synopsys synthesis_off
+  logic dead2;
+  // synopsys synthesis_on
+  // xilinx translate_off
+  logic dead3;
+  // xilinx translate_on
+  assign y = a;
+endmodule

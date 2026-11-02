@@ -1,0 +1,1143 @@
+//! Clocked procedural blocks and the clock gate latch.
+//!
+//! The rules follow IEEE 1800-2023 \[@ieee1800-2023\]; the asynchronous reset rule is our own
+//! reading of the flip-flop idiom that synthesis accepts (1364.1-2002 5.2.2 gives the idiom, the
+//! rule below is the exact test the mapping applies).
+//!
+//! - An `always_ff` block, or an `always` block whose event control is an edge list (9.4.2, 9.2.2.4),
+//!   is a set of flip-flops on one clock edge. Its statements are lowered with
+//!   [`crate::map::proc_comb::lower_stmts_held`]: nonblocking assignments take their effect at the
+//!   end of the step and every read sees the values before the block (10.4.2); blocking
+//!   assignments run in order (10.4.1). A block may use both kinds: a variable written by a blocking assignment (a temporary) is read at its current value, every other read sees the value before the block. A bit that no path
+//!   assigns holds its value (10.4.2), so the next value of a register is the value the lowering
+//!   leaves in it, starting from its own output.
+//! - Event list shapes. One edge (`posedge` or `negedge`) is a clock without reset: the whole
+//!   body is the logic in front of the register, a synchronous reset included. Two edges are a
+//!   clock and an asynchronous reset, with the reset rule below. Any other list (no edge, both
+//!   edges, an `iff` guard, more than two events) is `EQV0121`; a two-edge block whose body is
+//!   not that `if` is `EQV0154`.
+//! - Asynchronous reset rule. The body is one `if (<reset active>) A else B`, possibly inside
+//!   `begin end`. The condition is the reset signal of the event list, or its `!` or `~`, or its
+//!   comparison with a constant; it must be active at the level the edge names (`negedge` is
+//!   active low) or the block is `EQV0154`. `A` is lowered with constant folding. A register bit
+//!   that `A` assigns a constant on every path gets that constant as its asynchronous reset
+//!   value; two arms that assign equal constants are one constant, and the path of a `unique` or
+//!   `priority` construct that matches no item is a don't-care. A bit `A` assigns on some paths
+//!   only, or with a value that is not a constant, is `EQV0126`. A bit `A` does not assign has no
+//!   reset and holds while the reset is active: its register enable is the inactive reset.
+//!   `B` gives the next value.
+//! - A synchronous reset is the same `if` without the reset in the event list; nothing is
+//!   special about it, it is logic in front of the register.
+//! - The model state: a register is created for each run of consecutive written bits of a
+//!   variable that share the reset class (reset to a constant, or held during reset). The output
+//!   of a register is never marked defined: a register without a reset starts at a free value
+//!   (rule "free start" of the semantics page), and so does a register with a reset until the
+//!   first reset acts. A two-state variable starts at 0 (6.8, Table 6-7), recorded as the
+//!   initial value of its register.
+//! - Latches. `always_latch`, and `always @*` of the same shape, are accepted only in the
+//!   standard clock gate form: `if (!c) q = d;` (blocking or nonblocking) where the assignment
+//!   covers every bit it writes, the latch being transparent while `c` is low. The model latch is
+//!   transparent while its enable is low; whether `c` is the clock of the run is decided by the
+//!   model (it refuses a latch that is not a clock gate in one-clock mode). Every other latch is
+//!   `EQV0155`.
+//!
+//! Costs: for a block with `n` statements writing registers of `w` bits in all, lowering costs
+//! what [`crate::map::proc_comb`] states, the reset constant fold visits each node of the reset
+//! branch once and each of its signal bits once (`O(nodes * width)` with an explicit stack, no
+//! recursion), and the registers cost `O(w)` (one slice per run). Nothing is quadratic.
+
+use std::collections::{BTreeMap, HashMap};
+
+use sc_api::coverage::Construct;
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+use sc_equiv_model::blast::{self, Encoding};
+use sc_equiv_model::ir::{
+    Bit4, Bits4, DeclName, Edge, Latch, Level, Module, Node as ModelNode, Op, Reg, RegName, Sig,
+    SigId,
+};
+use sc_equiv_model::rules::Rules;
+
+use crate::ast::{Ast, Node, NodeId, Value};
+use crate::codes::{EQV0101, EQV0104, EQV0121, EQV0126, EQV0139, EQV0154, EQV0155};
+use crate::map::expr::ExprCtx;
+use crate::map::hier::BodyMap;
+use crate::map::proc_comb::{Assign, Lowered, lower_stmts, lower_stmts_held};
+
+/// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
+pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
+    Supported("TimingControlKind", "an edge event: the clock, or the asynchronous reset, 9.4.2"; "SignalEvent");
+    Supported("TimingControlKind", "an event list of edges joined by `or` or a comma, 9.4.2"; "EventList");
+    Supported("EdgeKind", "the rising edge of the clock, or the active-high reset"; "PosEdge");
+    Supported("EdgeKind", "the falling edge of the clock, or the active-low reset"; "NegEdge");
+};
+
+type R<T> = Result<T, Vec<Diagnostic>>;
+
+fn one(d: Diagnostic) -> Vec<Diagnostic> {
+    vec![d]
+}
+
+fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0104,
+        format!(
+            "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
+            n.context, n.kind
+        ),
+    ))
+}
+
+fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0101,
+        format!(
+            "slang construct `{}::{}` is not supported by the equivalence RTL mapping: {why}",
+            n.context, n.kind
+        ),
+    ))
+}
+
+fn event_shape(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0121,
+        format!(
+            "the event control of the block at line {} is not a supported form: {why}",
+            n.span.map_or(0, |s| s.line)
+        ),
+    ))
+}
+
+fn reset_shape(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0154,
+        format!(
+            "the asynchronous reset block at line {} is not in the supported form: {why}",
+            n.span.map_or(0, |s| s.line)
+        ),
+    ))
+}
+
+fn child<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<&'a Node> {
+    ast.child(n, key)
+        .map_err(one)?
+        .ok_or_else(|| malformed(n, key))
+}
+
+fn text<'n>(n: &'n Node, key: &str) -> R<&'n str> {
+    match n.get(key) {
+        Some(Value::Str(s)) => Ok(s),
+        _ => Err(malformed(n, key)),
+    }
+}
+
+fn as_u32(x: usize) -> u32 {
+    u32::try_from(x).unwrap_or(u32::MAX)
+}
+
+// ---- statement shapes -----------------------------------------------------------------------
+
+/// The statements of `n` without the `begin end` wrappers and without the empty statements and
+/// declarations: a `List` is flattened one level at a time, a `Block` is its body.
+fn flatten<'a>(ast: &'a Ast, n: &'a Node, out: &mut Vec<&'a Node>) -> R<()> {
+    match n.kind.as_str() {
+        "Empty" => Ok(()),
+        "VariableDeclaration" => {
+            if let Some(Value::Link(l)) = n.get("symbol") {
+                let var = ast.node(ast.target(l).map_err(one)?).map_err(one)?;
+                if var
+                    .get("initializer")
+                    .is_some_and(|v| !matches!(v, Value::Null))
+                {
+                    return Err(unsupported(
+                        n,
+                        "a block-local variable with an initial value (the initial value rules map it)",
+                    ));
+                }
+            }
+            Ok(())
+        }
+        "Block" => match ast.child(n, "body").map_err(one)? {
+            Some(b) => flatten(ast, b, out),
+            None => Ok(()),
+        },
+        "List" => {
+            let Some(Value::List(items)) = n.get("list") else {
+                return Err(malformed(n, "list"));
+            };
+            for it in items {
+                let Value::Node(id) = it else {
+                    return Err(malformed(n, "list"));
+                };
+                flatten(ast, ast.node(*id).map_err(one)?, out)?;
+            }
+            Ok(())
+        }
+        _ => {
+            out.push(n);
+            Ok(())
+        }
+    }
+}
+
+/// The only statement of `n` (see [`flatten`]), if there is exactly one.
+fn sole<'a>(ast: &'a Ast, n: &'a Node) -> R<Option<&'a Node>> {
+    let mut v = Vec::new();
+    flatten(ast, n, &mut v)?;
+    Ok(if let [s] = v.as_slice() {
+        Some(s)
+    } else {
+        None
+    })
+}
+
+/// The `if` condition of `n`, a `Conditional` with one plain condition.
+fn if_condition<'a>(ast: &'a Ast, n: &Node) -> R<&'a Node> {
+    match n.get("conditions") {
+        Some(Value::List(items)) if items.len() == 1 => match items.first() {
+            Some(Value::Obj(members)) => {
+                if members.iter().any(|(k, _)| k == "pattern") {
+                    return Err(unsupported(n, "a condition with a pattern"));
+                }
+                match members.iter().find(|(k, _)| k == "expr") {
+                    Some((_, Value::Node(id))) => ast.node(*id).map_err(one),
+                    _ => Err(malformed(n, "conditions")),
+                }
+            }
+            _ => Err(malformed(n, "conditions")),
+        },
+        Some(Value::List(_)) => Err(unsupported(n, "a condition with `&&&`")),
+        _ => Err(malformed(n, "conditions")),
+    }
+}
+
+/// The node under the conversions around `n`.
+fn peel<'a>(ast: &'a Ast, mut n: &'a Node) -> R<&'a Node> {
+    while n.kind == "Conversion" {
+        n = child(ast, n, "operand")?;
+    }
+    Ok(n)
+}
+
+/// A signal and the level at which a condition is true: `x` is high, `!x` and `~x` are low,
+/// `x == 0` is low, `x == 1` is high (and `!=` the other way).
+struct Active {
+    symbol: NodeId,
+    level: Level,
+}
+
+fn named(ast: &Ast, n: &Node) -> R<Option<NodeId>> {
+    let n = peel(ast, n)?;
+    if n.kind != "NamedValue" {
+        return Ok(None);
+    }
+    match n.get("symbol") {
+        Some(Value::Link(l)) => Ok(Some(ast.target(l).map_err(one)?)),
+        _ => Err(malformed(n, "symbol")),
+    }
+}
+
+fn active_of(ctx: &mut ExprCtx<'_>, cond: &Node) -> R<Option<Active>> {
+    let ast = ctx.ast;
+    let cond = peel(ast, cond)?;
+    match cond.kind.as_str() {
+        "NamedValue" => Ok(named(ast, cond)?.map(|symbol| Active {
+            symbol,
+            level: Level::High,
+        })),
+        "UnaryOp" if matches!(text(cond, "op")?, "LogicalNot" | "BitwiseNot") => {
+            Ok(
+                named(ast, child(ast, cond, "operand")?)?.map(|symbol| Active {
+                    symbol,
+                    level: Level::Low,
+                }),
+            )
+        }
+        "BinaryOp"
+            if matches!(
+                text(cond, "op")?,
+                "Equality" | "CaseEquality" | "Inequality" | "CaseInequality"
+            ) =>
+        {
+            let invert = matches!(text(cond, "op")?, "Inequality" | "CaseInequality");
+            let (l, r) = (child(ast, cond, "left")?, child(ast, cond, "right")?);
+            let (sym, konst) = match (named(ast, l)?, named(ast, r)?) {
+                (Some(s), None) => (s, r),
+                (None, Some(s)) => (s, l),
+                _ => return Ok(None),
+            };
+            let Some(bits) = ctx.const_of(konst)? else {
+                return Ok(None);
+            };
+            let high = match bits.bits() {
+                [Bit4::One] => true,
+                [Bit4::Zero] => false,
+                _ => return Ok(None),
+            };
+            let high = high != invert;
+            Ok(Some(Active {
+                symbol: sym,
+                level: if high { Level::High } else { Level::Low },
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+// ---- the event control ----------------------------------------------------------------------
+
+struct Event<'a> {
+    expr: &'a Node,
+    edge: Edge,
+}
+
+fn events<'a>(ast: &'a Ast, block: &Node, timing: &'a Node) -> R<Vec<Event<'a>>> {
+    let mut nodes: Vec<&Node> = Vec::new();
+    match timing.kind.as_str() {
+        "SignalEvent" => nodes.push(timing),
+        "EventList" => {
+            let Some(Value::List(items)) = timing.get("events") else {
+                return Err(malformed(timing, "events"));
+            };
+            for it in items {
+                let Value::Node(id) = it else {
+                    return Err(malformed(timing, "events"));
+                };
+                nodes.push(ast.node(*id).map_err(one)?);
+            }
+        }
+        _ => {
+            return Err(event_shape(
+                block,
+                "the block waits for something other than clock and reset edges",
+            ));
+        }
+    }
+    let mut out = Vec::new();
+    for e in nodes {
+        if e.kind != "SignalEvent" {
+            return Err(event_shape(block, "an event that is not a signal edge"));
+        }
+        if !matches!(e.get("iffCondition"), None | Some(Value::Null)) {
+            return Err(event_shape(block, "an edge with an `iff` guard"));
+        }
+        let edge = match text(e, "edge")? {
+            "PosEdge" => Edge::Pos,
+            "NegEdge" => Edge::Neg,
+            _ => {
+                return Err(event_shape(
+                    block,
+                    "an event without an edge or on both edges",
+                ));
+            }
+        };
+        out.push(Event {
+            expr: child(ast, e, "expr")?,
+            edge,
+        });
+    }
+    Ok(out)
+}
+
+/// The assignment mode of the statements under `root`: all blocking, all nonblocking (also when
+/// there is no assignment), or both.
+fn assign_mode(ast: &Ast, root: &Node) -> Assign {
+    let (mut blocking, mut nonblocking) = (false, false);
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        // A loop has a blocking loop variable, and `++` and `--` are blocking assignments (11.4.2).
+        if n.kind == "ForLoop"
+            || (n.kind == "UnaryOp"
+                && matches!(
+                    n.get("op"),
+                    Some(Value::Str(o)) if o.contains("crement")
+                ))
+        {
+            blocking = true;
+        }
+        if n.kind == "Assignment" {
+            if matches!(n.get("isNonBlocking"), Some(Value::Bool(true))) {
+                nonblocking = true;
+            } else {
+                blocking = true;
+            }
+            continue;
+        }
+        let mut values: Vec<&Value> = n
+            .fields
+            .iter()
+            .filter(|(k, _)| k != "type")
+            .map(|(_, v)| v)
+            .collect();
+        while let Some(v) = values.pop() {
+            match v {
+                Value::Node(id) => {
+                    if let Ok(c) = ast.node(*id) {
+                        stack.push(c);
+                    }
+                }
+                Value::List(items) => values.extend(items.iter()),
+                Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+                _ => {}
+            }
+        }
+    }
+    match (blocking, nonblocking) {
+        (true, true) => Assign::Mixed,
+        (true, false) => Assign::Blocking,
+        _ => Assign::NonBlocking,
+    }
+}
+
+// ---- registers ------------------------------------------------------------------------------
+
+/// What a bit of a register does while the reset is active.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Class {
+    /// Not written by the block.
+    None,
+    /// Loaded with the constant by the asynchronous reset.
+    Reset(Bit4),
+    /// Written by the clocked branch only: holds while the reset is active.
+    Hold,
+    /// Written, no asynchronous reset in the block.
+    Plain,
+}
+
+fn same_class(a: Class, b: Class) -> bool {
+    matches!(
+        (a, b),
+        (Class::Reset(_), Class::Reset(_))
+            | (Class::Hold, Class::Hold)
+            | (Class::Plain, Class::Plain)
+    )
+}
+
+/// The asynchronous reset of a block: its signal, level, and the reset branch.
+struct Reset<'a> {
+    sig: SigId,
+    level: Level,
+    branch: Option<&'a Node>,
+}
+
+/// Maps an `always_ff` or an `always @(edges)` block into `bm`.
+///
+/// # Errors
+///
+/// `EQV0121` for an event list that is not a clock edge or a clock edge and one reset edge,
+/// `EQV0154` for a reset `if` that is missing or does not match its edge; `EQV0126` for a reset branch that assigns a bit on
+/// some paths only or a value that is not a constant; `EQV0101` for a statement the lowering
+/// does not read `EQV0112` for a bit with another driver,
+/// and the errors of [`crate::map::proc_comb::lower_stmts`].
+pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnostic>> {
+    let ast = bm.ctx.ast;
+    let body = child(ast, block, "body")?;
+    if body.kind != "Timed" {
+        return Err(event_shape(block, "the block has no event control"));
+    }
+    let timing = child(ast, body, "timing")?;
+    let stmt = child(ast, body, "stmt")?;
+    let evs = events(ast, block, timing)?;
+    let mode = assign_mode(ast, stmt);
+    match evs.as_slice() {
+        [clock] => {
+            let clk = clock_signal(&mut bm.ctx, block, clock.expr)?;
+            let lowered = lower_stmts_held(&mut bm.ctx, &[stmt], mode)?;
+            let plans: Vec<Plan> = lowered
+                .syms
+                .iter()
+                .map(|(sym, st)| Plan {
+                    sym: *sym,
+                    cur: st.cur,
+                    classes: st
+                        .written
+                        .iter()
+                        .map(|w| if *w { Class::Plain } else { Class::None })
+                        .collect(),
+                })
+                .collect();
+            build(bm, &plans, None, clk, clock.edge)
+        }
+        [a, b] => {
+            let (reset_ev, clock_ev) = async_pair(&mut bm.ctx, block, stmt, a, b)?;
+            let cond_stmt = sole(ast, stmt)?
+                .filter(|s| s.kind == "Conditional")
+                .ok_or_else(|| reset_shape(block, "the body is not one `if` on the reset"))?;
+            let clk = clock_signal(&mut bm.ctx, block, clock_ev.expr)?;
+            let rst = clock_signal(&mut bm.ctx, block, reset_ev.expr)?;
+            let level = if reset_ev.edge == Edge::Pos {
+                Level::High
+            } else {
+                Level::Low
+            };
+            let reset = Reset {
+                sig: rst,
+                level,
+                branch: Some(child(ast, cond_stmt, "ifTrue")?),
+            };
+            let else_branch = ast.child(cond_stmt, "ifFalse").map_err(one)?;
+            async_block(bm, &reset, else_branch, mode, clk, clock_ev.edge)
+        }
+        _ => Err(event_shape(
+            block,
+            "the list has more than a clock edge and one reset edge",
+        )),
+    }
+}
+
+/// The 1-bit signal of the clock or reset event expression `e`.
+fn clock_signal(ctx: &mut ExprCtx<'_>, block: &Node, e: &Node) -> R<SigId> {
+    let s = crate::map::expr::map_expr(ctx, e)?;
+    if ctx.width(s) != 1 {
+        return Err(event_shape(
+            block,
+            "a clock or reset edge on a signal wider than one bit",
+        ));
+    }
+    Ok(s)
+}
+
+/// Splits the two events into the reset and the clock by the `if` of the body.
+fn async_pair<'a, 'e>(
+    ctx: &mut ExprCtx<'_>,
+    block: &Node,
+    stmt: &Node,
+    a: &'e Event<'a>,
+    b: &'e Event<'a>,
+) -> R<(&'e Event<'a>, &'e Event<'a>)> {
+    let ast = ctx.ast;
+    let cond_stmt = sole(ast, stmt)?
+        .filter(|s| s.kind == "Conditional")
+        .ok_or_else(|| reset_shape(block, "the body is not one `if` on the reset"))?;
+    let cond = if_condition(ast, cond_stmt)?;
+    let Some(active) = active_of(ctx, cond)? else {
+        return Err(reset_shape(
+            block,
+            "the `if` does not test a signal of the event list",
+        ));
+    };
+    let sym_of = |e: &Event<'_>| named(ast, e.expr);
+    let (sa, sb) = (sym_of(a)?, sym_of(b)?);
+    if sa == sb {
+        return Err(reset_shape(block, "both edges are on the same signal"));
+    }
+    let (reset_ev, clock_ev) = if sa == Some(active.symbol) {
+        (a, b)
+    } else if sb == Some(active.symbol) {
+        (b, a)
+    } else {
+        return Err(reset_shape(
+            block,
+            "the `if` does not test a signal of the event list",
+        ));
+    };
+    let want = if active.level == Level::High {
+        Edge::Pos
+    } else {
+        Edge::Neg
+    };
+    if reset_ev.edge != want {
+        return Err(reset_shape(
+            block,
+            "the reset edge and the level the `if` tests do not agree",
+        ));
+    }
+    Ok((reset_ev, clock_ev))
+}
+
+fn async_block(
+    bm: &mut BodyMap<'_>,
+    reset: &Reset<'_>,
+    else_branch: Option<&Node>,
+    mode: Assign,
+    clk: SigId,
+    edge: Edge,
+) -> R<()> {
+    let ast = bm.ctx.ast;
+    // The reset branch: constants per bit.
+    let first_node = bm.ctx.module.nodes.len();
+    let branch: Vec<&Node> = reset.branch.into_iter().collect();
+    let a = lower_stmts(&mut bm.ctx, &branch, mode)?;
+    let mut folder = Folder::new(&bm.ctx, first_node, &a);
+    let mut resets: BTreeMap<NodeId, Vec<Option<Bit4>>> = BTreeMap::new();
+    for (sym, st) in &a.syms {
+        let name = ast.node(*sym).map_err(one)?.name.clone();
+        let cur = folder.fold(&bm.ctx, st.cur);
+        let mut per = vec![None; st.written.len()];
+        #[allow(
+            clippy::needless_range_loop,
+            reason = "b indexes three masks and names the bit"
+        )]
+        for b in 0..st.written.len() {
+            if !st.written[b] {
+                continue;
+            }
+            if !st.assigned[b] {
+                return Err(one(Diagnostic::new(
+                    EQV0126,
+                    format!(
+                        "the reset branch assigns bit {b} of `{name}` on some paths only, so it \
+                         has no constant reset value"
+                    ),
+                )));
+            }
+            per[b] = match cur.get(b) {
+                Some(Fold::Const(v)) => Some(*v),
+                Some(Fold::Dc) => Some(Bit4::X),
+                _ => {
+                    return Err(one(Diagnostic::new(
+                        EQV0126,
+                        format!(
+                            "the reset branch assigns bit {b} of `{name}` a value that is not a \
+                             constant"
+                        ),
+                    )));
+                }
+            };
+        }
+        resets.insert(*sym, per);
+    }
+    // The clocked branch: the next value, an unassigned bit holds.
+    let tail: Vec<&Node> = else_branch.into_iter().collect();
+    let held = lower_stmts_held(&mut bm.ctx, &tail, mode)?;
+    let mut syms: Vec<NodeId> = resets.keys().copied().collect();
+    syms.extend(
+        held.syms
+            .keys()
+            .copied()
+            .filter(|k| !resets.contains_key(k)),
+    );
+    syms.sort();
+    let mut plans = Vec::new();
+    for sym in syms {
+        let bst = held.syms.get(&sym);
+        let cur = match bst {
+            Some(st) => st.cur,
+            // Only the reset branch writes it: the register holds in the clocked branch.
+            None => bm.ctx.symbols.get(&sym).copied().ok_or_else(|| {
+                one(Diagnostic::new(
+                    EQV0139,
+                    "a register written by the reset branch has no signal in this body",
+                ))
+            })?,
+        };
+        let width = bst.map_or_else(|| resets[&sym].len(), |st| st.written.len());
+        let classes = (0..width)
+            .map(|i| {
+                let rv = resets.get(&sym).and_then(|r| r.get(i)).copied().flatten();
+                let written = bst.is_some_and(|st| st.written[i]);
+                match rv {
+                    Some(v) => Class::Reset(v),
+                    None if written => Class::Hold,
+                    None => Class::None,
+                }
+            })
+            .collect();
+        plans.push(Plan { sym, cur, classes });
+    }
+    build(bm, &plans, Some(reset), clk, edge)
+}
+
+/// The name of bits `lo..hi` of a variable named `full`: one item per bit, the most significant
+/// first, each the declared name of that bit. Empty when a bit has no name. `O(hi - lo)`.
+fn part_name(full: &RegName, lo: usize, hi: usize) -> RegName {
+    let items: Option<Vec<DeclName>> = (lo..hi)
+        .rev()
+        .map(|i| {
+            full.try_bit(i as u64)
+                .and_then(|s| DeclName::parse(&s).ok())
+        })
+        .collect();
+    RegName(items.unwrap_or_default())
+}
+
+/// The registers of one variable: the next value and the class of each bit.
+struct Plan {
+    sym: NodeId,
+    cur: SigId,
+    classes: Vec<Class>,
+}
+
+#[allow(
+    clippy::many_single_char_names,
+    reason = "d, q, w, e: the names of the register fields"
+)]
+#[allow(clippy::too_many_lines, reason = "one pass over the planned registers")]
+fn build(
+    bm: &mut BodyMap<'_>,
+    plans: &[Plan],
+    reset: Option<&Reset<'_>>,
+    clk: SigId,
+    edge: Edge,
+) -> R<()> {
+    let ast = bm.ctx.ast;
+    // The enable of the bits that hold while the reset is active: the reset is inactive.
+    let mut hold_en: Option<SigId> = None;
+    for Plan {
+        sym,
+        cur,
+        classes: cls,
+    } in plans
+    {
+        let width = cls.len();
+        let node = ast.node(*sym).map_err(one)?;
+        let four_state = bm.ctx.type_of(node)?.four_state;
+        let orig = bm.ctx.symbols.get(sym).copied().ok_or_else(|| {
+            one(Diagnostic::new(
+                EQV0139,
+                format!("the variable `{}` has no signal in this body", node.name),
+            ))
+        })?;
+        let sig_name = bm
+            .ctx
+            .module
+            .sigs
+            .get(orig.index())
+            .and_then(|s| s.name.clone());
+        // The elements of an array of registers are registers of their own.
+        let elems = match &sig_name {
+            Some(dn) => crate::map::array::elements(&mut bm.ctx, node, &dn.pieces)?,
+            None => None,
+        };
+        let leaf = elems
+            .as_ref()
+            .and_then(|e| e.first())
+            .map_or(0, |e| e.width as usize);
+        let mut lo = 0usize;
+        while lo < width {
+            if cls[lo] == Class::None {
+                lo += 1;
+                continue;
+            }
+            let mut hi = lo + 1;
+            while hi < width
+                && same_class(cls[lo], cls[hi])
+                && (leaf == 0 || !hi.is_multiple_of(leaf))
+            {
+                hi += 1;
+            }
+            let w = as_u32(hi - lo);
+            let d = if lo == 0 && hi == width {
+                *cur
+            } else {
+                bm.ctx.emit(
+                    Op::Slice {
+                        lo: as_u32(lo),
+                        width: w,
+                    },
+                    &[*cur],
+                    w,
+                )?
+            };
+            let q = bm.ctx.new_sig(w)?;
+            let name = match (&sig_name, &elems) {
+                (_, Some(el)) => {
+                    // A run of one whole element is named by its indices.
+                    let at = as_u32(lo);
+                    el.iter()
+                        .find(|e| e.lo == at && e.width == w)
+                        .map_or_else(|| RegName(Vec::new()), |e| RegName(vec![e.name.clone()]))
+                }
+                (Some(dn), None) if lo == 0 && hi == width => bm.ctx.reg_name(node, &dn.pieces)?,
+                // A run of part of the variable: its bits by name. A variable whose bits have
+                // no names (an unpacked struct) leaves the run without one, as before.
+                (Some(dn), None) => bm
+                    .ctx
+                    .reg_name(node, &dn.pieces)
+                    .map_or_else(|_| RegName(Vec::new()), |full| part_name(&full, lo, hi)),
+                _ => RegName(Vec::new()),
+            };
+            let mut en = None;
+            let mut async_rst = None;
+            match (cls[lo], reset) {
+                (Class::Reset(_), Some(r)) => {
+                    let bits: Vec<Bit4> = (lo..hi)
+                        .map(|i| match cls[i] {
+                            Class::Reset(v) => v,
+                            _ => Bit4::X,
+                        })
+                        .collect();
+                    async_rst = Some((r.sig, r.level, Bits4::new(bits)));
+                }
+                (Class::Hold, Some(r)) => {
+                    let e = if let Some(e) = hold_en {
+                        e
+                    } else {
+                        let e = if r.level == Level::Low {
+                            r.sig
+                        } else {
+                            bm.ctx.emit(Op::Not, &[r.sig], 1)?
+                        };
+                        hold_en = Some(e);
+                        e
+                    };
+                    en = Some(e);
+                }
+                _ => {}
+            }
+            let init = (!four_state).then(|| Bits4::repeat(Bit4::Zero, w));
+            bm.ctx.module.regs.push(Reg {
+                name,
+                clk,
+                edge,
+                d,
+                en,
+                sync_rst: None,
+                async_rst,
+                init,
+                q,
+            });
+            bm.drive(*sym, as_u32(lo), w, q)?;
+            lo = hi;
+        }
+    }
+    Ok(())
+}
+
+// ---- constant folding of the reset branch ---------------------------------------------------
+
+/// What the fold knows about one bit of a signal of the reset branch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fold {
+    /// The bit is this constant on every path.
+    Const(Bit4),
+    /// The bit is the value of a `unique` or `priority` path that matches no item.
+    Dc,
+    /// Anything else.
+    Var,
+}
+
+fn join(a: Fold, b: Fold) -> Fold {
+    match (a, b) {
+        (Fold::Dc, y) => y,
+        (x, Fold::Dc) => x,
+        (Fold::Const(p), Fold::Const(q)) if p == q => Fold::Const(p),
+        _ => Fold::Var,
+    }
+}
+
+/// The constant value of the signals of a lowered reset branch, bit by bit. The nodes built
+/// after `first` are the reset branch; any other signal is a variable.
+struct Folder<'v> {
+    by_out: HashMap<SigId, usize>,
+    memo: HashMap<SigId, Vec<Fold>>,
+    violation: &'v HashMap<SigId, Vec<bool>>,
+}
+
+impl<'v> Folder<'v> {
+    fn new(ctx: &ExprCtx<'_>, first: usize, lowered: &'v Lowered) -> Folder<'v> {
+        let by_out = ctx
+            .module
+            .nodes
+            .iter()
+            .enumerate()
+            .skip(first)
+            .map(|(i, n)| (n.out, i))
+            .collect();
+        Folder {
+            by_out,
+            memo: HashMap::new(),
+            violation: &lowered.violation,
+        }
+    }
+
+    /// The bits of `root`, bit 0 first. Iterative: a long chain of arms does not use the stack.
+    fn fold(&mut self, ctx: &ExprCtx<'_>, root: SigId) -> Vec<Fold> {
+        let mut stack = vec![root];
+        while let Some(&s) = stack.last() {
+            if self.memo.contains_key(&s) {
+                stack.pop();
+                continue;
+            }
+            let Some(&idx) = self.by_out.get(&s) else {
+                let w = ctx.width(s) as usize;
+                self.memo.insert(s, vec![Fold::Var; w]);
+                stack.pop();
+                continue;
+            };
+            let node: &ModelNode = &ctx.module.nodes[idx];
+            let pending: Vec<SigId> = node
+                .args
+                .iter()
+                .copied()
+                .filter(|a| !self.memo.contains_key(a))
+                .collect();
+            if !pending.is_empty() {
+                stack.extend(pending);
+                continue;
+            }
+            let arg = |i: usize| -> &Vec<Fold> { &self.memo[&node.args[i]] };
+            let mut bits: Vec<Fold> = match &node.op {
+                Op::Const(b) => b.bits().iter().map(|v| Fold::Const(*v)).collect(),
+                Op::Concat => node
+                    .args
+                    .iter()
+                    .rev()
+                    .flat_map(|a| self.memo[a].iter().copied())
+                    .collect(),
+                Op::Slice { lo, width } => {
+                    let a = arg(0);
+                    (0..*width as usize)
+                        .map(|i| a.get(*lo as usize + i).copied().unwrap_or(Fold::Var))
+                        .collect()
+                }
+                Op::Mux { .. } => {
+                    let (x, y) = (arg(1), arg(2));
+                    x.iter().zip(y).map(|(p, q)| join(*p, *q)).collect()
+                }
+                Op::Select { .. } => {
+                    // selector, then (label, value) pairs, then the default.
+                    let n = node.args.len();
+                    let mut acc = arg(n - 1).clone();
+                    let mut i = 2;
+                    while i + 1 < n {
+                        for (slot, v) in acc.iter_mut().zip(arg(i)) {
+                            *slot = join(*slot, *v);
+                        }
+                        i += 2;
+                    }
+                    acc
+                }
+                op => {
+                    // Any other node folds when all its operand bits are constants: the
+                    // model evaluates it once, for this node only.
+                    let consts: Option<Vec<Vec<Bit4>>> = node
+                        .args
+                        .iter()
+                        .map(|a| {
+                            self.memo[a]
+                                .iter()
+                                .map(|f| match f {
+                                    Fold::Const(b) => Some(*b),
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let width = ctx.width(s);
+                    consts
+                        .and_then(|c| eval_node(op, &c, width, ctx.rules))
+                        .map_or_else(
+                            || vec![Fold::Var; width as usize],
+                            |v| v.into_iter().map(Fold::Const).collect(),
+                        )
+                }
+            };
+            if let Some(mask) = self.violation.get(&s) {
+                for (slot, dc) in bits.iter_mut().zip(mask) {
+                    if *dc {
+                        *slot = Fold::Dc;
+                    }
+                }
+            }
+            self.memo.insert(s, bits);
+            stack.pop();
+        }
+        self.memo.get(&root).cloned().unwrap_or_default()
+    }
+}
+
+/// The value of the node `op` on constant operands (bit 0 first), by the rules of the model: the
+/// node is built into a one-node module and blasted with the four-state encoding. `None` if the
+/// model refuses the node. Cost: one small AIG per node.
+fn eval_node(op: &Op, args: &[Vec<Bit4>], width: u32, rules: Rules) -> Option<Vec<Bit4>> {
+    let mut sigs = Vec::new();
+    let mut nodes = Vec::new();
+    let mut ids = Vec::new();
+    for a in args {
+        let id = SigId(as_u32(sigs.len()));
+        sigs.push(Sig {
+            width: as_u32(a.len()),
+            name: None,
+        });
+        nodes.push(ModelNode {
+            op: Op::Const(Bits4::new(a.clone())),
+            args: Vec::new(),
+            out: id,
+        });
+        ids.push(id);
+    }
+    let out = SigId(as_u32(sigs.len()));
+    sigs.push(Sig { width, name: None });
+    nodes.push(ModelNode {
+        op: op.clone(),
+        args: ids,
+        out,
+    });
+    let module = Module {
+        name: "fold".to_owned(),
+        ports: Vec::new(),
+        sigs,
+        nodes,
+        regs: Vec::new(),
+        latches: Vec::new(),
+        clock_gates: Vec::new(),
+        insts: Vec::new(),
+    };
+    let mut aig = AigBuilder::new();
+    let blasted = blast::comb(
+        &module,
+        Encoding::Dual,
+        &rules,
+        &mut aig,
+        &BTreeMap::new(),
+        false,
+    )
+    .ok()?;
+    let bits = blasted.sigs.get(&out)?.clone();
+    let graph = aig.finish().ok()?;
+    let ev = eval(
+        &graph,
+        &Trace {
+            init: Vec::new(),
+            steps: vec![Vec::new()],
+        },
+    );
+    Some(
+        bits.iter()
+            .map(|l| {
+                if ev.value(0, l.x) {
+                    Bit4::X
+                } else if ev.value(0, l.v) {
+                    Bit4::One
+                } else {
+                    Bit4::Zero
+                }
+            })
+            .collect(),
+    )
+}
+
+// ---- latches --------------------------------------------------------------------------------
+
+/// Whether the `always @*` block `block` has the clock gate latch shape: one `if` without
+/// `else` on `!x` or `~x`.
+#[must_use]
+pub fn is_gate_latch(ast: &Ast, block: &Node) -> bool {
+    let Ok(Some(body)) = ast.child(block, "body") else {
+        return false;
+    };
+    let Ok(Some(stmt)) = ast.child(body, "stmt") else {
+        return false;
+    };
+    let Ok(Some(cond_stmt)) = sole(ast, stmt) else {
+        return false;
+    };
+    if cond_stmt.kind != "Conditional"
+        || !matches!(cond_stmt.get("ifFalse"), None | Some(Value::Null))
+    {
+        return false;
+    }
+    let Ok(cond) = if_condition(ast, cond_stmt) else {
+        return false;
+    };
+    let Ok(cond) = peel(ast, cond) else {
+        return false;
+    };
+    cond.kind == "UnaryOp" && matches!(text(cond, "op"), Ok("LogicalNot" | "BitwiseNot"))
+}
+
+fn not_gate(n: &Node, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0155,
+        format!(
+            "the latch at line {} is not the standard clock gate form: {why}",
+            n.span.map_or(0, |s| s.line)
+        ),
+    ))
+}
+
+/// Maps an `always_latch` block, or an `always @*` block of the same shape, into `bm`. Only the
+/// clock gate form is accepted: `if (!c) q = d;` (or `<=`), a latch transparent while `c` is low
+/// that assigns every bit it writes.
+///
+/// # Errors
+///
+/// `EQV0155` for any other latch, `EQV0112` for a bit with another driver, and the errors of
+/// [`crate::map::proc_comb::lower_stmts`].
+pub fn map_latch(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
+    let ast = bm.ctx.ast;
+    let mut body = child(ast, block, "body")?;
+    if body.kind == "Timed" {
+        body = child(ast, body, "stmt")?;
+    }
+    let Some(stmt) = sole(ast, body)?.filter(|s| s.kind == "Conditional") else {
+        return Err(not_gate(block, "the body is not one `if`"));
+    };
+    if !matches!(stmt.get("ifFalse"), None | Some(Value::Null)) {
+        return Err(not_gate(stmt, "the `if` has an `else`"));
+    }
+    let cond = peel(ast, if_condition(ast, stmt)?)?;
+    let enable =
+        if cond.kind == "UnaryOp" && matches!(text(cond, "op")?, "LogicalNot" | "BitwiseNot") {
+            peel(ast, child(ast, cond, "operand")?)?
+        } else {
+            return Err(not_gate(
+                stmt,
+                "the latch is transparent while its enable is high",
+            ));
+        };
+    let en = crate::map::expr::map_expr(&mut bm.ctx, enable)?;
+    if bm.ctx.width(en) != 1 {
+        return Err(not_gate(stmt, "the enable is wider than one bit"));
+    }
+    let then = child(ast, stmt, "ifTrue")?;
+    let mode = assign_mode(ast, then);
+    let lowered = lower_stmts(&mut bm.ctx, &[then], mode)?;
+    for (sym, st) in &lowered.syms {
+        if let Some(bit) = st.first_latch_bit() {
+            let name = ast.node(*sym).map_err(one)?.name.clone();
+            return Err(not_gate(
+                stmt,
+                &format!("the transparent branch assigns bit {bit} of `{name}` on some paths only"),
+            ));
+        }
+    }
+    for (sym, st) in &lowered.syms {
+        let node = ast.node(*sym).map_err(one)?;
+        let width = st.written.len();
+        let orig = bm.ctx.symbols.get(sym).copied();
+        let sig_name = orig
+            .and_then(|o| bm.ctx.module.sigs.get(o.index()))
+            .and_then(|s| s.name.clone());
+        let mut lo = 0;
+        while lo < width {
+            if !st.written[lo] {
+                lo += 1;
+                continue;
+            }
+            let mut hi = lo + 1;
+            while hi < width && st.written[hi] {
+                hi += 1;
+            }
+            let w = as_u32(hi - lo);
+            let d = if lo == 0 && hi == width {
+                st.cur
+            } else {
+                bm.ctx.emit(
+                    Op::Slice {
+                        lo: as_u32(lo),
+                        width: w,
+                    },
+                    &[st.cur],
+                    w,
+                )?
+            };
+            let q = bm.ctx.new_sig(w)?;
+            let name = match &sig_name {
+                Some(dn) if lo == 0 && hi == width => bm.ctx.reg_name(node, &dn.pieces)?,
+                _ => RegName(Vec::new()),
+            };
+            bm.ctx.module.latches.push(Latch {
+                name,
+                en,
+                en_level: Level::Low,
+                d,
+                q,
+            });
+            bm.drive(*sym, as_u32(lo), w, q)?;
+            lo = hi;
+        }
+    }
+    Ok(())
+}

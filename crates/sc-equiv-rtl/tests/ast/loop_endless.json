@@ -1,0 +1,283 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "loop_endless",
+"kind": "Instance",
+"source_file": "loop_endless.sv",
+"source_line": 1,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "loop_endless",
+"kind": "InstanceBody",
+"source_file": "loop_endless.sv",
+"source_line": 1,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "loop_endless.sv",
+"source_line": 1,
+"source_column": 34,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "loop_endless.sv",
+"source_line": 1,
+"source_column": 34,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "loop_endless.sv",
+"source_line": 1,
+"source_column": 50,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "10 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "loop_endless.sv",
+"source_line": 1,
+"source_column": 50,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "loop_endless.sv",
+"source_line": 2,
+"source_column": 3,
+"addr": 11,
+"procedureKind": "AlwaysComb",
+"body": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 2,
+"source_line_end": 5,
+"source_column_start": 15,
+"source_column_end": 6,
+"kind": "Block",
+"blockKind": "Sequential",
+"body": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 2,
+"source_line_end": 5,
+"source_column_start": 15,
+"source_column_end": 6,
+"kind": "List",
+"list": [
+{
+"source_file_start": "loop_endless.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 5,
+"source_column_end": 11,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 5,
+"source_column_end": 10,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 5,
+"source_column_end": 6,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 y"
+},
+"right": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 9,
+"source_column_end": 10,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+},
+"isNonBlocking": false
+}
+},
+{
+"source_file_start": "loop_endless.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 5,
+"source_column_end": 22,
+"kind": "WhileLoop",
+"cond": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 12,
+"source_column_end": 13,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 12,
+"isSigned": true
+},
+"value": "1"
+},
+"body": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 15,
+"source_column_end": 22,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 15,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 y"
+},
+"right": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 19,
+"source_column_end": 21,
+"kind": "UnaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "loop_endless.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 y"
+}
+},
+"isNonBlocking": false
+}
+}
+}
+]
+}
+}
+}
+],
+"definition": "13 loop_endless"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "loop_endless",
+"kind": "Definition",
+"source_file": "loop_endless.sv",
+"source_line": 1,
+"source_column": 8,
+"addr": 13,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

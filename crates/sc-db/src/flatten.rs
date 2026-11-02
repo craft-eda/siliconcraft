@@ -1,0 +1,3444 @@
+//! Flatten: one flat set of cells and nets in the top module, with the logical hierarchy
+//! recorded in the [`HierRecord`] of the design; and the way back, [`unflatten`], which builds
+//! the hierarchical design from the flat one and its record.
+//!
+//! # Flatten
+//!
+//! The walk starts at the top module and visits the instances of each module in ID order,
+//! depth first. An instance of a module is expanded unless the definition of the module is
+//! kept ([`Keep`]); a kept instance becomes a cell of the flat view with the module as its
+//! master, and the module with its inside stays in the design. Each expanded instance is a
+//! scope. A shared module is expanded once per instance, so no uniquify is needed first; a
+//! module that [`uniquify`](crate::uniquify()) copied keeps the link to its definition.
+//!
+//! Nets are joined across every boundary: a pin of the instance and the port of its module
+//! with the same name and bit are one net. The flat net of a class is the net of the
+//! shallowest scope (then the lowest scope and net number) that is in it, so the name is the
+//! one the top module gives, or else the path of instance names joined with `/` and the local
+//! name. A class tied to a constant is the constant net of the top module; a class tied to
+//! both constants is refused. Every cell of an expanded scope is added to the top module with
+//! the same joined name; the expanded instances and the modules nothing else uses are
+//! deleted.
+//!
+//! A design that was flattened can be flattened again: an instance of a definition that is no
+//! longer kept is a cell named by its path, and it becomes a scope below the scope its path
+//! names.
+//!
+//! # Write-back
+//!
+//! [`unflatten`] reads the cells and nets of the flat design as they are now, not as they were
+//! when the record was made. A cell or net the record does not know belongs to the scope its
+//! name names, a port added to the top module is written, and scopes of one module whose
+//! contents differ are written as separate modules (`<module>_<k>`, the first scope keeping
+//! the name).
+//!
+//! # Cost
+//!
+//! Time and memory are linear in the size of the expanded hierarchy: one union-find element
+//! per net of every scope, one pass over the pins, one over the cells. Every pass over a table
+//! is a single pass for all modules; the tests count the rows scanned.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{InstId, ModuleId, NetId, PortId};
+use sc_core::names::NameLookup;
+
+use crate::db::Db;
+use crate::design::Design;
+use crate::error::{DB0033, DbError};
+use crate::hierarchy::{HBus, HInst, HNet, HPin, HPort, HierRecord, Keep, NONE, TreeBuilder};
+use crate::tables::{BusKind, MasterRef, PlaceStatus, PortDir};
+use crate::txn::Txn;
+use crate::uniquify::Index;
+
+/// What [`flatten`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flattened {
+    /// Instances of modules that were expanded.
+    pub scopes: u32,
+    /// Cells added to the top module.
+    pub cells: u32,
+    /// Nets added to the top module.
+    pub nets: u32,
+    /// Instances of kept definitions that were not expanded.
+    pub kept: u32,
+    /// Modules deleted.
+    pub modules: u32,
+    /// Nets of the top module that a boundary joined into other nets and that now have no
+    /// pin, in net order. See [`merged_note`].
+    pub merged: Vec<String>,
+}
+
+const NO_BIT: i32 = i32::MIN;
+
+/// A flat net name to the local name of the net that carries it in one scope.
+type OldLocal = HashMap<(String, Option<i32>), (String, Option<i32>)>;
+
+#[cfg(test)]
+thread_local! {
+    static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The rows `0..n` of a table. Every pass over a whole table of the design goes through it,
+/// so a test can count the rows a call scans.
+pub(crate) fn rows(n: u32) -> std::ops::Range<u32> {
+    #[cfg(test)]
+    SCANNED.with(|c| c.set(c.get() + u64::from(n)));
+    0..n
+}
+
+/// A row count or index as `u32`; callers have checked that counts fit.
+fn idx(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn record_of(d: &Design) -> Option<&HierRecord> {
+    d.extensions
+        .get(crate::hierarchy::HIER.name)
+        .and_then(|e| e.downcast_ref::<HierRecord>())
+}
+
+/// The note `DB0033` for the top nets a flatten merged into other nets.
+#[must_use]
+pub fn merged_note(names: &[String]) -> Diagnostic {
+    const SHOWN: usize = 8;
+    let mut list = names
+        .iter()
+        .take(SHOWN)
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > SHOWN {
+        let _ = write!(list, " and {} more", names.len() - SHOWN);
+    }
+    Diagnostic::new(
+        DB0033,
+        format!(
+            "{} top net(s) were joined into other nets across a module boundary and have no pin: {list}",
+            names.len()
+        ),
+    )
+}
+
+/// The modules a multiply instantiated block reaches, with the definition of the block, sorted
+/// by module name. A scan of the instances happens only when a block is marked.
+fn guarded_set(d: &Design, rec: &HierRecord) -> Vec<(String, String)> {
+    if !rec.kept().iter().any(|&(_, k)| k == Keep::Mib) {
+        return Vec::new();
+    }
+    let ix = Index::new(d);
+    let name = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
+    let none: Vec<InstId> = Vec::new();
+    let mut seen: HashMap<ModuleId, String> = HashMap::new();
+    for m in rows(d.modules.len()).map(ModuleId::new) {
+        if !d.modules.is_alive(m) {
+            continue;
+        }
+        let n = name(m);
+        if rec.keep_of(&n) != Some(Keep::Mib) {
+            continue;
+        }
+        let def = rec.definition(&n).to_owned();
+        let mut work = vec![m];
+        while let Some(x) = work.pop() {
+            if seen.contains_key(&x) {
+                continue;
+            }
+            seen.insert(x, def.clone());
+            for &i in ix.insts.get(&x).unwrap_or(&none) {
+                if let MasterRef::Module(c) = *d.insts.master.get(i.raw()) {
+                    work.push(c);
+                }
+            }
+        }
+    }
+    let mut out: Vec<(String, String)> = seen.into_iter().map(|(m, def)| (name(m), def)).collect();
+    out.sort();
+    out
+}
+
+/// `rec` with the guarded modules of the design `d` set.
+pub(crate) fn refresh_guard(d: &Design, rec: HierRecord) -> HierRecord {
+    let g = guarded_set(d, &rec);
+    let same = rec.guarded().len() == g.len()
+        && rec
+            .guarded()
+            .iter()
+            .zip(&g)
+            .all(|(a, b)| a.0 == b.0 && a.1 == b.1);
+    if same { rec } else { rec.with_guarded(&g) }
+}
+
+/// Sets, or clears with `None`, the marker of the definition `module` is a copy of, and
+/// recomputes the modules a multiply instantiated block guards.
+///
+/// # Errors
+/// [`DbError::NoSuchModule`] when no live module has the name.
+pub fn set_keep(txn: &mut Txn, module: &str, keep: Option<Keep>) -> Result<(), DbError> {
+    let d = txn.design();
+    let live = rows(d.modules.len())
+        .any(|m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == module);
+    if !live {
+        return Err(DbError::NoSuchModule(module.to_owned()));
+    }
+    let old = record_of(d).cloned().unwrap_or_default();
+    let def = old.definition(module).to_owned();
+    let new = refresh_guard(d, old.with_keep(&def, keep));
+    if new != old {
+        txn.set_extension(Arc::new(new))?;
+    }
+    Ok(())
+}
+
+/// One expanded instance.
+struct Scope {
+    module: ModuleId,
+    parent: u32,
+    inst: Option<InstId>,
+    /// `""` for the top, else the path with a trailing `/`.
+    prefix: String,
+    depth: u32,
+    net_base: u32,
+    before_cells: u32,
+    seq: u32,
+    /// Row of the parent in the recorded tree, and the local name of the instance there.
+    rec_parent: u32,
+    rec_name: String,
+}
+
+struct Uf(Vec<u32>);
+
+impl Uf {
+    fn find(&mut self, mut a: u32) -> u32 {
+        while self.0[a as usize] != a {
+            let up = self.0[a as usize];
+            self.0[a as usize] = self.0[up as usize];
+            a = self.0[a as usize];
+        }
+        a
+    }
+
+    fn join(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.find(a), self.find(b));
+        self.0[a.max(b) as usize] = a.min(b);
+    }
+}
+
+fn code_of(dir: PortDir) -> u8 {
+    match dir {
+        PortDir::Input => 0,
+        PortDir::Output => 1,
+        PortDir::Inout => 2,
+    }
+}
+
+fn dir_of(code: u8) -> PortDir {
+    match code {
+        0 => PortDir::Input,
+        1 => PortDir::Output,
+        _ => PortDir::Inout,
+    }
+}
+
+fn bus_kind(code: u8) -> BusKind {
+    if code == 0 {
+        BusKind::Port
+    } else {
+        BusKind::Net
+    }
+}
+
+/// True when a prefix of `name` that ends in `/` is one of `paths`.
+fn reads_as_path(paths: &HashSet<String>, name: &str) -> bool {
+    name.match_indices('/')
+        .any(|(i, _)| paths.contains(&name[..=i]))
+}
+
+fn too_big(what: &'static str) -> DbError {
+    DbError::HierTooBig(what)
+}
+
+fn encode_err(e: impl std::fmt::Display) -> DbError {
+    DbError::HierEncode(e.to_string())
+}
+
+/// Flattens the design of `txn`. See the module documentation.
+///
+/// Nothing changes when there is no instance to expand.
+///
+/// # Errors
+/// [`DbError::NoTop`] without a top module. [`DbError::HierCycle`] when a module contains
+/// itself. [`DbError::AmbiguousName`] when two flat cells or nets would get one name, or an
+/// instance, cell or net name inside a block has a `/`. [`DbError::ConstantConflict`] when a
+/// boundary joins a net tied to 0 with one tied to 1. [`DbError::HierTooBig`] and
+/// [`DbError::HierInvariant`] for a design beyond the row numbers or a broken record. Every
+/// check runs before the first change.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one pass per table, kept in order"
+)]
+pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
+    let d = txn.design().clone();
+    let top = d.top.ok_or(DbError::NoTop)?;
+    let old = record_of(&d).cloned().unwrap_or_default();
+    let reflat = old.is_flat();
+    let old_index = old.path_index();
+    let ix = Index::new(&d);
+    let none: Vec<InstId> = Vec::new();
+    let insts_of = |m: ModuleId| ix.insts.get(&m).unwrap_or(&none);
+    let mod_name = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
+
+    // Which module instances are expanded.
+    let mut kept_cache: HashMap<ModuleId, bool> = HashMap::new();
+    let mut is_kept = |m: ModuleId| {
+        *kept_cache
+            .entry(m)
+            .or_insert_with(|| old.keep_of(&mod_name(m)).is_some())
+    };
+    let expands =
+        |is_kept: &mut dyn FnMut(ModuleId) -> bool, i: InstId| match *d.insts.master.get(i.raw()) {
+            MasterRef::Module(c) if !is_kept(c) => Some(c),
+            _ => None,
+        };
+    if !insts_of(top)
+        .iter()
+        .any(|&i| expands(&mut is_kept, i).is_some())
+    {
+        return Ok(Flattened::default());
+    }
+
+    // For a design that was flattened already, the place of each instance to expand in the
+    // recorded tree: the row of its parent, its local name and the cells before it.
+    let mut again: HashMap<InstId, (u32, String, u32, u32)> = HashMap::new();
+    let mut shift: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut old_seq: HashMap<usize, u32> = HashMap::new();
+    if reflat {
+        let mut seen: HashMap<u32, u32> = HashMap::new();
+        let mut news: HashMap<u32, Vec<(u32, InstId)>> = HashMap::new();
+        for &i in insts_of(top) {
+            let name = d.name(*d.insts.name.get(i.raw()));
+            let (s, local) = HierRecord::scope_of(&old_index, name);
+            let at = seen.entry(s).or_insert(0);
+            if expands(&mut is_kept, i).is_some() {
+                let gone = shift.entry(s).or_default();
+                let before = *at - idx(gone.len());
+                gone.push(*at);
+                news.entry(s).or_default().push((*at, i));
+                again.insert(i, (s, local.to_owned(), before, 0));
+            }
+            *at += 1;
+        }
+        // The new instances take the place of the cells they were among the instances of the
+        // parent: an instance that came before the cell (`before_cells` up to its place)
+        // stays before it, one that came after stays after.
+        for (parent, list) in &news {
+            let mut items: Vec<(u32, u8, usize, u32)> = Vec::new();
+            for (j, h) in old.insts().iter().enumerate() {
+                if h.parent == *parent {
+                    items.push((h.before_cells, 0, h.seq as usize, idx(j)));
+                }
+            }
+            for &(p, i) in list {
+                items.push((p, 1, i.raw() as usize, i.raw()));
+            }
+            items.sort_unstable();
+            for (rank, &(_, kind, _, who)) in items.iter().enumerate() {
+                if kind == 0 {
+                    old_seq.insert(who as usize, idx(rank));
+                } else if let Some(e) = again.get_mut(&InstId::new(who)) {
+                    e.3 = idx(rank);
+                }
+            }
+        }
+    }
+
+    // The scopes, depth first.
+    let mut net_pos = vec![NONE; d.nets.len() as usize];
+    let mut scopes: Vec<Scope> = Vec::new();
+    let mut stack: Vec<(ModuleId, u32, Option<InstId>, u32, u32)> = vec![(top, NONE, None, 0, 0)];
+    let mut next_base = 0_u32;
+    let no_nets: Vec<NetId> = Vec::new();
+    let old_insts = idx(old.insts().len());
+    while let Some((m, parent, inst, before, seq)) = stack.pop() {
+        let at = idx(scopes.len());
+        let (prefix, depth, rec_parent, rec_name, before, seq) = match inst {
+            None => (String::new(), 0, NONE, String::new(), 0, 0),
+            Some(i) => {
+                let p = &scopes[parent as usize];
+                let name = d.name(*d.insts.name.get(i.raw()));
+                if let Some((row, local, b, sq)) = again.get(&i) {
+                    if local.contains('/') {
+                        return Err(ambiguous_instance(&mod_name(m), name, "the top module"));
+                    }
+                    (
+                        format!("{name}/"),
+                        p.depth + 1,
+                        *row,
+                        local.clone(),
+                        *b,
+                        *sq,
+                    )
+                } else {
+                    if name.contains('/') {
+                        let scope = if p.prefix.is_empty() {
+                            "the top module".to_owned()
+                        } else {
+                            format!("`{}`", p.prefix.trim_end_matches('/'))
+                        };
+                        return Err(ambiguous_instance(&mod_name(m), name, &scope));
+                    }
+                    let row = if reflat {
+                        old_insts + parent - 1
+                    } else {
+                        parent
+                    };
+                    (
+                        format!("{}{name}/", p.prefix),
+                        p.depth + 1,
+                        row,
+                        name.to_owned(),
+                        before,
+                        seq,
+                    )
+                }
+            }
+        };
+        let mut up = parent;
+        while up != NONE {
+            if scopes[up as usize].module == m {
+                return Err(DbError::HierCycle {
+                    inst: prefix.trim_end_matches('/').to_owned(),
+                    module: mod_name(m),
+                });
+            }
+            up = scopes[up as usize].parent;
+        }
+        let nets = ix.nets.get(&m).unwrap_or(&no_nets);
+        for (k, n) in nets.iter().enumerate() {
+            net_pos[n.index()] = u32::try_from(k).map_err(|_| too_big("nets"))?;
+        }
+        scopes.push(Scope {
+            module: m,
+            parent,
+            inst,
+            prefix,
+            depth,
+            net_base: next_base,
+            before_cells: before,
+            seq,
+            rec_parent,
+            rec_name,
+        });
+        next_base = u32::try_from(nets.len())
+            .ok()
+            .and_then(|n| next_base.checked_add(n))
+            .ok_or_else(|| too_big("nets"))?;
+        let mut cells = 0_u32;
+        let mut kids = Vec::new();
+        for &i in insts_of(m) {
+            match expands(&mut is_kept, i) {
+                Some(c) => kids.push((c, at, Some(i), cells, idx(kids.len()))),
+                None => cells += 1,
+            }
+        }
+        stack.extend(kids.into_iter().rev());
+    }
+    let total = next_base;
+    let emit_from = usize::from(reflat);
+    let emit_base = scopes.get(emit_from).map_or(0, |s| s.net_base);
+    let g_name = |g: u32| {
+        let s = scopes.partition_point(|sc| sc.net_base <= g) - 1;
+        let sc = &scopes[s];
+        let n = ix.nets[&sc.module][(g - sc.net_base) as usize];
+        format!("{}{}", sc.prefix, d.name(*d.nets.name.get(n.raw())))
+    };
+
+    // Net classes.
+    let mut uf = Uf((0..total).collect());
+    let mut port_maps: HashMap<ModuleId, HashMap<(u32, i32), u32>> = HashMap::new();
+    let no_ports: Vec<PortId> = Vec::new();
+    let no_buses: Vec<sc_core::id::BusId> = Vec::new();
+    for c in scopes.iter().skip(1) {
+        let Some(inst) = c.inst else { continue };
+        let pm = port_maps.entry(c.module).or_insert_with(|| {
+            let mut m = HashMap::new();
+            for &p in ix.ports.get(&c.module).unwrap_or(&no_ports) {
+                if let Some(n) = d.ports.net_of(p) {
+                    m.entry((
+                        d.ports.name.get(p.raw()).raw(),
+                        d.ports.bit_of(p).unwrap_or(NO_BIT),
+                    ))
+                    .or_insert(n.raw());
+                }
+            }
+            m
+        });
+        let p = &scopes[c.parent as usize];
+        for pin in d.pins_of(inst) {
+            let Some(outer) = *d.pins.net.get(pin.raw()) else {
+                continue;
+            };
+            let key = (
+                d.pins.port.get(pin.raw()).raw(),
+                d.pins.bit_of(pin).unwrap_or(NO_BIT),
+            );
+            if let Some(&inner) = pm.get(&key) {
+                uf.join(
+                    p.net_base + net_pos[outer.index()],
+                    c.net_base + net_pos[inner as usize],
+                );
+            }
+        }
+    }
+    // The representative of each class and its constant.
+    let mut best = vec![NONE; total as usize];
+    let mut best_scope = vec![NONE; total as usize];
+    let mut class_const: Vec<Option<bool>> = vec![None; total as usize];
+    let mut const_first = vec![NONE; total as usize];
+    for (s, sc) in scopes.iter().enumerate() {
+        let s = idx(s);
+        for (k, &n) in ix
+            .nets
+            .get(&sc.module)
+            .unwrap_or(&no_nets)
+            .iter()
+            .enumerate()
+        {
+            let g = sc.net_base + idx(k);
+            let root = uf.find(g) as usize;
+            if best[root] == NONE || sc.depth < scopes[best_scope[root] as usize].depth {
+                best[root] = g;
+                best_scope[root] = s;
+            }
+            if let Some(v) = d.nets.constant_of(n) {
+                match class_const[root] {
+                    None => {
+                        class_const[root] = Some(v);
+                        const_first[root] = g;
+                    }
+                    Some(w) if w != v => {
+                        let (a, b) = (g_name(const_first[root]), g_name(g));
+                        let (zero, one) = if w { (b, a) } else { (a, b) };
+                        return Err(DbError::ConstantConflict { zero, one });
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    // The plan: the new nets and the cells, with the checks.
+    let top_nets = ix.nets.get(&top).unwrap_or(&no_nets);
+    let mut paths: HashSet<String> = scopes.iter().skip(1).map(|s| s.prefix.clone()).collect();
+    paths.extend(old_index.keys().cloned());
+    let mut seen_nets: HashSet<(String, Option<i32>)> = top_nets
+        .iter()
+        .map(|&n| {
+            (
+                d.name(*d.nets.name.get(n.raw())).to_owned(),
+                d.nets.bit_of(n),
+            )
+        })
+        .collect();
+    let mut seen_cells: HashSet<String> = HashSet::new();
+    for &i in insts_of(top) {
+        let name = d.name(*d.insts.name.get(i.raw()));
+        if expands(&mut is_kept, i).is_none() {
+            seen_cells.insert(name.to_owned());
+            if !reflat && reads_as_path(&paths, name) {
+                return Err(DbError::AmbiguousName(format!(
+                    "cell `{name}` of the top module has a name that reads as a path into the hierarchy"
+                )));
+            }
+        }
+    }
+    if !reflat {
+        for &n in top_nets {
+            let name = d.name(*d.nets.name.get(n.raw()));
+            if reads_as_path(&paths, name) {
+                return Err(DbError::AmbiguousName(format!(
+                    "net `{name}` of the top module has a name that reads as a path into the hierarchy"
+                )));
+            }
+        }
+    }
+    // The flat net of each class, by root. New nets are listed in ascending order of the
+    // first member of the class.
+    let mut flat_of: Vec<Option<NetId>> = vec![None; total as usize];
+    let mut planned = vec![false; total as usize];
+    let mut new_nets: Vec<(u32, String, Option<i32>)> = Vec::new();
+    let mut const_roots: Vec<(u32, bool)> = Vec::new();
+    for sc in &scopes {
+        for k in 0..ix.nets.get(&sc.module).map_or(0, Vec::len) {
+            let root = uf.find(sc.net_base + idx(k));
+            if std::mem::replace(&mut planned[root as usize], true) {
+                continue;
+            }
+            if let Some(v) = class_const[root as usize] {
+                const_roots.push((root, v));
+                continue;
+            }
+            let g0 = best[root as usize];
+            let sc0 = &scopes[best_scope[root as usize] as usize];
+            let n0 = ix.nets[&sc0.module][(g0 - sc0.net_base) as usize];
+            if best_scope[root as usize] == 0 {
+                flat_of[root as usize] = Some(n0);
+                continue;
+            }
+            let local = d.name(*d.nets.name.get(n0.raw()));
+            if local.contains('/') {
+                return Err(DbError::AmbiguousName(format!(
+                    "net `{local}` in `{}` has a `/` in its name",
+                    sc0.prefix.trim_end_matches('/')
+                )));
+            }
+            let full = format!("{}{local}", sc0.prefix);
+            let bit = d.nets.bit_of(n0);
+            if !seen_nets.insert((full.clone(), bit)) {
+                return Err(DbError::AmbiguousName(format!(
+                    "two nets would be named `{full}`"
+                )));
+            }
+            new_nets.push((root, full, bit));
+        }
+    }
+    let mut cell_plan: Vec<(usize, InstId)> = Vec::new();
+    for (s, sc) in scopes.iter().enumerate().skip(1) {
+        for &i in insts_of(sc.module) {
+            if expands(&mut is_kept, i).is_some() {
+                continue;
+            }
+            let local = d.name(*d.insts.name.get(i.raw()));
+            if local.contains('/') {
+                return Err(DbError::AmbiguousName(format!(
+                    "cell `{local}` in `{}` has a `/` in its name",
+                    sc.prefix.trim_end_matches('/')
+                )));
+            }
+            let full = format!("{}{local}", sc.prefix);
+            if !seen_cells.insert(full.clone()) {
+                return Err(DbError::AmbiguousName(format!(
+                    "two cells would be named `{full}`"
+                )));
+            }
+            cell_plan.push((s, i));
+        }
+    }
+
+    // The pins of the cells a later flatten expands are on flat nets. The parent scope names
+    // each by the net of its own that carries the flat net, or, for a net added since, by the
+    // local part of its name when the name is in that scope. Any other net the scope cannot
+    // name.
+    let mut pin_locals: HashMap<InstId, Vec<Option<LKey>>> = HashMap::new();
+    if reflat {
+        let mut old_local: HashMap<u32, OldLocal> = HashMap::new();
+        for sc in scopes.iter().skip(1).filter(|sc| sc.parent == 0) {
+            let Some(inst) = sc.inst else { continue };
+            let row = sc.rec_parent;
+            let carried = old_local.entry(row).or_insert_with(|| {
+                let (r0, slice) = rows_of(old.nets(), |r| r.inst, row);
+                let mut m = HashMap::new();
+                for (k, r) in slice.iter().enumerate() {
+                    m.entry(old.flat_key(r0 + k))
+                        .or_insert((old.str(r.name).to_owned(), r.bit));
+                }
+                m
+            });
+            let mut keys = Vec::new();
+            for pin in d.pins_of(inst) {
+                let key = match *d.pins.net.get(pin.raw()) {
+                    None => None,
+                    Some(n) => {
+                        let flat = (
+                            d.name(*d.nets.name.get(n.raw())).to_owned(),
+                            d.nets.bit_of(n),
+                        );
+                        if let Some(l) = carried.get(&flat) {
+                            Some(l.clone())
+                        } else {
+                            let (s, local) = HierRecord::scope_of(&old_index, &flat.0);
+                            if s != row {
+                                return Err(DbError::ScopeNetUnnamed {
+                                    cell: d.name(*d.insts.name.get(inst.raw())).to_owned(),
+                                    net: flat.0,
+                                    scope: old.str(old.insts()[row as usize].path).to_owned(),
+                                });
+                            }
+                            Some((local.to_owned(), flat.1))
+                        }
+                    }
+                };
+                keys.push(key);
+            }
+            pin_locals.insert(inst, keys);
+        }
+    }
+
+    // The modules to delete: those the expansion reaches, except the ones a module that
+    // stays still uses.
+    let expanded: HashSet<ModuleId> = scopes.iter().skip(1).map(|s| s.module).collect();
+    let mut retained: HashSet<ModuleId> = HashSet::new();
+    let mut work: Vec<ModuleId> = Vec::new();
+    for m in rows(d.modules.len()).map(ModuleId::new) {
+        if !d.modules.is_alive(m) || m == top || expanded.contains(&m) {
+            continue;
+        }
+        work.push(m);
+    }
+    while let Some(m) = work.pop() {
+        for &i in insts_of(m) {
+            if let MasterRef::Module(c) = *d.insts.master.get(i.raw())
+                && expanded.contains(&c)
+                && retained.insert(c)
+            {
+                work.push(c);
+            }
+        }
+    }
+    let mut doomed: Vec<ModuleId> = expanded.difference(&retained).copied().collect();
+    doomed.sort_unstable();
+
+    // Changes.
+    let mut out = Flattened {
+        scopes: u32::try_from(scopes.len() - 1).map_err(|_| too_big("instances"))?,
+        modules: u32::try_from(doomed.len()).map_err(|_| too_big("modules"))?,
+        ..Flattened::default()
+    };
+    for &(root, v) in &const_roots {
+        flat_of[root as usize] = Some(txn.add_const_net(top, v)?);
+    }
+    for (root, name, bit) in &new_nets {
+        flat_of[*root as usize] = Some(txn.add_net_bit(name, *bit, top)?);
+        out.nets += 1;
+    }
+    let unresolved = || DbError::HierInvariant("a net class has no flat net".to_owned());
+    for &(s, i) in &cell_plan {
+        let sc = &scopes[s];
+        let local = d.name(*d.insts.name.get(i.raw()));
+        let master = *d.insts.master.get(i.raw());
+        if matches!(master, MasterRef::Module(_)) {
+            out.kept += 1;
+        }
+        let cell = txn.add_inst(&format!("{}{local}", sc.prefix), top, master)?;
+        out.cells += 1;
+        let status = *d.insts.status.get(i.raw());
+        if status != PlaceStatus::Unplaced {
+            let at = Point {
+                x: *d.insts.x.get(i.raw()),
+                y: *d.insts.y.get(i.raw()),
+            };
+            txn.place(cell, at, *d.insts.orient.get(i.raw()), status)?;
+        }
+        if let Some(r) = d.insts.dp_region_of(i) {
+            txn.set_inst_dp_region(cell, Some(r))?;
+        }
+        if let Some(g) = d.insts.group_of(i) {
+            txn.set_inst_group(cell, Some(g))?;
+        }
+        for pin in d.pins_of(i) {
+            let np = txn.add_pin_bit(
+                cell,
+                d.name(*d.pins.port.get(pin.raw())),
+                d.pins.bit_of(pin),
+            )?;
+            if let Some(n) = *d.pins.net.get(pin.raw()) {
+                let root = uf.find(sc.net_base + net_pos[n.index()]);
+                txn.connect(np, Some(flat_of[root as usize].ok_or_else(unresolved)?))?;
+            }
+        }
+    }
+    // The cells that stay in the top module may be on a net that has a new flat net.
+    let mut to_delete = Vec::new();
+    for &i in insts_of(top) {
+        if expands(&mut is_kept, i).is_some() {
+            to_delete.push(i);
+            continue;
+        }
+        if matches!(*d.insts.master.get(i.raw()), MasterRef::Module(_)) {
+            out.kept += 1;
+        }
+        for pin in d.pins_of(i) {
+            if let Some(n) = *d.pins.net.get(pin.raw()) {
+                let root = uf.find(net_pos[n.index()]);
+                let to = flat_of[root as usize].ok_or_else(unresolved)?;
+                if to != n {
+                    txn.connect(pin, Some(to))?;
+                }
+            }
+        }
+    }
+    for &p in ix.ports.get(&top).unwrap_or(&no_ports) {
+        if let Some(n) = d.ports.net_of(p) {
+            let root = uf.find(net_pos[n.index()]);
+            let to = flat_of[root as usize].ok_or_else(unresolved)?;
+            if to != n {
+                txn.connect_port(p, Some(to))?;
+            }
+        }
+    }
+    for &n in top_nets {
+        let root = uf.find(net_pos[n.index()]);
+        if flat_of[root as usize] != Some(n) {
+            out.merged
+                .push(d.name(*d.nets.name.get(n.raw())).to_owned());
+        }
+    }
+
+    // The record.
+    let mut b = if reflat {
+        TreeBuilder::from_tree(old.tree())
+    } else {
+        TreeBuilder::default()
+    };
+    if reflat {
+        // The instances of a parent that follow an expanded cell move up by one place for
+        // each expanded cell before them.
+        for (j, h) in b.insts.iter_mut().enumerate() {
+            if let Some(&q) = old_seq.get(&j) {
+                h.seq = q;
+            }
+            if let Some(gone) = shift.get(&h.parent) {
+                let before = u32::try_from(gone.iter().filter(|&&p| p < h.before_cells).count())
+                    .unwrap_or(0);
+                h.before_cells -= before;
+            }
+        }
+    }
+    let n0 = idx(b.nets.len());
+    let row_of = |g: u32| n0 + (g - emit_base);
+    let mut ext_key: HashMap<u32, (u32, Option<i32>)> = HashMap::new();
+    for (s, sc) in scopes.iter().enumerate().skip(emit_from) {
+        let s_row = if reflat {
+            old_insts + idx(s) - 1
+        } else {
+            idx(s)
+        };
+        let mname = mod_name(sc.module);
+        let h = HInst {
+            path: b.pool.id(sc.prefix.trim_end_matches('/')),
+            name: b.pool.id(&sc.rec_name),
+            parent: sc.rec_parent,
+            module: b.pool.id(&mname),
+            def: b.pool.id(old.definition(&mname)),
+            before_cells: sc.before_cells,
+            seq: sc.seq,
+        };
+        b.insts.push(h);
+        let local = |b: &mut TreeBuilder, n: NetId| {
+            (
+                b.pool.id(d.name(*d.nets.name.get(n.raw()))),
+                d.nets.bit_of(n),
+            )
+        };
+        for &p in ix.ports.get(&sc.module).unwrap_or(&no_ports) {
+            let h = HPort {
+                inst: s_row,
+                name: b.pool.id(d.name(*d.ports.name.get(p.raw()))),
+                bit: d.ports.bit_of(p),
+                dir: code_of(*d.ports.dir.get(p.raw())),
+                local: d.ports.net_of(p).map(|n| local(&mut b, n)),
+            };
+            b.ports.push(h);
+        }
+        if let Some(inst) = sc.inst {
+            let named = pin_locals.get(&inst);
+            for (k, pin) in d.pins_of(inst).into_iter().enumerate() {
+                let local_key = match named {
+                    Some(keys) => keys[k].as_ref().map(|(name, bit)| (b.pool.id(name), *bit)),
+                    None => d.pins.net.get(pin.raw()).map(|n| local(&mut b, n)),
+                };
+                let h = HPin {
+                    inst: s_row,
+                    name: b.pool.id(d.name(*d.pins.port.get(pin.raw()))),
+                    bit: d.pins.bit_of(pin),
+                    local: local_key,
+                };
+                b.pins.push(h);
+            }
+        }
+        for (k, &n) in ix
+            .nets
+            .get(&sc.module)
+            .unwrap_or(&no_nets)
+            .iter()
+            .enumerate()
+        {
+            let root = uf.find(sc.net_base + idx(k));
+            let rep_g = match class_const[root as usize] {
+                Some(_) => const_first[root as usize],
+                None => best[root as usize],
+            };
+            let (rep, ext) = if rep_g >= emit_base {
+                (row_of(rep_g), None)
+            } else {
+                let key = if let Some(&key) = ext_key.get(&root) {
+                    key
+                } else {
+                    let net = flat_of[root as usize].ok_or_else(unresolved)?;
+                    let key = (
+                        b.pool.id(txn.name(*txn.design().nets.name.get(net.raw()))),
+                        txn.design().nets.bit_of(net),
+                    );
+                    ext_key.insert(root, key);
+                    key
+                };
+                (NONE, Some(key))
+            };
+            let h = HNet {
+                inst: s_row,
+                name: b.pool.id(d.name(*d.nets.name.get(n.raw()))),
+                bit: d.nets.bit_of(n),
+                constant: d.nets.constant_of(n),
+                rep,
+                ext,
+            };
+            b.nets.push(h);
+        }
+        for &bus in ix.buses.get(&sc.module).unwrap_or(&no_buses) {
+            let h = HBus {
+                inst: s_row,
+                name: b.pool.id(d.name(*d.buses.name.get(bus.raw()))),
+                msb: *d.buses.msb.get(bus.raw()),
+                lsb: *d.buses.lsb.get(bus.raw()),
+                kind: match *d.buses.kind.get(bus.raw()) {
+                    BusKind::Port => 0,
+                    BusKind::Net => 1,
+                },
+            };
+            b.buses.push(h);
+        }
+    }
+    let rec = old.with_tree(b.finish());
+    rec.validate().map_err(DbError::HierInvariant)?;
+    rec.to_bytes().map_err(encode_err)?;
+
+    for i in to_delete {
+        txn.delete_inst(i)?;
+    }
+    txn.delete_modules(&doomed)?;
+    txn.set_extension(Arc::new(rec))?;
+    Ok(out)
+}
+
+/// The error for an instance name with a `/`.
+fn ambiguous_instance(module: &str, name: &str, scope: &str) -> DbError {
+    DbError::AmbiguousName(format!(
+        "instance `{name}` of module `{module}` in {scope} has a `/` in its name"
+    ))
+}
+
+/// The rows of a slice sorted by `inst` that belong to instance `s`, and the index of the
+/// first one.
+fn rows_of<T>(rows: &[T], inst: impl Fn(&T) -> u32, s: u32) -> (usize, &[T]) {
+    let lo = rows.partition_point(|r| inst(r) < s);
+    let hi = rows.partition_point(|r| inst(r) <= s);
+    (lo, &rows[lo..hi])
+}
+
+/// A net as a scope names it.
+type LKey = (String, Option<i32>);
+
+struct NetDef {
+    name: String,
+    bit: Option<i32>,
+    constant: Option<bool>,
+}
+
+#[derive(Default)]
+struct ScopeNets {
+    defs: Vec<NetDef>,
+    /// Flat net name to the net of the scope that carries it, first wins.
+    flat: HashMap<LKey, usize>,
+    /// Local name to the net, first wins.
+    local: HashMap<LKey, usize>,
+}
+
+/// A pin of a cell or instance: its port, bit and the net of the scope it is on.
+type PinDef = (String, Option<i32>, Option<usize>);
+
+enum Item {
+    Cell {
+        inst: InstId,
+        local: String,
+        pins: Vec<PinDef>,
+    },
+    Kid {
+        scope: usize,
+        pins: Vec<PinDef>,
+    },
+}
+
+/// Everything one scope writes.
+#[derive(Default)]
+struct Body {
+    ports: Vec<(String, Option<i32>, PortDir, Option<usize>)>,
+    buses: Vec<(String, i32, i32, BusKind)>,
+    items: Vec<Item>,
+}
+
+fn put_u64(h: &mut blake3::Hasher, v: u64) {
+    h.update(&v.to_le_bytes());
+}
+
+/// A string with its length, so that two fields cannot run together.
+fn put_str(h: &mut blake3::Hasher, s: &str) {
+    put_u64(h, s.len() as u64);
+    h.update(s.as_bytes());
+}
+
+/// A bit with a tag, so that no bit is the absence of one.
+fn put_bit(h: &mut blake3::Hasher, b: Option<i32>) {
+    match b {
+        None => put_u64(h, 0),
+        Some(v) => {
+            put_u64(h, 1);
+            h.update(&v.to_le_bytes());
+        }
+    }
+}
+
+/// Builds the hierarchical design from a flat one and its record: one module for each
+/// distinct module the scopes use, the cells of each scope in the order of the netlist, and
+/// the modules that were kept, copied as they are.
+///
+/// The cells, nets and ports are those of the flat design now. A cell or net the record does
+/// not know belongs to the scope its name names; a port of the top module is written whether
+/// the record knows it or not. Scopes of one module whose contents differ are written as
+/// separate modules: the first keeps the name of the module, the others are named
+/// `<module>_<k>` with the smallest `k` from 1 that no other module of the result has. A scope
+/// whose module name is the name of a kept module is written under a new name too.
+///
+/// The result has the library set of `d` and no placement. Writing it with the Verilog writer
+/// gives the netlist the design had before [`flatten`], when the netlist was read from text and
+/// the flat design was not edited: the same modules, ports, nets, instances and connections
+/// in the same order.
+///
+/// # Errors
+/// [`DbError::NoTop`] without a top module. [`DbError::NoHierRecord`] when the design has no
+/// recorded tree. [`DbError::ScopeNetUnnamed`] when a cell is on a net its scope does not name.
+/// [`DbError::MissingModule`] when a cell is an instance of a module the design lacks.
+/// [`DbError::HierInvariant`] when the record fails its checks.
+pub fn unflatten(d: &Design) -> Result<Design, DbError> {
+    Ok(unflatten_db(d)?.snapshot().design)
+}
+
+/// As [`unflatten`], and returns the database the design was built in, so that it can be
+/// changed or flattened again.
+///
+/// # Errors
+/// As [`unflatten`].
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one pass per table, kept in order"
+)]
+pub fn unflatten_db(d: &Design) -> Result<Db, DbError> {
+    let top = d.top.ok_or(DbError::NoTop)?;
+    let rec = record_of(d)
+        .filter(|r| r.is_flat())
+        .ok_or(DbError::NoHierRecord)?;
+    rec.validate().map_err(DbError::HierInvariant)?;
+    let insts = rec.insts();
+    let n = insts.len();
+    let index = rec.path_index();
+    let ix = Index::new(d);
+    let no_i: Vec<InstId> = Vec::new();
+    let no_n: Vec<NetId> = Vec::new();
+    let no_p: Vec<PortId> = Vec::new();
+    let no_b: Vec<sc_core::id::BusId> = Vec::new();
+    let module_name = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
+    let top_name = module_name(top);
+
+    // The cells of the top module by scope.
+    let mut cells: Vec<Vec<(InstId, &str)>> = vec![Vec::new(); n];
+    for &i in ix.insts.get(&top).unwrap_or(&no_i) {
+        let (s, local) = HierRecord::scope_of(&index, d.name(*d.insts.name.get(i.raw())));
+        cells[s as usize].push((i, local));
+    }
+
+    // The nets of each scope: those the record lists, then the flat nets it does not know.
+    let mut sn: Vec<ScopeNets> = (0..n).map(|_| ScopeNets::default()).collect();
+    for (s, scope) in sn.iter_mut().enumerate() {
+        let (r0, slice) = rows_of(rec.nets(), |r| r.inst, idx(s));
+        for (k, r) in slice.iter().enumerate() {
+            let di = scope.defs.len();
+            let name = rec.str(r.name).to_owned();
+            scope.local.entry((name.clone(), r.bit)).or_insert(di);
+            scope.flat.entry(rec.flat_key(r0 + k)).or_insert(di);
+            scope.defs.push(NetDef {
+                name,
+                bit: r.bit,
+                constant: r.constant,
+            });
+        }
+    }
+    for &net in ix.nets.get(&top).unwrap_or(&no_n) {
+        let name = d.name(*d.nets.name.get(net.raw()));
+        let bit = d.nets.bit_of(net);
+        let (s, local) = HierRecord::scope_of(&index, name);
+        let scope = &mut sn[s as usize];
+        let key = (name.to_owned(), bit);
+        if scope.flat.contains_key(&key) || scope.local.contains_key(&(local.to_owned(), bit)) {
+            continue;
+        }
+        let di = scope.defs.len();
+        scope.local.entry((local.to_owned(), bit)).or_insert(di);
+        scope.flat.insert(key, di);
+        scope.defs.push(NetDef {
+            name: local.to_owned(),
+            bit,
+            constant: d.nets.constant_of(net),
+        });
+    }
+
+    // What each scope writes.
+    let mut bodies: Vec<Body> = Vec::with_capacity(n);
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (s, h) in insts.iter().enumerate().skip(1) {
+        kids[h.parent as usize].push(s);
+    }
+    for list in &mut kids {
+        list.sort_by_key(|&k| (insts[k].before_cells, insts[k].seq));
+    }
+    for s in 0..n {
+        let scope = &sn[s];
+        let su = idx(s);
+        let path = rec.str(insts[s].path);
+        let local_net = |k: (u32, Option<i32>), what: &str| {
+            let key = (rec.str(k.0).to_owned(), k.1);
+            scope.local.get(&key).copied().ok_or_else(|| {
+                DbError::HierInvariant(format!(
+                    "{what} in scope `{path}` is on net `{}`, which the record does not list",
+                    key.0
+                ))
+            })
+        };
+        let mut body = Body::default();
+        if s == 0 {
+            for &p in ix.ports.get(&top).unwrap_or(&no_p) {
+                let net = match d.ports.net_of(p) {
+                    None => None,
+                    Some(nt) => {
+                        let key = (
+                            d.name(*d.nets.name.get(nt.raw())).to_owned(),
+                            d.nets.bit_of(nt),
+                        );
+                        Some(scope.flat.get(&key).copied().ok_or_else(|| {
+                            DbError::TopPortNetUnnamed {
+                                port: d.name(*d.ports.name.get(p.raw())).to_owned(),
+                                net: key.0.clone(),
+                            }
+                        })?)
+                    }
+                };
+                body.ports.push((
+                    d.name(*d.ports.name.get(p.raw())).to_owned(),
+                    d.ports.bit_of(p),
+                    *d.ports.dir.get(p.raw()),
+                    net,
+                ));
+            }
+            for &bus in ix.buses.get(&top).unwrap_or(&no_b) {
+                body.buses.push((
+                    d.name(*d.buses.name.get(bus.raw())).to_owned(),
+                    *d.buses.msb.get(bus.raw()),
+                    *d.buses.lsb.get(bus.raw()),
+                    *d.buses.kind.get(bus.raw()),
+                ));
+            }
+        } else {
+            for p in rows_of(rec.ports(), |p| p.inst, su).1 {
+                let net = p.local.map(|k| local_net(k, "a port")).transpose()?;
+                body.ports
+                    .push((rec.str(p.name).to_owned(), p.bit, dir_of(p.dir), net));
+            }
+            for b in rows_of(rec.buses(), |b| b.inst, su).1 {
+                body.buses
+                    .push((rec.str(b.name).to_owned(), b.msb, b.lsb, bus_kind(b.kind)));
+            }
+        }
+        // Cells and instances in the order of the netlist.
+        let own = &cells[s];
+        let mut next_kid = 0;
+        let kid_item = |k: usize| -> Result<Item, DbError> {
+            let mut pins = Vec::new();
+            for p in rows_of(rec.pins(), |p| p.inst, idx(k)).1 {
+                let net = p
+                    .local
+                    .map(|l| local_net(l, "an instance pin"))
+                    .transpose()?;
+                pins.push((rec.str(p.name).to_owned(), p.bit, net));
+            }
+            Ok(Item::Kid { scope: k, pins })
+        };
+        for k in 0..=own.len() {
+            while next_kid < kids[s].len()
+                && (insts[kids[s][next_kid]].before_cells as usize <= k || k == own.len())
+            {
+                body.items.push(kid_item(kids[s][next_kid])?);
+                next_kid += 1;
+            }
+            let Some(&(cell, local)) = own.get(k) else {
+                continue;
+            };
+            let mut pins = Vec::new();
+            for pin in d.pins_of(cell) {
+                let net = match *d.pins.net.get(pin.raw()) {
+                    None => None,
+                    Some(nt) => {
+                        let key = (
+                            d.name(*d.nets.name.get(nt.raw())).to_owned(),
+                            d.nets.bit_of(nt),
+                        );
+                        Some(scope.flat.get(&key).copied().ok_or_else(|| {
+                            DbError::ScopeNetUnnamed {
+                                cell: d.name(*d.insts.name.get(cell.raw())).to_owned(),
+                                net: key.0.clone(),
+                                scope: path.to_owned(),
+                            }
+                        })?)
+                    }
+                };
+                pins.push((
+                    d.name(*d.pins.port.get(pin.raw())).to_owned(),
+                    d.pins.bit_of(pin),
+                    net,
+                ));
+            }
+            body.items.push(Item::Cell {
+                inst: cell,
+                local: local.to_owned(),
+                pins,
+            });
+        }
+        bodies.push(body);
+    }
+
+    // Scopes with the same module and the same contents are one module. A scope is looked at
+    // after the scopes below it, so it can name the module of each of them. The contents of a
+    // scope are hashed in a form that keeps a name and a bit apart (a scalar `a[1]` is not the
+    // bit 1 of `a`) and names a net by its place in the list of nets of the scope. The top
+    // module is alone in its group and is not hashed.
+    let mut gid = vec![n; n];
+    let mut group_of: HashMap<(String, [u8; 16]), usize> = HashMap::new();
+    for s in (1..n).rev() {
+        let scope = &sn[s];
+        let b = &bodies[s];
+        let mut h = blake3::Hasher::new();
+        let net = |h: &mut blake3::Hasher, o: Option<usize>| {
+            put_u64(h, o.map_or(0, |i| i as u64 + 1));
+        };
+        for def in &scope.defs {
+            put_str(&mut h, &def.name);
+            put_bit(&mut h, def.bit);
+            put_u64(&mut h, def.constant.map_or(2, u64::from));
+        }
+        put_u64(&mut h, u64::MAX);
+        for (name, bit, dir, o) in &b.ports {
+            put_str(&mut h, name);
+            put_bit(&mut h, *bit);
+            put_u64(&mut h, u64::from(code_of(*dir)));
+            net(&mut h, *o);
+        }
+        put_u64(&mut h, u64::MAX);
+        for (name, msb, lsb, kind) in &b.buses {
+            put_str(&mut h, name);
+            put_u64(&mut h, i64::from(*msb).cast_unsigned());
+            put_u64(&mut h, i64::from(*lsb).cast_unsigned());
+            put_u64(&mut h, u64::from(*kind == BusKind::Net));
+        }
+        put_u64(&mut h, u64::MAX);
+        for item in &b.items {
+            match item {
+                Item::Cell { inst, local, pins } => {
+                    put_u64(&mut h, 1);
+                    put_str(&mut h, local);
+                    match *d.insts.master.get(inst.raw()) {
+                        MasterRef::LibCell(c) => {
+                            put_u64(&mut h, 0);
+                            put_u64(&mut h, u64::from(c.raw()));
+                        }
+                        MasterRef::Module(c) => {
+                            put_u64(&mut h, 1);
+                            put_str(&mut h, &module_name(c));
+                        }
+                    }
+                    for (p, bit, o) in pins {
+                        put_str(&mut h, p);
+                        put_bit(&mut h, *bit);
+                        net(&mut h, *o);
+                    }
+                }
+                Item::Kid { scope: k, pins } => {
+                    put_u64(&mut h, 2);
+                    put_str(&mut h, rec.str(insts[*k].name));
+                    put_u64(&mut h, gid[*k] as u64);
+                    put_u64(&mut h, u64::from(insts[*k].before_cells));
+                    for (p, bit, o) in pins {
+                        put_str(&mut h, p);
+                        put_bit(&mut h, *bit);
+                        net(&mut h, *o);
+                    }
+                }
+            }
+            put_u64(&mut h, u64::MAX);
+        }
+        let mut digest = [0_u8; 16];
+        digest.copy_from_slice(&h.finalize().as_bytes()[..16]);
+        let key = (rec.str(insts[s].module).to_owned(), digest);
+        let fresh = group_of.len();
+        gid[s] = *group_of.entry(key).or_insert(fresh);
+    }
+
+    // Names. The first group of a module name, in tree order, keeps the name unless a kept
+    // module has it. The others, and those, are `<module>_<k>` with the smallest `k` from 1 that
+    // no module of the record, no kept module and no library cell has.
+    let kept_mods: Vec<ModuleId> = rows(d.modules.len())
+        .map(ModuleId::new)
+        .filter(|&m| d.modules.is_alive(m) && m != top)
+        .collect();
+    let mut taken: HashSet<String> = kept_mods.iter().map(|&m| module_name(m)).collect();
+    taken.insert(top_name.clone());
+    let mut reserved: HashSet<String> = taken.clone();
+    reserved.extend(insts.iter().map(|h| rec.str(h.module).to_owned()));
+    let is_cell = |name: &str| d.libs.as_ref().is_some_and(|l| l.cell(name).is_some());
+    let mut group_name: HashMap<usize, String> = HashMap::new();
+    let mut group_rep: Vec<usize> = Vec::new();
+    group_name.insert(gid[0], top_name.clone());
+    group_rep.push(0);
+    let mut plain: HashSet<&str> = HashSet::new();
+    for s in 1..n {
+        let base = rec.str(insts[s].module);
+        if !group_name.contains_key(&gid[s])
+            && !taken.contains(base)
+            && !is_cell(base)
+            && plain.insert(base)
+        {
+            group_name.insert(gid[s], base.to_owned());
+            group_rep.push(s);
+        }
+    }
+    for s in 1..n {
+        if group_name.contains_key(&gid[s]) {
+            continue;
+        }
+        let base = rec.str(insts[s].module);
+        let mut k = 1;
+        let mut name = format!("{base}_{k}");
+        while reserved.contains(&name) || is_cell(&name) {
+            k += 1;
+            name = format!("{base}_{k}");
+        }
+        reserved.insert(name.clone());
+        group_name.insert(gid[s], name);
+        group_rep.push(s);
+    }
+    group_rep.sort_unstable();
+
+    let mut db = Db::new();
+    let mut t = db.begin();
+    if let Some(libs) = &d.libs {
+        t.set_libs((**libs).clone())?;
+    }
+    let mut kept_id: HashMap<String, ModuleId> = HashMap::new();
+    for &m in &kept_mods {
+        let name = module_name(m);
+        kept_id.insert(name.clone(), t.add_module(&name));
+    }
+    let mut mod_of_group: HashMap<usize, ModuleId> = HashMap::new();
+    for &s in &group_rep {
+        mod_of_group.insert(gid[s], t.add_module(&group_name[&gid[s]]));
+    }
+    let top_m = mod_of_group[&gid[0]];
+
+    // The module of each group.
+    for &s in &group_rep {
+        let m = mod_of_group[&gid[s]];
+        let scope = &sn[s];
+        let b = &bodies[s];
+        let mut ids: Vec<NetId> = Vec::with_capacity(scope.defs.len());
+        for def in &scope.defs {
+            let id = match def.constant {
+                Some(v)
+                    if def.bit.is_none() && (def.name == "<const0>" || def.name == "<const1>") =>
+                {
+                    t.add_const_net(m, v)?
+                }
+                v => {
+                    let id = t.add_net_bit(&def.name, def.bit, m)?;
+                    if v.is_some() {
+                        t.set_net_constant(id, v)?;
+                    }
+                    id
+                }
+            };
+            ids.push(id);
+        }
+        for (name, bit, dir, o) in &b.ports {
+            let p = t.add_port(m, name, *bit, *dir)?;
+            if let Some(i) = o {
+                t.connect_port(p, Some(ids[*i]))?;
+            }
+        }
+        for (name, msb, lsb, kind) in &b.buses {
+            t.add_bus(m, name, *msb, *lsb, *kind)?;
+        }
+        for item in &b.items {
+            match item {
+                Item::Kid { scope: k, pins } => {
+                    let inst = t.add_inst(
+                        rec.str(insts[*k].name),
+                        m,
+                        MasterRef::Module(mod_of_group[&gid[*k]]),
+                    )?;
+                    for (p, bit, o) in pins {
+                        let pin = t.add_pin_bit(inst, p, *bit)?;
+                        if let Some(i) = o {
+                            t.connect(pin, Some(ids[*i]))?;
+                        }
+                    }
+                }
+                Item::Cell { inst, local, pins } => {
+                    let master = master_of(
+                        d,
+                        &kept_id,
+                        *d.insts.master.get(inst.raw()),
+                        d.name(*d.insts.name.get(inst.raw())),
+                    )?;
+                    let ni = t.add_inst(local, m, master)?;
+                    for (p, bit, o) in pins {
+                        let pin = t.add_pin_bit(ni, p, *bit)?;
+                        if let Some(i) = o {
+                            t.connect(pin, Some(ids[*i]))?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The modules that stay, copied.
+    for &old in &kept_mods {
+        let new = kept_id[&module_name(old)];
+        copy_module(d, &ix, &mut t, old, new, &kept_id)?;
+    }
+    t.set_top(Some(top_m))?;
+    let _ = t.commit("unflatten");
+    Ok(db)
+}
+
+/// The master of a copied cell: a library cell stays, a module is the copy of that name.
+fn master_of(
+    d: &Design,
+    kept_id: &HashMap<String, ModuleId>,
+    master: MasterRef,
+    cell: &str,
+) -> Result<MasterRef, DbError> {
+    match master {
+        MasterRef::LibCell(c) => Ok(MasterRef::LibCell(c)),
+        MasterRef::Module(c) => {
+            let name = d.name(*d.modules.name.get(c.raw()));
+            kept_id
+                .get(name)
+                .map(|&m| MasterRef::Module(m))
+                .ok_or_else(|| DbError::MissingModule {
+                    cell: cell.to_owned(),
+                    module: name.to_owned(),
+                })
+        }
+    }
+}
+
+/// Copies the ports, buses, nets, instances and pins of module `old` of `d` into `new`, from
+/// the lists of `ix`.
+fn copy_module(
+    d: &Design,
+    ix: &Index,
+    t: &mut Txn,
+    old: ModuleId,
+    new: ModuleId,
+    kept_id: &HashMap<String, ModuleId>,
+) -> Result<(), DbError> {
+    let mut net_map: HashMap<NetId, NetId> = HashMap::new();
+    for &id in ix.nets.get(&old).map_or(&[][..], Vec::as_slice) {
+        let copy = t.add_net_bit(d.name(*d.nets.name.get(id.raw())), d.nets.bit_of(id), new)?;
+        if let Some(v) = d.nets.constant_of(id) {
+            t.set_net_constant(copy, Some(v))?;
+        }
+        net_map.insert(id, copy);
+    }
+    for &id in ix.ports.get(&old).map_or(&[][..], Vec::as_slice) {
+        let copy = t.add_port(
+            new,
+            d.name(*d.ports.name.get(id.raw())),
+            d.ports.bit_of(id),
+            *d.ports.dir.get(id.raw()),
+        )?;
+        if let Some(n) = d.ports.net_of(id) {
+            t.connect_port(copy, net_map.get(&n).copied())?;
+        }
+    }
+    for &b in ix.buses.get(&old).map_or(&[][..], Vec::as_slice) {
+        t.add_bus(
+            new,
+            d.name(*d.buses.name.get(b.raw())),
+            *d.buses.msb.get(b.raw()),
+            *d.buses.lsb.get(b.raw()),
+            *d.buses.kind.get(b.raw()),
+        )?;
+    }
+    for &id in ix.insts.get(&old).map_or(&[][..], Vec::as_slice) {
+        let name = d.name(*d.insts.name.get(id.raw()));
+        let copy = t.add_inst(
+            name,
+            new,
+            master_of(d, kept_id, *d.insts.master.get(id.raw()), name)?,
+        )?;
+        for pin in d.pins_of(id) {
+            let np = t.add_pin_bit(
+                copy,
+                d.name(*d.pins.port.get(pin.raw())),
+                d.pins.bit_of(pin),
+            )?;
+            if let Some(n) = *d.pins.net.get(pin.raw()) {
+                t.connect(np, net_map.get(&n).copied())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::many_single_char_names, reason = "short names in test designs")]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use sc_api::diag::Diagnostic;
+    use sc_core::id::LibCellId;
+
+    use super::{SCANNED, *};
+    use crate::checkpoint::{CheckpointHash, read_owned, write};
+    use crate::error::{DB0022, DB0023, DB0024, DB0027};
+    use crate::ext::{Extension, SectionRegistry};
+    use crate::hierarchy::{HIER, HInst, HNet, HPort, HierRecord, TreeBuilder};
+
+    const G: MasterRef = MasterRef::LibCell(LibCellId::new(0));
+    const H: MasterRef = MasterRef::LibCell(LibCellId::new(1));
+
+    fn load_libs(t: &mut Txn) {
+        // The library file must outlive the checkpoint tests that reopen it.
+        let dir: &'static tempfile::TempDir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
+        let path = crate::libset::testlib::write_lib(
+            dir.path(),
+            "g.sclib",
+            &crate::libset::testlib::tiny("g", &["G", "H"], &[]),
+        );
+        t.set_libs(crate::libset::LibSet::load("tt", &[path]).unwrap())
+            .unwrap();
+    }
+
+    /// `top(in, out)` has `m0` and `m1` of `mid` and a cell `top_g`. `mid(i, o)` has a cell
+    /// `c` first, then `l0` of `leaf`. `leaf(a, y)` has a cell `g`. `m0` joins `in` and `x`,
+    /// `m1` joins `x` and `out`.
+    fn build() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let leaf = t.add_module("leaf");
+        let a = t.add_net("a", leaf).unwrap();
+        let y = t.add_net("y", leaf).unwrap();
+        for (n, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
+            let p = t.add_port(leaf, n, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        let g = t.add_inst("g", leaf, G).unwrap();
+        for (pn, net) in [("A", a), ("Z", y)] {
+            let p = t.add_pin(g, pn).unwrap();
+            t.connect(p, Some(net)).unwrap();
+        }
+        let mid = t.add_module("mid");
+        let i = t.add_net("i", mid).unwrap();
+        let o = t.add_net_bit("o", Some(1), mid).unwrap();
+        let tt = t.add_net("t", mid).unwrap();
+        let p = t.add_port(mid, "i", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(i)).unwrap();
+        let p = t.add_port(mid, "o", Some(1), PortDir::Output).unwrap();
+        t.connect_port(p, Some(o)).unwrap();
+        t.add_bus(mid, "o", 1, 1, BusKind::Port).unwrap();
+        let c = t.add_inst("c", mid, G).unwrap();
+        for (pn, net) in [("A", tt), ("Z", o)] {
+            let p = t.add_pin(c, pn).unwrap();
+            t.connect(p, Some(net)).unwrap();
+        }
+        let l0 = t.add_inst("l0", mid, MasterRef::Module(leaf)).unwrap();
+        for (pn, net) in [("a", i), ("y", tt)] {
+            let p = t.add_pin(l0, pn).unwrap();
+            t.connect(p, Some(net)).unwrap();
+        }
+        let top = t.add_module("top");
+        let tin = t.add_net("in", top).unwrap();
+        let tout = t.add_net_bit("out", Some(1), top).unwrap();
+        let x = t.add_net("x", top).unwrap();
+        for (n, net, bit, dir) in [
+            ("in", tin, None, PortDir::Input),
+            ("out", tout, Some(1), PortDir::Output),
+        ] {
+            let p = t.add_port(top, n, bit, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        for (name, from, to) in [("m0", tin, x), ("m1", x, tout)] {
+            let m = t.add_inst(name, top, MasterRef::Module(mid)).unwrap();
+            let p = t.add_pin(m, "i").unwrap();
+            t.connect(p, Some(from)).unwrap();
+            let p = t.add_pin_bit(m, "o", Some(1)).unwrap();
+            t.connect(p, Some(to)).unwrap();
+        }
+        let tg = t.add_inst("top_g", top, G).unwrap();
+        let p = t.add_pin(tg, "A").unwrap();
+        t.connect(p, Some(x)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    fn flatten_db(db: &mut Db) -> Result<Flattened, DbError> {
+        let mut t = db.begin();
+        let r = flatten(&mut t)?;
+        let _ = t.commit("flatten");
+        Ok(r)
+    }
+
+    fn rec(d: &Design) -> &HierRecord {
+        record_of(d).unwrap()
+    }
+
+    /// Live cells of the top module as `name -> [(pin, net)]`.
+    fn cells(d: &Design) -> BTreeMap<String, Vec<(String, String)>> {
+        let top = d.top.unwrap();
+        let mut out = BTreeMap::new();
+        for i in 0..d.insts.len() {
+            if !*d.insts.alive.get(i) || *d.insts.parent.get(i) != top {
+                continue;
+            }
+            let pins = d
+                .pins_of(InstId::new(i))
+                .into_iter()
+                .map(|p| {
+                    let net = d.pins.net.get(p.raw()).map_or_else(
+                        || "-".to_owned(),
+                        |n| d.name(*d.nets.name.get(n.raw())).to_owned(),
+                    );
+                    (d.name(*d.pins.port.get(p.raw())).to_owned(), net)
+                })
+                .collect();
+            out.insert(d.name(*d.insts.name.get(i)).to_owned(), pins);
+        }
+        out
+    }
+
+    fn live_modules(d: &Design) -> Vec<String> {
+        (0..d.modules.len())
+            .filter(|&m| *d.modules.alive.get(m))
+            .map(|m| d.name(*d.modules.name.get(m)).to_owned())
+            .collect()
+    }
+
+    fn pin_net(c: &BTreeMap<String, Vec<(String, String)>>, cell: &str, pin: &str) -> String {
+        c[cell].iter().find(|p| p.0 == pin).unwrap().1.clone()
+    }
+
+    #[test]
+    fn flat_view_has_joined_names_and_nets() {
+        let mut db = build();
+        let r = flatten_db(&mut db).unwrap();
+        assert_eq!(
+            r,
+            Flattened {
+                scopes: 4,
+                cells: 4,
+                nets: 2,
+                kept: 0,
+                modules: 2,
+                // The net `q` of the top module is not joined away here.
+                merged: Vec::new()
+            }
+        );
+        let d = db.snapshot().design;
+        assert_eq!(live_modules(&d), ["top"]);
+        let c = cells(&d);
+        let names: Vec<&str> = c.keys().map(String::as_str).collect();
+        assert_eq!(names, ["m0/c", "m0/l0/g", "m1/c", "m1/l0/g", "top_g"]);
+        // The boundary nets take the name the top module gives them.
+        assert_eq!(pin_net(&c, "m0/c", "Z"), "x");
+        assert_eq!(pin_net(&c, "m1/c", "Z"), "out");
+        assert_eq!(pin_net(&c, "m0/l0/g", "A"), "in");
+        assert_eq!(pin_net(&c, "m1/l0/g", "A"), "x");
+        // A net inside a block is named by its path. `leaf.y` and `mid.t` are one net, and the
+        // shallower name is `m0/t`.
+        assert_eq!(pin_net(&c, "m0/l0/g", "Z"), "m0/t");
+        assert_eq!(pin_net(&c, "m0/c", "A"), "m0/t");
+        assert_eq!(pin_net(&c, "m1/c", "A"), "m1/t");
+        assert_eq!(pin_net(&c, "top_g", "A"), "x");
+        // The top ports are on the nets.
+        let top = d.top.unwrap();
+        let port = (0..d.ports.len())
+            .find(|&p| {
+                *d.ports.alive.get(p)
+                    && *d.ports.module.get(p) == top
+                    && d.name(*d.ports.name.get(p)) == "in"
+            })
+            .unwrap();
+        let n = d.ports.net_of(PortId::new(port)).unwrap();
+        assert_eq!(d.name(*d.nets.name.get(n.raw())), "in");
+    }
+
+    #[test]
+    fn record_holds_the_tree() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let r = rec(&d);
+        let rows: Vec<(String, String, u32, String, u32)> = r
+            .insts()
+            .iter()
+            .map(|h| {
+                (
+                    r.str(h.path).to_owned(),
+                    r.str(h.module).to_owned(),
+                    h.parent,
+                    r.str(h.def).to_owned(),
+                    h.before_cells,
+                )
+            })
+            .collect();
+        let want = |p: &str, m: &str, parent: u32, before: u32| {
+            (p.to_owned(), m.to_owned(), parent, m.to_owned(), before)
+        };
+        assert_eq!(
+            rows,
+            [
+                want("", "top", NONE, 0),
+                // `mid` has its cell `c` first, then `l0`: one cell precedes the instance.
+                want("m0", "mid", 0, 0),
+                want("m0/l0", "leaf", 1, 1),
+                want("m1", "mid", 0, 0),
+                want("m1/l0", "leaf", 3, 1),
+            ]
+        );
+        let index = r.path_index();
+        assert_eq!(HierRecord::scope_of(&index, "m0/l0/g"), (2, "g"));
+        assert_eq!(HierRecord::scope_of(&index, "m1/c"), (3, "c"));
+        assert_eq!(HierRecord::scope_of(&index, "top_g"), (0, "top_g"));
+        assert_eq!(r.path_of(&index, "m0/l0/g"), "m0/l0");
+        // The ports of `mid` are listed under both of its instances, with the bit and the bus.
+        let mid_ports: Vec<_> = r
+            .ports()
+            .iter()
+            .filter(|p| p.inst == 1)
+            .map(|p| (r.str(p.name).to_owned(), p.bit, p.dir))
+            .collect();
+        assert_eq!(
+            mid_ports,
+            [("i".to_owned(), None, 0), ("o".to_owned(), Some(1), 1)]
+        );
+        assert_eq!(r.buses().iter().filter(|b| b.inst == 3).count(), 1);
+        // Each pin of an instance names the net the parent connects.
+        let pins: Vec<_> = r
+            .pins()
+            .iter()
+            .filter(|p| p.inst == 3)
+            .map(|p| {
+                (
+                    r.str(p.name).to_owned(),
+                    r.str(p.local.unwrap().0).to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pins,
+            [
+                ("i".to_owned(), "x".to_owned()),
+                ("o".to_owned(), "out".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn flatten_is_deterministic_and_checkpoint_bytes_equal() {
+        let (mut a, mut b) = (build(), build());
+        flatten_db(&mut a).unwrap();
+        flatten_db(&mut b).unwrap();
+        let (da, dbb) = (a.snapshot().design, b.snapshot().design);
+        assert_eq!(rec(&da), rec(&dbb));
+        assert!(da.content_eq(&dbb));
+        assert_eq!(sorted(&da), sorted(&dbb));
+    }
+
+    #[test]
+    fn flat_design_and_record_survive_a_checkpoint() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let hash = CheckpointHash::root(b"hier");
+        let a = dir.path().join("a.sccp");
+        let written = write(&db, hash, "t", sc_api::fact::FactSet::new(), &a).unwrap();
+        // A build that does not register the extension refuses the section.
+        let e = read_owned(&written.file, &SectionRegistry::core()).unwrap_err();
+        assert_eq!(Diagnostic::from(e).code().as_str(), "DB0108");
+        let mut reg = SectionRegistry::core();
+        reg.register(&HIER).unwrap();
+        let (loaded, _) = read_owned(&written.file, &reg).unwrap();
+        let (x, y) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(x.content_eq(&y));
+        assert_eq!(rec(&x), rec(&y));
+        // The written bytes are canonical: writing the loaded database gives the same file.
+        let b = dir.path().join("b.sccp");
+        write(&loaded, hash, "t", sc_api::fact::FactSet::new(), &b).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+    }
+
+    fn section_bytes(r: &HierRecord) -> Vec<u8> {
+        let sections = r.sections().unwrap();
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].name, "hier.record");
+        (sections[0].chunk)(0)
+    }
+
+    #[test]
+    fn nothing_to_expand_changes_nothing() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let top = t.add_module("top");
+        t.add_inst("g", top, G).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("flat");
+        let mut t = db.begin();
+        assert_eq!(flatten(&mut t).unwrap(), Flattened::default());
+        assert!(t.design().extensions.is_empty());
+    }
+
+    #[test]
+    fn a_module_that_contains_itself_is_a_cycle() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let a = t.add_module("a");
+        let b = t.add_module("b");
+        t.add_inst("ub", a, MasterRef::Module(b)).unwrap();
+        t.add_inst("ua", b, MasterRef::Module(a)).unwrap();
+        t.set_top(Some(a)).unwrap();
+        let _ = t.commit("cycle");
+        let epoch = db.snapshot().epoch;
+        let e = flatten_db(&mut db).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::HierCycle {
+                inst: "ub/ua".to_owned(),
+                module: "a".to_owned()
+            }
+        );
+        assert_eq!(Diagnostic::from(e).code().as_str(), DB0023.as_str());
+        assert_eq!(db.snapshot().epoch, epoch);
+    }
+
+    #[test]
+    fn a_name_that_reads_as_a_path_is_refused_before_any_change() {
+        let mut db = build();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        // A top-level cell named like a cell inside `m0`, and a local name with a divider.
+        t.add_inst("m0/c", top, G).unwrap();
+        let _ = t.commit("clash");
+        let epoch = db.snapshot().epoch;
+        let e = flatten_db(&mut db).unwrap_err();
+        let DbError::AmbiguousName(msg) = &e else {
+            panic!("{e:?}")
+        };
+        assert!(
+            msg.contains("`m0/c`") && msg.contains("reads as a path"),
+            "{msg}"
+        );
+        assert_eq!(Diagnostic::from(e).code().as_str(), DB0024.as_str());
+        assert_eq!(db.snapshot().epoch, epoch);
+        assert!(db.snapshot().design.extensions.is_empty());
+
+        let mut db = build();
+        let mut t = db.begin();
+        let leaf = (0..t.design().modules.len())
+            .map(ModuleId::new)
+            .find(|&m| t.name(*t.design().modules.name.get(m.raw())) == "leaf")
+            .unwrap();
+        t.add_inst("a/b", leaf, G).unwrap();
+        let _ = t.commit("slash");
+        let e = flatten_db(&mut db).unwrap_err();
+        let DbError::AmbiguousName(msg) = &e else {
+            panic!("{e:?}")
+        };
+        assert!(msg.contains("`a/b` in `m0/l0`"), "{msg}");
+    }
+
+    fn keep(db: &mut Db, module: &str, k: Option<Keep>) -> Result<(), DbError> {
+        let mut t = db.begin();
+        set_keep(&mut t, module, k)?;
+        let _ = t.commit("keep");
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_definition_is_not_flattened() {
+        let mut db = build();
+        keep(&mut db, "mid", Some(Keep::Block)).unwrap();
+        let r = flatten_db(&mut db).unwrap();
+        // Only the two kept instances remain as cells; nothing below the top is expanded.
+        assert_eq!(r, Flattened::default());
+        // With `leaf` inside `mid` also kept off, a design that expands `top` into `mid`
+        // keeps `mid` itself: mark `leaf` instead and `mid` is expanded.
+        let mut db = build();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        let r = flatten_db(&mut db).unwrap();
+        assert_eq!(
+            r,
+            Flattened {
+                scopes: 2,
+                cells: 4,
+                nets: 2,
+                kept: 2,
+                modules: 1,
+                merged: Vec::new()
+            }
+        );
+        let d = db.snapshot().design;
+        assert_eq!(live_modules(&d), ["leaf", "top"]);
+        let c = cells(&d);
+        // The kept instances are cells of the flat view with the module as master, on the
+        // flat nets.
+        assert_eq!(pin_net(&c, "m0/l0", "a"), "in");
+        assert_eq!(pin_net(&c, "m0/l0", "y"), "m0/t");
+        let idx = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "m1/l0")
+            .unwrap();
+        assert!(matches!(*d.insts.master.get(idx), MasterRef::Module(_)));
+        // Only the expanded scopes are in the tree.
+        let paths: Vec<_> = rec(&d)
+            .insts()
+            .iter()
+            .map(|h| rec(&d).str(h.path))
+            .collect();
+        assert_eq!(paths, ["", "m0", "m1"]);
+        assert_eq!(rec(&d).kept(), [("leaf", Keep::Block)]);
+    }
+
+    #[test]
+    fn an_edit_in_a_mib_copy_is_refused() {
+        let mut db = build();
+        keep(&mut db, "mid", Some(Keep::Mib)).unwrap();
+        let mut t = db.begin();
+        let copies = crate::uniquify(&mut t).unwrap();
+        let _ = t.commit("uniquify");
+        assert_eq!(copies, 2);
+        let d = db.snapshot().design;
+        // Each copy knows its definition.
+        assert_eq!(rec(&d).origins(), [("leaf_1", "leaf"), ("mid_1", "mid")]);
+        assert_eq!(rec(&d).definition("mid_1"), "mid");
+        assert_eq!(rec(&d).keep_of("mid_1"), Some(Keep::Mib));
+        let module = |n: &str| {
+            (0..d.modules.len())
+                .find(|&m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == n)
+                .map(ModuleId::new)
+                .unwrap()
+        };
+        let inst_in = |m: ModuleId, n: &str| {
+            (0..d.insts.len())
+                .find(|&i| {
+                    *d.insts.alive.get(i)
+                        && *d.insts.parent.get(i) == m
+                        && d.name(*d.insts.name.get(i)) == n
+                })
+                .map(InstId::new)
+                .unwrap()
+        };
+        let copy = module("mid_1");
+        let epoch = db.snapshot().epoch;
+        let code = |e: DbError| Diagnostic::from(e).code().as_str().to_owned();
+        let want = DbError::MibEdit {
+            module: "mid_1".to_owned(),
+            def: "mid".to_owned(),
+        };
+        {
+            let mut t = db.begin();
+            assert_eq!(t.add_inst("extra", copy, G).unwrap_err(), want);
+            assert_eq!(code(t.add_net("w", copy).unwrap_err()), "DB0021");
+            let c = inst_in(copy, "c");
+            assert_eq!(code(t.delete_inst(c).unwrap_err()), "DB0021");
+            assert_eq!(code(t.set_master(c, G).unwrap_err()), "DB0021");
+            let pin = d.pins_of(c)[0];
+            assert_eq!(code(t.connect(pin, None).unwrap_err()), "DB0021");
+            assert_eq!(code(t.add_pin(c, "Q").unwrap_err()), "DB0021");
+            let nets = (0..d.nets.len())
+                .filter(|&n| *d.nets.parent.get(n) == copy)
+                .map(NetId::new)
+                .next()
+                .unwrap();
+            assert_eq!(
+                code(t.set_net_constant(nets, Some(true)).unwrap_err()),
+                "DB0021"
+            );
+            let port = (0..d.ports.len())
+                .find(|&p| *d.ports.module.get(p) == copy)
+                .map(PortId::new)
+                .unwrap();
+            assert_eq!(code(t.connect_port(port, None).unwrap_err()), "DB0021");
+            assert_eq!(
+                code(t.add_port(copy, "q", None, PortDir::Input).unwrap_err()),
+                "DB0021"
+            );
+            // The original is the same definition.
+            let orig = module("mid");
+            assert_eq!(code(t.add_net("w", orig).unwrap_err()), "DB0021");
+            // A module that is no copy of it is free.
+            let top = module("top");
+            t.add_net("free", top).unwrap();
+            // Placement is not a logical edit.
+            t.place(
+                c,
+                Point { x: 0, y: 0 },
+                sc_core::geom::Orient::N,
+                PlaceStatus::Placed,
+            )
+            .unwrap();
+        }
+        assert_eq!(db.snapshot().epoch, epoch);
+        // Clearing the marker lifts the refusal.
+        keep(&mut db, "mid_1", None).unwrap();
+        let mut t = db.begin();
+        t.add_net("w", copy).unwrap();
+    }
+
+    #[test]
+    fn flatten_after_uniquify_records_the_definition() {
+        let mut db = build();
+        let mut t = db.begin();
+        crate::uniquify(&mut t).unwrap();
+        let _ = t.commit("uniquify");
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let r = rec(&d);
+        let defs: Vec<(&str, &str)> = r
+            .insts()
+            .iter()
+            .map(|h| (r.str(h.module), r.str(h.def)))
+            .collect();
+        // Copies are named `<def>_<k>`; each instance of a copy is linked to the original.
+        assert_eq!(
+            defs,
+            [
+                ("top", "top"),
+                ("mid", "mid"),
+                ("leaf", "leaf"),
+                ("mid_1", "mid"),
+                ("leaf_1", "leaf")
+            ]
+        );
+        assert_eq!(cells(&d).len(), 5);
+    }
+
+    #[test]
+    fn keep_names_a_module() {
+        let mut db = build();
+        let e = keep(&mut db, "nope", Some(Keep::Mib)).unwrap_err();
+        assert_eq!(e, DbError::NoSuchModule("nope".to_owned()));
+        assert_eq!(Diagnostic::from(e).code().as_str(), DB0027.as_str());
+        keep(&mut db, "mid", Some(Keep::Mib)).unwrap();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        let d = db.snapshot().design;
+        assert_eq!(rec(&d).kept(), [("leaf", Keep::Block), ("mid", Keep::Mib)]);
+        keep(&mut db, "mid", None).unwrap();
+        assert_eq!(rec(&db.snapshot().design).kept(), [("leaf", Keep::Block)]);
+    }
+
+    #[test]
+    fn flatten_can_be_undone() {
+        let mut db = build();
+        let before = db.snapshot().design;
+        flatten_db(&mut db).unwrap();
+        db.undo().unwrap();
+        let after = db.snapshot().design;
+        assert!(before.content_eq(&after));
+        assert!(after.extensions.is_empty());
+    }
+
+    #[test]
+    fn delete_modules_refuses_the_top_and_modules_in_use() {
+        let mut db = build();
+        let d = db.snapshot().design;
+        let id = |n: &str| {
+            (0..d.modules.len())
+                .find(|&m| d.name(*d.modules.name.get(m)) == n)
+                .map(ModuleId::new)
+                .unwrap()
+        };
+        let epoch = db.snapshot().epoch;
+        let mut t = db.begin();
+        let e = t.delete_modules(&[id("top")]).unwrap_err();
+        assert!(matches!(&e, DbError::ModuleInUse { why, .. } if why.contains("top module")));
+        assert_eq!(Diagnostic::from(e).code().as_str(), DB0022.as_str());
+        let e = t.delete_modules(&[id("mid")]).unwrap_err();
+        assert!(
+            matches!(&e, DbError::ModuleInUse { why, .. } if why.contains("instance `m0`")),
+            "{e:?}"
+        );
+        drop(t);
+        assert_eq!(db.snapshot().epoch, epoch);
+    }
+
+    #[test]
+    fn unflatten_restores_the_hierarchy() {
+        let mut db = build();
+        let original = db.snapshot().design;
+        flatten_db(&mut db).unwrap();
+        let back = unflatten(&db.snapshot().design).unwrap();
+        assert_eq!(dump(&back), dump(&original));
+        // Without a record there is nothing to rebuild.
+        assert_eq!(unflatten(&original).unwrap_err(), DbError::NoHierRecord);
+    }
+    #[test]
+    fn unflatten_keeps_kept_modules() {
+        let mut db = build();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        let original = db.snapshot().design;
+        flatten_db(&mut db).unwrap();
+        let back = unflatten(&db.snapshot().design).unwrap();
+        assert_eq!(dump(&back), dump(&original));
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one case for each rule of the reader"
+    )]
+    fn crafted_records_are_rejected() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let bytes = section_bytes(rec(&d));
+        assert_eq!(bytes[0], crate::hierarchy::FORMAT);
+        assert_eq!(&HierRecord::from_bytes(&bytes).unwrap(), rec(&d));
+        let err = |b: &[u8]| HierRecord::from_bytes(b).unwrap_err();
+        assert_eq!(err(&[]), "does not decode: it is empty");
+        let mut bad = bytes.clone();
+        bad[0] = 9;
+        assert_eq!(err(&bad), "has an unknown hierarchy format 9");
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert_eq!(err(&trailing), "is not in canonical form");
+        // A non-minimal varint for the length of the first string pool is not canonical.
+        let mut wide = vec![bytes[0], bytes[1] | 0x80, 0x00];
+        wide.extend_from_slice(&bytes[2..]);
+        let e = err(&wide);
+        assert!(
+            e == "is not in canonical form" || e.starts_with("does not decode"),
+            "{e}"
+        );
+        // A truncated record does not decode.
+        assert!(err(&bytes[..bytes.len() - 1]).starts_with("does not decode"));
+
+        let record = |f: &dyn Fn(&mut TreeBuilder, u32)| {
+            let mut b = TreeBuilder::default();
+            let s = b.pool.id("x");
+            f(&mut b, s);
+            section_bytes(&HierRecord::default().with_tree(b.finish()))
+        };
+        let row = |s: u32, parent: u32| HInst {
+            path: s,
+            name: s,
+            parent,
+            module: s,
+            def: s,
+            before_cells: 0,
+            seq: 0,
+        };
+        // A row that names a string outside the pool.
+        let e = err(&record(&|b, s| {
+            b.insts.push(HInst {
+                def: s + 5,
+                ..row(s, NONE)
+            });
+        }));
+        assert_eq!(e, "instance 0 names a string outside the pool");
+        // A parent that does not precede its child.
+        let e = err(&record(&|b, s| {
+            b.insts.push(row(s, NONE));
+            b.insts.push(row(s, 1));
+        }));
+        assert_eq!(e, "instance 1 has a parent that does not precede it");
+        // Ports that are not grouped by instance.
+        let e = err(&record(&|b, s| {
+            b.insts.push(row(s, NONE));
+            b.insts.push(row(s, 0));
+            for inst in [1, 0] {
+                b.ports.push(HPort {
+                    inst,
+                    name: s,
+                    bit: None,
+                    dir: 0,
+                    local: None,
+                });
+            }
+        }));
+        assert_eq!(
+            e,
+            "a port is out of range or the ports are not grouped by instance"
+        );
+        // A direction code that does not exist.
+        let e = err(&record(&|b, s| {
+            b.insts.push(row(s, NONE));
+            b.ports.push(HPort {
+                inst: 0,
+                name: s,
+                bit: None,
+                dir: 3,
+                local: None,
+            });
+        }));
+        assert_eq!(
+            e,
+            "a port is out of range or the ports are not grouped by instance"
+        );
+        // A representative that is not its own representative.
+        let e = err(&record(&|b, s| {
+            b.insts.push(row(s, NONE));
+            let net = |rep| HNet {
+                inst: 0,
+                name: s,
+                bit: None,
+                constant: None,
+                rep,
+                ext: None,
+            };
+            b.nets.push(net(1));
+            b.nets.push(net(0));
+        }));
+        assert_eq!(
+            e,
+            "a net is out of range or the nets are not grouped by instance"
+        );
+        // A net with no representative and no explicit name.
+        let e = err(&record(&|b, s| {
+            b.insts.push(row(s, NONE));
+            b.nets.push(HNet {
+                inst: 0,
+                name: s,
+                bit: None,
+                constant: None,
+                rep: NONE,
+                ext: None,
+            });
+        }));
+        assert_eq!(
+            e,
+            "a net is out of range or the nets are not grouped by instance"
+        );
+    }
+
+    #[test]
+    fn a_flattened_design_can_be_flattened_again_after_a_marker_is_cleared() {
+        let mut db = build();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        let first = flatten_db(&mut db).unwrap();
+        assert_eq!(first.scopes, 2);
+        let mid_way = db.snapshot().design;
+        assert_eq!(live_modules(&mid_way), ["leaf", "top"]);
+        // Nothing to expand while the marker stands.
+        let mut t = db.begin();
+        assert_eq!(flatten(&mut t).unwrap(), Flattened::default());
+        drop(t);
+        keep(&mut db, "leaf", None).unwrap();
+        let second = flatten_db(&mut db).unwrap();
+        assert_eq!(
+            second,
+            Flattened {
+                scopes: 2,
+                cells: 2,
+                nets: 0,
+                kept: 0,
+                modules: 1,
+                merged: Vec::new()
+            }
+        );
+        let d = db.snapshot().design;
+        assert_eq!(live_modules(&d), ["top"]);
+        // The result is the flat design that one flatten of the whole tree makes.
+        let mut direct = build();
+        flatten_db(&mut direct).unwrap();
+        assert_eq!(sorted(&d), sorted(&direct.snapshot().design));
+        // The tree has the four levels, the new ones below the ones they were cells of.
+        let r = rec(&d);
+        let rows: Vec<(String, u32, u32)> = r
+            .insts()
+            .iter()
+            .map(|h| (r.str(h.path).to_owned(), h.parent, h.before_cells))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (String::new(), NONE, 0),
+                ("m0".to_owned(), 0, 0),
+                ("m1".to_owned(), 0, 0),
+                ("m0/l0".to_owned(), 1, 1),
+                ("m1/l0".to_owned(), 2, 1),
+            ]
+        );
+        // And the hierarchy comes back as it was.
+        let original = build().snapshot().design;
+        assert_eq!(dump(&unflatten(&d).unwrap()), dump(&original));
+        // The markers were cleared.
+        assert_eq!(r.kept(), []);
+    }
+
+    #[test]
+    fn mib_guard_reaches_every_module_below_the_block() {
+        let mut db = build();
+        let mut t = db.begin();
+        crate::uniquify(&mut t).unwrap();
+        let _ = t.commit("uniquify");
+        keep(&mut db, "mid", Some(Keep::Mib)).unwrap();
+        let d = db.snapshot().design;
+        assert_eq!(
+            rec(&d).guarded(),
+            [
+                ("leaf", "mid"),
+                ("leaf_1", "mid"),
+                ("mid", "mid"),
+                ("mid_1", "mid")
+            ]
+        );
+        let module = |n: &str| {
+            (0..d.modules.len())
+                .find(|&m| *d.modules.alive.get(m) && d.name(*d.modules.name.get(m)) == n)
+                .map(ModuleId::new)
+                .unwrap()
+        };
+        let leaf1 = module("leaf_1");
+        let cell = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == leaf1)
+            .map(InstId::new)
+            .unwrap();
+        let epoch = db.snapshot().epoch;
+        let want = DbError::MibEdit {
+            module: "leaf_1".to_owned(),
+            def: "mid".to_owned(),
+        };
+        let mut t = db.begin();
+        assert_eq!(t.delete_inst(cell).unwrap_err(), want);
+        assert_eq!(t.set_master(cell, G).unwrap_err(), want);
+        assert_eq!(t.add_bus(leaf1, "v", 1, 0, BusKind::Net).unwrap_err(), want);
+        let port = (0..d.ports.len())
+            .find(|&p| *d.ports.alive.get(p) && *d.ports.module.get(p) == leaf1)
+            .map(PortId::new)
+            .unwrap();
+        assert_eq!(t.delete_port(port).unwrap_err(), want);
+        let msg = Diagnostic::from(want).message.as_str().to_owned();
+        assert_eq!(
+            msg,
+            "module `leaf_1` belongs to the multiply instantiated block `mid`; its copies stay identical, so one copy cannot be edited"
+        );
+        drop(t);
+        assert_eq!(db.snapshot().epoch, epoch);
+        // The module of the top is free.
+        let mut t = db.begin();
+        let top = d.top.unwrap();
+        t.add_net("free", top).unwrap();
+        drop(t);
+        // Clearing the marker lifts the refusal everywhere.
+        keep(&mut db, "mid", None).unwrap();
+        assert_eq!(
+            rec(&db.snapshot().design).guarded(),
+            Vec::<(&str, &str)>::new()
+        );
+        let mut t = db.begin();
+        t.delete_inst(cell).unwrap();
+    }
+
+    #[test]
+    fn a_mib_with_a_nested_shared_module_can_be_uniquified() {
+        let mut db = build();
+        keep(&mut db, "mid", Some(Keep::Mib)).unwrap();
+        let mut t = db.begin();
+        // `leaf` is shared by `mid` and its copy: the copy is made inside the block.
+        assert_eq!(crate::uniquify(&mut t).unwrap(), 2);
+        let _ = t.commit("uniquify");
+        let d = db.snapshot().design;
+        assert_eq!(rec(&d).guarded().len(), 4);
+        assert_eq!(live_modules(&d), ["leaf", "mid", "top", "mid_1", "leaf_1"]);
+    }
+
+    #[test]
+    fn edits_after_the_flatten_are_written_back_in_their_scope() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        // A buffer and its net inside `m1`, between the net `m1/t` and the cell `m1/c`.
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let w = t.add_net("m1/w", top).unwrap();
+        let d = t.design().clone();
+        let net = |name: &str| {
+            (0..d.nets.len())
+                .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == name)
+                .map(NetId::new)
+                .unwrap()
+        };
+        let cell = |name: &str| {
+            (0..d.insts.len())
+                .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == name)
+                .map(InstId::new)
+                .unwrap()
+        };
+        let buf = t.add_inst("m1/buf", top, G).unwrap();
+        let p = t.add_pin(buf, "A").unwrap();
+        t.connect(p, Some(net("m1/t"))).unwrap();
+        let p = t.add_pin(buf, "Z").unwrap();
+        t.connect(p, Some(w)).unwrap();
+        let c_a = d.pins_of(cell("m1/c"))[0];
+        t.connect(c_a, Some(w)).unwrap();
+        let _ = t.commit("edit");
+        let flat = db.snapshot().design;
+        let mut back = unflatten_db(&flat).unwrap();
+        let h = back.snapshot().design;
+        // `m1` differs from `m0` now, so it has a module of its own.
+        assert_eq!(live_modules(&h), ["top", "mid", "leaf", "mid_1"]);
+        let lines = dump(&h);
+        assert_eq!(
+            lines["mid_1"],
+            [
+                "port i Input -> i",
+                "port o#1 Output -> o#1",
+                "bus o 1 1 port",
+                "net i",
+                "net o#1",
+                "net t",
+                "net w",
+                "inst c G A=w,Z=o#1",
+                "inst l0 leaf a=i,y=t",
+                "inst buf G A=t,Z=w",
+            ]
+        );
+        assert_eq!(lines["mid"], dump(&build().snapshot().design)["mid"]);
+        // Flattening what was written gives the edited flat design again.
+        flatten_db(&mut back).unwrap();
+        assert_eq!(sorted(&back.snapshot().design), sorted(&flat));
+    }
+
+    #[test]
+    fn a_resized_copy_gets_a_module_of_its_own() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let cell = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "m1/l0/g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        t.set_master(cell, H).unwrap();
+        let _ = t.commit("resize");
+        let flat = db.snapshot().design;
+        let mut back = unflatten_db(&flat).unwrap();
+        let h = back.snapshot().design;
+        assert_eq!(live_modules(&h), ["top", "mid", "leaf", "mid_1", "leaf_1"]);
+        let lines = dump(&h);
+        assert_eq!(
+            lines["leaf_1"],
+            [
+                "port a Input -> a",
+                "port y Output -> y",
+                "net a",
+                "net y",
+                "inst g H A=a,Z=y",
+            ]
+        );
+        assert_eq!(lines["leaf"], dump(&build().snapshot().design)["leaf"]);
+        assert_eq!(lines["mid_1"].last().unwrap(), "inst l0 leaf_1 a=i,y=t");
+        flatten_db(&mut back).unwrap();
+        assert_eq!(sorted(&back.snapshot().design), sorted(&flat));
+    }
+
+    #[test]
+    fn a_port_added_to_the_top_after_the_flatten_is_written() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let d = t.design().clone();
+        let x = (0..d.nets.len())
+            .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == "x")
+            .map(NetId::new)
+            .unwrap();
+        let p = t.add_port(top, "en", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(x)).unwrap();
+        let _ = t.commit("port");
+        let h = unflatten(&db.snapshot().design).unwrap();
+        let lines = dump(&h);
+        assert_eq!(
+            &lines["top"][..3],
+            [
+                "port in Input -> in",
+                "port out#1 Output -> out#1",
+                "port en Input -> x",
+            ]
+        );
+    }
+
+    /// `top` has `u1` of the kept module `kept`, which holds `l` of `leaf`, and `u2` of `leaf`.
+    fn kept_with_shared_leaf() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let leaf = t.add_module("leaf");
+        let a = t.add_net("a", leaf).unwrap();
+        let p = t.add_port(leaf, "a", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(a)).unwrap();
+        let g = t.add_inst("g", leaf, G).unwrap();
+        let pin = t.add_pin(g, "A").unwrap();
+        t.connect(pin, Some(a)).unwrap();
+        let kept = t.add_module("kept");
+        let ka = t.add_net("ka", kept).unwrap();
+        let p = t.add_port(kept, "ka", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(ka)).unwrap();
+        let l = t.add_inst("l", kept, MasterRef::Module(leaf)).unwrap();
+        let pin = t.add_pin(l, "a").unwrap();
+        t.connect(pin, Some(ka)).unwrap();
+        let top = t.add_module("top");
+        let s = t.add_net("s", top).unwrap();
+        for (name, m, port) in [("u1", kept, "ka"), ("u2", leaf, "a")] {
+            let u = t.add_inst(name, top, MasterRef::Module(m)).unwrap();
+            let pin = t.add_pin(u, port).unwrap();
+            t.connect(pin, Some(s)).unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    #[test]
+    fn an_expanded_scope_is_written_beside_a_kept_module_that_uses_its_module() {
+        let mut db = kept_with_shared_leaf();
+        keep(&mut db, "kept", Some(Keep::Block)).unwrap();
+        let original = db.snapshot().design;
+        let r = flatten_db(&mut db).unwrap();
+        assert_eq!(r.scopes, 1);
+        assert_eq!(r.kept, 1);
+        let flat = db.snapshot().design;
+        // `leaf` stays: the kept module uses it.
+        assert_eq!(live_modules(&flat), ["leaf", "kept", "top"]);
+        // Unedited, the written hierarchy has the scope under a name of its own and is the
+        // same design otherwise.
+        let mut t = db.begin();
+        let g = (0..flat.insts.len())
+            .find(|&i| *flat.insts.alive.get(i) && flat.name(*flat.insts.name.get(i)) == "u2/g")
+            .map(InstId::new)
+            .unwrap();
+        t.set_master(g, H).unwrap();
+        let _ = t.commit("resize");
+        let edited = db.snapshot().design;
+        let mut back = unflatten_db(&edited).unwrap();
+        let h = back.snapshot().design;
+        let lines = dump(&h);
+        // The kept module and its copy of `leaf` are as they were; the resized cell is in the
+        // module of the expanded scope.
+        assert_eq!(lines["leaf"], dump(&original)["leaf"]);
+        assert_eq!(lines["kept"], dump(&original)["kept"]);
+        assert_eq!(
+            lines["leaf_1"],
+            ["port a Input -> a", "net a", "inst g H A=a",]
+        );
+        assert_eq!(
+            lines["top"],
+            ["net s", "inst u1 kept ka=s", "inst u2 leaf_1 a=s"]
+        );
+        keep(&mut back, "kept", Some(Keep::Block)).unwrap();
+        flatten_db(&mut back).unwrap();
+        assert_eq!(sorted(&back.snapshot().design), sorted(&edited));
+    }
+
+    /// `top` has `u` of `leaf`, whose port `p` is tied to `<const1>` inside.
+    fn tied_leaf(top_value: Option<bool>) -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let leaf = t.add_module("leaf");
+        let one = t.add_const_net(leaf, true).unwrap();
+        let q = t.add_net("q", leaf).unwrap();
+        let p = t.add_port(leaf, "p", None, PortDir::Inout).unwrap();
+        t.connect_port(p, Some(one)).unwrap();
+        let g = t.add_inst("g", leaf, G).unwrap();
+        for (pn, net) in [("A", one), ("Z", q)] {
+            let pin = t.add_pin(g, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let top = t.add_module("top");
+        let n = match top_value {
+            Some(v) => t.add_const_net(top, v).unwrap(),
+            None => t.add_net("n", top).unwrap(),
+        };
+        let u = t.add_inst("u", top, MasterRef::Module(leaf)).unwrap();
+        let pin = t.add_pin(u, "p").unwrap();
+        t.connect(pin, Some(n)).unwrap();
+        let tg = t.add_inst("tg", top, G).unwrap();
+        let pin = t.add_pin(tg, "A").unwrap();
+        t.connect(pin, Some(n)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    #[test]
+    fn constants_and_inout_ports_cross_a_boundary_and_come_back() {
+        let mut db = tied_leaf(None);
+        let original = db.snapshot().design;
+        flatten_db(&mut db).unwrap();
+        let flat = db.snapshot().design;
+        // The net `n` of the top module is the constant net: its class is tied to 1.
+        let c = cells(&flat);
+        assert_eq!(pin_net(&c, "u/g", "A"), "<const1>");
+        assert_eq!(pin_net(&c, "tg", "A"), "<const1>");
+        let h = unflatten(&flat).unwrap();
+        assert_eq!(dump(&h), dump(&original));
+        assert_eq!(dump(&h)["leaf"][0], "port p Inout -> <const1>");
+    }
+
+    #[test]
+    fn a_boundary_that_joins_two_constants_is_refused() {
+        let mut db = tied_leaf(Some(false));
+        let epoch = db.snapshot().epoch;
+        let e = flatten_db(&mut db).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::ConstantConflict {
+                zero: "<const0>".to_owned(),
+                one: "u/<const1>".to_owned()
+            }
+        );
+        let dg = Diagnostic::from(e);
+        assert_eq!(dg.code().as_str(), "DB0032");
+        assert_eq!(
+            dg.message.as_str(),
+            "net `<const0>` is tied to 0 and net `u/<const1>` to 1, and a module boundary joins them"
+        );
+        assert_eq!(db.snapshot().epoch, epoch);
+        // The same constant on both sides is fine.
+        let mut db = tied_leaf(Some(true));
+        assert_eq!(flatten_db(&mut db).unwrap().merged, Vec::<String>::new());
+    }
+
+    /// `ft(a, b)` has both ports on one net; `top` has `u` of it between the nets `p` and `q`,
+    /// a port `po` on `p` and a port `qo` on `q`.
+    fn feedthrough() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let ft = t.add_module("ft");
+        let n = t.add_net("n", ft).unwrap();
+        for name in ["a", "b"] {
+            let p = t.add_port(ft, name, None, PortDir::Inout).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+        }
+        let top = t.add_module("top");
+        let p = t.add_net("p", top).unwrap();
+        let q = t.add_net("q", top).unwrap();
+        for (name, net) in [("po", p), ("qo", q)] {
+            let port = t.add_port(top, name, None, PortDir::Inout).unwrap();
+            t.connect_port(port, Some(net)).unwrap();
+        }
+        let u = t.add_inst("u", top, MasterRef::Module(ft)).unwrap();
+        for (pn, net) in [("a", p), ("b", q)] {
+            let pin = t.add_pin(u, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let g = t.add_inst("g", top, G).unwrap();
+        let pin = t.add_pin(g, "A").unwrap();
+        t.connect(pin, Some(q)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    #[test]
+    fn a_feedthrough_merges_top_nets_and_says_which() {
+        let mut db = feedthrough();
+        let r = flatten_db(&mut db).unwrap();
+        assert_eq!(r.merged, ["q"]);
+        let note = merged_note(&r.merged);
+        assert_eq!(note.code().as_str(), "DB0033");
+        assert_eq!(
+            note.message.as_str(),
+            "1 top net(s) were joined into other nets across a module boundary and have no pin: `q`"
+        );
+        let flat = db.snapshot().design;
+        // Every pin and port moved to `p`; `q` is still a net, with nothing on it.
+        let c = cells(&flat);
+        assert_eq!(pin_net(&c, "g", "A"), "p");
+        let top = flat.top.unwrap();
+        let ports: Vec<String> = (0..flat.ports.len())
+            .filter(|&i| *flat.ports.alive.get(i) && *flat.ports.module.get(i) == top)
+            .map(|i| {
+                let n = flat.ports.net_of(PortId::new(i)).unwrap();
+                format!(
+                    "{}={}",
+                    flat.name(*flat.ports.name.get(i)),
+                    flat.name(*flat.nets.name.get(n.raw()))
+                )
+            })
+            .collect();
+        assert_eq!(ports, ["po=p", "qo=p"]);
+        let q = (0..flat.nets.len())
+            .find(|&n| flat.name(*flat.nets.name.get(n)) == "q")
+            .unwrap();
+        assert!(flat.net_pins().row(q as usize).is_empty(), "q has no pin");
+        // The hierarchy still has both nets, and the instance keeps its two pins.
+        let lines = dump(&unflatten(&flat).unwrap());
+        assert_eq!(
+            lines["top"],
+            [
+                "port po Inout -> p",
+                "port qo Inout -> p",
+                "net p",
+                "net q",
+                "inst u ft a=p,b=q",
+                "inst g G A=p",
+            ]
+        );
+    }
+
+    /// `top` has `u` of `leaf`; the vector `v` is declared ascending, `[0:2]`, and the cell
+    /// has an unconnected pin.
+    fn ascending() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let leaf = t.add_module("leaf");
+        let mut nets = Vec::new();
+        for bit in 0..3 {
+            let n = t.add_net_bit("v", Some(bit), leaf).unwrap();
+            let p = t.add_port(leaf, "v", Some(bit), PortDir::Input).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+            nets.push(n);
+        }
+        t.add_bus(leaf, "v", 0, 2, BusKind::Port).unwrap();
+        let g = t.add_inst("g", leaf, G).unwrap();
+        let pin = t.add_pin(g, "A").unwrap();
+        t.connect(pin, Some(nets[2])).unwrap();
+        t.add_pin(g, "Z").unwrap();
+        let top = t.add_module("top");
+        let mut outer = Vec::new();
+        for bit in 0..3 {
+            let n = t.add_net_bit("w", Some(bit), top).unwrap();
+            let p = t.add_port(top, "w", Some(bit), PortDir::Input).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+            outer.push(n);
+        }
+        t.add_bus(top, "w", 0, 2, BusKind::Port).unwrap();
+        let u = t.add_inst("u", top, MasterRef::Module(leaf)).unwrap();
+        for (bit, n) in outer.iter().enumerate() {
+            let pin = t
+                .add_pin_bit(u, "v", Some(i32::try_from(bit).unwrap()))
+                .unwrap();
+            t.connect(pin, Some(*n)).unwrap();
+        }
+        t.add_pin(u, "unused").unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    #[test]
+    fn ascending_buses_and_unconnected_pins_come_back() {
+        let mut db = ascending();
+        let original = db.snapshot().design;
+        flatten_db(&mut db).unwrap();
+        let flat = db.snapshot().design;
+        let c = cells(&flat);
+        assert_eq!(
+            c["u/g"],
+            [
+                ("A".to_owned(), "w".to_owned()),
+                ("Z".to_owned(), "-".to_owned())
+            ]
+        );
+        let h = unflatten(&flat).unwrap();
+        assert_eq!(dump(&h), dump(&original));
+        assert_eq!(dump(&h)["leaf"][3], "bus v 0 2 port");
+    }
+
+    #[test]
+    fn a_net_of_another_scope_cannot_be_written_into_a_scope() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        // A net added to the top module and connected to a cell inside `m1`.
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let n = t.add_net("late", top).unwrap();
+        let d = t.design().clone();
+        let cell = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "m1/c")
+            .unwrap();
+        t.connect(d.pins_of(InstId::new(cell))[0], Some(n)).unwrap();
+        let _ = t.commit("late");
+        let e = unflatten(&db.snapshot().design).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::ScopeNetUnnamed {
+                cell: "m1/c".to_owned(),
+                net: "late".to_owned(),
+                scope: "m1".to_owned()
+            }
+        );
+        let dg = Diagnostic::from(e);
+        assert_eq!(dg.code().as_str(), "DB0026");
+        assert_eq!(
+            dg.message.as_str(),
+            "cell `m1/c` is on net `late`, which scope `m1` does not name"
+        );
+    }
+
+    #[test]
+    fn unflatten_errors_have_their_codes_and_messages() {
+        let mut db = build();
+        let e = unflatten(&db.snapshot().design).unwrap_err();
+        assert_eq!(e, DbError::NoHierRecord);
+        let dg = Diagnostic::from(e);
+        assert_eq!(
+            (dg.code().as_str(), dg.message.as_str()),
+            (
+                "DB0025",
+                "the design has no recorded hierarchy; run design.flatten first"
+            )
+        );
+        // A crafted record that fails its own checks.
+        let mut b = TreeBuilder::default();
+        let s = b.pool.id("x");
+        for parent in [NONE, 1] {
+            b.insts.push(HInst {
+                path: s,
+                name: s,
+                parent,
+                module: s,
+                def: s,
+                before_cells: 0,
+                seq: 0,
+            });
+        }
+        let mut t = db.begin();
+        t.set_extension(Arc::new(HierRecord::default().with_tree(b.finish())))
+            .unwrap();
+        let _ = t.commit("crafted");
+        let e = unflatten(&db.snapshot().design).unwrap_err();
+        let dg = Diagnostic::from(e);
+        assert_eq!(
+            (dg.code().as_str(), dg.message.as_str()),
+            (
+                "DB0030",
+                "hierarchy invariant broken: instance 1 has a parent that does not precede it"
+            )
+        );
+        // A cell that is an instance of the top module has no module to be written under.
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        t.add_inst("loop", top, MasterRef::Module(top)).unwrap();
+        let _ = t.commit("loop");
+        let e = unflatten(&db.snapshot().design).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::MissingModule {
+                cell: "loop".to_owned(),
+                module: "top".to_owned()
+            }
+        );
+        let dg = Diagnostic::from(e);
+        assert_eq!(dg.code().as_str(), "DB0031");
+        assert_eq!(
+            dg.message.as_str(),
+            "cell `loop` is an instance of module `top`, which the design lacks"
+        );
+        // The two codes no input reaches are checked for their text.
+        let dg = Diagnostic::from(DbError::HierEncode("e".to_owned()));
+        assert_eq!(
+            (dg.code().as_str(), dg.message.as_str()),
+            ("DB0028", "the hierarchy record does not encode: e")
+        );
+        let dg = Diagnostic::from(DbError::HierTooBig("nets"));
+        assert_eq!(
+            (dg.code().as_str(), dg.message.as_str()),
+            ("DB0029", "the hierarchy has more than 2^32 nets")
+        );
+    }
+
+    #[test]
+    fn an_instance_name_with_a_divider_is_refused() {
+        let mut db = build();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let sub = t.design().clone();
+        let leaf = (0..sub.modules.len())
+            .find(|&m| sub.name(*sub.modules.name.get(m)) == "leaf")
+            .map(ModuleId::new)
+            .unwrap();
+        t.add_inst("a/b", top, MasterRef::Module(leaf)).unwrap();
+        let _ = t.commit("slash");
+        let epoch = db.snapshot().epoch;
+        let e = flatten_db(&mut db).unwrap_err();
+        let dg = Diagnostic::from(e);
+        assert_eq!(dg.code().as_str(), "DB0024");
+        assert_eq!(
+            dg.message.as_str(),
+            "instance `a/b` of module `leaf` in the top module has a `/` in its name"
+        );
+        assert_eq!(db.snapshot().epoch, epoch);
+        // Inside a block too.
+        let mut db = build();
+        let mut t = db.begin();
+        let d = t.design().clone();
+        let find = |n: &str| {
+            (0..d.modules.len())
+                .find(|&m| d.name(*d.modules.name.get(m)) == n)
+                .map(ModuleId::new)
+                .unwrap()
+        };
+        t.add_inst("x/y", find("mid"), MasterRef::Module(find("leaf")))
+            .unwrap();
+        let _ = t.commit("slash");
+        let dg = Diagnostic::from(flatten_db(&mut db).unwrap_err());
+        assert_eq!(
+            dg.message.as_str(),
+            "instance `x/y` of module `leaf` in `m0` has a `/` in its name"
+        );
+    }
+
+    #[test]
+    fn markers_change_without_copying_the_tree() {
+        let mut db = build();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        flatten_db(&mut db).unwrap();
+        let before = rec(&db.snapshot().design).clone();
+        keep(&mut db, "leaf", Some(Keep::Mib)).unwrap();
+        let after = rec(&db.snapshot().design).clone();
+        assert!(after.shares_tree_with(&before));
+        assert_eq!(after.kept(), [("leaf", Keep::Mib)]);
+        // No flat net name is stored: only instance paths and local names are strings.
+        let strings = before.strings();
+        assert!(
+            strings.iter().all(|s| s != "m0/t" && s != "m1/t"),
+            "{strings:?}"
+        );
+        let mut sorted: Vec<&String> = strings.iter().collect();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), strings.len(), "a string is stored twice");
+    }
+
+    /// `n` kept modules with one cell each, instantiated in `top` with a module `e` that is
+    /// expanded, so that the design has a record.
+    fn many_kept(n: usize) -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let e = t.add_module("e");
+        t.add_inst("g", e, G).unwrap();
+        let top = t.add_module("top");
+        t.add_inst("ue", top, MasterRef::Module(e)).unwrap();
+        for k in 0..n {
+            let m = t.add_module(&format!("k{k}"));
+            let net = t.add_net("n", m).unwrap();
+            let p = t.add_port(m, "p", None, PortDir::Input).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+            let g = t.add_inst("g", m, G).unwrap();
+            let pin = t.add_pin(g, "A").unwrap();
+            t.connect(pin, Some(net)).unwrap();
+            t.add_inst(&format!("u{k}"), top, MasterRef::Module(m))
+                .unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    /// `n` instances of `leaf(a, y)`, each between its own two top nets.
+    fn many_instances(n: usize) -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let leaf = t.add_module("leaf");
+        let a = t.add_net("a", leaf).unwrap();
+        let y = t.add_net("y", leaf).unwrap();
+        for (name, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
+            let p = t.add_port(leaf, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        let g = t.add_inst("g", leaf, G).unwrap();
+        for (pn, net) in [("A", a), ("Z", y)] {
+            let pin = t.add_pin(g, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let top = t.add_module("top");
+        for k in 0..n {
+            let u = t
+                .add_inst(&format!("u{k}"), top, MasterRef::Module(leaf))
+                .unwrap();
+            for pn in ["a", "y"] {
+                let net = t.add_net(&format!("{pn}{k}"), top).unwrap();
+                let pin = t.add_pin(u, pn).unwrap();
+                t.connect(pin, Some(net)).unwrap();
+            }
+        }
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    #[test]
+    fn the_record_grows_with_the_scopes_and_not_with_the_flat_net_names() {
+        // One cell and four net rows (two of the top module, two of the scope) per instance.
+        let sizes: Vec<usize> = [1000_usize, 2000]
+            .into_iter()
+            .map(|n| {
+                let mut db = many_instances(n);
+                flatten_db(&mut db).unwrap();
+                let bytes = rec(&db.snapshot().design).to_bytes().unwrap().len();
+                eprintln!("{n} instances: {bytes} bytes, {} per instance", bytes / n);
+                bytes
+            })
+            .collect();
+        // Linear: the bytes per instance are the same at 1000 and 2000 instances to a few
+        // bytes (the longer names of the larger design), and 97 in this design.
+        let (per1, per2) = (sizes[0] / 1000, sizes[1] / 2000);
+        assert!(per1.abs_diff(per2) <= 4, "{sizes:?}");
+        assert!(per2 <= 110, "{per2} bytes per instance");
+    }
+
+    fn table_rows(d: &Design) -> u64 {
+        u64::from(d.modules.len() + d.insts.len() + d.nets.len() + d.ports.len() + d.buses.len())
+    }
+
+    fn scanned() -> u64 {
+        SCANNED.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn flatten_and_unflatten_scan_each_table_once_whatever_the_number_of_kept_modules() {
+        let mut db = many_kept(300);
+        for k in 0..300 {
+            keep(&mut db, &format!("k{k}"), Some(Keep::Block)).unwrap();
+        }
+        let total = table_rows(&db.snapshot().design);
+        SCANNED.with(|c| c.set(0));
+        let r = flatten_db(&mut db).unwrap();
+        assert_eq!(r.scopes, 1);
+        let for_flatten = scanned();
+        // The index (every table once) and two passes over the modules, nothing per module.
+        assert!(for_flatten <= 2 * total, "{for_flatten} rows of {total}");
+        let flat = db.snapshot().design;
+        let total = table_rows(&flat);
+        SCANNED.with(|c| c.set(0));
+        let h = unflatten(&flat).unwrap();
+        let for_unflatten = scanned();
+        assert!(
+            for_unflatten <= 2 * total,
+            "{for_unflatten} rows of {total}"
+        );
+        assert_eq!(live_modules(&h).len(), 302);
+    }
+
+    /// Every row of the record names, by its derived flat key, a net the flat design has.
+    fn assert_flat_keys_name_real_nets(d: &Design) {
+        let r = rec(d);
+        let top = d.top.unwrap();
+        let live: Vec<(String, Option<i32>)> = (0..d.nets.len())
+            .filter(|&n| *d.nets.alive.get(n) && *d.nets.parent.get(n) == top)
+            .map(|n| {
+                (
+                    d.name(*d.nets.name.get(n)).to_owned(),
+                    d.nets.bit_of(NetId::new(n)),
+                )
+            })
+            .collect();
+        assert_ne!(r.nets().len(), 0);
+        for row in 0..r.nets().len() {
+            let key = r.flat_key(row);
+            assert!(
+                live.contains(&key),
+                "row {row}: {key:?} is no net of the flat design"
+            );
+        }
+    }
+
+    #[test]
+    fn derived_flat_keys_name_real_nets_also_after_a_second_flatten_and_with_constants() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        assert_flat_keys_name_real_nets(&db.snapshot().design);
+        let mut db = build();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        flatten_db(&mut db).unwrap();
+        keep(&mut db, "leaf", None).unwrap();
+        flatten_db(&mut db).unwrap();
+        assert_flat_keys_name_real_nets(&db.snapshot().design);
+        let mut db = tied_leaf(None);
+        flatten_db(&mut db).unwrap();
+        assert_flat_keys_name_real_nets(&db.snapshot().design);
+        let mut db = ascending();
+        flatten_db(&mut db).unwrap();
+        assert_flat_keys_name_real_nets(&db.snapshot().design);
+    }
+
+    /// `blk(p)` has `k` of `leaf` on its port and on its own net `n5`; `top` has `u1` of
+    /// `blk` on the net `s`, and its own net `n5`.
+    fn inner_n5() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let leaf = t.add_module("leaf");
+        let a = t.add_net("a", leaf).unwrap();
+        let y = t.add_net("y", leaf).unwrap();
+        for (n, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
+            let p = t.add_port(leaf, n, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        let g = t.add_inst("g", leaf, G).unwrap();
+        for (pn, net) in [("A", a), ("Z", y)] {
+            let pin = t.add_pin(g, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let blk = t.add_module("blk");
+        let p = t.add_net("p", blk).unwrap();
+        let n5 = t.add_net("n5", blk).unwrap();
+        let port = t.add_port(blk, "p", None, PortDir::Input).unwrap();
+        t.connect_port(port, Some(p)).unwrap();
+        let k = t.add_inst("k", blk, MasterRef::Module(leaf)).unwrap();
+        for (pn, net) in [("a", p), ("y", n5)] {
+            let pin = t.add_pin(k, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let top = t.add_module("top");
+        let s = t.add_net("s", top).unwrap();
+        let tn5 = t.add_net("n5", top).unwrap();
+        let u1 = t.add_inst("u1", top, MasterRef::Module(blk)).unwrap();
+        let pin = t.add_pin(u1, "p").unwrap();
+        t.connect(pin, Some(s)).unwrap();
+        let tg = t.add_inst("tg", top, G).unwrap();
+        let pin = t.add_pin(tg, "A").unwrap();
+        t.connect(pin, Some(tn5)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    /// The pin `a` of the cell `u1/k` of the flat design of [`inner_n5`] moved onto `net`.
+    fn move_k_onto(db: &mut Db, net: &str, create: bool) {
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let n = if create {
+            t.add_net(net, top).unwrap()
+        } else {
+            let d = t.design().clone();
+            (0..d.nets.len())
+                .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == net)
+                .map(NetId::new)
+                .unwrap()
+        };
+        let d = t.design().clone();
+        let k = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "u1/k")
+            .map(InstId::new)
+            .unwrap();
+        let pin = d.pins_of(k)[0];
+        t.connect(pin, Some(n)).unwrap();
+        let _ = t.commit("move");
+    }
+
+    #[test]
+    fn a_second_flatten_does_not_put_a_cell_on_a_net_the_scope_has_by_the_same_name() {
+        let mut db = inner_n5();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        flatten_db(&mut db).unwrap();
+        // The top net `n5` is not the net `n5` inside `u1` (flat name `u1/n5`).
+        move_k_onto(&mut db, "n5", false);
+        keep(&mut db, "leaf", None).unwrap();
+        let epoch = db.snapshot().epoch;
+        let e = flatten_db(&mut db).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::ScopeNetUnnamed {
+                cell: "u1/k".to_owned(),
+                net: "n5".to_owned(),
+                scope: "u1".to_owned()
+            }
+        );
+        assert_eq!(
+            Diagnostic::from(e).message,
+            "cell `u1/k` is on net `n5`, which scope `u1` does not name"
+        );
+        assert_eq!(db.snapshot().epoch, epoch);
+    }
+
+    #[test]
+    fn a_net_added_to_a_scope_gets_its_local_name_in_a_second_flatten() {
+        let mut db = inner_n5();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        flatten_db(&mut db).unwrap();
+        move_k_onto(&mut db, "u1/w", true);
+        keep(&mut db, "leaf", None).unwrap();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let r = rec(&d);
+        let pins: Vec<(String, String)> = r
+            .pins()
+            .iter()
+            .filter(|p| r.str(r.insts()[p.inst as usize].path) == "u1/k")
+            .map(|p| {
+                (
+                    r.str(p.name).to_owned(),
+                    p.local.map_or("-".to_owned(), |l| r.str(l.0).to_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pins,
+            [
+                ("a".to_owned(), "w".to_owned()),
+                ("y".to_owned(), "n5".to_owned())
+            ]
+        );
+        let lines = dump(&unflatten(&d).unwrap());
+        assert_eq!(
+            lines["blk"],
+            [
+                "port p Input -> p",
+                "net p",
+                "net n5",
+                "net w",
+                "inst k leaf a=w,y=n5"
+            ]
+        );
+    }
+
+    /// `mid` has `l0` of `leaf`, then `m2` of `inner`, then a cell `c`; `top` has `u` of `mid`.
+    fn ordered() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let leaf = t.add_module("leaf");
+        let a = t.add_net("a", leaf).unwrap();
+        let y = t.add_net("y", leaf).unwrap();
+        for (n, net, dir) in [("a", a, PortDir::Input), ("y", y, PortDir::Output)] {
+            let p = t.add_port(leaf, n, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        let g = t.add_inst("g", leaf, G).unwrap();
+        for (pn, net) in [("A", a), ("Z", y)] {
+            let pin = t.add_pin(g, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let inner = t.add_module("inner");
+        let x = t.add_net("x", inner).unwrap();
+        let p = t.add_port(inner, "x", None, PortDir::Inout).unwrap();
+        t.connect_port(p, Some(x)).unwrap();
+        let h = t.add_inst("h", inner, G).unwrap();
+        let pin = t.add_pin(h, "A").unwrap();
+        t.connect(pin, Some(x)).unwrap();
+        let mid = t.add_module("mid");
+        let mp = t.add_net("p", mid).unwrap();
+        let mq = t.add_net("q", mid).unwrap();
+        for (n, net) in [("p", mp), ("q", mq)] {
+            let port = t.add_port(mid, n, None, PortDir::Inout).unwrap();
+            t.connect_port(port, Some(net)).unwrap();
+        }
+        let l0 = t.add_inst("l0", mid, MasterRef::Module(leaf)).unwrap();
+        for (pn, net) in [("a", mp), ("y", mq)] {
+            let pin = t.add_pin(l0, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let m2 = t.add_inst("m2", mid, MasterRef::Module(inner)).unwrap();
+        let pin = t.add_pin(m2, "x").unwrap();
+        t.connect(pin, Some(mq)).unwrap();
+        let c = t.add_inst("c", mid, G).unwrap();
+        for (pn, net) in [("A", mp), ("Z", mq)] {
+            let pin = t.add_pin(c, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let top = t.add_module("top");
+        let s = t.add_net("s", top).unwrap();
+        let tt = t.add_net("t", top).unwrap();
+        let u = t.add_inst("u", top, MasterRef::Module(mid)).unwrap();
+        for (pn, net) in [("p", s), ("q", tt)] {
+            let pin = t.add_pin(u, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    #[test]
+    fn a_second_flatten_keeps_the_order_of_a_kept_cell_and_the_instances_after_it() {
+        let original = ordered().snapshot().design;
+        let mut db = ordered();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        flatten_db(&mut db).unwrap();
+        keep(&mut db, "leaf", None).unwrap();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        assert_eq!(dump(&unflatten(&d).unwrap()), dump(&original));
+        assert_eq!(dump(&original)["mid"].last().unwrap(), "inst c G A=p,Z=q");
+    }
+
+    #[test]
+    fn a_second_flatten_after_an_edit_between_the_two_keeps_the_order() {
+        let mut db = ordered();
+        keep(&mut db, "leaf", Some(Keep::Block)).unwrap();
+        flatten_db(&mut db).unwrap();
+        // A buffer and its net inside `u`, then the kept cell is expanded.
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let w = t.add_net("u/w", top).unwrap();
+        let d = t.design().clone();
+        let q = (0..d.nets.len())
+            .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == "t")
+            .map(NetId::new)
+            .unwrap();
+        let buf = t.add_inst("u/buf", top, G).unwrap();
+        for (pn, net) in [("A", q), ("Z", w)] {
+            let pin = t.add_pin(buf, pn).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+        let _ = t.commit("edit");
+        keep(&mut db, "leaf", None).unwrap();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let lines = dump(&unflatten(&d).unwrap());
+        assert_eq!(
+            lines["mid"],
+            [
+                "port p Inout -> p",
+                "port q Inout -> q",
+                "net p",
+                "net q",
+                "net w",
+                "inst l0 leaf a=p,y=q",
+                "inst m2 inner x=q",
+                "inst c G A=p,Z=q",
+                "inst buf G A=q,Z=w",
+            ]
+        );
+    }
+
+    /// `top` has `a` and `b` of `leaf`, and `c` of the user's module `leaf_1`.
+    fn user_leaf_1() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let mut mods = Vec::new();
+        for (name, master) in [("leaf", G), ("leaf_1", H)] {
+            let m = t.add_module(name);
+            t.add_inst("g", m, master).unwrap();
+            mods.push(m);
+        }
+        let top = t.add_module("top");
+        for (name, m) in [("a", mods[0]), ("b", mods[0]), ("c", mods[1])] {
+            t.add_inst(name, top, MasterRef::Module(m)).unwrap();
+        }
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    #[test]
+    fn a_copy_never_takes_the_name_of_a_module_of_the_design() {
+        let mut db = user_leaf_1();
+        flatten_db(&mut db).unwrap();
+        let d = db.snapshot().design;
+        let b = (0..d.insts.len())
+            .find(|&i| *d.insts.alive.get(i) && d.name(*d.insts.name.get(i)) == "b/g")
+            .map(InstId::new)
+            .unwrap();
+        let mut t = db.begin();
+        t.set_master(b, H).unwrap();
+        let _ = t.commit("resize");
+        let lines = dump(&unflatten(&db.snapshot().design).unwrap());
+        // The user's `leaf_1` is as it was; the copy for `b` is `leaf_2`.
+        assert_eq!(lines["leaf"], ["inst g G "]);
+        assert_eq!(lines["leaf_1"], ["inst g H "]);
+        assert_eq!(lines["leaf_2"], ["inst g H "]);
+        assert_eq!(
+            lines["top"],
+            ["inst a leaf ", "inst b leaf_2 ", "inst c leaf_1 "]
+        );
+    }
+
+    #[test]
+    fn a_port_of_the_top_on_a_net_of_a_block_is_refused_with_its_own_code() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        let d = t.design().clone();
+        let inner = (0..d.nets.len())
+            .find(|&n| *d.nets.alive.get(n) && d.name(*d.nets.name.get(n)) == "m1/t")
+            .map(NetId::new)
+            .unwrap();
+        let p = t.add_port(top, "px", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(inner)).unwrap();
+        let _ = t.commit("port");
+        let e = unflatten(&db.snapshot().design).unwrap_err();
+        assert_eq!(
+            e,
+            DbError::TopPortNetUnnamed {
+                port: "px".to_owned(),
+                net: "m1/t".to_owned()
+            }
+        );
+        let dg = Diagnostic::from(e);
+        assert_eq!(dg.code().as_str(), "DB0034");
+        assert_eq!(
+            dg.message,
+            "port `px` of the top module is on net `m1/t`, which the top module does not name"
+        );
+    }
+
+    #[test]
+    fn a_scalar_named_like_a_bus_bit_is_not_that_bit() {
+        let mut db = build();
+        flatten_db(&mut db).unwrap();
+        // `m0` gets a scalar net `a[1]`, `m1` gets bit 1 of the bus `a`: the scopes differ.
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        t.add_net("m0/a[1]", top).unwrap();
+        t.add_net_bit("m1/a", Some(1), top).unwrap();
+        let _ = t.commit("nets");
+        let h = unflatten(&db.snapshot().design).unwrap();
+        assert_eq!(live_modules(&h), ["top", "mid", "leaf", "mid_1"]);
+        let lines = dump(&h);
+        assert!(lines["mid"].contains(&"net a[1]".to_owned()));
+        assert!(lines["mid_1"].contains(&"net a#1".to_owned()));
+    }
+
+    /// The lines of every live module, in the order of the tables.
+    fn dump(d: &Design) -> BTreeMap<String, Vec<String>> {
+        crate::view::view(d, crate::view::ViewOpts::default())
+    }
+
+    /// The same, sorted, for designs whose rows are in another order.
+    fn sorted(d: &Design) -> BTreeMap<String, Vec<String>> {
+        crate::view::view(
+            d,
+            crate::view::ViewOpts {
+                sorted: true,
+                connected_only: false,
+            },
+        )
+    }
+}

@@ -212,6 +212,7 @@ fn flop_with(name: &str, falling: bool, with_hold: bool) -> sc_db::library::Mast
         next_state: Some(var(1)),
         clear: None,
         preset: None,
+        clocked_on_also: None,
         clock_gate: None,
     });
     m
@@ -239,6 +240,7 @@ fn clock_gate() -> sc_db::library::Master {
         next_state: None,
         clear: None,
         preset: None,
+        clocked_on_also: None,
         clock_gate: Some(sc_db::library::ClockGate {
             latch_based: true,
             edge: sc_db::library::GateEdge::Rising,
@@ -319,6 +321,33 @@ fn rise_only() -> sc_db::library::Master {
     )
 }
 
+/// A three-state buffer: `A` (0), `EN` (1), `Z` (2). `Z` follows `A` through a positive unate
+/// arc; the enable arc has the clock-to-output tables (47 ps rising at slew 20 and load 4) and
+/// the disable arc the inverter tables (14 ps), both from `EN` with no unateness.
+fn tbuf() -> sc_db::library::Master {
+    use sc_db::library::PinDirection::{Input, Output};
+    let var = |p| Function::TruthTable {
+        vars: vec![FnVar::Pin(p)],
+        bits: 0b10,
+    };
+    let mut z = pin("Z", Output, 0.0, None, None);
+    z.function = Some(var(0));
+    z.three_state = Some(var(1));
+    master(
+        "TBUF",
+        vec![
+            pin("A", Input, 2.0, None, None),
+            pin("EN", Input, 2.0, None, None),
+            z,
+        ],
+        vec![
+            arc(0, 2, ArcKind::Combinational, Sense::Positive, inv_tables()),
+            arc(1, 2, ArcKind::ThreeStateEnable, Sense::Non, ckq_tables()),
+            arc(1, 2, ArcKind::ThreeStateDisable, Sense::Non, inv_tables()),
+        ],
+    )
+}
+
 /// A latch: `D` (0), `G` (1), `Q` (2).
 fn latch() -> sc_db::library::Master {
     latch_with("LAT", inv_tables())
@@ -360,6 +389,7 @@ fn latch_with(name: &str, dq: Nldm) -> sc_db::library::Master {
         next_state: Some(var(0)),
         clear: None,
         preset: None,
+        clocked_on_also: None,
         clock_gate: None,
     });
     m
@@ -376,8 +406,13 @@ fn shaped(mut p: MasterPin) -> MasterPin {
 /// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFR` (recovery, removal and minimum
 /// pulse width checks), `DFFS` (no hold arc), `ICG`, `INV`, `LAT`, `LATF` (a latch whose
 /// data-to-output delay falls with the slew), `NU`, `OR2`, `RO` (rising output edge only),
-/// `TIEHI`.
+/// `TBUF` (a three-state buffer), `TIEHI`.
 pub(crate) fn libs() -> LibSet {
+    libs_with_estimated(&[])
+}
+
+/// [`libs`] with the masters `names` marked as abstract estimated views.
+pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
     let inv = master(
         "INV",
         a_y(2.0),
@@ -420,9 +455,13 @@ pub(crate) fn libs() -> LibSet {
             nu,
             gate2("OR2"),
             rise_only(),
+            tbuf(),
             tie_hi(),
         ],
     );
+    for m in &mut l.masters {
+        m.estimated = names.contains(&m.name.as_str());
+    }
     // The flops' pins need shapes for the placed test.
     for m in &mut l.masters {
         for p in &mut m.pins {
@@ -455,12 +494,20 @@ pub(crate) fn design(insts: Insts<'_>, ports: Ports<'_>) -> Snapshot {
     design_db(insts, ports).snapshot()
 }
 
+/// [`design`] with the masters `estimated` marked as abstract estimated views.
+pub(crate) fn design_estimated(insts: Insts<'_>, ports: Ports<'_>, estimated: &[&str]) -> Snapshot {
+    design_db_in(libs_with_estimated(estimated), insts, ports).snapshot()
+}
+
 /// [`design`] in its database, for the tests of incremental updates.
 pub(crate) fn design_db(insts: Insts<'_>, ports: Ports<'_>) -> Db {
-    let libs = libs();
+    design_db_in(libs(), insts, ports)
+}
+
+fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> Db {
     let cells: Vec<(String, LibCellId)> = [
         "AND2", "DFF", "DFFN", "DFFR", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2", "RO",
-        "TIEHI",
+        "TBUF", "TIEHI",
     ]
     .iter()
     .map(|n| ((*n).to_owned(), libs.cell(n).unwrap()))
@@ -598,6 +645,66 @@ pub(crate) fn late(t: &mut Timer, name: &str) -> [f64; 2] {
     let a = t.arrival(v, SC).unwrap();
     assert_eq!(a.len(), 1, "{name}: {a:?}");
     a[0].1[El::Late.idx()]
+}
+
+/// A net driven by a three-state buffer is timed: the data arc, the enable arc and the disable
+/// arc are all delay arcs, and the late arrival at `Z` takes the larger of the two enable-side
+/// delays, the early arrival the smaller.
+#[test]
+fn three_state_driver_net_is_timed() {
+    let snap = design(
+        &[(
+            "u_tb",
+            "TBUF",
+            &[("A", "n_a"), ("EN", "n_en"), ("Z", "n_z")],
+        )],
+        &[
+            ("din", PortDir::Input, "n_a"),
+            ("en", PortDir::Input, "n_en"),
+            ("dout", PortDir::Output, "n_z"),
+        ],
+    );
+    // The data input is late for early timing only (500 min, 0 max); the enable is the other
+    // way round (200 max, 0 min), so each side of `Z` is set by the enable-side arcs.
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name clk -period 1000 -waveform {0 500}\n\
+               set_input_delay -max 0 -clock clk [get_ports din]\n\
+               set_input_delay -min 500 -clock clk [get_ports din]\n\
+               set_input_delay -max 200 -clock clk [get_ports en]\n\
+               set_input_delay -min 0 -clock clk [get_ports en]\n\
+               set_input_transition 20 [get_ports {din en}]\n\
+               set_output_delay 50 -clock clk [get_ports dout]\n\
+               set_load 4 [get_ports dout]\n";
+    let (mut t, d) = timer(&snap, sdc);
+    assert!(d.iter().all(|x| x.severity() != Severity::Error), "{d:#?}");
+    let z = at(&mut t, "u_tb/Z");
+    let arr = t.arrival(z, SC).unwrap();
+    assert_eq!(arr.len(), 1, "{arr:?}");
+    let a = arr[0].1;
+    // Late: the enable arc at slew 20 and load 4 after 200 ps. Early: the disable arc after 0
+    // (the data path starts at 500 for early timing).
+    close2(
+        a[El::Late.idx()],
+        [
+            200.0 + ckq_d(true, 20.0, 4.0),
+            200.0 + ckq_d(false, 20.0, 4.0),
+        ],
+    );
+    close2(
+        a[El::Early.idx()],
+        [inv_d(true, 20.0, 4.0), inv_d(false, 20.0, 4.0)],
+    );
+    // The net arc to the port passes it on, and the output delay is checked: the setup slack
+    // is the period less the output delay less the late arrival, for the worse edge.
+    let out = at(&mut t, "dout");
+    let slack = t.slack(out, SC, El::Late).unwrap().unwrap();
+    close2(
+        slack,
+        [
+            950.0 - (200.0 + ckq_d(true, 20.0, 4.0)),
+            950.0 - (200.0 + ckq_d(false, 20.0, 4.0)),
+        ],
+    );
 }
 
 #[test]
@@ -1221,8 +1328,9 @@ fn a_scenario_other_than_zero_is_refused() {
 fn each_level_of_each_pass_charges_the_job() {
     let snap = reg_to_reg("DFF");
     let (mut t, _) = timer(&snap, &format!("{HEAD}{IO}"));
-    let n = u64::try_from(t.graph().vertices()).unwrap();
-    // The forward and the backward pass charge every vertex once.
+    let n = u64::try_from(t.graph().live()).unwrap();
+    assert!(t.graph().vertices() > t.graph().live(), "no spare slots");
+    // The forward and the backward pass charge every vertex once, and no spare slot.
     let ok = Job::new(Some(2 * n));
     t.update_full(&ok).unwrap();
     assert_eq!(ok.progress().done, 2 * n);

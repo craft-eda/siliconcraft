@@ -33,6 +33,13 @@ pub const MARGIN_RANGE: Code = Code::error("FLP0014");
 /// Some I/O pins sit on an edge that holds no track of the I/O layer.
 pub const NO_TRACK: Code = Code::note("FLP0015");
 
+/// A block does not fit the core, or the fixed blocks do not fit together.
+pub const MACRO_FIT: Code = Code::error("FLP0016");
+/// The design has instances of abstract estimated block views (note).
+pub const ESTIMATED_MACROS: Code = Code::note("FLP0017");
+/// The top module has an instance of a module whose definition is kept.
+pub const KEPT: Code = Code::error("FLP0018");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -57,8 +64,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: MACRO,
-        summary: "the design has an instance of a master that is not a row-based standard cell",
-        explanation: "An instance of a block, pad, cover or ring master needs a floorplan with macro or pad placement, which this command does not make, and its area is not left out silently. Remove such instances from the netlist before this step, or floorplan the design in a flow that places them. Severity: error.",
+        summary: "the design has an instance of a master that is not a row-based standard cell and not accepted",
+        explanation: "An instance of a pad, cover or ring master needs a floorplan with pad placement, which this command does not make, and an instance of a block master needs the `macros` parameter (`movable` or `fixed`). Their area is not left out silently. Remove such instances from the netlist before this step, set `macros` for blocks, or floorplan the design in a flow that places them. Severity: error.",
     },
     CodeInfo {
         code: HIERARCHICAL,
@@ -109,5 +116,20 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_TRACK,
         summary: "some I/O pins sit on an edge that holds no track",
         explanation: "The core edge is shorter than the track pitch of the I/O layer, or holds no track, so the pins on it keep the unsnapped location. The message gives the number of pins. Severity: note.",
+    },
+    CodeInfo {
+        code: MACRO_FIT,
+        summary: "a block does not fit the core",
+        explanation: "With `macros` set, a block instance is wider or taller than the core, or, with `fixed`, the blocks packed along the bottom edge of the core do not fit in it together. The message names the block, its master and the sizes. Lower the utilisation, change the aspect ratio or use `movable`. Severity: error.",
+    },
+    CodeInfo {
+        code: ESTIMATED_MACROS,
+        summary: "the design has instances of abstract estimated block views",
+        explanation: "Some block instances have a master with the `sc_abstract` property: a generated view whose area and timing come from a fitted model, not from a layout. The core area counts their model area. The message gives the count and the masters. Severity: note.",
+    },
+    CodeInfo {
+        code: KEPT,
+        summary: "the top module has an instance of a kept definition",
+        explanation: "An instance in the top module is of a module whose definition is marked as kept (a block, partition or multiply instantiated block). Flatten leaves such an instance as one unit, and a floorplan needs a block master with a size for it, which a module does not have. The message names the instance and the marker. Clear the marker with `design.keep` and flatten again, or give the module a library block master. Severity: error.",
     },
 ];

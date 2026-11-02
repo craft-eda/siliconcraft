@@ -8,8 +8,8 @@ use crate::codes::{
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
-    Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table, TableKind, Template, Thresholds,
-    Timing,
+    Bus, BusKind, BusType, Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table,
+    TableKind, Template, Thresholds, Timing,
 };
 use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
 use crate::num::Num;
@@ -24,6 +24,8 @@ enum Frame {
     Template(Template),
     Cell(Cell),
     Pin(Pin),
+    Bus(Bus),
+    Type(BusType),
     PgPin(PgPin),
     Seq(Seq),
     Timing(Timing),
@@ -38,6 +40,11 @@ impl Frame {
             Frame::Template(_) => "lu_table_template",
             Frame::Cell(_) => "cell",
             Frame::Pin(_) => "pin",
+            Frame::Bus(b) => match b.kind {
+                BusKind::Bus => "bus",
+                BusKind::Bundle => "bundle",
+            },
+            Frame::Type(_) => "type",
             Frame::PgPin(_) => "pg_pin",
             Frame::Seq(s) => match s.kind {
                 SeqKind::Ff => "ff",
@@ -54,6 +61,8 @@ impl Frame {
             Frame::Template(x) => &mut x.span,
             Frame::Cell(x) => &mut x.span,
             Frame::Pin(x) => &mut x.span,
+            Frame::Bus(x) => &mut x.span,
+            Frame::Type(x) => &mut x.span,
             Frame::PgPin(x) => &mut x.span,
             Frame::Seq(x) => &mut x.span,
             Frame::Timing(x) => &mut x.span,
@@ -190,6 +199,7 @@ fn one_arg(args: &[Value<'_>]) -> Res<String> {
 fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
     match name {
         "time_unit" => l.time_unit = Some(spanned(simple(stmt)?)?),
+        "bus_naming_style" => l.bus_naming_style = Some(spanned(simple(stmt)?)?),
         "capacitive_load_unit" => {
             let [n, u] = complex(stmt)? else {
                 return Err(Problem::bad("expected `(value, unit)`"));
@@ -250,6 +260,14 @@ fn cell_attr(c: &mut Cell, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
             c.clock_gating_integrated_cell = Some(spanned(simple(stmt)?)?);
         }
         "is_clock_gating_cell" => c.is_clock_gating_cell = Some(boolean(simple(stmt)?)?),
+        "is_isolation_cell" => c.is_isolation_cell = boolean(simple(stmt)?)?,
+        "is_clock_isolation_cell" => c.is_clock_isolation_cell = boolean(simple(stmt)?)?,
+        "is_level_shifter" => c.is_level_shifter = boolean(simple(stmt)?)?,
+        "level_shifter_type" => c.level_shifter_type = Some(text(simple(stmt)?)?),
+        "always_on" => c.always_on = boolean(simple(stmt)?)?,
+        "retention_cell" => c.retention_cell = Some(text(simple(stmt)?)?),
+        "switch_cell_type" => c.switch_cell_type = Some(text(simple(stmt)?)?),
+        "bus_naming_style" => c.bus_naming_style = Some(spanned(simple(stmt)?)?),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -262,6 +280,9 @@ fn seq_attr(s: &mut Seq, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "next_state" | "data_in" => s.next_state = Some(v),
         "clear" => s.clear = Some(v),
         "preset" => s.preset = Some(v),
+        "clocked_on_also" => s.clocked_on_also = Some(v),
+        "clear_preset_var1" => s.clear_preset_var1 = Some(v),
+        "clear_preset_var2" => s.clear_preset_var2 = Some(v),
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
     Ok(())
@@ -303,6 +324,36 @@ fn pin_attr(p: &mut Pin, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()>
     Ok(())
 }
 
+/// The attributes of a `bus` or `bundle` group: `bus_type`, `members`, or any pin attribute
+/// (Reference Manual R-2020.09, p129-130 and p136-138).
+fn bus_attr(b: &mut Bus, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
+    match name {
+        "bus_type" => b.bus_type = Some(spanned(simple(stmt)?)?),
+        "members" => {
+            for a in complex(stmt)? {
+                b.members
+                    .extend(text(a)?.split(',').map(|m| m.trim().to_owned()));
+            }
+        }
+        _ => return pin_attr(&mut b.attrs, name, stmt, span),
+    }
+    Ok(())
+}
+
+fn type_attr(t: &mut BusType, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    let v = simple(stmt)?;
+    match name {
+        "base_type" => t.base_type = Some(text(v)?),
+        "data_type" => t.data_type = Some(text(v)?),
+        "bit_width" => t.bit_width = Some(num(v)?),
+        "bit_from" => t.bit_from = Some(num(v)?),
+        "bit_to" => t.bit_to = Some(num(v)?),
+        "downto" => t.downto = Some(boolean(v)?),
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
 fn timing_attr(t: &mut Timing, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
     let v = simple(stmt)?;
     match name {
@@ -333,6 +384,8 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::Template(x) => template_attr(x, name, stmt),
         Frame::Cell(x) => cell_attr(x, name, stmt),
         Frame::Pin(x) => pin_attr(x, name, stmt, span),
+        Frame::Bus(x) => bus_attr(x, name, stmt, span),
+        Frame::Type(x) => type_attr(x, name, stmt),
         Frame::Seq(x) => seq_attr(x, name, stmt),
         Frame::Timing(x) => timing_attr(x, name, stmt),
         Frame::Table(_, x) => table_attr(x, name, stmt),
@@ -359,6 +412,7 @@ fn table_kind(name: &str) -> Option<TableKind> {
 }
 
 /// Opens a supported group inside `context`.
+#[allow(clippy::too_many_lines, reason = "one arm per group the reader builds")]
 fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame> {
     let empty_pin = |name: String| Pin {
         name,
@@ -381,6 +435,28 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
         span,
     };
     Ok(match (context, name) {
+        ("library" | "cell", "type") => Frame::Type(BusType {
+            name: one_arg(args)?,
+            base_type: None,
+            data_type: None,
+            bit_width: None,
+            bit_from: None,
+            bit_to: None,
+            downto: None,
+            span,
+        }),
+        ("cell", "bus" | "bundle") => Frame::Bus(Bus {
+            kind: if name == "bus" {
+                BusKind::Bus
+            } else {
+                BusKind::Bundle
+            },
+            attrs: empty_pin(one_arg(args)?),
+            bus_type: None,
+            members: Vec::new(),
+            pins: Vec::new(),
+            span,
+        }),
         ("library", "lu_table_template") => Frame::Template(Template {
             name: one_arg(args)?,
             variables: Vec::new(),
@@ -394,13 +470,23 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             dont_use: false,
             clock_gating_integrated_cell: None,
             is_clock_gating_cell: None,
+            is_isolation_cell: false,
+            is_clock_isolation_cell: false,
+            is_level_shifter: false,
+            level_shifter_type: None,
+            always_on: false,
+            retention_cell: None,
+            switch_cell_type: None,
             pins: Vec::new(),
+            bus_naming_style: None,
+            types: Vec::new(),
+            buses: Vec::new(),
             pg_pins: Vec::new(),
             seq: None,
             has_statetable: false,
             span,
         }),
-        ("cell", "pin") => Frame::Pin(empty_pin(one_arg(args)?)),
+        ("cell" | "bus" | "bundle", "pin") => Frame::Pin(empty_pin(one_arg(args)?)),
         ("cell", "pg_pin") => Frame::PgPin(PgPin {
             name: one_arg(args)?,
             pg_type: String::new(),
@@ -421,10 +507,13 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
                 next_state: None,
                 clear: None,
                 preset: None,
+                clocked_on_also: None,
+                clear_preset_var1: None,
+                clear_preset_var2: None,
                 span,
             })
         }
-        ("pin", "timing") => Frame::Timing(Timing {
+        ("pin" | "bus" | "bundle", "timing") => Frame::Timing(Timing {
             related_pin: Vec::new(),
             timing_type: None,
             timing_sense: None,
@@ -508,6 +597,8 @@ impl<'f> Reader<'f> {
                         delay_model: None,
                         thresholds: Thresholds::default(),
                         templates: Vec::new(),
+                        bus_naming_style: None,
+                        types: Vec::new(),
                         cells: Vec::new(),
                         span,
                     })),
@@ -589,6 +680,11 @@ impl<'f> Reader<'f> {
         };
         match (parent, frame) {
             (Frame::Library(l), Frame::Template(t)) => l.templates.push(t),
+            (Frame::Library(l), Frame::Type(t)) => l.types.push(t),
+            (Frame::Cell(c), Frame::Type(t)) => c.types.push(t),
+            (Frame::Cell(c), Frame::Bus(b)) => c.buses.push(b),
+            (Frame::Bus(b), Frame::Pin(p)) => b.pins.push(p),
+            (Frame::Bus(b), Frame::Timing(t)) => b.attrs.timing.push(t),
             (Frame::Library(l), Frame::Cell(c)) => l.cells.push(c),
             (Frame::Cell(c), Frame::Pin(p)) => c.pins.push(p),
             (Frame::Cell(c), Frame::PgPin(p)) => c.pg_pins.push(p),
@@ -854,8 +950,78 @@ library (tiny) {
     }
 
     #[test]
+    #[allow(clippy::many_single_char_names, reason = "short names in a test")]
+    fn reads_types_buses_and_bundles() {
+        let src = r#"library (l) {
+  delay_model : table_lookup;
+  bus_naming_style : "%s_%d";
+  type (t4) { base_type : array; data_type : bit; bit_width : 4; bit_from : 3; bit_to : 0; downto : true; }
+  cell (c) {
+    type (t2) { bit_width : 2; }
+    bus_naming_style : "%s[%d]";
+    bus (d) {
+      bus_type : t4;
+      direction : input;
+      capacitance : 0.5;
+      pin (d[1:0]) { capacitance : 0.7; timing () { related_pin : "clk"; } }
+      timing () { related_pin : "clk"; timing_type : setup_rising; }
+    }
+    bundle (g) {
+      members (g0, g1);
+      direction : output;
+    }
+  }
+}"#;
+        let (lib, diags) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(lib.bus_naming_style.as_ref().unwrap().value, "%s_%d");
+        let t = &lib.types[0];
+        assert_eq!(t.name, "t4");
+        let n = |v: &Option<Num>| v.as_ref().map(|n| n.value);
+        assert_eq!(n(&t.bit_width), Some(4.0));
+        assert_eq!(n(&t.bit_from), Some(3.0));
+        assert_eq!(n(&t.bit_to), Some(0.0));
+        assert_eq!(t.downto, Some(true));
+        let c = &lib.cells[0];
+        assert_eq!(c.types[0].name, "t2");
+        assert_eq!(c.bus_naming_style.as_ref().unwrap().value, "%s[%d]");
+        assert_eq!(c.pins.len(), 0);
+        let d = &c.buses[0];
+        assert_eq!(d.kind, BusKind::Bus);
+        assert_eq!(d.attrs.name, "d");
+        assert_eq!(d.bus_type.as_ref().unwrap().value, "t4");
+        assert_eq!(n(&d.attrs.capacitance), Some(0.5));
+        assert_eq!(
+            d.attrs.timing[0].timing_type.as_deref(),
+            Some("setup_rising")
+        );
+        assert_eq!(d.pins[0].name, "d[1:0]");
+        assert_eq!(n(&d.pins[0].capacitance), Some(0.7));
+        assert_eq!(d.pins[0].timing[0].related_pin, ["clk"]);
+        let g = &c.buses[1];
+        assert_eq!(g.kind, BusKind::Bundle);
+        assert_eq!(g.members, ["g0", "g1"]);
+        assert_eq!(g.attrs.direction.as_deref(), Some("output"));
+    }
+
+    #[test]
+    fn bus_takes_pin_rows_and_notes_what_it_drops() {
+        let src = "library (l) { delay_model : table_lookup; cell (c) { bus (d) { bus_type : t; internal_node : x; rise_capacitance : 1; } } }";
+        let (lib, diags) = read(src.as_bytes(), "t.lib").unwrap();
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].code(), LIB0005);
+        assert!(
+            diags[0].message.contains("internal_node"),
+            "{}",
+            diags[0].message
+        );
+        let n = lib.cells[0].buses[0].attrs.rise_capacitance.as_ref();
+        assert_eq!(n.map(|n| n.value), Some(1.0));
+    }
+
+    #[test]
     fn error_construct_fails() {
-        let src = "library (l) { cell (c) { bus (x) { } } }";
+        let src = "library (l) { cell (c) { include_file (f); } }";
         let d = read(src.as_bytes(), "t.lib").err().unwrap();
         assert!(d.iter().any(|d| d.code() == LIB0004), "{d:?}");
     }
@@ -1004,10 +1170,46 @@ library (tiny) {
         assert_eq!(s.state, ("IQ".to_owned(), "IQN".to_owned()));
         assert_eq!(s.clocked_on.as_ref().unwrap().value, "CLK");
         assert_eq!(s.clear.as_ref().unwrap().value, "!R");
+        assert_eq!(s.clear_preset_var1.as_ref().unwrap().value, "L");
+        assert!(s.clear_preset_var2.is_none());
         let l = lib.cells[1].seq.as_ref().unwrap();
         assert_eq!(l.kind, crate::liberty::SeqKind::Latch);
         assert_eq!(l.clocked_on.as_ref().unwrap().value, "G");
         assert_eq!(l.next_state.as_ref().unwrap().value, "D");
+    }
+
+    #[test]
+    fn special_cell_attributes_and_the_second_clock_are_read() {
+        let src = "library (l) { cell (c) { is_isolation_cell : true; is_clock_isolation_cell : true; is_level_shifter : true; level_shifter_type : HL_LH; always_on : true; retention_cell : \"s\"; switch_cell_type : coarse_grain; pg_pin (VPB) { pg_type : backup_power; } ff (IQ, IQN) { clocked_on : \"CLK\"; clocked_on_also : \"CLK_N\"; next_state : \"D\"; } } cell (d) { } }";
+        let (lib, diags) = read(src.as_bytes(), "t.lib").unwrap();
+        assert!(
+            diags.iter().all(|d| d.code().as_str() == "LIB0011"),
+            "{diags:?}"
+        );
+        let c = &lib.cells[0];
+        assert!(c.is_isolation_cell && c.is_clock_isolation_cell && c.is_level_shifter);
+        assert_eq!(c.level_shifter_type.as_deref(), Some("HL_LH"));
+        assert!(c.always_on);
+        assert_eq!(c.retention_cell.as_deref(), Some("s"));
+        assert_eq!(c.switch_cell_type.as_deref(), Some("coarse_grain"));
+        assert_eq!(c.pg_pins[0].pg_type, "backup_power");
+        assert_eq!(
+            c.seq
+                .as_ref()
+                .unwrap()
+                .clocked_on_also
+                .as_ref()
+                .unwrap()
+                .value,
+            "CLK_N"
+        );
+        // The other cell has none of them.
+        let d = &lib.cells[1];
+        assert!(!d.is_isolation_cell && !d.is_clock_isolation_cell && !d.is_level_shifter);
+        assert!(!d.always_on && d.retention_cell.is_none() && d.switch_cell_type.is_none());
+        // A value that is not a boolean is an error.
+        let bad = "library (l) { cell (c) { always_on : maybe; } }";
+        assert!(read(bad.as_bytes(), "t.lib").is_err());
     }
 
     #[test]
@@ -1226,7 +1428,7 @@ library (tiny) {
             (
                 "library (l) { cell (c) { pin (p) { bus_type : b; } } }",
                 "bus_type",
-                "bus and bundle",
+                "attribute of a bus group",
             ),
             (
                 "library (l) { cell (c) { pin (p) { timing () { intrinsic_rise : 1.0; } } } }",

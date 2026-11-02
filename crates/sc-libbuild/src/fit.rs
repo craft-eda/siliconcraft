@@ -1364,6 +1364,7 @@ mod tests {
 
     fn lib_of(masters: Vec<Master>) -> Library {
         Library {
+            route: sc_db::library::RouteRules::default(),
             name: "t".into(),
             dbu_per_micron: 1000,
             manufacturing_grid: 1,

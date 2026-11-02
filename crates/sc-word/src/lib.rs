@@ -3,10 +3,11 @@
 //! A [`WordIr`] holds modules of word-level ops over values of a fixed bit width. It is
 //! stored in a design as the extension [`ext::WORD`] and as its frozen copy
 //! [`ext::WORD_GOLDEN`], and read and written through checkpoint sections. [`verify()`] checks
-//! the invariants of a value.
+//! the invariants of a value, and [`eval_comb`] evaluates a module, the one Word IR interpreter.
 
 pub mod bits;
 pub mod codes;
+pub mod eval;
 pub mod ext;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
@@ -15,18 +16,32 @@ pub mod ids;
 pub mod ir;
 pub mod knobs;
 pub mod op;
+pub mod rank;
+pub mod seqname;
 pub mod text;
 pub mod verify;
 
 pub use bits::Bits;
 pub use codes::CODES;
+pub use eval::{
+    Evaluator, GateNext, LaneVal, Lanes, ParallelEvaluator, PlaneVals, Val, clock_gate_next,
+    eval_comb, latch_next, latch_next_lanes, refines, reg_next, reg_next_lanes,
+};
 pub use ext::{WORD, WORD_GOLDEN};
 pub use ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
-pub use ir::{Role, WordIr};
+pub use ir::{RegShape, Role, WordIr};
 pub use knobs::WordKnobs;
 pub use op::{OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
+pub use rank::ValueRank;
+#[cfg(any(test, feature = "testing"))]
+pub use rank::sparse_lookups;
+pub use seqname::{Overlaps, bit_count, bit_names, overlap};
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use verify::{OneHot, OneHotProver, Report, StructuralProver, VerifyOptions, verify};
 
+#[cfg(test)]
+mod eval_care_tests;
+#[cfg(test)]
+mod eval_tests;
 #[cfg(test)]
 mod tests;

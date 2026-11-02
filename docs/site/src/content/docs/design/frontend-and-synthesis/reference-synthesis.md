@@ -4,10 +4,11 @@ title: Reference synthesis
 
 ## Decision
 
-The synthesis benchmarks compare our flow with an open reference: Yosys with ABC, driven by one checked-in script. Both tools, and the equivalence checker for the results, are pinned in the flake and available only in `nix develop .#ref` (Linux only):
+The synthesis benchmarks compare our flow with an open reference: Yosys with ABC, driven by one checked-in script. Both tools, and the equivalence checkers for the results, are pinned in the flake and available only in `nix develop .#ref` (Linux only):
 
 - **Yosys 0.70**, tag `v0.70` (commit `28ba3cb926fe376fa05ebfc1b921747d011d4557`), the nixpkgs package (`.#yosys`) of nixpkgs revision `3ec636362e1816bc2f0888fa0fa2c69f1bc9e504` (`flake.lock`); a `nix flake update` that moves it can change the result of the smoke test. Environment variable `SC_YOSYS`; the binary is `$SC_YOSYS/bin/yosys`. ISC. It reads SystemVerilog with its built-in slang frontend (`read_slang`).
 - **ABC** is the copy that Yosys 0.70 carries as a submodule, commit `6c5104934c90eb3cdef9ea063318f7588908a185` of `YosysHQ/abc`, built into Yosys and also installed as `yosys-abc`. It has no separate pin. Its licence is the permissive University of California licence in its `copyright.txt`.
+- **rIC3**, version 1.5.2, commit `4d638992d8b58f5ac0295e41c690878bd9326571`, in `nix/ric3.nix` (`.#ric3`). Environment variable `SC_RIC3`; the binary is `$SC_RIC3/bin/ric3`. It is the checker that decides the sequential equivalence of a netlist against its RTL (page [Equivalence](/design/frontend-and-synthesis/equivalence/)). nixpkgs does not package it; the derivation fetches the source with its dependency crates (git submodules) and builds with the stable compiler of nixpkgs. `nix develop .#ref` also provides the PDK functional model of the clock gate (`.#sky130-models`, `SC_SKY130_MODELS`) and Icarus Verilog (`SC_IVERILOG`) for `bench sec --model-check`.
 - **kepler-formal**, commit `48498cc5af5c42602d821ffb05d3f11a54a583e9` (version 0.5.0), in `nix/kepler-formal.nix` (`.#kepler-formal`). Environment variable `SC_KEPLER`; the binary is `$SC_KEPLER/bin/kepler-formal`. Apache-2.0. nixpkgs does not package it, so the derivation uses the build recipe of its own `nix/package.nix` at that commit, with the source and its submodules fetched by hash. The fetch deletes `regress/`, whose benchmark data is GPL-3.0-only, so it is not in the source closure.
 
 The tools are only run as separate processes by `cargo xtask bench`, never linked. They are not in the default shell, so `cargo xtask ci` never builds them. `cargo xtask cache --gcroots --ref` keeps them in the nix store.
@@ -27,7 +28,7 @@ opt_clean -purge
 write_verilog -noattr {out}
 ```
 
-`cargo xtask bench ref-synth` is the smoke test. It synthesises `bench/reference/smoke/mac4.sv` (a 4 by 4 multiplier that accumulates into a 12 bit register) with the sky130 hd typical library twice, requires byte-identical netlists, prints the cell count and the chip area from `stat -liberty`, and requires the expected 123 cells and 1182.384000 um^2. It then runs kepler-formal on the netlist of the first run against the netlist of the second, with the Liberty file as cell library, and requires its verdict `No difference was found.` A negative control then swaps one `xor2_1` for an `or2_1` (same pins) and requires the verdict `Difference was found.`; the tool exits with 0 in both cases, so the text is matched. Then the sequential check runs on the golden form of the RTL against the netlist of run 1 (next section). It is not part of CI.
+`cargo xtask bench ref-synth` is the smoke test. It synthesises `bench/reference/smoke/mac4.sv` (a 4 by 4 multiplier that accumulates into a 12 bit register) with the sky130 hd typical library twice, requires byte-identical netlists, prints the cell count and the chip area from `stat -liberty`, and requires the expected 123 cells and 1182.384000 um^2. It then runs kepler-formal on the netlist of the first run against the netlist of the second, with the Liberty file as cell library, and requires its verdict `No difference was found.` A negative control then swaps one `xor2_1` for an `or2_1` (same pins) and requires the verdict `Difference was found.`; the tool exits with 0 in both cases, so the text is matched. Then the sequential check of kepler-formal runs on the golden form of the RTL against the netlist of run 1 (next section). It is not part of CI. The pinned designs get the sign-off check of rIC3 instead, which decides ([Equivalence](/design/frontend-and-synthesis/equivalence/)); the kepler-formal check of this page is a column that decides nothing.
 
 ```mermaid
 flowchart TD
@@ -40,7 +41,7 @@ flowchart TD
   sec --> verdict["Verdict"]
 ```
 
-### Golden form and sequential equivalence
+### Golden form and sequential equivalence of kepler-formal
 
 kepler-formal reads the golden side with the Naja Verilog parser. Two forms fail:
 
@@ -75,6 +76,8 @@ kepler-formal -verilog -v sec --sec-reset-cycles 1 --sec-reset-port rst_n=0 \
 The options are those of `kepler-formal --help` at the pinned commit. Result on `mac4`: `SEC checked-output coverage: 100.00% (12/12 ...)` and `No binary-defined difference was found. SEC proved equivalence under the dual-rail steady-state abstraction at k = 5.` The negative control (the same netlist with one `xor2_1` swapped for an `or2_1`) prints `Difference was found.` with a counterexample trace. The sequential check exits with 3 on a difference (the combinational one exits with 0), so the run matches the text of both verdicts.
 
 The proof is under kepler's dual-rail steady-state abstraction after one reset cycle with `rst_n` low; it is not a proof from an arbitrary power-on state.
+
+The sign-off check does not use this golden form: Yosys reads the RTL of the design itself (`proc; flatten`), see [Equivalence](/design/frontend-and-synthesis/equivalence/).
 
 Where the entries come from:
 

@@ -35,13 +35,31 @@ mod driver;
 #[cfg(test)]
 mod eval;
 pub(crate) mod expr;
+
+/// The number of worklist pops of the fold after resolve since the process started.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn refold_pops() -> u64 {
+    expr::REFOLD_POPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// The steps of the signal walk of the bit split since the process started.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn root_steps() -> u64 {
+    split::ROOT_STEPS.load(std::sync::atomic::Ordering::Relaxed)
+}
 mod lvalue;
 mod module;
 mod name;
 mod proc;
+#[cfg(test)]
+mod select_tests;
+mod seqname;
 mod split;
 mod state;
 mod stmt;
+#[cfg(test)]
+mod stream_tests;
 mod temp;
 mod tristate;
 
@@ -99,6 +117,9 @@ pub(crate) struct Cx<'a> {
     /// their values: loop variables and other variables that statements have set to a constant.
     /// Empty outside a procedure. A select with an index made of them is a constant window.
     pub known: BTreeMap<u32, KnownVal>,
+    /// Selects of a variable (a field of a struct argument) that are known constants for the
+    /// expression that is being evaluated, by expression index.
+    pub known_expr: BTreeMap<u32, expr::support::KConst>,
 }
 
 /// How the lowering of an expression reads a variable.

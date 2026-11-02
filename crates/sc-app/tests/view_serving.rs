@@ -13,18 +13,18 @@ static ALLOC: sc_alloc_probe::Counting = sc_alloc_probe::Counting::new();
 #[test]
 fn protocol_error_kinds_keep_distinct_registered_codes_and_full_payloads() {
     for (kind, code) in [
-        (ErrorKind::Parse, "APP1001"),
-        (ErrorKind::InvalidRequest, "APP1002"),
-        (ErrorKind::MethodNotFound, "APP1003"),
-        (ErrorKind::InvalidParams, "APP1004"),
-        (ErrorKind::IncompatibleProtocol, "APP1005"),
-        (ErrorKind::StaleView, "APP1006"),
-        (ErrorKind::LeaseExpired, "APP1007"),
-        (ErrorKind::ResourceExhausted, "APP1008"),
-        (ErrorKind::Cancelled, "APP1009"),
-        (ErrorKind::ReadOnly, "APP1010"),
-        (ErrorKind::Busy, "APP1011"),
-        (ErrorKind::Unavailable, "APP1012"),
+        (ErrorKind::Parse, "APP1201"),
+        (ErrorKind::InvalidRequest, "APP1202"),
+        (ErrorKind::MethodNotFound, "APP1203"),
+        (ErrorKind::InvalidParams, "APP1204"),
+        (ErrorKind::IncompatibleProtocol, "APP1205"),
+        (ErrorKind::StaleView, "APP1206"),
+        (ErrorKind::LeaseExpired, "APP1207"),
+        (ErrorKind::ResourceExhausted, "APP1208"),
+        (ErrorKind::Cancelled, "APP1209"),
+        (ErrorKind::ReadOnly, "APP1210"),
+        (ErrorKind::Busy, "APP1211"),
+        (ErrorKind::Unavailable, "APP1212"),
         (ErrorKind::Internal, "APP1013"),
     ] {
         let mut error = sc_view::error::ViewError::new(kind, "exact detail");

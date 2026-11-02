@@ -108,6 +108,45 @@ pub const DEF0013: Code = Code::note("DEF0013");
 /// An unplaced DEF 6.0 pin keeps only the size of its absolute shape (note, folded).
 pub const DEF0014: Code = Code::note("DEF0014");
 
+/// A DEF route path is neither horizontal nor vertical.
+pub const DEF0015: Code = Code::error("DEF0015");
+
+/// A DEF route path has zero length.
+pub const DEF0016: Code = Code::error("DEF0016");
+
+/// DEF wiring names a layer that the library set does not have.
+pub const DEF0134: Code = Code::error("DEF0134");
+
+/// DEF wiring names a via that neither `VIAS` nor the library set defines.
+pub const DEF0135: Code = Code::error("DEF0135");
+
+/// A DEF via does not connect the layer of the path it sits on.
+pub const DEF0136: Code = Code::error("DEF0136");
+
+/// The vias of DEF wiring are more than the file allows.
+pub const DEF0137: Code = Code::error("DEF0137");
+
+/// DEF wiring of a net with a non-default rule.
+pub const DEF0138: Code = Code::error("DEF0138");
+
+/// A DEF `VIAS` entry that the database cannot hold.
+pub const DEF0139: Code = Code::error("DEF0139");
+
+/// DEF wiring that the database rejects.
+pub const DEF0140: Code = Code::error("DEF0140");
+
+/// The wiring of a net that the netlist lacks is skipped.
+pub const DEF0141: Code = Code::note("DEF0141");
+
+/// The DEF writer cannot write a wire width in DEF 5.8.
+pub const DEF0217: Code = Code::error("DEF0217");
+
+/// The DEF writer cannot write a route row in the requested version.
+pub const DEF0218: Code = Code::error("DEF0218");
+
+/// The DEF writer cannot write a zero-length route path.
+pub const DEF0219: Code = Code::error("DEF0219");
+
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
 /// A DEF component that is not an instance of the netlist.
@@ -224,6 +263,15 @@ pub const LEF0004: Code = Code::warning("LEF0004");
 pub const LEF0005: Code = Code::error("LEF0005");
 /// A LEF `UNITS` factor other than 1.
 pub const LEF0006: Code = Code::error("LEF0006");
+/// A LEF construct that the declared `VERSION` does not define (warning, folded per construct).
+pub const LEF0007: Code = Code::warning("LEF0007");
+/// A LEF file without `VERSION` uses constructs that only some versions define (note, once).
+pub const LEF0008: Code = Code::note("LEF0008");
+/// A LEF file with an unchecked `VERSION` uses constructs that only some versions define (note,
+/// once).
+pub const LEF0009: Code = Code::note("LEF0009");
+/// A rule on a pin port layer that LEF 6.0 ignores (note, folded per construct).
+pub const LEF0010: Code = Code::note("LEF0010");
 
 /// Liberty syntax error.
 pub const LIB0001: Code = Code::error("LIB0001");
@@ -737,6 +785,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In DEF 6.0 the shape of a pin is absolute. A pin with no placement status has no location, so the reader stores the shape moved to the origin and keeps only its size. One note, with a count. Severity: note.",
     },
     CodeInfo {
+        code: DEF0015,
+        summary: "DEF route path not horizontal or vertical",
+        explanation: "A path of `NETS` or `SPECIALNETS` wiring goes from one point to the next along neither axis, such as a 45-degree special wire. The database holds horizontal and vertical paths only. The message gives the point. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0016,
+        summary: "DEF route path of zero length",
+        explanation: "A path has zero length, which the reference forbids (LEF/DEF 6.0, Defining Routing Points): a point repeats the point before it (after a point, a `RECT`, a `WIDTH` or a `VIRTUAL` point), a `VIRTUAL` point repeats the last point, or a path has one point and nothing else. A point after a via may repeat the via point to give an extension. The span is the point. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0101,
         summary: "DEF component master not in the library set",
         explanation: "A `COMPONENTS` entry names a master that is not a cell of the design's \
@@ -915,6 +973,41 @@ pub const CODES: &[CodeInfo] = &[
                       Name the components, or use fewer or simpler patterns. Severity: error.",
     },
     CodeInfo {
+        code: DEF0134,
+        summary: "DEF wiring on a layer the library set lacks",
+        explanation: "A path, rectangle or `VIAS` shape names a layer that the design's library set does not have. The message names the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0135,
+        summary: "DEF via not defined",
+        explanation: "Wiring names a via that neither the `VIAS` section of the file nor the library set defines. The message names the via. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0136,
+        summary: "DEF via not on the layer of its path",
+        explanation: "A via in a path has neither its bottom nor its top layer on the current layer of the path, so the layer after it is not known. The message names the via and the layer. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0138,
+        summary: "DEF wiring of a net with a non-default rule",
+        explanation: "A net with `NONDEFAULTRULE` has wiring. Its default wire width comes from the rule, which the reader does not read, so the widths would be wrong. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0139,
+        summary: "DEF via definition that cannot be stored",
+        explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice or that a via of the library set has, or a value the database rejects. The message names the via. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0140,
+        summary: "DEF wiring the database rejects",
+        explanation: "A wire, rectangle, via or gcell grid line breaks a rule of the route tables, such as a path of width 0 or a coordinate that does not fit 32 bits after scaling. The message names the rule, and the net for wiring. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0137,
+        summary: "DEF wiring has more vias than the file allows",
+        explanation: "The vias of the wiring, `DO ... BY ...` arrays expanded, are more than 16 per byte of the file (at least 65536), so the design would grow without a bound set by the input. The message names the via that passes the limit. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0201,
         summary: "design is not flat, cannot write DEF",
         explanation: "The DEF writer writes one flat top module whose instances are all library \
@@ -968,12 +1061,32 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0209,
         summary: "content this writer does not write",
-        explanation: "The design has route segments, or a port with more than one I/O pin. The DEF writer writes neither. The message says which. Severity: error.",
+        explanation: "The design has a port with more than one I/O pin, which the DEF writer does not write. The message names the port. Severity: error.",
     },
     CodeInfo {
         code: DEF0210,
         summary: "database tables disagree",
         explanation: "The design is inconsistent: a layer or a site that the library set lacks, an instance in a group that is not live, a group that names a region that is not live, a row or track row with a count of 0, a port on a net that is not live, a routing blockage without a layer, a placement blockage with a layer, a blockage that is not partial and has a density, or a partial density outside 0 to 100. The message names the object. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0141,
+        summary: "wiring of a net the netlist lacks skipped",
+        explanation: "In annotate mode the netlist has no net of a `SPECIALNETS` or `NETS` entry with wiring: an entry that annotate skips with `DEF0123`, such as a supply net or a net that ties pins to a constant. The wiring has no net and is not loaded. In build mode a special net is made. One note per section, with a count. Severity: note.",
+    },
+    CodeInfo {
+        code: DEF0217,
+        summary: "wire width cannot be written in DEF 5.8",
+        explanation: "A regular wire is not as wide as the default width of its layer. DEF 5.8 gives such a width only through a non-default rule, which the writer does not write; DEF 6.0 writes `WIDTH`. The message names the net. Write DEF 6.0. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0218,
+        summary: "route row DEF cannot carry",
+        explanation: "A route row has no form in the requested DEF: a `NOSHIELD` status of regular wiring in DEF 6.0, which removes it, or a `NOSHIELD` status or a virtual connection of special wiring, which no version has. The message names the net. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0219,
+        summary: "zero-length route path cannot be written",
+        explanation: "A route path has the same two end points. DEF forbids a path of zero length (LEF/DEF 6.0, Defining Routing Points), so the writer stops instead of writing it. The message names the net. Severity: error.",
     },
     CodeInfo {
         code: DEF0211,
@@ -1059,6 +1172,40 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A `UNITS` statement in the LEF file gives a factor other than 1. The \
                       reader accepts only the factor 1 and takes the scale from \
                       `DATABASE MICRONS`. Severity: error.",
+    },
+    CodeInfo {
+        code: LEF0007,
+        summary: "LEF construct not defined for the declared version",
+        explanation: "The LEF file declares a `VERSION` and uses a construct that this \
+                      version does not define: one that a later version adds, or one that \
+                      6.0 removes. The What's New documents of 5.8 and 6.0 list these \
+                      changes. The reader reads or skips the construct as usual. One warning \
+                      per construct and context, with a count. Severity: warning.",
+    },
+    CodeInfo {
+        code: LEF0008,
+        summary: "LEF file without VERSION",
+        explanation: "The LEF file has no `VERSION` statement and uses constructs that only \
+                      some versions define. The published reference gives no default \
+                      version, so the reader checks none of them against a version. One note \
+                      per file, with the count of such constructs. Severity: note.",
+    },
+    CodeInfo {
+        code: LEF0009,
+        summary: "LEF version not checked",
+        explanation: "The `VERSION` statement names a version other than 5.7, 5.8 and 6.0, and \
+                      the file uses constructs that only some versions define. The reader \
+                      checks none of them against a version. One note per file, with the \
+                      count of such constructs. Severity: note.",
+    },
+    CodeInfo {
+        code: LEF0010,
+        summary: "LEF 6.0 pin port rule ignored",
+        explanation: "A LEF 6.0 file gives `SPACING` or `DESIGNRULEWIDTH` on a `LAYER` of a pin \
+                      `PORT`. LEF 6.0 defines these rules for obstruction shapes only and \
+                      ignores them on pin shapes, so the reader skips them. In a file of an \
+                      earlier version, or without a version, the rule is an error \
+                      (`LEF0002`). One note per construct, with a count. Severity: note.",
     },
     CodeInfo {
         code: LIB0001,
@@ -1630,6 +1777,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 178);
+        assert_eq!(CODES.len(), 195);
     }
 }

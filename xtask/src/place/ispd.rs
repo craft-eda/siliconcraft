@@ -1,7 +1,7 @@
 //! `cargo xtask bench ispd2005 --place [names]`: the placement flow on the ISPD 2005 benchmarks.
 //!
 //! Per benchmark, the runner links the benchmark files as `in/design.*` in a fresh folder and
-//! runs the steps of `bench/flows/ispd2005.toml` with the release `sc` binary, one `sc flow run`
+//! runs the steps of `bench/flows/ispd2005.toml` with the release `sc` binary, one `sc run`
 //! per step (`--from S --to S`, resuming from the run of the step before), so it can time each
 //! step and read its peak memory. Then it runs the contest scripts `hpwl.pl` and `legal2.pl` on
 //! the written `out/design.pl`, checks that every written node is `N` and that our HPWL equals
@@ -222,7 +222,7 @@ struct Took {
     peak_kib: Option<u64>,
 }
 
-/// One `sc flow run` in the folder `work`.
+/// One `sc run` in the folder `work`.
 struct Exec<'a> {
     sc: &'a Path,
     flow: &'a Path,
@@ -237,7 +237,7 @@ struct Exec<'a> {
     set: &'a [String],
 }
 
-/// Runs one `sc flow run` and returns its wall time and peak memory. The output goes to
+/// Runs one `sc run` and returns its wall time and peak memory. The output goes to
 /// `<tag>.log`.
 #[allow(
     clippy::disallowed_methods,
@@ -247,7 +247,7 @@ fn exec(e: &Exec) -> Result<Took> {
     let log_path = e.work.join(format!("{}.log", e.tag));
     let log = std::fs::File::create(&log_path)?;
     let mut c = Command::new(e.sc);
-    c.args(["flow", "run"])
+    c.args(["run"])
         .arg(e.flow)
         .args(["--run-dir", e.tag])
         .args(["--color", "never"])
@@ -864,7 +864,7 @@ mod tests {
 
     #[test]
     fn the_flow_names_its_steps() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = crate::xtask_dir().parent().unwrap();
         assert_eq!(
             steps(root).unwrap(),
             ["read", "global", "legalize", "detailed", "check", "write"]

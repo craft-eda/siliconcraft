@@ -49,6 +49,43 @@ pub const DB0019: Code = Code::error("DB0019");
 /// Code `DB0020`: extension tag outside the region table.
 pub const DB0020: Code = Code::error("DB0020");
 
+/// Code `DB0021`: edit inside a multiply instantiated block.
+pub const DB0021: Code = Code::error("DB0021");
+/// Code `DB0022`: module still in use.
+pub const DB0022: Code = Code::error("DB0022");
+/// Code `DB0023`: a module is an instance of itself.
+pub const DB0023: Code = Code::error("DB0023");
+/// Code `DB0024`: a flat name is not unique or reads as a path.
+pub const DB0024: Code = Code::error("DB0024");
+/// Code `DB0025`: the design has no recorded hierarchy.
+pub const DB0025: Code = Code::error("DB0025");
+/// Code `DB0026`: a cell is on a net its scope does not name.
+pub const DB0026: Code = Code::error("DB0026");
+/// Code `DB0027`: no module of that name.
+pub const DB0027: Code = Code::error("DB0027");
+/// Code `DB0028`: the hierarchy record does not encode.
+pub const DB0028: Code = Code::error("DB0028");
+/// Code `DB0029`: the hierarchy is larger than the row numbers allow.
+pub const DB0029: Code = Code::error("DB0029");
+/// Code `DB0030`: the hierarchy record or its walk broke an invariant.
+pub const DB0030: Code = Code::error("DB0030");
+/// Code `DB0031`: a cell is an instance of a module the design lacks.
+pub const DB0031: Code = Code::error("DB0031");
+/// Code `DB0032`: a boundary joins a net tied to 0 with a net tied to 1.
+pub const DB0032: Code = Code::error("DB0032");
+/// Code `DB0033`: top nets were merged into other nets.
+pub const DB0033: Code = Code::note("DB0033");
+/// Code `DB0034`: a port of the top module is on a net the top module does not name.
+pub const DB0034: Code = Code::error("DB0034");
+/// Code `DB0035`: routing value not allowed.
+pub const DB0035: Code = Code::error("DB0035");
+/// Code `DB0036`: via definition still used by a via.
+pub const DB0036: Code = Code::error("DB0036");
+/// Code `DB0037`: via not in the library set.
+pub const DB0037: Code = Code::error("DB0037");
+/// Code `DB0038`: a layer rule the router does not honour.
+pub const DB0038: Code = Code::warning("DB0038");
+
 /// Code `DB0201`: cell defined in two libraries.
 pub const DB0201: Code = Code::error("DB0201");
 /// Code `DB0202`: libraries differ in database units.
@@ -119,6 +156,20 @@ pub enum DbError {
     /// A shape value breaks a rule of its table.
     #[error("{0}")]
     BadShape(ShapeRule),
+    /// A routing value breaks a rule of its table.
+    #[error("{0}")]
+    BadRoute(crate::route_tables::RouteRule),
+    /// A via definition cannot be deleted while a live via uses it.
+    #[error("{def} is still used by {via}")]
+    ViaDefInUse {
+        /// The via definition.
+        def: sc_core::id::ViaDefId,
+        /// A live via that uses it.
+        via: sc_core::id::ViaId,
+    },
+    /// A library via index is not a via of the library set.
+    #[error("library via {0} is not a via of the library set")]
+    UnknownLibVia(u32),
     /// A region cannot be deleted while a live group is bound to it.
     #[error("{region} is still used by {group}")]
     RegionInUse {
@@ -174,6 +225,89 @@ pub enum DbError {
         /// The number of rows of the region table.
         len: u32,
     },
+    /// A logical edit inside a copy of a multiply instantiated block. The copies stay
+    /// identical, so one copy alone cannot change.
+    #[error(
+        "module `{module}` belongs to the multiply instantiated block `{def}`; its copies stay identical, so one copy cannot be edited"
+    )]
+    MibEdit {
+        /// The module that holds the object.
+        module: String,
+        /// The definition that is marked.
+        def: String,
+    },
+    /// Modules cannot be deleted: one is the top module, or an instance outside them still
+    /// has one as master.
+    #[error("module {module} cannot be deleted: {why}")]
+    ModuleInUse {
+        /// The module.
+        module: ModuleId,
+        /// The reason, in words.
+        why: String,
+    },
+    /// A module is, directly or through other modules, an instance of itself.
+    #[error("instance `{inst}` is an instance of module `{module}`, which contains it")]
+    HierCycle {
+        /// The flat name of the instance.
+        inst: String,
+        /// The module.
+        module: String,
+    },
+    /// Two flat objects would get the same name, or a local name would read as a path.
+    #[error("{0}")]
+    AmbiguousName(String),
+    /// The design has no recorded hierarchy to build from.
+    #[error("the design has no recorded hierarchy; run design.flatten first")]
+    NoHierRecord,
+    /// A cell is on a net that its scope does not name, so the hierarchy has no way to write
+    /// the connection.
+    #[error("cell `{cell}` is on net `{net}`, which scope `{scope}` does not name")]
+    ScopeNetUnnamed {
+        /// The flat name of the cell.
+        cell: String,
+        /// The flat name of the net.
+        net: String,
+        /// The path of the scope, empty for the top module.
+        scope: String,
+    },
+    /// A port of the top module is on a net of a block that the top module does not name.
+    #[error(
+        "port `{port}` of the top module is on net `{net}`, which the top module does not name"
+    )]
+    TopPortNetUnnamed {
+        /// The port.
+        port: String,
+        /// The flat name of the net.
+        net: String,
+    },
+    /// The hierarchy record does not encode.
+    #[error("the hierarchy record does not encode: {0}")]
+    HierEncode(String),
+    /// The hierarchy has more nets or instances than the row numbers count.
+    #[error("the hierarchy has more than 2^32 {0}")]
+    HierTooBig(&'static str),
+    /// The record or the walk broke an invariant that the code checks for.
+    #[error("hierarchy invariant broken: {0}")]
+    HierInvariant(String),
+    /// A cell is an instance of a module that the design lacks.
+    #[error("cell `{cell}` is an instance of module `{module}`, which the design lacks")]
+    MissingModule {
+        /// The flat name of the cell.
+        cell: String,
+        /// The module name.
+        module: String,
+    },
+    /// A module boundary joins a net tied to 0 with a net tied to 1.
+    #[error("net `{zero}` is tied to 0 and net `{one}` to 1, and a module boundary joins them")]
+    ConstantConflict {
+        /// The flat name of the net tied to 0.
+        zero: String,
+        /// The flat name of the net tied to 1.
+        one: String,
+    },
+    /// No live module has the name.
+    #[error("no module named `{0}`")]
+    NoSuchModule(String),
 }
 
 /// The rule a shape value broke. The message names the rule.
@@ -222,6 +356,9 @@ impl From<DbError> for Diagnostic {
             DbError::IoPinNotOnTop(_) | DbError::TopHasIoPins(_) => DB0009,
             DbError::UnknownLayer(_) => DB0010,
             DbError::BadShape(_) => DB0011,
+            DbError::BadRoute(_) => DB0035,
+            DbError::ViaDefInUse { .. } => DB0036,
+            DbError::UnknownLibVia(_) => DB0037,
             DbError::RegionInUse { .. } => DB0012,
             DbError::BadConstraint(_) => DB0014,
             DbError::DpRegionTagged { .. } => DB0015,
@@ -230,6 +367,19 @@ impl From<DbError> for Diagnostic {
             DbError::ExtensionTagOutOfRange { .. } => DB0020,
             DbError::LibsLoaded => DB0205,
             DbError::NoTop => DB0013,
+            DbError::MibEdit { .. } => DB0021,
+            DbError::ModuleInUse { .. } => DB0022,
+            DbError::HierCycle { .. } => DB0023,
+            DbError::AmbiguousName(_) => DB0024,
+            DbError::NoHierRecord => DB0025,
+            DbError::ScopeNetUnnamed { .. } => DB0026,
+            DbError::TopPortNetUnnamed { .. } => DB0034,
+            DbError::HierEncode(_) => DB0028,
+            DbError::HierTooBig(_) => DB0029,
+            DbError::HierInvariant(_) => DB0030,
+            DbError::MissingModule { .. } => DB0031,
+            DbError::ConstantConflict { .. } => DB0032,
+            DbError::NoSuchModule(_) => DB0027,
         };
         let d = Diagnostic::new(code, e.to_string());
         match e {
@@ -238,6 +388,10 @@ impl From<DbError> for Diagnostic {
             }
             DbError::RegionInUse { region, .. } => d.at(Location::Object {
                 obj: ObjRef::Region(region),
+                at: None,
+            }),
+            DbError::ViaDefInUse { def, .. } => d.at(Location::Object {
+                obj: ObjRef::ViaDef(def),
                 at: None,
             }),
             DbError::DpRegionTagged { inst, .. } => d.at(Location::Object {
@@ -373,6 +527,96 @@ pub const CODES: &[CodeInfo] = &[
         code: DB0020,
         summary: "extension tag outside the region table",
         explanation: "A database call set an extension value, such as a Word IR or a Bit IR, that has a datapath region tag at or past the number of rows of the region table. A checkpoint of it could not be read back, so the value is refused and the call had no effect. Add the region first, or give the value tags of regions that exist. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0021,
+        summary: "edit inside a multiply instantiated block",
+        explanation: "A database call added, deleted or reconnected an object inside a module whose definition is marked as a multiply instantiated block. The copies of such a block stay identical: they are implemented once and stamped, so one copy cannot change alone. The message names the module and the marked definition. The call had no effect. Change the definition for all copies, or clear the marker first. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0022,
+        summary: "module still in use",
+        explanation: "A database call deleted modules, but one is the top module or an instance outside the deleted modules still has it as its master. The message names the module and the reason. The call had no effect. Delete the instances first. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0023,
+        summary: "a module is an instance of itself",
+        explanation: "Flatten reached an instance whose module is already on the path from the top, so the hierarchy has no finite flat form. The message names the instance and the module. The call had no effect. Break the cycle in the netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0024,
+        summary: "flat name not unique or reads as a path",
+        explanation: "Flatten would give two cells or two nets the same flat name, or a name inside a block contains the divider `/` so that it would read as the path of another instance. The message names the first such name. The call had no effect. Rename the object in the netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0025,
+        summary: "the design has no recorded hierarchy",
+        explanation: "A step needs the instance tree that `design.flatten` records, and the design has none. The call had no effect. Run `design.flatten` first. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0026,
+        summary: "a cell is on a net its scope does not name",
+        explanation: "Writing the hierarchy back needs each cell to be on a net that the scope of the cell names: a net of the same level, or a net that one of its ports reaches. A cell is on a net of another level that no port of its level carries, for example a net added to the top module after the flatten and connected to a cell inside a block. The message names the cell, the net and the scope. The call had no effect. Connect the cell to a net of its own level, or add a port. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0027,
+        summary: "no module of that name",
+        explanation: "A call named a module that the design does not have. The message gives the name. The call had no effect. Check the spelling against the netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0028,
+        summary: "the hierarchy record does not encode",
+        explanation: "Encoding the recorded hierarchy for a checkpoint or a size check failed in the encoder. The message gives the encoder error. This does not happen for the types the record uses. The call had no effect. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0029,
+        summary: "the hierarchy is larger than the row numbers allow",
+        explanation: "The expanded hierarchy has more nets, or more instances, than a 32-bit row number counts. The message names the kind. The call had no effect. Keep the largest blocks with `design.keep` so that they are not expanded. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0030,
+        summary: "hierarchy invariant broken",
+        explanation: "The recorded hierarchy fails its own checks (a row names a string or an instance that is not there), or flatten found a net class without a flat net. The message says which. The call had no effect. This is a bug or a damaged record: report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0031,
+        summary: "a cell is an instance of a module the design lacks",
+        explanation: "A cell of the flat design has a module as its master, and the design has no live module of that name, so the hierarchy cannot be built. The message names the cell and the module. The call had no effect. Keep the module in the design. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0032,
+        summary: "a boundary joins a net tied to 0 with a net tied to 1",
+        explanation: "Flatten joins the nets on the two sides of a module boundary, and one side is tied to 0 and the other to 1, so the joined net would have two values. The message names both nets. The call had no effect. Fix the connection in the netlist. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0033,
+        summary: "top nets were merged into other nets",
+        explanation: "A module boundary joined two nets of the top module (a feedthrough), so flatten kept one and moved every pin and port to it. The other net stays in the design with no pin. The message lists the nets that were left. Severity: note.",
+    },
+    CodeInfo {
+        code: DB0034,
+        summary: "a port of the top module is on a net the top module does not name",
+        explanation: "Writing the hierarchy back needs each port of the top module to be on a net of the top module. A port was moved onto a net of a block, for example `m1/t`, which no port of the block carries to the top module. The message names the port and the net. The call had no effect. Put the port on a net of the top module. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0035,
+        summary: "routing value not allowed",
+        explanation: "A database call gave a routing value that breaks a rule of the route tables. The message names the rule: a route rectangle or virtual connection with a width, an extension that is negative or on a shape that is not a path, a route rectangle that is not normalised, a via definition without cuts or rectangles, a via definition name that a live definition has, regular wiring with a special wiring shape, or a gcell grid pattern with a count or step below 1. The call had no effect. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0036,
+        summary: "via definition still used by a via",
+        explanation: "A via definition of the design cannot be deleted while a live via instance uses it. The message names the definition and one via. The call had no effect. Delete the vias first. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0037,
+        summary: "via not in the library set",
+        explanation: "A via instance names a library via by an index that the vias of the loaded library set do not reach, or names one with no library set loaded. The call had no effect. Use a via of the library set, or a via definition of the design. Severity: error.",
+    },
+    CodeInfo {
+        code: DB0038,
+        summary: "layer rule the router does not honour",
+        explanation: "A layer of the technology LEF has a stored rule that the rule checker of the routing design does not cover: `MAXWIDTH`, the density rules (`MAXIMUMDENSITY`, `MINIMUMDENSITY`, `DENSITYCHECKWINDOW`, `DENSITYCHECKSTEP`), the spacing clauses `SAMENET`, `NOTCHLENGTH`, `ENDOFNOTCHWIDTH`, `LENGTHTHRESHOLD` and `RANGE` with `INFLUENCE`, and the spacing tables `TWOWIDTHS`, `INFLUENCE` and `ORTHOGONAL`. `sc_db::library::unhonoured_rule_warnings` returns one warning for each layer and rule. The message names the layer and the rule. Severity: warning.",
     },
     CodeInfo {
         code: DB0101,
@@ -529,12 +773,53 @@ mod tests {
                 lo: sc_core::geom::Point { x: 1, y: 0 },
                 hi: sc_core::geom::Point { x: 0, y: 0 },
             })),
+            DbError::BadRoute(crate::route_tables::RouteRule::Extension),
+            DbError::ViaDefInUse {
+                def: sc_core::id::ViaDefId::new(0),
+                via: sc_core::id::ViaId::new(0),
+            },
+            DbError::UnknownLibVia(3),
             DbError::RegionInUse {
                 region: RegionId::new(0),
                 group: GroupId::new(0),
             },
             DbError::LibsLoaded,
             DbError::NoTop,
+            DbError::MibEdit {
+                module: "m".into(),
+                def: "d".into(),
+            },
+            DbError::ModuleInUse {
+                module: ModuleId::new(0),
+                why: "w".into(),
+            },
+            DbError::HierCycle {
+                inst: "i".into(),
+                module: "m".into(),
+            },
+            DbError::AmbiguousName("n".into()),
+            DbError::NoHierRecord,
+            DbError::ScopeNetUnnamed {
+                cell: "c".into(),
+                net: "n".into(),
+                scope: "s".into(),
+            },
+            DbError::TopPortNetUnnamed {
+                port: "p".into(),
+                net: "n".into(),
+            },
+            DbError::HierEncode("e".into()),
+            DbError::HierTooBig("nets"),
+            DbError::HierInvariant("i".into()),
+            DbError::MissingModule {
+                cell: "c".into(),
+                module: "m".into(),
+            },
+            DbError::ConstantConflict {
+                zero: "z".into(),
+                one: "o".into(),
+            },
+            DbError::NoSuchModule("m".into()),
             DbError::BadConstraint(ConstraintRule::TooMany),
             DbError::DpRegionTagged {
                 inst: InstId::new(0),
@@ -554,7 +839,12 @@ mod tests {
         ];
         let notes = [
             crate::dp_region::dissolved_note(&[], DpRegionId::new(0), "r"),
+            crate::flatten::merged_note(&["a".to_owned()]),
             crate::dp_region::merged_note(&[], DpRegionId::new(0), "r", DpRegionId::new(1), "s"),
+            Diagnostic::new(
+                DB0038,
+                "layer met1: the router does not honour the rule MAXWIDTH",
+            ),
         ];
         let bad_def = crate::ext::ExtensionDef {
             name: "Bad",

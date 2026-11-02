@@ -1,0 +1,14 @@
+[package]
+name = "sc-equiv-word"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sc-api = { path = "../sc-api" }
+sc-equiv-model = { path = "../sc-equiv-model" }
+sc-word = { path = "../sc-word" }

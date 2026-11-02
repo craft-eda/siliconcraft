@@ -1,0 +1,79 @@
+.check-wrapped: safe
+.check_unsat-wrapped: Checking with SAT solver cadical  --quiet --unsat
+.check_unsat-wrapped: Checking proofs with lrat-trim
+.check_unsat-wrapped: size model ind-model.aag 4 lines 26 bytes aag 2 0 2 0 0 1
+.check_unsat-wrapped: size witness ind-witness.aag 4 lines 24 bytes aag 2 0 2 1 0
+.check_unsat-wrapped: Checking witness circuit ind-witness.aag
+Certify Model Checking Witnesses in AIGER
+10.4.0 
+Reading shared literal mapping
+No shared literals mapping found, using default
+Reading transition literal mapping
+No intervention mapping found, using default
+t_generation: 0.131382050
+
+Checking Base
+Checking Consistent
+Checking Closure
+Checking Inductive
+Checking Decrease
+.check_unsat-wrapped: size Base /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Base.aig 8 lines 304 bytes aig 117 6 0 1 111
+Checking Liveness
+.check_unsat-wrapped: size Inductive /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Inductive.aig 8 lines 309 bytes aig 117 6 0 1 111
+Checking Reset
+Checking Safety
+.check_unsat-wrapped: size Liveness /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Liveness.aig 8 lines 308 bytes aig 117 6 0 1 111
+Checking Transition
+.check_unsat-wrapped: size Decrease /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Decrease.aig 8 lines 308 bytes aig 117 6 0 1 111
+.check_unsat-wrapped: size Consistent /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Consistent.aig 8 lines 310 bytes aig 117 6 0 1 111
+.check_unsat-wrapped: size CNF Base /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Base.aig.cnf 16 lines 129 bytes p cnf 10 15
+.check_unsat-wrapped: size Safety /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Safety.aig 8 lines 306 bytes aig 117 6 0 1 111
+.check_unsat-wrapped: size CNF Inductive /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Inductive.aig.cnf 22 lines 186 bytes p cnf 15 21
+.check_unsat-wrapped: size CNF Liveness /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Liveness.aig.cnf 31 lines 261 bytes p cnf 19 30
+.check_unsat-wrapped: size Closure /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Closure.aig 8 lines 307 bytes aig 117 6 0 1 111
+.check_unsat-wrapped: size CNF Consistent /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Consistent.aig.cnf 47 lines 416 bytes p cnf 29 46
+.check_unsat-wrapped: size CNF Closure /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Closure.aig.cnf 35 lines 299 bytes p cnf 22 34
+.check_unsat-wrapped: size Reset /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Reset.aig 8 lines 304 bytes aig 117 6 0 1 111
+.check_unsat-wrapped: size CNF Decrease /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Decrease.aig.cnf 27 lines 227 bytes p cnf 17 26
+.check_unsat-wrapped: size Transition /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Transition.aig 8 lines 309 bytes aig 117 6 0 1 111
+.check_unsat-wrapped: size CNF Reset /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Reset.aig.cnf 22 lines 195 bytes p cnf 14 21
+.check_unsat-wrapped: size CNF Safety /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Safety.aig.cnf 12 lines 86 bytes p cnf 7 11
+.check_unsat-wrapped: size CNF Transition /tmp/t19/froleyks-certifaiger/.check_unsat-wrapped-GjKBuilo/Transition.aig.cnf 26 lines 232 bytes p cnf 17 25
+s UNSATISFIABLE
+s VERIFIED
+s SATISFIABLE
+v 1 2 -3 4 5 6 7 8 9 10 -11 12 13 14 15 0
+t_check-Inductive: 0.067097390
+s UNSATISFIABLE
+s VERIFIED
+s UNSATISFIABLE
+s VERIFIED
+s UNSATISFIABLE
+s VERIFIED
+t_check-Decrease: 0.042704711
+t_Transition: 0.015538634
+s UNSATISFIABLE
+s VERIFIED
+t_Decrease: 0.015973500
+s UNSATISFIABLE
+s VERIFIED
+t_check-Closure: 0.049647300
+s UNSATISFIABLE
+s VERIFIED
+t_Safety: 0.018837509
+s UNSATISFIABLE
+t_Liveness: 0.052325922
+t_check-Reset: 0.029003584
+s VERIFIED
+t_Reset: 0.066867888
+t_check-Consistent: 0.057361243
+t_Consistent: 0.033174931
+t_check-Safety: 0.088191154
+t_Base: 0.184324229
+t_check-Liveness: 0.195185443
+t_check-Transition: 0.221996332
+t_Closure: 0.231087886
+t_Inductive: 0.309123846
+t_check-Base: 0.322941370
+Error: Inductive check failed
+.check_unsat-wrapped: t_total: 0.538113392

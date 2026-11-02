@@ -613,3 +613,41 @@ fn the_weigher_is_told_the_phase_in_mgp_and_cgp_only() {
         ]
     );
 }
+
+#[derive(Default)]
+struct Opened(std::sync::Mutex<Vec<String>>);
+
+impl sc_api::live::LiveListener for Opened {
+    fn live(&self, e: &sc_api::live::LiveEvent) {
+        if let sc_api::live::LiveEvent::Phase {
+            path, begin: true, ..
+        } = e
+        {
+            self.0.lock().unwrap().push(path.join("/"));
+        }
+    }
+}
+
+#[test]
+fn a_mixed_size_run_opens_its_phases_in_order() {
+    // One movable macro: density model, mGP, mLG, the fillers alone, cGP.
+    let m = model(&design(&synthetic_mixed(500, 1, 3))).0;
+    assert_eq!(macros(&m).len(), 1);
+    let seen = std::sync::Arc::new(Opened::default());
+    let mut e = env();
+    e.live = sc_api::live::Live::new(
+        seen.clone(),
+        "gp".into(),
+        &["density", "global", "mlg", "filler", "cgp"],
+    )
+    .with_units(&[
+        ("global", "iterations"),
+        ("filler", "iterations"),
+        ("cgp", "iterations"),
+    ]);
+    global(&m, Init::Center, &GlobalKnobs::default(), None, &mut e).unwrap();
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        ["density", "global", "mlg", "filler", "cgp"]
+    );
+}

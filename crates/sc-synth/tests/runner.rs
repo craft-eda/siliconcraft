@@ -1,0 +1,331 @@
+//! The pass runner on a toy subject: its order of steps, its codes, its metrics and the
+//! restore of the subject on every failure.
+
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+use std::cell::Cell;
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_api::knob::{KnobValue, Knobs};
+use sc_kernel::{Env, Job};
+use sc_synth::codes::{SYN0001, SYN0002, SYN0005, SYN0006};
+use sc_synth::{Mismatch, Pass, Refinement, Subject, SynthKnobs, run_pass};
+use sc_word::codes::WRD0105;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Toy {
+    value: i32,
+    valid: bool,
+}
+
+impl Subject for Toy {
+    fn verify(&self) -> Vec<Diagnostic> {
+        if self.valid {
+            vec![]
+        } else {
+            vec![Diagnostic::new(WRD0105, "toy is invalid")]
+        }
+    }
+
+    fn metrics(&self) -> Vec<(&'static str, f64)> {
+        vec![("value", f64::from(self.value))]
+    }
+
+    fn work(&self) -> u64 {
+        10
+    }
+}
+
+struct SetTo {
+    value: i32,
+    valid: bool,
+    ran: Cell<bool>,
+    fail: Option<Diagnostic>,
+}
+
+impl SetTo {
+    fn new(value: i32) -> SetTo {
+        SetTo {
+            value,
+            valid: true,
+            ran: Cell::new(false),
+            fail: None,
+        }
+    }
+}
+
+impl Pass<Toy> for SetTo {
+    fn name(&self) -> &'static str {
+        "toy"
+    }
+
+    fn run(&mut self, subject: &mut Toy, _: &mut Env) -> Result<(), Diagnostic> {
+        self.ran.set(true);
+        subject.value = self.value;
+        subject.valid = self.valid;
+        match self.fail.take() {
+            Some(d) => Err(d),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Reports `n` mismatches when the value changed.
+struct SameValue {
+    n: usize,
+    seen_patterns: Cell<Option<u32>>,
+}
+
+impl SameValue {
+    fn new(n: usize) -> SameValue {
+        SameValue {
+            n,
+            seen_patterns: Cell::new(None),
+        }
+    }
+}
+
+impl Refinement<Toy> for SameValue {
+    fn check(
+        &self,
+        before: &Toy,
+        after: &Toy,
+        _: &Env,
+        patterns: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        self.seen_patterns.set(Some(patterns));
+        if before.value == after.value {
+            return Ok(vec![]);
+        }
+        Ok((0..self.n)
+            .map(|i| Mismatch {
+                unit: "toy".into(),
+                what: format!("value {i}"),
+                pattern: 3,
+                before: before.value.to_string(),
+                after: after.value.to_string(),
+            })
+            .collect())
+    }
+}
+
+fn env() -> Env {
+    let mut env = Env::default();
+    for d in SynthKnobs::defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env.step = "t".into();
+    env.seed = 7;
+    env
+}
+
+fn good() -> Toy {
+    Toy {
+        value: 4,
+        valid: true,
+    }
+}
+
+fn codes(env: &mut Env) -> Vec<String> {
+    env.events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d.code().as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_pass_that_keeps_the_value_runs_checks_and_charges() {
+    let mut env = env();
+    let mut toy = good();
+    let check = SameValue::new(1);
+    let mut pass = SetTo::new(4);
+    let r = run_pass(&mut env, &mut pass, &mut toy, &check).unwrap();
+    assert_eq!(r.pass, "toy");
+    assert_eq!(r.patterns, 64);
+    // Before and after cost 10 each, once for the pass and 64 times for the self-check.
+    assert_eq!(r.work, 20 * 65);
+    assert_eq!(env.job.progress().done, 20 * 65);
+    assert_eq!(check.seen_patterns.get(), Some(64));
+    assert_eq!(codes(&mut env), Vec::<String>::new());
+}
+
+#[test]
+fn metrics_are_recorded_before_and_after_in_a_fixed_order() {
+    let mut env = env();
+    let mut toy = good();
+    let mut pass = SetTo::new(4);
+    run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap();
+    let (_, metrics) = env.events.take_sorted();
+    let got: Vec<(&str, f64)> = metrics.iter().map(|m| (m.name.as_str(), m.value)).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("synth.toy.value_before", 4.0),
+            ("synth.toy.value_after", 4.0),
+            ("synth.toy.self_check_patterns", 64.0),
+            ("synth.toy.work", 1300.0),
+        ]
+    );
+}
+
+#[test]
+fn the_pattern_count_knob_reaches_the_check_and_the_work() {
+    let mut env = env();
+    env.knobs
+        .insert("synth.self_check_patterns".into(), KnobValue::Int(5));
+    let check = SameValue::new(1);
+    let r = run_pass(&mut env, &mut SetTo::new(4), &mut good(), &check).unwrap();
+    assert_eq!(check.seen_patterns.get(), Some(5));
+    assert_eq!(r.patterns, 5);
+    assert_eq!(r.work, 20 * 6);
+}
+
+#[test]
+fn with_the_self_check_off_the_check_is_skipped_and_a_note_says_so() {
+    let mut env = env();
+    env.knobs
+        .insert("synth.self_check".into(), KnobValue::Bool(false));
+    let check = SameValue::new(1);
+    let mut toy = good();
+    // A pass that changes the value passes, because nothing compares it.
+    let r = run_pass(&mut env, &mut SetTo::new(9), &mut toy, &check).unwrap();
+    assert_eq!(check.seen_patterns.get(), None);
+    assert_eq!(r.patterns, 0);
+    assert_eq!(r.work, 20);
+    assert_eq!(toy.value, 9);
+    let (diags, _) = env.events.take_sorted();
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].2.code().as_str(), SYN0005.as_str());
+    assert_eq!(diags[0].2.severity(), Severity::Note);
+    assert!(diags[0].2.message.contains("toy"));
+}
+
+#[test]
+fn a_result_that_does_not_refine_fails_and_restores_the_subject() {
+    let mut env = env();
+    let mut toy = good();
+    let err = run_pass(&mut env, &mut SetTo::new(5), &mut toy, &SameValue::new(3)).unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0002.as_str());
+    assert!(err.message.contains("value 0 of toy"), "{}", err.message);
+    assert!(err.message.contains("pattern 3"));
+    assert_eq!(err.payload["before"], "4");
+    assert_eq!(err.payload["after"], "5");
+    assert_eq!(err.payload["pass"], "toy");
+    assert_eq!(toy, good());
+    // The first mismatch is the error; the other two are emitted.
+    assert_eq!(codes(&mut env), vec!["SYN0002", "SYN0002"]);
+}
+
+#[test]
+fn a_failed_self_check_records_no_metrics() {
+    let mut env = env();
+    run_pass(
+        &mut env,
+        &mut SetTo::new(5),
+        &mut good(),
+        &SameValue::new(1),
+    )
+    .unwrap_err();
+    assert_eq!(env.events.take_sorted().1.len(), 0);
+}
+
+#[test]
+fn an_invalid_input_is_refused_before_the_pass_runs() {
+    let mut env = env();
+    let mut toy = Toy {
+        value: 4,
+        valid: false,
+    };
+    let mut pass = SetTo::new(4);
+    let err = run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0006.as_str());
+    assert!(!pass.ran.get());
+    assert_eq!(err.payload["errors"], 1);
+    assert_eq!(codes(&mut env), vec!["WRD0105"]);
+}
+
+#[test]
+fn an_invalid_result_is_refused_and_the_subject_restored() {
+    let mut env = env();
+    let mut toy = good();
+    let mut pass = SetTo::new(4);
+    pass.valid = false;
+    let check = SameValue::new(1);
+    let err = run_pass(&mut env, &mut pass, &mut toy, &check).unwrap_err();
+    assert_eq!(err.code().as_str(), SYN0001.as_str());
+    assert!(err.message.contains("result of pass toy"));
+    assert_eq!(toy, good());
+    // The self-check never ran on an invalid result.
+    assert_eq!(check.seen_patterns.get(), None);
+    assert_eq!(codes(&mut env), vec!["WRD0105"]);
+}
+
+#[test]
+fn an_error_of_the_pass_is_returned_and_the_subject_restored() {
+    let mut env = env();
+    let mut toy = good();
+    let mut pass = SetTo::new(8);
+    pass.fail = Some(Diagnostic::new(WRD0105, "pass failed"));
+    let err = run_pass(&mut env, &mut pass, &mut toy, &SameValue::new(1)).unwrap_err();
+    assert_eq!(err.message, "pass failed");
+    assert_eq!(toy, good());
+}
+
+#[test]
+fn a_job_budget_stops_the_run_and_restores_the_subject() {
+    let mut env = env();
+    // The pass costs 20; the self-check of 64 patterns would cost 1280 more.
+    env.job = Job::new(Some(100));
+    let mut toy = good();
+    let err = run_pass(&mut env, &mut SetTo::new(4), &mut toy, &SameValue::new(1)).unwrap_err();
+    assert_eq!(err.code().as_str(), "KRN0002");
+    assert_eq!(toy, good());
+}
+
+#[test]
+fn a_cancelled_job_does_not_start_the_pass() {
+    let mut env = env();
+    env.job.cancel();
+    let mut pass = SetTo::new(4);
+    let err = run_pass(&mut env, &mut pass, &mut good(), &SameValue::new(1)).unwrap_err();
+    assert_eq!(err.code().as_str(), "KRN0003");
+    assert!(!pass.ran.get());
+}
+
+#[test]
+fn a_missing_knob_value_is_a_knob_error() {
+    let mut env = Env::default();
+    let err = run_pass(
+        &mut env,
+        &mut SetTo::new(4),
+        &mut good(),
+        &SameValue::new(1),
+    )
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "API0003");
+}
+
+#[test]
+fn two_runs_give_the_same_events() {
+    let run = || {
+        let mut env = env();
+        let _ = run_pass(
+            &mut env,
+            &mut SetTo::new(5),
+            &mut good(),
+            &SameValue::new(3),
+        );
+        let _ = run_pass(
+            &mut env,
+            &mut SetTo::new(4),
+            &mut good(),
+            &SameValue::new(1),
+        );
+        format!("{:?}", env.events.take_sorted())
+    };
+    let a = run();
+    assert_ne!(a.len(), 0);
+    assert_eq!(a, run());
+}

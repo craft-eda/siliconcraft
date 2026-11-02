@@ -1,0 +1,31 @@
+# The gray-coded clock domain crossing FIFO of pulp-platform/common_cells v1.40.0 (the pinned
+# design `cdc-fifo-gray`, `bench/designs.toml`), elaborated from `cdc_fifo_gray` with the data
+# width and depth of the reference synthesis. The files come from `$SC_COMMON_CELLS`
+# (`nix/common-cells-src.nix`).
+root = "SC_COMMON_CELLS"
+tier = "gate"
+
+[rtl]
+format = "sv"
+top = ["cdc_fifo_gray"]
+compilation_unit = "per_file"
+defines = ["COMMON_CELLS_ASSERTS_OFF"]
+include_dirs = ["include"]
+headers = ["include/common_cells/registers.svh", "include/common_cells/assertions.svh"]
+
+# WIDTH is the data width in bits, LOG_DEPTH the base 2 logarithm of the number of entries.
+[rtl.parameters]
+WIDTH = "8"
+LOG_DEPTH = "3"
+
+[[design]]
+id = "cdc-fifo-gray"
+tags = ["fifo", "cdc", "rtl"]
+sources = [
+  "src/binary_to_gray.sv",
+  "src/gray_to_binary.sv",
+  "src/sync.sv",
+  "src/spill_register_flushable.sv",
+  "src/spill_register.sv",
+  "src/cdc_fifo_gray.sv",
+]

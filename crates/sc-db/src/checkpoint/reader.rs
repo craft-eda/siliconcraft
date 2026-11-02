@@ -419,6 +419,9 @@ mod tests {
             groups: 0,
             segs: 0,
             dp_regions: 0,
+            vias: 0,
+            via_defs: 0,
+            gcell_grid: 0,
         };
         Db::from_parts(design, col, hwm)
     }
@@ -1316,11 +1319,11 @@ mod tests {
         t.set_inst_group(u0, Some(g0)).unwrap();
         t.set_inst_group(u1, Some(g0)).unwrap();
         t.set_inst_group(u2, Some(g1)).unwrap();
-        t.add_seg(n0, LayerId::new(1), pt(0, 0), pt(0, 8), 2)
+        t.add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(0, 0), pt(0, 8), 2))
             .unwrap();
-        t.add_seg(n1, LayerId::new(2), pt(3, 4), pt(9, 4), 5)
+        t.add_seg(crate::Seg::wire(n1, LayerId::new(2), pt(3, 4), pt(9, 4), 5))
             .unwrap();
-        t.add_seg(n0, LayerId::new(1), pt(1, 0), pt(1, 8), 2)
+        t.add_seg(crate::Seg::wire(n0, LayerId::new(1), pt(1, 0), pt(1, 8), 2))
             .unwrap();
         let _ = t.commit("physical");
         db
@@ -1455,6 +1458,137 @@ mod tests {
             ("segs.b", "has 1 rows", resized(base(), "segs.b", 1)),
         ];
         expect_physical_error(cases, |_| db.high_water());
+    }
+
+    /// The route tables round-trip, and every rule of their loader rejects a crafted value
+    /// with DB0106 naming the section.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "a table of cases")]
+    fn crafted_route_rejected() {
+        let db = crate::fuzz::rich_db();
+        let snap = db.snapshot();
+        let d = &snap.design;
+        // The rich design: segment 2 a rectangle, segment 3 a path with extensions; via
+        // definition 0 fixed, 1 generated, 2 deleted; via 0 live on definition 0.
+        assert_eq!(*d.segs.form.get(2), crate::SegForm::Rect);
+        assert_eq!(*d.segs.ext_a.get(3), Some(0));
+        assert!(!d.via_defs.is_alive(sc_core::id::ViaDefId::new(2)));
+        let name0 = d.via_defs.name.get(0).raw();
+        let base = || design_sections(d, db.names_column()).unwrap();
+        let neg = |v: i32| u32::from_le_bytes(v.to_le_bytes());
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            (
+                "segs",
+                "route extension is negative",
+                mutated(base(), "segs.ext_a", word_at(12, neg(-5))),
+            ),
+            (
+                "segs.form",
+                "has a value that is not allowed",
+                mutated(base(), "segs.form", bytes_at(0, vec![7])),
+            ),
+            (
+                "segs",
+                "route rectangle or virtual connection has a width",
+                mutated(base(), "segs.width", word_at(8, 3)),
+            ),
+            (
+                "segs.shape",
+                "has a value that is not allowed",
+                mutated(base(), "segs.shape", bytes_at(0, vec![13])),
+            ),
+            (
+                "vias.net",
+                "is out of range",
+                mutated(base(), "vias.net", word_at(0, 99)),
+            ),
+            (
+                "vias.def",
+                "is out of range",
+                mutated(base(), "vias.def", word_at(0, 99)),
+            ),
+            (
+                "vias.def",
+                "names a deleted via definition",
+                mutated(base(), "vias.def", word_at(0, 2)),
+            ),
+            (
+                "vias.def",
+                "names a via outside the library set",
+                mutated(base(), "vias.def_kind", bytes_at(0, vec![0])),
+            ),
+            (
+                "vias.orient",
+                "has a value that is not allowed",
+                mutated(base(), "vias.orient", bytes_at(0, vec![99])),
+            ),
+            (
+                "via_defs.rect_count",
+                "runs past the rectangle pool",
+                mutated(base(), "via_defs.rect_count", word_at(0, 99)),
+            ),
+            (
+                "via_def_rects.layer",
+                "has rows no definition counts",
+                mutated(base(), "via_defs.rect_count", word_at(0, 0)),
+            ),
+            (
+                "via_defs.rowcol",
+                "has parameters for a via that is not generated",
+                mutated(base(), "via_defs.rowcol", word_at(0, 1)),
+            ),
+            (
+                "via_defs",
+                "via definition has no cuts or no rectangles",
+                mutated(base(), "via_defs.rowcol", word_at(8, 0)),
+            ),
+            (
+                "via_defs.name",
+                "repeats the name of a live definition",
+                mutated(base(), "via_defs.name", word_at(4, name0)),
+            ),
+            (
+                "gcell_grid.count",
+                "or step is below 1",
+                mutated(base(), "gcell_grid.count", word_at(0, 0)),
+            ),
+        ];
+        expect_physical_error(cases, |_| db.high_water());
+        // The marks of the new tables are checked like the others.
+        let hwm = db.high_water();
+        let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![
+            ("hwm.vias", "", base()),
+            ("hwm.via_defs", "", base()),
+            ("hwm.gcell_grid", "", base()),
+        ];
+        expect_physical_error(cases, |k| match k {
+            0 => HighWater { vias: 1, ..hwm },
+            1 => HighWater { via_defs: 0, ..hwm },
+            _ => HighWater {
+                gcell_grid: 1,
+                ..hwm
+            },
+        });
+    }
+
+    #[test]
+    fn route_tables_round_trip() {
+        let db = crate::fuzz::rich_db();
+        let tmp = dir();
+        let written = write(&db, hash(), "t", FactSet::new(), &tmp.path().join("a.sccp")).unwrap();
+        let (loaded, _) = read_owned(&written.file, &SectionRegistry::core()).unwrap();
+        let (a, b) = (db.snapshot().design, loaded.snapshot().design);
+        assert!(a.content_eq(&b));
+        assert_eq!(
+            (b.vias.len(), b.via_defs.len(), b.gcell_grid.len()),
+            (2, 3, 2)
+        );
+        assert_eq!(b.via_defs.row(sc_core::id::ViaDefId::new(0)).rects.len(), 1);
+        let g = b.via_defs.row(sc_core::id::ViaDefId::new(1));
+        assert_eq!(g.params.unwrap().cols, 2);
+        let pattern = g.params.unwrap().pattern.unwrap();
+        assert_eq!(sc_core::names::NameLookup::name(&b, pattern), "1_C");
+        assert_eq!(loaded.high_water(), db.high_water());
     }
 
     #[test]
@@ -1948,8 +2082,14 @@ mod tests {
             Some(LayerId::new(1)),
         )
         .unwrap();
-        t.add_seg(net, LayerId::new(1), pt(0, 0), pt(0, 5), 1)
-            .unwrap();
+        t.add_seg(crate::Seg::wire(
+            net,
+            LayerId::new(1),
+            pt(0, 0),
+            pt(0, 5),
+            1,
+        ))
+        .unwrap();
         let _ = t.commit("libs");
         (db, a)
     }

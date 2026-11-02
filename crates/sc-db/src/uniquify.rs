@@ -23,6 +23,10 @@ use crate::txn::Txn;
 /// An instance of a module that is already on the path from the top (a cycle) is left
 /// alone.
 ///
+/// Each copy is recorded in the hierarchy record (`HierRecord::origins`) with the module it
+/// was made from, so that [`flatten`](crate::flatten()) and the markers of kept definitions
+/// find the definition of a copy.
+///
 /// # Errors
 /// [`DbError::NoTop`] when the design has no top module.
 pub fn uniquify(txn: &mut Txn) -> Result<u32, DbError> {
@@ -43,41 +47,67 @@ pub fn uniquify(txn: &mut Txn) -> Result<u32, DbError> {
         copies: 0,
         d0,
     };
-    state.run(txn, top)?;
+    // The copies are made inside modules that a multiply instantiated block guards, so the
+    // guard is off while they are made; the guarded set is computed again at the end.
+    let was = txn.set_guard_off(true);
+    let run = state.run(txn, top);
+    txn.set_guard_off(was);
+    run?;
+    if !state.origin.is_empty() {
+        let mut links: Vec<(String, String)> = state
+            .origin
+            .iter()
+            .map(|(&c, &o)| {
+                let name =
+                    |m: ModuleId| txn.name(*txn.design().modules.name.get(m.raw())).to_owned();
+                (name(c), name(o))
+            })
+            .collect();
+        links.sort();
+        let old = txn
+            .design()
+            .extensions
+            .get(crate::hierarchy::HIER.name)
+            .and_then(|e| e.downcast_ref::<crate::hierarchy::HierRecord>())
+            .cloned()
+            .unwrap_or_default();
+        let new = crate::flatten::refresh_guard(txn.design(), old.with_origins(&links));
+        txn.set_extension(std::sync::Arc::new(new))?;
+    }
     Ok(state.copies)
 }
 
 /// The rows of each module in ID order, found with one pass over each table.
 #[derive(Default)]
-struct Index {
-    nets: HashMap<ModuleId, Vec<NetId>>,
-    ports: HashMap<ModuleId, Vec<PortId>>,
-    buses: HashMap<ModuleId, Vec<sc_core::id::BusId>>,
-    insts: HashMap<ModuleId, Vec<InstId>>,
+pub(crate) struct Index {
+    pub(crate) nets: HashMap<ModuleId, Vec<NetId>>,
+    pub(crate) ports: HashMap<ModuleId, Vec<PortId>>,
+    pub(crate) buses: HashMap<ModuleId, Vec<sc_core::id::BusId>>,
+    pub(crate) insts: HashMap<ModuleId, Vec<InstId>>,
 }
 
 impl Index {
-    fn new(d: &Design) -> Self {
+    pub(crate) fn new(d: &Design) -> Self {
         let mut ix = Self::default();
-        for i in (0..d.nets.len()).filter(|&i| *d.nets.alive.get(i)) {
+        for i in crate::flatten::rows(d.nets.len()).filter(|&i| *d.nets.alive.get(i)) {
             ix.nets
                 .entry(*d.nets.parent.get(i))
                 .or_default()
                 .push(NetId::new(i));
         }
-        for i in (0..d.ports.len()).filter(|&i| *d.ports.alive.get(i)) {
+        for i in crate::flatten::rows(d.ports.len()).filter(|&i| *d.ports.alive.get(i)) {
             ix.ports
                 .entry(*d.ports.module.get(i))
                 .or_default()
                 .push(PortId::new(i));
         }
-        for i in (0..d.buses.len()).filter(|&i| *d.buses.alive.get(i)) {
+        for i in crate::flatten::rows(d.buses.len()).filter(|&i| *d.buses.alive.get(i)) {
             ix.buses
                 .entry(*d.buses.module.get(i))
                 .or_default()
                 .push(sc_core::id::BusId::new(i));
         }
-        for i in (0..d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
+        for i in crate::flatten::rows(d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
             ix.insts
                 .entry(*d.insts.parent.get(i))
                 .or_default()

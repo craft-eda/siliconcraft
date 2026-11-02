@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{LayerId, PortId};
+use sc_core::id::{InstId, LayerId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, MasterClass, Site, SiteClass};
 use sc_db::{Design, MasterRef, Snapshot};
@@ -42,6 +42,29 @@ pub struct InitParams {
     pub site: Option<String>,
     /// The routing layer of the I/O pins.
     pub io_layer: String,
+    /// What to do with instances of a block master. `None`: the design must have none
+    /// (`FLP0005`).
+    pub macros: Option<MacroMode>,
+}
+
+/// How `init` treats the instances of block masters (macros).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacroMode {
+    /// The area counts towards the core; the placer moves the macros.
+    Movable,
+    /// The area counts towards the core and the macros are placed and fixed along the bottom
+    /// edge of the core: left to right, in instance order, on the site grid, in shelves of
+    /// whole rows. A proposed convention, not a published one.
+    Fixed,
+}
+
+/// A macro that `init` places.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacroPlacement {
+    /// The instance.
+    pub inst: InstId,
+    /// The lower-left corner.
+    pub at: Point,
 }
 
 /// One placement row to add.
@@ -87,8 +110,17 @@ pub struct Plan {
     pub io_shape: Rect,
     /// One placement per top port, in port ID order.
     pub io: Vec<IoPlacement>,
-    /// The sum of the cell instance areas in square DBU.
+    /// The sum of the standard cell instance areas in square DBU.
     pub cell_area_dbu2: i128,
+    /// The sum of the block (macro) instance areas in square DBU.
+    pub macro_area_dbu2: i128,
+    /// The number of block instances.
+    pub macro_count: u32,
+    /// The names of the block masters that are abstract estimated views, sorted, without
+    /// repeats.
+    pub estimated_masters: Vec<String>,
+    /// The macros placed and fixed, for [`MacroMode::Fixed`]; empty otherwise.
+    pub macros: Vec<MacroPlacement>,
     /// Notes for the caller to report.
     pub notes: Vec<Diagnostic>,
 }
@@ -112,9 +144,15 @@ pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
     check_empty(d)?;
     let (site_name, site) = choose_site(libs.sites(), p.site.as_deref())?;
     let (layer_id, layer) = choose_layer(libs, &p.io_layer)?;
-    let area = cell_area(d, libs, top)?;
+    let areas = cell_area(d, libs, top, p.macros)?;
+    let area = areas.cells + areas.macros;
 
     let geo = Geometry::new(p, libs.dbu_per_micron(), site, site_name, area)?;
+    let placed = if p.macros.is_some() {
+        place_macros(&areas.blocks, &geo, site, p.macros)?
+    } else {
+        Vec::new()
+    };
     let ports = top_ports(d, top);
     let tracks = Tracks {
         pitch: layer.pitch,
@@ -150,6 +188,16 @@ pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
         .collect();
     let half = layer.width.max(0) / 2;
     let mut notes = Vec::new();
+    if !areas.estimated.is_empty() {
+        notes.push(Diagnostic::new(
+            codes::ESTIMATED_MACROS,
+            format!(
+                "{} macro instances are abstract estimated views ({}); their area comes from a fitted model, not from a layout",
+                areas.blocks.iter().filter(|b| b.estimated).count(),
+                areas.estimated.join(", ")
+            ),
+        ));
+    }
     if pins.no_track > 0 {
         notes.push(Diagnostic::new(
             codes::NO_TRACK,
@@ -174,7 +222,11 @@ pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
             },
         },
         io,
-        cell_area_dbu2: area,
+        cell_area_dbu2: areas.cells,
+        macro_area_dbu2: areas.macros,
+        macro_count: u32::try_from(areas.blocks.len()).unwrap_or(u32::MAX),
+        estimated_masters: areas.estimated,
+        macros: placed,
         notes,
     })
 }
@@ -383,34 +435,80 @@ fn choose_layer<'a>(
     }
 }
 
-/// The sum of the cell instance areas of the top module in square DBU. An instance of a block,
-/// pad, cover or ring master, or of a module, is an error, so no area is left out.
+/// A block instance.
+struct Block {
+    inst: InstId,
+    name: String,
+    master: String,
+    size: Point,
+    estimated: bool,
+}
+
+/// The areas of the top module's instances.
+struct Areas {
+    /// Standard cells, in square DBU.
+    cells: i128,
+    /// Blocks, in square DBU.
+    macros: i128,
+    /// The block instances, in instance order.
+    blocks: Vec<Block>,
+    /// The estimated block masters, sorted.
+    estimated: Vec<String>,
+}
+
+/// The sum of the cell instance areas of the top module in square DBU, and the blocks apart.
+/// An instance of a pad, cover or ring master, of a block master when `macros` is `None`, or of
+/// a module is an error, so no area is left out.
 fn cell_area(
     d: &Design,
     libs: &sc_db::LibSet,
     top: sc_core::id::ModuleId,
-) -> Result<i128, Diagnostic> {
+    macros: Option<MacroMode>,
+) -> Result<Areas, Diagnostic> {
     let mut area: i128 = 0;
+    let mut block_area: i128 = 0;
     let mut cells = 0_u64;
-    let mut macros: Vec<String> = Vec::new();
+    let mut rejected: Vec<String> = Vec::new();
     let mut modules: Vec<String> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    let record = d.ext::<sc_db::HierRecord>(&sc_db::HIER);
+    let mut blocks: Vec<Block> = Vec::new();
     for i in 0..d.insts.len() {
         if !*d.insts.alive.get(i) || *d.insts.parent.get(i) != top {
             continue;
         }
         let name = d.name(*d.insts.name.get(i));
         match *d.insts.master.get(i) {
-            MasterRef::Module(_) => modules.push(name.to_owned()),
+            MasterRef::Module(m) => {
+                let module = d.name(*d.modules.name.get(m.raw()));
+                match record.and_then(|r| r.keep_of(module)) {
+                    Some(k) => kept.push(format!("{name} (module {module}, kept as {k:?})")),
+                    None => modules.push(name.to_owned()),
+                }
+            }
             MasterRef::LibCell(c) => {
                 let m = libs.master(c);
-                if matches!(
-                    m.class,
-                    MasterClass::Block | MasterClass::Pad | MasterClass::Cover | MasterClass::Ring
-                ) {
-                    macros.push(format!("{name} ({}, {:?})", m.name, m.class));
-                } else {
-                    cells += 1;
-                    area += i128::from(m.size.x) * i128::from(m.size.y);
+                match m.class {
+                    MasterClass::Block if macros.is_some() => {
+                        block_area += i128::from(m.size.x) * i128::from(m.size.y);
+                        blocks.push(Block {
+                            inst: InstId::new(i),
+                            name: name.to_owned(),
+                            master: m.name.clone(),
+                            size: m.size,
+                            estimated: m.estimated,
+                        });
+                    }
+                    MasterClass::Block
+                    | MasterClass::Pad
+                    | MasterClass::Cover
+                    | MasterClass::Ring => {
+                        rejected.push(format!("{name} ({}, {:?})", m.name, m.class));
+                    }
+                    _ => {
+                        cells += 1;
+                        area += i128::from(m.size.x) * i128::from(m.size.y);
+                    }
                 }
             }
         }
@@ -424,22 +522,106 @@ fn cell_area(
             ),
         ));
     }
-    if let Some(first) = macros.first() {
+    if let Some(first) = kept.first() {
         return Err(Diagnostic::new(
-            codes::MACRO,
+            codes::KEPT,
             format!(
-                "instance {first} is not a row-based standard cell; {} such instances; remove them from the netlist or floorplan the design in a flow that places them",
-                macros.len()
+                "instance {first} is of a kept definition and has no block master; {} such instances; clear the marker with design.keep and flatten again",
+                kept.len()
             ),
         ));
     }
-    if cells == 0 || area <= 0 {
+    if let Some(first) = rejected.first() {
+        return Err(Diagnostic::new(
+            codes::MACRO,
+            format!(
+                "instance {first} is not a row-based standard cell; {} such instances; remove them from the netlist{}",
+                rejected.len(),
+                if macros.is_some() {
+                    ""
+                } else {
+                    ", or set `macros` to place block masters"
+                }
+            ),
+        ));
+    }
+    if (cells == 0 && blocks.is_empty()) || area + block_area <= 0 {
         return Err(Diagnostic::new(
             codes::NO_AREA,
             "the top module has no cell instance with an area",
         ));
     }
-    Ok(area)
+    let mut estimated: Vec<String> = blocks
+        .iter()
+        .filter(|b| b.estimated)
+        .map(|b| b.master.clone())
+        .collect();
+    estimated.sort();
+    estimated.dedup();
+    Ok(Areas {
+        cells: area,
+        macros: block_area,
+        blocks,
+        estimated,
+    })
+}
+
+/// Checks that every block fits the core and, for [`MacroMode::Fixed`], packs them in shelves
+/// along the bottom edge.
+fn place_macros(
+    blocks: &[Block],
+    geo: &Geometry,
+    site: &Site,
+    mode: Option<MacroMode>,
+) -> Result<Vec<MacroPlacement>, Diagnostic> {
+    let (core_w, core_h) = (
+        i64::from(geo.core.hi.x) - i64::from(geo.core.lo.x),
+        i64::from(geo.core.hi.y) - i64::from(geo.core.lo.y),
+    );
+    let too_big = |b: &Block, why: &str| {
+        Diagnostic::new(
+            codes::MACRO_FIT,
+            format!(
+                "block {} ({}, {} by {} DBU) {why} the core of {core_w} by {core_h} DBU; lower the utilisation or change the aspect ratio",
+                b.name, b.master, b.size.x, b.size.y
+            ),
+        )
+    };
+    for b in blocks {
+        if i64::from(b.size.x) > core_w || i64::from(b.size.y) > core_h {
+            return Err(too_big(b, "is larger than"));
+        }
+    }
+    if mode != Some(MacroMode::Fixed) {
+        return Ok(Vec::new());
+    }
+    let (site_w, row_h) = (i64::from(site.size.x), i64::from(site.size.y));
+    let whole_units = |v: i64, unit: i64| (v + unit - 1) / unit * unit;
+    let (x0, y0) = (i64::from(geo.core.lo.x), i64::from(geo.core.lo.y));
+    let (mut x, mut y, mut shelf_h) = (x0, y0, 0_i64);
+    let mut out = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        let (w, h) = (i64::from(b.size.x), i64::from(b.size.y));
+        if x + w > x0 + core_w {
+            // A new shelf above the tallest macro of this one.
+            y += whole_units(shelf_h, row_h);
+            x = x0;
+            shelf_h = 0;
+        }
+        if x + w > x0 + core_w || y + h > y0 + core_h {
+            return Err(too_big(b, "does not fit, with the macros before it, in"));
+        }
+        out.push(MacroPlacement {
+            inst: b.inst,
+            at: Point {
+                x: fit(x).ok_or_else(|| too_big(b, "is outside the coordinate range of"))?,
+                y: fit(y).ok_or_else(|| too_big(b, "is outside the coordinate range of"))?,
+            },
+        });
+        x += whole_units(w, site_w);
+        shelf_h = shelf_h.max(h);
+    }
+    Ok(out)
 }
 
 /// The live ports of the top module in port ID order.

@@ -1,0 +1,22 @@
+[package]
+name = "sc-equiv-aig"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The fuzz entry points of the readers.
+testing = []
+
+[dependencies]
+sc-aiger = { path = "../sc-aiger" }
+flussab.workspace = true
+flussab-aiger.workspace = true
+vcd.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

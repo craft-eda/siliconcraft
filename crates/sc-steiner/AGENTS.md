@@ -1,0 +1,19 @@
+# sc-steiner
+
+## Purpose
+
+Layer 2, see `xtask/layers.toml`. Owns the Steiner trees of nets, shared by the timer and routing: FLUTE08 (`flute.rs`: exact lookup-table trees up to degree 9, net breaking above), the FLUTE tables (`lut.rs`, data in `data/flute/`), the Prim-Dijkstra tree made a Steiner tree (`pd.rs`) and the BI1S oracle (`bi1s.rs`, tests only). `steiner()` builds a FLUTE tree up to `SteinerKnobs::pd_degree` pins and a Prim-Dijkstra tree above; the tree does not depend on the input order of the pins.
+
+- Depends on `sc-api` and `sc-core`. `sc-io` (Bookshelf reader for the ignored measurement), `blake3` and `proptest` are dev-dependencies. No dependency on the timer, the database or any engine.
+- Codes use the prefix `STN`, in `CODES`: `STN0001` malformed FLUTE table.
+- The FLUTE tables `POWV9.dat` and `POST9.dat` are in `data/flute/` with their licence and origin (`README.md`), and `lut.rs` embeds them with `include_bytes!`. A build needs no nix and no environment variable. `.gitattributes` marks them `-text`, and the test `embedded_tables_are_unchanged` pins their length and blake3 hash. `THIRD_PARTY.md` holds their notice.
+- Design page: `design/timing/steiner-trees.mdx` (the routing pages `design/routing/` name this crate). The measurements behind the timer knobs are `cargo xtask bench steiner-pd` and the ignored test of `measure.rs`.
+
+## Invariants
+
+- Every algorithm cites a publication in its doc comment. No clock and no thread count is read; the work count of `steiner_counted` depends on the pins only.
+
+## Recurring mistakes
+
+- Do not edit the FLUTE tables by hand; they are OpenROAD files byte for byte. `lookup` in `flute.rs` follows OpenROAD `flute.cpp`, function `flutes_low_degree` (BSD-3-Clause), for the table conventions (gap and node numbering, the swap of the top pair); the net breaking, the refinement and Prim-Dijkstra are from the papers. Do not read more of the OpenROAD source than that.
+- A tree test that uses FLUTE for every degree must set `pd_degree` high; the timer default sends nets of 12 pins and more to Prim-Dijkstra.

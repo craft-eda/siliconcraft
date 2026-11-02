@@ -176,7 +176,10 @@ pub fn global(
         per_iter,
     };
     let mut weigher = weigher;
-    let d = descend(&mut s, &phase, &mut weigher, knobs, env)?;
+    let d = {
+        let _p = env.live.phase("global");
+        descend(&mut s, &phase, &mut weigher, knobs, env)?
+    };
     let mut hits = Hits::default();
     hits.add(&d, 0);
     hits.emit(knobs, env);
@@ -194,6 +197,7 @@ pub(crate) fn setup<'a>(
     knobs: &GlobalKnobs,
     env: &Env,
 ) -> Result<(Solver<'a>, filler::FillerPlan), Diagnostic> {
+    let _p = env.live.phase("density");
     let plan = filler::plan(m, knobs)?;
     let density = Density::new(m, &plan, knobs)?;
     let mut st = GpState::new(m, plan.count);
@@ -381,6 +385,10 @@ pub(crate) fn descend(
         env.events.metric(Some(it), &names[1], tau);
         env.events.metric(Some(it), &names[2], lambda);
         env.events.metric(Some(it), &names[3], f64::from(tries));
+        env.live.progress(
+            u64::from(it),
+            u64::try_from(phase.max_iters).unwrap_or(u64::MAX),
+        );
         if tau <= phase.stop {
             break;
         }

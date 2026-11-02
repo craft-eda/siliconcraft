@@ -21,8 +21,8 @@ use super::super::eval::{Built, Dc, OPTS, Storage, eval_state, signed};
 use super::super::{LowerOptions, Lowered, lower};
 use crate::codes::{
     JUMP_OUTSIDE, RTL0202, RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0209, RTL0210, RTL0211,
-    RTL0215, RTL0218, RTL0219, RTL0220, RTL0221, RTL0234, RTL0235, RTL0236, RTL0237, RTL0238,
-    RTL0239, RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0301,
+    RTL0215, RTL0218, RTL0219, RTL0220, RTL0234, RTL0235, RTL0236, RTL0237, RTL0238, RTL0239,
+    RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0262, RTL0301,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{
@@ -30,6 +30,8 @@ use crate::exchange::model::{
     Timing, UnaryOp, VarKind,
 };
 
+mod case_merge;
+mod reset;
 mod shared;
 
 fn lowered(ex: &Exchange) -> Lowered {
@@ -647,8 +649,9 @@ fn unique0_case_without_a_match_keeps_the_old_value() {
 
 #[test]
 fn priority_case_is_priority_mux() {
-    // priority case: a chain of mux in source order, no onehot_mux. The four items cover every
-    // value of the two-state selector, so the last item is the end of the chain: 3 muxes.
+    // priority case: first match wins, with mux and no onehot_mux. The four items cover every
+    // value of the two-state selector, so the last item is the else: 3 muxes (a tree of depth
+    // 2, the labels being distinct constants).
     let l = lowered(&four_way(CaseKind::Case, Check::Priority, true));
     assert_eq!(l.diags, Vec::new());
     assert_eq!(count(&l, OpKind::OnehotMux), 0, "{}", text(&l));
@@ -776,8 +779,8 @@ fn nonblocking_reads_old_value() {
     assert_eq!(count(&l, OpKind::Reg), 2);
     assert_eq!(
         text(&l),
-        "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = reg %0, %2 : i4\n  \
-         %2 = reg %0, %1 : i4\n  output \"p\" %1\n  output \"q\" %2\n}\n"
+        "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = reg \"p[3:0]\" %0, %2 : i4\n  \
+         %2 = reg \"q[3:0]\" %0, %1 : i4\n  output \"p\" %1\n  output \"q\" %2\n}\n"
     );
     let regs = storage(&l, OpKind::Reg);
     let mut state = Storage::new();
@@ -819,7 +822,7 @@ fn incomplete_comb_is_latch_rtl0204() {
     assert_eq!(
         text(&l),
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"a\" : i4\n  %1 = input \"en\" : i1\n  \
-         %2 = latch %1, %0 : i4\n  output \"y\" %2\n}\n"
+         %2 = latch \"y[3:0]\" %1, %0 : i4\n  output \"y\" %2\n}\n"
     );
     assert_clean(&l);
     let latch = storage(&l, OpKind::Latch);
@@ -995,7 +998,7 @@ fn async_reset_active_low() {
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"rst\" : i1\n  \
          %2 = input \"rst_n\" : i1\n  %3 = input \"en\" : i1\n  %4 = input \"d\" : i4\n  \
          %5 = input \"dw\" : i8\n  %6 = const 0x0 : i4\n  %7 = not %2 : i1\n  \
-         %8 = reg %0, %4 rst async %7, %6 : i4\n  output \"q\" %8\n}\n"
+         %8 = reg \"q[3:0]\" %0, %4 rst async %7, %6 : i4\n  output \"q\" %8\n}\n"
     );
 
     // The reset is asynchronous: the output shows the reset value at once, and the edge keeps it.
@@ -1027,7 +1030,7 @@ fn async_reset_active_high() {
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"rst\" : i1\n  \
          %2 = input \"rst_n\" : i1\n  %3 = input \"en\" : i1\n  %4 = input \"d\" : i4\n  \
          %5 = input \"dw\" : i8\n  %6 = const 0x0 : i4\n  \
-         %7 = reg %0, %4 rst async %1, %6 : i4\n  output \"q\" %7\n}\n"
+         %7 = reg \"q[3:0]\" %0, %4 rst async %1, %6 : i4\n  output \"q\" %7\n}\n"
     );
     // `rst == 1` is the same test.
     let ex = async_ff(
@@ -1187,27 +1190,8 @@ fn reset_polarity_mismatch_is_rtl0220() {
 }
 
 #[test]
-fn nested_if_in_reset_is_rtl0221() {
-    // if (!rst_n) begin if (en) q <= 0; end else q <= d;
-    let ex = async_ff(
-        Edge::Neg,
-        true,
-        not_of,
-        |m, v| {
-            let z = kw(m, 4, "0");
-            let s = nba(m, v.q, z);
-            let en = rd(m, v.en);
-            m.stmt_if(en, s, None)
-        },
-        q_next_d,
-    );
-    let d = one_error(&ex);
-    assert_eq!(d.code(), RTL0221);
-    assert_eq!(
-        d.message,
-        "the reset branch holds an `if`; it must be plain assignments of constants to variables"
-    );
-    // A compound assignment and a loop are no plain assignments either.
+fn compound_assignment_in_reset_reads_the_register_and_is_rtl0206() {
+    // if (!rst_n) q += 1; the value reads q, which is no constant.
     let ex = async_ff(
         Edge::Neg,
         true,
@@ -1229,8 +1213,11 @@ fn nested_if_in_reset_is_rtl0221() {
         q_next_d,
     );
     let d = one_error(&ex);
-    assert_eq!(d.code(), RTL0221);
-    assert!(d.message.contains("a compound assignment"), "{}", d.message);
+    assert_eq!(d.code(), RTL0206);
+    assert_eq!(
+        d.message,
+        "the reset branch assigns bits [3:0] of `q` a value that is not a constant"
+    );
 }
 
 #[test]
@@ -1394,7 +1381,7 @@ fn negedge_clock_is_not_on_clock() {
         text(&l),
         "sc.word 1\nmodule \"t\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"rst\" : i1\n  \
          %2 = input \"rst_n\" : i1\n  %3 = input \"en\" : i1\n  %4 = input \"d\" : i4\n  \
-         %5 = input \"dw\" : i8\n  %6 = not %0 : i1\n  %7 = reg %6, %4 : i4\n  \
+         %5 = input \"dw\" : i8\n  %6 = not %0 : i1\n  %7 = reg \"q[3:0]\" %6, %4 : i4\n  \
          output \"q\" %7\n}\n"
     );
 }
@@ -1599,10 +1586,6 @@ fn loop_sum(n: &str) -> Exchange {
     })
 }
 
-fn m_bits8(m: &mut ModBuilder<'_>) -> u32 {
-    m.bits(8, false, false)
-}
-
 /// A local variable of `w` bits.
 fn local_var(m: &mut ModBuilder<'_>, name: &str, w: u32) -> u32 {
     let t = m.bits(w, false, false);
@@ -1679,22 +1662,16 @@ fn deep_if_chain_no_stack_overflow() {
 
 #[test]
 fn non_constant_bound_is_rtl0210() {
-    // for (i = 0; i < b; i++): the bound is an input.
+    // for (i = 0; i < b; i++) over a 4-bit i and a 4-bit input b: the bound has no static
+    // maximum below the width of the compare.
     let ex = comb_module(|m, v| {
         let (b, y) = (v[1], v[6]);
-        let t8 = m_bits8(m);
-        let i = m.var("i", VarKind::Local, t8);
-        let zero = kw(m, 8, "0");
+        let i = local_var(m, "i", 4);
+        let zero = kw(m, 4, "0");
         let init = asg(m, i, zero);
         let (ri, rb) = (rd(m, i), rd(m, b));
-        let wide = m.expr(Expr::Conv {
-            kind: crate::exchange::model::ConvKind::Resize,
-            a: rb,
-            ty: t8,
-            span: span(),
-        });
-        let cond = m.binary(BinOp::Lt, ri, wide);
-        let step = inc(m, i, 8);
+        let cond = m.binary(BinOp::Lt, ri, rb);
+        let step = inc(m, i, 4);
         let z = kw(m, 4, "0");
         let body = asg(m, y, z);
         m.stmt(Stmt::For {
@@ -1746,6 +1723,921 @@ fn non_constant_bound_is_rtl0210() {
         d.message,
         "the count of this `repeat` loop is not a constant after constant propagation"
     );
+}
+
+/// `y = y + a` as the body of a loop, after `y = 0`, and `y = trunc(i)` after it.
+fn bounded_by_input(after: bool, accumulate: bool, limit_ones: bool) -> Exchange {
+    comb_module(|m, v| {
+        let (a, b, y) = (v[0], v[1], v[6]);
+        let t8 = m.bits(8, false, false);
+        let t4 = m.bits(4, false, false);
+        let i = m.var("i", VarKind::Local, t8);
+        let zero4 = kw(m, 4, "0");
+        let s0 = asg(m, y, zero4);
+        let zero = kw(m, 8, "0");
+        let init = asg(m, i, zero);
+        let (ri, rb) = (rd(m, i), rd(m, b));
+        let wide = m.expr(Expr::Conv {
+            kind: crate::exchange::model::ConvKind::Resize,
+            a: rb,
+            ty: t8,
+            span: span(),
+        });
+        let cond = m.binary(BinOp::Lt, ri, wide);
+        let step = inc(m, i, 8);
+        let body = if accumulate {
+            let (ry, ra) = (rd(m, y), rd(m, a));
+            let sum = m.binary(BinOp::Add, ry, ra);
+            asg(m, y, sum)
+        } else if limit_ones {
+            let one = kw(m, 4, "1");
+            asg(m, y, one)
+        } else {
+            m.stmt(Stmt::Empty { span: span() })
+        };
+        let lp = m.stmt(Stmt::For {
+            init: vec![init],
+            cond: Some(cond),
+            step: vec![step],
+            body,
+            span: span(),
+        });
+        let mut all = vec![s0, lp];
+        if after {
+            let ri2 = rd(m, i);
+            let cut = m.expr(Expr::Conv {
+                kind: crate::exchange::model::ConvKind::Resize,
+                a: ri2,
+                ty: t4,
+                span: span(),
+            });
+            all.push(asg(m, y, cut));
+        }
+        m.stmt_block(&all)
+    })
+}
+
+#[test]
+fn loop_bounded_by_a_narrow_input_unrolls_to_its_maximum() {
+    // for (i = 0; i < b; i++) y = y + a; with a 4-bit input b widened to the 8-bit i: the loop
+    // runs b times, and the 15 unrolled iterations past the dynamic bound do nothing.
+    let l = lowered(&bounded_by_input(false, true, false));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        for b in 0..16u128 {
+            assert_eq!(
+                run(&l, &[("a", a), ("b", b)])["y"],
+                (a * b) & 15,
+                "a={a} b={b}"
+            );
+        }
+    }
+    // The loop variable after the loop is the dynamic bound, not the static maximum.
+    let l = lowered(&bounded_by_input(true, false, false));
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for b in 0..16u128 {
+        assert_eq!(run(&l, &[("b", b)])["y"], b, "b={b}");
+    }
+}
+
+#[test]
+fn bounded_loop_counts_its_static_iterations_against_the_limit() {
+    // The maximum of a 4-bit bound is 15, so the body is unrolled 15 times.
+    let ex = bounded_by_input(false, false, true);
+    let l = lowered_with(&ex, &limit(15));
+    assert_eq!(l.diags, Vec::new());
+    for b in 0..16u128 {
+        assert_eq!(run(&l, &[("b", b)])["y"], u128::from(b > 0), "b={b}");
+    }
+    let d = errors_with(&ex, &limit(14));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0209);
+    assert_eq!(
+        d[0].message,
+        "the procedure unrolls more than 14 loop iterations (`frontend.unroll_limit`); this iteration adds 1 to 14"
+    );
+}
+
+#[test]
+fn loop_with_a_constant_and_a_data_dependent_conjunct() {
+    // for (i = 3; i >= 0 && done == 0; i--) if (a[i]) done = 1; y = i;
+    // with a signed 8-bit i: the loop ends at the first set bit from the top, and i keeps the
+    // value of that path (one below the set bit, -1 when none is set).
+    let ex = comb_module(|m, v| {
+        let (a, y) = (v[0], v[6]);
+        let t8s = m.bits(8, true, false);
+        let t4 = m.bits(4, false, false);
+        let i = m.var("i", VarKind::Local, t8s);
+        let done = local_var(m, "done", 1);
+        let z1 = kw(m, 1, "0");
+        let s_done = asg(m, done, z1);
+        let three = m.konst(t8s, "3");
+        let init = asg(m, i, three);
+        let (ri, zero) = (rd(m, i), m.konst(t8s, "0"));
+        let ge = m.binary(BinOp::Ge, ri, zero);
+        let (rdn, z1b) = (rd(m, done), kw(m, 1, "0"));
+        let not_done = eq(m, rdn, z1b);
+        let cond = m.binary(BinOp::Land, ge, not_done);
+        let lhs = m.refv(i);
+        let one = m.konst(t8s, "1");
+        let step = m.expr(Expr::Assign {
+            lhs,
+            rhs: one,
+            nonblocking: false,
+            op: Some(BinOp::Sub),
+            ty: t8s,
+            span: span(),
+        });
+        let ri2 = rd(m, i);
+        let sel = bit_at(m, a, 4, ri2);
+        let o1 = kw(m, 1, "1");
+        let set = asg(m, done, o1);
+        let body = m.stmt_if(sel, set, None);
+        let lp = m.stmt(Stmt::For {
+            init: vec![init],
+            cond: Some(cond),
+            step: vec![step],
+            body,
+            span: span(),
+        });
+        let ri3 = rd(m, i);
+        let cut = m.expr(Expr::Conv {
+            kind: crate::exchange::model::ConvKind::Resize,
+            a: ri3,
+            ty: t4,
+            span: span(),
+        });
+        let out = asg(m, y, cut);
+        m.stmt_block(&[s_done, lp, out])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        let want = (0..4u128)
+            .rev()
+            .find(|i| (a >> i) & 1 == 1)
+            .map_or(15, |hi| hi.wrapping_sub(1) & 15);
+        assert_eq!(run(&l, &[("a", a)])["y"], want, "a={a:#06b}");
+    }
+}
+
+/// `for (init; cond; ) y = 0;` with a condition built by `cond`, over a 8-bit local `i` that is
+/// set to 0 by `init`.
+fn for_cond(cond: impl FnOnce(&mut ModBuilder<'_>, &[u32], u32) -> u32) -> Exchange {
+    comb_module(|m, v| {
+        let y = v[6];
+        let i = local_var(m, "i", 8);
+        let zero = kw(m, 8, "0");
+        let init = asg(m, i, zero);
+        let c = cond(m, v, i);
+        let z = kw(m, 4, "0");
+        let body = asg(m, y, z);
+        m.stmt(Stmt::For {
+            init: vec![init],
+            cond: Some(c),
+            step: vec![],
+            body,
+            span: span(),
+        })
+    })
+}
+
+fn widen(m: &mut ModBuilder<'_>, a: u32, ty: u32) -> u32 {
+    m.expr(Expr::Conv {
+        kind: crate::exchange::model::ConvKind::Resize,
+        a,
+        ty,
+        span: span(),
+    })
+}
+
+#[test]
+fn a_conjunct_that_reads_no_loop_variable_bounds_nothing() {
+    // for (; 1 && en; ): the constant reads no variable, so it never ends the loop.
+    let ex = comb_module(|m, v| {
+        let (en, y) = (v[5], v[6]);
+        let t1 = m.bits(1, false, false);
+        let one = m.konst(t1, "1");
+        let ren = rd(m, en);
+        let cond = m.binary(BinOp::Land, one, ren);
+        let z = kw(m, 4, "0");
+        let body = asg(m, y, z);
+        m.stmt(Stmt::For {
+            init: vec![],
+            cond: Some(cond),
+            step: vec![],
+            body,
+            span: span(),
+        })
+    });
+    let d = one_error(&ex);
+    assert_eq!(d.code(), RTL0210);
+    // cnt = a; while (cnt > 3) cnt = cnt - 1; with the 4-bit cnt widened to 8 bits: the compare
+    // is narrower than its width, but cnt is no loop variable.
+    let ex = comb_module(|m, v| {
+        let (a, y) = (v[0], v[6]);
+        let t8 = m.bits(8, false, false);
+        let cnt = local_var(m, "cnt", 4);
+        let ra = rd(m, a);
+        let s0 = asg(m, cnt, ra);
+        let (rc, three) = (rd(m, cnt), kw(m, 8, "3"));
+        let wide = widen(m, rc, t8);
+        let cond = m.binary(BinOp::Gt, wide, three);
+        let lhs = m.refv(cnt);
+        let one = kw(m, 4, "1");
+        let t4 = m.ty_of(lhs);
+        let dec = m.expr(Expr::Assign {
+            lhs,
+            rhs: one,
+            nonblocking: false,
+            op: Some(BinOp::Sub),
+            ty: t4,
+            span: span(),
+        });
+        let body = m.stmt(Stmt::Expr {
+            e: dec,
+            span: span(),
+        });
+        let lp = m.stmt(Stmt::While {
+            cond,
+            body,
+            span: span(),
+        });
+        let z = rd(m, cnt);
+        let sy = asg(m, y, z);
+        m.stmt_block(&[s0, lp, sy])
+    });
+    let d = one_error(&ex);
+    assert_eq!(d.code(), RTL0210);
+    // while (st > 2 && en) with a 4-bit input st widened to 8 bits.
+    let ex = comb_module(|m, v| {
+        let (st, en, y) = (v[2], v[5], v[6]);
+        let t8 = m.bits(8, false, false);
+        let (rs, two) = (rd(m, st), kw(m, 8, "2"));
+        let wide = widen(m, rs, t8);
+        let gt = m.binary(BinOp::Gt, wide, two);
+        let ren = rd(m, en);
+        let cond = m.binary(BinOp::Land, gt, ren);
+        let z = kw(m, 4, "0");
+        let body = asg(m, y, z);
+        m.stmt(Stmt::While {
+            cond,
+            body,
+            span: span(),
+        })
+    });
+    let d = one_error(&ex);
+    assert_eq!(d.code(), RTL0210);
+}
+
+#[test]
+fn a_loop_variable_conjunct_that_stays_true_is_rtl0209() {
+    // for (i = 0; i >= 0 && en; ) ...: i is constant and never changes, so only the unroll
+    // limit stops the unrolling.
+    let ex = for_cond(|m, v, i| {
+        let en = v[5];
+        let (ri, zero) = (rd(m, i), kw(m, 8, "0"));
+        let ge = m.binary(BinOp::Ge, ri, zero);
+        let ren = rd(m, en);
+        m.binary(BinOp::Land, ge, ren)
+    });
+    let d = errors_with(&ex, &limit(8));
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(d[0].code(), RTL0209);
+    assert_eq!(
+        d[0].message,
+        "the procedure unrolls more than 8 loop iterations (`frontend.unroll_limit`); this iteration adds 1 to 8"
+    );
+}
+
+/// `i -= 1` over a signed 8-bit `i`.
+fn dec8s(m: &mut ModBuilder<'_>, i: u32) -> u32 {
+    let lhs = m.refv(i);
+    let t = m.ty_of(lhs);
+    let rhs = m.konst(t, "1");
+    m.expr(Expr::Assign {
+        lhs,
+        rhs,
+        nonblocking: false,
+        op: Some(BinOp::Sub),
+        ty: t,
+        span: span(),
+    })
+}
+
+/// `y = 0; for (i = start; i op b; i += step) y = y + 1;` over an 8-bit `i` and the 4-bit input
+/// `b` widened to it, with `b` on the left of the compare when `dyn_left`. A descending loop
+/// has a signed `i` that starts at 15 and a signed widening of `b`.
+fn compare_loop(op: BinOp, dyn_left: bool, desc: bool) -> Exchange {
+    comb_module(|m, v| {
+        let (b, y) = (v[1], v[6]);
+        let t8 = m.bits(8, desc, false);
+        let i = m.var("i", VarKind::Local, t8);
+        let z4 = kw(m, 4, "0");
+        let s0 = asg(m, y, z4);
+        let start = m.konst(t8, if desc { "f" } else { "0" });
+        let init = asg(m, i, start);
+        let (ri, rb) = (rd(m, i), rd(m, b));
+        let wide = widen(m, rb, t8);
+        let cond = if dyn_left {
+            m.binary(op, wide, ri)
+        } else {
+            m.binary(op, ri, wide)
+        };
+        let step = if desc { dec8s(m, i) } else { inc(m, i, 8) };
+        let (ry, one) = (rd(m, y), kw(m, 4, "1"));
+        let sum = m.binary(BinOp::Add, ry, one);
+        let body = asg(m, y, sum);
+        let lp = m.stmt(Stmt::For {
+            init: vec![init],
+            cond: Some(cond),
+            step: vec![step],
+            body,
+            span: span(),
+        });
+        m.stmt_block(&[s0, lp])
+    })
+}
+
+/// The iterations of `compare_loop` for the input `b`.
+fn compare_count(op: BinOp, dyn_left: bool, desc: bool, b: i32) -> i32 {
+    let mut i = if desc { 15 } else { 0 };
+    let mut n = 0;
+    loop {
+        let (l, r) = if dyn_left { (b, i) } else { (i, b) };
+        let go = match op {
+            BinOp::Lt => l < r,
+            BinOp::Le => l <= r,
+            BinOp::Gt => l > r,
+            _ => l >= r,
+        };
+        if !go {
+            return n;
+        }
+        n += 1;
+        i += if desc { -1 } else { 1 };
+        assert!(n < 100);
+    }
+}
+
+#[test]
+fn compares_of_a_loop_variable_with_a_narrow_input_unroll_exactly() {
+    // `i < b`, `i <= b`, `b > i`, `b >= i` count up from 0; `i > b`, `i >= b`, `b < i`, `b <= i`
+    // count down from 15 over a signed i. Every b gives the iterations of the standard, and the
+    // unroll is the static maximum: one iteration fewer than that is over the limit, so a bound
+    // that is off by one in either direction fails here.
+    let cases = [
+        (BinOp::Lt, false, false),
+        (BinOp::Le, false, false),
+        (BinOp::Gt, true, false),
+        (BinOp::Ge, true, false),
+        (BinOp::Gt, false, true),
+        (BinOp::Ge, false, true),
+        (BinOp::Lt, true, true),
+        (BinOp::Le, true, true),
+    ];
+    for (op, dyn_left, desc) in cases {
+        let ex = compare_loop(op, dyn_left, desc);
+        let most = (0..16)
+            .map(|b| compare_count(op, dyn_left, desc, b))
+            .max()
+            .unwrap();
+        let l = lowered_with(&ex, &limit(u64::try_from(most).unwrap()));
+        assert_eq!(l.diags, Vec::new(), "{op:?} {dyn_left} {desc}");
+        assert_clean(&l);
+        for b in 0..16u128 {
+            let want = compare_count(op, dyn_left, desc, i32::try_from(b).unwrap());
+            assert_eq!(
+                run(&l, &[("b", b)])["y"],
+                u128::try_from(want).unwrap() & 15,
+                "{op:?} dyn_left={dyn_left} desc={desc} b={b}"
+            );
+        }
+        let d = errors_with(&ex, &limit(u64::try_from(most - 1).unwrap()));
+        assert_eq!(d.len(), 1, "{op:?} {dyn_left} {desc}: {d:#?}");
+        assert_eq!(d[0].code(), RTL0209, "{op:?} {dyn_left} {desc}");
+    }
+}
+
+/// `i = 0; while (i < b) begin y = y + 1; i = i + 1; end`, or the `do while` form.
+fn while_loop(do_while: bool) -> Exchange {
+    comb_module(|m, v| {
+        let (b, y) = (v[1], v[6]);
+        let t8 = m.bits(8, false, false);
+        let i = m.var("i", VarKind::Local, t8);
+        let z4 = kw(m, 4, "0");
+        let s0 = asg(m, y, z4);
+        let zero = kw(m, 8, "0");
+        let s1 = asg(m, i, zero);
+        let (ri, rb) = (rd(m, i), rd(m, b));
+        let wide = widen(m, rb, t8);
+        let cond = m.binary(BinOp::Lt, ri, wide);
+        let (ry, one) = (rd(m, y), kw(m, 4, "1"));
+        let sum = m.binary(BinOp::Add, ry, one);
+        let s2 = asg(m, y, sum);
+        let step = inc(m, i, 8);
+        let s3 = m.stmt(Stmt::Expr {
+            e: step,
+            span: span(),
+        });
+        let body = m.stmt_block(&[s2, s3]);
+        let lp = if do_while {
+            m.stmt(Stmt::DoWhile {
+                body,
+                cond,
+                span: span(),
+            })
+        } else {
+            m.stmt(Stmt::While {
+                cond,
+                body,
+                span: span(),
+            })
+        };
+        m.stmt_block(&[s0, s1, lp])
+    })
+}
+
+#[test]
+fn guarded_while_and_do_while_loops() {
+    for do_while in [false, true] {
+        let l = lowered(&while_loop(do_while));
+        assert_eq!(l.diags, Vec::new(), "do_while={do_while}");
+        assert_clean(&l);
+        for b in 0..16u128 {
+            // A `do while` runs its body once before it tests the condition.
+            let want = if do_while { b.max(1) } else { b };
+            assert_eq!(
+                run(&l, &[("b", b)])["y"],
+                want & 15,
+                "do_while={do_while} b={b}"
+            );
+        }
+    }
+}
+
+/// `for (i = 0; i < n; i++) body` over the 8-bit local `i` and the 4-bit input `n`.
+fn guarded_for(m: &mut ModBuilder<'_>, i: u32, n: u32, body: u32) -> u32 {
+    let t8 = m.bits(8, false, false);
+    let zero = kw(m, 8, "0");
+    let init = asg(m, i, zero);
+    let (ri, rn) = (rd(m, i), rd(m, n));
+    let wide = widen(m, rn, t8);
+    let cond = m.binary(BinOp::Lt, ri, wide);
+    let step = inc(m, i, 8);
+    m.stmt(Stmt::For {
+        init: vec![init],
+        cond: Some(cond),
+        step: vec![step],
+        body,
+        span: span(),
+    })
+}
+
+#[test]
+fn guarded_loop_with_break_and_continue() {
+    // for (i = 0; i < b; i++) begin if (i == a) continue; if (i == c) break; y = y + 1; end
+    let ex = comb_module(|m, v| {
+        let (a, b, c, y) = (v[0], v[1], v[2], v[6]);
+        let t8 = m.bits(8, false, false);
+        let i = m.var("i", VarKind::Local, t8);
+        let z4 = kw(m, 4, "0");
+        let s0 = asg(m, y, z4);
+        let (ri, ra) = (rd(m, i), rd(m, a));
+        let wa = widen(m, ra, t8);
+        let hit_a = eq(m, ri, wa);
+        let cont = m.stmt(Stmt::Continue { span: span() });
+        let s1 = m.stmt_if(hit_a, cont, None);
+        let (ri, rc) = (rd(m, i), rd(m, c));
+        let wc = widen(m, rc, t8);
+        let hit_c = eq(m, ri, wc);
+        let brk = m.stmt(Stmt::Break { span: span() });
+        let s2 = m.stmt_if(hit_c, brk, None);
+        let (ry, one) = (rd(m, y), kw(m, 4, "1"));
+        let sum = m.binary(BinOp::Add, ry, one);
+        let s3 = asg(m, y, sum);
+        let body = m.stmt_block(&[s1, s2, s3]);
+        let lp = guarded_for(m, i, b, body);
+        m.stmt_block(&[s0, lp])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for b in 0..16u128 {
+        for a in [0u128, 3, 7, 15] {
+            for c in [0u128, 2, 5, 15] {
+                let mut want = 0u128;
+                for i in 0..b {
+                    if i == a {
+                        continue;
+                    }
+                    if i == c {
+                        break;
+                    }
+                    want += 1;
+                }
+                assert_eq!(
+                    run(&l, &[("a", a), ("b", b), ("c", c)])["y"],
+                    want & 15,
+                    "a={a} b={b} c={c}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn guarded_inner_loop_in_a_guarded_outer_loop() {
+    // for (i = 0; i < b; i++) for (j = 0; j < d; j++) y = y + 1;
+    let ex = comb_module(|m, v| {
+        let (b, d, y) = (v[1], v[3], v[6]);
+        let (i, j) = (local_var(m, "i", 8), local_var(m, "j", 8));
+        let z4 = kw(m, 4, "0");
+        let s0 = asg(m, y, z4);
+        let (ry, one) = (rd(m, y), kw(m, 4, "1"));
+        let sum = m.binary(BinOp::Add, ry, one);
+        let body = asg(m, y, sum);
+        let inner = guarded_for(m, j, d, body);
+        let outer = guarded_for(m, i, b, inner);
+        m.stmt_block(&[s0, outer])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for b in 0..16u128 {
+        for d in 0..16u128 {
+            assert_eq!(
+                run(&l, &[("b", b), ("d", d)])["y"],
+                (b * d) & 15,
+                "b={b} d={d}"
+            );
+        }
+    }
+}
+
+// ----- loop bounds that are selects of a struct -----
+
+/// The types of `struct_module`.
+struct StTys {
+    t4: u32,
+    t8: u32,
+    t130: u32,
+    /// `{P: 8 bits, N: 8 bits}`.
+    st: u32,
+    /// `{N: 8 bits}`.
+    inner: u32,
+    /// `{X: 8 bits, I: inner}`.
+    outer: u32,
+    /// `inner[0:1]`.
+    arr: u32,
+    /// `{W: 130 bits}`.
+    wide: u32,
+}
+
+/// A module with the inputs `a` (4 bits), `en` (1 bit) and `s` (a `st`), the output `y` (4
+/// bits) and one `always_comb` procedure, whose body `f` makes from the variables `[a, en, s, y]`.
+fn struct_module(f: impl FnOnce(&mut ModBuilder<'_>, &StTys, &[u32]) -> u32) -> Exchange {
+    let mut b = ExBuilder::new();
+    let (t1, t4, t8, t130) = (
+        b.bits(1, false, false),
+        b.bits(4, false, false),
+        b.bits(8, false, false),
+        b.bits(130, false, false),
+    );
+    let st = b.struct_type(&[("P", t8), ("N", t8)]);
+    let inner = b.struct_type(&[("N", t8)]);
+    let outer = b.struct_type(&[("X", t8), ("I", inner)]);
+    let arr = b.array(inner, 0, 1);
+    let wide = b.struct_type(&[("W", t130)]);
+    let tys = StTys {
+        t4,
+        t8,
+        t130,
+        st,
+        inner,
+        outer,
+        arr,
+        wide,
+    };
+    let mut m = b.module("t");
+    let a = m.input("a", t4);
+    let en = m.input("en", t1);
+    let s = m.input("s", st);
+    let y = m.output("y", t4);
+    let body = f(&mut m, &tys, &[a, en, s, y]);
+    m.proc_comb(body);
+    m.done();
+    b.finish(&[0])
+}
+
+fn fld(m: &mut ModBuilder<'_>, base: u32, index: u32, ty: u32) -> u32 {
+    m.expr(Expr::Field {
+        base,
+        index,
+        ty,
+        span: span(),
+    })
+}
+
+fn pat(m: &mut ModBuilder<'_>, items: &[u32], ty: u32) -> u32 {
+    m.expr(Expr::Pattern {
+        items: items.to_vec(),
+        ty,
+        span: span(),
+    })
+}
+
+fn set(m: &mut ModBuilder<'_>, lhs: u32, rhs: u32) -> u32 {
+    m.stmt_assign(lhs, rhs, false)
+}
+
+/// `y = 0; for (i = 0; i < bound; i++) y = y + 1;` over the `w`-bit `i`.
+fn count_to(m: &mut ModBuilder<'_>, y: u32, i: u32, w: u32, bound: u32) -> u32 {
+    let z4 = kw(m, 4, "0");
+    let s0 = asg(m, y, z4);
+    let zero = kw(m, w, "0");
+    let init = asg(m, i, zero);
+    let ri = rd(m, i);
+    let cond = m.binary(BinOp::Lt, ri, bound);
+    let step = inc(m, i, w);
+    let (ry, one) = (rd(m, y), kw(m, 4, "1"));
+    let sum = m.binary(BinOp::Add, ry, one);
+    let body = asg(m, y, sum);
+    let lp = m.stmt(Stmt::For {
+        init: vec![init],
+        cond: Some(cond),
+        step: vec![step],
+        body,
+        span: span(),
+    });
+    m.stmt_block(&[s0, lp])
+}
+
+/// A constant `st` with `P = 3` and `N = n`.
+fn st_const(m: &mut ModBuilder<'_>, t: &StTys, n: &str) -> u32 {
+    let (p, n) = (kw(m, 8, "3"), kw(m, 8, n));
+    pat(m, &[p, n], t.st)
+}
+
+/// `y = f(arg)` for the function `f(c) = count of i < c.N`.
+fn struct_arg_call(arg: impl FnOnce(&mut ModBuilder<'_>, &StTys, &[u32]) -> u32) -> Exchange {
+    struct_module(|m, t, v| {
+        let y = v[3];
+        let c = m.var("c", VarKind::Local, t.st);
+        let r = local_var(m, "r", 4);
+        let i = local_var(m, "i", 8);
+        let rc = rd(m, c);
+        let bound = fld(m, rc, 1, t.t8);
+        let count = count_to(m, r, i, 8, bound);
+        let f = m.sub("f", Some(r), &[(PortDir::In, c)], count);
+        let a = arg(m, t, v);
+        let call = m.expr(Expr::Call {
+            sub: f,
+            args: vec![a],
+            ty: t.t4,
+            span: span(),
+        });
+        asg(m, y, call)
+    })
+}
+
+#[test]
+fn a_field_of_a_constant_struct_argument_bounds_a_loop() {
+    for n in ["0", "1", "5", "9"] {
+        let ex = struct_arg_call(|m, t, _| st_const(m, t, n));
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "n={n}");
+        assert_clean(&l);
+        assert_eq!(
+            run(&l, &[])["y"],
+            u128::from_str_radix(n, 16).unwrap(),
+            "n={n}"
+        );
+    }
+}
+
+#[test]
+fn a_field_of_a_struct_argument_that_is_a_variable_stays_rtl0210() {
+    let ex = struct_arg_call(|m, _, v| rd(m, v[2]));
+    let d = one_error(&ex);
+    assert_eq!(d.code(), RTL0210);
+    assert_eq!(
+        d.message,
+        "the condition of this `for` loop is not a constant after constant propagation"
+    );
+}
+
+#[test]
+fn a_field_assigned_on_one_branch_only_stays_rtl0210() {
+    // st c; c.P = 3; if (en) c.N = 5; the loop bound is c.N.
+    let build = |both: bool| {
+        struct_module(|m, t, v| {
+            let (en, y) = (v[1], v[3]);
+            let c = m.var("c", VarKind::Local, t.st);
+            let i = local_var(m, "i", 8);
+            let rc = rd(m, c);
+            let p = fld(m, rc, 0, t.t8);
+            let k3 = kw(m, 8, "3");
+            let s0 = set(m, p, k3);
+            let (rc, k5) = (rd(m, c), kw(m, 8, "5"));
+            let n = fld(m, rc, 1, t.t8);
+            let s1 = set(m, n, k5);
+            let ren = rd(m, en);
+            let branch = if both {
+                m.stmt_block(&[s1])
+            } else {
+                m.stmt_if(ren, s1, None)
+            };
+            let rc = rd(m, c);
+            let bound = fld(m, rc, 1, t.t8);
+            let count = count_to(m, y, i, 8, bound);
+            m.stmt_block(&[s0, branch, count])
+        })
+    };
+    // Written on every path: a constant.
+    let l = lowered(&build(true));
+    assert_eq!(l.diags, Vec::new());
+    assert_eq!(run(&l, &[])["y"], 5);
+    // Written when `en`: not a constant.
+    let d = one_error(&build(false));
+    assert_eq!(d.code(), RTL0210);
+}
+
+#[test]
+fn a_field_next_to_a_written_field_is_read_through_the_slice() {
+    // c = '{P: 3, N: 5}; c.P = a; the loop bound c.N: the write splits the value of c, and the
+    // part that holds N is a slice of the constant at bit 8.
+    let ex = struct_module(|m, t, v| {
+        let (a, y) = (v[0], v[3]);
+        let c = m.var("c", VarKind::Local, t.st);
+        let i = local_var(m, "i", 8);
+        let (k3, k5) = (kw(m, 8, "3"), kw(m, 8, "5"));
+        let init = pat(m, &[k3, k5], t.st);
+        let rc = rd(m, c);
+        let s0 = set(m, rc, init);
+        let (rc, ra) = (rd(m, c), rd(m, a));
+        let p = fld(m, rc, 0, t.t8);
+        let wide = widen(m, ra, t.t8);
+        let s1 = set(m, p, wide);
+        let rc = rd(m, c);
+        let bound = fld(m, rc, 1, t.t8);
+        let count = count_to(m, y, i, 8, bound);
+        m.stmt_block(&[s0, s1, count])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    for a in 0..16u128 {
+        assert_eq!(run(&l, &[("a", a)])["y"], 5, "a={a}");
+    }
+}
+
+#[test]
+fn a_field_written_from_a_narrower_constant_is_a_constant() {
+    // c.P = 3; c.N = 4'd6 (extended to 8 bits); the loop bound is c.N.
+    let ex = struct_module(|m, t, v| {
+        let y = v[3];
+        let c = m.var("c", VarKind::Local, t.st);
+        let i = local_var(m, "i", 8);
+        let rc = rd(m, c);
+        let p = fld(m, rc, 0, t.t8);
+        let k3 = kw(m, 8, "3");
+        let s0 = set(m, p, k3);
+        let (rc, k6) = (rd(m, c), kw(m, 4, "6"));
+        let n = fld(m, rc, 1, t.t8);
+        let wide = widen(m, k6, t.t8);
+        let s1 = set(m, n, wide);
+        let rc = rd(m, c);
+        let bound = fld(m, rc, 1, t.t8);
+        let count = count_to(m, y, i, 8, bound);
+        m.stmt_block(&[s0, s1, count])
+    });
+    let l = lowered(&ex);
+    assert_eq!(l.diags, Vec::new());
+    assert_clean(&l);
+    assert_eq!(run(&l, &[])["y"], 6);
+}
+
+#[test]
+fn a_field_of_a_nested_struct_and_of_an_array_of_structs_bounds_a_loop() {
+    for n in ["0", "2", "7"] {
+        // outer o = '{X: 9, I: '{N: n}}; the bound is o.I.N.
+        let ex = struct_module(|m, t, v| {
+            let y = v[3];
+            let o = m.var("o", VarKind::Local, t.outer);
+            let i = local_var(m, "i", 8);
+            let (k9, kn) = (kw(m, 8, "9"), kw(m, 8, n));
+            let inner = pat(m, &[kn], t.inner);
+            let init = pat(m, &[k9, inner], t.outer);
+            let ro = rd(m, o);
+            let s0 = set(m, ro, init);
+            let ro = rd(m, o);
+            let ri = fld(m, ro, 1, t.inner);
+            let bound = fld(m, ri, 0, t.t8);
+            let count = count_to(m, y, i, 8, bound);
+            m.stmt_block(&[s0, count])
+        });
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "nested n={n}");
+        assert_clean(&l);
+        assert_eq!(
+            run(&l, &[])["y"],
+            u128::from_str_radix(n, 16).unwrap(),
+            "nested n={n}"
+        );
+        // inner[0:1] ar = '{'{N: 1}, '{N: n}}; the bound is ar[1].N.
+        let ex = struct_module(|m, t, v| {
+            let y = v[3];
+            let ar = m.var("ar", VarKind::Local, t.arr);
+            let i = local_var(m, "i", 8);
+            let (k1, kn) = (kw(m, 8, "1"), kw(m, 8, n));
+            let e0 = pat(m, &[k1], t.inner);
+            let e1 = pat(m, &[kn], t.inner);
+            let init = pat(m, &[e0, e1], t.arr);
+            let rar = rd(m, ar);
+            let s0 = set(m, rar, init);
+            let t32 = m.bits(32, false, false);
+            let one = m.konst(t32, "1");
+            let rar = rd(m, ar);
+            let el = m.expr(Expr::Index {
+                base: rar,
+                index: one,
+                left: 0,
+                right: 1,
+                elem: 8,
+                ty: t.inner,
+                span: span(),
+            });
+            let bound = fld(m, el, 0, t.t8);
+            let count = count_to(m, y, i, 8, bound);
+            m.stmt_block(&[s0, count])
+        });
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "array n={n}");
+        assert_clean(&l);
+        assert_eq!(
+            run(&l, &[])["y"],
+            u128::from_str_radix(n, 16).unwrap(),
+            "array n={n}"
+        );
+    }
+}
+
+#[test]
+fn a_repeat_count_that_is_a_field_of_a_constant_struct() {
+    for n in ["0", "3", "8"] {
+        let ex = struct_module(|m, t, v| {
+            let y = v[3];
+            let c = m.var("c", VarKind::Local, t.st);
+            let init = st_const(m, t, n);
+            let rc = rd(m, c);
+            let s0 = set(m, rc, init);
+            let z4 = kw(m, 4, "0");
+            let s1 = asg(m, y, z4);
+            let (ry, one) = (rd(m, y), kw(m, 4, "1"));
+            let sum = m.binary(BinOp::Add, ry, one);
+            let body = asg(m, y, sum);
+            let rc = rd(m, c);
+            let count = fld(m, rc, 1, t.t8);
+            let rep = m.stmt(Stmt::Repeat {
+                count,
+                body,
+                span: span(),
+            });
+            m.stmt_block(&[s0, s1, rep])
+        });
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "n={n}");
+        assert_clean(&l);
+        assert_eq!(
+            run(&l, &[])["y"],
+            u128::from_str_radix(n, 16).unwrap(),
+            "n={n}"
+        );
+    }
+}
+
+#[test]
+fn a_field_wider_than_128_bits_is_not_read_as_a_constant() {
+    // wc = '{W: 2**129 + 3}; for (i = 0; i < wc.W; i++): the bound has 130 bits.
+    let ex = struct_module(|m, t, v| {
+        let y = v[3];
+        let wc = m.var("wc", VarKind::Local, t.wide);
+        let i = local_var(m, "i", 130);
+        let big = kw(m, 130, "200000000000000000000000000000003");
+        let init = pat(m, &[big], t.wide);
+        let rwc = rd(m, wc);
+        let s0 = set(m, rwc, init);
+        let rwc = rd(m, wc);
+        let bound = fld(m, rwc, 0, t.t130);
+        let count = count_to(m, y, i, 130, bound);
+        m.stmt_block(&[s0, count])
+    });
+    let d = one_error(&ex);
+    assert_eq!(d.code(), RTL0210);
 }
 
 #[test]
@@ -4872,7 +5764,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "afb580c87e65b7df60edbc922d43288d49edd2b5b73e361d17e5cabe5a7feeca";
+const DIGEST: &str = "ad2a2c561a70f8005945a957b0f69182b39e69ee1a88dce7e684d4e5fb319c8f";
 
 #[test]
 fn state_propagation_keeps_the_ir() {

@@ -1,0 +1,154 @@
+//! The delay estimate of the mapper: a few numbers per library, no timing graph.
+//!
+//! The register mapping compares builds of one register by the delay of its data path, so it
+//! needs the delay of one level of logic, of a 2:1 multiplexer and the setup time of each
+//! input pin of a flop. They come from the Liberty data of the cells as the library build keeps
+//! it, at one operating point: the reference slew of the library and a gain of 4 (a load of four
+//! times the input capacitance, the fanout-of-4 point of logical effort; Sutherland, Sproull and
+//! Harris, *Logical Effort*, 1999). A delay is the largest of the rising and falling output of
+//! every arc of the cell (the fitted line when the arc has one, else the table at that load);
+//! a setup time is the largest rise or fall constraint of the setup arcs of the pin, read from
+//! the table at the reference slew on both axes. Between the points of a table the value is
+//! interpolated, outside them it is the value at the edge. A library with one delay for every
+//! arc (`DelayKind::Unit`) gives that delay and no setup time.
+
+use sc_db::library::{ArcKind, DelayKind, Library, Master, Table, TableVar, TimingArc};
+
+/// The gain of the operating point.
+pub const GAIN: f64 = 4.0;
+
+/// The delays the register mapping prices a build by, in ps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DelayEstimate {
+    /// One level of logic: the smallest usable cell of the 2-input AND class.
+    pub level_ps: f64,
+    /// A 2:1 multiplexer: the cheapest usable cell of its class, else two levels.
+    pub mux_ps: f64,
+}
+
+/// The value of `t` at the point that `value` gives for each axis, interpolated inside the
+/// axes and held at the edge outside them.
+fn table_at(t: &Table, value: impl Fn(TableVar) -> f64) -> f64 {
+    let Some(v1) = t.var_1 else {
+        return t.values.first().copied().unwrap_or(0.0);
+    };
+    let seg = |axis: &[f64], x: f64| -> (usize, usize, f64) {
+        if axis.len() < 2 {
+            return (0, 0, 0.0);
+        }
+        let x = x.max(axis[0]).min(axis[axis.len() - 1]);
+        let i = axis
+            .windows(2)
+            .position(|w| x <= w[1])
+            .unwrap_or(axis.len() - 2);
+        let span = axis[i + 1] - axis[i];
+        let w = if span > 0.0 {
+            (x - axis[i]) / span
+        } else {
+            0.0
+        };
+        (i, i + 1, w)
+    };
+    let (r0, r1, w1) = seg(&t.index_1, value(v1));
+    let n2 = t.index_2.len().max(1);
+    let (c0, c1, w2) = match t.var_2 {
+        Some(v2) => seg(&t.index_2, value(v2)),
+        None => (0, 0, 0.0),
+    };
+    let at = |r: usize, c: usize| t.values.get(r * n2 + c).copied().unwrap_or(0.0);
+    let lerp = |a: f64, b: f64, w: f64| a + (b - a) * w;
+    let lo = lerp(at(r0, c0), at(r0, c1), w2);
+    let hi = lerp(at(r1, c0), at(r1, c1), w2);
+    lerp(lo, hi, w1)
+}
+
+fn ref_slew(lib: &Library) -> f64 {
+    lib.ref_slew.as_ref().map_or(0.0, |r| r.ps)
+}
+
+/// The delay of one arc at the operating point.
+fn arc_delay(lib: &Library, m: &Master, arc: &TimingArc) -> f64 {
+    let slew = ref_slew(lib);
+    if let Some(fit) = &arc.fit {
+        return [&fit.rise, &fit.fall]
+            .into_iter()
+            .flatten()
+            .map(|f| f.delay_ps(GAIN, slew))
+            .fold(0.0, f64::max);
+    }
+    let cap = m.pins.get(usize::from(arc.from)).map_or(0.0, |p| p.cap_ff);
+    let value = |v: TableVar| match v {
+        TableVar::LoadFf => GAIN * cap,
+        _ => slew,
+    };
+    [&arc.tables.cell_rise, &arc.tables.cell_fall]
+        .into_iter()
+        .flatten()
+        .map(|t| table_at(t, value))
+        .fold(0.0, f64::max)
+}
+
+/// The delay of a combinational cell: its slowest arc at the operating point.
+#[must_use]
+pub fn cell_delay_ps(lib: &Library, m: &Master) -> f64 {
+    if let DelayKind::Unit { delay_ps } = lib.delay {
+        return delay_ps;
+    }
+    m.arcs
+        .iter()
+        .filter(|a| a.kind == ArcKind::Combinational)
+        .map(|a| arc_delay(lib, m, a))
+        .fold(0.0, f64::max)
+}
+
+/// The setup time of input pin `pin` of a flop: its largest setup constraint at the reference
+/// slew, 0 when it has none.
+#[must_use]
+pub fn setup_ps(lib: &Library, m: &Master, pin: u16) -> f64 {
+    if matches!(lib.delay, DelayKind::Unit { .. }) {
+        return 0.0;
+    }
+    let slew = ref_slew(lib);
+    m.arcs
+        .iter()
+        .filter(|a| a.to == pin && matches!(a.kind, ArcKind::SetupRising | ArcKind::SetupFalling))
+        .flat_map(|a| [&a.tables.rise_constraint, &a.tables.fall_constraint])
+        .flatten()
+        .map(|t| table_at(t, |_| slew))
+        .fold(0.0, f64::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_is_interpolated_inside_and_held_outside() {
+        let t = Table {
+            var_1: Some(TableVar::InputSlewPs),
+            index_1: vec![10.0, 20.0],
+            var_2: Some(TableVar::LoadFf),
+            index_2: vec![1.0, 3.0],
+            values: vec![100.0, 200.0, 300.0, 400.0],
+        };
+        let at = |s: f64, l: f64| {
+            table_at(&t, |v| match v {
+                TableVar::LoadFf => l,
+                _ => s,
+            })
+        };
+        assert!((at(10.0, 1.0) - 100.0).abs() < 1e-9);
+        assert!((at(20.0, 3.0) - 400.0).abs() < 1e-9);
+        assert!((at(15.0, 2.0) - 250.0).abs() < 1e-9);
+        assert!((at(5.0, 0.0) - 100.0).abs() < 1e-9);
+        assert!((at(99.0, 9.0) - 400.0).abs() < 1e-9);
+        let c = Table {
+            var_1: None,
+            index_1: vec![],
+            var_2: None,
+            index_2: vec![],
+            values: vec![7.0],
+        };
+        assert!((table_at(&c, |_| 1.0) - 7.0).abs() < 1e-9);
+    }
+}

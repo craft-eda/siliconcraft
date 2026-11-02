@@ -17,5 +17,6 @@ One page per format. Each says what is read and written, whether a written file 
 | [Bookshelf](/formats/bookshelf/) | yes | yes |
 | [SPEF](/formats/spef/) | no | yes |
 | [RTL frontend](/formats/rtl/) | yes | no |
+| [Word IR text form](/formats/word-text/) | yes | yes |
 
-The readers and writers are in [sc-io](/crates/sc-io/); the RTL frontend is in [sc-frontend](/crates/sc-frontend/). Every reader classifies each construct of its published reference as supported, ignored with a note, or error. The [coverage](/coverage/) pages are generated from those tables and are the list of what a reader accepts. The [code reference](/reference/codes/) lists every diagnostic.
+The readers and writers are in [sc-io](/crates/sc-io/); the RTL frontend is in [sc-frontend](/crates/sc-frontend/). The Word IR text form is read and written by [sc-word](/crates/sc-word/); it has no reader in sc-io and no generated coverage page, and the construct table of its page is its inventory. Every reader classifies each construct of its published reference as supported, ignored with a note, or error. The [coverage](/coverage/) pages are generated from those tables and are the list of what a reader accepts. The [code reference](/reference/codes/) lists every diagnostic.

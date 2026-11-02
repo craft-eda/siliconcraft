@@ -47,6 +47,13 @@ a table.
   worker does not know the pins of the cell. The worker writes `conn_names` only for connections
   by name, and reports a positional connection to an undefined module as an error, so an empty
   name never arrives (`RTL0127`). Lowering takes the ports from the loaded library.
+- A `bits` type has `packed`, the declared packed dimensions of the type, outermost first, each
+  as `[left, right]` (`logic [7:0]` is `[[7, 0]]`, `logic [0:7]` is `[[0, 7]]`, `logic
+  [3:0][7:0]` is `[[3, 0], [7, 0]]`). A type with no declared range, such as a scalar or `int`,
+  has none. The worker writes it for every `bits` type; lowering uses it only to name the bits
+  of registers, latches and clock gates by their declared index, and uses it only when the
+  sizes of the dimensions multiply to the width. An unpacked array dimension keeps its bounds
+  in `left` and `right` of the `array` type.
 - An unpacked struct has at least one field (`RTL0124`), so every aggregate holds bits and the
   number of leaves of a variable is at most its number of bits.
 - A variable of a net kind (`wire`, `tri`, `uwire`) with an `init` is a net declaration assignment
@@ -55,6 +62,27 @@ a table.
 - The element and field types of a type are below its own index.
 - A statement or expression that the schema cannot hold is a node `unsupported` that points
   into `constructs`.
+- Interfaces have no table. An interface instance is part of the module that declares it: its
+  variables and nets are variables of that module, named `<instance>.<signal>`
+  (`<instance>[<i>].<signal>` for an element of an array), its continuous assignments and
+  procedures are the module's, and each port of the interface (`clk`) is a continuous
+  assignment between its connection and the variable of the port (IEEE 1800-2023 25.3, page
+  781, and 25.4, page 785). An interface port is replaced, in the ports of the module and in
+  the connections of every instance, by one port for each signal of its modport, in the order of
+  the modport, named `<port>.<signal>` (`<port>[<i>].<signal>` for an element of an array port,
+  the elements of the connection going to the elements of the port by position, 23.3.3.5, page
+  748: the left element of the connection to the left element of the port) and with the
+  direction of the modport (25.5, page 786). An element of an array is named by its declared
+  index, whatever the direction of the range, for the instances of interface arrays and of
+  module arrays (`u[0]`) alike. The names are escaped like the names of variables, also for
+  the ordinary ports, so a port named `p.v` and the signal `v` of the interface port `p` are
+  two names. An instance connects each of them
+  to the variable of its own module that stands for the signal, so a name through an interface
+  port or instance is a `ref` to that variable and no hierarchical name is sent. The interface
+  that is connected, with its parameter values and its modport, is part of the shape of a
+  module, so two instances with interfaces of different parameters are two modules. A signal
+  that a modport lists but a variable cannot hold is a record of its own (`modport expression`,
+  `inout`, `ref port`, `interface task or function`, the last for a call that reaches a function of an interface) and is left out of the ports on both sides.
 
 # Rules checked after parsing
 
@@ -69,7 +97,7 @@ the size of the exchange and none recurses on depth.
 | 4 | Every expression and statement has at most one parent. | `RTL0111` |
 | 5 | Every span starts at or before its end. | `RTL0119` |
 | 6 | A `bits` type has a width from 1 to 16777216, a struct type has at least one field, and the `init` of a field is well formed and fits the field. | `RTL0112`, `RTL0124`, `RTL0132` |
-| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123`, `RTL0134` |
+| 7 | Expressions follow the rules below, in table order of the module; then the instances. | `RTL0106`, `RTL0113` to `RTL0118`, `RTL0120` to `RTL0123`, `RTL0134`, `RTL0135` |
 | 8 | Statements follow the rules below. | `RTL0128` to `RTL0130`, `RTL0133` |
 | 9 | Every module is a top module or reachable from one. | `RTL0109` |
 
@@ -93,6 +121,7 @@ only when no earlier rule has failed.
 | `range` | A packed base: the base and result are packed, and `|msb - lsb| + 1` times `elem` is the width of the result (`RTL0116`). An unpacked array base, a slice (IEEE 1800-2023 7.4.5, page 156): the result is an array type of the element type of the base, with `left` equal to `msb`, `right` equal to `lsb` and so `|msb - lsb| + 1` elements (`RTL0134`). The geometry of the dimension (bounds and element storage) is read from the array type of the base, not from `left`, `right` and `elem`, as for `index`. | `RTL0116`, `RTL0134` |
 | `part` | The base and result are packed, `width` is at least 1, and `width` times `elem` is the width of the result. | `RTL0116` |
 | `member` | The base and result are packed. `width` is at least 1, `lo + width` does not overflow and is at most the width of the base, and `width` is the width of the result. | `RTL0115` |
+| `reorder` | The operand `a` and the result are packed and have one width (`RTL0106`), and `block` is at least 1 (`RTL0135`). The result is `a` cut into blocks of `block` bits from the right, the left-most block keeping the bits that remain, with the blocks written in reverse order and the bits of each in order (IEEE 1800-2023 11.4.14.2, page 292). A block of the width or more changes nothing, and the worker does not send it. | `RTL0106`, `RTL0135` |
 | `conv` | The operand and result are packed. `kind` `resize` (size casts, implicit extension and truncation): the result width differs from the operand width; a conversion that keeps the width is written `keep`. `kind` `keep` (sign casts, changes of signedness or of state): the result has the width of the operand. | `RTL0106` |
 | `index` | A packed base gives a result of width `elem`. An unpacked array base gives a result whose type is the element type of the array; its element geometry (bounds and element storage) is read from the array type, not from `left`, `right` and `elem`. Any other base is an error. | `RTL0120` |
 | `field` | The base has an unpacked struct type, `index` is below its field count, and the result type is the declared type of the field. | `RTL0114` |
@@ -165,6 +194,23 @@ walk is explicit and linear.
 - A port with no internal symbol (an explicit port `.p()`) and a port that joins several
   internal ports (`.p({a, b})`) are construct records. The port is left out of the ports of
   the module and of the connections of every instance, so the two sides agree.
+- A streaming concatenation of packed operands (IEEE 1800-2023 11.4.14, pages 290 to 293) is a
+  `concat` of the operands, the first one in the most significant bits, and, for `<<` with a
+  slice size below its width, a `reorder` of that `concat`; a nested stream is an operand with
+  its own `reorder`. As the source of an assignment or the operand of a cast it is widened with
+  a constant of zero bits on the right (a `concat`) to the width of its target and converted to
+  the type of the target. As the target of an assignment it is the `concat` of the runs of
+  operand bits in the order of the stream that is unpacked (each run the operand itself or a
+  `member` of it), and the right side is the source, or a `member` of the source that keeps its
+  most significant bits when the source is wider than the stream (11.4.14.3). The type of such
+  an assignment has the width of the stream. A stream connected to an output port or passed as
+  an output argument is the same target, with the port or argument as the source, and must be
+  as wide as the port (`stream target narrower than its source` otherwise). An operand of a
+  target that is a part select with a computed start and is cut by the slice size is one `part`
+  per run, with the start moved (`stream operand cut inside a part select` for a form that is
+  not). A `with` clause (`stream with clause`), and an
+  operand, source or target that is an unpacked array, structure or union (`stream of an
+  unpacked value`) are construct records, and so is a value of a type outside the schema.
 - A replication with the count 0 inside a concatenation has the size 0 and is left out of the
   items (IEEE Std 1800-2023 11.4.12.1, page 287).
 - A pattern `'{...}` of a packed structure or array is a `concat` of its elements, the first
@@ -190,16 +236,31 @@ errors of its own, each with a name that is not a slang name: `IncludeOutsideBun
 `include` of an absolute path or of a path that leaves the bundle), `IncludeChainTooDeep` (an
 `include` beyond the 8 re-parses), `WildcardToUndefinedModule`
 and `PositionalConnectionToUndefinedModule` (a connection to an undefined module that has no
-pin name), `ParameterOnLibraryCell` (a parameter override on an undefined module) and
-`UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
+pin name), `ParameterOnLibraryCell` (a parameter override on an undefined module),
+`HierarchicalReference` (a read or write by a hierarchical name into another instance, up or down, in
+logic that is not ignored; a path inside the module is a local name; the message names the path, with `^.` for each step up; a name
+through an interface port or instance to a signal of the interface is that signal's variable, and one to anything else is the construct record `hierarchical name`),
+`InterfacePortNoModport` (an interface port that names no modport, in its declaration or in the connection, so its signals have no direction), `GenericInterfacePort` (a port declared with the keyword `interface`),
+`InterfacePortAlias` (two interface ports of one module that reach the same signal of an interface instance), `InterfaceOfInterface` (an interface that has an interface port), `InterfaceInInterface` (an interface instance inside an interface)
+and `UnsupportedByWorker` (a node that has no form in the exchange and no row). When slang stops at its error limit, or because the
 hierarchy cannot be elaborated, the last diagnostic is `ErrorLimitReached` or
 `ElaborationStopped`, with no span: the list is incomplete.
+
+The worker adds three warnings of its own. `UnknownCondition`: the condition of an `if` statement or of a
+generate `if` is a constant with no known 1 bit and an x or z bit, or a condition that is not decided has a
+constant part with x or z bits that reaches it (the part or the expression, its value and the kind of `if`
+are in the message, the span is the condition); a generate `if` holds only the branch that is taken (the `else` branch for
+an unknown condition, IEEE 1800-2023 27.5); a procedural `if` holds both branches and the lowering
+decides (12.4). `UnknownCaseSelector`: the selector of a plain `case` is a constant with x or z bits (IEEE 1800-2023 12.5).
+`UnknownToTwoState`: a constant with x or z bits is converted to
+a two-state type (a parameter, variable or assignment target, a cast, a port connection, an argument, a
+returned value or the initial value of a local variable) and its unknown bits are 0 (IEEE 1800-2023 6.11.2).
 
 # Request
 
 The worker reads a request in the same canonical form: `{"format":"sc-slang-request",
-"version":1,"unit","sources":[{"path","text"}],"headers":[{"path","text"}],"include_dirs",
-"defines":[{"name","value"}],"top","params":[{"name","value"}],"limits"}`. `unit` is `single`
+"version":2,"unit","sources":[{"path","text"}],"headers":[{"path","text"}],"include_dirs",
+"defines":[{"name","value"}],"top","params":[{"name","value"}],"limits","options"}`. `unit` is `single`
 or `per_file`. `value` of a define is `null` when it has none. The worker is started with
 `--request bundle.json --out exchange.json`.
 
@@ -236,3 +297,25 @@ the same values.
 | `max_enum_values` | `maxEnumValues` | 65535 |
 | `max_recursive_class_specialization` | `maxRecursiveClassSpecialization` | 8 |
 | `error_limit` | `errorLimit` | 64 |
+
+The members of `options` are the slang options that change what is read. All are required.
+`compat`, `allow_use_before_declare` and `default_timescale` are off in the default request;
+`translate_off` and `synthesis_define` are on, because a synthesis read does both. The six
+formats are `pragma`, `synopsys`, `synthesis` or `xilinx` as the common word with the words
+`translate_off` and `translate_on` (and `pragma` and `synopsys` also with `synthesis_off` and
+`synthesis_on`), as slang takes them: all text between the start comment and the end comment is
+skipped as if it had been commented out (slang command-line reference, `--translate-off-format`). A define of the request named `SYNTHESIS`
+wins over the implicit one.
+
+| Member | Value | slang option |
+|---|---|---|
+| `compat` | `default` or `vcs` | `--compat`: `vcs` sets the compilation flags and diagnostic severities of `CompatSettings` for `vcs`, the trailing space of a macro continuation and the search of the include directories before the directory of the including file |
+| `allow_use_before_declare` | boolean | `--allow-use-before-declare` |
+| `default_timescale` | `null` or a time scale such as `1ns/1ns` | `--timescale` |
+| `translate_off` | boolean, on in the default request | `--translate-off-format`, with the six formats that `read_slang` gives by default |
+| `synthesis_define` | boolean, on in the default request | `--define-macro SYNTHESIS=1`, as `read_slang` does |
+
+Each option that is on adds one note to `diags`, without a span, named `CompatModeApplied`,
+`UseBeforeDeclareAllowed` (not written when `compat` is `vcs`, which sets the same flag),
+`DefaultTimeScaleApplied`, `TranslateOffApplied` (it counts the regions skipped) and
+`SynthesisDefineApplied` (it lists the defines in effect). A value that the worker cannot read is an invalid request (exit 2).

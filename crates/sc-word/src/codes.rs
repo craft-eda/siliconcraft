@@ -1,7 +1,8 @@
 //! The diagnostic codes of this crate.
 //!
 //! `WRD00xx` are builder codes, `WRD01xx` are verifier codes (`WRD0115` is also the
-//! constant overflow of the builder) and `WRD02xx` are codes of the text form.
+//! constant overflow of the builder), `WRD02xx` are codes of the text form and `WRD03xx` are
+//! codes of the evaluator.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -53,6 +54,10 @@ pub const WRD0118: Code = Code::error("WRD0118");
 pub const WRD0119: Code = Code::error("WRD0119");
 /// A port op is killed.
 pub const WRD0120: Code = Code::error("WRD0120");
+/// The name of a register, latch or clock gate is not valid.
+pub const WRD0121: Code = Code::error("WRD0121");
+/// A synchronous reset under the enable without an enable.
+pub const WRD0122: Code = Code::error("WRD0122");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -67,6 +72,12 @@ pub const WRD0205: Code = Code::error("WRD0205");
 pub const WRD0206: Code = Code::error("WRD0206");
 /// A region is declared in the text form and no op uses it.
 pub const WRD0207: Code = Code::error("WRD0207");
+/// The evaluator reads a value that its caller does not give.
+pub const WRD0301: Code = Code::error("WRD0301");
+/// A free value of the evaluator does not fit the module.
+pub const WRD0302: Code = Code::error("WRD0302");
+/// A next-state helper of the evaluator is given an op of another kind.
+pub const WRD0303: Code = Code::error("WRD0303");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -119,7 +130,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WRD0104,
         summary: "combinational cycle",
-        explanation: "A loop of ops has no register, latch or clock gate enable on it, so the value has no defined order. The message lists the ops of one cycle in ID order. An instance counts as the input to output paths of its module. Break the loop with a register. Severity: error.",
+        explanation: "A loop of ops has no register, latch or clock gate enable on it, so the value has no defined order. The message lists the ops of one cycle in ID order. The search is by bit: bits of one vector that depend on each other in a line, such as the fields of a struct port, are not a loop, and an instance counts as the bit paths of its module. Break the loop with a register. Severity: error.",
     },
     CodeInfo {
         code: WRD0105,
@@ -151,7 +162,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "attribute not valid",
         explanation: "An attribute of an op is not valid for its kind: a slice outside its \
                       operand, a replicate count of zero, reset flags that name an \
-                      asynchronous reset without a reset or set a bit above bit 2, or an \
+                      asynchronous reset without a reset or set a bit above bit 3, or an \
                       asynchronous reset value that is not the result of a `word.const` op. \
                       Severity: error.",
     },
@@ -215,6 +226,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An `input` or `output` op of a module is dead. Port indices count the ports of a module, and input `i` must be operand `i` of every instance, so a port cannot leave the module while its row stays. The message names the port. Build the module again without the port. Severity: error.",
     },
     CodeInfo {
+        code: WRD0121,
+        summary: "sequential name not valid",
+        explanation: "A `word.reg`, `word.latch` or `word.clock_gate` has a name that is not a string of the pool, is empty, does not name exactly the bits of the op (`bit_names`: pieces such as `q[7:4]` or `m[3:0][7:0]`), or is the name of another live register, latch or clock gate of the same module. The names of the bits are the names of the elements in the Bit IR, and later passes pair elements by them, so they must be unique in a module. The message names the op, and for a repeated name the first op. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0122,
+        summary: "reset under the enable without an enable",
+        explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0201,
         summary: "syntax error in the text form",
         explanation: "The text does not follow the grammar of the Word IR text form: a stray \
@@ -263,6 +284,34 @@ pub const CODES: &[CodeInfo] = &[
                       The printer lists only the regions that live ops use, so the reader \
                       takes no others. The span marks the region. Severity: error.",
     },
+    CodeInfo {
+        code: WRD0301,
+        summary: "evaluator reads a value that is not given",
+        explanation: "The evaluator needs a value that its caller does not give: \
+                      `eval_comb` reached an op whose operand is a module input or the result \
+                      of a `reg`, `latch`, `clock_gate` or `inst` that the free values do not \
+                      give, or `reg_next`, `latch_next` or `clock_gate_next` reads an operand \
+                      or present value that the values passed to it do not hold. The \
+                      evaluator holds no state and does not cross instances, so the caller \
+                      gives these values. The message names the op and the value. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0302,
+        summary: "free value does not fit the module",
+        explanation: "An entry of the free values of `eval_comb` names a value that does not \
+                      exist, that is not a module input or the result of a `reg`, `latch`, \
+                      `clock_gate` or `inst` of the module, whose width is not the width of \
+                      the value, or that an earlier entry names already. The message names \
+                      the value and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: WRD0303,
+        summary: "next-state helper given another op kind",
+        explanation: "`reg_next` takes a `reg`, `latch_next` a `latch` and `clock_gate_next` a \
+                      `clock_gate`; the op passed is of another kind. The message names the \
+                      helper and the op. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -283,6 +332,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 31);
+        assert_eq!(seen.len(), 36);
     }
 }

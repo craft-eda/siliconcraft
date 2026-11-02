@@ -1,0 +1,34 @@
+sc.word 1
+module "iface_desc_leaf" {
+  %0 = input "x" : i2 loc "iface_desc.sv" 572..573
+  %1 = slice %0, 1 : i1 loc "iface_desc.sv" 595..599
+  %2 = slice %0, 0 : i1 loc "iface_desc.sv" 619..623
+  output "p[1].v" %1 loc "iface_desc.sv" 381..382
+  output "p[0].v" %2 loc "iface_desc.sv" 381..382
+}
+module "iface_desc_leaf3" {
+  %0 = input "x" : i2 loc "iface_desc.sv" 712..713
+  %1 = slice %0, 1 : i1 loc "iface_desc.sv" 735..739
+  %2 = slice %0, 0 : i1 loc "iface_desc.sv" 759..763
+  output "p[3].v" %1 loc "iface_desc.sv" 381..382
+  output "p[2].v" %2 loc "iface_desc.sv" 381..382
+}
+module "iface_desc_one" {
+  %0 = const 0x1 : i1 loc "iface_desc.sv" 480..484
+  output "o" %0 loc "iface_desc.sv" 462..463
+}
+module "iface_desc" {
+  %0 = input "x" : i2 loc "iface_desc.sv" 818..819
+  %1 = slice %0, 1 : i1 loc "iface_desc.sv" 1181..1185
+  %2 = const 0x0 : i1 loc "iface_desc.sv" 1205..1209
+  %3 = concat %6, %7, %8, %9 : i4 loc "iface_desc.sv" 1245..1277
+  %4, %5 = inst "iface_desc_leaf" "m" (%0) : i1, i1 loc "iface_desc.sv" 1019..1051
+  %6, %7 = inst "iface_desc_leaf" "l" (%0) : i1, i1 loc "iface_desc.sv" 1071..1103
+  %8, %9 = inst "iface_desc_leaf3" "k" (%0) : i1, i1 loc "iface_desc.sv" 1124..1161
+  %10 = inst "iface_desc_one" "u[0]" () : i1 loc "iface_desc.sv" 1296..1310
+  %11 = inst "iface_desc_one" "u[1]" () : i1 loc "iface_desc.sv" 1296..1310
+  output "y" %3 loc "iface_desc.sv" 844..845
+  %12 = concat %11, %10 : i2 loc "iface_desc.sv" 870..871
+  output "w" %12 loc "iface_desc.sv" 870..871
+  output "z" %1 loc "iface_desc.sv" 890..891
+}

@@ -478,6 +478,46 @@ mod tests {
     }
 
     #[test]
+    fn read_def_6_0_sky130_build() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = session(&reg, dir.path());
+        let def = write_file(dir.path(), "s60.def", sc_io::testdata::SKY130_60_DEF);
+        let r = run(&reg, "io.read_placed_def", &mut ctx, json!({"def": def})).unwrap();
+        assert_eq!(r["mode"], "build");
+        assert_eq!(r["components"], 3);
+        // The three nets of NETS and VPWR, which only SPECIALNETS declares and which has
+        // wiring.
+        assert_eq!(r["nets"], 4);
+        assert_eq!(r["unplaced"], 0);
+        let d = ctx.db.snapshot().design;
+        // The wiring: the VPWR rail (special) and two regular wires.
+        assert_eq!(d.segs.len(), 3);
+        let special = d
+            .segs
+            .kind
+            .iter()
+            .filter(|k| **k == sc_db::RouteKind::Special);
+        assert_eq!(special.count(), 1);
+        // The 6.0 pin shapes are absolute: each pin sits at the low corner of its shape.
+        let at: Vec<_> = (0..d.io_pins.len())
+            .map(|i| {
+                let p = *d.io_pins.at.get(i);
+                (p.x, p.y)
+            })
+            .collect();
+        assert_eq!(at, [(160, 0), (1080, 0)]);
+        // What the 6.0 file adds that the database does not hold is noted, never warned.
+        let ev = events(&mut ctx);
+        assert!(ev.iter().any(|e| e.code().as_str() == "DEF0003"), "{ev:#?}");
+        assert!(
+            ev.iter()
+                .all(|e| e.severity() == sc_api::diag::Severity::Note),
+            "{ev:#?}"
+        );
+    }
+
+    #[test]
     fn read_placed_def_sky130_build() {
         let reg = standard();
         let dir = tempfile::tempdir().unwrap();

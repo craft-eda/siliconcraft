@@ -16,16 +16,17 @@
     reason = "operands are a, b and c, and widths are w, as in the IR rules"
 )]
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use sc_api::diag::Diagnostic;
-use sc_word::{Bits, OpKind, OpSpec, Pred, SrcSpan, ValueId};
+use sc_word::{Bits, OpId, OpKind, OpSpec, Pred, SrcSpan, ValueId};
 
 use super::array::{self, Geom, Index};
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
-    CALL_ARGS, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0252, RTL0255, RTL0256,
-    RTL0257, SYS_NAME, WIDTH_RULE,
+    CALL_ARGS, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0252, RTL0255, RTL0257,
+    RTL0263, RTL0264, SYS_NAME, WIDTH_RULE,
 };
 use crate::exchange::check::{SYS_NAMES, expr_ty};
 use crate::exchange::model::{
@@ -34,6 +35,7 @@ use crate::exchange::model::{
 
 type R<T> = Result<T, Diagnostic>;
 
+pub(crate) mod affine;
 pub(crate) mod support;
 
 /// A packed type.
@@ -83,6 +85,7 @@ fn ty_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
             width,
             signed,
             four_state,
+            ..
         }) => Ok(Ty {
             width: *width,
             signed: *signed,
@@ -175,6 +178,7 @@ fn span_of(e: &Expr) -> &Span {
         | Expr::Concat { span, .. }
         | Expr::Repl { span, .. }
         | Expr::Conv { span, .. }
+        | Expr::Reorder { span, .. }
         | Expr::Index { span, .. }
         | Expr::Range { span, .. }
         | Expr::Part { span, .. }
@@ -199,6 +203,7 @@ fn span_mut(e: &mut Expr) -> &mut Span {
         | Expr::Concat { span, .. }
         | Expr::Repl { span, .. }
         | Expr::Conv { span, .. }
+        | Expr::Reorder { span, .. }
         | Expr::Index { span, .. }
         | Expr::Range { span, .. }
         | Expr::Part { span, .. }
@@ -219,6 +224,7 @@ fn slots(e: &mut Expr) -> Vec<&mut u32> {
         Expr::Unary { a, .. }
         | Expr::Repl { a, .. }
         | Expr::Conv { a, .. }
+        | Expr::Reorder { a, .. }
         | Expr::Range { base: a, .. }
         | Expr::Member { base: a, .. }
         | Expr::Field { base: a, .. } => vec![a],
@@ -285,8 +291,290 @@ fn src<'a>(ex: &'a Exchange, span: &Span) -> SrcSpan<'a> {
 }
 
 fn emit_sp(cx: &mut Cx<'_>, spec: OpSpec<'_>, sp: Option<SrcSpan<'_>>) -> R<ValueId> {
-    let op = cx.ir.add_op(cx.m, spec, None, sp)?;
-    Ok(ValueId::new(cx.ir.op_results(op).start))
+    let folded = match &spec {
+        OpSpec::Mux { sel, t, f } => fold_op(cx, OpKind::Mux, &[*sel, *t, *f], None),
+        OpSpec::Nary { kind, args } => fold_op(cx, *kind, args, None),
+        _ => None,
+    };
+    if folded.is_some() {
+        cx.fold.note_folded();
+    }
+    match folded {
+        Some(Folded::Value(v)) => Ok(v),
+        Some(Folded::Const(w, v)) => const_sp(cx, w, v, sp),
+        Some(Folded::Bits(bits)) => emit_sp(cx, OpSpec::Const(&bits), sp),
+        None => {
+            let op = cx.ir.add_op(cx.m, spec, None, sp)?;
+            Ok(ValueId::new(cx.ir.op_results(op).start))
+        }
+    }
+}
+
+/// What an op with a deciding constant operand is built as.
+enum Folded {
+    /// An existing value: the taken arm of a `mux`.
+    Value(ValueId),
+    /// A constant of this width, wrapped to it.
+    Const(u32, u128),
+    /// A constant of any width.
+    Bits(Bits),
+}
+
+/// The bits of `v` when its op is a `const`.
+fn const_bits(cx: &Cx<'_>, v: ValueId) -> Option<Bits> {
+    let op = cx.ir.value_op(v);
+    (cx.ir.op_kind(op) == OpKind::Const).then(|| cx.ir.const_bits(op))
+}
+
+/// The constant of `w` bits whose bit `i` is `f(i)`.
+fn bits_from(w: u32, f: impl Fn(u32) -> bool) -> Option<Bits> {
+    let mut words = vec![0u32; (w as usize).div_ceil(32)];
+    for i in 0..w {
+        if f(i) {
+            words[(i / 32) as usize] |= 1 << (i % 32);
+        }
+    }
+    Bits::from_words(w, &words).ok()
+}
+
+/// The op `kind` on `args` when a constant operand decides it, as its value, so that the
+/// operands it would not read are no operands and add no path: `and` with an all-zero
+/// operand is 0, `or` with an all-ones operand is all ones, a `mux` with a constant select
+/// is the arm it takes, a `mux` with two equal constant arms is that constant (whatever its
+/// select reads), and `not`, `or_r` and `and_r` of a constant are constants. A
+/// constant is defined, and a defined 0 (1) decides an `and` (`or`) for every value of the
+/// other operands, free values included (Word IR text, table of the bitwise ops), so the
+/// value and its care mask are those of the op. Nothing else is folded: an operand that is
+/// the identity of its op (`and` with ones, `or` with zeros) stays an operand, and so does
+/// every operand of an op that no constant decides. An op of a shape that the IR refuses
+/// (a wrong operand count or width) is not folded, so `add_op` reports it.
+///
+/// `later` is `Some((low, width))` when the ops are folded again after the module is
+/// resolved (`refold`): `low` is the offset of a `slice` and `width` the width of the
+/// result, and then a `slice` or a `concat` of constants only is a constant too.
+fn fold_op(
+    cx: &Cx<'_>,
+    kind: OpKind,
+    args: &[ValueId],
+    later: Option<(u32, u32)>,
+) -> Option<Folded> {
+    let w = width(cx, *args.first()?);
+    match (kind, args) {
+        (OpKind::Mux, [sel, t, f]) => {
+            if width(cx, *sel) != 1 || width(cx, *t) != width(cx, *f) {
+                return None;
+            }
+            // Equal constant arms: the result is that constant for every select, a free one
+            // too (the bits on which both arms agree stay defined, `op.mux`).
+            if let (Some(a), Some(b)) = (const_bits(cx, *t), const_bits(cx, *f))
+                && a == b
+            {
+                return Some(Folded::Value(*t));
+            }
+            let s = const_bits(cx, *sel)?;
+            Some(Folded::Value(if s.bit(0) { *t } else { *f }))
+        }
+        (OpKind::And | OpKind::Or, [_, _, ..]) if args.iter().all(|a| width(cx, *a) == w) => {
+            let and = kind == OpKind::And;
+            let decides = |c: &Bits| (0..c.width()).all(|i| c.bit(i) != and);
+            args.iter()
+                .filter_map(|a| const_bits(cx, *a))
+                .any(|c| decides(&c))
+                .then_some(Folded::Const(w, if and { 0 } else { u128::MAX }))
+        }
+        (OpKind::Not, [a]) => {
+            let (cw, v) = support::const_of(cx, *a)?;
+            Some(Folded::Const(cw, !v))
+        }
+        (OpKind::OrR | OpKind::AndR, [a]) => {
+            let c = const_bits(cx, *a)?;
+            let hit = if kind == OpKind::OrR {
+                (0..c.width()).any(|i| c.bit(i))
+            } else {
+                (0..c.width()).all(|i| c.bit(i))
+            };
+            Some(Folded::Const(1, u128::from(hit)))
+        }
+        (OpKind::Slice, [a]) => {
+            let (low, out) = later?;
+            let c = const_bits(cx, *a)?;
+            if out == 0 || u64::from(low) + u64::from(out) > u64::from(c.width()) {
+                return None;
+            }
+            bits_from(out, |i| c.bit(low + i)).map(Folded::Bits)
+        }
+        (OpKind::Concat, [_, _, ..]) => {
+            later?;
+            let parts: Option<Vec<Bits>> = args.iter().map(|a| const_bits(cx, *a)).collect();
+            let parts = parts?;
+            // The first operand is the most significant.
+            let total = parts
+                .iter()
+                .try_fold(0u32, |t, p| t.checked_add(p.width()))?;
+            let mut at = total;
+            let mut place: Vec<(u32, &Bits)> = Vec::with_capacity(parts.len());
+            for p in &parts {
+                at -= p.width();
+                place.push((at, p));
+            }
+            bits_from(total, |i| {
+                let k = place.partition_point(|(lo, _)| *lo > i);
+                place
+                    .get(k)
+                    .is_some_and(|(lo, p)| i - lo < p.width() && p.bit(i - lo))
+            })
+            .map(Folded::Bits)
+        }
+        _ => None,
+    }
+}
+
+/// The constant `v` in `w` bits, wrapped to `w`; above 128 bits `v` is sign-extended, so 0
+/// and `u128::MAX` give all zeros and all ones.
+pub(super) fn const_sp(cx: &mut Cx<'_>, w: u32, v: u128, sp: Option<SrcSpan<'_>>) -> R<ValueId> {
+    let bits = int_bits(w, v.cast_signed())?;
+    emit_sp(cx, OpSpec::Const(&bits), sp)
+}
+
+/// The number of worklist pops of [`refold`] since the process started (test builds only).
+#[cfg(any(test, feature = "testing"))]
+pub(crate) static REFOLD_POPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The value an operand stands for after the folds so far: follows `rep` to its end. A
+/// replacement is never a value that has one itself, so the walk is at most one step longer
+/// than `rep`; a longer walk is a loop of replacements and `RTL0264`.
+fn find(rep: &mut HashMap<ValueId, ValueId>, v: ValueId) -> R<ValueId> {
+    let mut end = v;
+    let mut steps = 0usize;
+    while let Some(next) = rep.get(&end) {
+        steps += 1;
+        if steps > rep.len() {
+            return Err(Diagnostic::new(
+                RTL0264,
+                format!("the replacements of {v} come back to themselves"),
+            ));
+        }
+        end = *next;
+    }
+    let mut at = v;
+    while at != end {
+        let next = rep[&at];
+        rep.insert(at, end);
+        at = next;
+    }
+    Ok(end)
+}
+
+/// Folds again the ops that read a value which `resolve` replaced by a constant: a read of
+/// a driven net or variable is a placeholder while the module is built, so a tie-off
+/// (`wire t = 1'b0;`) reaches its users only after `resolve`. `seeds` are the replacement
+/// values. An op that folds stands for its value from then on, and its users are folded
+/// again when that value is a constant (a value that is not one cannot decide an op, and
+/// a value that folds later brings its users with it), until nothing changes. The
+/// operands are rewritten and the folded ops are killed once at the end. Every user list
+/// entry is moved to a constant at most once, so the pops are bounded by the operands of
+/// the module. Returns whether an op was folded.
+///
+/// # Errors
+/// The errors of the edits, and `RTL0264`.
+pub(super) fn refold(cx: &mut Cx<'_>, seeds: &[ValueId]) -> R<bool> {
+    let seeds: Vec<ValueId> = seeds
+        .iter()
+        .copied()
+        .filter(|v| const_bits(cx, *v).is_some())
+        .collect();
+    if seeds.is_empty() {
+        return Ok(false);
+    }
+    let ops = cx.ir.ops_of(cx.m);
+    // The ops that read each value, over the live ops of the module.
+    let mut users: HashMap<ValueId, Vec<OpId>> = HashMap::new();
+    for op in &ops {
+        for a in cx.ir.op_args(*op) {
+            users.entry(a).or_default().push(*op);
+        }
+    }
+    let mut work: Vec<OpId> = seeds
+        .iter()
+        .flat_map(|s| users.get(s).into_iter().flatten().copied())
+        .collect();
+    let mut rep: HashMap<ValueId, ValueId> = HashMap::new();
+    let mut killed: HashSet<OpId> = HashSet::new();
+    let mut order: Vec<OpId> = Vec::new();
+    while let Some(op) = work.pop() {
+        #[cfg(any(test, feature = "testing"))]
+        REFOLD_POPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if killed.contains(&op) {
+            continue;
+        }
+        let kind = cx.ir.op_kind(op);
+        if !matches!(
+            kind,
+            OpKind::Mux
+                | OpKind::And
+                | OpKind::Or
+                | OpKind::Not
+                | OpKind::OrR
+                | OpKind::AndR
+                | OpKind::Slice
+                | OpKind::Concat
+        ) {
+            continue;
+        }
+        let mut args: Vec<ValueId> = Vec::new();
+        for a in cx.ir.op_args(op) {
+            args.push(find(&mut rep, a)?);
+        }
+        let old = ValueId::new(cx.ir.op_results(op).start);
+        let at = (cx.ir.op_attr(op)[0], cx.ir.value_width(old));
+        let Some(folded) = fold_op(cx, kind, &args, Some(at)) else {
+            continue;
+        };
+        let new = match folded {
+            Folded::Value(v) => v,
+            Folded::Const(w, v) => const_sp(cx, w, v, None)?,
+            Folded::Bits(bits) => emit_sp(cx, OpSpec::Const(&bits), None)?,
+        };
+        // An op that takes its own result (a loop through a tied-off select) stays: the
+        // verifier reports the loop.
+        if find(&mut rep, new)? == old {
+            continue;
+        }
+        debug_assert!(
+            !rep.contains_key(&new),
+            "{new} has a replacement of its own"
+        );
+        rep.insert(old, new);
+        killed.insert(op);
+        order.push(op);
+        let mut moved = users.remove(&old).unwrap_or_default();
+        if const_bits(cx, new).is_some() {
+            // The users now read a constant; the killed ones are dropped here.
+            moved.retain(|u| !killed.contains(u));
+            work.extend(moved.iter().copied());
+        }
+        let into = users.entry(new).or_default();
+        if into.len() < moved.len() {
+            std::mem::swap(into, &mut moved);
+        }
+        into.extend(moved);
+    }
+    if order.is_empty() {
+        return Ok(false);
+    }
+    for op in ops {
+        if killed.contains(&op) {
+            continue;
+        }
+        for (i, a) in cx.ir.op_args(op).into_iter().enumerate() {
+            let r = find(&mut rep, a)?;
+            if r != a {
+                cx.ir.set_arg(op, u32::try_from(i).unwrap_or(u32::MAX), r)?;
+            }
+        }
+    }
+    cx.ir.kill_ops(&order)?;
+    Ok(true)
 }
 
 pub(super) fn emit(cx: &mut Cx<'_>, spec: OpSpec<'_>, span: &Span) -> R<ValueId> {
@@ -321,6 +609,25 @@ pub(super) fn mux(
     span: &Span,
 ) -> R<ValueId> {
     emit(cx, OpSpec::Mux { sel, t, f }, span)
+}
+
+/// The stream `a` reordered in blocks of `block` bits (IEEE 1800-2023 11.4.14.2, page 292): the
+/// blocks are cut from the right, the left-most one may be shorter, and they are written in
+/// reverse order, each with its bits in order. Block 0, the right-most, becomes the most
+/// significant block of the result.
+fn reorder(cx: &mut Cx<'_>, a: ValueId, block: u32, span: &Span) -> R<ValueId> {
+    let n = width(cx, a);
+    if block == 0 || block >= n {
+        return Ok(a);
+    }
+    let mut parts = Vec::new();
+    let mut low = 0;
+    while low < n {
+        let w = block.min(n - low);
+        parts.push(slice(cx, a, low, w, span)?);
+        low += w;
+    }
+    concat(cx, &parts, span)
 }
 
 pub(super) fn concat(cx: &mut Cx<'_>, parts: &[ValueId], span: &Span) -> R<ValueId> {
@@ -515,7 +822,7 @@ fn any_set(w: &[u32]) -> bool {
 }
 
 /// Lower-case hex without leading zeros to little-endian words of `width` bits.
-fn parse_hex(s: &str, width: u32) -> Option<Vec<u32>> {
+pub(super) fn parse_hex(s: &str, width: u32) -> Option<Vec<u32>> {
     if s.is_empty() {
         return None;
     }
@@ -799,6 +1106,55 @@ pub(crate) fn z_const(cx: &Cx<'_>, e: u32) -> R<bool> {
     Ok(true)
 }
 
+/// The truth of expression `e` as a condition when it is constants joined by `&&` (the
+/// conditions of `&&&`) and one of them has an x or z bit: a known 1 bit makes a constant
+/// true, a constant with no known 1 bit and an x or z bit is x, and the conjunction is false
+/// when a constant is 0, else x (false as a condition) when one is x (IEEE 1800-2023 12.4,
+/// 11.4.7). `None` when an operand is not a constant or no operand has an x or z bit.
+pub(crate) fn unknown_cond(cx: &Cx<'_>, e: u32) -> R<Option<bool>> {
+    let mut stack = vec![e];
+    let mut leaves = Vec::new();
+    while let Some(cur) = stack.pop() {
+        match node(cx, cur)? {
+            Expr::Binary {
+                op: BinOp::Land,
+                a,
+                b,
+                ..
+            } => {
+                stack.push(*b);
+                stack.push(*a);
+            }
+            _ => leaves.push(cur),
+        }
+    }
+    let (mut any_xz, mut false_leaf, mut x_leaf) = (false, false, false);
+    for l in leaves {
+        let Some(c) = cval(cx, l)? else {
+            return Ok(None);
+        };
+        let known_one =
+            c.v.iter()
+                .zip(&c.x)
+                .zip(&c.z)
+                .any(|((v, x), z)| v & !x & !z != 0);
+        any_xz |= c.has_xz();
+        if known_one {
+            continue;
+        }
+        if c.has_xz() {
+            x_leaf = true;
+        } else {
+            false_leaf = true;
+        }
+    }
+    Ok(if any_xz {
+        Some(!false_leaf && !x_leaf)
+    } else {
+        None
+    })
+}
+
 fn has_xz(cx: &Cx<'_>, e: u32) -> R<bool> {
     Ok(cval(cx, e)?.is_some_and(|c| c.has_xz()))
 }
@@ -990,6 +1346,29 @@ struct Window {
     lo: u64,
 }
 
+/// The variable, lowest bit, width and signedness of a select that follows member, field and
+/// constant selects down to a variable.
+pub(crate) fn static_window(cx: &Cx<'_>, i: u32) -> R<Option<(u32, u32, u32, bool)>> {
+    if !matches!(
+        node(cx, i)?,
+        Expr::Field { .. }
+            | Expr::Member { .. }
+            | Expr::Index { .. }
+            | Expr::Range { .. }
+            | Expr::Part { .. }
+    ) || !is_bits(cx, i)
+    {
+        return Ok(None);
+    }
+    let t = ty_of(cx, i)?;
+    let Some(w) = window(cx, i)? else {
+        return Ok(None);
+    };
+    Ok(u32::try_from(w.lo)
+        .ok()
+        .map(|lo| (w.var, lo, t.width, t.signed)))
+}
+
 /// Follows member selects, field selects and constant, fully in-range selects down to a
 /// variable.
 fn window(cx: &Cx<'_>, i: u32) -> R<Option<Window>> {
@@ -1120,6 +1499,11 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     );
     let n1 = i128::from(s.n) - 1;
     let (lo_w, hi_w) = (lo_b - n1 - s.delta, hi_b - s.delta);
+    if s.elem == 1
+        && let Some(v) = start_tree(cx, s, (st, st_ty.signed), padded, (lo_w, hi_w), (n_w, t))?
+    {
+        return Ok(v);
+    }
     let need = 128 - lo_w.unsigned_abs().max(hi_w.unsigned_abs()).leading_zeros() + 2;
     let wc = (ws + 1).max(need);
     let s_ext = resize_at(cx, st, wc, st_ty.signed, span)?;
@@ -1147,12 +1531,37 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
         let kc = int_const(cx, wp, modk(i128::from(s.right) - s.delta), span)?;
         nary(cx, OpKind::Sub, &[kc, t_s], span)?
     };
-    let amt = if s.elem > 1 {
-        let ec = int_const(cx, wp, i128::from(s.elem), span)?;
-        nary(cx, OpKind::Mul, &[off, ec], span)?
-    } else {
-        off
-    };
+    if s.elem > 1 {
+        // Elements wider than a bit: one candidate per start position, chosen by a balanced
+        // `mux` tree on the bits of the offset. A bit of the result then reads the same bit
+        // of each element, so the fields of a struct element stay apart for the cycle check,
+        // which a shift by a computed amount would join.
+        let pw = width(cx, padded);
+        // The padded value holds at least one start position, or the select is out of range.
+        let e_max = pw.checked_sub(n_w).ok_or_else(|| range_err(cx, span))? / s.elem;
+        let mut level = Vec::new();
+        for e in 0..=e_max {
+            level.push(slice(cx, padded, e * s.elem, n_w, span)?);
+        }
+        let mut b = 0;
+        while level.len() > 1 {
+            let bit = slice(cx, off, b, 1, span)?;
+            let mut next = Vec::with_capacity(level.len().div_ceil(2));
+            for pair in level.chunks(2) {
+                next.push(match pair {
+                    [lo, hi] => mux(cx, bit, *hi, *lo, span)?,
+                    [only] => *only,
+                    _ => return Err(range_err(cx, span)),
+                });
+            }
+            level = next;
+            b += 1;
+        }
+        let picked = level[0];
+        let out_of_window = unknown(cx, t, n_w, span)?;
+        return mux(cx, inwin, picked, out_of_window, span);
+    }
+    let amt = off;
     // Inside the window the amount is below the width of the padded value, so its high bits
     // are dropped; outside the window the result is the pad anyway.
     let aw = bit_len(u64::from(width(cx, padded))).max(1);
@@ -1165,6 +1574,89 @@ fn build_select(cx: &mut Cx<'_>, s: &Sel<'_>, args: &[ValueId]) -> R<ValueId> {
     let picked = slice(cx, shifted, 0, n_w, span)?;
     let out_of_window = unknown(cx, t, n_w, span)?;
     mux(cx, inwin, picked, out_of_window, span)
+}
+
+/// The most bits of the value below the affine form of a start that [`start_tree`] selects on.
+const TREE_BITS: u32 = 16;
+
+/// A select of single bits with a computed start `st` as a balanced `mux` tree on the bits of
+/// the value `x` below the affine form `c * x + d` of the start ([`affine::affine`]): one leaf
+/// per value of `x`, the bits of the padded base at that start when the start is in the window
+/// `[lo_w, hi_w]` of valid starts, else the out-of-range value. `None` when `x` is wider than
+/// [`TREE_BITS`] or the tree (leaves times bits) costs no less than the shift (bits of the
+/// padded value times the bits of the amount); the select is then a shift.
+///
+/// `v[8*i +: 8]` of a 256-bit `v` with a 5-bit `i` is 31 muxes of 8 bits, not a shift of 263
+/// bits by 9.
+///
+/// # Errors
+/// `RTL0116` for a start whose bits are outside the padded value, which the window excludes.
+fn start_tree(
+    cx: &mut Cx<'_>,
+    s: &Sel<'_>,
+    (st, signed): (ValueId, bool),
+    padded: ValueId,
+    (lo_w, hi_w): (i128, i128),
+    (n_w, t): (u32, Ty),
+) -> R<Option<ValueId>> {
+    let span = s.span;
+    let f = affine::affine(cx, st, signed);
+    let xw = width(cx, f.x);
+    if f.c == 0 || xw > TREE_BITS {
+        return Ok(None);
+    }
+    let pw = width(cx, padded);
+    let aw = bit_len(u64::from(pw)).max(1);
+    let leaves = 1u64 << xw;
+    if leaves * u64::from(n_w) >= u64::from(pw) * u64::from(aw) {
+        return Ok(None);
+    }
+    let n1 = i128::from(s.n) - 1;
+    let right = i128::from(s.right);
+    // The out-of-range value, made once and only when a leaf needs it.
+    let mut out: Option<ValueId> = None;
+    let mut level = Vec::with_capacity(usize::try_from(leaves).unwrap_or(0));
+    for u in 0..leaves {
+        let xv = f.x_of_bits(cx, u128::from(u));
+        let sv = f.c.checked_mul(xv).and_then(|m| m.checked_add(f.d));
+        let leaf = match sv {
+            Some(sv) if (lo_w..=hi_w).contains(&sv) => {
+                // The bit offset of the first selected bit in the padded value, as the shift
+                // amount of the shift form.
+                let off = if s.left >= s.right {
+                    sv + s.delta - right + n1
+                } else {
+                    right - s.delta - sv
+                };
+                let off = u32::try_from(off)
+                    .ok()
+                    .filter(|o| u64::from(*o) + u64::from(n_w) <= u64::from(pw))
+                    .ok_or_else(|| range_err(cx, span))?;
+                slice(cx, padded, off, n_w, span)?
+            }
+            _ => match out {
+                Some(v) => v,
+                None => *out.insert(unknown(cx, t, n_w, span)?),
+            },
+        };
+        level.push(leaf);
+    }
+    let mut b = 0;
+    while level.len() > 1 {
+        let bit = slice(cx, f.x, b, 1, span)?;
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        for pair in level.chunks(2) {
+            next.push(match pair {
+                [lo, hi] if lo == hi => *lo,
+                [lo, hi] => mux(cx, bit, *hi, *lo, span)?,
+                [only] => *only,
+                _ => return Err(range_err(cx, span)),
+            });
+        }
+        level = next;
+        b += 1;
+    }
+    Ok(Some(level[0]))
 }
 
 pub(super) fn and_all(cx: &mut Cx<'_>, conds: &[ValueId], span: &Span) -> R<ValueId> {
@@ -1235,6 +1727,26 @@ fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<Val
         if n == 0 {
             return int_const(cx, w, 1, span);
         }
+        // A constant base is a constant power, modulo `2^w`.
+        if let Some((cw, base)) = support::const_cone(cx, a)
+            && cw == w
+            && w <= 128
+        {
+            let m = if w == 128 {
+                u128::MAX
+            } else {
+                (1u128 << w) - 1
+            };
+            let (mut r, mut sq, mut k) = (1u128, base, n);
+            while k > 0 {
+                if k & 1 == 1 {
+                    r = r.wrapping_mul(sq) & m;
+                }
+                sq = sq.wrapping_mul(sq) & m;
+                k >>= 1;
+            }
+            return int_const(cx, w, (r & m).cast_signed(), span);
+        }
         // Square and multiply, Knuth, TAOCP vol. 2, 4.6.3.
         let (mut result, mut sq) = (None, a);
         while n > 0 {
@@ -1251,16 +1763,32 @@ fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<Val
         }
         return result.ok_or_else(|| range_err(cx, span));
     }
-    // A negative exponent: base 0 is x, base 1 is 1, base -1 is 1 or -1 by the parity of
-    // the exponent, and every other base is 0.
-    let odd = word_get(&c.v, 0);
+    pow_negative(cx, a, Parity::Const(word_get(&c.v, 0)), t, span)
+}
+
+/// The parity of a negative exponent: known, or a one-bit value (1 for odd).
+#[derive(Clone, Copy)]
+enum Parity {
+    Const(bool),
+    Value(ValueId),
+}
+
+/// `a ** n` for a negative exponent `n` (11.4.3, Table 11-4): base 0 is x, base 1 is 1, base
+/// -1 is -1 for an odd `n` and 1 for an even one, and every other base is 0. The base -1
+/// exists only for a signed base.
+fn pow_negative(cx: &mut Cx<'_>, a: ValueId, odd: Parity, t: Ty, span: &Span) -> R<ValueId> {
+    let w = width(cx, a);
     let zero = int_const(cx, w, 0, span)?;
     let one = int_const(cx, w, 1, span)?;
     let mut r = zero;
     if t.signed {
         let m1 = int_const(cx, w, -1, span)?;
         let is_m1 = icmp(cx, Pred::Eq, a, m1, span)?;
-        let val = if odd { m1 } else { one };
+        let val = match odd {
+            Parity::Const(true) => m1,
+            Parity::Const(false) => one,
+            Parity::Value(p) => mux(cx, p, m1, one, span)?,
+        };
         r = mux(cx, is_m1, val, r, span)?;
     }
     if !(t.signed && w == 1) {
@@ -1270,6 +1798,106 @@ fn pow_const(cx: &mut Cx<'_>, a: ValueId, c: &CVal, t: Ty, span: &Span) -> R<Val
     let is0 = icmp(cx, Pred::Eq, a, zero, span)?;
     let x = unknown(cx, t, w, span)?;
     mux(cx, is0, x, r, span)
+}
+
+/// The first exponent bit `k` from which `a^(2^k) mod 2^w` is `a[0]` for every `w`-bit base:
+/// an even base has `2^k >= w` factors of two, and an odd base is 1 modulo `2^(k+2)`, which
+/// is `2^w` for `k + 2 >= w` (the odd part is the subgroup of exponent `2^(w-2)`). So
+/// `K = max(w - 2, ceil(log2 w))`.
+fn pow_collapse_bit(w: u32) -> u32 {
+    w.saturating_sub(2)
+        .max(w.next_power_of_two().trailing_zeros())
+}
+
+/// `a ** e` for a computed exponent `e`, self-determined, signed when `signed`. `two` says
+/// that the base is the constant 2.
+///
+/// An exponent that is a constant after the ops above it fold is lowered as a constant
+/// exponent. Base 2 with a signed exponent is `sign ? 0 : 1 << e` (Table 11-4: base 2 with a
+/// negative exponent is 0). Otherwise the value is the product over the magnitude bits `k` of
+/// the exponent of `e[k] ? a^(2^k) : 1`, the squares made by repeated squaring (Knuth,
+/// TAOCP vol. 2, 4.6.3). From `K = pow_collapse_bit(w)` up, `a^(2^k)` is `a[0]` modulo `2^w`,
+/// so the bits from `K` up are one term, `(any of them) ? a[0] : 1`: at most `2K - 1`
+/// multipliers of the width of the base for an exponent of any width. A signed exponent with
+/// the sign bit set is the negative case of the table. Zero-extensions above the exponent are
+/// dropped (the value is then unsigned); sign extensions are kept.
+fn pow_computed(
+    cx: &mut Cx<'_>,
+    a: ValueId,
+    e: ValueId,
+    (signed, two): (bool, bool),
+    t: Ty,
+    span: &Span,
+) -> R<ValueId> {
+    let ew = width(cx, e);
+    if let Some((cw, v)) = support::const_cone(cx, e)
+        && cw == ew
+    {
+        let n = ew.div_ceil(32) as usize;
+        let words: Vec<u32> = (0..n)
+            .map(|i| u32::try_from((v >> (32 * i)) & 0xffff_ffff).unwrap_or(0))
+            .collect();
+        let c = CVal {
+            width: ew,
+            signed,
+            v: words,
+            x: vec![0; n],
+            z: vec![0; n],
+        };
+        return pow_const(cx, a, &c, t, span);
+    }
+    let w = width(cx, a);
+    let one = int_const(cx, w, 1, span)?;
+    if two && signed {
+        let sign = slice(cx, e, ew - 1, 1, span)?;
+        let zero = int_const(cx, w, 0, span)?;
+        let sh = shift(cx, OpKind::Shl, one, e, span)?;
+        return mux(cx, sign, zero, sh, span);
+    }
+    let (mut src, mut sg) = (e, signed);
+    while cx.ir.op_kind(cx.ir.value_op(src)) == OpKind::Zext {
+        let Some(inner) = cx.ir.op_args(cx.ir.value_op(src)).first().copied() else {
+            break;
+        };
+        src = inner;
+        sg = false;
+    }
+    let bits = width(cx, src);
+    let mag = if sg { bits - 1 } else { bits };
+    let k_max = pow_collapse_bit(w);
+    let low = mag.min(k_max);
+    let mut result: Option<ValueId> = None;
+    let mut sq = a;
+    for k in 0..low {
+        let bit = slice(cx, src, k, 1, span)?;
+        let term = mux(cx, bit, sq, one, span)?;
+        result = Some(match result {
+            None => term,
+            Some(r) => nary(cx, OpKind::Mul, &[r, term], span)?,
+        });
+        if k + 1 < low {
+            sq = nary(cx, OpKind::Mul, &[sq, sq], span)?;
+        }
+    }
+    if mag > k_max {
+        let hi = slice(cx, src, k_max, mag - k_max, span)?;
+        let any = truth_at(cx, hi, span)?;
+        let a0 = slice(cx, a, 0, 1, span)?;
+        let a0 = resize_at(cx, a0, w, false, span)?;
+        let term = mux(cx, any, a0, one, span)?;
+        result = Some(match result {
+            None => term,
+            Some(r) => nary(cx, OpKind::Mul, &[r, term], span)?,
+        });
+    }
+    let pos = result.unwrap_or(one);
+    if !sg {
+        return Ok(pos);
+    }
+    let sign = slice(cx, src, bits - 1, 1, span)?;
+    let odd = slice(cx, src, 0, 1, span)?;
+    let neg = pow_negative(cx, a, Parity::Value(odd), t, span)?;
+    mux(cx, sign, neg, pos, span)
 }
 
 // ----- sets and system functions -----
@@ -1503,9 +2131,17 @@ fn plan(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Plan> {
             Some(c) => Plan::Leaf(emit_words(cx, &c.v, &c.x, &c.z, c.width, span)?),
             None => Plan::Kids(vec![*a]),
         },
-        Expr::Unary { a, .. } | Expr::Repl { a, .. } => Plan::Kids(vec![*a]),
+        Expr::Unary { a, .. } | Expr::Repl { a, .. } | Expr::Reorder { a, .. } => {
+            Plan::Kids(vec![*a])
+        }
         Expr::Binary { op, a, b, span, .. } => bin_plan(cx, *op, *a, *b, span)?,
-        Expr::Cond { c, a, b, .. } => Plan::Kids(vec![*c, *a, *b]),
+        // A constant condition without x or z bits takes one operand and the other is not
+        // lowered, so a read in the operand that is never selected makes no path (IEEE
+        // 1800-2023 11.4.11).
+        Expr::Cond { c, a, b, .. } => match support::taken_arm(cx, *c, *a, *b) {
+            Some(arm) => Plan::Kids(vec![arm]),
+            None => Plan::Kids(vec![*c, *a, *b]),
+        },
         Expr::Inside { a, items, .. } => {
             let mut kids = vec![*a];
             for it in inside_items(cx, items)? {
@@ -1631,23 +2267,13 @@ fn bin_plan(cx: &Cx<'_>, op: BinOp, a: u32, b: u32, span: &Span) -> R<Plan> {
             Some(c) if c.has_xz() => Plan::Kids(Vec::new()),
             Some(_) => Plan::Kids(vec![a]),
             None => {
-                if ty_of(cx, b)?.signed {
-                    return Err(err(
-                        cx,
-                        RTL0213,
-                        span,
-                        "`**` with a computed exponent needs an unsigned exponent; this one is signed",
-                    ));
+                // Base 2 with an unsigned exponent is a shift of any width; every other
+                // computed exponent needs both operands.
+                if !ty_of(cx, b)?.signed && is_const_two(cx, a)? {
+                    Plan::Kids(vec![b])
+                } else {
+                    Plan::Kids(vec![a, b])
                 }
-                if !is_const_two(cx, a)? {
-                    return Err(err(
-                        cx,
-                        RTL0213,
-                        span,
-                        "`**` with a computed exponent needs the constant base 2; the base is not that constant",
-                    ));
-                }
-                Plan::Kids(vec![b])
             }
         },
         _ => Plan::Kids(vec![a, b]),
@@ -1759,6 +2385,8 @@ fn build(
         Expr::Binary { op, a, b, ty, .. } => {
             build_binary(cx, *op, (*a, *b), *ty, span, args, zero_div)
         }
+        // A constant condition left the taken operand alone.
+        Expr::Cond { .. } if args.len() == 1 => Ok(args[0]),
         Expr::Cond { .. } => {
             let sel = truth_at(cx, args[0], span)?;
             mux(cx, sel, args[1], args[2], span)
@@ -1779,6 +2407,7 @@ fn build(
                 )
             }
         }
+        Expr::Reorder { block, .. } => reorder(cx, args[0], *block, span),
         Expr::Conv { kind, a, ty, .. } => {
             let from = ty_of(cx, *a)?;
             let to = ty_info(cx, *ty, span)?;
@@ -1959,9 +2588,18 @@ fn build_binary(
                 };
                 pow_const(cx, args[0], &c, t, span)
             }
-            None => {
+            None if args.len() == 1 => {
                 let one = int_const(cx, rt.width, 1, span)?;
                 shift(cx, OpKind::Shl, one, args[0], span)
+            }
+            None => {
+                let t = Ty {
+                    signed: ty_of(cx, a)?.signed,
+                    ..rt
+                };
+                let te = ty_of(cx, b)?;
+                let two = is_const_two(cx, a)?;
+                pow_computed(cx, args[0], args[1], (te.signed, two), t, span)
             }
         },
         BinOp::Land | BinOp::Lor | BinOp::Limp | BinOp::Leqv => {
@@ -2216,56 +2854,276 @@ pub(super) struct Dynamic {
     /// sticks out of them is clipped (IEEE 1800-2023 11.5.1).
     pub lo: u32,
     pub hi: u32,
-    /// The bit offset of the lowest selected bit from bit 0 of the variable, as an unsigned
-    /// value wide enough that a start before the variable is above its width.
+    /// The bit offset of the lowest selected bit from bit 0 of the variable, a signed value
+    /// wide enough that a start before the variable is negative.
     pub offset: ValueId,
     pub width: u32,
+    /// The values between the variable and the window that the selects above the first
+    /// computed one pick: the window is clipped at each of them.
+    pub extents: Vec<Extent>,
 }
 
-/// The target of an element or indexed part select with a computed start, on a constant window
-/// of a packed variable; `None` for any other form.
-///
-/// The offset is `((start + delta) - right) * elem` for a descending dimension and
-/// `((right - (n - 1)) - (start + delta)) * elem` for an ascending one, plus the offset of the
-/// base, in `max(width of start, 32) + 26` bits: the start is extended by its signedness, and
-/// the product of a start below `2^32` and an element width below `2^24` does not wrap.
+/// A value that a select above a computed select picks, in which the window is clipped: an
+/// out-of-range read gives x, so an out-of-range write is ignored bit by bit (IEEE 1800-2023
+/// 11.5.1, page 296). Bit `j` of the window is bit `d + j` of this value, and is written only
+/// when that bit is inside the value, `0 <= d + j < len`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Extent {
+    /// The offset of the lowest bit of the window from the lowest bit of the value, signed.
+    pub d: ValueId,
+    /// The bits of the value.
+    pub len: u32,
+}
+
+/// The largest bit offset of a constant select that is kept as it is, `2^40`. A value of the
+/// Word IR has at most `2^24` bits (`sc_word::MAX_WIDTH`), so a window at an offset of this
+/// size or beyond is wholly outside every value it is taken from; the offset is clamped to
+/// this size, which keeps it wholly outside and the arithmetic below small.
+const FAR: i128 = 1 << 40;
+
+/// How a select moves the window inside the value below it.
+#[derive(Clone, Copy)]
+enum Off {
+    /// A constant bit offset, at most [`FAR`] in size.
+    Const(i128),
+    /// A computed bit offset, signed, of the width of the value.
+    Val(ValueId),
+}
+
+/// One select of a packed value, member or field: the bit offset of its lowest bit from the
+/// lowest bit of the value it selects from, and the bits of the result.
+#[derive(Clone, Copy)]
+struct Step {
+    off: Off,
+    len: u32,
+}
+
+/// The step of the select, member or field `c`; the offset of a computed start is lowered here.
 ///
 /// # Errors
-/// The errors of lowering the start expression and of the ops.
-pub(super) fn dynamic_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Option<Dynamic>> {
-    let e = node(cx, i)?;
-    let Some(s) = sel_of(cx, e)? else {
-        return Ok(None);
+/// The errors of lowering a start, `RTL0116` for a select that is not a packed one.
+fn step_of(cx: &mut Cx<'_>, rd: &mut dyn Reads, c: u32) -> R<Step> {
+    let e = node(cx, c)?;
+    let span = span_of(e);
+    let len = flat_info(cx, expr_ty(e), span)?.width;
+    let off = match e {
+        Expr::Field { base, index, .. } => {
+            Off::Const(i128::from(field_offset(cx, *base, *index, span)?))
+        }
+        Expr::Member { lo, .. } => Off::Const(i128::from(*lo)),
+        _ => {
+            let Some(s) = sel_of(cx, e)? else {
+                return Err(range_err(cx, span));
+            };
+            match s.start {
+                // A packed select only: an unpacked array is `elem_target`.
+                _ if s.arr.is_some() => return Err(range_err(cx, span)),
+                // A start with x bits is an invalid index, which `invalid_select` finds first.
+                Start::Const(None) => return Err(range_err(cx, span)),
+                Start::Const(Some(first)) => Off::Const(const_offset(&s, first)),
+                Start::Dyn(_) => Off::Val(relative_offset(cx, rd, &s)?),
+            }
+        }
     };
-    if !matches!(s.start, Start::Dyn(_)) {
-        return Ok(None);
-    }
-    if s.arr.is_some() {
-        // An element select of an unpacked array is `elem_target`.
-        return Ok(None);
-    }
-    let Some(base) = window(cx, s.base)? else {
-        return Ok(None);
-    };
-    let t = ty_info(cx, s.ty, s.span)?;
-    let base_w = flat_info(cx, expr_ty(node(cx, s.base)?), s.span)?.width;
-    let rel = relative_offset(cx, rd, &s)?;
-    let w = width(cx, rel);
-    let lo = u32::try_from(base.lo).map_err(|_| range_err(cx, s.span))?;
-    let pos = if lo == 0 {
-        rel
+    Ok(Step { off, len })
+}
+
+/// The bit offset of the lowest selected bit of the select `s` with the constant first element
+/// `first` (start plus `delta`), from the lowest bit of its base: `(first - right) * elem` for a
+/// descending dimension and `((right - (n - 1)) - first) * elem` for an ascending one, with
+/// `first` and the result clamped to [`FAR`]. Both stay below `2^65`, so the arithmetic does not
+/// overflow, and a clamped offset is still wholly outside the base: the sign of the offset does
+/// not change, because `|right|` is below `2^31` and `n` below `2^24`.
+fn const_offset(s: &Sel<'_>, first: i128) -> i128 {
+    let first = first.clamp(-FAR, FAR);
+    let d = if s.left >= s.right {
+        first - i128::from(s.right)
     } else {
-        let c = int_const(cx, w, i128::from(lo), s.span)?;
-        nary(cx, OpKind::Add, &[rel, c], s.span)?
+        i128::from(s.right) - (i128::from(s.n) - 1) - first
     };
+    (d * i128::from(s.elem)).clamp(-FAR, FAR)
+}
+
+/// The sum of two offsets, in `w` bits.
+fn off_add(cx: &mut Cx<'_>, a: Off, b: Off, w: u32, span: &Span) -> R<Off> {
+    Ok(match (a, b) {
+        (Off::Const(x), Off::Const(y)) => Off::Const(x + y),
+        (Off::Const(0), Off::Val(v)) | (Off::Val(v), Off::Const(0)) => Off::Val(v),
+        (Off::Const(c), Off::Val(v)) | (Off::Val(v), Off::Const(c)) => {
+            let k = int_const(cx, w, c, span)?;
+            Off::Val(nary(cx, OpKind::Add, &[v, k], span)?)
+        }
+        (Off::Val(x), Off::Val(y)) => Off::Val(nary(cx, OpKind::Add, &[x, y], span)?),
+    })
+}
+
+/// A window picked by selects from a value: the offset of its lowest bit from the lowest bit of
+/// the value (plus the bias), and the values between that it must stay inside.
+pub(crate) struct Composed {
+    pub offset: ValueId,
+    pub extents: Vec<Extent>,
+}
+
+/// The window that the `steps` (the lowest select first) pick from a value, with `bias` added to
+/// its offset. The last step is the window, of `window` bits.
+///
+/// The offset is the sum of the offsets of the steps. The offset of a computed start is a signed
+/// value of `w_k >= 58` bits with a magnitude below `2^(w_k - 1)` (see [`relative_offset`]), a
+/// constant one has a magnitude of at most `2^40`, and the bias is at most `2^32`. The sum has at
+/// most `steps + 1` terms, each of magnitude below `2^(wmax - 1)` with `wmax` the largest `w_k`
+/// (or 58), so it is below `2^(wmax - 1 + ceil(log2(steps + 1)))` and fits a signed value of
+/// `wmax + ceil(log2(steps + 1)) + 1` bits. Every term is sign extended to that width, and every
+/// partial sum, which has fewer terms, fits as well, so no sum wraps. One computed step alone is
+/// its offset as it is (plus the bias, which the width of [`relative_offset`] holds).
+///
+/// A value between the variable and the window is an [`Extent`], unless the window is inside it
+/// whatever the computed starts are, which is only known when the offset is constant.
+///
+/// # Errors
+/// The errors of the ops.
+fn compose(
+    cx: &mut Cx<'_>,
+    steps: &[Step],
+    (window, bias): (u32, u32),
+    span: &Span,
+) -> R<Composed> {
+    if let [
+        Step {
+            off: Off::Val(v), ..
+        },
+    ] = steps
+    {
+        let offset = if bias == 0 {
+            *v
+        } else {
+            let w = width(cx, *v);
+            let c = int_const(cx, w, i128::from(bias), span)?;
+            nary(cx, OpKind::Add, &[*v, c], span)?
+        };
+        return Ok(Composed {
+            offset,
+            extents: Vec::new(),
+        });
+    }
+    let wmax = steps
+        .iter()
+        .filter_map(|s| match s.off {
+            Off::Val(v) => Some(width(cx, v)),
+            Off::Const(_) => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .max(58);
+    // At most `2^16` terms of at most `2^40` keep the constant sums below `2^57`.
+    let terms = u32::try_from(steps.len() + 1)
+        .ok()
+        .filter(|t| *t <= 1 << 16)
+        .ok_or_else(|| range_err(cx, span))?;
+    let w = wmax + (32 - (terms - 1).leading_zeros()) + 1;
+    let mut acc = Off::Const(0);
+    let mut extents = Vec::new();
+    for (k, st) in steps.iter().enumerate().rev() {
+        if k + 1 < steps.len() {
+            // The value after step `k`: the window sits at the sum of the steps above it.
+            let inside = matches!(acc, Off::Const(d)
+                if d >= 0 && d + i128::from(window) <= i128::from(st.len));
+            if !inside {
+                let d = match acc {
+                    Off::Const(c) => int_const(cx, w, c, span)?,
+                    Off::Val(v) => v,
+                };
+                extents.push(Extent { d, len: st.len });
+            }
+        }
+        let t = match st.off {
+            Off::Const(c) => Off::Const(c),
+            Off::Val(v) => Off::Val(resize_at(cx, v, w, true, span)?),
+        };
+        acc = off_add(cx, acc, t, w, span)?;
+    }
+    acc = off_add(cx, acc, Off::Const(i128::from(bias)), w, span)?;
+    let offset = match acc {
+        Off::Const(c) => int_const(cx, w, c, span)?,
+        Off::Val(v) => v,
+    };
+    // The lowest value first, as the steps are.
+    extents.reverse();
+    Ok(Composed { offset, extents })
+}
+
+/// The target of a chain of selects, at least one of them with a computed start, on a constant
+/// window of a packed variable; `None` for any other form. The chain is the selects, members and
+/// fields from the first one above the constant window up to the left side.
+///
+/// The offset of a select is `((start + delta) - right) * elem` for a descending dimension and
+/// `((right - (n - 1)) - (start + delta)) * elem` for an ascending one, in
+/// `max(width of start, 32) + 26` bits ([`relative_offset`]); the offset of the window is the
+/// sum of the offsets of the chain plus the offset of the base ([`compose`]), and the window is
+/// clipped at every value of the chain below it (IEEE 1800-2023 11.5.1).
+///
+/// # Errors
+/// The errors of lowering the start expressions and of the ops.
+pub(super) fn dynamic_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Option<Dynamic>> {
+    let mut chain: Vec<u32> = Vec::new();
+    let mut cur = i;
+    let base = loop {
+        if let Some(w) = window(cx, cur)? {
+            break w;
+        }
+        match node(cx, cur)? {
+            Expr::Index { base, .. }
+            | Expr::Range { base, .. }
+            | Expr::Part { base, .. }
+            | Expr::Member { base, .. }
+            | Expr::Field { base, .. } => {
+                chain.push(cur);
+                cur = *base;
+            }
+            _ => return Ok(None),
+        }
+    };
+    let mut computed = false;
+    for c in &chain {
+        if let Some(s) = sel_of(cx, node(cx, *c)?)? {
+            if s.arr.is_some() {
+                // An element select of an unpacked array is `elem_target`.
+                return Ok(None);
+            }
+            computed |= match s.start {
+                Start::Dyn(_) => true,
+                // A constant range that sticks out of its value is clipped like a computed one.
+                Start::Const(Some(first)) => {
+                    let full = u64::from(s.n) * u64::from(s.elem);
+                    !matches!(
+                        const_seg(first, s.n, s.elem, s.left, s.right),
+                        Some((0, _, len)) if len == full
+                    )
+                }
+                Start::Const(None) => false,
+            };
+        }
+    }
+    if !computed {
+        return Ok(None);
+    }
+    let top = node(cx, i)?;
+    let span = span_of(top);
+    let width = flat_info(cx, expr_ty(top), span)?.width;
+    let base_w = flat_info(cx, expr_ty(node(cx, cur)?), span)?.width;
+    let mut steps = Vec::with_capacity(chain.len());
+    for c in chain.iter().rev() {
+        steps.push(step_of(cx, rd, *c)?);
+    }
+    let lo = u32::try_from(base.lo).map_err(|_| range_err(cx, span))?;
+    let hi = lo.checked_add(base_w).ok_or_else(|| range_err(cx, span))?;
+    let c = compose(cx, &steps, (width, lo), span)?;
     Ok(Some(Dynamic {
         var: base.var,
         lo,
-        hi: lo
-            .checked_add(base_w)
-            .ok_or_else(|| range_err(cx, s.span))?,
-        offset: pos,
-        width: t.width,
+        hi,
+        offset: c.offset,
+        width,
+        extents: c.extents,
     }))
 }
 
@@ -2382,6 +3240,9 @@ pub(crate) struct BitSel {
     pub offset: ValueId,
     /// The bits of the element.
     pub region: u32,
+    /// The values between the element and the window that the selects above the first
+    /// computed one pick: the window is clipped at each of them.
+    pub extents: Vec<Extent>,
 }
 
 /// One computed index of a write.
@@ -2395,6 +3256,42 @@ pub(crate) struct Level {
     pub stride: u32,
 }
 
+/// Whether the computed element select `chain[k]` (`e`) is a row of a packed array that is
+/// written for each value of its index ([`Level`]) and not part of the window of [`compose`]: a
+/// select of one element, with something above it that narrows the row or, as the top of the
+/// left side, an element wider than a bit, and with no constant select anywhere else in the
+/// chain that sticks out of its value, because the window clips that bit by bit (IEEE 1800-2023
+/// 11.5.1). A row costs its elements times the bits written, not the bits of the whole variable
+/// times them; a single bit at the top costs the same either way and stays a computed offset.
+fn packed_row(cx: &Cx<'_>, chain: &[u32], k: usize, e: &Expr) -> R<bool> {
+    let Expr::Index { .. } = e else {
+        return Ok(false);
+    };
+    let Some(s) = sel_of(cx, e)? else {
+        return Ok(false);
+    };
+    if s.arr.is_some() || s.n != 1 || (k == 0 && s.elem < 2) {
+        return Ok(false);
+    }
+    for (j, a) in chain.iter().enumerate() {
+        if j == k {
+            continue;
+        }
+        let a = node(cx, *a)?;
+        let Some(t) = sel_of(cx, a)? else {
+            continue;
+        };
+        if let Start::Const(Some(first)) = t.start {
+            let full = u64::from(t.n) * u64::from(t.elem);
+            if !matches!(const_seg(first, t.n, t.elem, t.left, t.right), Some((0, _, len)) if len == full)
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// What an element write with a computed index resolves to.
 pub(super) enum ElemTarget {
     Elem(Elem),
@@ -2403,13 +3300,13 @@ pub(super) enum ElemTarget {
 }
 
 /// The target of a select chain that has an element select of an unpacked array with a
-/// computed index; `None` when it has none. Constant selects below and above add to the offset;
-/// the selects above the last array are inside one element and must be constant and fit it.
+/// computed index; `None` when it has none. Constant selects below the first computed select
+/// inside an element add to the offset and must fit the element; the selects from that one up
+/// are one window of the element ([`compose`]).
 ///
 /// # Errors
-/// The errors of lowering an index, `RTL0116` for a select that does not fit, `RTL0256` for a
-/// select above a select with a computed start, and `RTL0257` for a constant select that sticks
-/// out of the element.
+/// The errors of lowering an index, `RTL0116` for a select that does not fit, and `RTL0257` for
+/// a constant select that sticks out of the element.
 #[allow(clippy::too_many_lines, reason = "one arm per kind of select")]
 pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Option<ElemTarget>> {
     // The chain from the top select down to the variable.
@@ -2429,17 +3326,16 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
             _ => return Ok(None),
         }
     };
-    let mut has_dyn = false;
-    for c in &chain {
+    let mut row = vec![false; chain.len()];
+    for (k, c) in chain.iter().enumerate() {
         let e = node(cx, *c)?;
         if let Some(s) = sel_of(cx, e)?
-            && s.arr.is_some()
             && matches!(s.start, Start::Dyn(_))
         {
-            has_dyn = true;
+            row[k] = s.arr.is_some() || packed_row(cx, &chain, k, e)?;
         }
     }
-    if !has_dyn {
+    if !row.contains(&true) {
         return Ok(None);
     }
     let top = node(cx, i)?;
@@ -2448,17 +3344,16 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
     let mut lo: u64 = 0;
     let mut levels: Vec<Level> = Vec::new();
     let mut outside = false;
-    let mut bit: Option<BitSel> = None;
-    for c in chain.iter().rev() {
+    // The selects from the first computed one inside the element up to the left side, and the
+    // bits of the value that the first one selects from.
+    let mut inner: Vec<u32> = Vec::new();
+    let mut region = 0u32;
+    for (k, c) in chain.iter().enumerate().rev() {
         let e = node(cx, *c)?;
         let span = span_of(e);
-        if bit.is_some() {
-            return Err(err(
-                cx,
-                RTL0256,
-                span,
-                "a select above a select with a computed start is not lowered",
-            ));
+        if !inner.is_empty() {
+            inner.push(*c);
+            continue;
         }
         match e {
             Expr::Field { base, index, .. } => lo += field_offset(cx, *base, *index, span)?,
@@ -2467,7 +3362,20 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                 let Some(s) = sel_of(cx, e)? else {
                     return Err(range_err(cx, span));
                 };
-                match (s.start, s.arr) {
+                // The element select of a packed row is a level like that of an unpacked array,
+                // with the geometry of a first leaf at the lowest bits.
+                let packed = Geom {
+                    elem_ty: s.ty,
+                    ew: s.elem,
+                    left: s.right,
+                    right: s.left,
+                };
+                let level = match (s.arr, row[k]) {
+                    (Some(g), _) => Some(g),
+                    (None, true) => Some(packed),
+                    (None, false) => None,
+                };
+                match (s.start, level) {
                     (Start::Dyn(x), Some(g)) => {
                         let t = ty_of(cx, x)?;
                         let idx = expr(cx, rd, x)?;
@@ -2479,14 +3387,12 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
                         });
                     }
                     (Start::Dyn(_), None) => {
-                        let base_w = flat_info(cx, expr_ty(node(cx, s.base)?), span)?.width;
-                        bit = Some(BitSel {
-                            offset: relative_offset(cx, rd, &s)?,
-                            region: base_w,
-                        });
+                        region = flat_info(cx, expr_ty(node(cx, s.base)?), span)?.width;
+                        inner.push(*c);
                     }
                     (Start::Const(None), _) => outside = true,
-                    (Start::Const(Some(first)), arr) => {
+                    (Start::Const(Some(first)), _) => {
+                        let arr = s.arr;
                         let full = u64::from(s.n) * u64::from(s.elem);
                         match const_seg(first, s.n, s.elem, s.left, s.right) {
                             None => outside = true,
@@ -2513,6 +3419,22 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
             }
         }
     }
+    // The selects inside the element are one window of it, clipped at the element and at the
+    // value of each select below the window.
+    let bit = if inner.is_empty() {
+        None
+    } else {
+        let mut steps = Vec::with_capacity(inner.len());
+        for c in &inner {
+            steps.push(step_of(cx, rd, *c)?);
+        }
+        let c = compose(cx, &steps, (width, 0), span_of(top))?;
+        Some(BitSel {
+            offset: c.offset,
+            region,
+            extents: c.extents,
+        })
+    };
     if outside {
         return Ok(Some(ElemTarget::Outside(var)));
     }
@@ -2526,27 +3448,15 @@ pub(super) fn elem_target(cx: &mut Cx<'_>, rd: &mut dyn Reads, i: u32) -> R<Opti
     })))
 }
 
-/// Why expression `i` is not a target: `RTL0256` for a select above a select with a computed
-/// start, `RTL0116` for a constant select that does not fit its value (`lvalue` finds an
-/// invalid index before, with [`invalid_select`]), and `RTL0255` for any other form.
+/// Why expression `i` is not a target: `RTL0116` for a constant select that does not fit its
+/// value (`lvalue` finds an invalid index before, with [`invalid_select`]), and `RTL0255` for
+/// any other form.
 pub(super) fn target_error(cx: &Cx<'_>, i: u32) -> Diagnostic {
     let e = match node(cx, i) {
         Err(d) => return d,
         Ok(e) => e,
     };
     let span = span_of(e);
-    match below_dynamic(cx, i) {
-        Err(d) => return d,
-        Ok(true) => {
-            return err(
-                cx,
-                RTL0256,
-                span,
-                "a select above a select with a computed start is not lowered",
-            );
-        }
-        Ok(false) => {}
-    }
     if matches!(
         sel_of(cx, e),
         Ok(Some(Sel {
@@ -2577,25 +3487,14 @@ fn sel_base(e: &Expr) -> Option<u32> {
     }
 }
 
-/// Whether a select below the top of the select chain `i` has a computed start.
-fn below_dynamic(cx: &Cx<'_>, i: u32) -> R<bool> {
-    let mut next = sel_base(node(cx, i)?);
-    while let Some(cur) = next {
-        let e = node(cx, cur)?;
-        if let Some(s) = sel_of(cx, e)?
-            && matches!(s.start, Start::Dyn(_))
-        {
-            return Ok(true);
-        }
-        next = sel_base(e);
-    }
-    Ok(false)
-}
-
 /// Whether a constant select of the select chain `i` is an invalid index: outside its
-/// dimension, with x bits, or a range that sticks out of an unpacked dimension or, below the
-/// top select, out of a packed one. A write through it does nothing (IEEE 1800-2023 7.4.5); a
-/// top select that sticks out of a packed variable is clipped instead (`clipped_target`).
+/// dimension or with x bits. A write through it does nothing (IEEE 1800-2023 7.4.5, 11.5.1). A
+/// range that sticks out of a packed dimension is not invalid: it is clipped bit by bit, as the
+/// top select by `clipped_target` and below it by `dynamic_target` (11.5.1, page 296).
+///
+/// # Errors
+/// `RTL0263` for a slice of an unpacked dimension that sticks out and is selected again, which
+/// 7.4.5 gives no meaning.
 pub(super) fn invalid_select(cx: &Cx<'_>, i: u32) -> R<bool> {
     let mut next = Some(i);
     while let Some(cur) = next {
@@ -2609,8 +3508,16 @@ pub(super) fn invalid_select(cx: &Cx<'_>, i: u32) -> R<bool> {
                         None => return Ok(true),
                         Some((0, _, len)) if len == full => {}
                         // A slice that sticks out of the dimension as the top select is
-                        // clipped, by `clipped_target` or `elem_target`.
-                        Some(_) if cur != i => return Ok(true),
+                        // clipped, by `clipped_target` or `elem_target`; a packed one below
+                        // it is clipped by `dynamic_target`.
+                        Some(_) if cur != i && s.arr.is_some() => {
+                            return Err(err(
+                                cx,
+                                RTL0263,
+                                s.span,
+                                "a slice of an unpacked array that sticks out of its dimension is selected again, which the standard does not define",
+                            ));
+                        }
                         Some(_) => {}
                     }
                 }

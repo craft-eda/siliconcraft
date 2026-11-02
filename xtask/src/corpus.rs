@@ -24,6 +24,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_api::event::{Event, EventBody};
+use sc_api::knob::KnobValue;
 use sc_app::flow::Flow;
 use sc_app::prepare::{RunOptions, prepare};
 use sc_app::session::Session;
@@ -32,6 +33,7 @@ use sc_app::{BuildId, Registry};
 use sc_db::Extension as _;
 use sc_db::checkpoint::CHUNK_ROWS;
 use sc_frontend::exchange::MAX_EXCHANGE_BYTES;
+use sc_frontend::exchange::bundle::SlangOptions;
 use sc_frontend::lower::{LowerOptions, MAX_SPLIT_BITS, Peaks, lower};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_word::{OpKind, VerifyOptions, WORD, WordIr, verify};
@@ -43,11 +45,14 @@ use crate::frontend::Worker;
 /// The directory of the corpus manifests, relative to the workspace root.
 const BENCH_DIR: &str = "bench/frontend";
 /// The nix input roots: the environment variable and the logical root name of its files.
-const ROOTS: [(&str, &str); 3] = [
+const ROOTS: [(&str, &str); 4] = [
     ("SC_IBEX", "IBEX"),
     ("SC_EPFL", "EPFL"),
     ("SC_SV_TESTS", "SVTESTS"),
+    ("SC_COMMON_CELLS", "COMMON_CELLS"),
 ];
+/// The one library a manifest design can name (`$SC_SKY130_HD`).
+const LIBRARY: &str = "sky130_hd";
 /// The chapters of IEEE 1800-2023 whose constructs the frontend supports: lexical conventions,
 /// data types, aggregate types, procedures, assignments, operators, procedural programming,
 /// tasks and functions, compiler directives, modules and packages (the chapters of the
@@ -57,8 +62,12 @@ const CHAPTERS: [u32; 11] = [5, 6, 7, 9, 10, 11, 12, 13, 22, 23, 26];
 /// The designs of the corpus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Design {
-    /// The `small` configuration of Ibex.
+    /// The `small` configuration of Ibex, both entries of `ibex.toml`.
     Ibex,
+    /// The `small` configuration of Ibex with the library clock gate (the pinned design).
+    IbexSmallIcg,
+    /// The gray-coded clock domain crossing FIFO of `common_cells` (the pinned design).
+    CdcFifoGray,
     /// The 20 Verilog circuits of the EPFL suite.
     Epfl,
     /// The sv-tests subset.
@@ -125,10 +134,13 @@ pub(crate) struct Entry {
     /// The header files, after the shared ones.
     #[serde(default)]
     pub headers: Vec<String>,
+    /// The library the design instantiates cells of (`sky130_hd`); it is loaded before
+    /// `rtl.read`, so the cells become library modules.
+    pub library: Option<String>,
 }
 
 /// The logical name of the root whose environment variable is `var`.
-fn root_name(var: &str) -> Option<&'static str> {
+pub(crate) fn root_name(var: &str) -> Option<&'static str> {
     ROOTS.iter().find(|(v, _)| *v == var).map(|(_, n)| *n)
 }
 
@@ -169,6 +181,9 @@ impl Manifest {
             if m.rtl.sources.is_empty() && d.sources.is_empty() {
                 bail!("design `{}` has no sources", d.id);
             }
+            if let Some(lib) = d.library.as_deref().filter(|l| *l != LIBRARY) {
+                bail!("design `{}`: library `{lib}` is not `{LIBRARY}`", d.id);
+            }
         }
         Ok(m)
     }
@@ -176,39 +191,53 @@ impl Manifest {
 
 /// A job for the commands: host paths, roots and settings.
 #[derive(Debug, Clone)]
-struct Job {
-    sources: Vec<PathBuf>,
-    headers: Vec<PathBuf>,
-    include_dirs: Vec<PathBuf>,
-    defines: Vec<String>,
-    roots: Vec<String>,
-    unit: String,
-    top: Vec<String>,
-    parameters: Vec<String>,
+pub(crate) struct Job {
+    pub sources: Vec<PathBuf>,
+    pub headers: Vec<PathBuf>,
+    pub include_dirs: Vec<PathBuf>,
+    pub defines: Vec<String>,
+    pub roots: Vec<String>,
+    pub unit: String,
+    pub top: Vec<String>,
+    pub parameters: Vec<String>,
+    /// The knobs to set, as `--set` does, in order.
+    pub knobs: Vec<(String, KnobValue)>,
+    /// The library to load before `rtl.read`.
+    pub library: Option<String>,
 }
 
-/// The host path of `entry`: under `bench` when it starts with `BENCH/`, else under `root`.
+/// The directory `bench/reference` that `REF/` names, beside the frontend corpus `bench`.
+fn reference_dir(bench: &Path) -> PathBuf {
+    bench.parent().unwrap_or(bench).join("reference")
+}
+
+/// The host path of `entry`: under `bench` when it starts with `BENCH/`, under `bench/reference`
+/// when it starts with `REF/`, else under `root`.
 pub(crate) fn host_path(root: &Path, bench: &Path, entry: &str) -> PathBuf {
-    match entry.strip_prefix("BENCH/") {
-        Some(rest) => bench.join(rest),
-        None => root.join(entry),
+    if let Some(rest) = entry.strip_prefix("BENCH/") {
+        bench.join(rest)
+    } else if let Some(rest) = entry.strip_prefix("REF/") {
+        reference_dir(bench).join(rest)
+    } else {
+        root.join(entry)
     }
 }
 
 /// A design of a manifest, ready to run.
-struct Planned {
-    id: String,
-    tags: Vec<String>,
-    job: Job,
+pub(crate) struct Planned {
+    pub(crate) id: String,
+    pub(crate) tags: Vec<String>,
+    pub(crate) job: Job,
     /// The sources from `BENCH/`, which stand in for files of the design.
-    stand_ins: Vec<String>,
+    pub(crate) stand_ins: Vec<String>,
 }
 
 /// The jobs of the designs of `m`.
-fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path) -> Vec<Planned> {
+pub(crate) fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path) -> Vec<Planned> {
     let roots = vec![
         format!("{name}={}", root.display()),
         format!("BENCH={}", bench.display()),
+        format!("REF={}", reference_dir(bench).display()),
     ];
     let parameters: Vec<String> = m
         .rtl
@@ -245,6 +274,8 @@ fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path) -> Vec<Pla
                 unit: m.rtl.compilation_unit.clone(),
                 top: d.top.clone().unwrap_or_else(|| m.rtl.top.clone()),
                 parameters: parameters.clone(),
+                library: d.library.clone(),
+                knobs: Vec::new(),
             };
             Planned {
                 id: d.id.clone(),
@@ -260,29 +291,34 @@ fn manifest_jobs(m: &Manifest, name: &str, root: &Path, bench: &Path) -> Vec<Pla
 // Running a job through the commands
 
 /// What a flow run left.
-struct Run {
+pub(crate) struct Run {
     /// The diagnostics of the events, in order.
-    diags: Vec<Diagnostic>,
+    pub diags: Vec<Diagnostic>,
     /// Whether every step ended well.
-    ok: bool,
+    pub ok: bool,
     /// The Word IR, when `synth.elaborate` ran to the end.
-    word: Option<Word>,
+    pub word: Option<Word>,
     /// The RTL of the design.
-    rtl: Option<Rtl>,
+    pub(crate) rtl: Option<Rtl>,
 }
 
 /// The Word IR of a run: its text and the counts of its ops.
-struct Word {
+pub(crate) struct Word {
     /// The encoded sections of the `word` extension: name, rows and every chunk.
-    bytes: Vec<u8>,
-    summary: Summary,
-    verify_errors: Vec<String>,
+    pub bytes: Vec<u8>,
+    pub summary: Summary,
+    pub verify_errors: Vec<String>,
+    /// The text round trip, when it was asked for: the bytes of the text and the time it took,
+    /// or what is wrong.
+    pub text: Option<Result<(usize, Duration), String>>,
 }
 
 /// The counts of a Word IR.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Summary {
     pub modules: u64,
+    /// The modules among them that are library cells.
+    pub library: u64,
     pub ops: u64,
     pub registers: u64,
     pub latches: u64,
@@ -304,6 +340,46 @@ impl Sink for Collect {
     }
 }
 
+/// Prints `ir` as text, reads the text back and compares: the IR must have the same live
+/// structure and print to the same bytes. The answer is the size of the text and the time, or
+/// the difference.
+///
+/// The cost is linear in the size of the text, plus `n log n` for the string pools and `v log v`
+/// for the names of the reader. The memory is the text, the token list and syntax tree of the
+/// reader, the IR it builds (the first build is freed before the second) and the two copies
+/// of `structurally_equal`.
+#[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
+fn text_round_trip(ir: &WordIr, design: &sc_db::Design) -> Result<(usize, Duration), String> {
+    let start = Instant::now();
+    let text = sc_word::print(ir, design);
+    if text.len() > sc_word::MAX_TEXT_BYTES {
+        return Err(format!(
+            "the text form has {} bytes, more than the {} that the reader takes",
+            text.len(),
+            sc_word::MAX_TEXT_BYTES
+        ));
+    }
+    let mut db = sc_db::Db::new();
+    let mut txn = db.begin();
+    let again = match sc_word::parse(&text, "corpus", &mut txn) {
+        Ok((again, _)) => again,
+        Err(d) => {
+            let first = d.first().map_or_else(String::new, |d| {
+                format!("{} {}", d.code().as_str(), d.message)
+            });
+            return Err(format!("the text form does not read back: {first}"));
+        }
+    };
+    let _ = txn.commit("parse");
+    if !sc_word::text::structurally_equal(ir, &again) {
+        return Err("the text form reads back as a different Word IR".into());
+    }
+    if sc_word::print(&again, &db.snapshot().design) != text {
+        return Err("the text form does not print back to itself".into());
+    }
+    Ok((text.len(), start.elapsed()))
+}
+
 /// The bytes of the sections that the checkpoint of `ir` would hold.
 fn word_bytes(ir: &WordIr) -> Result<Vec<u8>> {
     let mut out = Vec::new();
@@ -323,6 +399,7 @@ fn summarize(ir: &WordIr) -> Summary {
     let mut s = Summary::default();
     for m in ir.modules() {
         s.modules += 1;
+        s.library += u64::from(ir.is_library(m));
         for op in ir.ops_of(m) {
             s.ops += 1;
             match ir.op_kind(op) {
@@ -336,7 +413,7 @@ fn summarize(ir: &WordIr) -> Summary {
 }
 
 /// The `[[step]]` text of one step.
-fn step_text(path: &str, command: &str, params: &serde_json::Value) -> Result<String> {
+pub(crate) fn step_text(path: &str, command: &str, params: &serde_json::Value) -> Result<String> {
     let params = toml::Value::try_from(params).context("step parameters")?;
     Ok(format!(
         "[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n"
@@ -344,24 +421,79 @@ fn step_text(path: &str, command: &str, params: &serde_json::Value) -> Result<St
 }
 
 /// What runs jobs: the registry and the pinned workers.
-struct Runner {
+pub(crate) struct Runner {
     reg: Arc<Registry>,
     workers: Workers,
+    /// The compiled library, built on first use into `dir`.
+    sclib: std::sync::OnceLock<PathBuf>,
+    dir: tempfile::TempDir,
 }
 
 impl Runner {
-    fn new() -> Result<Runner> {
+    pub(crate) fn new() -> Result<Runner> {
         let reg = Registry::standard(&BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false))
             .map_err(|d| anyhow!("registry: {}", d.message))?;
         let workers = Workers::from_env().map_err(|d| anyhow!("workers: {}", d.message))?;
         Ok(Runner {
             reg: Arc::new(reg),
             workers,
+            sclib: std::sync::OnceLock::new(),
+            dir: tempfile::tempdir()?,
         })
     }
 
+    /// The library set of `job` at the `tt` corner, none when the job names no library.
+    fn libset(&self, job: &Job) -> Result<Option<sc_db::LibSet>> {
+        if job.library.is_none() {
+            return Ok(None);
+        }
+        let path = self.library()?.display().to_string();
+        let libs =
+            sc_db::LibSet::load("tt", &[path]).map_err(|d| anyhow!("loading the library: {d}"))?;
+        Ok(Some(libs))
+    }
+
+    /// The compiled sky130 hd library (`$SC_SKY130_HD`), built once per run of the command.
+    fn library(&self) -> Result<&Path> {
+        if let Some(p) = self.sclib.get() {
+            return Ok(p);
+        }
+        let hd = input_dir("SC_SKY130_HD")?;
+        let mut lefs: Vec<PathBuf> = std::fs::read_dir(hd.join("cells"))
+            .with_context(|| format!("reading {}", hd.join("cells").display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "lef"))
+            .collect();
+        lefs.sort();
+        let out = self.dir.path().join("sky130_fd_sc_hd.sclib");
+        sc_libbuild::build_files(
+            &hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            &hd.join("sky130_fd_sc_hd__nom.tlef"),
+            &lefs,
+            &out,
+            &sc_libbuild::FitKnobs::default(),
+            env!("CARGO_PKG_VERSION"),
+        )
+        .map_err(|d| {
+            anyhow!(
+                "building the library: {}",
+                d.iter()
+                    .map(|d| format!("{} {}", d.code().as_str(), d.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        })?;
+        Ok(self.sclib.get_or_init(|| out))
+    }
+
     /// Runs `rtl.read` and `synth.elaborate` for `job`.
-    fn run(&self, job: &Job) -> Result<Run> {
+    pub(crate) fn run(&self, job: &Job) -> Result<Run> {
+        self.run_checked(job, false)
+    }
+
+    /// Like `run`; with `text_check` the Word IR is also printed as text, read back and
+    /// compared (`text_round_trip`).
+    pub(crate) fn run_checked(&self, job: &Job, text_check: bool) -> Result<Run> {
         let paths = |v: &[PathBuf]| -> Vec<String> {
             v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
         };
@@ -374,15 +506,26 @@ impl Runner {
             "compilation_unit": job.unit,
         });
         let elaborate = serde_json::json!({"top": job.top, "parameters": job.parameters});
-        let text = step_text("read", "rtl.read", &read)?
-            + &step_text("elaborate", "synth.elaborate", &elaborate)?;
+        let mut text = String::new();
+        if let Some(lib) = &job.library {
+            if lib != LIBRARY {
+                bail!("library `{lib}` is not `{LIBRARY}`");
+            }
+            let load = serde_json::json!({
+                "corner": "tt",
+                "sclib": [self.library()?.to_string_lossy()],
+            });
+            text += &step_text("load", "lib.load", &load)?;
+        }
+        text += &step_text("read", "rtl.read", &read)?;
+        text += &step_text("elaborate", "synth.elaborate", &elaborate)?;
         let flow = Flow::parse(&text, "corpus.toml", &self.reg)
             .map_err(|d| anyhow!("flow: {}", d.message))?;
         let build = BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
         let opts = RunOptions {
             from: None,
             to: None,
-            set: Vec::new(),
+            set: job.knobs.clone(),
             hermetic: false,
             python: false,
             build: build.clone(),
@@ -404,15 +547,19 @@ impl Runner {
             .ext::<WordIr>(&WORD)
             .map(|ir| -> Result<Word> {
                 let report = verify(ir, &snap.design.dp_regions, &VerifyOptions::structural(0));
+                let verify_errors: Vec<String> = report
+                    .diags
+                    .iter()
+                    .filter(|d| d.severity() == Severity::Error)
+                    .map(|d| format!("{} {}", d.code().as_str(), d.message))
+                    .collect();
+                let text = (text_check && verify_errors.is_empty())
+                    .then(|| text_round_trip(ir, &snap.design));
                 Ok(Word {
                     bytes: word_bytes(ir)?,
                     summary: summarize(ir),
-                    verify_errors: report
-                        .diags
-                        .iter()
-                        .filter(|d| d.severity() == Severity::Error)
-                        .map(|d| format!("{} {}", d.code().as_str(), d.message))
-                        .collect(),
+                    verify_errors,
+                    text,
                 })
             })
             .transpose()?;
@@ -448,15 +595,122 @@ pub(crate) struct Measure {
     pub arrays: Vec<(String, u64)>,
     /// The best of three lowering times, with `--time`. Never part of the report.
     pub lower_time: Option<Duration>,
+    /// The evaluator time on the largest module, with `--time`. Never part of the report.
+    pub eval_time: Option<EvalTime>,
+}
+
+/// The time of `sc_word::Evaluator` on the module of a design with the most live ops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EvalTime {
+    /// The module name.
+    pub module: String,
+    /// Its live ops.
+    pub ops: usize,
+    /// The best of three preparations.
+    pub prepare: Duration,
+    /// The best of three runs of `EVAL_PATTERNS` patterns, divided by the pattern count.
+    pub per_pattern: Duration,
+}
+
+impl EvalTime {
+    /// The line of `--time` for design `id`.
+    fn line(&self, id: &str) -> String {
+        format!(
+            "{id}\t{}\t{}\t{:.3}\t{:.1}\n",
+            self.module,
+            self.ops,
+            self.prepare.as_secs_f64() * 1e3,
+            self.per_pattern.as_secs_f64() * 1e6
+        )
+    }
+}
+
+/// The patterns of one timed run of the evaluator.
+const EVAL_PATTERNS: u32 = 64;
+
+/// Times the evaluator on the largest ordinary module of `ir`: preparation, and evaluation of
+/// `EVAL_PATTERNS` patterns of pseudo-random free values (a fixed splitmix64 stream), best of
+/// three. A timing report for `--time`, not a result.
+#[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
+fn time_eval(ir: &WordIr) -> Result<Option<EvalTime>> {
+    let Some(m) = ir
+        .modules()
+        .into_iter()
+        .filter(|m| !ir.is_library(*m))
+        .max_by_key(|m| (ir.ops_of(*m).len(), std::cmp::Reverse(*m)))
+    else {
+        return Ok(None);
+    };
+    let ops = ir.ops_of(m);
+    let sources: Vec<sc_word::ValueId> = ops
+        .iter()
+        .filter(|o| {
+            matches!(
+                ir.op_kind(**o),
+                OpKind::Input | OpKind::Reg | OpKind::Latch | OpKind::ClockGate | OpKind::Inst
+            )
+        })
+        .flat_map(|o| ir.op_results(*o).map(sc_word::ValueId::new))
+        .collect();
+    let mut seed = 0x5eed_u64;
+    let mut next = || {
+        seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let patterns: Vec<Vec<(sc_word::ValueId, sc_word::Bits)>> = (0..EVAL_PATTERNS)
+        .map(|_| {
+            sources
+                .iter()
+                .map(|v| {
+                    let w = ir.value_width(*v);
+                    let words: Vec<u32> = (0..w.div_ceil(32))
+                        .map(|i| {
+                            let x = u32::try_from(next() >> 32).unwrap_or(0);
+                            let rest = w - 32 * i;
+                            if rest < 32 { x & ((1 << rest) - 1) } else { x }
+                        })
+                        .collect();
+                    sc_word::Bits::from_words(w, &words).map(|b| (*v, b))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
+    let fail = |d: Diagnostic| anyhow!("evaluator: {}: {}", d.code().as_str(), d.message);
+    let mut prepare = Duration::MAX;
+    let mut run = Duration::MAX;
+    for _ in 0..3 {
+        let t = Instant::now();
+        let ev = sc_word::Evaluator::new(ir, m).map_err(fail)?;
+        prepare = prepare.min(t.elapsed());
+        let t = Instant::now();
+        for p in &patterns {
+            ev.eval(p).map_err(fail)?;
+        }
+        run = run.min(t.elapsed());
+    }
+    Ok(Some(EvalTime {
+        module: ir.module_name(m).to_owned(),
+        ops: ops.len(),
+        prepare,
+        per_pattern: run / EVAL_PATTERNS,
+    }))
 }
 
 /// The best of three runs of `lower` on `ex`. A timing report for `--time`, not a result.
 #[allow(clippy::disallowed_methods, reason = "a timing report, not a result")]
-fn best_of_three(ex: &sc_frontend::exchange::Exchange, opts: &LowerOptions) -> Duration {
+fn best_of_three(
+    ex: &sc_frontend::exchange::Exchange,
+    opts: &LowerOptions,
+    libs: Option<&sc_db::LibSet>,
+) -> Duration {
     (0..3)
         .map(|_| {
             let t = Instant::now();
-            let _ = lower(ex, opts, None);
+            let _ = lower(ex, opts, libs);
             t.elapsed()
         })
         .min()
@@ -464,27 +718,39 @@ fn best_of_three(ex: &sc_frontend::exchange::Exchange, opts: &LowerOptions) -> D
 }
 
 /// Elaborates and lowers the request of `rtl` on the second path.
-fn measure(worker: &Worker, rtl: &Rtl, job: &Job, time: bool) -> Result<Measure> {
+fn measure(
+    worker: &Worker,
+    rtl: &Rtl,
+    job: &Job,
+    libs: Option<&sc_db::LibSet>,
+    time: bool,
+) -> Result<Measure> {
     let params: Vec<(String, String)> = job
         .parameters
         .iter()
         .filter_map(|p| p.split_once('='))
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .collect();
-    let bytes = worker.elaborate(&sc_frontend::slang::request(rtl, &job.top, &params))?;
+    let bytes = worker.elaborate(&sc_frontend::slang::request(
+        rtl,
+        &job.top,
+        &params,
+        &SlangOptions::default(),
+    ))?;
     let ex = sc_frontend::exchange::read(&bytes)
         .map_err(|d| anyhow!("{}: {}", d.code().as_str(), d.message))?;
     let opts = LowerOptions {
         array_warn_bits: 0,
         ..LowerOptions::defaults()
     };
-    let lowered = lower(&ex, &opts, None).map_err(|d| {
+    let lowered = lower(&ex, &opts, libs).map_err(|d| {
         anyhow!(
             "lowering: {}",
             first_error(&d).unwrap_or_else(|| "failed".into())
         )
     })?;
-    let lower_time = time.then(|| best_of_three(&ex, &opts));
+    let lower_time = time.then(|| best_of_three(&ex, &opts, libs));
+    let eval_time = if time { time_eval(&lowered.ir)? } else { None };
     let mut arrays = Vec::new();
     for d in &lowered.diags {
         if d.code().as_str() != "RTL0212" {
@@ -507,6 +773,7 @@ fn measure(worker: &Worker, rtl: &Rtl, job: &Job, time: bool) -> Result<Measure>
         peaks: lowered.peaks,
         arrays,
         lower_time,
+        eval_time,
     })
 }
 
@@ -559,10 +826,15 @@ pub(crate) fn design_report(results: &[DesignResult]) -> String {
     for r in results {
         let _ = writeln!(
             out,
-            "{} [{}]: {} modules, {} ops, {} registers, {} latches; exchange {} bytes; unrolled {} iterations, {} calls; split set {} bits; {} arrays",
+            "{} [{}]: {} modules{}, {} ops, {} registers, {} latches; exchange {} bytes; unrolled {} iterations, {} calls; split set {} bits; {} arrays",
             r.id,
             r.tags.join(", "),
             r.summary.modules,
+            if r.summary.library == 0 {
+                String::new()
+            } else {
+                format!(" ({} library)", r.summary.library)
+            },
             r.summary.ops,
             r.summary.registers,
             r.summary.latches,
@@ -677,6 +949,7 @@ fn run_manifest(
     root: &Path,
     bench: &Path,
     file: &str,
+    only_id: Option<&str>,
     time: bool,
 ) -> Result<Vec<DesignResult>> {
     let text =
@@ -691,9 +964,11 @@ fn run_manifest(
         job,
         stand_ins,
     } in manifest_jobs(&m, name, root, bench)
+        .into_iter()
+        .filter(|p| only_id.is_none_or(|i| p.id == i))
     {
         let first = runner
-            .run(&job)
+            .run_checked(&job, true)
             .with_context(|| format!("design {id}, first run"))?;
         if !first.ok || first.word.is_none() {
             let errors: Vec<String> = first
@@ -719,8 +994,21 @@ fn run_manifest(
         if !own.is_empty() {
             failures.push(format!("{id}: warnings {own:?}"));
         }
+        if job.library.is_some() && word.summary.library == 0 {
+            failures.push(format!(
+                "{id}: the library is loaded but no cell became a library module"
+            ));
+        }
         if !word.verify_errors.is_empty() {
             failures.push(format!("{id}: the verifier says {}", word.verify_errors[0]));
+        }
+        match &word.text {
+            Some(Ok((bytes, took))) => println!(
+                "text round trip: {id}: ok, {bytes} bytes, {:.2} s",
+                took.as_secs_f64()
+            ),
+            Some(Err(e)) => failures.push(format!("{id}: text round trip: {e}")),
+            None => {}
         }
         let second = runner
             .run(&job)
@@ -734,7 +1022,9 @@ fn run_manifest(
         if second.diags != first.diags {
             failures.push(format!("{id}: two runs give different diagnostics"));
         }
-        let measure = measure(worker, rtl, &job, time).with_context(|| id.clone())?;
+        let libs = runner.libset(&job)?;
+        let measure =
+            measure(worker, rtl, &job, libs.as_ref(), time).with_context(|| id.clone())?;
         results.push(DesignResult {
             id,
             summary: word.summary,
@@ -1014,7 +1304,7 @@ pub(crate) struct TestOutcome {
 }
 
 /// The constructs of the `RTL0302` errors of `diags`, sorted and without repeats.
-fn unsupported_constructs(diags: &[Diagnostic]) -> Vec<String> {
+pub(crate) fn unsupported_constructs(diags: &[Diagnostic]) -> Vec<String> {
     let set: BTreeSet<String> = diags
         .iter()
         .filter(|d| d.severity() == Severity::Error && d.code().as_str() == "RTL0302")
@@ -1064,6 +1354,8 @@ fn test_job(root: &Path, t: &Test) -> Job {
         unit: "single".to_owned(),
         top: t.meta.top().into_iter().collect(),
         parameters: Vec::new(),
+        library: None,
+        knobs: Vec::new(),
     }
 }
 
@@ -1126,7 +1418,7 @@ fn run_sv_tests(
             Some(code) => (code, None),
             None if run.ok => {
                 let m = match &run.rtl {
-                    Some(rtl) => match measure(worker, rtl, &job, time) {
+                    Some(rtl) => match measure(worker, rtl, &job, None, time) {
                         Ok(m) => Some(m),
                         Err(e) => {
                             measure_errors.push(format!("{}: measuring: {e:#}", t.path));
@@ -1269,9 +1561,74 @@ fn input_dir(var: &str) -> Result<PathBuf> {
         .with_context(|| format!("{var} is not set; run inside `nix develop .#synth`"))
 }
 
+/// One design of the manifests as the equivalence check reads it: the request bundle of the
+/// worker's `--ast-json` mode and the size of the sources and headers in it.
+pub(crate) struct EquivInput {
+    pub(crate) id: String,
+    pub(crate) bundle: Vec<u8>,
+    pub(crate) source_bytes: u64,
+}
+
+/// The bundles of the manifest designs: `ibex-small` and `cdc-fifo-gray` for those names, every
+/// design of `ibex.toml`, `common-cells.toml` and `epfl.toml` for `None`. The frontend reads the
+/// design once to find the files; the bundle is built from its RTL with the default options.
+pub(crate) fn equiv_inputs(root: &Path, only: Option<&str>) -> Result<Vec<EquivInput>> {
+    let bench = root.join(BENCH_DIR);
+    let runner = Runner::new()?;
+    let mut out = Vec::new();
+    for (var, file) in [
+        ("SC_IBEX", "ibex.toml"),
+        ("SC_COMMON_CELLS", "common-cells.toml"),
+        ("SC_EPFL", "epfl.toml"),
+    ] {
+        let text =
+            std::fs::read_to_string(bench.join(file)).with_context(|| format!("reading {file}"))?;
+        let m = Manifest::parse(&text).with_context(|| file.to_owned())?;
+        let name = root_name(&m.root).with_context(|| format!("{file}: root {}", m.root))?;
+        let planned = manifest_jobs(&m, name, &input_dir(var)?, &bench);
+        for p in planned
+            .into_iter()
+            .filter(|p| only.is_none_or(|o| o == p.id))
+        {
+            let run = runner
+                .run(&p.job)
+                .with_context(|| format!("design {}", p.id))?;
+            let rtl = run
+                .rtl
+                .with_context(|| format!("{}: the frontend left no RTL", p.id))?;
+            let params: Vec<(String, String)> = p
+                .job
+                .parameters
+                .iter()
+                .filter_map(|q| q.split_once('='))
+                .map(|(n, v)| (n.to_owned(), v.to_owned()))
+                .collect();
+            let source_bytes = rtl
+                .files()
+                .iter()
+                .map(|(_, _, text)| text.len() as u64)
+                .sum();
+            out.push(EquivInput {
+                id: p.id,
+                bundle: sc_frontend::slang::request(
+                    &rtl,
+                    &p.job.top,
+                    &params,
+                    &SlangOptions::default(),
+                ),
+                source_bytes,
+            });
+        }
+    }
+    if out.is_empty() {
+        bail!("no manifest design named {only:?}");
+    }
+    Ok(out)
+}
+
 /// Prints the lowering times (`--time`) after the report, with the load average. This is the
 /// only output that holds wall-clock time; the report above it stays deterministic.
-fn print_times(times: &str) {
+fn print_times(times: &str, evals: &str) {
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     let load = load
         .split_whitespace()
@@ -1281,6 +1638,13 @@ fn print_times(times: &str) {
     println!("\ntime: lowering only, best of 3, release build advised; load average {load}");
     println!("time: design\tms");
     print!("{times}");
+    if !evals.is_empty() {
+        println!(
+            "\ntime: sc_word::Evaluator on the module with the most ops, best of 3, {EVAL_PATTERNS} patterns"
+        );
+        println!("time: design\tmodule\tops\tprepare ms\tus per pattern");
+        print!("{evals}");
+    }
 }
 
 /// Runs the corpus: the selected design or all, and prints the report.
@@ -1291,25 +1655,48 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool, time: bool) -> Result
     let bench = root.join(BENCH_DIR);
     let runner = Runner::new()?;
     let worker = Worker::from_env()?;
-    let want = |d: Design| only.is_none() || only == Some(d);
+    // `ibex` runs both entries of `ibex.toml`; `ibex-small-icg` runs the second alone.
+    let want = |d: Design| match (only, d) {
+        (None, _) | (Some(Design::IbexSmallIcg), Design::Ibex) => true,
+        (o, d) => o == Some(d),
+    };
+    let only_id = (only == Some(Design::IbexSmallIcg)).then_some("ibex-small-icg");
     let mut largest = Largest::default();
     let mut array_rule = Largest::default();
     let mut report = String::new();
     let mut times = String::new();
+    let mut evals = String::new();
     for (design, var, file) in [
         (Design::Ibex, "SC_IBEX", "ibex.toml"),
         (Design::Epfl, "SC_EPFL", "epfl.toml"),
+        (Design::CdcFifoGray, "SC_COMMON_CELLS", "common-cells.toml"),
     ] {
         if !want(design) {
             continue;
         }
-        let results = run_manifest(&runner, &worker, &input_dir(var)?, &bench, file, time)?;
+        let only_id = if design == Design::Ibex {
+            only_id
+        } else {
+            None
+        };
+        let results = run_manifest(
+            &runner,
+            &worker,
+            &input_dir(var)?,
+            &bench,
+            file,
+            only_id,
+            time,
+        )?;
         report.push_str(&design_report(&results));
         for r in &results {
             largest.take(&r.id, &r.measure);
             array_rule.take(&r.id, &r.measure);
             if let Some(t) = r.measure.lower_time {
                 let _ = writeln!(times, "{}\t{:.3}", r.id, t.as_secs_f64() * 1e3);
+            }
+            if let Some(e) = &r.measure.eval_time {
+                evals.push_str(&e.line(&r.id));
             }
         }
     }
@@ -1342,7 +1729,9 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool, time: bool) -> Result
         report.push_str(&svl.report("sv-tests subset"));
     }
     report.push_str(&largest.report("largest over the designs run"));
-    report.push_str(&array_rule.report("largest over the manifest designs (ibex, epfl)"));
+    report.push_str(
+        &array_rule.report("largest over the manifest designs (ibex, epfl, common cells)"),
+    );
     let unroll_rule = pow2_ceil(4 * largest.iterations.0.max(largest.calls.0));
     let array = pow2_ceil(2 * array_rule.array_bits.0);
     let _ = writeln!(
@@ -1351,12 +1740,12 @@ pub fn run(root: &Path, only: Option<Design>, bless: bool, time: bool) -> Result
     );
     print!("{report}");
     if time {
-        print_times(&times);
+        print_times(&times, &evals);
     }
     if only.is_none() {
         check_limits(&largest, array, &LowerOptions::defaults())?;
         println!(
-            "limits: the proposed limits are above the corpus peaks; array_warn_bits equals the derived value; no frontend warning in ibex or epfl"
+            "limits: the proposed limits are above the corpus peaks; array_warn_bits equals the derived value; no frontend warning in a manifest design"
         );
     }
     Ok(())
@@ -1367,7 +1756,7 @@ mod tests {
     use super::*;
 
     fn bench_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench/frontend")
+        crate::xtask_dir().join("../bench/frontend")
     }
 
     #[test]
@@ -1413,6 +1802,10 @@ mod tests {
             Path::new("/b/ibex/x.sv")
         );
         assert_eq!(host_path(root, bench, "rtl/x.sv"), Path::new("/r/rtl/x.sv"));
+        assert_eq!(
+            host_path(root, Path::new("/w/bench/frontend"), "REF/ibex/x.sv"),
+            Path::new("/w/bench/reference/ibex/x.sv")
+        );
     }
 
     #[test]
@@ -1563,6 +1956,7 @@ mod tests {
             id: id.to_owned(),
             summary: Summary {
                 modules: 2,
+                library: 1,
                 ops: 10,
                 registers: 3,
                 latches: 1,
@@ -1576,6 +1970,7 @@ mod tests {
                 },
                 arrays,
                 lower_time: None,
+                eval_time: None,
             },
             notes,
             warnings: BTreeMap::from([("RTL0212".to_owned(), 1)]),
@@ -1591,7 +1986,7 @@ mod tests {
         let (ra, rb) = (design_report(&a), design_report(&b));
         assert_eq!(ra, rb);
         assert_eq!(ra, design_report(&a));
-        assert!(ra.contains("a [cpu, rv32]: 2 modules, 10 ops, 3 registers, 1 latches; exchange 1000 bytes; unrolled 7 iterations, 2 calls; split set 0 bits; 2 arrays"), "{ra}");
+        assert!(ra.contains("a [cpu, rv32]: 2 modules (1 library), 10 ops, 3 registers, 1 latches; exchange 1000 bytes; unrolled 7 iterations, 2 calls; split set 0 bits; 2 arrays"), "{ra}");
         assert!(
             ra.contains("  stand-in source: BENCH/ibex/prim_clock_gating.sv"),
             "{ra}"
@@ -1668,6 +2063,135 @@ mod tests {
         assert_eq!(
             r,
             "sv-tests: 3 tests\n  RTL0302: 2\n  ok: 1\nconstructs behind RTL0302 (tests that use each):\n  statement/wait: 2\n  class/class: 1\n"
+        );
+    }
+}
+
+#[cfg(test)]
+mod pinned_tests {
+    use super::*;
+    use crate::ref_designs::pinned_designs;
+    use crate::ref_synth::{CONFIG, Config};
+
+    fn workspace() -> PathBuf {
+        crate::xtask_dir().join("..")
+    }
+
+    fn manifest(root: &Path, file: &str) -> Manifest {
+        Manifest::parse(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap()
+    }
+
+    /// The sources of an entry in order (shared ones first), with the `REF/` prefix written as
+    /// the repository path it stands for.
+    fn entry_sources(m: &Manifest, id: &str) -> Vec<String> {
+        let d = m.design.iter().find(|d| d.id == id).unwrap();
+        m.rtl
+            .sources
+            .iter()
+            .chain(&d.sources)
+            .map(|s| match s.strip_prefix("REF/") {
+                Some(rest) => format!("bench/reference/{rest}"),
+                None => s.clone(),
+            })
+            .collect()
+    }
+
+    /// The `NAME=VALUE` overrides, sorted: their order carries no meaning.
+    fn params(m: &Manifest) -> Vec<String> {
+        sorted(
+            m.rtl
+                .parameters
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect(),
+        )
+    }
+
+    fn sorted(mut v: Vec<String>) -> Vec<String> {
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn pinned_entries_match_designs() {
+        let root = workspace();
+        let cfg: Config =
+            toml::from_str(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
+        let pinned = pinned_designs(&root).unwrap();
+        assert_eq!(pinned.len(), 2);
+        for d in &pinned {
+            let name = &d.name;
+            let r = d
+                .frontend
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name}: no `frontend` entry in bench/designs.toml"));
+            let m = manifest(&root, &r.file);
+            let e = m
+                .design
+                .iter()
+                .find(|e| e.id == r.id)
+                .unwrap_or_else(|| panic!("{name}: {} has no design `{}`", r.file, r.id));
+            let s = &cfg.design[name];
+            assert_eq!(m.root, d.source.env, "{name}: the nix input");
+            assert_eq!(
+                e.top.clone().unwrap_or_else(|| m.rtl.top.clone()),
+                std::slice::from_ref(&d.top),
+                "{name}: top"
+            );
+            // The inputs of the reference synthesis: the entry of its own manifest with the
+            // replacements applied, else the sources listed in synth.toml.
+            let (want_sources, want_params, want_defines, want_includes) = match &s.manifest {
+                Some(sm) => {
+                    let sm_file = manifest(&root, &sm.file);
+                    let mut src = entry_sources(&sm_file, &sm.id);
+                    for rep in &s.replace {
+                        let from = rep.from.replace("BENCH/", "bench/frontend/");
+                        let at = src
+                            .iter()
+                            .position(|x| x.replace("BENCH/", "bench/frontend/") == from)
+                            .unwrap_or_else(|| panic!("{name}: replace of {}", rep.from));
+                        src[at].clone_from(&rep.to);
+                    }
+                    (
+                        src,
+                        params(&sm_file),
+                        sm_file.rtl.defines.clone(),
+                        sm_file.rtl.include_dirs.clone(),
+                    )
+                }
+                None => (
+                    s.sources.clone(),
+                    sorted(s.parameters.clone()),
+                    s.defines.clone(),
+                    s.include_dirs.clone(),
+                ),
+            };
+            assert_eq!(entry_sources(&m, &r.id), want_sources, "{name}: sources");
+            assert_eq!(params(&m), want_params, "{name}: parameters of synth.toml");
+            assert_eq!(m.rtl.defines, want_defines, "{name}: defines");
+            assert_eq!(
+                m.rtl.include_dirs, want_includes,
+                "{name}: include directories"
+            );
+            if d.manifest.is_none() {
+                assert_eq!(
+                    params(&m),
+                    sorted(d.parameters.clone()),
+                    "{name}: parameters of designs.toml"
+                );
+            }
+        }
+        // The Ibex entry reads the library clock gate and needs the library.
+        let ibex = manifest(&root, "bench/frontend/ibex.toml");
+        let icg = ibex
+            .design
+            .iter()
+            .find(|d| d.id == "ibex-small-icg")
+            .unwrap();
+        assert_eq!(icg.library.as_deref(), Some("sky130_hd"));
+        assert!(
+            icg.sources
+                .contains(&"REF/ibex/prim_clock_gating.sv".to_owned())
         );
     }
 }

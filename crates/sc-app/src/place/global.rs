@@ -151,6 +151,14 @@ params = { init = "center" }
         ]})
         .with_see_also(&["place.legalize", "place.check", "floorplan.init"])
         .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0502", "PLC0503", "PLC0504", "PLC0801", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "KRN0002", "KRN0003"])
+        .with_phases(&["model", "density", "global", "commit"])
+        .with_optional_phases(&["timer", "mlg", "filler", "cgp"])
+        .with_progress(&[
+            ("global", "iterations"),
+            ("filler", "iterations"),
+            ("cgp", "iterations"),
+        ])
+        .with_summary(&["place.hpwl.dbu", "place.global.overflow"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
@@ -170,12 +178,16 @@ params = { init = "center" }
             ctx.env.backend("sta", &[Backend::Cpu])?;
             timing_weights::require_constraints(&snap)?;
         }
-        let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
+        let (model, notes) = {
+            let _p = ctx.env.live.phase("model");
+            PlaceModel::build(&snap, &ctx.env.job)?
+        };
         for n in notes {
             ctx.env.emit(n);
         }
         let work0 = ctx.env.job.progress().done;
         let mut weigher = if timing.enabled {
+            let _p = ctx.env.live.phase("timer");
             let t = TimingKnobs::from_values(&ctx.env.knobs)?;
             let w = WireKnobs::from_values(&ctx.env.knobs)?;
             Some(TimerWeigher::new(
@@ -226,6 +238,7 @@ params = { init = "center" }
         let wire = hpwl(&model, &pos, &model.objs.orient);
 
         if cells > 0 {
+            let _p = ctx.env.live.phase("commit");
             let mut t = ctx.db.begin();
             let applied = (|| {
                 for (i, src) in model.objs.src.iter().enumerate() {

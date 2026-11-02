@@ -421,6 +421,114 @@ fn nldm(a: &mut Accounting, n: &Nldm) -> Result<(), AccountingError> {
     }
     Ok(())
 }
+#[cfg(test)]
+thread_local! {
+    static VIA_RECT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_via_rect_visits() -> usize {
+    VIA_RECT_VISITS.with(|visits| visits.replace(0))
+}
+
+fn via_rect(
+    a: &mut Accounting,
+    rects: &[(sc_core::id::LayerId, sc_core::geom::Rect)],
+) -> Result<(), AccountingError> {
+    #[cfg(test)]
+    VIA_RECT_VISITS.with(|visits| visits.set(visits.get() + 1));
+    a.visit()?;
+    let values = Layout::array::<(sc_core::id::LayerId, sc_core::geom::Rect)>(rects.len())
+        .map_err(|_| AccountingError::Overflow)?;
+    let (layout, _) = Layout::new::<[usize; 2]>()
+        .extend(values)
+        .map_err(|_| AccountingError::Overflow)?;
+    a.add(layout.pad_to_align().size())
+}
+
+fn via_rects(a: &mut Accounting, vias: &crate::ViaDefTable) -> Result<(), AccountingError> {
+    for rects in vias.rects.iter() {
+        via_rect(a, rects)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn certify_appended_via_rects(
+    previous: Result<usize, AccountingError>,
+    vias: &crate::ViaDefTable,
+    from: u32,
+    limit: Option<usize>,
+) -> Result<usize, AccountingError> {
+    let remaining = limit
+        .ok_or(AccountingError::Unconfigured)?
+        .checked_sub(from as usize)
+        .ok_or(AccountingError::WorkLimit)?;
+    let mut a = Accounting::new(remaining);
+    a.add(previous?)?;
+    for row in from..vias.rects.len() {
+        via_rect(&mut a, vias.rects.get(row))?;
+    }
+    Ok(a.bytes())
+}
+
+pub(crate) fn certify_via_rects(
+    vias: &crate::ViaDefTable,
+    limit: Option<usize>,
+) -> Result<usize, AccountingError> {
+    let mut a = Accounting::new(limit.ok_or(AccountingError::Unconfigured)?);
+    via_rects(&mut a, vias)?;
+    Ok(a.bytes())
+}
+
+fn route(a: &mut Accounting, r: &crate::library::route::RouteRules) -> Result<(), AccountingError> {
+    use crate::library::route::SpacingTable;
+    a.vec(&r.vias)?;
+    for via in &r.vias {
+        a.string(&via.name)?;
+        a.vec(&via.shapes)?;
+        if let Some(params) = &via.generated {
+            a.string(&params.rule)?;
+            opt_string(a, params.pattern.as_ref())?;
+        }
+    }
+    a.vec(&r.via_rules)?;
+    for rule in &r.via_rules {
+        a.string(&rule.name)?;
+        a.vec(&rule.layers)?;
+        a.vec(&rule.vias)?;
+    }
+    a.vec(&r.layers)?;
+    for layer in &r.layers {
+        a.vec(&layer.spacing)?;
+        a.vec(&layer.spacing_tables)?;
+        for table in &layer.spacing_tables {
+            match table {
+                SpacingTable::ParallelRunLength {
+                    lengths,
+                    widths,
+                    spacing,
+                } => {
+                    a.vec(lengths)?;
+                    a.vec(widths)?;
+                    a.vec(spacing)?;
+                }
+                SpacingTable::TwoWidths { rows } => {
+                    a.vec(rows)?;
+                    for row in rows {
+                        a.vec(&row.spacing)?;
+                    }
+                }
+                SpacingTable::Influence { rows } => a.vec(rows)?,
+                SpacingTable::Orthogonal { rows } => a.vec(rows)?,
+            }
+        }
+        a.vec(&layer.min_step)?;
+        a.vec(&layer.min_enclosed_area)?;
+        a.vec(&layer.enclosure)?;
+    }
+    Ok(())
+}
+
 fn library(a: &mut Accounting, l: &Library) -> Result<(), AccountingError> {
     a.arc::<Library>()?;
     a.string(&l.name)?;
@@ -444,6 +552,12 @@ fn library(a: &mut Accounting, l: &Library) -> Result<(), AccountingError> {
         a.visit()?;
         a.string(&m.name)?;
         opt_string(a, m.liberty_footprint.as_ref())?;
+        a.vec(&m.special)?;
+        a.vec(&m.buses)?;
+        for bus in &m.buses {
+            a.string(&bus.name)?;
+            a.vec(&bus.pins)?;
+        }
         a.vec(&m.pins)?;
         for p in &m.pins {
             a.visit()?;
@@ -458,6 +572,7 @@ fn library(a: &mut Accounting, l: &Library) -> Result<(), AccountingError> {
             function(a, s.next_state.as_ref())?;
             function(a, s.clear.as_ref())?;
             function(a, s.preset.as_ref())?;
+            function(a, s.clocked_on_also.as_ref())?;
         }
         a.vec(&m.arcs)?;
         for arc in &m.arcs {
@@ -469,6 +584,7 @@ fn library(a: &mut Accounting, l: &Library) -> Result<(), AccountingError> {
             }
         }
     }
+    route(a, &l.route)?;
     a.vec(&l.families)?;
     for f in &l.families {
         a.vec(&f.members)?;
@@ -621,6 +737,34 @@ impl Design {
         self.segs.b.account_retained(&mut a)?;
         self.segs.width.account_retained(&mut a)?;
         self.segs.alive.account_retained(&mut a)?;
+        self.segs.ext_a.account_retained(&mut a)?;
+        self.segs.ext_b.account_retained(&mut a)?;
+        self.segs.kind.account_retained(&mut a)?;
+        self.segs.status.account_retained(&mut a)?;
+        self.segs.shape.account_retained(&mut a)?;
+        self.segs.form.account_retained(&mut a)?;
+        self.vias.net.account_retained(&mut a)?;
+        self.vias.via.account_retained(&mut a)?;
+        self.vias.at.account_retained(&mut a)?;
+        self.vias.orient.account_retained(&mut a)?;
+        self.vias.kind.account_retained(&mut a)?;
+        self.vias.status.account_retained(&mut a)?;
+        self.vias.shape.account_retained(&mut a)?;
+        self.vias.alive.account_retained(&mut a)?;
+        self.via_defs.name.account_retained(&mut a)?;
+        self.via_defs.bottom.account_retained(&mut a)?;
+        self.via_defs.cut.account_retained(&mut a)?;
+        self.via_defs.top.account_retained(&mut a)?;
+        self.via_defs.rects.account_retained(&mut a)?;
+        self.via_defs.generated.account_retained(&mut a)?;
+        self.via_defs.params.account_retained(&mut a)?;
+        self.via_defs.alive.account_retained(&mut a)?;
+        self.gcell_grid.axis.account_retained(&mut a)?;
+        self.gcell_grid.start.account_retained(&mut a)?;
+        self.gcell_grid.count.account_retained(&mut a)?;
+        self.gcell_grid.step.account_retained(&mut a)?;
+        self.gcell_grid.alive.account_retained(&mut a)?;
+        via_rects(&mut a, &self.via_defs)?;
         constraints(&mut a, &self.constraints)?;
         let core = a.bytes();
         if let Some(set) = &self.libs {
@@ -644,6 +788,7 @@ impl Design {
 #[derive(Clone, Debug)]
 pub(crate) struct NestedCertificate {
     pub constraints: Result<usize, AccountingError>,
+    pub via_rects: Result<usize, AccountingError>,
     pub library: Result<usize, AccountingError>,
     pub limit: Option<usize>,
     pub extensions: std::collections::BTreeMap<&'static str, Result<usize, AccountingError>>,
@@ -696,6 +841,7 @@ impl NestedCertificate {
     pub fn new(design: &Design, limit: Option<usize>) -> Self {
         Self {
             constraints: certify_constraints(&design.constraints, limit),
+            via_rects: certify_via_rects(&design.via_defs, limit),
             library: certify_library(design.libs.as_deref(), limit),
             limit,
             extensions: design
@@ -708,6 +854,10 @@ impl NestedCertificate {
 }
 
 impl Design {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "list every retained column explicitly"
+    )]
     pub(crate) fn cached_snapshot_bound(
         &self,
         names: Result<usize, AccountingError>,
@@ -802,6 +952,34 @@ impl Design {
         a.add(self.segs.b.cached_retained_size()?)?;
         a.add(self.segs.width.cached_retained_size()?)?;
         a.add(self.segs.alive.cached_retained_size()?)?;
+        a.add(self.segs.ext_a.cached_retained_size()?)?;
+        a.add(self.segs.ext_b.cached_retained_size()?)?;
+        a.add(self.segs.kind.cached_retained_size()?)?;
+        a.add(self.segs.status.cached_retained_size()?)?;
+        a.add(self.segs.shape.cached_retained_size()?)?;
+        a.add(self.segs.form.cached_retained_size()?)?;
+        a.add(self.vias.net.cached_retained_size()?)?;
+        a.add(self.vias.via.cached_retained_size()?)?;
+        a.add(self.vias.at.cached_retained_size()?)?;
+        a.add(self.vias.orient.cached_retained_size()?)?;
+        a.add(self.vias.kind.cached_retained_size()?)?;
+        a.add(self.vias.status.cached_retained_size()?)?;
+        a.add(self.vias.shape.cached_retained_size()?)?;
+        a.add(self.vias.alive.cached_retained_size()?)?;
+        a.add(self.via_defs.name.cached_retained_size()?)?;
+        a.add(self.via_defs.bottom.cached_retained_size()?)?;
+        a.add(self.via_defs.cut.cached_retained_size()?)?;
+        a.add(self.via_defs.top.cached_retained_size()?)?;
+        a.add(self.via_defs.rects.cached_retained_size()?)?;
+        a.add(self.via_defs.generated.cached_retained_size()?)?;
+        a.add(self.via_defs.params.cached_retained_size()?)?;
+        a.add(self.via_defs.alive.cached_retained_size()?)?;
+        a.add(self.gcell_grid.axis.cached_retained_size()?)?;
+        a.add(self.gcell_grid.start.cached_retained_size()?)?;
+        a.add(self.gcell_grid.count.cached_retained_size()?)?;
+        a.add(self.gcell_grid.step.cached_retained_size()?)?;
+        a.add(self.gcell_grid.alive.cached_retained_size()?)?;
+        a.add(nested.via_rects.clone()?)?;
         a.add(names?)?;
         a.add(nested.constraints.clone()?)?;
         Ok(RetainedSize {

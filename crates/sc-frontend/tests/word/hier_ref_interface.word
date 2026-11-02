@@ -1,0 +1,5 @@
+sc.word 1
+module "hier_ref_interface" {
+  %0 = input "a" : i1 loc "hier_ref_interface.sv" 260..261
+  output "y" %0 loc "hier_ref_interface.sv" 280..281
+}

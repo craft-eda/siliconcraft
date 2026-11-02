@@ -502,6 +502,12 @@ attribute	net:wor
 attribute	pattern:if
 attribute	port:multi
 attribute	port:no symbol
+attribute	stream:narrow
+attribute	stream:select
+attribute	stream:unpacked
+attribute	stream:with
+attribute	string:assignment
+attribute	string:formatting
 attribute	type:associative array
 attribute	type:chandle
 attribute	type:class
@@ -519,6 +525,7 @@ attribute	type:realtime
 attribute	type:sequence
 attribute	type:shortreal
 attribute	type:string
+attribute	type:string variable
 attribute	type:struct initial value
 attribute	type:tagged union
 attribute	type:typeref

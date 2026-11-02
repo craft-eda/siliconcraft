@@ -1,6 +1,6 @@
 //! The Word IR model: modules of ops over values, stored in columns.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -11,10 +11,11 @@ use sc_db::Column;
 use crate::bits::Bits;
 use crate::codes::{
     WRD0001, WRD0002, WRD0003, WRD0004, WRD0101, WRD0102, WRD0103, WRD0106, WRD0109, WRD0118,
-    WRD0119,
+    WRD0119, WRD0122,
 };
 use crate::ids::{MAX_WIDTH, NONE, OpId, StrId, ValueId, WModuleId};
-use crate::op::{OpKind, OpSpec, ResetKind, SrcSpan};
+use crate::op::{OpKind, OpSpec, Pred, ResetKind, SrcSpan};
+use crate::rank::IdSet;
 
 /// Whether a value is the one a design is edited in, or a frozen copy of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,21 @@ pub(crate) const REG_ENABLE: u32 = 1;
 pub(crate) const REG_RESET: u32 = 2;
 /// Register flag: the reset is asynchronous. Needs [`REG_RESET`].
 pub(crate) const REG_ASYNC: u32 = 4;
+/// Register flag: the synchronous reset acts only while the enable is 1. Needs
+/// [`REG_ENABLE`] and [`REG_RESET`], and not [`REG_ASYNC`].
+pub(crate) const REG_EN_FIRST: u32 = 8;
+/// Every register flag.
+const REG_FLAGS: u32 = REG_ENABLE | REG_RESET | REG_ASYNC | REG_EN_FIRST;
+
+/// The shape of a `reg` op. The operands are the clock, the data, then the enable if `enable`,
+/// then the reset signal and the reset value if `reset` is set.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RegShape {
+    /// Whether the register has an enable.
+    pub enable: bool,
+    /// The reset of the register, if it has one.
+    pub reset: Option<ResetKind>,
+}
 
 /// The Word IR of a design.
 ///
@@ -48,11 +64,11 @@ pub struct WordIr {
     pub(crate) modules_alive: Column<bool>,
     pub(crate) modules_library: Column<bool>,
     pub(crate) modules_name: Column<u32>,
-    pub(crate) ops_alive: Column<bool>,
+    pub(crate) ops_alive: Counted<bool>,
     pub(crate) ops_args: Column<[u32; 2]>,
     pub(crate) ops_attr: Column<[u32; 2]>,
     pub(crate) ops_kind: Column<OpKind>,
-    pub(crate) ops_module: Column<u32>,
+    pub(crate) ops_module: Counted<u32>,
     pub(crate) ops_dp_region: Column<Option<DpRegionId>>,
     pub(crate) ops_results: Column<[u32; 2]>,
     pub(crate) ops_span: Column<[u32; 2]>,
@@ -64,6 +80,10 @@ pub struct WordIr {
     pub(crate) intern: Arc<BTreeMap<Arc<str>, u32>>,
     /// Derived: the port ops (inputs and outputs) of each module in creation order.
     pub(crate) ports: Arc<Vec<Vec<u32>>>,
+    /// Derived: every op (live or killed) of each module in creation order, so a pass over
+    /// one module costs its size and not the size of the design. Each module's list is shared
+    /// on its own, so an edit after a clone copies the list of its module only.
+    pub(crate) mod_ops: Arc<Vec<Arc<Vec<u32>>>>,
 }
 
 impl Default for WordIr {
@@ -78,6 +98,8 @@ enum Attr<'a> {
     Port(&'a str, OpKind),
     Const(&'a Bits),
     Inst(WModuleId, &'a str),
+    /// The flags (registers only) and the name of a register, latch or clock gate.
+    Seq(u32, &'a str),
 }
 
 /// An op that passed the local rules.
@@ -99,6 +121,63 @@ impl Shape<'_> {
     }
 }
 
+thread_local! {
+    /// The op rows that the edits and queries of one module visited, for the tests that bound
+    /// the cost of a pass by the size of its module.
+    #[cfg(any(test, feature = "testing"))]
+    static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A column whose `get` reads are counted in a test build, so a loop over the rows of the
+/// whole design through `get` shows in `rows_visited`; `iter` and `chunk` are not counted.
+/// It is a plain column otherwise.
+#[derive(Clone, Debug)]
+pub(crate) struct Counted<T: Clone>(Column<T>);
+
+impl<T: Clone> Counted<T> {
+    pub(crate) fn new() -> Self {
+        Counted(Column::new())
+    }
+
+    pub(crate) fn from_column(c: Column<T>) -> Self {
+        Counted(c)
+    }
+
+    /// The row `row`; a read counts as one visited row in a test build.
+    pub(crate) fn get(&self, row: u32) -> &T {
+        count_scan();
+        self.0.get(row)
+    }
+}
+
+impl<T: Clone> std::ops::Deref for Counted<T> {
+    type Target = Column<T>;
+
+    fn deref(&self) -> &Column<T> {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Counted<T> {
+    fn deref_mut(&mut self) -> &mut Column<T> {
+        &mut self.0
+    }
+}
+
+/// Counts one visited op row in a test build.
+#[inline]
+fn count_scan() {
+    #[cfg(any(test, feature = "testing"))]
+    SCANNED.with(|c| c.set(c.get() + 1));
+}
+
+/// The op rows visited so far by the edits and queries of one module, on this thread.
+#[cfg(any(test, feature = "testing"))]
+#[must_use]
+pub fn rows_visited() -> u64 {
+    SCANNED.with(std::cell::Cell::get)
+}
+
 fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
     Diagnostic::new(code, msg)
 }
@@ -106,18 +185,29 @@ fn err(code: sc_api::diag::Code, msg: impl Into<String>) -> Diagnostic {
 /// Checks the flags of a register op.
 ///
 /// # Errors
-/// `WRD0109` for a bit above bit 2, or bit 2 (asynchronous reset) without bit 1 (reset).
+/// `WRD0109` for a bit above bit 3, or bit 2 (asynchronous reset) without bit 1 (reset);
+/// `WRD0122` for bit 3 (reset under the enable) without bits 0 and 1 or with bit 2.
 pub(crate) fn check_reg_flags(flags: u32) -> Result<(), Diagnostic> {
-    if flags & !(REG_ENABLE | REG_RESET | REG_ASYNC) != 0 {
+    if flags & !REG_FLAGS != 0 {
         return Err(err(
             WRD0109,
-            format!("register flags {flags:#b} set a bit above bit 2"),
+            format!("register flags {flags:#b} set a bit above bit 3"),
         ));
     }
     if flags & REG_ASYNC != 0 && flags & REG_RESET == 0 {
         return Err(err(
             WRD0109,
             format!("register flags {flags:#b} name an asynchronous reset without a reset"),
+        ));
+    }
+    if flags & REG_EN_FIRST != 0
+        && (flags & (REG_ENABLE | REG_RESET) != REG_ENABLE | REG_RESET || flags & REG_ASYNC != 0)
+    {
+        return Err(err(
+            WRD0122,
+            format!(
+                "register flags {flags:#b} name a synchronous reset under the enable without an enable, a synchronous reset, or with an asynchronous reset"
+            ),
         ));
     }
     Ok(())
@@ -145,11 +235,11 @@ impl WordIr {
             modules_alive: Column::new(),
             modules_library: Column::new(),
             modules_name: Column::new(),
-            ops_alive: Column::new(),
+            ops_alive: Counted::new(),
             ops_args: Column::new(),
             ops_attr: Column::new(),
             ops_kind: Column::new(),
-            ops_module: Column::new(),
+            ops_module: Counted::new(),
             ops_dp_region: Column::new(),
             ops_results: Column::new(),
             ops_span: Column::new(),
@@ -159,6 +249,7 @@ impl WordIr {
             values_width: Column::new(),
             intern: Arc::new(BTreeMap::new()),
             ports: Arc::new(Vec::new()),
+            mod_ops: Arc::new(Vec::new()),
         }
     }
 
@@ -199,6 +290,7 @@ impl WordIr {
         self.modules_alive.push(true);
         self.modules_library.push(false);
         Arc::make_mut(&mut self.ports).push(Vec::new());
+        Arc::make_mut(&mut self.mod_ops).push(Arc::new(Vec::new()));
         Ok(WModuleId::new(id))
     }
 
@@ -318,6 +410,37 @@ impl WordIr {
         *self.ops_attr.get(op.raw())
     }
 
+    /// The shape of a `reg` op: whether it has an enable and which reset it has. `None` when
+    /// `op` is not a `reg` or its flags are not a combination that the verifier accepts.
+    #[must_use]
+    pub fn reg_shape(&self, op: OpId) -> Option<RegShape> {
+        if self.op_kind(op) != OpKind::Reg {
+            return None;
+        }
+        let flags = self.op_attr(op)[0];
+        if check_reg_flags(flags).is_err() {
+            return None;
+        }
+        let reset = match (flags & REG_RESET != 0, flags & REG_ASYNC != 0) {
+            (false, _) => None,
+            (true, false) if flags & REG_EN_FIRST != 0 => Some(ResetKind::SyncEn),
+            (true, false) => Some(ResetKind::Sync),
+            (true, true) => Some(ResetKind::Async),
+        };
+        Some(RegShape {
+            enable: flags & REG_ENABLE != 0,
+            reset,
+        })
+    }
+
+    /// The predicate of an `icmp` op. `None` when `op` is not an `icmp` or its code is unknown.
+    #[must_use]
+    pub fn icmp_pred(&self, op: OpId) -> Option<Pred> {
+        (self.op_kind(op) == OpKind::Icmp)
+            .then(|| Pred::from_code(self.op_attr(op)[0]))
+            .flatten()
+    }
+
     /// The datapath region tag of an op.
     #[must_use]
     pub fn op_dp_region(&self, op: OpId) -> Option<DpRegionId> {
@@ -374,8 +497,12 @@ impl WordIr {
     /// The live ops of a module in ID order.
     #[must_use]
     pub fn ops_of(&self, m: WModuleId) -> Vec<OpId> {
-        (0..self.ops_alive.len())
-            .filter(|i| *self.ops_alive.get(*i) && *self.ops_module.get(*i) == m.raw())
+        self.mod_ops
+            .get(m.index())
+            .map_or(&[][..], |l| l.as_slice())
+            .iter()
+            .copied()
+            .filter(|i| *self.ops_alive.get(*i))
             .map(OpId::new)
             .collect()
     }
@@ -459,6 +586,7 @@ impl WordIr {
                 [start, self.consts_words.len() - start]
             }
             Attr::Inst(callee, name) => [callee.raw(), self.intern(name)],
+            Attr::Seq(flags, name) => [flags, self.intern(name)],
         };
         Ok(self.add_op_unchecked(
             m,
@@ -517,6 +645,7 @@ impl WordIr {
             self.ops_span_file.push(NONE);
         }
         self.ops_alive.push(true);
+        Arc::make_mut(&mut Arc::make_mut(&mut self.mod_ops)[m.index()]).push(id);
         if matches!(kind, OpKind::Input | OpKind::Output) {
             Arc::make_mut(&mut self.ports)[m.index()].push(id);
         }
@@ -746,8 +875,14 @@ impl WordIr {
                 }
                 Ok(Shape::plain(OpKind::Tristate, vec![en, data], [0, 0], wd))
             }
-            OpSpec::Reg { clk, d, en, reset } => self.plan_reg(m, clk, d, en, reset),
-            OpSpec::Latch { en, d } => {
+            OpSpec::Reg {
+                name,
+                clk,
+                d,
+                en,
+                reset,
+            } => self.plan_reg(m, name, clk, d, en, reset),
+            OpSpec::Latch { name, en, d } => {
                 let (we, wd) = (self.live_in(m, en)?, self.live_in(m, d)?);
                 if we != 1 {
                     return Err(err(
@@ -755,21 +890,26 @@ impl WordIr {
                         format!("word.latch: the enable has width {we}"),
                     ));
                 }
-                Ok(Shape::plain(OpKind::Latch, vec![en, d], [0, 0], wd))
+                Ok(Shape {
+                    kind: OpKind::Latch,
+                    args: vec![en, d],
+                    attr: Attr::Seq(0, name),
+                    results: vec![wd],
+                })
             }
-            OpSpec::ClockGate { clk, en, te } => {
+            OpSpec::ClockGate { name, clk, en, te } => {
                 for (n, v) in [("clk", clk), ("en", en), ("te", te)] {
                     let w = self.live_in(m, v)?;
                     if w != 1 {
                         return Err(err(WRD0101, format!("word.clock_gate: {n} has width {w}")));
                     }
                 }
-                Ok(Shape::plain(
-                    OpKind::ClockGate,
-                    vec![clk, en, te],
-                    [0, 0],
-                    1,
-                ))
+                Ok(Shape {
+                    kind: OpKind::ClockGate,
+                    args: vec![clk, en, te],
+                    attr: Attr::Seq(0, name),
+                    results: vec![1],
+                })
             }
             OpSpec::Inst { callee, name, args } => self.plan_inst(m, callee, name, args),
         }
@@ -843,6 +983,7 @@ impl WordIr {
     fn plan_reg<'s>(
         &self,
         m: WModuleId,
+        name: &'s str,
         clk: ValueId,
         d: ValueId,
         en: Option<ValueId>,
@@ -885,11 +1026,19 @@ impl WordIr {
             args.push(r.signal);
             args.push(r.value);
             flags |= REG_RESET;
-            if r.kind == ResetKind::Async {
-                flags |= REG_ASYNC;
+            match r.kind {
+                ResetKind::Async => flags |= REG_ASYNC,
+                ResetKind::SyncEn => flags |= REG_EN_FIRST,
+                ResetKind::Sync => {}
             }
         }
-        Ok(Shape::plain(OpKind::Reg, args, [flags, 0], wd))
+        check_reg_flags(flags)?;
+        Ok(Shape {
+            kind: OpKind::Reg,
+            args,
+            attr: Attr::Seq(flags, name),
+            results: vec![wd],
+        })
     }
 
     fn plan_inst<'s>(
@@ -980,6 +1129,58 @@ impl WordIr {
         Ok(())
     }
 
+    /// Gives the register `op` the data `d`, the enable `en` and the reset `reset`, with the
+    /// same checks as `add_op`. The clock, the name, the op and its result stay, so every
+    /// reader of the register still reads it.
+    ///
+    /// # Errors
+    /// `WRD0103` when `op` is missing, dead or not a `word.reg`, or an operand is missing, dead
+    /// or of another module; `WRD0101` for a width rule; `WRD0109` for an asynchronous reset
+    /// value that is not constant; `WRD0122` for a reset under the enable without an enable.
+    /// A failing call changes nothing.
+    pub fn set_reg_controls(
+        &mut self,
+        op: OpId,
+        d: ValueId,
+        en: Option<ValueId>,
+        reset: Option<crate::op::Reset>,
+    ) -> Result<(), Diagnostic> {
+        self.check_editable()?;
+        if op.raw() >= self.ops_alive.len() || !self.is_alive(op) || self.op_kind(op) != OpKind::Reg
+        {
+            return Err(err(
+                WRD0103,
+                format!("{op} does not exist, was killed or is not a word.reg"),
+            ));
+        }
+        let m = self.op_module(op);
+        let clk = ValueId::new(*self.args_value.get(self.ops_args.get(op.raw())[0]));
+        let name = self.op_attr(op)[1];
+        let name_text = self.str(StrId::new(name)).to_owned();
+        let shape = self.plan_reg(m, &name_text, clk, d, en, reset)?;
+        let width = self.value_width(ValueId::new(self.op_results(op).start));
+        if shape.results != [width] {
+            return Err(err(
+                WRD0101,
+                format!(
+                    "word.reg {op}: data has width {}, the register has width {width}",
+                    self.value_width(d)
+                ),
+            ));
+        }
+        let Attr::Seq(flags, _) = shape.attr else {
+            return Err(err(WRD0103, format!("{op}: not a register shape")));
+        };
+        let start = self.args_value.len();
+        for a in &shape.args {
+            self.args_value.push(a.raw());
+        }
+        self.ops_args
+            .set(op.raw(), [start, self.args_value.len() - start]);
+        self.ops_attr.set(op.raw(), [flags, name]);
+        Ok(())
+    }
+
     /// Makes every live op that reads `old` read `new`. Returns the number of operands
     /// changed. Nothing changes when the call fails.
     ///
@@ -1002,7 +1203,8 @@ impl WordIr {
         }
         let new_is_const = self.is_const_value(new);
         let mut slots = Vec::new();
-        for o in 0..self.ops_alive.len() {
+        let owner = self.op_module(self.value_op(old));
+        for o in self.mod_ops[owner.index()].iter().copied() {
             if !*self.ops_alive.get(o) {
                 continue;
             }
@@ -1044,21 +1246,24 @@ impl WordIr {
         map: &BTreeMap<ValueId, ValueId>,
     ) -> Result<u32, Diagnostic> {
         self.check_editable()?;
-        let mut to = vec![NONE; self.values_op.len() as usize];
+        let mut to: HashMap<u32, u32> = HashMap::with_capacity(map.len());
+        let mut owners: BTreeSet<u32> = BTreeSet::new();
         for (old, new) in map {
             let wo = self.live_value(*old)?;
-            let wn = self.live_in(self.op_module(self.value_op(*old)), *new)?;
+            let om = self.op_module(self.value_op(*old));
+            owners.insert(om.raw());
+            let wn = self.live_in(om, *new)?;
             if wo != wn {
                 return Err(err(
                     WRD0101,
                     format!("{old} has width {wo}, {new} has width {wn}"),
                 ));
             }
-            to[old.index()] = new.raw();
+            to.insert(old.raw(), new.raw());
         }
         if let Some((old, new)) = map
             .iter()
-            .find(|(_, new)| to[new.index()] != NONE)
+            .find(|(_, new)| to.contains_key(&new.raw()))
             .map(|(o, n)| (*o, *n))
         {
             return Err(err(
@@ -1067,17 +1272,19 @@ impl WordIr {
             ));
         }
         let mut slots = Vec::new();
-        for o in 0..self.ops_alive.len() {
+        for o in owners
+            .iter()
+            .flat_map(|m| self.mod_ops[*m as usize].iter().copied())
+        {
             if !*self.ops_alive.get(o) {
                 continue;
             }
             let op = OpId::new(o);
             let [start, count] = *self.ops_args.get(o);
             for j in 0..count {
-                let new = to[*self.args_value.get(start + j) as usize];
-                if new == NONE {
+                let Some(&new) = to.get(self.args_value.get(start + j)) else {
                     continue;
-                }
+                };
                 if self.is_async_reset_value(op, j) && !self.is_const_value(ValueId::new(new)) {
                     return Err(err(
                         WRD0109,
@@ -1103,26 +1310,31 @@ impl WordIr {
     /// `WRD0001` when a live op outside the list still reads a result of an op of the list.
     pub fn kill_ops(&mut self, ops: &[OpId]) -> Result<(), Diagnostic> {
         self.check_editable()?;
-        let mut dying = vec![false; self.ops_alive.len() as usize];
-        let mut dead_value = vec![false; self.values_op.len() as usize];
+        let mut dying_ids: Vec<u32> = Vec::with_capacity(ops.len());
+        let mut dead_ids: Vec<u32> = Vec::new();
+        let mut owners: BTreeSet<u32> = BTreeSet::new();
         for op in ops {
             if op.raw() >= self.ops_alive.len() || !self.is_alive(*op) {
                 return Err(err(WRD0103, format!("{op} does not exist or was killed")));
             }
             self.check_not_port(*op)?;
-            dying[op.index()] = true;
-            for r in self.op_results(*op) {
-                dead_value[r as usize] = true;
-            }
+            dying_ids.push(op.raw());
+            owners.insert(self.op_module(*op).raw());
+            dead_ids.extend(self.op_results(*op));
         }
-        for o in 0..self.ops_alive.len() {
-            if dying[o as usize] || !*self.ops_alive.get(o) {
+        let dying = IdSet::new(&dying_ids);
+        let dead_value = IdSet::new(&dead_ids);
+        for o in owners
+            .iter()
+            .flat_map(|m| self.mod_ops[*m as usize].iter().copied())
+        {
+            if dying.contains(o) || !*self.ops_alive.get(o) {
                 continue;
             }
             let [start, count] = *self.ops_args.get(o);
             for j in 0..count {
                 let a = *self.args_value.get(start + j);
-                if dead_value[a as usize] {
+                if dead_value.contains(a) {
                     let owner = self.value_op(ValueId::new(a));
                     return Err(err(
                         WRD0001,
@@ -1159,7 +1371,8 @@ impl WordIr {
         }
         self.check_not_port(op)?;
         let results = self.op_results(op);
-        for o in 0..self.ops_alive.len() {
+        let owner = self.op_module(op);
+        for o in self.mod_ops[owner.index()].iter().copied() {
             if o == op.raw() || !*self.ops_alive.get(o) {
                 continue;
             }
@@ -1249,7 +1462,7 @@ impl WordIr {
                 a[1] == b[1] && self.str(StrId::new(a[0])) == o.str(StrId::new(b[0]))
             }
             OpKind::Const => self.const_bits(op) == o.const_bits(op),
-            OpKind::Inst => {
+            OpKind::Inst | OpKind::Reg | OpKind::Latch | OpKind::ClockGate => {
                 let (a, b) = (self.op_attr(op), o.op_attr(op));
                 a[0] == b[0] && self.str(StrId::new(a[1])) == o.str(StrId::new(b[1]))
             }

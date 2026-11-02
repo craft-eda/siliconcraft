@@ -3,7 +3,7 @@ title: Frontend and synthesis
 description: From RTL to the Word IR, the Bit IR, and the reference flow for comparison.
 ---
 
-This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. No command converts the Word IR into the Bit IR yet. The reference synthesis and the pinned designs give the benchmarks something to compare with.
+This group covers how RTL becomes a circuit. A separate process elaborates the sources, the lowering turns the result into the Word IR, and the Bit IR is the bit-level circuit that the synthesis passes work on. `synth.lower` converts the Word IR into the Bit IR, `synth.remove_unread` removes the registers that nothing reads and `synth.logic_opt` optimises it. The reference synthesis and the pinned designs give the benchmarks something to compare with.
 
 ```mermaid
 flowchart LR
@@ -11,10 +11,14 @@ flowchart LR
   rtl -->|"synth.elaborate"| wk["Elaboration worker"]
   wk -->|"slang exchange"| low["RTL lowering"]
   low --> word["Word IR"]
-  word --- bit["Bit IR"]
+  word -->|"synth.lower"| bit["Bit IR"]
+  bit -->|"synth.remove_unread"| bit2["Bit IR, unread registers removed"]
+  bit2 -->|"synth.logic_opt"| abc["ABC worker"]
   sat["SAT solving"] -.->|"equivalence, sweeping"| bit
   src --> ref["Reference synthesis"]
   ref -->|"gate-level netlists"| pin["Pinned designs"]
+  pin --> eq["Equivalence sign-off"]
+  src --> eq
 ```
 
 ## Pages, in reading order
@@ -25,5 +29,12 @@ flowchart LR
 4. [Bit IR](/design/frontend-and-synthesis/bit-ir/): the 2-state bit-level circuit.
 5. [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/): the open reference flow for the benchmarks.
 6. [Pinned designs](/design/frontend-and-synthesis/pinned-designs/): the gate-level designs that the benchmark gates run on.
+7. [Benchmark corpus](/design/frontend-and-synthesis/benchmark-corpus/): the PULP benchmark suite, its targets and the elaboration results.
+8. [Equivalence](/design/frontend-and-synthesis/equivalence/): the external checker that decides whether a netlist equals its RTL.
+9. [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): the usable library cells by NPN class, and `dont_use`.
+10. [Bit lowering](/design/frontend-and-synthesis/bit-lowering/): the lowering of the Word IR to the Bit IR, and its self-check.
+11. [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/): jobs, the ABC worker, the check of its answers and the splice.
+12. [Unread registers](/design/frontend-and-synthesis/unread-registers/): the removal of registers that nothing reads, its self-check and how `synth.check` accounts for it.
+13. [Timing-driven synthesis](/design/frontend-and-synthesis/timing-driven/): slack and wire models, mapping with timing, sizing and buffering, logic and datapath by slack, their verification and extension points.
 
 The solver behind equivalence checks is on [SAT solving](/design/platform/sat-solving/).

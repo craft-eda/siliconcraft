@@ -87,7 +87,7 @@ impl Loader<'_> {
         }
     }
 
-    fn nl_key(&self, k: &NetKey) -> NetKey {
+    pub(super) fn nl_key(&self, k: &NetKey) -> NetKey {
         (self.nl_name(&k.0), k.1)
     }
 
@@ -937,6 +937,28 @@ mod tests {
         let total: u64 = n.iter().map(|x| x.payload["count"].as_u64().unwrap()).sum();
         // VDD, VSS and sp from PINS and the net VDD.
         assert_eq!(total, 4);
+        // The wiring of the skipped net VDD, regular and special, is skipped with a note
+        // each; the wiring of n2 is loaded.
+        let wired = src
+            .replacen(
+                " - VDD ( PIN VDD ) ;",
+                " - VDD ( PIN VDD ) + ROUTED M1 ( 0 0 ) ( 10 0 ) ;",
+                1,
+            )
+            .replacen(" - VDD ;", " - VDD + ROUTED M1 100 ( 0 0 ) ( 20 0 ) ;", 1)
+            .replacen(
+                " - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;",
+                " - n2 ( u1 Y ) ( u2 A ) ( PIN y ) + ROUTED M1 ( 0 0 ) ( 30 0 ) ;",
+                1,
+            );
+        let (db, _, diags) = annotate_ok(&wired);
+        let n = notes(&diags, &crate::codes::DEF0141);
+        let ctx: Vec<_> = n
+            .iter()
+            .map(|x| x.payload["context"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(ctx, ["NETS", "SPECIALNETS"], "{diags:#?}");
+        assert_eq!(db.snapshot().design.segs.len(), 1);
     }
 
     /// A netlist with the port `n1` on the net `n1` and nothing else.
@@ -1044,6 +1066,44 @@ mod tests {
         let (_, diags) = annotate_with(&mut db, &src, opts()).unwrap_or_else(|e| panic!("{e:#?}"));
         assert_eq!(has(&diags, &DEF0129), 0);
         assert_eq!(db.snapshot().design.io_pins.len(), 1);
+    }
+
+    /// The wiring of a net follows the net that annotate matched through the divider.
+    #[test]
+    fn annotate_wiring_follows_the_divider() {
+        let netlist = |extra: Option<&str>| {
+            let mut db = db_with_libs();
+            let mut txn = db.begin();
+            let top = txn.add_module("top");
+            txn.set_top(Some(top)).unwrap();
+            txn.add_net("a/b", top).unwrap();
+            if let Some(n) = extra {
+                txn.add_net(n, top).unwrap();
+            }
+            let _ = txn.commit("netlist");
+            db
+        };
+        let src = body("NETS 1 ;\n - a|b + ROUTED M1 ( 0 0 ) ( 0 20 ) ;\nEND NETS\n")
+            .replace("DIVIDERCHAR \"/\"", "DIVIDERCHAR \"|\"");
+        let net_names = |db: &Db| {
+            let d = db.snapshot().design;
+            (0..d.segs.len())
+                .map(|i| {
+                    sc_core::names::NameLookup::name(&d, *d.nets.name.get(d.segs.net.get(i).raw()))
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        // The file's `a|b` is the netlist's `a/b`: the wiring is loaded on it, not skipped.
+        let mut db = netlist(None);
+        let (_, diags) = annotate_with(&mut db, &src, opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(has(&diags, &crate::codes::DEF0141), 0, "{diags:#?}");
+        assert_eq!(net_names(&db), ["a/b"]);
+        // A netlist net named `a|b` is not the one annotate matched, so the wiring stays on
+        // `a/b`.
+        let mut db = netlist(Some("a|b"));
+        annotate_with(&mut db, &src, opts()).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(net_names(&db), ["a/b"]);
     }
 
     #[test]

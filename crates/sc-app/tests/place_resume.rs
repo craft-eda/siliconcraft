@@ -86,7 +86,6 @@ fn go(
             run_dir: Some(run_dir),
             input_run: input,
             sarif: None,
-            terminal: None,
             notes: Vec::new(),
         },
     )

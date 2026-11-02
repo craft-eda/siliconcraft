@@ -1,6 +1,6 @@
 ---
 title: Design decisions
-description: How the tool is built, as seven groups of decision records.
+description: How the tool is built, as eleven groups of decision records.
 ---
 
 Each page under this section records one design decision as it stands now:
@@ -44,10 +44,16 @@ Solid arrows carry design data. Dotted arrows are the checkpoint that each step 
 
 ## The groups
 
+The groups follow the order in which their steps first appear in the flow. Platform, tools, formats, library and timing serve every step, so they sit where a reader first needs them.
+
 1. [Platform and database](/design/platform/): the design tables, names, extensions and worker processes that every other group builds on.
-2. [Formats and IO](/design/formats-and-io/): the readers and writers for netlists, placements, constraints and parasitics.
-3. [Frontend and synthesis](/design/frontend-and-synthesis/): RTL to Word IR, the Bit IR, and the reference flow that the results are compared with.
+2. [Tools and UI](/design/tools-and-ui/): step contracts, flows, the run directory, the terminal UI.
+3. [Formats and IO](/design/formats-and-io/): the readers and writers for netlists, placements, constraints and parasitics.
 4. [Library and delay](/design/library-and-delay/): the compiled library, library sets and the cell delay model.
-5. [Timing](/design/timing/): the timing graph, constraints, wires, the incremental update and the correlation gate.
-6. [Floorplan and placement](/design/floorplan-and-placement/): the die, global placement, legalisation and detailed placement.
-7. [Tools and UI](/design/tools-and-ui/): step contracts, flows, the run directory, the interactive shell and the terminal dashboard.
+5. [Frontend and synthesis](/design/frontend-and-synthesis/): RTL to Word IR, the Bit IR, and the reference flow that the results are compared with.
+6. [Timing](/design/timing/): the timing graph, constraints, wires, the incremental update and the correlation gate.
+7. [Floorplan](/design/floorplan/): the die, rows and I/O pins, and the power grid.
+8. [Placement](/design/placement/): the placement model, global placement, legalisation and detailed placement.
+9. [Clock tree synthesis](/design/cts/): the clock graph, tree building, refinement, useful skew and what the timer must provide.
+10. [Routing](/design/routing/): global and detailed routing, pin access, repair and how they are verified.
+11. [Equivalence check](/design/equivalence-check/): the settings and rules that the independent sequential equivalence check follows.

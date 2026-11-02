@@ -1,0 +1,5 @@
+sc.word 1
+module "translate_off_regions" {
+  %0 = input "a" : i1 loc "translate_off_regions.sv" 364..365
+  output "y" %0 loc "translate_off_regions.sv" 384..385
+}

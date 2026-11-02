@@ -1,15 +1,18 @@
-//! Delay calculation: the packed library and the two delay modes.
+//! Delay calculation: the packed library and the three delay modes.
 //!
 //! - `packed`: [`PackedLib`], the timing data of a library set in flat arrays.
 //! - `nldm`: table lookup and [`Correlate`](nldm::Correlate) mode.
 //! - `fit`: [`Estimate`](fit::Estimate) mode. An arc without a fit reads its tables.
+//! - `gain`: [`Gain`](gain::Gain) mode: the fit at the actual gain, unclamped, with an ideal
+//!   buffer tree above the target gain.
 //! - `load`: the pin load a driver sees.
 //!
-//! One trait, [`DelayCalc`], serves both modes; [`calc`] picks one. Arc semantics (unateness
+//! One trait, [`DelayCalc`], serves every mode; [`calc`] picks one. Arc semantics (unateness
 //! and conditional arcs) are in [`out_edges`] and [`merge`]. The design page "Delay
 //! calculation" gives the decisions and their evidence.
 
 pub mod fit;
+pub mod gain;
 pub mod load;
 pub mod nldm;
 pub mod packed;
@@ -110,15 +113,19 @@ pub enum DelayMode {
     Estimate,
     /// The tables: bilinear inside, linear extrapolation outside.
     Correlate,
+    /// The fitted plane at the actual gain, unclamped, with an ideal buffer tree above the
+    /// target gain ([`gain`]).
+    Gain,
 }
 
 impl DelayMode {
-    /// The mode named by the knob value `estimate` or `correlate`.
+    /// The mode named by the knob value `estimate`, `correlate` or `gain`.
     #[must_use]
     pub fn from_knob(s: &str) -> Option<DelayMode> {
         match s {
             "estimate" => Some(DelayMode::Estimate),
             "correlate" => Some(DelayMode::Correlate),
+            "gain" => Some(DelayMode::Gain),
             _ => None,
         }
     }
@@ -130,6 +137,7 @@ pub fn calc(mode: DelayMode) -> &'static dyn DelayCalc {
     match mode {
         DelayMode::Estimate => &fit::Estimate,
         DelayMode::Correlate => &nldm::Correlate,
+        DelayMode::Gain => &gain::Gain,
     }
 }
 
@@ -340,8 +348,11 @@ pub(crate) mod testlib {
             symmetry: Symmetry::default(),
             area_um2: None,
             dont_use: false,
+            special: Vec::new(),
             has_liberty: true,
             liberty_footprint: None,
+            estimated: false,
+            buses: Vec::new(),
             pins,
             obstructions: vec![],
             seq: None,
@@ -362,6 +373,7 @@ pub(crate) mod testlib {
             .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
             .collect();
         Library {
+            route: sc_db::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,
             manufacturing_grid: 5,

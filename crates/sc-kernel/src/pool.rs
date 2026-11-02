@@ -40,6 +40,18 @@ pub fn pool(threads: usize) -> Result<rayon::ThreadPool, Diagnostic> {
         })
 }
 
+/// The number of threads of the pool the caller runs in (at least 1). For sizing batches of
+/// work whose memory is bounded by the threads times the largest unit; a result must not
+/// depend on it.
+#[must_use]
+pub fn threads() -> usize {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "sizing a batch by the pool; the results do not depend on it"
+    )]
+    rayon::current_num_threads().max(1)
+}
+
 /// Runs `f` inside a pool of `threads` workers.
 ///
 /// # Errors

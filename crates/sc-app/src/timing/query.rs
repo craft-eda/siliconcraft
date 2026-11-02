@@ -169,6 +169,9 @@ pub struct PathOut {
     pub capture: Option<CaptureOut>,
     /// The points from the startpoint to the endpoint.
     pub points: Vec<PointOut>,
+    /// The abstract estimated cell views the path passes through, sorted. Their timing is a
+    /// model estimate.
+    pub estimated_macros: Vec<String>,
 }
 
 /// The JSON form of `p`: exact values, `-0.0` written as `0.0`.
@@ -178,6 +181,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
         check: check.name().to_owned(),
         endpoint: p.endpoint_name.clone(),
         edge: edge(p.rf),
+        estimated_macros: p.estimated.clone(),
         tag: p.tag.0,
         slack: z(p.slack),
         arrival: z(p.arrival),
@@ -339,6 +343,7 @@ params = { pin = "f0/D" }
         .with_see_also(&["timing.paths", "timing.report"])
         .with_diagnostics(&["TIM0702", "TIM0404"])
         .with_plain_strings(&["pin"])
+        .with_phases(&["build", "update"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
@@ -438,6 +443,7 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
         .with_see_also(&["timing.report", "timing.slack"])
         .with_diagnostics(&["TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404"])
         .with_plain_strings(&["clock", "endpoint", "through"])
+        .with_phases(&["build", "update"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 

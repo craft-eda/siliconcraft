@@ -61,6 +61,11 @@ title = "IEEE Standard for SystemVerilog: Unified Hardware Design, Specification
 venue = "IEEE Std 1800-2023"
 year = 2023
 
+[ieee1364-1-2002]
+title = "IEEE Standard for Verilog Register Transfer Level Synthesis"
+venue = "IEEE Std 1364.1-2002"
+year = 2002
+
 [liberty-rm]
 title = "Liberty Reference Manual"
 edition = "Version R-2020.09"
@@ -71,11 +76,26 @@ title = "Liberty User Guide Volume 1"
 edition = "Version R-2020.09"
 year = 2020
 
+[lefdef60]
+title = "LEF/DEF 6.0 Language Reference"
+edition = "Product Version 6.0, April 2023"
+year = 2023
+
+[lefdef60wn]
+title = "What’s New in LEF/DEF 6.0"
+edition = "Product Version 6.0, January 2023"
+year = 2023
+
 [lefdef58]
 title = "LEF/DEF 5.8 Language Reference"
 edition = "Product Version 5.8, March 2020"
 year = 2020
 url = "https://si2.org/lef-def-downloads/"
+
+[lefdef58wn]
+title = "What’s New in LEF/DEF 5.8"
+edition = "Product Version 5.8, March 2020"
+year = 2020
 
 [sdc22]
 title = "SDC Format Application Note"
@@ -95,6 +115,12 @@ title = "AIGER 1.9 and Beyond"
 venue = "FMV Technical Report 11/2, JKU Linz"
 year = 2011
 doi = "10.35011/fmvtr.2011-2"
+
+[circt-comb]
+title = "Comb Dialect Rationale"
+venue = "LLVM CIRCT, docs/Dialects/Comb/RationaleComb.md"
+url = "https://github.com/llvm/circt/blob/59b984a55383732e1b15eb5924c66b306574b21c/docs/Dialects/Comb/RationaleComb.md"
+note = "Commit 59b984a55383732e1b15eb5924c66b306574b21c"
 
 # Placement
 
@@ -390,6 +416,13 @@ publisher = "Springer"
 year = 2009
 doi = "10.1007/978-0-387-93820-2"
 
+[hit82]
+authors = ["R. B. Hitchcock"]
+title = "Timing Verification and the Timing Analysis Program"
+venue = "DAC"
+year = 1982
+doi = "10.1145/62882.62936"
+
 [sutherland99]
 authors = ["I. Sutherland", "B. Sproull", "D. Harris"]
 title = "Logical Effort: Designing Fast CMOS Circuits"
@@ -442,6 +475,32 @@ year = 2019
 [parhami]
 authors = ["Parhami"]
 title = "Computer Arithmetic: Algorithms and Hardware Designs"
+
+[stephenson-bitwise-2000]
+authors = ["Mark Stephenson", "Jonathan Babb", "Saman Amarasinghe"]
+title = "Bitwidth Analysis with Application to Silicon Compilation"
+venue = "Proceedings of the ACM SIGPLAN 2000 Conference on Programming Language Design and Implementation (PLDI)"
+pages = "108-120"
+year = 2000
+doi = "10.1145/349299.349317"
+
+[brentkung82]
+authors = ["Richard P. Brent", "H. T. Kung"]
+title = "A Regular Layout for Parallel Adders"
+venue = "IEEE Transactions on Computers"
+volume = "C-31(3)"
+pages = "260-264"
+year = 1982
+doi = "10.1109/TC.1982.1675982"
+url = "https://maths-people.anu.edu.au/~brent/pd/rpb060_IEEETC.pdf"
+
+[pillmeier02]
+authors = ["Matthew R. Pillmeier", "Michael J. Schulte", "E. George Walters III"]
+title = "Design alternatives for barrel shifters"
+venue = "Advanced Signal Processing Algorithms, Architectures, and Implementations XII, Proceedings of SPIE"
+volume = "4791"
+pages = "436-447"
+year = 2002
 
 [dragon06]
 authors = ["Aho", "Lam", "Sethi", "Ullman"]
@@ -822,3 +881,1181 @@ url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b684
 [egui-metrics-label]
 title = "egui/src/widgets/label.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/widgets/label.rs"
+# Timing-driven synthesis: mapping, buffering, sizing, wire models and open kits
+
+[kukimoto98]
+authors = ["Yuji Kukimoto", "Robert K. Brayton", "Prashant Sawkar"]
+title = "Delay-Optimal Technology Mapping by DAG Covering"
+venue = "Design Automation Conference (DAC 1998)"
+pages = "348-351"
+year = 1998
+doi = "10.1145/277044.277142"
+
+[mishchenko07b]
+authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert K. Brayton"]
+title = "Improvements to Technology Mapping for LUT-Based FPGAs"
+venue = "IEEE TCAD"
+volume = "26(2)"
+pages = "240-253"
+year = 2007
+doi = "10.1109/TCAD.2006.887925"
+
+[chen04]
+authors = ["D. Chen", "J. Cong"]
+title = "DAOmap: A Depth-Optimal Area Optimization Mapping Algorithm for FPGA Designs"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2004)"
+pages = "752-759"
+year = 2004
+doi = "10.1109/ICCAD.2004.1382677"
+
+[chaudhary95]
+authors = ["K. Chaudhary", "M. Pedram"]
+title = "Computing the Area versus Delay Trade-off Curves in Technology Mapping"
+venue = "IEEE TCAD"
+volume = "14(12)"
+pages = "1480-1489"
+year = 1995
+doi = "10.1109/43.476578"
+
+[otten98]
+authors = ["Ralph H. J. M. Otten", "Robert K. Brayton"]
+title = "Planning for Performance"
+venue = "Design Automation Conference (DAC 1998)"
+pages = "122-127"
+year = 1998
+doi = "10.1145/277044.277071"
+
+[kudva02]
+authors = ["Prabhakar Kudva", "Andrew Sullivan", "William Dougherty"]
+title = "Metrics for Structural Logic Synthesis"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2002)"
+pages = "551-556"
+year = 2002
+doi = "10.1145/774572.774653"
+
+[hu03]
+authors = ["Bo Hu", "Yosinori Watanabe", "Alex Kondratyev", "Malgorzata Marek-Sadowska"]
+title = "Gain-Based Technology Mapping for Discrete-Size Cell Libraries"
+venue = "Design Automation Conference (DAC 2003)"
+pages = "574-579"
+year = 2003
+doi = "10.1145/775832.775979"
+
+[karandikar07]
+authors = [
+  "Shrirang K. Karandikar",
+  "Charles J. Alpert",
+  "Mehmet C. Yildiz",
+  "Paul Villarrubia",
+  "Steve Quay",
+  "Tuhin Mahmud",
+]
+title = "Fast Electrical Correction Using Resizing and Buffering"
+venue = "Asia and South Pacific Design Automation Conference (ASP-DAC 2007)"
+pages = "553-558"
+year = 2007
+doi = "10.1109/ASPDAC.2007.358044"
+
+[rezvani03]
+authors = ["P. Rezvani", "M. Pedram"]
+title = "A Fanout Optimization Algorithm Based on the Effort Delay Model"
+venue = "IEEE TCAD"
+volume = "22(12)"
+pages = "1671-1678"
+year = 2003
+doi = "10.1109/TCAD.2003.819423"
+
+[singh90]
+authors = ["Kanwar Jit Singh", "Alberto Sangiovanni-Vincentelli"]
+title = "A Heuristic Algorithm for the Fanout Problem"
+venue = "Design Automation Conference (DAC 1990)"
+pages = "357-360"
+year = 1990
+doi = "10.1145/123186.123303"
+
+[fishburn85]
+authors = ["J. P. Fishburn", "A. E. Dunlop"]
+title = "TILOS: A Posynomial Programming Approach to Transistor Sizing"
+venue = "The Best of ICCAD"
+publisher = "Springer US"
+pages = "295-302"
+year = 2003
+doi = "10.1007/978-1-4615-0292-0_23"
+note = "Reprint of the ICCAD 1985 paper."
+
+[singh88]
+authors = ["K. J. Singh", "A. R. Wang", "R. K. Brayton", "A. Sangiovanni-Vincentelli"]
+title = "Timing Optimization of Combinational Logic"
+venue = "IEEE International Conference on Computer-Aided Design (ICCAD 1988)"
+pages = "282-285"
+year = 1988
+doi = "10.1109/ICCAD.1988.122511"
+
+[mishchenko11]
+authors = ["Alan Mishchenko", "Robert Brayton", "Stephen Jang", "Victor Kravets"]
+title = "Delay Optimization Using SOP Balancing"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2011)"
+pages = "375-382"
+year = 2011
+doi = "10.1109/ICCAD.2011.6105357"
+
+[zimmermann09]
+authors = ["Reto Zimmermann"]
+title = "Datapath Synthesis for Standard-Cell Design"
+venue = "IEEE Symposium on Computer Arithmetic (ARITH 2009)"
+pages = "207-211"
+year = 2009
+doi = "10.1109/ARITH.2009.28"
+
+[harris03]
+authors = ["D. Harris"]
+title = "A Taxonomy of Parallel Prefix Networks"
+venue = "Asilomar Conference on Signals, Systems and Computers 2003"
+pages = "2213-2217"
+year = 2003
+doi = "10.1109/ACSSC.2003.1292373"
+
+[gopalakrishnan02]
+authors = ["P. Gopalakrishnan", "A. Odabasioglu", "L. Pileggi", "S. Raje"]
+title = "An Analysis of the Wire-Load Model Uncertainty Problem"
+venue = "IEEE TCAD"
+volume = "21(1)"
+pages = "23-31"
+year = 2002
+doi = "10.1109/43.974134"
+
+[puri02]
+authors = ["Ruchir Puri", "David S. Kung", "Anthony D. Drumm"]
+title = "Fast and Accurate Wire Delay Estimation for Physical Synthesis of Large ASICs"
+venue = "ACM Great Lakes Symposium on VLSI (GLSVLSI 2002)"
+pages = "30-36"
+year = 2002
+doi = "10.1145/505306.505314"
+
+[alpert07]
+authors = [
+  "Charles J. Alpert",
+  "Shrirang K. Karandikar",
+  "Zhuo Li",
+  "Gi-Joon Nam",
+  "Stephen T. Quay",
+  "Haoxing Ren",
+  "C. N. Sze",
+  "Paul G. Villarrubia",
+  "Mehmet C. Yildiz",
+]
+title = "Techniques for Fast Physical Synthesis"
+venue = "Proceedings of the IEEE"
+volume = "95(3)"
+pages = "573-599"
+year = 2007
+doi = "10.1109/JPROC.2006.890096"
+
+[alpert08]
+authors = ["Charles J. Alpert", "Dinesh P. Mehta", "Sachin S. Sapatnekar"]
+title = "Handbook of Algorithms for Physical Design Automation"
+publisher = "Auerbach Publications"
+year = 2008
+doi = "10.1201/9781420013481"
+note = "Edited volume; the authors listed are the editors."
+
+[ajayi19]
+authors = [
+  "Tutu Ajayi",
+  "Vidya A. Chhabria",
+  "Mateus Fogaça",
+  "Soheil Hashemi",
+  "Abdelrahman Hosny",
+  "Andrew B. Kahng",
+  "Minsoo Kim",
+  "Jeongsup Lee",
+  "Uday Mallappa",
+  "Marina Neseem",
+  "Geraldo Pradipta",
+  "Sherief Reda",
+  "Mehdi Saligane",
+  "Sachin S. Sapatnekar",
+  "Carl Sechen",
+  "Mohamed Shalan",
+  "William Swartz",
+  "Lutong Wang",
+  "Zhehong Wang",
+  "Mingyu Woo",
+  "Bangqi Xu",
+]
+title = "Toward an Open-Source Digital Flow"
+venue = "Design Automation Conference (DAC 2019)"
+pages = "1-4"
+year = 2019
+doi = "10.1145/3316781.3326334"
+
+[asap7-16]
+authors = [
+  "Lawrence T. Clark",
+  "Vinay Vashishtha",
+  "Lucian Shifren",
+  "Aditya Gujja",
+  "Saurabh Sinha",
+  "Brian Cline",
+  "Chandarasekaran Ramamurthy",
+  "Greg Yeric",
+]
+title = "ASAP7: A 7-nm FinFET Predictive Process Design Kit"
+venue = "Microelectronics Journal"
+volume = "53"
+pages = "105-115"
+year = 2016
+doi = "10.1016/j.mejo.2016.04.006"
+
+[asap5-22]
+authors = ["Vinay Vashishtha", "Lawrence T. Clark"]
+title = "ASAP5: A Predictive PDK for the 5 nm Node"
+venue = "Microelectronics Journal"
+volume = "126"
+pages = "105481"
+year = 2022
+doi = "10.1016/j.mejo.2022.105481"
+note = "Article number 105481."
+
+# SRAM macros and generators
+
+[openram16]
+authors = ["Matthew R. Guthaus", "James E. Stine", "Samira Ataei", "Brian Chen", "et al."]
+title = "OpenRAM: an open-source memory compiler"
+venue = "ICCAD"
+year = 2016
+doi = "10.1145/2966986.2980098"
+
+[efabless-sram]
+title = "sky130_sram_macros"
+publisher = "efabless"
+url = "https://github.com/efabless/sky130_sram_macros"
+note = "Apache-2.0; commit ebfbf5775c8cd433ad38a4d825e46c2275231511"
+
+[bsg-fakeram]
+title = "bsg_fakeram"
+publisher = "Bespoke Silicon Group"
+url = "https://github.com/bespoke-silicon-group/bsg_fakeram"
+note = "BSD-3-Clause"
+
+[fakeram2]
+title = "FakeRAM2.0"
+publisher = "ABKGroup"
+url = "https://github.com/ABKGroup/FakeRAM2.0"
+note = "BSD-3-Clause"
+
+# Equivalence checking
+
+[ric3-cav25]
+authors = ["Yuheng Su", "Qiusong Yang", "Yiwei Ci", "Tianjun Bu", "Ziyu Huang"]
+title = "The rIC3 Hardware Model Checker"
+venue = "Computer Aided Verification (CAV 2025), Lecture Notes in Computer Science"
+publisher = "Springer Nature Switzerland"
+pages = "185-199"
+year = 2025
+doi = "10.1007/978-3-031-98668-0_9"
+
+[ic3-vmcai11]
+authors = ["Aaron R. Bradley"]
+title = "SAT-Based Model Checking without Unrolling"
+venue = "Verification, Model Checking, and Abstract Interpretation (VMCAI 2011), Lecture Notes in Computer Science"
+publisher = "Springer Berlin Heidelberg"
+pages = "70-87"
+year = 2011
+doi = "10.1007/978-3-642-18275-4_7"
+
+[burch-iccad92]
+authors = ["Jerry R. Burch", "David E. Long"]
+title = "Efficient Boolean Function Matching"
+venue = "IEEE International Conference on Computer-Aided Design (ICCAD 1992)"
+year = 1992
+
+[abc-cav10]
+authors = ["Robert Brayton", "Alan Mishchenko"]
+title = "ABC: An Academic Industrial-Strength Verification Tool"
+venue = "Computer Aided Verification (CAV 2010), Lecture Notes in Computer Science"
+publisher = "Springer Berlin Heidelberg"
+pages = "24-40"
+year = 2010
+doi = "10.1007/978-3-642-14295-6_5"
+
+[sby-docs]
+authors = ["YosysHQ"]
+title = "SymbiYosys (sby) Documentation: Reference for .sby file format"
+url = "https://yosyshq.readthedocs.io/projects/sby/en/latest/reference.html"
+note = "Repository YosysHQ/sby, docs/source/reference.rst at commit 79fc9eddca5e33a28cc2f2cd19c9825efd9a7255; nixpkgs package sby 0.70."
+
+[eqy-docs]
+authors = ["YosysHQ"]
+title = "Equivalence Checking with Yosys (EQY) Documentation"
+url = "https://yosyshq.readthedocs.io/projects/eqy/en/latest/"
+note = "Repository YosysHQ/eqy, docs/source (config.rst, strategies.rst, xprop.rst) at commit 33015166c47398dff1ac72a699f4212891bb0618."
+
+[slang-docs]
+authors = ["Michael Popoloski"]
+title = "slang: SystemVerilog compiler and language services, command line reference"
+url = "https://sv-lang.com/command-line-ref.html"
+note = "Repository MikePopoloski/slang at v12.1, commit 42710c788ce76cd08ce2080773e0b8286c428a05: docs/command-line-ref.dox (sections Compatibility and Elaboration), source/driver/CompatSettings.cpp, source/driver/Driver.cpp, source/ast/Compilation.cpp, include/slang/ast/Compilation.h and scripts/diagnostics.txt."
+
+[sv-elab]
+authors = ["Martin Povišer"]
+title = "sv-elab (formerly yosys-slang): SystemVerilog elaborator, source of the read_slang frontend of Yosys"
+url = "https://github.com/povik/sv-elab"
+note = "Commit 9dcee13ea3862347e1715dc51f63e9f845cdd222, the one that Yosys v0.70 pins as frontends/slang/lib: src/slang_frontend.cc (SynthesisSettings::addOptions, fixup_options) and src/procedural.cc; the options as `help read_slang` of Yosys 0.70 prints them."
+
+[ric3-repo]
+authors = ["Yuheng Su"]
+title = "rIC3 Hardware Model Checker (README and command-line help)"
+url = "https://github.com/gipsyh/rIC3"
+note = "Version 1.5.2, commit 4d638992d8b58f5ac0295e41c690878bd9326571."
+
+[kuehlmann02]
+authors = ["Andreas Kuehlmann", "Viresh Paruthi", "Florian Krohm", "Malay K. Ganai"]
+title = "Robust Boolean Reasoning for Equivalence Checking and Functional Property Verification"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 21, no. 12"
+year = 2002
+
+[mishchenko07]
+authors = ["Alan Mishchenko", "Sungmin Cho", "Satrajit Chatterjee", "Robert Brayton"]
+title = "Combinational and Sequential Mapping with Priority Cuts"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2007)"
+pages = "354-361"
+year = 2007
+url = "https://people.eecs.berkeley.edu/~alanmi/publications/2007/iccad07_map.pdf"
+
+[mishchenko05]
+authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Roland Jiang", "Robert Brayton"]
+title = "FRAIGs: A Unifying Representation for Logic Synthesis and Verification"
+venue = "ERL Technical Report, EECS Department, University of California, Berkeley"
+year = 2005
+url = "https://people.eecs.berkeley.edu/~alanmi/publications/2005/tech05_fraigs.pdf"
+
+[mishchenko06]
+authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert Brayton"]
+title = "DAG-Aware AIG Rewriting: A Fresh Look at Combinational Logic Synthesis"
+venue = "Design Automation Conference (DAC)"
+year = 2006
+
+[mishchenko06c]
+authors = ["Alan Mishchenko", "Satrajit Chatterjee", "Robert Brayton", "Niklas Een"]
+title = "Improvements to Combinational Equivalence Checking"
+venue = "ICCAD '06, November 5-9, 2006, San Jose, CA"
+year = 2006
+url = "https://people.eecs.berkeley.edu/~alanmi/publications/2006/iccad06_cec.pdf"
+
+[mishchenko08]
+authors = ["Alan Mishchenko", "Michael Case", "Robert Brayton", "Stephen Jang"]
+title = "Scalable and Scalably-Verifiable Sequential Synthesis"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2008)"
+year = 2008
+
+[mishchenko06b]
+authors = ["Alan Mishchenko", "Robert Brayton"]
+title = "Scalable Logic Synthesis using a Simple Circuit Structure"
+url = "https://people.eecs.berkeley.edu/~alanmi/publications/2006/iwls06_sls.pdf"
+
+[yosys-docs]
+authors = ["YosysHQ"]
+title = "Yosys: command help of clk2fflogic, formalff and xprop, and the peepopt pattern formal_clockgateff"
+url = "https://github.com/YosysHQ/yosys"
+note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: passes/sat/clk2fflogic.cc, passes/opt/peepopt_formal_clockgateff.pmg and the help text of the passes; nixpkgs package yosys 0.70."
+
+[yosys-dff]
+authors = ["YosysHQ"]
+title = "Yosys: command help of dfflibmap, opt_dff and dfflegalize, and the internal cells $sdffe and $sdffce"
+url = "https://github.com/YosysHQ/yosys"
+note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: passes/techmap/dfflibmap.cc (enable flops found from the next_state function), passes/opt/opt_dff.cc (merging and removing enables and synchronous resets), passes/techmap/dfflegalize.cc (-mince, -minsrst) and the cell library reference ($sdffe: reset over enable, $sdffce: enable over reset)."
+
+[legl97]
+authors = ["Christian Legl", "Peter Vanbekbergen", "Albert Wang"]
+title = "Retiming of Edge-Triggered Circuits with Multiple Clocks and Load Enables"
+venue = "International Workshop on Logic Synthesis (IWLS)"
+year = 1997
+
+[sky130-hd-models]
+authors = ["The SkyWater PDK Authors"]
+title = "skywater-pdk-libs-sky130_fd_sc_hd: functional Verilog model of the dlclkp_1 clock gate"
+url = "https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd"
+note = "Commit 9cb2d7cb8ed4619094263614039a61b6b2d22a88, cells/dlclkp/sky130_fd_sc_hd__dlclkp_1.functional.v and models/udp_dlatch_p/sky130_fd_sc_hd__udp_dlatch_p.v; Apache-2.0."
+
+[zeller02]
+authors = ["Andreas Zeller", "Ralf Hildebrandt"]
+title = "Simplifying and Isolating Failure-Inducing Input"
+venue = "IEEE Transactions on Software Engineering, vol. 28, no. 2"
+year = 2002
+url = "https://www.cs.purdue.edu/homes/xyzhang/spring07/Papers/delta-debugging.pdf"
+
+[herklotz20]
+authors = ["Yann Herklotz", "John Wickerson"]
+title = "Finding and Understanding Bugs in FPGA Synthesis Tools"
+venue = "Proceedings of the 2020 ACM/SIGDA International Symposium on Field-Programmable Gate Arrays (FPGA '20)"
+year = 2020
+pages = "11"
+doi = "10.1145/3373087.3375310"
+url = "https://www.cl.cam.ac.uk/~jpw48/papers/verismith_fpga20.pdf"
+
+[manohararajah06]
+authors = ["Valavan Manohararajah", "Stephen D. Brown", "Zvonko G. Vranesic"]
+title = "Heuristics for Area Minimization in LUT-Based FPGA Technology Mapping"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+year = 2006
+volume = "25(11)"
+pages = "2331-2340"
+url = "https://www.eecg.utoronto.ca/~brown/papers/tcad06-manohararajah.pdf"
+
+[rudell89]
+authors = ["Richard L. Rudell"]
+title = "Logic Synthesis for VLSI Design"
+venue = "Memorandum No. UCB/ERL M89/49, Electronics Research Laboratory, University of California, Berkeley"
+year = 1989
+url = "http://www2.eecs.berkeley.edu/Pubs/TechRpts/1989/ERL-89-49.pdf"
+
+# Equivalence checking: certificates, induction, LRAT and the slang AST serializer
+
+[yu-cav21]
+authors = ["Emily Yu", "Armin Biere", "Keijo Heljanko"]
+title = "Progress in Certifying Hardware Model Checking Results"
+venue = "Computer Aided Verification (CAV 2021), LNCS 12760"
+year = 2021
+pages = "363-386"
+doi = "10.1007/978-3-030-81688-9_17"
+url = "https://cca.informatik.uni-freiburg.de/papers/YuBiereHeljanko-CAV21.pdf"
+
+[froleyks-cav25]
+authors = ["Nils Froleyks", "Emily Yu", "Mathias Preiner", "Armin Biere", "Keijo Heljanko"]
+title = "Introducing Certificates to the Hardware Model Checking Competition"
+venue = "Computer Aided Verification (CAV 2025), LNCS 15931"
+year = 2025
+pages = "281-295"
+doi = "10.1007/978-3-031-98668-0_14"
+url = "https://cca.informatik.uni-freiburg.de/papers/FroleyksYuPreinerBiereHeljanko-CAV25.pdf"
+uncited = true
+
+[certifaiger-repo]
+authors = ["Nils Froleyks", "Emily Yu"]
+title = "Certifaiger: certify model checking witnesses in AIGER"
+edition = "commit ba86b456c32464929c9457450922cd88b4216afc, MIT"
+url = "https://github.com/Froleyks/certifaiger/tree/ba86b456c32464929c9457450922cd88b4216afc"
+
+[vaneijk00]
+authors = ["C. A. J. van Eijk"]
+title = "Sequential equivalence checking based on structural similarities"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+year = 2000
+volume = "19(7)"
+pages = "814-819"
+doi = "10.1109/43.851997"
+
+[houdini01]
+authors = ["Cormac Flanagan", "K. Rustan M. Leino"]
+title = "Houdini, an Annotation Assistant for ESC/Java"
+venue = "Formal Methods for Increasing Software Productivity (FME 2001), LNCS 2021"
+year = 2001
+pages = "500-517"
+doi = "10.1007/3-540-45251-6_29"
+url = "https://users.soe.ucsc.edu/~cormac/papers/fme01.pdf"
+
+[lrat17]
+authors = [
+  "Luis Cruz-Filipe",
+  "Marijn J. H. Heule",
+  "Warren A. Hunt Jr.",
+  "Matt Kaufmann",
+  "Peter Schneider-Kamp",
+]
+title = "Efficient Certified RAT Verification"
+venue = "Automated Deduction (CADE 26), LNCS 10395"
+year = 2017
+pages = "220-236"
+doi = "10.1007/978-3-319-63046-5_14"
+url = "https://www.cs.cmu.edu/~mheule/publications/lrat.pdf"
+
+[lrat-trim23]
+authors = ["Florian Pollitt", "Mathias Fleury", "Armin Biere"]
+title = "Faster LRAT Checking Than Solving with CaDiCaL"
+venue = "Theory and Applications of Satisfiability Testing (SAT 2023), LIPIcs"
+year = 2023
+pages = "21:1-21:12"
+doi = "10.4230/LIPIcs.SAT.2023.21"
+url = "https://cca.informatik.uni-freiburg.de/papers/PollittFleuryBiere-SAT23.pdf"
+
+[lrat-trim-repo]
+authors = ["Armin Biere"]
+title = "LRAT Trimmer (lrat-trim)"
+edition = "commit b30f400f4ee5c32b77ee566a7c006081b521534f, MIT"
+url = "https://github.com/arminbiere/lrat-trim/tree/b30f400f4ee5c32b77ee566a7c006081b521534f"
+uncited = true
+
+[cadical-cav24]
+authors = [
+  "Armin Biere",
+  "Tobias Faller",
+  "Katalin Fazekas",
+  "Mathias Fleury",
+  "Nils Froleyks",
+  "Florian Pollitt",
+]
+title = "CaDiCaL 2.0"
+venue = "Computer Aided Verification (CAV 2024)"
+year = 2024
+pages = "133-152"
+doi = "10.1007/978-3-031-65627-9_7"
+url = "https://cca.informatik.uni-freiburg.de/papers/BiereFallerFazekasFleuryFroleyksPollitt-CAV24.pdf"
+uncited = true
+
+[slang-ast-json]
+authors = ["Michael Popoloski"]
+title = "slang: AST serializer and --ast-json driver options"
+edition = "v12.1, commit 42710c788ce76cd08ce2080773e0b8286c428a05, MIT"
+url = "https://github.com/MikePopoloski/slang/tree/42710c788ce76cd08ce2080773e0b8286c428a05"
+uncited = true
+
+[baughwooley73]
+authors = ["Charles R. Baugh", "Bruce A. Wooley"]
+title = "A Two's Complement Parallel Array Multiplication Algorithm"
+venue = "IEEE Transactions on Computers"
+volume = "C-22(12)"
+pages = "1045-1047"
+year = 1973
+
+[dadda65]
+authors = ["L. Dadda"]
+title = "Some Schemes for Parallel Multipliers"
+venue = "Alta Frequenza"
+volume = "34"
+pages = "349-356"
+year = 1965
+
+[bernstein86]
+authors = ["Robert Bernstein"]
+title = "Multiplication by Integer Constants"
+venue = "Software: Practice and Experience"
+volume = "16(7)"
+pages = "641-652"
+year = 1986
+
+[reitwiesner60]
+authors = ["George W. Reitwiesner"]
+title = "Binary Arithmetic"
+pages = "231-308"
+
+[avizienis61]
+authors = ["Algirdas Avizienis"]
+title = "Signed-Digit Number Representations for Fast Parallel Arithmetic"
+venue = "IRE Transactions on Electronic Computers"
+pages = "389-400"
+year = 1961
+
+# Routing
+
+[pathfinder95]
+authors = ["Larry McMurchie", "Carl Ebeling"]
+title = "PathFinder: A Negotiation-Based Performance-Driven Router for FPGAs"
+venue = "Proc. 3rd ACM Int. Symposium on FPGAs (FPGA 1995)"
+pages = "111-117"
+year = 1995
+doi = "10.1145/201310.201328"
+
+[astar68]
+authors = ["Peter E. Hart", "Nils J. Nilsson", "Bertram Raphael"]
+title = "A Formal Basis for the Heuristic Determination of Minimum Cost Paths"
+venue = "IEEE Transactions on Systems Science and Cybernetics"
+volume = "4(2)"
+pages = "100-107"
+year = 1968
+doi = "10.1109/TSSC.1968.300136"
+
+[dial69]
+authors = ["Robert B. Dial"]
+title = "Algorithm 360: Shortest-Path Forest with Topological Ordering"
+venue = "Communications of the ACM"
+volume = "12(11)"
+pages = "632-633"
+year = 1969
+doi = "10.1145/363269.363610"
+
+[rstar90]
+authors = ["Norbert Beckmann", "Hans-Peter Kriegel", "Ralf Schneider", "Bernhard Seeger"]
+title = "The R*-tree: An Efficient and Robust Access Method for Points and Rectangles"
+venue = "Proc. ACM SIGMOD 1990"
+pages = "322-331"
+year = 1990
+doi = "10.1145/93597.98741"
+
+[rudy07]
+authors = ["Peter Spindler", "Frank M. Johannes"]
+title = "Fast and Accurate Routing Demand Estimation for Efficient Routability-driven Placement"
+venue = "DATE 2007"
+pages = "1-6"
+year = 2007
+doi = "10.1109/DATE.2007.364463"
+
+[glare12]
+authors = [
+  "Yaoguang Wei",
+  "Cliff Sze",
+  "Natarajan Viswanathan",
+  "Zhuo Li",
+  "Charles J. Alpert",
+  "Lakshmi Reddy",
+  "Andrew D. Huber",
+  "Gustavo E. Tellez",
+  "Douglas Keller",
+  "Sachin S. Sapatnekar",
+]
+title = "GLARE: Global and Local Wiring Aware Routability Evaluation"
+venue = "DAC 2012"
+pages = "768-773"
+year = 2012
+doi = "10.1145/2228360.2228499"
+
+[fastroute06]
+authors = ["Min Pan", "Chris Chu"]
+title = "FastRoute: A Step to Integrate Global Routing into Placement"
+venue = "ICCAD 2006"
+pages = "464-471"
+year = 2006
+doi = "10.1109/ICCAD.2006.320159"
+
+[fastroute4-09]
+authors = ["Yue Xu", "Yanheng Zhang", "Chris Chu"]
+title = "FastRoute 4.0: Global Router with Efficient Via Minimization"
+venue = "ASP-DAC 2009"
+pages = "576-581"
+year = 2009
+doi = "10.1109/ASPDAC.2009.4796542"
+
+[boxrouter2-07]
+authors = ["Minsik Cho", "Katrina Lu", "Kun Yuan", "David Z. Pan"]
+title = "BoxRouter 2.0: Architecture and Implementation of a Hybrid and Robust Global Router"
+venue = "ICCAD 2007"
+pages = "503-508"
+year = 2007
+doi = "10.1109/ICCAD.2007.4397314"
+
+[nthuroute2-08]
+authors = ["Yen-Jung Chang", "Yu-Ting Lee", "Ting-Chi Wang"]
+title = "NTHU-Route 2.0: A Fast and Stable Global Router"
+venue = "ICCAD 2008"
+pages = "338-343"
+year = 2008
+doi = "10.1109/ICCAD.2008.4681595"
+
+[nthuroute2-10]
+authors = ["Yen-Jung Chang", "Yu-Ting Lee", "Jhih-Rong Gao", "Pei-Ci Wu", "Ting-Chi Wang"]
+title = "NTHU-Route 2.0: A Robust Global Router for Modern Designs"
+venue = "IEEE TCAD"
+volume = "29(12)"
+pages = "1931-1944"
+year = 2010
+doi = "10.1109/TCAD.2010.2061590"
+
+[nctugr12]
+authors = ["Ke-Ren Dai", "Wen-Hao Liu", "Yih-Lang Li"]
+title = "NCTU-GR: Efficient Simulated Evolution-Based Rerouting and Congestion-Relaxed Layer Assignment on 3-D Global Routing"
+venue = "IEEE TVLSI"
+volume = "20(3)"
+pages = "459-472"
+year = 2012
+doi = "10.1109/TVLSI.2010.2102780"
+
+[nctugr2-13]
+authors = ["Wen-Hao Liu", "Wei-Chun Kao", "Yih-Lang Li", "Kai-Yuan Chao"]
+title = "NCTU-GR 2.0: Multithreaded Collision-Aware Global Routing With Bounded-Length Maze Routing"
+venue = "IEEE TCAD"
+volume = "32(5)"
+pages = "709-722"
+year = 2013
+doi = "10.1109/TCAD.2012.2235124"
+
+[fgr08]
+authors = ["Jarrod A. Roy", "Igor L. Markov"]
+title = "High-Performance Routing at the Nanometer Scale"
+venue = "IEEE TCAD"
+volume = "27(6)"
+pages = "1066-1077"
+year = 2008
+doi = "10.1109/TCAD.2008.923255"
+
+[maize08]
+authors = ["Michael D. Moffitt"]
+title = "MaizeRouter: Engineering an Effective Global Router"
+venue = "IEEE TCAD"
+volume = "27(11)"
+pages = "2017-2026"
+year = 2008
+doi = "10.1109/TCAD.2008.2006082"
+
+[cugr20]
+authors = ["Jinwei Liu", "Chak-Wa Pui", "Fangzhou Wang", "Evangeline F. Y. Young"]
+title = "CUGR: Detailed-Routability-Driven 3D Global Routing with Probabilistic Resource Model"
+venue = "DAC 2020"
+pages = "1-6"
+year = 2020
+doi = "10.1109/DAC18072.2020.9218646"
+
+[cola08]
+authors = ["Tsung-Hsien Lee", "Ting-Chi Wang"]
+title = "Congestion-Constrained Layer Assignment for Via Minimization in Global Routing"
+venue = "IEEE TCAD"
+volume = "27(9)"
+pages = "1643-1656"
+year = 2008
+doi = "10.1109/TCAD.2008.927733"
+
+[tila15]
+authors = ["Bei Yu", "Derong Liu", "Salim Chowdhury", "David Z. Pan"]
+title = "TILA: Timing-Driven Incremental Layer Assignment"
+venue = "ICCAD 2015"
+pages = "110-117"
+year = 2015
+doi = "10.1109/ICCAD.2015.7372557"
+
+[ho05xtalk]
+authors = ["Tsung-Yi Ho", "Yao-Wen Chang", "Sao-Jie Chen", "Der-Tsai Lee"]
+title = "Crosstalk- and Performance-Driven Multilevel Full-Chip Routing"
+venue = "IEEE TCAD"
+volume = "24(6)"
+pages = "869-878"
+year = 2005
+doi = "10.1109/TCAD.2005.847902"
+
+[fastgr22]
+authors = [
+  "Siting Liu",
+  "Peiyu Liao",
+  "Rui Zhang",
+  "Zhitang Chen",
+  "Wenlong Lv",
+  "Yibo Lin",
+  "Bei Yu",
+]
+title = "FastGR: Global Routing on CPU-GPU with Heterogeneous Task Graph Scheduler"
+venue = "DATE 2022"
+pages = "760-765"
+year = 2022
+doi = "10.23919/DATE54114.2022.9774606"
+
+[gamer21]
+authors = ["Shiju Lin", "Jinwei Liu", "Martin D. F. Wong"]
+title = "GAMER: GPU Accelerated Maze Routing"
+venue = "ICCAD 2021"
+pages = "1-8"
+year = 2021
+doi = "10.1109/ICCAD51958.2021.9643563"
+
+[ispd24gr]
+authors = ["Rongjian Liang", "Anthony Agnesina", "Wen-Hao Liu", "Haoxing Ren"]
+title = "GPU/ML-Enhanced Large Scale Global Routing Contest"
+venue = "ISPD 2024"
+pages = "269-274"
+year = 2024
+doi = "10.1145/3626184.3639693"
+
+[ispd25gr]
+authors = [
+  "Rongjian Liang",
+  "Anthony Agnesina",
+  "Wen-Hao Liu",
+  "Matt Liberty",
+  "Hsin-Tzu Chang",
+  "Haoxing Ren",
+]
+title = "Invited: ISPD 2025 Performance-Driven Large Scale Global Routing Contest"
+venue = "ISPD 2025"
+pages = "252-256"
+year = 2025
+doi = "10.1145/3698364.3715706"
+
+[ispd07gr]
+authors = ["Gi-Joon Nam", "Mehmet Yildiz", "David Z. Pan", "Patrick H. Madden"]
+title = "ISPD Placement Contest Updates and ISPD 2007 Global Routing Contest"
+venue = "ISPD 2007"
+pages = "167"
+year = 2007
+doi = "10.1145/1231996.1232029"
+
+[ispd08gr]
+authors = ["Gi-Joon Nam", "Cliff Sze", "Mehmet Yildiz"]
+title = "The ISPD Global Routing Benchmark Suite"
+venue = "ISPD 2008"
+pages = "156-159"
+year = 2008
+doi = "10.1145/1353629.1353663"
+
+[ispd18dr]
+authors = ["Stefanus Mantik", "Gracieli Posser", "Wing-Kai Chow", "Yixiao Ding", "Wen-Hao Liu"]
+title = "ISPD 2018 Initial Detailed Routing Contest and Benchmarks"
+venue = "ISPD 2018"
+pages = "140-143"
+year = 2018
+doi = "10.1145/3177540.3177562"
+
+[ispd19dr]
+authors = [
+  "Wen-Hao Liu",
+  "Stefanus Mantik",
+  "Wing-Kai Chow",
+  "Yixiao Ding",
+  "Amin Farshidi",
+  "Gracieli Posser",
+]
+title = "ISPD 2019 Initial Detailed Routing Contest and Benchmark with Advanced Routing Rules"
+venue = "ISPD 2019"
+pages = "147-151"
+year = 2019
+doi = "10.1145/3299902.3311067"
+
+[tritonroute21]
+authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
+title = "TritonRoute: The Open-Source Detailed Router"
+venue = "IEEE TCAD"
+volume = "40(3)"
+pages = "547-559"
+year = 2021
+doi = "10.1109/TCAD.2020.3003234"
+
+[pao20]
+authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
+title = "The Tao of PAO: Anatomy of a Pin Access Oracle for Detailed Routing"
+venue = "DAC 2020"
+pages = "1-6"
+year = 2020
+doi = "10.1109/DAC18072.2020.9218532"
+
+[drcu19]
+authors = [
+  "Gengjie Chen",
+  "Chak-Wa Pui",
+  "Haocheng Li",
+  "Jingsong Chen",
+  "Bentian Jiang",
+  "Evangeline F. Y. Young",
+]
+title = "Detailed Routing by Sparse Grid Graph and Minimum-Area-Captured Path Search"
+venue = "ASP-DAC 2019"
+pages = "754-760"
+year = 2019
+doi = "10.1145/3287624.3287678"
+
+[drcu20]
+authors = ["Gengjie Chen", "Chak-Wa Pui", "Haocheng Li", "Evangeline F. Y. Young"]
+title = "Dr. CU: Detailed Routing by Sparse Grid Graph and Minimum-Area-Captured Path Search"
+venue = "IEEE TCAD"
+volume = "39(9)"
+pages = "1902-1915"
+year = 2020
+doi = "10.1109/TCAD.2019.2927542"
+
+[drcu2-19]
+authors = [
+  "Haocheng Li",
+  "Gengjie Chen",
+  "Bentian Jiang",
+  "Jingsong Chen",
+  "Evangeline F. Y. Young",
+]
+title = "Dr. CU 2.0: A Scalable Detailed Routing Framework with Correct-by-Construction Design Rule Satisfaction"
+venue = "ICCAD 2019"
+pages = "1-7"
+year = 2019
+doi = "10.1109/ICCAD45719.2019.8942074"
+
+[ta02]
+authors = ["Shabbir Batterywala", "Narendra Shenoy", "William Nicholls", "Hai Zhou"]
+title = "Track Assignment: A Desirable Intermediate Step Between Global Routing and Detailed Routing"
+venue = "ICCAD 2002"
+pages = "59-66"
+year = 2002
+doi = "10.1109/ICCAD.2002.1167514"
+
+# Clock tree synthesis
+
+[elmore48]
+authors = ["W. C. Elmore"]
+title = "The Transient Response of Damped Linear Networks with Particular Regard to Wideband Amplifiers"
+venue = "Journal of Applied Physics"
+volume = "19(1)"
+pages = "55-63"
+year = 1948
+doi = "10.1063/1.1697872"
+
+[jsk90]
+authors = ["Michael A. B. Jackson", "Arvind Srinivasan", "E. S. Kuh"]
+title = "Clock Routing for High-Performance ICs"
+venue = "DAC 1990"
+pages = "573-579"
+year = 1990
+doi = "10.1145/123186.123406"
+
+[chao92]
+authors = ["Ting-Hai Chao", "Yu-Chin Hsu", "Jan-Ming Ho"]
+title = "Zero Skew Clock Net Routing"
+venue = "DAC 1992"
+pages = "518-523"
+year = 1992
+doi = "10.1109/DAC.1992.227749"
+
+[boese92]
+authors = ["Kenneth D. Boese", "Andrew B. Kahng"]
+title = "Zero-Skew Clock Routing Trees with Minimum Wirelength"
+venue = "Proc. 5th IEEE International ASIC Conference"
+pages = "17-21"
+year = 1992
+doi = "10.1109/ASIC.1992.270316"
+
+[tsay93]
+authors = ["Ren-Song Tsay"]
+title = "An Exact Zero-Skew Clock Routing Algorithm"
+venue = "IEEE TCAD"
+volume = "12(2)"
+pages = "242-249"
+year = 1993
+doi = "10.1109/43.205004"
+
+[edahiro93]
+authors = ["Masato Edahiro"]
+title = "A Clustering-Based Optimization Algorithm in Zero-Skew Routings"
+venue = "DAC 1993"
+pages = "612-616"
+year = 1993
+doi = "10.1145/157485.165066"
+
+[huang95]
+authors = ["Dennis J.-H. Huang", "Andrew B. Kahng", "Chung-Wen Albert Tsao"]
+title = "On the Bounded-Skew Clock and Steiner Routing Problems"
+venue = "DAC 1995"
+pages = "508-513"
+year = 1995
+doi = "10.1145/217474.217579"
+
+[cong98]
+authors = ["Jason Cong", "Andrew B. Kahng", "Cheng-Kok Koh", "Chung-Wen Albert Tsao"]
+title = "Bounded-Skew Clock and Steiner Routing"
+venue = "ACM TODAES"
+volume = "3(3)"
+pages = "341-388"
+year = 1998
+doi = "10.1145/293625.293628"
+
+[tsao02]
+authors = ["Chung-Wen Albert Tsao", "Cheng-Kok Koh"]
+title = "UST/DME: A Clock Tree Router for General Skew Constraints"
+venue = "ACM TODAES"
+volume = "7(3)"
+pages = "359-379"
+year = 2002
+doi = "10.1145/567270.567271"
+
+[chen96]
+title = "An Algorithm for Zero-Skew Clock Tree Routing with Buffer Insertion"
+venue = "Proc. European Design and Test Conference (ED&TC) 1996"
+pages = "230-236"
+year = 1996
+doi = "10.1109/EDTC.1996.494154"
+
+[tellez97]
+authors = ["Gustavo E. Tellez", "Majid Sarrafzadeh"]
+title = "Minimal Buffer Insertion in Clock Trees with Skew and Slew Rate Constraints"
+venue = "IEEE TCAD"
+volume = "16(4)"
+pages = "333-342"
+year = 1997
+doi = "10.1109/43.602470"
+
+[vanginneken90]
+authors = ["Lukas P. P. P. van Ginneken"]
+title = "Buffer Placement in Distributed RC-Tree Networks for Minimal Elmore Delay"
+venue = "ISCAS 1990"
+pages = "865-868"
+year = 1990
+doi = "10.1109/ISCAS.1990.112223"
+
+[shih10]
+authors = ["Xin-Wei Shih", "Chung-Chun Cheng", "Yuan-Kai Ho", "Yao-Wen Chang"]
+title = "Blockage-Avoiding Buffered Clock-Tree Synthesis for Clock Latency-Range and Skew Minimization"
+venue = "ASP-DAC 2010"
+pages = "395-400"
+year = 2010
+doi = "10.1109/ASPDAC.2010.5419850"
+
+[contango10]
+authors = ["Dongjin Lee", "Igor L. Markov"]
+title = "Contango: Integrated Optimization of SoC Clock Networks"
+venue = "DATE 2010"
+pages = "1468-1473"
+year = 2010
+doi = "10.1109/DATE.2010.5457043"
+
+[lkm10]
+authors = ["Dong-Jin Lee", "Myung-Chul Kim", "Igor L. Markov"]
+title = "Low-Power Clock Trees for CPUs"
+venue = "ICCAD 2010"
+pages = "444-451"
+year = 2010
+doi = "10.1109/ICCAD.2010.5653738"
+
+[han20]
+authors = ["Kwangsoo Han", "Andrew B. Kahng", "Jiajia Li"]
+title = "Optimal Generalized H-Tree Topology and Buffering for High-Performance and Low-Power Clock Distribution"
+venue = "IEEE TCAD"
+volume = "39(2)"
+pages = "478-491"
+year = 2020
+doi = "10.1109/TCAD.2018.2889756"
+
+[icts24]
+authors = ["Weiguo Li", "Zhipeng Huang", "Bei Yu", "Wenxing Zhu", "Xingquan Li"]
+title = "Toward Controllable Hierarchical Clock Tree Synthesis with Skew-Latency-Load Tree"
+venue = "DAC 2024"
+pages = "1-6"
+year = 2024
+doi = "10.1145/3649329.3658243"
+
+[restle01]
+authors = ["Phillip J. Restle", "et al."]
+title = "A Clock Distribution Network for Microprocessors"
+venue = "IEEE JSSC"
+volume = "36(5)"
+pages = "792-799"
+year = 2001
+doi = "10.1109/4.918917"
+
+[meshworks10]
+authors = ["Anand Rajaram", "David Z. Pan"]
+title = "MeshWorks: A Comprehensive Framework for Optimized Clock Mesh Network Synthesis"
+venue = "IEEE TCAD"
+volume = "29(12)"
+pages = "1945-1958"
+year = 2010
+doi = "10.1109/TCAD.2010.2061130"
+
+[rajaram04]
+authors = ["Anand Rajaram", "Jiang Hu", "Rabi Mahapatra"]
+title = "Reducing Clock Skew Variability via Cross Links"
+venue = "DAC 2004"
+pages = "18-23"
+year = 2004
+doi = "10.1145/996566.996574"
+
+[rajaram08]
+authors = ["Anand Rajaram", "David Z. Pan"]
+title = "Robust Chip-Level Clock Tree Synthesis for SOC Designs"
+venue = "DAC 2008"
+pages = "720-723"
+year = 2008
+doi = "10.1145/1391469.1391654"
+
+[ohpedram01]
+authors = ["Jaewon Oh", "Massoud Pedram"]
+title = "Gated Clock Routing for Low-Power Microprocessor Design"
+venue = "IEEE TCAD"
+volume = "20(6)"
+pages = "715-722"
+year = 2001
+doi = "10.1109/43.924825"
+
+[farrahi01]
+authors = [
+  "Amir H. Farrahi",
+  "Chunhong Chen",
+  "Ankur Srivastava",
+  "Gustavo Tellez",
+  "Majid Sarrafzadeh",
+]
+title = "Activity-Driven Clock Design"
+venue = "IEEE TCAD"
+volume = "20(6)"
+pages = "705-714"
+year = 2001
+doi = "10.1109/43.924824"
+
+[fishburn90]
+authors = ["John P. Fishburn"]
+title = "Clock Skew Optimization"
+venue = "IEEE Transactions on Computers"
+volume = "39(7)"
+pages = "945-951"
+year = 1990
+doi = "10.1109/12.55696"
+
+[deokar94]
+authors = ["Rahul B. Deokar", "Sachin S. Sapatnekar"]
+title = "A Graph-Theoretic Approach to Clock Skew Optimization"
+venue = "ISCAS 1994"
+volume = "1"
+pages = "407-410"
+year = 1994
+doi = "10.1109/ISCAS.1994.408825"
+
+[albrecht99]
+authors = ["Christoph Albrecht", "Bernhard Korte", "Juergen Schietke", "Jens Vygen"]
+title = "Cycle Time and Slack Optimization for VLSI-Chips"
+venue = "ICCAD 1999"
+pages = "232-238"
+year = 1999
+doi = "10.1109/ICCAD.1999.810654"
+
+[kourtev99]
+authors = ["Ivan S. Kourtev", "Eby G. Friedman"]
+title = "Clock Skew Scheduling for Improved Reliability via Quadratic Programming"
+venue = "ICCAD 1999"
+pages = "239-243"
+year = 1999
+doi = "10.1109/ICCAD.1999.810655"
+
+[held03]
+authors = ["Stephan Held", "Bernhard Korte", "Jens Massberg", "et al."]
+title = "Clock Scheduling and Clocktree Construction for High Performance ASICs"
+venue = "ICCAD 2003"
+pages = "232-239"
+year = 2003
+doi = "10.1109/ICCAD.2003.159695"
+
+[ewetz15]
+authors = ["Rickard Ewetz", "Shankarshana Janarthanan", "Cheng-Kok Koh"]
+title = "Fast Clock Skew Scheduling Based on Sparse-Graph Algorithms"
+venue = "ASP-DAC 2015"
+pages = "472-477"
+year = 2015
+doi = "10.1109/ASPDAC.2015.7059051"
+
+[ewetz17]
+authors = ["Rickard Ewetz", "Cheng-Kok Koh"]
+title = "Clock Tree Construction Based on Arrival Time Constraints"
+venue = "ISPD 2017"
+pages = "67-74"
+year = 2017
+doi = "10.1145/3036669.3036671"
+
+[roy14]
+authors = ["Subhendu Roy", "Pavlos M. Mattheakis", "Laurent Masse-Navette", "David Z. Pan"]
+title = "Clock Tree Resynthesis for Multi-Corner Multi-Mode Timing Closure"
+venue = "ISPD 2014"
+pages = "69-76"
+year = 2014
+doi = "10.1145/2560519.2560524"
+
+[uitimer14]
+authors = ["Tsung-Wei Huang", "Pei-Ci Wu", "Martin D. F. Wong"]
+title = "UI-Timer: An Ultra-Fast Clock Network Pessimism Removal Algorithm"
+venue = "ICCAD 2014"
+pages = "758-765"
+year = 2014
+doi = "10.1109/ICCAD.2014.7001436"
+
+[ispd09cts]
+authors = ["C. N. Sze", "Phillip Restle", "Gi-Joon Nam", "Charles Alpert"]
+title = "ISPD2009 Clock Network Synthesis Contest"
+venue = "ISPD 2009"
+pages = "149-150"
+year = 2009
+doi = "10.1145/1514932.1514965"
+
+[ispd10cts]
+authors = ["C. N. Sze"]
+title = "ISPD 2010 High Performance Clock Network Synthesis Contest"
+venue = "ISPD 2010"
+pages = "143"
+year = 2010
+doi = "10.1145/1735023.1735058"

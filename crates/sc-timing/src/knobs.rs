@@ -6,17 +6,25 @@ sc_api::knobs! {
         /// The number of items one parallel chunk covers. The cut depends on this value and
         /// never on the thread count. Measured on `ibex-small`, dev build, on the timing
         /// updates of timing-driven placement net weights, see the design page.
-        grain: i64 = 4, range(1, i64::MAX), measured("ibex-small, dev build, placement weight updates, docs/design/floorplan-and-placement/timing-driven-placement"), experimental, non_semantic;
+        grain: i64 = 4, range(1, i64::MAX), measured("ibex-small, dev build, placement weight updates, docs/design/placement/timing-driven-placement"), experimental, non_semantic;
         /// How cell delays are computed: `estimate` uses the fitted plane and slew line of each
         /// arc, clamped to the fit range, for placement and optimisation loops; `correlate`
         /// reads the NLDM tables, with linear extrapolation outside them, for correlation and
-        /// reports. Proposed; not measured.
-        delay_calc: String = "estimate", one_of("estimate", "correlate"), proposed, experimental, semantic;
+        /// reports; `gain` uses the fitted plane at the actual gain without the clamp, and an
+        /// ideal tree of the smallest buffer on each net whose gain exceeds
+        /// `timing.gain_target`, for timing a netlist before buffering. Proposed; the design
+        /// page reports the error of `estimate` and `correlate` against the reference timer on
+        /// the pinned designs.
+        delay_calc: String = "estimate", one_of("estimate", "correlate", "gain"), proposed, experimental, semantic;
+        /// The target stage gain of `timing.delay_calc = gain`: a net whose load exceeds this
+        /// many times the input capacitance of its driver's arc gets an ideal buffer tree.
+        /// The fanout-of-4 point of logical effort.
+        gain_target: f64 = 4.0, range(1.000_001, 1000.0), literature("Sutherland, Sproull, Harris, Logical Effort, Morgan Kaufmann, 1999 (fanout-of-4)"), experimental, semantic;
         /// Nets with more pins than this get a Prim-Dijkstra tree; smaller nets get a FLUTE tree.
-        /// Provisional: set from a stand-in placement with our own decision rule, see the design page.
+        /// Proposed: placed Ibex and a stand-in placement do not separate 11 from nearby values, see the design page.
         pd_degree: i64 = 11, range(2, i64::MAX), proposed, experimental, semantic;
         /// The Prim-Dijkstra weight of the path length from the driver, 0 for a minimum spanning tree and 1 for a shortest-path tree.
-        /// Provisional, like `pd_degree`.
+        /// Proposed: the references put the best value between 0 and 0.45; 0.70 and above cost wirelength and mean error, see the design page.
         pd_alpha: f64 = 0.45, range(0.0, 1.0), proposed, experimental, semantic;
         /// What the driver of a net sees: `lumped` the total capacitance, `ceff` the effective
         /// capacitance of the pi model of the net.
@@ -44,9 +52,41 @@ sc_api::knobs! {
         /// bounds the tag slots that timing exceptions add. Proposed; not measured.
         exc_states: i64 = 65536, range(1, i64::MAX), proposed, experimental, semantic;
         /// A debug mode: after each incremental update, a full recompute runs and every value
-        /// (`TIM0601`), arc delay and net cache (`TIM0602`) must equal it bit for bit. Not
+        /// (`TIM0601`), arc delay and net cache (`TIM0602`) must equal it bit for bit, and the
+        /// graph must be that of a fresh build (`TIM0603`, which a topology edit can break). Not
         /// measured: a debug switch.
         check_full: bool = false, any, proposed, experimental, non_semantic;
+        /// The spare slots of each level of the graph, as a fraction of its vertices: a level
+        /// of `n` vertices gets `ceil(n * level_spare)`. A vertex that a topology edit adds
+        /// (a buffer insertion) takes a spare slot of its level; without one it goes to the
+        /// overflow list of its level. Proposed: on an edit trace of `ibex-small` the time of the
+        /// whole trace and the rebuilds do not change between 0 and 0.25 beyond the noise, see
+        /// the design page.
+        level_spare: f64 = 0.125, range(0.0, 1.0), proposed, experimental, non_semantic;
+        /// The overflow, as a fraction of the vertices of the graph, past which a sync builds
+        /// the timer again and so renumbers the graph: the vertices that topology edits added
+        /// without a spare slot or moved to another level. `update_full` renumbers a graph
+        /// with any overflow. Proposed: on an edit trace of `ibex-small` 0.001 rebuilds 17
+        /// times in 1000 steps, 0.005 four times, 0.01 three times and 0.05 never; the trace
+        /// does not carry enough overflow to measure what carrying it costs, see the design
+        /// page.
+        overflow_rebuild: f64 = 0.01, range(0.0, 1.0), proposed, experimental, non_semantic;
+        /// The most vertices the cone of one `Timer::evaluate` computes before it stops and
+        /// says it is truncated (cut in the order of level, then source pin). A larger cone
+        /// shows more of the effect of a move and costs more work; a cone that reaches no
+        /// further than the limit gives the committed change exactly, with these exceptions:
+        /// a cone that reaches the output of a latch holds its departure (the time borrowing
+        /// is not iterated) and says it is truncated; an endpoint with fan-out (a latch data
+        /// pin) reads the required times behind it as they are; a buffer with Steiner wires
+        /// may differ where equal trees tie, in the levels behind the buffer and in the wire
+        /// fallbacks of its two nets. This is the default
+        /// of the callers of `evaluate`, which take the cone limit as an argument. Measured on
+        /// the cones of resizes of `ibex-small` and of a generated netlist of 200 000 cells: the
+        /// share of truncated answers falls from 9.4 percent at 2000 to 1.2 percent at 10 000
+        /// (0.4 to 0 percent on the generated netlist), the median time of `evaluate` does not
+        /// grow with the limit, and the cones agree with the commits on every endpoint they
+        /// reached, see the design page.
+        cone_limit: i64 = 10000, range(1, i64::MAX), measured("ibex-small and a generated 200k-cell netlist, release build, resizes evaluated then committed, docs/design/timing/timing-speed"), experimental, non_semantic;
     }
 }
 
@@ -54,7 +94,8 @@ sc_api::knobs! {
     /// Knobs of the wire model.
     pub struct WireKnobs in "wire" {
         /// The unit resistance and capacitance are the mean over the lowest this many routing
-        /// layers; 0 uses all of them. Proposed; set by the correlation.
+        /// layers; 0 uses all of them. Proposed; the correlation against the reference timer
+        /// cannot tell which layers the routes will use, see the design page.
         layers: i64 = 0, range(0, i64::MAX), proposed, experimental, semantic;
     }
 }
@@ -82,7 +123,7 @@ mod tests {
         let (d, a) = (get("timing.pd_degree"), get("timing.pd_alpha"));
         assert_eq!(d.default, KnobValue::Int(11));
         assert_eq!(a.default, KnobValue::Float(0.45));
-        // Not `measured` until a real placement and an approved rule back them.
+        // Not `measured`: the placed-Ibex data do not separate the values, see the design page.
         assert_eq!(d.provenance, Provenance::Proposed);
         assert_eq!(a.provenance, Provenance::Proposed);
         assert_eq!(d.class, KnobClass::Semantic);
@@ -93,13 +134,35 @@ mod tests {
     }
 
     #[test]
+    fn speed_knob_provenance_follows_the_measurements() {
+        use sc_api::knob::Provenance;
+        let defs = TimingKnobs::defs();
+        let get = |n: &str| defs.iter().find(|d| d.name == n).unwrap();
+        // Measured, with the evidence on `design/timing/timing-speed`.
+        for (n, v) in [
+            ("timing.cone_limit", KnobValue::Int(10000)),
+            ("timing.grain", KnobValue::Int(4)),
+        ] {
+            let d = get(n);
+            assert_eq!(d.default, v, "{n}");
+            assert!(matches!(d.provenance, Provenance::Measured(_)), "{n}");
+        }
+        // The edit trace did not tell the values apart: they stay proposed.
+        for n in ["timing.level_spare", "timing.overflow_rebuild"] {
+            assert_eq!(get(n).provenance, Provenance::Proposed, "{n}");
+        }
+        // `timing.f32` is registered only when it is measured faster.
+        assert!(defs.iter().all(|d| d.name != "timing.f32"));
+    }
+
+    #[test]
     fn delay_calc_default_and_choices() {
         let defs = TimingKnobs::defs();
         let d = defs.iter().find(|d| d.name == "timing.delay_calc").unwrap();
         assert_eq!(d.default, KnobValue::Str("estimate".into()));
         assert_eq!(d.class, KnobClass::Semantic);
         assert_eq!(TimingKnobs::default().delay_calc, "estimate");
-        for v in ["estimate", "correlate"] {
+        for v in ["estimate", "correlate", "gain"] {
             assert!(crate::delay::DelayMode::from_knob(v).is_some(), "{v}");
         }
     }

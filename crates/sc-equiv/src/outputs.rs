@@ -1,0 +1,141 @@
+//! The files a run writes into its run directory.
+//!
+//! ```text
+//! equiv/verdict.json            the verdict (no times, no memory)
+//! equiv/stats.json              times, peak memory, SAT calls, load average
+//! equiv/report.txt              the diagnostics and the counts, for a reader
+//! equiv/cert/model.aig          the miter, every bad
+//! equiv/cert/witness.aig        the witness of the lemmas
+//! equiv/cert/checker.log        the log of the certificate checker
+//! equiv/cert/witness-ric3.aig   the certificate of rIC3, when it answered UNSAT
+//! equiv/cert/ric3-checker.log   the log of the certificate checker on it
+//! equiv/cert/ric3.log           standard error of rIC3, when it ran
+//! equiv/cover/cover.aig         the cover model
+//! equiv/cover/c<i>.witness      the checked trace of cover target i
+//! equiv/cex/b<i>.witness        the checked counterexample of bad i
+//! equiv/cex/b<i>.vcd            the same trace as a waveform of gold and impl names
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use sc_api::diag::Diagnostic;
+
+use crate::codes::EQV0013;
+
+/// The paths of the files of one run.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    root: PathBuf,
+}
+
+impl Layout {
+    /// The layout below `run_dir`.
+    #[must_use]
+    pub fn new(run_dir: &Path) -> Self {
+        Self {
+            root: run_dir.join("equiv"),
+        }
+    }
+
+    /// The directory `equiv/` of the run.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// `equiv/verdict.json`.
+    #[must_use]
+    pub fn verdict(&self) -> PathBuf {
+        self.root.join("verdict.json")
+    }
+
+    /// `equiv/stats.json`.
+    #[must_use]
+    pub fn stats(&self) -> PathBuf {
+        self.root.join("stats.json")
+    }
+
+    /// `equiv/report.txt`.
+    #[must_use]
+    pub fn report(&self) -> PathBuf {
+        self.root.join("report.txt")
+    }
+
+    /// `equiv/cert/model.aig`.
+    #[must_use]
+    pub fn model(&self) -> PathBuf {
+        self.root.join("cert/model.aig")
+    }
+
+    /// `equiv/cert/witness.aig`.
+    #[must_use]
+    pub fn witness(&self) -> PathBuf {
+        self.root.join("cert/witness.aig")
+    }
+
+    /// `equiv/cert/checker.log`.
+    #[must_use]
+    pub fn checker_log(&self) -> PathBuf {
+        self.root.join("cert/checker.log")
+    }
+
+    /// `equiv/cert/witness-ric3.aig`: where rIC3 writes its certificate or witness.
+    #[must_use]
+    pub fn ric3_witness(&self) -> PathBuf {
+        self.root.join("cert/witness-ric3.aig")
+    }
+
+    /// `equiv/cert/ric3-checker.log`.
+    #[must_use]
+    pub fn ric3_checker_log(&self) -> PathBuf {
+        self.root.join("cert/ric3-checker.log")
+    }
+
+    /// `equiv/cert/ric3.log`.
+    #[must_use]
+    pub fn ric3_log(&self) -> PathBuf {
+        self.root.join("cert/ric3.log")
+    }
+
+    /// `equiv/cover/cover.aig`.
+    #[must_use]
+    pub fn cover(&self) -> PathBuf {
+        self.root.join("cover/cover.aig")
+    }
+
+    /// The trace of cover target `i`.
+    #[must_use]
+    pub fn cover_trace(&self, i: u32) -> PathBuf {
+        self.root.join(format!("cover/c{i}.witness"))
+    }
+
+    /// The counterexample of bad `i`.
+    #[must_use]
+    pub fn cex(&self, i: u32) -> PathBuf {
+        self.root.join(format!("cex/b{i}.witness"))
+    }
+
+    /// The waveform of the counterexample of bad `i`.
+    #[must_use]
+    pub fn cex_vcd(&self, i: u32) -> PathBuf {
+        self.root.join(format!("cex/b{i}.vcd"))
+    }
+}
+
+/// Writes `bytes` to `path`, creating the directories above it.
+///
+/// # Errors
+///
+/// `EQV0013` naming the file (without its directory) and the cause.
+pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Diagnostic> {
+    let fail = |e: std::io::Error| {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        Diagnostic::new(EQV0013, format!("cannot write {name}: {e}"))
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(fail)?;
+    }
+    std::fs::write(path, bytes).map_err(fail)
+}

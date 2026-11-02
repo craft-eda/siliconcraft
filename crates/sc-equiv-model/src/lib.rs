@@ -1,0 +1,15 @@
+//! The equivalence model: the IR, the x rules, bit-blasting, the miter and the cover model.
+
+pub mod blast;
+pub mod cells;
+pub mod clock_gate;
+pub mod codes;
+pub mod ir;
+pub mod miter;
+pub mod name;
+pub mod profile;
+pub mod rules;
+pub mod seq;
+pub mod verify;
+
+pub use sc_equiv_aig as aig;

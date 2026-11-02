@@ -13,9 +13,11 @@ pub mod codes;
 pub mod command_session;
 pub mod config;
 pub mod contract;
+pub(crate) mod equiv;
 pub(crate) mod floorplan;
 pub mod flow;
 pub mod help;
+pub(crate) mod hierarchy;
 pub(crate) mod io;
 pub mod knobs;
 pub mod normalize;
@@ -39,3 +41,4 @@ pub use buildid::BuildId;
 pub use registry::Registry;
 
 pub mod view;
+pub use synth::provider::{NetlistTiming, ProviderOpts};

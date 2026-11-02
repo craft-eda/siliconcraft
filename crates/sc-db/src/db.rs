@@ -120,15 +120,23 @@ pub struct HighWater {
     pub groups: u32,
     /// The next free route segment ID.
     pub segs: u32,
+    /// The next free via ID.
+    pub vias: u32,
+    /// The next free via definition ID.
+    pub via_defs: u32,
+    /// The next free gcell grid pattern ID.
+    pub gcell_grid: u32,
     /// The next free datapath region ID.
     pub dp_regions: u32,
 }
 
-/// The most epochs the change log of [`Db::changes_since`] keeps: the undo limit's default,
-/// which is no bound, so the log keeps what the journal keeps. A lower undo limit
-/// ([`Db::set_undo_limit`]) bounds the log to as many epochs. Not measured: the edit-trace
-/// measurement of how far back a reader asks is #204.
-pub const CHANGE_LOG_LEN: usize = usize::MAX;
+/// The most epochs the change log of [`Db::changes_since`] keeps. Measured with `cargo xtask
+/// bench timing --change-log` on `ibex-small`: a timer 384 epochs behind updates in 0.73 of the
+/// time a new timer needs, one 512 epochs behind in 1.05, one 768 epochs behind in 0.94, so a
+/// reader further back than about 512 epochs does no better than to build again, and the log
+/// need not reach back further. A lower undo limit ([`Db::set_undo_limit`]) bounds the log to
+/// as many epochs. See the page `design/timing/timing-speed`.
+pub const CHANGE_LOG_LEN: usize = 512;
 
 /// The next [`Db::id`].
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -495,10 +503,6 @@ impl Db {
     pub fn set_undo_limit(&mut self, groups: usize) {
         self.undo_limit = groups;
         self.trim();
-        #[allow(
-            clippy::unnecessary_min_or_max,
-            reason = "`CHANGE_LOG_LEN` is no bound until a measurement sets one"
-        )]
         let len = groups.min(CHANGE_LOG_LEN);
         self.log_len = len;
         self.trim_log();
@@ -669,6 +673,8 @@ impl Db {
         self.history.clear();
         self.history_nested.clear();
         self.applied = 0;
+        self.nested.via_rects =
+            crate::accounting::certify_via_rects(&design.via_defs, self.nested.limit);
         let epoch = self.publish(design);
         self.restart_log();
         epoch
@@ -1124,6 +1130,9 @@ mod tests {
                 region_rects: 0,
                 groups: 0,
                 segs: 0,
+                vias: 0,
+                via_defs: 0,
+                gcell_grid: 0,
                 dp_regions: 0,
             }
         );
@@ -1221,6 +1230,25 @@ mod tests {
     }
 
     #[test]
+    fn the_change_log_keeps_change_log_len_epochs_by_default() {
+        let mut db = Db::new();
+        let (a, _, _, _) = two_insts(&mut db);
+        let first = db.snapshot().epoch;
+        let mut epochs = Vec::new();
+        for k in 0..=i32::try_from(CHANGE_LOG_LEN).unwrap() {
+            epochs.push(move_to(&mut db, a, k).epoch);
+        }
+        // The log keeps the last `CHANGE_LOG_LEN` of the `CHANGE_LOG_LEN + 1` epochs.
+        assert_eq!(db.changes_since(first), None);
+        assert_eq!(db.changes_since(epochs[0]).unwrap().insts, vec![a]);
+        assert_eq!(db.changes_since(epochs[1]).unwrap().insts, vec![a]);
+        assert_eq!(
+            db.changes_since(epochs[CHANGE_LOG_LEN]),
+            Some(Dirty::default())
+        );
+    }
+
+    #[test]
     fn changes_since_none_across_compaction_step_and_future() {
         let mut db = Db::new();
         let (a, _, _, _) = two_insts(&mut db);
@@ -1315,6 +1343,9 @@ mod tests {
                 region_rects: d.region_rects.len(),
                 groups: d.groups.len(),
                 segs: d.segs.len(),
+                vias: d.vias.len(),
+                via_defs: d.via_defs.len(),
+                gcell_grid: d.gcell_grid.len(),
                 dp_regions: d.dp_regions.len(),
             }
         );

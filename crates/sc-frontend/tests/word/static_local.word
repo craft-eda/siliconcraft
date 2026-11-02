@@ -3,12 +3,12 @@ module "static_local" {
   %0 = input "clk" : i1 loc "static_local.sv" 188..191
   %1 = const 0x1 : i4 loc "static_local.sv" 329..333
   %2 = add %4, %1 : i4 loc "static_local.sv" 343..348
-  %3 = reg %0, %2 : i4 loc "static_local.sv" 249..367
-  %4 = reg %0, %2 : i4 loc "static_local.sv" 249..367
+  %3 = reg "q[3:0]" %0, %2 : i4 loc "static_local.sv" 249..367
+  %4 = reg "$b0_274.c[3:0]" %0, %2 : i4 loc "static_local.sv" 249..367
   %5 = const 0x1 : i4 loc "static_local.sv" 455..459
   %6 = add %8, %5 : i4 loc "static_local.sv" 451..459
-  %7 = reg %0, %6 : i4 loc "static_local.sv" 371..478
-  %8 = reg %0, %6 : i4 loc "static_local.sv" 371..478
+  %7 = reg "r[3:0]" %0, %6 : i4 loc "static_local.sv" 371..478
+  %8 = reg "named.d[3:0]" %0, %6 : i4 loc "static_local.sv" 371..478
   output "q" %3 loc "static_local.sv" 216..217
   output "r" %7 loc "static_local.sv" 242..243
 }

@@ -21,19 +21,20 @@ use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, centre2, oriented2};
-use sc_core::id::{LibCellId, NetId, PortId};
+use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::hier::{HierarchyStorage, UnboundedStorage};
-use sc_db::library::{Master, SeqKind};
+use sc_db::library::{Master, PinDirection, SeqKind};
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
 use sc_io::glob::Pattern;
 use sc_kernel::Job;
 
 use super::build::{Allocation, BuildFailure, FlatNetlist};
 use super::{
-    GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin, TimingSource,
+    GraphInput, Names, ObjKinds, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin, SrcPinRec,
+    TimingSource,
 };
 use crate::build::checkpoint;
-use crate::codes::{INVARIANT, LOOKUP_BUDGET};
+use crate::codes::{INVARIANT, LOOKUP_BUDGET, PIN_NOT_IN_CELL};
 use crate::delay::PackedLib;
 
 const NONE: u32 = u32::MAX;
@@ -138,9 +139,51 @@ impl NetlistSource {
         })
     }
 
+    /// Flatten an owned design through the checked storage builder.
+    /// # Errors
+    /// The errors of [`Self::new`].
+    pub fn from_design(d: Design) -> Result<NetlistSource, Diagnostic> {
+        let flat =
+            FlatNetlist::build(&d, None, &Allocation { bounds: None }).map_err(|e| match e {
+                BuildFailure::Diagnostic(d) => d,
+                BuildFailure::Storage(_) => unreachable!("ordinary storage cannot refuse"),
+            })?;
+        Ok(Self {
+            d,
+            flat,
+            literal: Default::default(),
+            members: OnceLock::new(),
+        })
+    }
+
     /// The design the source reads.
     pub(crate) fn design(&self) -> &Design {
         &self.d
+    }
+
+    /// Where pin `pin` (its position in the master) of a cell of master `master` is when the
+    /// cell sits at `at`, the lower-left corner of its bounding box (as `Txn::place` takes
+    /// it), with orientation `orient`: the pin location of a placed instance.
+    pub(crate) fn point_in(
+        master: &Master,
+        pin: usize,
+        at: Point,
+        orient: sc_core::geom::Orient,
+    ) -> Option<Point> {
+        let mp = master.pins.get(pin)?;
+        let c2 = centre2(mp.shapes.iter().map(|s| s.rect))?;
+        let off = oriented2(c2, [master.size.x, master.size.y], orient);
+        Self::shifted(at, off)
+    }
+
+    /// Gives instance `inst` the master `m` in the design the source reads and returns the
+    /// master it had. The pins keep their places in the source (only the locations of the
+    /// pins follow the new cell): a scratch change for the cone of a move, which puts the old
+    /// master back.
+    pub(crate) fn swap_master(&mut self, inst: InstId, m: MasterRef) -> MasterRef {
+        let old = *self.d.insts.master.get(inst.raw());
+        self.d.insts.master.set(inst.raw(), m);
+        old
     }
 
     /// The flat net of design net `n`, which is its index in [`GraphInput::nets`].
@@ -171,6 +214,131 @@ impl NetlistSource {
     pub(crate) fn refresh(&mut self, snap: &Snapshot) {
         self.d = snap.design.clone();
         self.flat.port_io = port_io(&self.d);
+    }
+
+    /// Reads the design of `snap` after a topology edit that the caller has classified
+    /// (`incr::dirty::Topo`): the instances `added` (leaf cells of the top module, new or
+    /// alive again) and `removed` (dead, or with their rows taken away by an undo), the nets
+    /// `nets_added` and the nets `nets_removed` whose rows an undo took away. A removed cell
+    /// keeps its index, which no query finds, until its row goes; a cell alive again takes its
+    /// index back; a new cell or net takes the next index; so the order of indices is the
+    /// order of a fresh source. The ports keep their order; their IDs follow the number of
+    /// pin rows. `false` when the indices cannot keep that order (a cell alive again that had
+    /// no index, a row taken away that is not the last), and the caller builds again.
+    pub(crate) fn patch(
+        &mut self,
+        snap: &Snapshot,
+        added: &[InstId],
+        removed: &[InstId],
+        nets_added: &[NetId],
+        nets_removed: &[NetId],
+    ) -> bool {
+        self.d = snap.design.clone();
+        let (ni, nn) = (self.d.insts.len(), self.d.nets.len());
+        for &i in removed {
+            if let Some(c) = self.flat.inst_cell.get_mut(i.index()) {
+                *c = NONE;
+            }
+        }
+        // Rows taken away: the last cells and nets.
+        while self.flat.cell_inst.last().is_some_and(|&i| i >= ni) {
+            self.flat.cell_inst.pop();
+        }
+        self.flat.inst_cell.resize(ni as usize, NONE);
+        for &i in added {
+            if self.flat.cell_inst.last().is_none_or(|&l| i.raw() > l) {
+                self.flat.inst_cell[i.index()] = count(self.flat.cell_inst.len());
+                self.flat.cell_inst.push(i.raw());
+            } else if let Ok(c) = self.flat.cell_inst.binary_search(&i.raw()) {
+                self.flat.inst_cell[i.index()] = count(c);
+            } else {
+                return false;
+            }
+        }
+        // The last nets go first.
+        for &n in nets_removed.iter().rev() {
+            if self.flat.net_root.last() != Some(&n.raw()) {
+                return false;
+            }
+            self.flat.net_root.pop();
+        }
+        self.flat.flat_net.resize(nn as usize, NONE);
+        for &n in nets_added {
+            if self.flat.net_root.last().is_some_and(|&l| n.raw() <= l) {
+                return false;
+            }
+            self.flat.flat_net[n.index()] = count(self.flat.net_root.len());
+            self.flat.net_root.push(n.raw());
+        }
+        self.flat.pin_base = self.d.pins.len();
+        self.flat.port_io = port_io(&self.d);
+        self.literal = Default::default();
+        self.members = OnceLock::new();
+        true
+    }
+
+    /// The number of flat nets.
+    pub(crate) fn net_count(&self) -> usize {
+        self.flat.net_root.len()
+    }
+
+    /// The ID of the first top port: the number of pin rows.
+    pub(crate) fn pin_base(&self) -> u32 {
+        self.flat.pin_base
+    }
+
+    /// Whether cell `c` is an instance of the design: a topology edit may have removed it.
+    fn cell_alive(&self, c: u32) -> bool {
+        self.flat
+            .cell_inst
+            .get(c as usize)
+            .is_some_and(|&i| self.flat.inst_cell[i as usize] == c)
+    }
+
+    /// The record of leaf pin row `p` as [`TimingSource::input`] makes it, or `None` when it
+    /// is not a pin of the source.
+    ///
+    /// # Errors
+    /// `TIM0106` for a pin that is not a pin of its cell, or an internal one.
+    pub(crate) fn pin_rec(&self, p: u32) -> Result<Option<SrcPinRec>, Diagnostic> {
+        let Some(cell) = self.leaf_pin(p) else {
+            return Ok(None);
+        };
+        let inst = self.flat.cell_inst[cell as usize];
+        let Some((_, master)) = self.master_of(inst) else {
+            return Ok(None);
+        };
+        let d = &self.d;
+        let port = d.names.get(d.pins.port.get(p).raw());
+        let bad = |why: &str| {
+            Diagnostic::new(
+                PIN_NOT_IN_CELL,
+                format!(
+                    "pin `{}/{port}` {why} of cell `{}`",
+                    self.inst_name(inst),
+                    master.name
+                ),
+            )
+        };
+        let (lib_pin, dir) = master
+            .pins
+            .iter()
+            .enumerate()
+            .find(|(_, mp)| mp.name == **port)
+            .and_then(|(i, mp)| u16::try_from(i).ok().map(|i| (i, mp.direction)))
+            .ok_or_else(|| bad("is not a pin"))?;
+        let kind = match dir {
+            PinDirection::Input => PinKind::CellIn,
+            PinDirection::Output => PinKind::CellOut,
+            PinDirection::Inout => PinKind::CellInOut,
+            PinDirection::Internal => return Err(bad("is an internal pin")),
+        };
+        Ok(Some(SrcPinRec {
+            id: SrcPin(p),
+            kind,
+            cell: Some(cell),
+            lib_pin: Some(lib_pin),
+        }))
     }
 
     fn libs(&self) -> Option<&Arc<sc_db::LibSet>> {
@@ -241,11 +409,15 @@ impl NetlistSource {
                     .filter(|&p| self.leaf_pin(p).is_some())
                     .map(|p| ObjRef::Pin(SrcPin(p))),
             ),
-            QueryKind::Cell => Box::new((0..count(self.flat.cell_inst.len())).map(ObjRef::Cell)),
+            QueryKind::Cell => Box::new(
+                (0..count(self.flat.cell_inst.len()))
+                    .filter(|&c| self.cell_alive(c))
+                    .map(ObjRef::Cell),
+            ),
             QueryKind::Net => Box::new((0..count(self.flat.net_root.len())).map(ObjRef::Net)),
             QueryKind::Register => Box::new(
                 (0..count(self.flat.cell_inst.len()))
-                    .filter(|&c| self.is_register(c))
+                    .filter(|&c| self.cell_alive(c) && self.is_register(c))
                     .map(ObjRef::Cell),
             ),
         }
@@ -459,19 +631,15 @@ impl TimingSource for NetlistSource {
         }
         let (_, master) = self.master_of(inst)?;
         let name = d.names.get(d.pins.port.get(pin.0).raw());
-        let mp = master.pins.iter().find(|mp| mp.name == **name)?;
-        let c2 = centre2(mp.shapes.iter().map(|s| s.rect))?;
-        let off = oriented2(
-            c2,
-            [master.size.x, master.size.y],
-            *d.insts.orient.get(inst),
-        );
-        Self::shifted(
+        let ix = master.pins.iter().position(|mp| mp.name == **name)?;
+        Self::point_in(
+            master,
+            ix,
             Point {
                 x: *d.insts.x.get(inst),
                 y: *d.insts.y.get(inst),
             },
-            off,
+            *d.insts.orient.get(inst),
         )
     }
 }

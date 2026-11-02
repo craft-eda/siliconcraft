@@ -13,6 +13,9 @@
 //!   order is the msb and the second bit gives the direction, so the range can be `[1:3]`.
 //! - The constant nets `<const0>` and `<const1>` are never named: a connection to one is the
 //!   literal `1'b0` or `1'b1`. An unconnected bit inside a connection of a vector pin is `1'bz`.
+//! - The pins of one vector port may come in any order: the writer orders them by bit number, as
+//!   the range of the port of the master counts (a module master by its bus row, a library cell
+//!   down).
 //! - A run of pin bits that is a slice of one bus in the order of its range is a bit select, a
 //!   part select or the bare name; any other connection is a concatenation.
 //! - A name that is no simple identifier, or is a keyword of the construct table, is an
@@ -525,7 +528,7 @@ pub fn write_counted(d: &Design) -> Result<(String, u32), Diagnostic> {
         if k > 0 {
             out.push('\n');
         }
-        write_module(d, m, &rows[m.index()], &mut out)?;
+        write_module(d, &rows, m, &rows[m.index()], &mut out)?;
         count += 1;
     }
     Ok((out, count))
@@ -535,7 +538,7 @@ pub fn write_counted(d: &Design) -> Result<(String, u32), Diagnostic> {
     clippy::many_single_char_names,
     reason = "short names of one long function"
 )]
-fn write_module(d: &Design, m: ModuleId, rows: &Rows, out: &mut String) -> Res<()> {
+fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut String) -> Res<()> {
     let v = ModView::new(d, m, rows)?;
     let names: Res<Vec<String>> = v.ports.iter().map(|g| ident(g.name)).collect();
     let _ = writeln!(out, "module {} ({});", ident(v.name)?, names?.join(", "));
@@ -595,35 +598,69 @@ fn write_module(d: &Design, m: ModuleId, rows: &Rows, out: &mut String) -> Res<(
         }
     }
     for &i in &rows.insts {
-        write_inst(&v, InstId::new(i), out)?;
+        write_inst(&v, all, InstId::new(i), out)?;
     }
     out.push_str("endmodule\n");
     Ok(())
 }
 
-fn write_inst(v: &ModView<'_>, inst: InstId, out: &mut String) -> Res<()> {
+/// Whether the vector port `port` of `master` counts its bits up (`[0:7]`): by its bus row, else
+/// by the order of its first two port rows. A library cell and a port without two bits count down.
+fn ascending(d: &Design, rows: &[Rows], master: MasterRef, port: &str) -> bool {
+    let MasterRef::Module(module) = master else {
+        return false;
+    };
+    let Some(r) = rows.get(module.index()) else {
+        return false;
+    };
+    if let Some(&i) = r
+        .buses
+        .iter()
+        .find(|&&i| *d.buses.kind.get(i) == BusKind::Port && d.name(*d.buses.name.get(i)) == port)
+    {
+        return d.buses.msb.get(i) < d.buses.lsb.get(i);
+    }
+    let bits: Vec<i32> = r
+        .ports
+        .iter()
+        .filter(|&&i| d.name(*d.ports.name.get(i)) == port)
+        .filter_map(|&i| d.ports.bit_of(PortId::new(i)))
+        .collect();
+    matches!(bits[..], [first, second, ..] if first < second)
+}
+
+/// The pins of one port of an instance with their bits.
+type Group<'g> = (&'g str, Vec<(Option<i32>, Elem<'g>)>);
+
+/// Writes an instance. The bits of one vector port are ordered by bit number, most significant
+/// first as the range of the port of the master counts, whatever the order of the pins.
+fn write_inst(v: &ModView<'_>, rows: &[Rows], inst: InstId, out: &mut String) -> Res<()> {
     let d = v.d;
-    let master = master_name(d, *d.insts.master.get(inst.raw()))?;
+    let mref = *d.insts.master.get(inst.raw());
+    let master = master_name(d, mref)?;
     let name = ident(d.name(*d.insts.name.get(inst.raw())))?;
-    // Pins in ID order; the pins of one vector port are consecutive and carry bits.
-    let mut groups: Vec<(&str, Vec<Elem<'_>>)> = Vec::new();
-    let mut prev_bit = false;
+    let mut groups: Vec<Group<'_>> = Vec::new();
     for p in d.pins_of(inst) {
         let port = d.name(*d.pins.port.get(p.raw()));
         let bit = d.pins.bit_of(p);
         let elem = v.elem(*d.pins.net.get(p.raw()))?;
-        match groups.last_mut() {
-            Some((n, e)) if *n == port && bit.is_some() && prev_bit => e.push(elem),
-            _ => groups.push((port, vec![elem])),
+        match groups
+            .iter_mut()
+            .find(|(n, e)| *n == port && bit.is_some() && e[0].0.is_some())
+        {
+            Some((_, e)) => e.push((bit, elem)),
+            None => groups.push((port, vec![(bit, elem)])),
         }
-        prev_bit = bit.is_some();
     }
     let mut conns = Vec::new();
-    for (port, elems) in &groups {
-        if elems.iter().all(|e| matches!(e, Elem::Open)) {
+    for (port, bits) in &mut groups {
+        if bits.iter().all(|(_, e)| matches!(e, Elem::Open)) {
             continue;
         }
-        conns.push(format!("    .{}({})", ident(port)?, ModView::expr(elems)?));
+        let up = ascending(d, rows, mref, port);
+        bits.sort_by_key(|(b, _)| b.map(|b| if up { i64::from(b) } else { -i64::from(b) }));
+        let elems: Vec<Elem<'_>> = bits.iter().map(|(_, e)| *e).collect();
+        conns.push(format!("    .{}({})", ident(port)?, ModView::expr(&elems)?));
     }
     if conns.is_empty() {
         let _ = writeln!(out, "  {master} {name} ();");
@@ -935,6 +972,82 @@ endmodule
         let _ = t.commit("clear");
         let err = write(&db.snapshot().design).unwrap_err();
         assert_eq!(err.code().as_str(), VLG0207.as_str());
+    }
+
+    /// `top` instantiates `leaf`, whose port `x` has the bits `0..4` with the range `(msb, lsb)`;
+    /// the four pins of the instance are added in the order `order` (bit numbers) and each is on
+    /// the net `a` of the same bit.
+    fn pin_order_design(range: (i32, i32), order: [i32; 4]) -> Design {
+        txn_design(|t| {
+            let leaf = t.add_module("leaf");
+            let rows: Vec<i32> = if range.0 > range.1 {
+                (0..4).rev().collect()
+            } else {
+                (0..4).collect()
+            };
+            for b in rows {
+                t.add_port(leaf, "x", Some(b), PortDir::Input).unwrap();
+            }
+            t.add_bus(leaf, "x", range.0, range.1, BusKind::Port)
+                .unwrap();
+            let top = t.add_module("top");
+            let nets: Vec<_> = (0..4)
+                .map(|b| t.add_net_bit("a", Some(b), top).unwrap())
+                .collect();
+            t.add_bus(top, "a", range.0, range.1, BusKind::Net).unwrap();
+            let u = t.add_inst("u", top, MasterRef::Module(leaf)).unwrap();
+            for b in order {
+                let pin = t.add_pin_bit(u, "x", Some(b)).unwrap();
+                t.connect(pin, Some(nets[usize::try_from(b).unwrap()]))
+                    .unwrap();
+            }
+            t.set_top(Some(top)).unwrap();
+        })
+    }
+
+    #[test]
+    fn pins_of_a_vector_port_are_written_in_the_order_of_its_range() {
+        let orders = [[3, 2, 1, 0], [0, 1, 2, 3], [1, 3, 0, 2], [2, 0, 3, 1]];
+        for range in [(3, 0), (0, 3)] {
+            let texts: Vec<String> = orders
+                .iter()
+                .map(|&o| write(&pin_order_design(range, o)).unwrap())
+                .collect();
+            for (o, t) in orders.iter().zip(&texts) {
+                assert_eq!(
+                    t, &texts[0],
+                    "pins added in the order {o:?}, range {range:?}"
+                );
+            }
+            assert!(texts[0].contains(".x(a)"), "{}", texts[0]);
+            // The bits reach the right pins: a swapped bit cannot read back as the same design.
+            let back = load_src(&texts[0]);
+            assert!(back.content_eq(&load_src(&write(&back).unwrap())));
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_bus_in_any_pin_order_is_a_part_select() {
+        // Pins 3 to 1 of a descending port, added as 1, 3, 2: the part select `a[3:1]`.
+        let d = txn_design(|t| {
+            let leaf = t.add_module("leaf");
+            for b in [3, 2, 1] {
+                t.add_port(leaf, "x", Some(b), PortDir::Input).unwrap();
+            }
+            t.add_bus(leaf, "x", 3, 1, BusKind::Port).unwrap();
+            let top = t.add_module("top");
+            let n: Vec<_> = (0..4)
+                .map(|b| t.add_net_bit("a", Some(b), top).unwrap())
+                .collect();
+            t.add_bus(top, "a", 3, 0, BusKind::Net).unwrap();
+            let u = t.add_inst("u", top, MasterRef::Module(leaf)).unwrap();
+            for b in [1i32, 3, 2] {
+                let p = t.add_pin_bit(u, "x", Some(b)).unwrap();
+                t.connect(p, Some(n[usize::try_from(b).unwrap()])).unwrap();
+            }
+            t.set_top(Some(top)).unwrap();
+        });
+        assert!(write(&d).unwrap().contains(".x(a[3:1])"));
     }
 
     fn txn_design(f: impl FnOnce(&mut sc_db::Txn)) -> Design {

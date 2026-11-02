@@ -6,19 +6,23 @@ use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 
 use crate::codes::{
-    CELL_NO_PINS, CELL_PARAMS, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX, SLANG_CUT, SLANG_ERROR,
-    SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, WORKER_CANNOT,
+    CELL_NO_PINS, CELL_PARAMS, COMPAT_APPLIED, COND_UNKNOWN, HIER_REF, IFACE_ALIAS, IFACE_GENERIC,
+    IFACE_IN_IFACE, IFACE_NO_MODPORT, IFACE_OF_IFACE, INCLUDE_CHAIN, INCLUDE_OUTSIDE, NO_SANDBOX,
+    SLANG_CUT, SLANG_ERROR, SLANG_FAILED, SLANG_NOTE, SLANG_WARNING, SYNTHESIS_DEFINE_APPLIED,
+    TIMESCALE_APPLIED, TRANSLATE_OFF_APPLIED, UNKNOWN_CASE, UNKNOWN_TWO_STATE, USE_BEFORE_DECLARE,
+    WORKER_CANNOT,
 };
 use crate::exchange::MAX_EXCHANGE_BYTES;
-use crate::exchange::bundle::{BundleInput, SLANG_LIMITS, bundle};
+use crate::exchange::bundle::SlangOptions;
 use crate::exchange::model::{DiagSeverity, Exchange};
 use crate::exchange::read::{read, too_large};
 use crate::rtl::{FileKind, Rtl};
 
-/// The name of the request file in the job directory.
-const BUNDLE_FILE: &str = "bundle.json";
-/// The name of the file the worker writes.
-const EXCHANGE_FILE: &str = "exchange.json";
+use sc_slang::{
+    AST_JSON_FILE, EXCHANGE_FILE, MAX_AST_JSON_BYTES, RequestInput, WORKER, ast_json_request,
+    worker_request,
+};
+
 /// How many bytes of the end of standard error a failure reports.
 const STDERR_TAIL: usize = 2048;
 
@@ -48,20 +52,12 @@ impl sc_worker::Exchange for SlangExchange {
 
     #[allow(clippy::unnecessary_literal_bound)]
     fn worker(&self) -> &str {
-        "slang"
+        WORKER
     }
 
     /// slang has no conflict budget; its limits are in the bundle, so `budgets` is ignored.
     fn request(&self, input: &SlangInput, _budgets: Budgets) -> Result<Request, Diagnostic> {
-        Ok(Request {
-            args: ["--request", BUNDLE_FILE, "--out", EXCHANGE_FILE]
-                .map(String::from)
-                .to_vec(),
-            stdin: Vec::new(),
-            files: vec![(BUNDLE_FILE.to_owned(), input.bundle.clone())],
-            outputs: vec![EXCHANGE_FILE.to_owned()],
-            max_output_bytes: MAX_EXCHANGE_BYTES,
-        })
+        Ok(worker_request(&input.bundle, MAX_EXCHANGE_BYTES))
     }
 
     fn response(
@@ -98,8 +94,8 @@ impl sc_worker::Exchange for SlangExchange {
             .map(|d| {
                 let code = match d.severity {
                     DiagSeverity::Error => error_code(&d.name),
-                    DiagSeverity::Warning => SLANG_WARNING,
-                    DiagSeverity::Note => SLANG_NOTE,
+                    DiagSeverity::Warning => warning_code(&d.name),
+                    DiagSeverity::Note => note_code(&d.name),
                 };
                 let mut diag =
                     Diagnostic::new(code, d.msg.clone()).with_payload(json!({"slang": d.name}));
@@ -123,6 +119,88 @@ impl sc_worker::Exchange for SlangExchange {
     }
 }
 
+/// The answer of the worker in its `--ast-json` mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AstJson {
+    /// The bytes that slang's own AST serializer wrote.
+    pub json: Vec<u8>,
+}
+
+/// The kind of job that runs the slang worker in its `--ast-json` mode: the same bundle bytes
+/// as [`SlangExchange`], the output is slang's AST JSON and none of our exchange code runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SlangAstJson;
+
+impl sc_worker::Exchange for SlangAstJson {
+    type Input = SlangInput;
+    type Output = AstJson;
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn worker(&self) -> &str {
+        WORKER
+    }
+
+    /// The bundle goes to the job directory unchanged; slang has no conflict budget.
+    fn request(&self, input: &SlangInput, _budgets: Budgets) -> Result<Request, Diagnostic> {
+        Ok(ast_json_request(&input.bundle))
+    }
+
+    fn response(
+        &self,
+        _input: &SlangInput,
+        resp: Response,
+    ) -> Result<Outcome<AstJson>, Diagnostic> {
+        if resp.exit == EXIT_NO_SANDBOX {
+            return Err(failed(
+                NO_SANDBOX,
+                resp.exit,
+                &resp.stderr,
+                "slang worker cannot deny itself file access",
+            ));
+        }
+        if resp.exit != 0 {
+            return Err(failed(
+                SLANG_FAILED,
+                resp.exit,
+                &resp.stderr,
+                "slang worker failed",
+            ));
+        }
+        if let Some(size) = resp.too_large.get(AST_JSON_FILE) {
+            return Err(too_large(*size, MAX_AST_JSON_BYTES));
+        }
+        let json = resp.files.get(AST_JSON_FILE).cloned().unwrap_or_default();
+        Ok(Outcome::Done(AstJson { json }))
+    }
+}
+
+/// Runs the worker in its `--ast-json` mode on the exact bytes `bundle`.
+///
+/// # Errors
+///
+/// The diagnostic of the runner, `RTL0409` when the worker cannot deny itself file access, or
+/// the failure code of the worker for any other non-zero exit.
+pub fn ast_json(env: &WorkerEnv<'_>, bundle: &[u8]) -> Result<AstJson, Diagnostic> {
+    let input = SlangInput {
+        bundle: bundle.to_vec(),
+    };
+    match sc_worker::run(
+        env,
+        &SlangAstJson,
+        &input,
+        Budgets { conflicts: 0 },
+        "ast-json",
+    )? {
+        Outcome::Done(done) => Ok(done),
+        // `SlangAstJson::response` never builds `Exhausted`.
+        #[allow(
+            clippy::unreachable,
+            reason = "SlangAstJson::response never builds Exhausted"
+        )]
+        Outcome::Exhausted(_) => unreachable!("the slang ast-json mode has no budget"),
+    }
+}
+
 /// The exit code of a worker that cannot deny itself file access.
 const EXIT_NO_SANDBOX: i32 = 4;
 
@@ -136,15 +214,50 @@ fn error_code(name: &str) -> sc_api::diag::Code {
         "WildcardToUndefinedModule" | "PositionalConnectionToUndefinedModule" => CELL_NO_PINS,
         "ParameterOnLibraryCell" => CELL_PARAMS,
         "UnsupportedByWorker" => WORKER_CANNOT,
+        "HierarchicalReference" => HIER_REF,
+        "InterfacePortNoModport" => IFACE_NO_MODPORT,
+        "GenericInterfacePort" => IFACE_GENERIC,
+        "InterfacePortAlias" => IFACE_ALIAS,
+        "InterfaceOfInterface" => IFACE_OF_IFACE,
+        "InterfaceInInterface" => IFACE_IN_IFACE,
         _ => SLANG_ERROR,
+    }
+}
+
+/// The code of a warning of the exchange: the warning of the worker about an unknown condition,
+/// or a warning of slang.
+fn warning_code(name: &str) -> sc_api::diag::Code {
+    match name {
+        "UnknownCondition" => COND_UNKNOWN,
+        "UnknownToTwoState" => UNKNOWN_TWO_STATE,
+        "UnknownCaseSelector" => UNKNOWN_CASE,
+        _ => SLANG_WARNING,
+    }
+}
+
+/// The code of a note of the exchange: the notes of the worker about the options of the
+/// request, or a note of slang.
+fn note_code(name: &str) -> sc_api::diag::Code {
+    match name {
+        "CompatModeApplied" => COMPAT_APPLIED,
+        "UseBeforeDeclareAllowed" => USE_BEFORE_DECLARE,
+        "DefaultTimeScaleApplied" => TIMESCALE_APPLIED,
+        "TranslateOffApplied" => TRANSLATE_OFF_APPLIED,
+        "SynthesisDefineApplied" => SYNTHESIS_DEFINE_APPLIED,
+        _ => SLANG_NOTE,
     }
 }
 
 /// The canonical bytes of the request bundle for `rtl`: the sources and headers, the include
 /// directories, the defines, the unit mode, the tops `top`, the parameter overrides `params`
-/// as (name, value text) and the fixed limits [`SLANG_LIMITS`].
+/// as (name, value text), the slang options `options` and the fixed limits [`SLANG_LIMITS`](sc_slang::SLANG_LIMITS).
 #[must_use]
-pub fn request(rtl: &Rtl, top: &[String], params: &[(String, String)]) -> Vec<u8> {
+pub fn request(
+    rtl: &Rtl,
+    top: &[String],
+    params: &[(String, String)],
+    options: &SlangOptions,
+) -> Vec<u8> {
     let files = rtl.files();
     let of_kind = |kind| -> Vec<(&str, &str)> {
         files
@@ -157,7 +270,7 @@ pub fn request(rtl: &Rtl, top: &[String], params: &[(String, String)]) -> Vec<u8
     let headers = of_kind(FileKind::Header);
     let include_dirs = rtl.include_dirs();
     let defines = rtl.defines();
-    bundle(&BundleInput {
+    sc_slang::request(&RequestInput {
         sources: &sources,
         headers: &headers,
         include_dirs: &include_dirs,
@@ -165,14 +278,14 @@ pub fn request(rtl: &Rtl, top: &[String], params: &[(String, String)]) -> Vec<u8
         unit: rtl.unit(),
         top,
         params,
-        limits: &SLANG_LIMITS,
+        options,
     })
 }
 
 /// Elaborates `rtl` with the slang worker.
 ///
-/// The request is [`request`] for `rtl`, `top` and `params`. The job runs under the task name
-/// `elaborate`.
+/// The request is [`request`] for `rtl`, `top`, `params` and `options`. The job runs under the
+/// task name `elaborate`.
 ///
 /// # Errors
 ///
@@ -185,8 +298,21 @@ pub fn elaborate(
     rtl: &Rtl,
     top: &[String],
     params: &[(String, String)],
+    options: &SlangOptions,
 ) -> Result<Elaborated, Vec<Diagnostic>> {
-    let bytes = request(rtl, top, params);
+    elaborate_bundle(env, request(rtl, top, params, options))
+}
+
+/// [`elaborate`] on the request `bytes` (as [`request`] makes them), so a caller that keeps the
+/// request keeps exactly what the worker got.
+///
+/// # Errors
+///
+/// As [`elaborate`].
+pub fn elaborate_bundle(
+    env: &WorkerEnv<'_>,
+    bytes: Vec<u8>,
+) -> Result<Elaborated, Vec<Diagnostic>> {
     let input = SlangInput { bundle: bytes };
     let budgets = Budgets { conflicts: 0 };
     match sc_worker::run(env, &SlangExchange, &input, budgets, "elaborate") {

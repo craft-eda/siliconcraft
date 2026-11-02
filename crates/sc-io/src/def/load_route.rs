@@ -1,0 +1,886 @@
+//! Loads the routing of a DEF model: `VIAS` into the via definition table, regular and special
+//! wiring into the segment and via tables, and `GCELLGRID` into the gcell grid table.
+//!
+//! The checks and the geometry run before the first database call. Rows are created net by
+//! net in net ID order, the special wiring of a net before its regular wiring, each in file
+//! order, so that reading the written file gives the same rows.
+
+use std::collections::{HashMap, HashSet};
+
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{LayerId, NetId};
+use sc_core::names::NameLookup;
+use sc_db::library::{LayerKind, ViaParams};
+use sc_db::{Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, Txn, Via, ViaRef};
+
+use crate::Span;
+use crate::codes::{
+    DEF0013, DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141,
+};
+use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
+use crate::def::model::{DefOrient, DefTrackDir, Pt, Wire, WireItem, WireStatus};
+
+/// The vias the wiring of a file may make in all, arrays expanded, per byte of the file.
+const VIAS_PER_BYTE: u64 = 16;
+
+/// The vias the wiring of a file may make in all, whatever its size.
+const MIN_VIA_BUDGET: u64 = 1 << 16;
+
+/// The via definition a via names, before the design definitions have IDs.
+#[derive(Clone, Copy, Debug)]
+enum PlanVia {
+    /// A via of the library set.
+    Lib(u32),
+    /// The `n`th via of `VIAS`.
+    Def(usize),
+}
+
+/// A design via definition to add.
+struct PlanDef {
+    name: String,
+    layers: [LayerId; 3],
+    rects: Vec<(LayerId, Rect)>,
+    params: Option<ViaParams>,
+}
+
+/// The routing of the file in library units, checked.
+#[derive(Default)]
+pub(super) struct RoutePlan {
+    defs: Vec<PlanDef>,
+    /// Segments with their net key; the net of the `Seg` is set when the rows are added.
+    segs: Vec<(NetKey, Seg, Span)>,
+    /// Vias with their net key and definition.
+    vias: Vec<(NetKey, PlanVia, Via, Span)>,
+    gcells: Vec<(TrackDir, i32, u32, i32, Span)>,
+}
+
+/// A via definition by name, with its layers.
+#[derive(Clone, Copy)]
+struct ViaInfo {
+    via: PlanVia,
+    bottom: LayerId,
+    top: LayerId,
+}
+
+fn status(s: WireStatus) -> RouteStatus {
+    match s {
+        WireStatus::Routed => RouteStatus::Routed,
+        WireStatus::Fixed => RouteStatus::Fixed,
+        WireStatus::Cover => RouteStatus::Cover,
+        WireStatus::NoShield => RouteStatus::NoShield,
+    }
+}
+
+fn orient(o: Option<DefOrient>) -> Orient {
+    match o.unwrap_or(DefOrient::N) {
+        DefOrient::N => Orient::N,
+        DefOrient::S => Orient::S,
+        DefOrient::E => Orient::E,
+        DefOrient::W => Orient::W,
+        DefOrient::Fn => Orient::FN,
+        DefOrient::Fs => Orient::FS,
+        DefOrient::Fe => Orient::FE,
+        DefOrient::Fw => Orient::FW,
+    }
+}
+
+fn shape(s: Option<&String>) -> RouteShape {
+    s.and_then(|k| RouteShape::from_keyword(k))
+        .unwrap_or(RouteShape::None)
+}
+
+/// The walk state of one path.
+struct Walk {
+    layer: LayerId,
+    /// The last point in library units and its extension.
+    last: Option<(Point, Option<i32>)>,
+    width_next: Option<i32>,
+}
+
+impl Loader<'_> {
+    /// The live nets of the top module of `d` by name and bit.
+    pub(super) fn net_ids(d: &Design) -> HashMap<NetKey, NetId> {
+        let Some(top) = d.top else {
+            return HashMap::new();
+        };
+        let t = &d.nets;
+        (0..t.len())
+            .filter(|&i| *t.alive.get(i) && *t.parent.get(i) == top)
+            .map(|i| {
+                let id = NetId::new(i);
+                ((d.name(*t.name.get(i)).to_owned(), t.bit_of(id)), id)
+            })
+            .collect()
+    }
+
+    fn route_layer(&mut self, name: &str, span: Span) -> Step<LayerId> {
+        match self.libs.layer(name) {
+            Some(l) => Ok(l),
+            None => self.fail(
+                DEF0134,
+                span,
+                format!("layer `{name}` of the wiring is not in the library set"),
+            ),
+        }
+    }
+
+    /// Scales a value of the wiring; an overflow is `DEF0140`.
+    fn route_scale(&mut self, v: i32, span: Span) -> Step<i32> {
+        match v.checked_mul(self.factor) {
+            Some(x) => Ok(x),
+            None => self.fail(
+                DEF0140,
+                span,
+                format!("value {v} does not fit 32 bits in library units"),
+            ),
+        }
+    }
+
+    fn route_pt(&mut self, p: Pt, span: Span) -> Step<Point> {
+        Ok(Point {
+            x: self.route_scale(p.x, span)?,
+            y: self.route_scale(p.y, span)?,
+        })
+    }
+
+    /// The bottom, cut and top layer of three layers, or `None`.
+    fn via_stack(&self, ls: [LayerId; 3]) -> Option<[LayerId; 3]> {
+        let layers = self.libs.layers();
+        let kind = |l: LayerId| layers.get(l.index()).map(|x| x.kind);
+        let mut v = ls.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        let [a, b, c] = v[..] else { return None };
+        let cut = [a, b, c]
+            .into_iter()
+            .filter(|&l| kind(l) == Some(LayerKind::Cut))
+            .collect::<Vec<_>>();
+        let [cut] = cut[..] else { return None };
+        let mut metal = [a, b, c].into_iter().filter(|&l| l != cut);
+        let (bot, top) = (metal.next()?, metal.next()?);
+        let ok = |l| matches!(kind(l), Some(LayerKind::Routing | LayerKind::Masterslice));
+        (ok(bot) && ok(top)).then_some([bot, cut, top])
+    }
+
+    /// Checks `VIAS` and builds the via definitions. Returns the vias by name: those of the
+    /// file, then those of the library set.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the fixed and generated vias"
+    )]
+    fn plan_vias(&mut self, plan: &mut RoutePlan) -> Step<HashMap<String, ViaInfo>> {
+        let def = self.def;
+        let mut by_name: HashMap<String, ViaInfo> = HashMap::new();
+        let mut bad = false;
+        for v in &def.vias {
+            let name = &v.name.value;
+            let span = v.name.span;
+            if by_name.contains_key(name) {
+                self.err(DEF0139, span, format!("via `{name}` is defined twice"));
+                bad = true;
+                continue;
+            }
+            if self.libs.vias().iter().any(|l| &l.name == name) {
+                self.err(
+                    DEF0139,
+                    span,
+                    format!("via `{name}` has the name of a via of the library set"),
+                );
+                bad = true;
+                continue;
+            }
+            let entry = if let Some(r) = &v.rule {
+                let Some(ls) = &r.layers else { continue };
+                let mut ids = [LayerId::new(0); 3];
+                for (k, l) in ls.iter().enumerate() {
+                    match self.route_layer(&l.value, l.span) {
+                        Ok(id) => ids[k] = id,
+                        Err(Bail) => bad = true,
+                    }
+                }
+                if bad {
+                    continue;
+                }
+                if self.via_stack(ids) != Some(ids) {
+                    self.err(
+                        DEF0139,
+                        span,
+                        format!("via `{name}`: LAYERS are not a bottom layer, a cut layer and a top layer"),
+                    );
+                    bad = true;
+                    continue;
+                }
+                let zero = Pt::default();
+                let (rows, cols) = r.rowcol.unwrap_or_else(|| {
+                    self.note(
+                        DEF0013,
+                        "VIAS",
+                        "ROWCOL",
+                        span,
+                        "a via without ROWCOL has one row and one column (LEF/DEF 6.0, Vias)",
+                    );
+                    (1, 1)
+                });
+                let origin = r.origin.unwrap_or_else(|| {
+                    self.note(
+                        DEF0013,
+                        "VIAS",
+                        "ORIGIN",
+                        span,
+                        "a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias)",
+                    );
+                    zero
+                });
+                let offset = r.offset.unwrap_or_else(|| {
+                    self.note(
+                        DEF0013,
+                        "VIAS",
+                        "OFFSET",
+                        span,
+                        "a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias)",
+                    );
+                    (zero, zero)
+                });
+                let (enc_b, enc_t) = r.enclosure.unwrap_or((zero, zero));
+                let mut p = |v: Pt| self.route_pt(v, span);
+                let params = (|| -> Step<ViaParams> {
+                    Ok(ViaParams {
+                        rule: r.rule.clone(),
+                        cut_size: p(r.cut_size.unwrap_or(zero))?,
+                        cut_spacing: p(r.cut_spacing.unwrap_or(zero))?,
+                        enc_bottom: p(enc_b)?,
+                        enc_top: p(enc_t)?,
+                        rows,
+                        cols,
+                        origin: p(origin)?,
+                        offset_bottom: p(offset.0)?,
+                        offset_top: p(offset.1)?,
+                        pattern: r.pattern.clone(),
+                    })
+                })();
+                let Ok(params) = params else {
+                    bad = true;
+                    continue;
+                };
+                PlanDef {
+                    name: name.clone(),
+                    layers: ids,
+                    rects: Vec::new(),
+                    params: Some(params),
+                }
+            } else {
+                let mut rects = Vec::with_capacity(v.rects.len());
+                let mut ids = Vec::new();
+                for (l, a, b) in &v.rects {
+                    let Ok(id) = self.route_layer(&l.value, l.span) else {
+                        bad = true;
+                        continue;
+                    };
+                    let (Ok(a), Ok(b)) = (self.route_pt(*a, l.span), self.route_pt(*b, l.span))
+                    else {
+                        bad = true;
+                        continue;
+                    };
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                    rects.push((id, Rect::new(a, b)));
+                }
+                if bad {
+                    continue;
+                }
+                let stack = <[LayerId; 3]>::try_from(ids.as_slice())
+                    .ok()
+                    .and_then(|ls| self.via_stack(ls));
+                let Some(layers) = stack else {
+                    self.err(
+                        DEF0139,
+                        span,
+                        format!(
+                            "via `{name}`: its shapes are not on one cut layer between two routing or masterslice layers"
+                        ),
+                    );
+                    bad = true;
+                    continue;
+                };
+                PlanDef {
+                    name: name.clone(),
+                    layers,
+                    rects,
+                    params: None,
+                }
+            };
+            by_name.insert(
+                name.clone(),
+                ViaInfo {
+                    via: PlanVia::Def(plan.defs.len()),
+                    bottom: entry.layers[0],
+                    top: entry.layers[2],
+                },
+            );
+            plan.defs.push(entry);
+        }
+        for (i, v) in self.libs.vias().iter().enumerate() {
+            let Ok(i) = u32::try_from(i) else { break };
+            by_name.entry(v.name.clone()).or_insert(ViaInfo {
+                via: PlanVia::Lib(i),
+                bottom: v.bottom,
+                top: v.top,
+            });
+        }
+        if bad { Err(Bail) } else { Ok(by_name) }
+    }
+
+    /// Checks the routing of the file and computes its rows. `has_net` tells whether the
+    /// design will have a net: in build mode every net with wiring is made, in annotate mode
+    /// the wiring of a net the netlist lacks is skipped.
+    pub(super) fn check_routes(
+        &mut self,
+        has_net: &dyn Fn(&NetKey) -> bool,
+        annotating: bool,
+    ) -> Step<RoutePlan> {
+        let def = self.def;
+        let mut plan = RoutePlan::default();
+        let vias = self.plan_vias(&mut plan)?;
+        let mut bad = false;
+        let regular = def
+            .nets
+            .iter()
+            .flatten()
+            .map(|n| (&n.name, &n.wiring, false, n.ndr));
+        let special = def
+            .special_wiring
+            .iter()
+            .map(|n| (&n.name, &n.wiring, true, false));
+        for (name, wires, special, ndr) in special.chain(regular) {
+            if wires.is_empty() {
+                continue;
+            }
+            // Annotate matches nets by the name in the netlist (the file's divider mapped to
+            // `/`), so the wiring follows the net it matched.
+            let k = if annotating {
+                self.nl_key(&key(&name.value))
+            } else {
+                key(&name.value)
+            };
+            if annotating && !has_net(&k) {
+                // Annotate skipped the entry (DEF0123); its wiring has no net.
+                let section = if special { "SPECIALNETS" } else { "NETS" };
+                self.note(
+                    DEF0141,
+                    section,
+                    "wiring",
+                    name.span,
+                    "the wiring of a net that the netlist lacks is skipped",
+                );
+                continue;
+            }
+            if ndr {
+                self.err(
+                    DEF0138,
+                    name.span,
+                    format!(
+                        "net `{}` has a NONDEFAULTRULE and wiring; its default widths are not known",
+                        name.value.name
+                    ),
+                );
+                bad = true;
+                continue;
+            }
+            let kind = if special {
+                RouteKind::Special
+            } else {
+                RouteKind::Regular
+            };
+            for w in wires {
+                let before = self.diags.len();
+                if self.plan_wire(&k, kind, w, &vias, &mut plan).is_err() {
+                    bad = true;
+                    // The messages of the wiring name its net.
+                    for d in &mut self.diags[before..] {
+                        d.message = format!("net `{}`: {}", name.value.name, d.message);
+                    }
+                }
+            }
+        }
+        for g in &def.gcell_grid {
+            let axis = match g.value.axis {
+                DefTrackDir::X => TrackDir::X,
+                DefTrackDir::Y => TrackDir::Y,
+            };
+            let start = self.route_scale(g.value.start, g.span);
+            let step = self.route_scale(g.value.step, g.span);
+            match (start, step) {
+                (Ok(s), Ok(st)) => plan.gcells.push((axis, s, g.value.count, st, g.span)),
+                _ => bad = true,
+            }
+        }
+        if bad { Err(Bail) } else { Ok(plan) }
+    }
+
+    /// The rows of one wiring statement.
+    #[allow(
+        clippy::too_many_lines,
+        clippy::many_single_char_names,
+        reason = "one arm per item of a path"
+    )]
+    fn plan_wire(
+        &mut self,
+        net: &NetKey,
+        kind: RouteKind,
+        w: &Wire,
+        vias: &HashMap<String, ViaInfo>,
+        plan: &mut RoutePlan,
+    ) -> Step<()> {
+        let base = |st: WireStatus, sh: Option<&String>| Seg {
+            net: NetId::new(0),
+            layer: LayerId::new(0),
+            a: Point::default(),
+            b: Point::default(),
+            width: 0,
+            ext_a: None,
+            ext_b: None,
+            kind,
+            status: status(st),
+            shape: shape(sh),
+            form: SegForm::Path,
+        };
+        let via_row = |st: WireStatus, sh: Option<&String>, at: Point, o: Option<DefOrient>| Via {
+            net: NetId::new(0),
+            via: ViaRef::Lib(0),
+            at,
+            orient: orient(o),
+            kind,
+            status: status(st),
+            shape: shape(sh),
+        };
+        match w {
+            Wire::Rect {
+                status: st,
+                layer,
+                corners,
+                shape: sh,
+            } => {
+                let l = self.route_layer(&layer.value, layer.span)?;
+                let a = self.route_pt(corners.0, layer.span)?;
+                let b = self.route_pt(corners.1, layer.span)?;
+                let r = Rect::new(a, b);
+                plan.segs.push((
+                    net.clone(),
+                    Seg {
+                        layer: l,
+                        a: r.lo,
+                        b: r.hi,
+                        form: SegForm::Rect,
+                        ..base(*st, sh.as_ref())
+                    },
+                    layer.span,
+                ));
+            }
+            Wire::Vias {
+                status: st,
+                name,
+                orient: o,
+                at,
+                shape: sh,
+            } => {
+                let Some(info) = vias.get(&name.value).copied() else {
+                    return self.fail(
+                        DEF0135,
+                        name.span,
+                        format!("via `{}` is not defined", name.value),
+                    );
+                };
+                for p in at {
+                    let p = self.route_pt(*p, name.span)?;
+                    plan.vias.push((
+                        net.clone(),
+                        info.via,
+                        via_row(*st, sh.as_ref(), p, *o),
+                        name.span,
+                    ));
+                }
+            }
+            Wire::Path {
+                status: st,
+                layer,
+                width,
+                shape: sh,
+                items,
+            } => {
+                let l = self.route_layer(&layer.value, layer.span)?;
+                let stmt_width = match width {
+                    Some(v) => Some(self.route_scale(*v, layer.span)?),
+                    None => None,
+                };
+                let mut walk = Walk {
+                    layer: l,
+                    last: None,
+                    width_next: None,
+                };
+                for item in items {
+                    match item {
+                        WireItem::Point { at, ext, span } => {
+                            let p = self.route_pt(*at, *span)?;
+                            let e = match ext {
+                                Some(e) => Some(self.route_scale(*e, *span)?),
+                                None => None,
+                            };
+                            if let Some((q, qe)) = walk.last
+                                && q != p
+                            {
+                                let width = match walk.width_next.take().or(stmt_width) {
+                                    Some(v) => v,
+                                    None => self.libs.layers()[walk.layer.index()].width,
+                                };
+                                plan.segs.push((
+                                    net.clone(),
+                                    Seg {
+                                        layer: walk.layer,
+                                        a: q,
+                                        b: p,
+                                        width,
+                                        ext_a: qe,
+                                        ext_b: e,
+                                        ..base(*st, sh.as_ref())
+                                    },
+                                    *span,
+                                ));
+                            }
+                            walk.last = Some((p, e));
+                        }
+                        WireItem::Width(v) => {
+                            walk.width_next = Some(self.route_scale(*v, layer.span)?);
+                        }
+                        WireItem::Via {
+                            name,
+                            orient: o,
+                            array,
+                        } => {
+                            let Some(info) = vias.get(&name.value).copied() else {
+                                return self.fail(
+                                    DEF0135,
+                                    name.span,
+                                    format!("via `{}` is not defined", name.value),
+                                );
+                            };
+                            walk.layer = if walk.layer == info.bottom {
+                                info.top
+                            } else if walk.layer == info.top {
+                                info.bottom
+                            } else {
+                                let lname = self.libs.layers()[walk.layer.index()].name.clone();
+                                return self.fail(
+                                    DEF0136,
+                                    name.span,
+                                    format!(
+                                        "via `{}` does not connect layer `{lname}`",
+                                        name.value
+                                    ),
+                                );
+                            };
+                            let Some((at, _)) = walk.last else {
+                                return Err(Bail);
+                            };
+                            let (nx, ny, sx, sy) = array.unwrap_or((1, 1, 0, 0));
+                            let budget = self
+                                .def
+                                .bytes
+                                .saturating_mul(VIAS_PER_BYTE)
+                                .max(MIN_VIA_BUDGET);
+                            let total = (plan.vias.len() as u64)
+                                .saturating_add(u64::from(nx).saturating_mul(u64::from(ny)));
+                            if total > budget {
+                                return self.fail(
+                                    DEF0137,
+                                    name.span,
+                                    format!(
+                                        "via `{}` makes the vias of the file more than {budget}, 16 per byte of the file",
+                                        name.value
+                                    ),
+                                );
+                            }
+                            let (sx, sy) = (
+                                self.route_scale(sx, name.span)?,
+                                self.route_scale(sy, name.span)?,
+                            );
+                            for iy in 0..ny {
+                                for ix in 0..nx {
+                                    let off = |n: u32, s: i32| i64::from(n) * i64::from(s);
+                                    let x = i64::from(at.x) + off(ix, sx);
+                                    let y = i64::from(at.y) + off(iy, sy);
+                                    let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y))
+                                    else {
+                                        return self.fail(
+                                            DEF0140,
+                                            name.span,
+                                            "a via of the array does not fit 32 bits",
+                                        );
+                                    };
+                                    plan.vias.push((
+                                        net.clone(),
+                                        info.via,
+                                        via_row(*st, sh.as_ref(), Point { x, y }, *o),
+                                        name.span,
+                                    ));
+                                }
+                            }
+                            walk.last = Some((at, None));
+                        }
+                        WireItem::Rect(d1, d2, span) => {
+                            let Some((at, _)) = walk.last else {
+                                return Err(Bail);
+                            };
+                            let d1 = self.route_pt(*d1, *span)?;
+                            let d2 = self.route_pt(*d2, *span)?;
+                            let add = |p: Point, d: Point| {
+                                Some(Point {
+                                    x: p.x.checked_add(d.x)?,
+                                    y: p.y.checked_add(d.y)?,
+                                })
+                            };
+                            let (Some(a), Some(b)) = (add(at, d1), add(at, d2)) else {
+                                return self.fail(DEF0140, *span, "a RECT does not fit 32 bits");
+                            };
+                            let r = Rect::new(a, b);
+                            plan.segs.push((
+                                net.clone(),
+                                Seg {
+                                    layer: walk.layer,
+                                    a: r.lo,
+                                    b: r.hi,
+                                    form: SegForm::Rect,
+                                    ..base(*st, sh.as_ref())
+                                },
+                                *span,
+                            ));
+                        }
+                        WireItem::Virtual(q, span) => {
+                            let Some((at, _)) = walk.last else {
+                                return Err(Bail);
+                            };
+                            let q = self.route_pt(*q, *span)?;
+                            plan.segs.push((
+                                net.clone(),
+                                Seg {
+                                    layer: walk.layer,
+                                    a: at,
+                                    b: q,
+                                    form: SegForm::Virtual,
+                                    ..base(*st, sh.as_ref())
+                                },
+                                *span,
+                            ));
+                            walk.last = Some((q, None));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the planned rows: the via definitions, then the segments and vias in net ID order
+    /// (stable, so the order of the file within a net stays), then the gcell grid.
+    #[allow(clippy::many_single_char_names, reason = "the three layers of a via")]
+    pub(super) fn add_routes(&mut self, plan: &RoutePlan, txn: &mut Txn<'_>) -> Step<()> {
+        let mut def_ids = Vec::with_capacity(plan.defs.len());
+        for d in &plan.defs {
+            let [b, c, t] = d.layers;
+            let r = txn.add_via_def(&d.name, b, c, t, d.rects.clone(), d.params.as_ref());
+            match r {
+                Ok(id) => def_ids.push(id),
+                Err(e) => {
+                    return self.fail(
+                        DEF0139,
+                        self.def.design.span,
+                        format!("via `{}`: {e}", d.name),
+                    );
+                }
+            }
+        }
+        let nets = Self::net_ids(txn.design());
+        let mut segs: Vec<(NetId, &NetKey, &Seg, Span)> = plan
+            .segs
+            .iter()
+            .filter_map(|(k, s, sp)| nets.get(k).map(|n| (*n, k, s, *sp)))
+            .collect();
+        segs.sort_by_key(|(n, _, _, _)| *n);
+        for (n, k, s, span) in segs {
+            if let Err(e) = txn.add_seg(Seg { net: n, ..*s }) {
+                return self.fail(DEF0140, span, format!("net `{}`: {e}", k.0));
+            }
+        }
+        let mut vias: Vec<(NetId, &NetKey, PlanVia, &Via, Span)> = plan
+            .vias
+            .iter()
+            .filter_map(|(k, pv, v, sp)| nets.get(k).map(|n| (*n, k, *pv, v, *sp)))
+            .collect();
+        vias.sort_by_key(|(n, _, _, _, _)| *n);
+        for (n, k, pv, v, span) in vias {
+            let via = match pv {
+                PlanVia::Lib(i) => ViaRef::Lib(i),
+                PlanVia::Def(i) => ViaRef::Design(def_ids[i]),
+            };
+            if let Err(e) = txn.add_via(Via { net: n, via, ..*v }) {
+                return self.fail(DEF0140, span, format!("net `{}`: {e}", k.0));
+            }
+        }
+        for &(axis, start, count, step, span) in &plan.gcells {
+            if let Err(e) = txn.add_gcell_grid(axis, start, count, step) {
+                return self.fail(DEF0140, span, e.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// The nets the design will have: those of the plan in build mode, the live nets of the
+    /// top module of the netlist in annotate mode.
+    pub(super) fn future_nets(plan: &Plan, netlist: Option<&Design>) -> HashSet<NetKey> {
+        match netlist {
+            Some(nl) => Self::net_ids(nl).into_keys().collect(),
+            None => plan.nets.iter().cloned().collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::def::load::tests::{body, db_with_libs, opts, parse};
+    use crate::def::{load, read};
+
+    /// The codes and messages of a failed load of `rest` after the floorplan.
+    fn load_codes(rest: &str) -> Vec<(String, String)> {
+        let src = body(rest);
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        match load(&parse(&src), opts(), &mut txn) {
+            Ok(_) => Vec::new(),
+            Err(d) => d
+                .iter()
+                .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn route_load_errors_name_their_cause() {
+        let net = |wiring: &str| format!("NETS 1 ;\n - n {wiring} ;\nEND NETS\n");
+        let cases = [
+            (net("+ ROUTED MX ( 0 0 ) ( 10 0 )"), "DEF0134", "layer `MX`"),
+            (net("+ ROUTED M1 ( 0 0 ) NOVIA"), "DEF0135", "via `NOVIA`"),
+            (
+                net("+ ROUTED V12 ( 0 0 ) VIA12"),
+                "DEF0136",
+                "does not connect layer `V12`",
+            ),
+            (
+                net("+ NONDEFAULTRULE wide + ROUTED M1 ( 0 0 ) ( 10 0 )"),
+                "DEF0138",
+                "net `n` has a NONDEFAULTRULE",
+            ),
+            (
+                "VIAS 1 ;\n - v + RECT M1 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n".to_owned(),
+                "DEF0139",
+                "via `v`",
+            ),
+            (
+                "SPECIALNETS 1 ;\n - n + ROUTED M1 0 ( 0 0 ) VIA12 DO 1000 BY 1000 STEP 1 1 ;\nEND SPECIALNETS\n"
+                    .to_owned(),
+                "DEF0137",
+                "net `n`: via `VIA12` makes the vias of the file more than 65536",
+            ),
+            (
+                "SPECIALNETS 1 ;\n - n + ROUTED M1 0 ( 0 0 ) VIA12 DO 200 BY 200 STEP 1 1 NEW M1 0 ( 0 0 ) VIA12 DO 200 BY 200 STEP 1 1 ;\nEND SPECIALNETS\n"
+                    .to_owned(),
+                "DEF0137",
+                "more than 65536",
+            ),
+            (
+                "VIAS 2 ;\n - v + RECT M1 ( 0 0 ) ( 1 1 ) + RECT V12 ( 0 0 ) ( 1 1 ) + RECT M2 ( 0 0 ) ( 1 1 ) ;\n - v + RECT M1 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n"
+                    .to_owned(),
+                "DEF0139",
+                "via `v` is defined twice",
+            ),
+            (
+                "VIAS 1 ;\n - VIA12 + RECT M1 ( 0 0 ) ( 1 1 ) + RECT V12 ( 0 0 ) ( 1 1 ) + RECT M2 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n"
+                    .to_owned(),
+                "DEF0139",
+                "via `VIA12` has the name of a via of the library set",
+            ),
+        ];
+        for (rest, code, msg) in cases {
+            let got = load_codes(&rest);
+            assert!(
+                got.iter().any(|(c, m)| c == code && m.contains(msg)),
+                "{rest}: {got:?}"
+            );
+        }
+    }
+
+    /// The published defaults of a generated via and of a special shape without a status
+    /// give one note each.
+    #[test]
+    fn route_defaults_are_noted() {
+        let src = body(
+            "VIAS 1 ;\n - g + VIARULE r + CUTSIZE 10 10 + LAYERS M1 V12 M2 + CUTSPACING 10 10 + ENCLOSURE 0 0 0 0 ;\nEND VIAS\nSPECIALNETS 1 ;\n - s + RECT M1 ( 0 0 ) ( 10 10 ) + VIA g ( 5 5 ) ;\nEND SPECIALNETS\n",
+        );
+        let (def, mut diags) = read(src.as_bytes(), "t.def").unwrap();
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let (_, more) = load(&def, opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        diags.extend(more);
+        let mut got: Vec<String> = diags
+            .iter()
+            .filter(|d| d.code().as_str() == "DEF0013")
+            .map(|d| format!("{} {}", d.payload["context"], d.payload["construct"]))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "\"SPECIALNETS wiring\" \"RECT\"",
+                "\"SPECIALNETS wiring\" \"VIA\"",
+                "\"VIAS\" \"OFFSET\"",
+                "\"VIAS\" \"ORIGIN\"",
+                "\"VIAS\" \"ROWCOL\"",
+            ],
+            "{diags:#?}"
+        );
+    }
+
+    #[test]
+    fn zero_length_path_is_def0016() {
+        for wiring in [
+            "( 0 0 ) ( 0 0 )",
+            "( 0 0 10 )",
+            "( 0 0 ) RECT ( 0 0 1 1 ) ( 0 0 )",
+            "( 0 0 ) VIRTUAL ( 0 0 )",
+            "( 0 0 ) WIDTH 5 ( 0 0 )",
+            "( 0 0 ) NEW M1 ( 5 5 ) ( 5 9 )",
+        ] {
+            let src = body(&format!(
+                "NETS 1 ;\n - n + ROUTED M1 {wiring} ;\nEND NETS\n"
+            ));
+            let d = read(src.as_bytes(), "t.def").unwrap_err();
+            assert!(
+                d.iter().any(|d| d.code().as_str() == "DEF0016"),
+                "{wiring}: {d:?}"
+            );
+        }
+        // A point with a rectangle is a patch, not a path.
+        let src = body("NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) RECT ( 0 0 1 1 ) ;\nEND NETS\n");
+        assert!(read(src.as_bytes(), "t.def").is_ok());
+        // A point after a via may repeat it to give an extension.
+        let src =
+            body("NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) VIA12 ( 0 0 10 ) ( 0 50 ) ;\nEND NETS\n");
+        assert!(read(src.as_bytes(), "t.def").is_ok());
+    }
+
+    #[test]
+    fn diagonal_path_is_def0015() {
+        let src = body("NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) ( 10 10 ) ;\nEND NETS\n");
+        let d = read(src.as_bytes(), "t.def").unwrap_err();
+        assert!(d.iter().any(|d| d.code().as_str() == "DEF0015"), "{d:?}");
+    }
+}

@@ -1,0 +1,555 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::pedantic,
+    reason = "tests"
+)]
+
+//! The mapping of clocked blocks, resets and the clock gate latch on the recorded worker output
+//! (`tests/ast/ff_*.json`, written by `cargo xtask equiv record` from `tests/rtl/ff_*.sv`).
+//! Structure is checked on the mapped model; behaviour is checked by encoding the model with the
+//! one-clock rules and evaluating it step by step. Values are strings of `0`, `1` and `x`, most
+//! significant bit first.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use sc_api::diag::Diagnostic;
+use sc_equiv_model::aig::{AigBuilder, Init, Trace, eval};
+use sc_equiv_model::blast::Encoding;
+use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, SigId};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+use sc_equiv_model::verify::verify;
+use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0123, EQV0126, EQV0154, EQV0155, EQV0156};
+use sc_equiv_rtl::json::read;
+use sc_equiv_rtl::map::proc_ff::SUPPORTED;
+
+fn bytes(name: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/ast")
+        .join(format!("{name}.json"));
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+fn map_name(name: &str) -> Result<Model, Vec<Diagnostic>> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    sc_equiv_rtl::map::map(&ast, name, None, &Rules::exact())
+}
+
+fn ok(name: &str) -> Model {
+    let m = map_name(name).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    verify(&m).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    m
+}
+
+fn err(name: &str) -> Vec<Diagnostic> {
+    map_name(name).expect_err(name)
+}
+
+fn top(m: &Model) -> &Module {
+    &m.modules[m.top.index()]
+}
+
+fn port(m: &Module, name: &str, dir: Dir) -> SigId {
+    m.ports
+        .iter()
+        .find(|p| p.dir == dir && p.name.pieces[0].prefix == name)
+        .unwrap_or_else(|| panic!("no port {name}"))
+        .sig
+}
+
+fn bits(s: &str) -> Vec<Bit4> {
+    s.chars()
+        .rev()
+        .map(|c| match c {
+            '0' => Bit4::Zero,
+            '1' => Bit4::One,
+            _ => Bit4::X,
+        })
+        .collect()
+}
+
+/// The registers of the variable `name`, found by the output port it drives: the register whose
+/// output feeds nothing else is not searched; the tests pick registers by position instead.
+fn word(width: usize, v: u64) -> String {
+    (0..width)
+        .rev()
+        .map(|i| if v >> i & 1 == 1 { '1' } else { '0' })
+        .collect()
+}
+
+/// Runs the model for the steps given as `(input, value)` lists (a missing input is all 0) and
+/// returns the outputs of each step (values before the edge of the step).
+fn run(m: &Model, clock: &str, steps: &[&[(&str, &str)]]) -> Vec<BTreeMap<String, String>> {
+    let spec = ClockSpec::One {
+        port: clock.to_owned(),
+        edge: Edge::Pos,
+    };
+    let rules = Rules::exact();
+    let nets = clock_nets_with(m, &spec, &rules).unwrap_or_else(|d| panic!("clock: {d:?}"));
+    let mut b = AigBuilder::new();
+    let blasted = one_clock(m, &nets, Encoding::Dual, &rules, &mut b)
+        .unwrap_or_else(|d| panic!("encode: {d:?}"));
+    let module = top(m);
+    let outs: Vec<(String, SigId)> = module
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::Out)
+        .map(|p| (p.name.pieces[0].prefix.clone(), p.sig))
+        .collect();
+    let aig = b.finish().unwrap();
+    let ins: Vec<_> = module
+        .ports
+        .iter()
+        .filter(|p| p.dir == Dir::In && p.name.pieces[0].prefix != clock)
+        .collect();
+    let values: Vec<Vec<bool>> = steps
+        .iter()
+        .map(|st| {
+            let mut v = Vec::new();
+            for p in &ins {
+                let name = &p.name.pieces[0].prefix;
+                let w = module.sigs[p.sig.index()].width as usize;
+                let text = st
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or("0".repeat(w), |(_, t)| (*t).to_owned());
+                assert_eq!(text.len(), w, "{name}");
+                v.extend(text.chars().rev().map(|c| c == '1'));
+            }
+            v
+        })
+        .collect();
+    // A free latch (the free start of a register without a reset) starts at 1 in this trace, so
+    // a bit that shows its start is told apart from a bit the design sets to 0.
+    let init: Vec<bool> = aig
+        .latches()
+        .iter()
+        .map(|l| !matches!(l.init, Init::Zero))
+        .collect();
+    let trace = Trace {
+        init,
+        steps: values,
+    };
+    trace.check_shape(&aig).unwrap();
+    let ev = eval(&aig, &trace);
+    (0..steps.len())
+        .map(|t| {
+            outs.iter()
+                .map(|(n, s)| {
+                    let text: String = blasted.sigs[s]
+                        .iter()
+                        .rev()
+                        .map(|l| {
+                            if ev.value(t, l.x) {
+                                'x'
+                            } else if ev.value(t, l.v) {
+                                '1'
+                            } else {
+                                '0'
+                            }
+                        })
+                        .collect();
+                    (n.clone(), text)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn col(got: &[BTreeMap<String, String>], out: &str) -> Vec<String> {
+    got.iter().map(|s| s[out].clone()).collect()
+}
+
+fn msgs(d: &[Diagnostic]) -> String {
+    d.iter()
+        .map(|d| format!("{}: {}", d.code().as_str(), d.message))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+// ---- nonblocking and blocking ----
+
+#[test]
+fn nonblocking_swap() {
+    let m = ok("ff_swap");
+    assert_eq!(top(&m).regs.len(), 2);
+    let got = run(
+        &m,
+        "clk",
+        &[
+            &[("ld", "1"), ("a_in", "0011"), ("b_in", "0101")],
+            &[("ld", "0")],
+            &[("ld", "0")],
+            &[("ld", "0")],
+        ],
+    );
+    // Without a reset the registers start at a free value; after the load they swap on every edge.
+    assert_eq!(col(&got, "a"), ["1111", "0011", "0101", "0011"]);
+    assert_eq!(col(&got, "b"), ["1111", "0101", "0011", "0101"]);
+}
+
+#[test]
+fn blocking_assignments_run_in_order() {
+    let m = ok("ff_blocking");
+    let got = run(
+        &m,
+        "clk",
+        &[&[("d", "0011")], &[("d", "0111")], &[("d", "0000")]],
+    );
+    assert_eq!(col(&got, "s"), ["1111", "0101", "1001"]);
+    assert_eq!(col(&got, "p"), ["1111", "0011", "0111"]);
+}
+
+#[test]
+fn blocking_temporary_index_of_a_nonblocking_write() {
+    let m = ok("ff_mixed_index");
+    let got = run(
+        &m,
+        "clk",
+        &[&[("ptr", "00"), ("d", "1010")], &[("ptr", "00")]],
+    );
+    // `idx = ptr + 1` is read at its new value by the index of `mem[idx*4+:4] <= d`.
+    assert_eq!(col(&got, "mem")[1], "1111111110101111");
+}
+
+#[test]
+fn blocking_and_nonblocking_write_to_one_variable_is_eqv0156() {
+    for name in ["ff_mixed_conflict", "ff_mixed_conflict_if"] {
+        let d = err(name);
+        assert_eq!(d[0].code(), EQV0156, "{name}: {}", msgs(&d));
+        assert!(d[0].message.contains("`q`"), "{}", msgs(&d));
+    }
+}
+
+#[test]
+fn local_variable_initial_value_is_refused_before_the_reset_if() {
+    let d = err("ff_init_local");
+    assert_eq!(d[0].code(), EQV0101, "{}", msgs(&d));
+    assert!(d[0].message.contains("initial value"), "{}", msgs(&d));
+}
+
+#[test]
+fn reset_values_written_as_constant_expressions() {
+    let m = ok("ff_rst_fold");
+    let t = top(&m);
+    assert!(t.regs.iter().all(|r| r.async_rst.is_some()));
+    let got = run(&m, "clk", &[&[("rst_n", "0"), ("d", "11111111")]]);
+    let g = &got[0];
+    assert_eq!(g["n_q"], "1010");
+    assert_eq!(g["w_q"], "00000101");
+    assert_eq!(g["a_q"], "0111");
+    assert_eq!(g["z_q"], "00000000");
+}
+
+#[test]
+fn blocking_temporary_with_nonblocking_registers() {
+    let m = ok("ff_mixed");
+    let got = run(
+        &m,
+        "clk",
+        &[&[("d", "0011")], &[("d", "0111")], &[("d", "0000")]],
+    );
+    // `q` takes the temporary `d + 1`; `r` reads `q` as it was before the block.
+    assert_eq!(col(&got, "q"), ["1111", "0100", "1000"]);
+    assert_eq!(col(&got, "r"), ["1111", "1111", "0100"]);
+}
+
+// ---- asynchronous reset ----
+
+#[test]
+fn async_reset_pattern_is_async_rst() {
+    let m = ok("ff_async");
+    let t = top(&m);
+    assert_eq!(t.regs.len(), 1);
+    let r = &t.regs[0];
+    assert_eq!(r.edge, Edge::Pos);
+    assert_eq!(r.clk, port(t, "clk_i", Dir::In));
+    let (sig, level, value) = r.async_rst.clone().expect("async reset");
+    assert_eq!(sig, port(t, "rst_ni", Dir::In));
+    assert_eq!(level, Level::Low);
+    assert_eq!(value, Bits4::new(bits("0101")));
+    assert!(r.en.is_none() && r.sync_rst.is_none());
+    // The reset shows in its own step (9.2.2.4); before the first reset the register is x.
+    let got = run(
+        &m,
+        "clk_i",
+        &[
+            &[("rst_ni", "1"), ("en_i", "1"), ("d_i", "1001")],
+            &[("rst_ni", "0"), ("en_i", "1"), ("d_i", "1001")],
+            &[("rst_ni", "1"), ("en_i", "1"), ("d_i", "1001")],
+            &[("rst_ni", "1"), ("en_i", "1"), ("d_i", "0010")],
+            &[("rst_ni", "1"), ("en_i", "0"), ("d_i", "1111")],
+            &[("rst_ni", "1"), ("en_i", "0"), ("d_i", "1111")],
+        ],
+    );
+    assert_eq!(
+        col(&got, "q_o"),
+        ["1111", "0101", "0101", "1001", "0010", "0010"]
+    );
+}
+
+#[test]
+fn async_reset_forms() {
+    let m = ok("ff_async_forms");
+    let t = top(&m);
+    assert_eq!(t.regs.len(), 3);
+    let want = [
+        (Edge::Neg, "rst_n", Level::Low, "0011"),
+        (Edge::Pos, "rst", Level::High, "0100"),
+        (Edge::Pos, "rst_n", Level::Low, "0010"),
+    ];
+    for (r, (edge, rst, level, v)) in t.regs.iter().zip(want) {
+        assert_eq!(r.edge, edge);
+        assert_eq!(
+            r.async_rst,
+            Some((port(t, rst, Dir::In), level, Bits4::new(bits(v))))
+        );
+    }
+}
+
+#[test]
+fn reset_branch_equal_arms_is_constant() {
+    let m = ok("ff_async_high");
+    let t = top(&m);
+    assert_eq!(t.regs.len(), 2);
+    let vals: Vec<_> = t
+        .regs
+        .iter()
+        .map(|r| {
+            let (s, l, v) = r.async_rst.clone().expect("async reset");
+            assert_eq!((s, l), (port(t, "rst", Dir::In), Level::High));
+            v
+        })
+        .collect();
+    assert_eq!(vals, [Bits4::new(bits("1001")), Bits4::new(bits("0110"))]);
+    let got = run(
+        &m,
+        "clk",
+        &[
+            &[("rst", "1"), ("sel", "11"), ("mode", "1")],
+            &[("rst", "0"), ("d", "0001")],
+            &[],
+        ],
+    );
+    assert_eq!(col(&got, "a_q"), ["1001", "1001", "0001"]);
+    assert_eq!(col(&got, "b_q"), ["0110", "0110", "0001"]);
+}
+
+#[test]
+fn reset_branch_unique_no_match_is_dont_care() {
+    let m = ok("ff_rst_unique");
+    let t = top(&m);
+    let vals: Vec<_> = t
+        .regs
+        .iter()
+        .map(|r| r.async_rst.clone().expect("async reset").2)
+        .collect();
+    assert_eq!(vals, [Bits4::new(bits("0101")), Bits4::new(bits("0111"))]);
+}
+
+#[test]
+fn reset_branch_unassigned_bit_holds() {
+    let m = ok("ff_rst_hold");
+    let t = top(&m);
+    // w_q: bits 3:0 reset to 6, bits 7:4 hold; k_q: the last assignment wins.
+    let resets: Vec<_> = t.regs.iter().filter_map(|r| r.async_rst.clone()).collect();
+    assert_eq!(resets.len(), 2);
+    assert_eq!(resets[0].2, Bits4::new(bits("0110")));
+    assert_eq!(resets[1].2, Bits4::new(bits("0010")));
+    let held: Vec<_> = t.regs.iter().filter(|r| r.async_rst.is_none()).collect();
+    assert_eq!(held.len(), 1);
+    // The held bits are enabled while the reset is inactive: the enable is the active-low reset.
+    assert_eq!(held[0].en, Some(port(t, "rst_n", Dir::In)));
+    let got = run(
+        &m,
+        "clk",
+        &[
+            &[("rst_n", "1"), ("d", "10101011")],
+            &[("rst_n", "1"), ("d", "11110001")],
+            &[("rst_n", "0"), ("d", "00000000")],
+            &[("rst_n", "0"), ("d", "00000000")],
+        ],
+    );
+    assert_eq!(
+        col(&got, "w_q"),
+        ["11111111", "10101011", "11110110", "11110110"]
+    );
+    assert_eq!(col(&got, "k_q"), ["1111", "1011", "0010", "0010"]);
+}
+
+#[test]
+fn reset_branch_partial_paths_is_eqv0126() {
+    let d = err("ff_rst_partial");
+    assert_eq!(d[0].code(), EQV0126, "{}", msgs(&d));
+    assert!(
+        d[0].message.contains("bit 0 of `q`") && d[0].message.contains("some paths only"),
+        "{}",
+        msgs(&d)
+    );
+}
+
+#[test]
+fn async_reset_non_constant_value_is_eqv0126() {
+    let d = err("ff_rst_nonconst");
+    assert_eq!(d[0].code(), EQV0126, "{}", msgs(&d));
+    assert!(d[0].message.contains("`q`") && d[0].message.contains("not a constant"));
+}
+
+#[test]
+fn reset_branch_different_arms_is_eqv0126() {
+    let d = err("ff_rst_diff");
+    assert_eq!(d[0].code(), EQV0126, "{}", msgs(&d));
+    assert!(d[0].message.contains("not a constant"), "{}", msgs(&d));
+}
+
+#[test]
+fn reset_branch_with_loop() {
+    let m = ok("ff_rst_loop");
+    let t = top(&m);
+    let (_, _, v) = t.regs[0].async_rst.clone().expect("async reset");
+    assert_eq!(v.width(), 8);
+    let got = run(
+        &m,
+        "clk",
+        &[
+            &[("rst_n", "0")],
+            &[("rst_n", "1"), ("d", "0001")],
+            &[("rst_n", "1")],
+        ],
+    );
+    assert_eq!(col(&got, "q"), ["01000011", "01000011", "00100001"]);
+}
+
+#[test]
+fn two_edges_besides_reset_is_eqv0121() {
+    let d = err("ff_two_edges");
+    assert_eq!(d[0].code(), EQV0121, "{}", msgs(&d));
+    assert!(
+        d[0].message.contains("more than a clock edge"),
+        "{}",
+        msgs(&d)
+    );
+}
+
+#[test]
+fn reset_edge_and_level_must_agree() {
+    let d = err("ff_rst_polarity");
+    assert_eq!(d[0].code(), EQV0154, "{}", msgs(&d));
+    assert!(d[0].message.contains("do not agree"), "{}", msgs(&d));
+}
+
+// ---- synchronous reset ----
+
+#[test]
+fn sync_reset_pattern() {
+    let m = ok("ff_sync_rst");
+    let t = top(&m);
+    assert!(t.regs.iter().all(|r| r.async_rst.is_none()));
+    let got = run(
+        &m,
+        "clk",
+        &[
+            &[("rst", "1"), ("mode", "1"), ("d", "1111")],
+            &[("rst", "0"), ("d", "1010")],
+            &[("rst", "1"), ("mode", "0"), ("d", "0001")],
+            &[("rst", "0"), ("d", "0001")],
+        ],
+    );
+    // The reset loads at the next step; `r` is assigned in the reset branch only when `mode`.
+    assert_eq!(col(&got, "q"), ["1111", "0111", "1010", "0111"]);
+    assert_eq!(col(&got, "r"), ["1111", "0010", "1010", "1010"]);
+}
+
+// ---- latches and the clock gate ----
+
+#[test]
+fn prim_clock_gating_latch_is_accepted() {
+    for name in ["ff_gate", "ff_gate_star"] {
+        let m = ok(name);
+        let t = top(&m);
+        assert_eq!(t.latches.len(), 1, "{name}");
+        assert_eq!(t.latches[0].en_level, Level::Low);
+        assert_eq!(t.latches[0].en, port(t, "clk_i", Dir::In));
+        assert_eq!(t.regs.len(), 1);
+    }
+    let m = ok("ff_gate");
+    let got = run(
+        &m,
+        "clk_i",
+        &[
+            &[("en_i", "1"), ("d", "0101")],
+            &[("en_i", "0"), ("d", "1001")],
+            &[("en_i", "0"), ("test_en_i", "1"), ("d", "0011")],
+            &[("en_i", "0"), ("d", "1111")],
+        ],
+    );
+    // The enable of a step gates the edge of that step: step 1 and 3 are closed.
+    assert_eq!(col(&got, "q"), ["1111", "0101", "0101", "0011"]);
+}
+
+#[test]
+fn other_latch_is_eqv0154() {
+    let d = err("ff_latch_other");
+    assert_eq!(d[0].code(), EQV0155, "{}", msgs(&d));
+    assert!(d[0].message.contains("clock gate form"), "{}", msgs(&d));
+    assert!(d[0].message.contains("enable is high"), "{}", msgs(&d));
+    let d = err("ff_latch_partial");
+    assert_eq!(d[0].code(), EQV0155, "{}", msgs(&d));
+    assert!(d[0].message.contains("some paths only"), "{}", msgs(&d));
+}
+
+// ---- negative control ----
+
+#[test]
+fn reset_value_bit_flipped_differs() {
+    let m = ok("ff_async");
+    let mut bad = m.clone();
+    let top_id = bad.top.index();
+    let reg = &mut bad.modules[top_id].regs[0];
+    let (s, l, v) = reg.async_rst.clone().unwrap();
+    let mut b = v.bits().to_vec();
+    b[1] = Bit4::One;
+    reg.async_rst = Some((s, l, Bits4::new(b)));
+    let steps: &[&[(&str, &str)]] = &[&[("rst_ni", "0")], &[("rst_ni", "0")]];
+    let good = col(&run(&m, "clk_i", steps), "q_o");
+    let flipped = col(&run(&bad, "clk_i", steps), "q_o");
+    assert_eq!(good[1], "0101");
+    assert_eq!(flipped[1], word(4, 7));
+    assert_ne!(good, flipped);
+}
+
+#[test]
+fn supported_rows_are_the_event_kinds() {
+    let names: Vec<_> = SUPPORTED.iter().map(|c| c.name).collect();
+    assert_eq!(names, ["SignalEvent", "EventList", "PosEdge", "NegEdge"]);
+}
+
+#[test]
+fn loop_bound_read_of_a_nonblocking_variable_is_not_a_constant() {
+    let d = err("ff_loop_nb_bound");
+    assert_eq!(d[0].code(), EQV0123, "{}", msgs(&d));
+}
+
+/// A register that holds a part of a variable is named bit by bit after the declared bits it
+/// holds, so the register pairs of the netlist run reach it: an element of a packed array
+/// written in a generate block, and the low half of a vector.
+#[test]
+fn a_register_of_part_of_a_variable_is_named_by_its_bits() {
+    let m = ok("ff_elem_names");
+    let t = top(&m);
+    let mut names: Vec<String> = t.regs.iter().map(|r| r.name.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "h[1],h[0]",
+            "q[0][3],q[0][2],q[0][1],q[0][0]",
+            "q[1][3],q[1][2],q[1][1],q[1][0]",
+        ]
+    );
+    for r in &t.regs {
+        assert_eq!(r.name.width(), Some(u64::from(t.sigs[r.q.index()].width)));
+    }
+}

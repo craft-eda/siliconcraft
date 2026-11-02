@@ -1,9 +1,11 @@
 //! The arrays of values of one scenario.
 //!
 //! All arrays are flat and indexed by integers, so a level pass writes disjoint ranges. A
-//! vertex owns a run of tag slots (`tag_off`); an arrival or required time belongs to a slot,
-//! an early or late analysis and a rising or falling edge. A slew belongs to a vertex alone.
-//! Allocated here and written from propagation on; no later task adds an array.
+//! vertex owns a run of tag slots (`tag_lo` to `tag_hi`); an arrival or required time belongs
+//! to a slot, an early or late analysis and a rising or falling edge. A slew belongs to a
+//! vertex alone. A full update lays the runs out in the order the levels run; an incremental
+//! update gives a vertex that had no slots (one a topology edit added) a run in the append
+//! area after them.
 
 use crate::graph::Graph;
 use crate::types::{El, Rf, TagId};
@@ -18,9 +20,10 @@ pub struct Values {
     pub required: Vec<f64>,
     /// Slews, indexed by [`Values::slew_ix`].
     pub slew: Vec<f64>,
-    /// The first tag slot of each vertex, then the number of slots: vertex `v` owns the slots
-    /// `tag_off[v]..tag_off[v + 1]`.
-    pub tag_off: Vec<u32>,
+    /// The first tag slot of each vertex: vertex `v` owns the slots `tag_lo[v]..tag_hi[v]`.
+    pub tag_lo: Vec<u32>,
+    /// The end of the tag slots of each vertex.
+    pub tag_hi: Vec<u32>,
     /// The tag of each slot.
     pub tag_slots: Vec<TagId>,
 }
@@ -31,16 +34,24 @@ impl Values {
     pub fn new(graph: &Graph) -> Self {
         let v = graph.vertices();
         // A graph has at most `u32::MAX` vertices, so the offsets fit.
-        let tag_off: Vec<u32> = (0..=v)
+        let tag_lo: Vec<u32> = (0..v)
             .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
             .collect();
+        let tag_hi: Vec<u32> = tag_lo.iter().map(|&x| x.saturating_add(1)).collect();
         Values {
             arrival: vec![f64::NAN; v * 4],
             required: vec![f64::NAN; v * 4],
             slew: vec![f64::NAN; v * 4],
-            tag_off,
+            tag_lo,
+            tag_hi,
             tag_slots: vec![TagId(0); v],
         }
+    }
+
+    /// The tag slots of vertex `v`.
+    #[must_use]
+    pub fn slots(&self, v: usize) -> std::ops::Range<usize> {
+        self.tag_lo[v] as usize..self.tag_hi[v] as usize
     }
 
     /// The index of an arrival or required time: `(slot * 2 + el) * 2 + rf`.
@@ -60,7 +71,7 @@ impl Values {
     pub fn bytes(&self) -> usize {
         use std::mem::size_of;
         (self.arrival.len() + self.required.len() + self.slew.len()) * size_of::<f64>()
-            + self.tag_off.len() * size_of::<u32>()
+            + (self.tag_lo.len() + self.tag_hi.len()) * size_of::<u32>()
             + self.tag_slots.len() * size_of::<TagId>()
     }
 }

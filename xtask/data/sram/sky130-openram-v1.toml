@@ -1,0 +1,245 @@
+# The fitted profile of the abstract SRAM views. Written by `cargo xtask sram fit`; see
+# design/library-and-delay/sram-abstract-views. The [[efabless]] rows are data of
+# efabless/sky130_sram_macros; the [[further]] rows are older OpenRAM macros.
+[profile]
+name = "sky130-openram-v1"
+corner = "tt_1p8v_25c"
+data_licence = "Apache-2.0 (the efabless rows)"
+data_source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511"
+provenance = "the coefficients and errors of area, height, clock_to_q and leakage were fitted on the 3 efabless rows and 4 further rows of an older OpenRAM release (both are in this file); every other value comes from the efabless rows"
+
+[envelope]
+rule = "the range of the efabless rows widened by a factor of 4 each way (proposed)"
+words_min = 64
+words_max = 4096
+bits_min = 2
+bits_max = 128
+total_bits_min = 2048
+total_bits_max = 65536
+
+[tech]
+site = "unithd"
+vertical_pin_layer = "met4"
+horizontal_pin_layer = "met3"
+pin_pitch_tracks = 2
+pin_margin_um = 12.0
+
+[area]
+bit_um2 = 17.76187738437374
+bit_column_um2 = 1215.293919307151
+row_um = 2.0512500000000005
+base_um = 133.62285714285704
+mux_max_aspect = 2.0
+
+[timing]
+tcq_offset_ns = 0.11711348036668014
+tcq_per_log2_words_ns = 0.020975840885514425
+tcq_per_log2_bits_ns = 0.01327465164125395
+load_slope_ns_per_pf = 5.62489920980487
+transition_ns = [0.002, 0.005, 0.016]
+setup_ns = 0.103
+hold_ns = -0.056
+input_cap_pf = 0.006889999999999999
+period_per_tcq = 5.1906845436270785
+pulse_per_period = 0.5
+
+[leakage]
+per_bit_mw = 0.0000011963451487382576
+
+[tables]
+load_pf = [0.0017224999999999999, 0.006889999999999999, 0.027559999999999998]
+input_threshold_pct = 50.0
+output_threshold_pct = 50.0
+slew_lower_pct = 10.0
+slew_upper_pct = 90.0
+supply_v = 1.8
+
+[[fit]]
+quantity = "area"
+model = "1.776188e1 * bits + 1.215294e3 * width"
+points = 7
+in_sample_max_pct = 23.6
+loo_max_pct = 26.8
+bound_pct = 25.0
+met = false
+note = "bit cells and per-output-bit periphery; the array organisation (rows, columns) does not reduce the leave-one-out error further with seven points"
+
+[[fit]]
+quantity = "height"
+model = "2.051250e0 * rows + 1.336229e2 * 1"
+points = 7
+in_sample_max_pct = 11.6
+loo_max_pct = 21.8
+bound_pct = 25.0
+met = true
+note = "linear in array rows; the width follows from area over height"
+
+[[fit]]
+quantity = "clock_to_q"
+model = "2.097584e-2 * log2(words) + 1.327465e-2 * log2(width) + 1.171135e-1 * 1"
+points = 7
+in_sample_max_pct = 4.1
+loo_max_pct = 8.7
+bound_pct = 10.0
+met = true
+note = "at the smallest load; the load slope is separate"
+
+[[fit]]
+quantity = "leakage"
+model = "1.196345e-6 * bits"
+points = 7
+in_sample_max_pct = 15.7
+loo_max_pct = 15.8
+bound_pct = 20.0
+met = true
+note = "proportional to stored bits"
+
+[[fit]]
+quantity = "setup"
+model = "constant"
+points = 3
+in_sample_max_pct = 0.0
+loo_max_pct = 0.0
+bound_pct = 10.0
+met = true
+note = "identical in the three macros, which are one OpenRAM release; no other release is known to give the same value"
+
+[[fit]]
+quantity = "hold"
+model = "constant"
+points = 3
+in_sample_max_pct = 0.0
+loo_max_pct = 0.0
+bound_pct = 10.0
+met = true
+note = "identical in the three macros of one OpenRAM release"
+
+[[fit]]
+quantity = "input_cap"
+model = "constant"
+points = 3
+in_sample_max_pct = 0.0
+loo_max_pct = 0.0
+bound_pct = 10.0
+met = true
+note = "identical in the three macros"
+
+[[fit]]
+quantity = "load_slope"
+model = "mean slope between the smallest and the largest load"
+points = 3
+in_sample_max_pct = 0.5
+loo_max_pct = 0.7
+bound_pct = 10.0
+met = true
+note = "the middle load point is 0.05 percent off the straight line at most"
+
+[[fit]]
+quantity = "min_period"
+model = "ratio to the clock-to-output time"
+points = 3
+in_sample_max_pct = 1.8
+loo_max_pct = 2.6
+bound_pct = 10.0
+met = true
+note = "three macros of one OpenRAM release"
+
+[[efabless]]
+name = "sky130_sram_1kbyte_1rw1r_32x256_8"
+source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511/sky130_sram_1kbyte_1rw1r_32x256_8/sky130_sram_1kbyte_1rw1r_32x256_8.lef, sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib, sky130_sram_1kbyte_1rw1r_32x256_8.log"
+licence = "Apache-2.0"
+words = 256
+bits = 32
+mux = 2
+rows = 128
+cols = 64
+width_um = 479.78
+height_um = 397.5
+area_um2 = 190712.55
+tcq_ns = 0.339
+leakage_mw = 0.009516
+min_period_ns = 1.791
+
+[[efabless]]
+name = "sky130_sram_1kbyte_1rw1r_8x1024_8"
+source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511/sky130_sram_1kbyte_1rw1r_8x1024_8/sky130_sram_1kbyte_1rw1r_8x1024_8.lef, sky130_sram_1kbyte_1rw1r_8x1024_8_TT_1p8V_25C.lib, sky130_sram_1kbyte_1rw1r_8x1024_8.log"
+licence = "Apache-2.0"
+words = 1024
+bits = 8
+mux = 8
+rows = 128
+cols = 64
+width_um = 455.3
+height_um = 446.46
+area_um2 = 203273.238
+tcq_ns = 0.363
+leakage_mw = 0.009517
+min_period_ns = 1.881
+
+[[efabless]]
+name = "sky130_sram_2kbyte_1rw1r_32x512_8"
+source = "github.com/efabless/sky130_sram_macros@ebfbf5775c8cd433ad38a4d825e46c2275231511/sky130_sram_2kbyte_1rw1r_32x512_8/sky130_sram_2kbyte_1rw1r_32x512_8.lef, sky130_sram_2kbyte_1rw1r_32x512_8_TT_1p8V_25C.lib, sky130_sram_2kbyte_1rw1r_32x512_8.log"
+licence = "Apache-2.0"
+words = 512
+bits = 32
+mux = 4
+rows = 128
+cols = 128
+width_um = 683.1
+height_um = 416.54
+area_um2 = 284538.474
+tcq_ns = 0.383
+leakage_mw = 0.017726
+min_period_ns = 1.956
+
+[[further]]
+name = "sky130_sram_1rw1r_128x256_8"
+source = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro"
+mux_note = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show"
+words = 256
+bits = 128
+mux = 1
+width_um = 1141.72
+height_um = 632.475
+area_um2 = 722109.357
+tcq_ns = 0.366
+leakage_mw = 0.039892
+
+[[further]]
+name = "sky130_sram_1rw1r_44x64_8"
+source = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro"
+mux_note = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show"
+words = 64
+bits = 44
+mux = 1
+width_um = 445.24
+height_um = 237.415
+area_um2 = 105706.6546
+tcq_ns = 0.317
+leakage_mw = 0.003998
+
+[[further]]
+name = "sky130_sram_1rw1r_64x256_8"
+source = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro"
+mux_note = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show"
+words = 256
+bits = 64
+mux = 2
+width_um = 1040.76
+height_um = 403.035
+area_um2 = 419462.7066
+tcq_ns = 0.38
+leakage_mw = 0.020078
+
+[[further]]
+name = "sky130_sram_1rw1r_80x64_8"
+source = "The-OpenROAD-Project/OpenROAD-flow-scripts, flow/platforms/sky130ram: the LEF SIZE and the Liberty area, cell_rise at the smallest load and cell_leakage_power of the macro"
+mux_note = "not in the files; the smallest power of two with array rows at most twice the columns, the rule the efabless logs show"
+words = 64
+bits = 80
+mux = 1
+width_um = 758.67
+height_um = 239.855
+area_um2 = 181970.79285
+tcq_ns = 0.327
+leakage_mw = 0.006744

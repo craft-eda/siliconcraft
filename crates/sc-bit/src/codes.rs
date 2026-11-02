@@ -2,12 +2,22 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+// The AIGER codes live in `sc-aiger`; these paths stay as they were.
+pub use sc_aiger::codes::{
+    BIT0201, BIT0202, BIT0203, BIT0204, BIT0205, BIT0206, BIT0207, BIT0208, BIT0209, BIT0210,
+    BIT0211, BIT0212, BIT0213, BIT0214, BIT0301, BIT0304, BIT0305,
+};
+
 /// A node still has users.
 pub const BIT0001: Code = Code::error("BIT0001");
 /// The node limit is reached.
 pub const BIT0002: Code = Code::error("BIT0002");
 /// Node 0, the constant, cannot be removed.
 pub const BIT0003: Code = Code::error("BIT0003");
+/// A node is listed twice in a removal.
+pub const BIT0004: Code = Code::error("BIT0004");
+/// A node of this kind cannot be removed.
+pub const BIT0005: Code = Code::error("BIT0005");
 /// A fanin is not valid.
 pub const BIT0101: Code = Code::error("BIT0101");
 /// An operand is not sorted, or another kind has a stray value.
@@ -34,45 +44,41 @@ pub const BIT0111: Code = Code::error("BIT0111");
 pub const BIT0112: Code = Code::error("BIT0112");
 /// The node table is not valid.
 pub const BIT0113: Code = Code::error("BIT0113");
+/// A placeholder is in a module that existed before the mark.
+pub const BIT0114: Code = Code::error("BIT0114");
 
-/// The AIGER header is not valid.
-pub const BIT0201: Code = Code::error("BIT0201");
-/// A count exceeds the input.
-pub const BIT0202: Code = Code::error("BIT0202");
-/// A literal is not valid.
-pub const BIT0203: Code = Code::error("BIT0203");
-/// A variable is defined twice.
-pub const BIT0204: Code = Code::error("BIT0204");
-/// A literal is used but not defined.
-pub const BIT0205: Code = Code::error("BIT0205");
-/// A combinational cycle among ANDs.
-pub const BIT0206: Code = Code::error("BIT0206");
-/// A latch reset is not valid.
-pub const BIT0207: Code = Code::error("BIT0207");
-/// A binary AND encoding is not valid.
-pub const BIT0208: Code = Code::error("BIT0208");
-/// A symbol is not valid.
-pub const BIT0209: Code = Code::error("BIT0209");
-/// The input ends early.
-pub const BIT0210: Code = Code::error("BIT0210");
-/// A name is not UTF-8.
-pub const BIT0211: Code = Code::error("BIT0211");
-/// A line is not in the required form.
-pub const BIT0212: Code = Code::error("BIT0212");
-/// Implicit inputs are above the reader limit.
-pub const BIT0213: Code = Code::error("BIT0213");
-/// The input is too large to address.
-pub const BIT0214: Code = Code::error("BIT0214");
-/// The AIG is not in binary order.
-pub const BIT0301: Code = Code::error("BIT0301");
 /// The circuit cannot be converted.
 pub const BIT0302: Code = Code::error("BIT0302");
 /// Ports are named by position.
 pub const BIT0303: Code = Code::note("BIT0303");
-/// A symbol cannot be written.
-pub const BIT0304: Code = Code::error("BIT0304");
-/// The comment cannot be written.
-pub const BIT0305: Code = Code::error("BIT0305");
+
+/// The returned job does not match the exported one.
+pub const BIT0401: Code = Code::error("BIT0401");
+/// Fixed cell pin rows do not match the cell.
+pub const BIT0402: Code = Code::error("BIT0402");
+/// A sequential element name is missing or repeated.
+pub const BIT0403: Code = Code::error("BIT0403");
+/// A fixed cell or instance name is missing or repeated.
+pub const BIT0404: Code = Code::error("BIT0404");
+/// A fixed cell uses a master pin twice.
+pub const BIT0405: Code = Code::error("BIT0405");
+/// A job cannot be exported.
+pub const BIT0406: Code = Code::error("BIT0406");
+
+/// The text form does not follow the grammar.
+pub const BIT0601: Code = Code::error("BIT0601");
+/// A name in the text form is not defined.
+pub const BIT0602: Code = Code::error("BIT0602");
+/// A name in the text form is defined twice.
+pub const BIT0603: Code = Code::error("BIT0603");
+/// The header of the text form is missing or not supported.
+pub const BIT0604: Code = Code::error("BIT0604");
+/// The text is over the size limit.
+pub const BIT0605: Code = Code::error("BIT0605");
+/// A region is declared in the text form and no line uses it.
+pub const BIT0606: Code = Code::error("BIT0606");
+/// A master pin in the text form is above 65535.
+pub const BIT0607: Code = Code::error("BIT0607");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -93,6 +99,21 @@ pub const CODES: &[CodeInfo] = &[
         code: BIT0003,
         summary: "constant node cannot be removed",
         explanation: "Node 0 is the constant 0 and every module may use it. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0004,
+        summary: "node listed twice in a removal",
+        explanation: "`BitIr::kill_nodes` takes a set of nodes, and a node appears twice in the \
+                      list. The list is a set: list each node once. Nothing is changed. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0005,
+        summary: "node kind cannot be removed",
+        explanation: "`BitIr::kill_nodes` removes `and`, `xor`, `dff`, `latch` and `clock_gate` \
+                      nodes. The list has an `input`, `cell_out` or `inst_out` node: an input \
+                      belongs to its port, and the outputs of a cell or an instance go with \
+                      `kill_cell` and `kill_inst`. `BitIr::kill_node` refuses the same nodes. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: BIT0101,
@@ -123,9 +144,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: BIT0106,
         summary: "cell shape not valid",
-        explanation: "A cell node needs the input and output pin counts of its kind: 3 inputs \
-                      and 2 outputs for a full adder, 2 and 2 for a half adder, 5 and 3 for a \
-                      4:2 compressor. Severity: error.",
+        explanation: "A cell node other than a fixed cell needs the input and output pin counts of its \
+                      kind: 3 inputs and 2 outputs for a full adder, 2 and 2 for a half adder, 5 \
+                      and 3 for a 4:2 compressor, and its stored output count \
+                      (`bit.cells.n_out`) is the one of its kind. Every cell, fixed or not, has \
+                      one live output node for each of its output pins. A fixed cell is added \
+                      by `fixed_cell`, not `cell`. Severity: error.",
     },
     CodeInfo {
         code: BIT0107,
@@ -166,79 +190,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Node 0 is the live constant 0 with fanin 0, no tag and no module. No other node is a constant. Every other live node is in a live module. Severity: error.",
     },
     CodeInfo {
-        code: BIT0201,
-        summary: "header not valid",
-        explanation: "The first line is not `aag` or `aig` followed by 5 to 9 numbers in decimal form, single spaces and a line feed, or `M` is above (2^32 - 2) / 2 so that the literal `2M + 1` would not fit 32 bits, or the file has the binary form and `M` is not `I + L + A`. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0202,
-        summary: "count exceeds the input",
-        explanation: "The header declares more inputs, latches, outputs, properties or gates than the bytes after it can hold, so the reader stops before it allocates by the count. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0203,
-        summary: "literal not valid",
-        explanation: "A literal is above 2M + 1, or an input, latch or AND definition is odd or 0. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0204,
-        summary: "variable defined twice",
-        explanation: "An input, a latch output and an AND output each define one variable, and no variable is defined by two of them. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0205,
-        summary: "literal used but not defined",
-        explanation: "An output, next state, property, fairness or AND operand literal names a variable that no input, latch or AND defines. The constants 0 and 1 need no definition. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0206,
-        summary: "combinational cycle",
-        explanation: "An AND depends on its own output through other ANDs. The check follows ANDs only, and a latch cuts the dependency. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0207,
-        summary: "latch reset not valid",
-        explanation: "The optional third field of an ASCII latch line, or the second field of a binary one, is `0`, `1` or the literal of the latch itself, which means uninitialised. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0208,
-        summary: "binary AND encoding not valid",
-        explanation: "A delta is not a canonical 7-bit varint of at most 5 bytes that fits 32 bits, `delta0` is 0, or a delta takes an operand below 0. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0209,
-        summary: "symbol not valid",
-        explanation: "A symbol line is not `[ilobcjf]<pos> <name>` with a position below the number of items of that kind, an empty name, or a second symbol for the same kind and position. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0210,
-        summary: "input ends early",
-        explanation: "The input ends inside a line, a section or a binary delta. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0211,
-        summary: "name is not UTF-8",
-        explanation: "The name of a symbol holds bytes that are not UTF-8. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0212,
-        summary: "line form not valid",
-        explanation: "A line holds a carriage return at its end, an empty or repeated space, a leading zero, a character that is not a digit, or the wrong number of fields for its section. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0213,
-        summary: "implicit inputs above the reader limit",
-        explanation: "The binary form lists no input, so the reader holds one entry per declared input without reading a byte for it. It accepts at most 8 per byte of the file plus 1024, to bound its memory. A file above the limit may be valid. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0214,
-        summary: "input too large to address",
-        explanation: "A span holds 32-bit byte offsets, so the reader refuses an input of more than 2^32 - 1 bytes. Severity: error.",
-    },
-    CodeInfo {
-        code: BIT0301,
-        summary: "AIG not in binary order",
-        explanation: "The binary form lists no input and no latch literals and no left side of an AND, so the numbering must be inputs, then latches, then ANDs in order, with `lhs > rhs0 >= rhs1`. Call `reencode` first. Severity: error.",
+        code: BIT0114,
+        summary: "placeholder before the mark",
+        explanation: "`resolve_placeholders_since` reads only the rows added since its mark, so a placeholder must be in a module that was added after the mark. A placeholder in an older module may be read by rows before the mark, which the scan would skip. Severity: error.",
     },
     CodeInfo {
         code: BIT0302,
@@ -251,20 +205,116 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An input or output without a symbol is named `i<k>` or `o<k>` with its position `k`. The note counts them. Severity: note.",
     },
     CodeInfo {
-        code: BIT0304,
-        summary: "symbol cannot be written",
-        explanation: "A symbol cannot be written when its name is empty or has a line feed or a carriage return, when its position is not below the count of its kind, or when another symbol has the same kind and position, because the file cannot hold it. Severity: error.",
+        code: BIT0401,
+        summary: "returned job shape does not match",
+        explanation: "A job is spliced back only when the returned AIG has as many inputs and outputs as the job lists, no latch, bad state, constraint, justice or fairness item, no cycle among its ANDs and every literal it uses defined, and when it returns, for an output literal that is a cut point, that very literal, because the splice connects its inputs and outputs to the job's by position and never rewires a cut point. Severity: error.",
     },
     CodeInfo {
-        code: BIT0305,
-        summary: "comment cannot be written",
-        explanation: "A non-empty comment section must end with a line feed, as the reader requires, so the writer refuses a comment that does not and never writes a file the reader would reject. Severity: error.",
+        code: BIT0402,
+        summary: "fixed cell pin rows do not match",
+        explanation: "A fixed cell owns one master pin row for each of its input literals and one for each of its output pins (`bit.cells.n_out`), in that order, and the rows of all fixed cells fill `bit.cell_pins.master_pin` in cell order, with no gap and no row left over. The verifier reports a row range that does not start where the one before it ends or that is past the pool, and a pool with rows left over. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0403,
+        summary: "element name missing or repeated",
+        explanation: "Every live `dff`, `latch` and `clock_gate` has a non-empty name, and no two live elements of one module have the same name. Passes pair elements across circuits by name. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0404,
+        summary: "fixed cell or instance name missing or repeated",
+        explanation: "Every live fixed cell and every live instance has a non-empty name, and no two of them in one module have the same name, because they share one namespace in the netlist and passes pair their pins by name. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0405,
+        summary: "master pin used twice",
+        explanation: "The inputs and outputs of a fixed cell are pins of one master, so the master pin indexes of its inputs and outputs are all different. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0406,
+        summary: "job cannot be exported",
+        explanation: "A job is exported, and spliced, only when its module is live, each input literal is a live node of that module and no two input literals share a node, each output literal is the constant or a live node of that module, no input literal reads an output literal through logic (the splice would make a loop), and the logic from the output literals down to the input literals holds only `and` and `xor` nodes of the module with no loop. A source of the logic that is not an input of the job (a module input, a sequential element, a cell or an instance output) cannot be exported. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0601,
+        summary: "syntax error in the text form",
+        explanation: "The text does not follow the grammar of the Bit IR text form: a stray character, a missing token, a bad string escape, a bad number, a node result that is not the next number in the module, a line whose result count does not fit its kind, any deviation from the canonical spacing, or a blank line. The span marks the token. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0602,
+        summary: "name in the text form not defined",
+        explanation: "A literal names a node that no line of its module defines, an instance names a module that the text does not define, or a line carries a region tag that no `dp_region` line declares. The span marks the name. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0603,
+        summary: "name in the text form defined twice",
+        explanation: "Two `module` lines have the same name, or two `dp_region` lines have the same number. The span marks the second definition. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0604,
+        summary: "text header missing or not supported",
+        explanation: "The text starts with `sc.bit 1`, and the first line is missing or names another format or version. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0605,
+        summary: "text over the size limit",
+        explanation: "The text has more than `MAX_TEXT_BYTES` (2^32 - 2) bytes. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0606,
+        summary: "region declared and unused",
+        explanation: "A `dp_region` line declares a region that no node or cell line tags. The printer lists only used regions, so only such a text parses back to itself. Severity: error.",
+    },
+    CodeInfo {
+        code: BIT0607,
+        summary: "master pin above the limit",
+        explanation: "A master pin of a fixed cell in the text form is above 65535, the largest index that the cell rows hold. The span marks the number. Severity: error.",
     },
 ];
 
 #[cfg(test)]
 mod tests {
     use super::CODES;
+
+    /// The AIGER codes keep their paths in `sc-bit`, at the root and in `codes`.
+    #[test]
+    fn aiger_codes_keep_their_sc_bit_paths() {
+        let root = [
+            crate::BIT0201,
+            crate::BIT0202,
+            crate::BIT0203,
+            crate::BIT0204,
+            crate::BIT0205,
+            crate::BIT0206,
+            crate::BIT0207,
+            crate::BIT0208,
+            crate::BIT0209,
+            crate::BIT0210,
+            crate::BIT0211,
+            crate::BIT0212,
+            crate::BIT0213,
+            crate::BIT0214,
+            crate::BIT0301,
+            crate::BIT0304,
+            crate::BIT0305,
+        ];
+        let module = [
+            super::BIT0201,
+            super::BIT0214,
+            super::BIT0301,
+            super::BIT0304,
+            super::BIT0305,
+        ];
+        assert_eq!(root[0].as_str(), "BIT0201");
+        assert_eq!(root[13].as_str(), "BIT0214");
+        assert_eq!(root[16].as_str(), "BIT0305");
+        assert_eq!(module[2].as_str(), "BIT0301");
+        for (c, want) in module
+            .iter()
+            .zip(["BIT0201", "BIT0214", "BIT0301", "BIT0304", "BIT0305"])
+        {
+            assert_eq!(c.as_str(), want);
+        }
+    }
 
     #[test]
     fn bit_codes_are_valid() {

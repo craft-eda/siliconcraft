@@ -20,6 +20,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Building block | A kernel function whose result does not depend on the thread count. Engines use only these for parallel work. | `kernel::try_map`, `kernel::tree_reduce` |
 | Bus | A vector of nets or ports with a declared range such as `[3:0]`. Each bit is a separate net or port with a bit index. The range is a `BusTable` row, so a writer repeats `[3:0]` versus `[0:3]`. | `db::BusTable` |
 | Cell family | Library cells with the same logic function and pin map that differ in drive strength or threshold voltage. Sizing moves a cell within its family. Cells that can swap in place without moving also share a footprint class. | `db::library::Family` |
+| Certificate | The evidence that a pass is correct: a witness circuit that the pinned certificate checker accepts against `model.aig`, with a checked trace for every cover target. A verdict `equivalent` exists only with an accepted certificate. | `sc_equiv::cert` |
 | Change log | The dirty sets of the epochs a database published last (commits, undo and redo), so that a reader can ask what changed since its epoch. Compaction, a step boundary and loading a checkpoint start it again. | `db::Db::changes_since` |
 | Checkpoint | A canonical, hashed, versioned serialisation of the design database at one epoch. | `db::checkpoint` |
 | Checkpoint hash | The input hash of a checkpoint over its input checkpoint hash, the schema version, the step's command and step path, and the step key: the resolved semantic knobs in the namespaces the command declares, `run.seed`, `diag.*`, params, hooks and digests of declared input files. Not the tool version. | `db::checkpoint::CheckpointHash` |
@@ -28,6 +29,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Command | A registered operation with typed parameters and output. It is either a query (read-only) or a mutation; one assembled command and its hooks can commit several journal groups or none. | `api::Command` |
 | Command state key | A complete view key and a checked logical command revision that together authorize a whole-command Session action. | `sc_view::CommandStateKey` |
 | Compiled library | The immutable binary library produced by `sc lib build` from Liberty and LEF. It has two hashes. The input hash is the build cache key: it covers the input files, the build knobs and the tool build id. The body digest is the identity of the library, used by designs and checkpoint hashes: it is the blake3 of the body, so identical output keeps its identity across tool builds. The format version is 1; the format is not yet stable. File extension `.sclib`. | `db::library` |
+| Cone (of a move) | The vertices of the timing graph whose arrivals or slews a move changes, found level by level from the pins the move touches and cut at `timing.cone_limit` vertices. `Timer::evaluate` computes it in place, saves every value and table it writes in a journal and restores them from it (also on a panic), and gives the change of the setup slack of the endpoints it reaches. | `sc_timing::Timer::evaluate` |
 | Constant net | A net tied to logic 0 or 1, either the shared net `<const0>` or `<const1>` of a module or a named net that an assignment ties. | `db::NetTable::constant` |
 | Constraint set | The timing constraints of a design: the constraint file names and the commands in file order, as typed data with object queries unresolved. | `db::Constraints` |
 | `config.local` | The non-semantic knob values of a run. Not hashed. | |
@@ -36,11 +38,12 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Construct record | An entry of the slang exchange for a construct outside its schema. It is classified against the construct table: ignored with a note, or an error. | `sc_frontend::CONSTRUCTS` |
 | Context | The state a command runs with: the database plus an environment of resolved knobs, job, step path, seed and event buffer. | `kernel::Ctx` |
 | Correlation endpoint | An endpoint whose late slack the timing correlation compares with OpenSTA and OpenROAD: a flip-flop data pin or an output port that the timer times, matched by name; the slack is the worst of rise and fall. | `xtask/src/timing/correlate.rs` |
+| Cover target | A literal of `cover.aig` that is 1 when an output bit of Gold is defined (not x) after step 0. A trace that reaches it shows that the output is not vacuously equivalent. | `sc_equiv_model::miter` |
 | Cut arc | A timing arc that starts a path instead of continuing one, so the timer leaves it out of the levels: the clock-to-output arc of a register and the data-to-output arc of a latch. It is still timed. | `sc_timing::graph::ArcTable::cut` |
 | Database unit (DBU) | The integer unit of length in the database. All stored coordinates are integer DBU. | `core::Dbu` |
 | Datapath region | A group of Word IR ops, and the Bit IR nodes and netlist instances made from them, kept identifiable so it can be re-lowered. | `db::DpRegionTable` |
 | Datapath region tag | The region ID on a Word IR op, Bit IR node or netlist instance. Only a dissolve or a merge of the region removes or changes it, and each gives a note. | `db::InstTable::dp_region` |
-| Delay mode | How cell delays are computed: `estimate` (the fitted plane, clamped to the fit range) or `correlate` (the NLDM tables, extrapolated linearly). Knob `timing.delay_calc`. | `sc_timing::delay::DelayMode` |
+| Delay mode | How cell delays are computed: `estimate` (the fitted plane, clamped to the fit range), `correlate` (the NLDM tables, extrapolated linearly) or `gain` (the fitted plane at the actual gain, with an ideal buffer tree above the target gain). Knob `timing.delay_calc`. The timing provider of synthesis has its own modes `nldm`, `gain` and `nldm_drc` (`sc_synth::DelayMode`). | `sc_timing::delay::DelayMode` |
 | Design fact | A named property of a design that a step can rely on, such as `netlist`, `word`, `placed` or `legal`. Recorded in each checkpoint. | `api::Fact` |
 | Determinism opt-out | A semantic knob that lets one kernel give up the determinism guarantee. `--hermetic` rejects it. | `api::knob::KnobClass` |
 | Deterministic sink | An output with no wall-clock time, progress or host data: `events.jsonl`, `metrics.parquet` and `report/`. | |
@@ -56,39 +59,52 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Extension section | A checkpoint section owned by a crate other than `sc-db`, such as `word.*` or `bit.*`. Its owner is an extension definition that lists the section names and loads the value. | `db::ext::Extension` |
 | Fitted delay model | A delay plane per arc and output edge, `d = a + b·h + c·s + e·ln(s)`, with `h` the electrical effort (load over input capacitance) and `s` the input slew, plus the output slew line `s_out = f + g·h`. Fitted at lib build to the table model and used for fast estimation. | `db::library::Fit` |
 | Fix-it | A machine-applicable suggestion attached to a diagnostic, expressed as a command with parameters. | `api::diag::FixIt` |
+| Fixed cell | A library cell that the RTL instantiates, kept as it is in the Bit IR. Its pins are named by their index in the master. | `sc_bit::CellKind::Fixed` |
 | Fixed-point scale | The declared number of fractional bits used to turn floats into integers, so sums do not depend on order. | `kernel::FixedScale` |
+| Flatten | Moving the cells of every module instance into the top module with joined names, and recording the instance tree in the design. | `db::flatten` |
 | Flow | A tree of steps: each step reads one input, the previous step's output or the step named by `after`. | `app::Flow` |
 | Flow file | The TOML file that defines a flow. | |
 | Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::library::Footprint` |
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
+| Gold | The reference side of an equivalence check: the RTL, read by the own mapping of `sc-equiv-rtl`. Its values carry an x mask per bit. | `sc_equiv_model::ir` |
 | Grain | The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count. | `kernel::GRAIN` |
 | Group | A set of instances that belong together, optionally bound to a region. An instance is in at most one group. | `db::GroupTable` |
 | Hang guard | The wall-clock limit of one worker job. Reaching it fails the step and never changes a result. | `worker.hang_guard` |
 | Hermetic mode | `--hermetic`: a run that rejects determinism opt-outs and Python hooks, and where a backend fallback becomes the error `KRN0008`, an unknown build id the error `APP0307` and a resume checkpoint from another build the error `APP0605`. Used in CI and Bazel. | |
+| Hierarchy record | The extension `hier`: the instance tree of a flatten (path, module, definition, ports, pins, nets), the copy links of uniquify and the markers of kept definitions. | `db::HierRecord` |
 | High-water mark | The next free ID of a table, which only grows, so IDs are never reused. | `db::HighWater` |
 | I/O pin | The physical pin of a top-module port: a layer, a shape relative to its location, the location, an orientation and a placement status. A port can have several. | `db::IoPinTable` |
 | Identity tuple | The tool version (the build id), the CPU architecture, the instruction set level and the worker pins. Together with inputs, semantic knobs and seed, it fixes a run's deterministic outputs. | `app::config::Identity` |
+| Impl | The side under check: the netlist or the Word IR. Its values are two-valued; every x source is a free value. | `sc_equiv_model::ir` |
 | Job | A long-running command with a work budget, progress and cancellation. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
 | Journal group | The operations of one committed transaction, undone and redone as a unit. | `db::Group` |
+| Kept definition | A module marked as a block or a multiply instantiated block. Flatten does not expand its instances. | `db::Keep` |
 | Kernel | A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends. | `kernel::*` |
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `api::knob` |
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
 | Lib build | The step that compiles Liberty and LEF into a compiled library. | `sc-libbuild` |
 | Library set | The compiled libraries a design uses for one corner: the corner name and the libraries in order, each named by its body digest. | `db::LibSet` |
+| Literal table | The net of each Bit IR literal and the gate of each cover root, per module, that `map_design` returns with the netlist it writes. The timing provider names cut points by these literals. | `sc_synth::LitNets` |
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
+| Logic optimisation job | The logic between the cut points of one module or datapath region, exported as an AIGER file, optimised by a worker and spliced back when the answer is proved equal and smaller. | `sc_synth::logic_opt::jobs` |
 | Machine class | A set of machines that run with the same identity tuple. | |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |
+| Miter | The sequential circuit that holds Gold and Impl side by side with one bad-state literal per output bit, `!(gold_x \| gold_v == impl)`. It is written as `model.aig`. | `sc_equiv_model::miter` |
 | Module variant | One Word IR module per distinct definition and parameter values, made by the RTL lowering; instances with equal parameters share it. The first keeps the name of the definition, later ones are named `<def>__<k>`. Not a copy per instance: that is uniquify. | `sc_frontend::lower` |
 | Multi-output cell node | A Bit IR node that binds a full adder, half adder or 4:2 compressor to a library cell; its outputs are `cell_out` nodes. | `sc_bit::CellKind` |
+| Multiply instantiated block (MIB) | A kept definition whose copies stay identical. A logical edit inside one copy is refused. | `db::Keep::Mib` |
 | Non-semantic knob | A knob that cannot change results (threads, budgets, UI, tracing). Stored in `config.local`, never hashed. | |
+| NPN class | The set of Boolean functions that negating inputs, permuting inputs and negating the output turn into one another (Burch and Long, 1992). Its canonical form is the smallest truth table of the set. | `sc_synth::matchlib::npn::canonical` |
 | Object query | An unresolved selection of design objects in a constraint command, such as `get_ports` with its patterns and flags, or a bare name. The timing step resolves it. | `db::constraints::Query` |
 | Ordered commit | Proposals made in parallel and applied in (priority, ID) order; on conflict the lowest key wins and the losers retry in the next round. | `kernel::commit_round` |
+| Overflow list | The vertices of one level of the timing graph whose ID lies outside the range of that level: added by a topology edit without a spare slot, or moved to that level by one. A pass runs them after the range. | `sc_timing::Graph::overflow` |
 | Packed library | The timing data of a library set in flat arrays: all table axes and values in one `f64` array, and the cells, pins and arcs as plain records in `LibCellId` and `.sclib` arc order. | `sc_timing::delay::PackedLib` |
 | Placement model | The engine-private view of a snapshot that placement works on: objects with sizes, the net hypergraph with pin offsets from the lower-left corner of each object, and the row segments. Built per command. | `place::PlaceModel` |
 | Port | A connection point of a module, with a name, an optional bit index, a direction and the net inside the module. Ports of a module in ascending ID order are the positional connection order. | `db::PortTable` |
 | Provenance | Where a knob default comes from: `literature:<citation>`, `measured:<benchmark>` or `proposed`. | `api::knob::Provenance` |
+| Refinement semantics | The meaning of an equivalence verdict: Impl must equal Gold wherever Gold is defined, and may take any value where Gold is x. | `sc_equiv_model::miter` |
 | Region | A named set of rectangles: a fence, a guide, an inclusive region (members inside, other cells allowed) or a plain region. Groups can be bound to a region. | `db::RegionTable` |
 | Registry | The single table of all commands (interface in `api`, the table in `app`), from which the CLI, Python bindings, RPC/MCP tools, GUI menus and docs are generated. | `app::Registry` |
 | Resident view | A view kept in device memory across iterations and updated from dirty sets. | `kernel::Resident` |
@@ -101,8 +117,10 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Run directory | The output directory of one run: `config.lock`, `config.local`, `checkpoints/`, `events.jsonl`, `metrics.parquet`, `report/`. Profiling traces go next to it, not inside. | |
 | SAT solver | An engine behind the `SatSolver` trait: clauses added once, many solves under assumptions. A call gives a model, a core of assumptions, or an exhausted result. | `sc_sat::SatSolver` |
 | Scenario | A corner and a mode analysed together. M1a has one, `Scenario(0)`. | `sc_timing::Scenario` |
+| Scope | One expanded module instance of a flatten; a flat cell or net belongs to the scope whose path is the longest prefix of its name that ends in `/`. | `db::HierRecord::scope_of` |
 | Section | One column stored in a checkpoint as an aligned little-endian plain array. | `db::checkpoint::SectionEntry` |
 | Section registry | The list of extension definitions a build reads. A checkpoint section that is neither a core section nor listed by a registered extension is an error. | `db::ext::SectionRegistry` |
+| Self-check | A check of our own work inside a synthesis pass, by simulation on random patterns and SAT sweeping of the cut points. Never the sign-off verdict, which comes from an external tool. | `sc_check::check_comb` |
 | Semantic knob | A knob that can change results. Recorded in `config.lock` and in the checkpoint hash. | |
 | Session | An open design with its single writer, its snapshots and its job system. | `app::Session` |
 | Setup edge, hold edge | The capture edge a launch edge is checked against. The setup edge is the nearest capture edge strictly after the launch edge, taking the tightest launch edge over the least common period of the two clocks; the hold edge is the setup edge minus one capture period. A falling-edge register captures on the falling edge. This is the timer's own rule (see `timing-engine`). | `sc_timing::checks::relation` |
@@ -111,6 +129,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Slang worker | The pinned C++ binary `sc-slang-worker` that elaborates a request bundle with slang and writes a slang exchange. It is built by nix from slang v12.1 and run only as a worker process. | `workers/slang` |
 | Slew threshold | The fractions of the supply swing between which a Liberty slew is measured: lower (default 20 percent) and upper (default 80 percent), for rise and fall. The library stores them with the input and output delay thresholds and the slew derate (`db::library::Thresholds`). | `db::library::Thresholds` |
 | Snapshot | An immutable, consistent read view of the database at one epoch. | `db::Snapshot` |
+| Spare slot | A vertex ID at the end of a level range of the timing graph that holds no pin, for a vertex a topology edit adds (`timing.level_spare`). | `sc_timing::Graph::free` |
 | Source units | The time and capacitance units of the Liberty source, stored in ps and fF in the library. | `db::library::SourceUnits` |
 | Stability tier | Whether a knob or command is `stable` or `experimental`. | |
 | Step | A node in a flow: a command, knob overrides and an enable switch, with checkpoint inputs and outputs. | `app::Step` |
@@ -125,17 +144,22 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Timer | The owner of a timing graph, its resolved constraints and the values of one scenario. A full update runs the forward pass (arrival and slew) and the backward pass (required time); a sync with the database marks a dirty frontier instead, and reads propagate from it; reads give slack, arrival, required time and slew. | `sc_timing::Timer` |
 | Timing exception | A constraint that changes the check of some paths: a false path (no check), a maximum delay (the setup edge is the launch edge plus a value) or a multicycle path (the check edge moves by whole periods). The paths are named by `-from`, `-through` and `-to` lists. | `sc_timing::cons::Exception` |
 | Timing graph | The graph the timer propagates over: pins are vertices, cell, net and check arcs are edges, and vertices are numbered by level. | `sc_timing::Graph` |
+| Timing provider | What synthesis reads timing through: boundary times per module, slack per literal and per datapath region of a mapped netlist, under a delay mode and a wire model. Implemented on the netlist timer by `sc_app::NetlistTiming`. | `sc_synth::TimingProvider` |
 | Timing source | What the timer reads a design through: flat pins, nets and cells in its own ID order, name lookup for constraints and pin locations. The netlist in the database is one; a test source is another. | `sc_timing::TimingSource` |
 | Tombstone | The marker left in a table row when an object is deleted. IDs are never reused. | |
 | Top module | The module a netlist is rooted at; at most one per design. | `db::Design::top` |
+| Topology edit | A change of the flat netlist that the timer patches into its graph in place: instances of plain combinational cells added or removed (a buffer insertion or removal), nets added and pins connected otherwise. | `sc_timing::incr::dirty::Topo` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
 | Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |
 | Unconstrained endpoint | An endpoint with no capture clock (`TIM0501`), that no launch reaches (`TIM0505`), that only constant nets reach (`TIM0275`) or that only clocks of other clock groups than its capture clocks reach (`TIM0510`). It has no slack and never enters the worst or total negative slack. | `sc_timing::Timer::is_constrained` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
 | Unroll limit | The most loop iterations, and the most inlined subroutine calls, that the lowering of one procedure makes (`frontend.unroll_limit`). A procedure above it is an error. | `sc_frontend::lower::LowerOptions` |
+| Usable cell | A library cell that synthesis may choose: its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. | `sc_synth::usable` |
 | View | An immutable struct-of-arrays export of a snapshot, cut to what one kernel needs. | `kernel::View` |
+| Witness | A circuit that proves the safety properties of `model.aig` when the pinned certificate checker accepts it. A trace is the other kind of evidence: it shows a difference. | `sc_equiv_search::witness` |
 | Word IR | The word-level representation: ops after CIRCT semantics with signedness on the ops, `dontcare`, `tristate`, registers, latches and clock gates, with hierarchy kept. It has no memory op and no 4-state values. | `sc_word::WordIr` |
+| Word IR golden | The frozen copy of the Word IR (`word.golden`) that `synth.elaborate` sets with `word`, in the same transaction. No other command writes it, and every edit method refuses it. Later results are checked against it. | `sc_word::WORD_GOLDEN` |
 | Work unit | The counted amount of work used for budgets and cancellation instead of wall-clock time. | `kernel::Job::charge` |
 | Worker | An external binary that runs one job per process, such as slang, ABC, mockturtle or CaDiCaL. | `sc_worker` |
 | Worker pin | A worker's path, version and blake3 digest from the worker manifest. Part of the identity. | `sc_worker::WorkerPin` |

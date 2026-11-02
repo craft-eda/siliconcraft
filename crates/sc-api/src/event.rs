@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::diag::Diagnostic;
+use crate::live::Live;
 
 /// The stable key of a parallel work item, used for ordering and random streams.
 #[derive(
@@ -103,6 +104,7 @@ pub struct EventBuf {
     next_seq: BTreeMap<Option<TaskKey>, u32>,
     metrics: Vec<(Option<TaskKey>, u32, Metric)>,
     next_metric_seq: BTreeMap<Option<TaskKey>, u32>,
+    live: Live,
 }
 
 fn bump(next: &mut BTreeMap<Option<TaskKey>, u32>, task: Option<TaskKey>, what: &str) -> u32 {
@@ -116,6 +118,13 @@ fn bump(next: &mut BTreeMap<Option<TaskKey>, u32>, task: Option<TaskKey>, what: 
 }
 
 impl EventBuf {
+    /// Sets the live handle. A metric is copied to it when it reaches this buffer: at
+    /// [`EventBuf::metric_in`], and for the metrics of task buffers at [`EventBuf::append`].
+    /// The record is not changed.
+    pub fn set_live(&mut self, l: Live) {
+        self.live = l;
+    }
+
     /// Records a diagnostic and assigns the next sequence number of its task key.
     ///
     /// # Panics
@@ -164,6 +173,8 @@ impl EventBuf {
             return;
         }
         let seq = bump(&mut self.next_metric_seq, task, "metric");
+        let value = if value == 0.0 { 0.0 } else { value };
+        self.live.send_metric(seq, iter, name, value);
         self.metrics.push((
             task,
             seq,
@@ -172,7 +183,7 @@ impl EventBuf {
                 seq: 0,
                 iter,
                 name: name.to_owned(),
-                value: if value == 0.0 { 0.0 } else { value },
+                value,
             },
         ));
     }
@@ -185,6 +196,7 @@ impl EventBuf {
         }
         for (task, _, m) in other.metrics {
             let seq = bump(&mut self.next_metric_seq, task, "metric");
+            self.live.send_metric_copy(seq, &m);
             self.metrics.push((task, seq, m));
         }
     }

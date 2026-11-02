@@ -958,3 +958,105 @@ fn move_invalidates_parasitics() {
         assert!(!c.out[7].unwrap().contains(Fact::Parasitics), "{cmd}");
     }
 }
+const EST_TECH: &str = "VERSION 5.7 ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMANUFACTURINGGRID 0.005 ;\nSITE unit\n CLASS CORE ;\n SIZE 0.46 BY 2.72 ;\nEND unit\nLAYER m1\n TYPE ROUTING ;\n DIRECTION HORIZONTAL ;\n PITCH 0.46 ;\n WIDTH 0.14 ;\nEND m1\nEND LIBRARY\n";
+
+/// A macro `mem` with the clock pin `clk` and the output `q`; `property` is the LEF line that
+/// marks an abstract view, or empty.
+fn est_lef(property: &str) -> String {
+    format!(
+        "VERSION 5.7 ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nMACRO mem\n CLASS BLOCK ;\n SIZE 1.38 BY 2.72 ;\n {property}\n PIN clk\n  DIRECTION INPUT ;\n  USE SIGNAL ;\n  PORT\n   LAYER m1 ;\n    RECT 0.1 0.1 0.2 0.2 ;\n  END\n END clk\n PIN q\n  DIRECTION OUTPUT ;\n  USE SIGNAL ;\n  PORT\n   LAYER m1 ;\n    RECT 0.3 0.1 0.4 0.2 ;\n  END\n END q\nEND mem\nEND LIBRARY\n"
+    )
+}
+
+const EST_LIB: &str = "library (est) {\n delay_model : table_lookup;\n time_unit : \"1ns\";\n capacitive_load_unit (1, pf);\n lu_table_template (t) { variable_1 : total_output_net_capacitance; index_1 (\"0.001, 0.01\"); }\n cell (mem) {\n  area : 3.75;\n  pin (clk) { direction : input; clock : true; capacitance : 0.001; }\n  pin (q) {\n   direction : output;\n   timing () {\n    related_pin : \"clk\";\n    timing_type : rising_edge;\n    cell_rise (t) { values (\"0.3, 0.4\"); }\n    cell_fall (t) { values (\"0.3, 0.4\"); }\n    rise_transition (t) { values (\"0.05, 0.06\"); }\n    fall_transition (t) { values (\"0.05, 0.06\"); }\n   }\n  }\n }\n}\n";
+
+/// Loads `mem` (marked or not), a netlist `clk -> mem -> out` and its constraints, and writes
+/// the report. Returns the folder that holds everything, the report directory and the notes of the run.
+fn est_report(property: &str) -> (tempfile::TempDir, std::path::PathBuf, Vec<Diagnostic>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
+    let write = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).unwrap();
+        p.display().to_string()
+    };
+    let reg = standard();
+    let mut ctx = ctx();
+    let sclib = dir.join("est.sclib").display().to_string();
+    run(
+        &reg,
+        "lib.build",
+        &mut ctx,
+        json!({
+            "liberty": write("est.lib", EST_LIB),
+            "tech_lef": write("tech.lef", EST_TECH),
+            "cell_lefs": [write("mem.lef", &est_lef(property))],
+            "out": sclib,
+        }),
+    )
+    .unwrap();
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib]}),
+    )
+    .unwrap();
+    let v = write(
+        "top.v",
+        "module top (input clk, output out);\n mem u_mem (.clk(clk), .q(out));\nendmodule\n",
+    );
+    run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]})).unwrap();
+    let sdc = write(
+        "top.sdc",
+        "create_clock -name clk -period 2 [get_ports clk]\nset_output_delay 0.1 -clock clk [get_ports out]\n",
+    );
+    run(&reg, "io.read_sdc", &mut ctx, json!({"files": [sdc]})).unwrap();
+    let _ = ctx.env.events.take_sorted();
+    run(&reg, "timing.report", &mut ctx, report_params(&dir)).unwrap();
+    let (diags, _) = events(&mut ctx);
+    (tmp, dir.join("rpt"), diags)
+}
+
+#[test]
+fn an_estimated_macro_view_is_marked_in_the_note_the_summary_and_the_paths() {
+    let (_tmp, rpt, diags) = est_report("PROPERTY sc_abstract \"test model\" ;");
+    let note: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "TIM0707")
+        .collect();
+    assert_eq!(note.len(), 1, "{diags:?}");
+    assert_eq!(
+        note[0].message,
+        "timing through estimated macro views: 1 instances of mem; their timing is a model estimate"
+    );
+    let summary = std::fs::read_to_string(rpt.join("summary.txt")).unwrap();
+    assert!(
+        summary
+            .contains("Estimated macro views: mem x 1 (timing through them is a model estimate)\n"),
+        "{summary}"
+    );
+    let paths = std::fs::read_to_string(rpt.join("paths.txt")).unwrap();
+    assert!(
+        paths.contains("Estimated macro views: mem (timing through them is a model estimate)"),
+        "{paths}"
+    );
+    let json: Value =
+        serde_json::from_str(&std::fs::read_to_string(rpt.join("paths.json")).unwrap()).unwrap();
+    assert_eq!(json["setup"][0]["estimated_macros"], json!(["mem"]));
+    assert_eq!(json["hold"][0]["estimated_macros"], json!(["mem"]));
+}
+
+#[test]
+fn a_macro_without_the_property_is_not_marked() {
+    let (_tmp, rpt, diags) = est_report("");
+    assert!(
+        diags.iter().all(|d| d.code().as_str() != "TIM0707"),
+        "{diags:?}"
+    );
+    let summary = std::fs::read_to_string(rpt.join("summary.txt")).unwrap();
+    assert!(!summary.contains("Estimated macro views"), "{summary}");
+    let json: Value =
+        serde_json::from_str(&std::fs::read_to_string(rpt.join("paths.json")).unwrap()).unwrap();
+    assert_eq!(json["setup"][0]["estimated_macros"], json!([]));
+}

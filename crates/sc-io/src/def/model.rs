@@ -215,6 +215,150 @@ pub struct Net {
     pub use_: Option<NetUse>,
     /// True when `SPECIALNETS` also declares a net with this name and bit.
     pub special: bool,
+    /// The regular wiring, in file order.
+    pub wiring: Vec<Wire>,
+    /// `NONDEFAULTRULE`: the net uses a non-default rule.
+    pub ndr: bool,
+}
+
+/// A net of `SPECIALNETS` that has wiring.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpecialNet {
+    /// The net name.
+    pub name: Spanned<NameBit>,
+    /// The special wiring, in file order.
+    pub wiring: Vec<Wire>,
+}
+
+/// The status of wiring: `ROUTED`, `FIXED`, `COVER` or the 5.8 `NOSHIELD`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireStatus {
+    /// `ROUTED`.
+    Routed,
+    /// `FIXED`.
+    Fixed,
+    /// `COVER`.
+    Cover,
+    /// `NOSHIELD` (regular wiring, DEF 5.8).
+    NoShield,
+}
+
+/// One wiring statement: a path of routing points on a layer, or a special `RECT` or `VIA`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wire {
+    /// `layerName [routeWidth] routingPoints`: a path that the loader walks.
+    Path {
+        /// The status.
+        status: WireStatus,
+        /// The layer the path starts on.
+        layer: Spanned<String>,
+        /// The `routeWidth` of special wiring; `None` for regular wiring.
+        width: Option<i32>,
+        /// The special wiring `SHAPE` keyword.
+        shape: Option<String>,
+        /// The points, vias, rectangles and virtual points, in order.
+        items: Vec<WireItem>,
+    },
+    /// `+ RECT layerName pt pt` of special wiring.
+    Rect {
+        /// The status.
+        status: WireStatus,
+        /// The layer.
+        layer: Spanned<String>,
+        /// The two corners as written.
+        corners: (Pt, Pt),
+        /// The `SHAPE` keyword.
+        shape: Option<String>,
+    },
+    /// `+ VIA viaName [orient] pt ...` of special wiring.
+    Vias {
+        /// The status.
+        status: WireStatus,
+        /// The via name.
+        name: Spanned<String>,
+        /// The orientation; `None` for the default `N`.
+        orient: Option<DefOrient>,
+        /// The points.
+        at: Vec<Pt>,
+        /// The `SHAPE` keyword.
+        shape: Option<String>,
+    },
+}
+
+/// An item of a path.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WireItem {
+    /// `( x y [extValue] )` with `*` resolved.
+    Point {
+        /// The point.
+        at: Pt,
+        /// The extension.
+        ext: Option<i32>,
+        /// The text of the point.
+        span: Span,
+    },
+    /// `WIDTH width` of regular wiring: the width of the next wire.
+    Width(i32),
+    /// A via at the last point: name, orientation and a `DO numX BY numY STEP x y` array.
+    Via {
+        /// The via name.
+        name: Spanned<String>,
+        /// The orientation; `None` for the default `N`.
+        orient: Option<DefOrient>,
+        /// `DO numX BY numY STEP stepX stepY`.
+        array: Option<(u32, u32, i32, i32)>,
+    },
+    /// `RECT ( dx1 dy1 dx2 dy2 )`: a rectangle relative to the last point.
+    Rect(Pt, Pt, Span),
+    /// `VIRTUAL ( x y )` with `*` resolved.
+    Virtual(Pt, Span),
+}
+
+/// A via of `VIAS`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefVia {
+    /// The via name.
+    pub name: Spanned<String>,
+    /// The `+ RECT layer pt pt` shapes.
+    pub rects: Vec<(Spanned<String>, Pt, Pt)>,
+    /// The `+ VIARULE` parameters.
+    pub rule: Option<DefViaRule>,
+}
+
+/// The parameters of a generated via of `VIAS`, as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefViaRule {
+    /// `VIARULE viaRuleName`.
+    pub rule: String,
+    /// `CUTSIZE xSize ySize`.
+    pub cut_size: Option<Pt>,
+    /// `LAYERS botMetalLayer cutLayer topMetalLayer`.
+    pub layers: Option<[Spanned<String>; 3]>,
+    /// `CUTSPACING xCutSpacing yCutSpacing`.
+    pub cut_spacing: Option<Pt>,
+    /// `ENCLOSURE xBotEnc yBotEnc xTopEnc yTopEnc`.
+    pub enclosure: Option<(Pt, Pt)>,
+    /// `ROWCOL numCutRows numCutCols`.
+    pub rowcol: Option<(u32, u32)>,
+    /// `ORIGIN xOffset yOffset`.
+    pub origin: Option<Pt>,
+    /// `OFFSET xBotOffset yBotOffset xTopOffset yTopOffset`.
+    pub offset: Option<(Pt, Pt)>,
+    /// `PATTERN cutPattern`.
+    pub pattern: Option<String>,
+}
+
+/// One `GCELLGRID` statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GcellLine {
+    /// `X` or `Y`.
+    pub axis: DefTrackDir,
+    /// The first line.
+    pub start: i32,
+    /// `DO numColumns+1`.
+    pub count: u32,
+    /// `STEP space`.
+    pub step: i32,
 }
 
 /// A blockage in `BLOCKAGES`.
@@ -285,12 +429,20 @@ pub struct Def {
     pub nets: Option<Vec<Net>>,
     /// The names of the nets that `SPECIALNETS` declares, sorted by name and bit.
     pub special_nets: Vec<NameBit>,
+    /// The nets of `SPECIALNETS` that have wiring, in file order.
+    pub special_wiring: Vec<SpecialNet>,
+    /// `VIAS`.
+    pub vias: Vec<DefVia>,
+    /// `GCELLGRID` statements.
+    pub gcell_grid: Vec<Spanned<GcellLine>>,
     /// `BLOCKAGES`.
     pub blockages: Vec<Blockage>,
     /// `REGIONS`.
     pub regions: Vec<Region>,
     /// `GROUPS`.
     pub groups: Vec<Group>,
+    /// The length of the file in bytes, which bounds what may be made from it.
+    pub bytes: u64,
 }
 
 impl Def {
@@ -309,9 +461,13 @@ impl Def {
             pins: Vec::new(),
             nets: None,
             special_nets: Vec::new(),
+            special_wiring: Vec::new(),
+            vias: Vec::new(),
+            gcell_grid: Vec::new(),
             blockages: Vec::new(),
             regions: Vec::new(),
             groups: Vec::new(),
+            bytes: 0,
         }
     }
 }

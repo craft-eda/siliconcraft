@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use sc_api::diag::{Code, CodeInfo, Diagnostic};
-use sc_core::id::FamilyId;
+use sc_core::id::{FamilyId, LayerId};
 use serde::{Deserialize, Serialize};
 
 use super::intern::ArcInterner;
@@ -530,6 +530,12 @@ fn check_seq(s: &Sequential, pins: &[MasterPin], field: Arguments<'_>) -> Result
     )?;
     check_opt_function(s.clear.as_ref(), pins, true, format_args!("{field}.clear"))?;
     check_opt_function(
+        s.clocked_on_also.as_ref(),
+        pins,
+        true,
+        format_args!("{field}.clocked_on_also"),
+    )?;
+    check_opt_function(
         s.preset.as_ref(),
         pins,
         true,
@@ -540,6 +546,56 @@ fn check_seq(s: &Sequential, pins: &[MasterPin], field: Arguments<'_>) -> Result
 fn check_shapes(shapes: &[Shape], layers: usize, field: Arguments<'_>) -> Result<(), LibraryError> {
     if shapes.iter().any(|s| s.layer.index() >= layers) {
         return Err(invalid(format!("{field}: layer out of range")));
+    }
+    Ok(())
+}
+
+/// Checks the vias, via rules and layer rules: layer references in range, numbers finite,
+/// tables of the right shape and one rule entry per layer (or none).
+fn check_route(lib: &Library) -> Result<(), LibraryError> {
+    let r = &lib.route;
+    let layers = lib.layers.len();
+    let layer = |l: LayerId, f: Arguments<'_>| {
+        if l.index() >= layers {
+            return Err(invalid(format!("{f}: layer out of range")));
+        }
+        Ok(())
+    };
+    if !r.layers.is_empty() && r.layers.len() != layers {
+        return Err(invalid(format!(
+            "route.layers has {} entries for {layers} layers",
+            r.layers.len()
+        )));
+    }
+    for (i, v) in r.vias.iter().enumerate() {
+        let f = format_args!("route.vias[{i}] {}", v.name);
+        for l in [v.bottom, v.cut, v.top] {
+            layer(l, f)?;
+        }
+        check_shapes(&v.shapes, layers, f)?;
+        opt_num(v.r_kohm, format_args!("{f}.r_kohm"))?;
+    }
+    for (i, v) in r.via_rules.iter().enumerate() {
+        let f = format_args!("route.via_rules[{i}] {}", v.name);
+        for l in &v.layers {
+            layer(l.layer, f)?;
+            opt_num(l.r_kohm, format_args!("{f}.r_kohm"))?;
+        }
+        if v.vias.iter().any(|&x| x as usize >= r.vias.len()) {
+            return Err(invalid(format!("{f}: via out of range")));
+        }
+    }
+    for (i, l) in r.layers.iter().enumerate() {
+        let f = format_args!("route.layers[{i}]");
+        for (name, v) in l.reals() {
+            num(v, format_args!("{f} {name}"))?;
+        }
+        for x in l.layer_refs() {
+            layer(*x, f)?;
+        }
+        if l.spacing_tables.iter().any(|t| !t.well_formed()) {
+            return Err(invalid(format!("{f}: SPACINGTABLE has the wrong shape")));
+        }
     }
     Ok(())
 }
@@ -625,6 +681,14 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
         )?;
         check_shapes(&p.shapes, lib.layers.len(), pf)?;
         check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
+    }
+    for b in &m.buses {
+        if b.pins.iter().any(|&i| usize::from(i) >= pins) {
+            return Err(invalid(format!(
+                "{field}.{}: bus pin index out of range",
+                b.name
+            )));
+        }
     }
     check_shapes(
         &m.obstructions,
@@ -783,6 +847,7 @@ impl Library {
             opt_num(l.c_ff_per_um, format_args!("{f}.c_ff_per_um"))?;
             opt_num(l.via_r_kohm, format_args!("{f}.via_r_kohm"))?;
         }
+        check_route(self)?;
         if self.masters.windows(2).any(|w| w[0].name >= w[1].name) {
             return Err(invalid(
                 "masters are not sorted by name or have a duplicate",
@@ -1101,8 +1166,11 @@ mod tests {
             },
             area_um2: Some(3.75),
             dont_use: false,
+            special: Vec::new(),
             has_liberty: true,
             liberty_footprint: Some("inv".into()),
+            estimated: false,
+            buses: Vec::new(),
             pins: vec![
                 pin("A", PinDirection::Input, None),
                 pin(
@@ -1144,6 +1212,7 @@ mod tests {
 
     fn lib() -> Library {
         Library {
+            route: crate::library::RouteRules::default(),
             name: "test".into(),
             dbu_per_micron: 1000,
             manufacturing_grid: 5,
@@ -1698,6 +1767,7 @@ mod tests {
             next_state: Some(var(2)),
             clear: None,
             preset: None,
+            clocked_on_also: None,
             clock_gate: Some(ClockGate {
                 latch_based: true,
                 edge: GateEdge::Rising,
@@ -1899,6 +1969,43 @@ mod tests {
     }
 
     #[test]
+    fn buses_round_trip_through_the_file() {
+        let mut l = lib();
+        l.masters[0].buses = vec![
+            crate::library::MasterBus {
+                name: "D".into(),
+                pins: vec![1, 0],
+            },
+            crate::library::MasterBus {
+                name: "E".into(),
+                pins: vec![0],
+            },
+        ];
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        let (back, _, _) = decode(&bytes).unwrap();
+        assert_eq!(back, l);
+        assert_eq!(back.masters[0].buses[0].pins, [1, 0]);
+    }
+
+    #[test]
+    fn crafted_bus_pin_index_out_of_range_is_rejected() {
+        let mut l = lib();
+        // The master has two pins: index 2 is out of range.
+        l.masters[0].buses = vec![crate::library::MasterBus {
+            name: "D".into(),
+            pins: vec![0, 2],
+        }];
+        let e = l.validate().unwrap_err();
+        let LibraryError::Invalid { what } = &e else {
+            panic!("{e:?}");
+        };
+        assert!(what.ends_with(".D: bus pin index out of range"), "{what}");
+        // The writer refuses it, and so does the reader on a file with a correct hash.
+        assert_eq!(encode(&l, [7; 32], &meta()).unwrap_err(), e);
+        assert_eq!(decode(&raw_file(&l)).unwrap_err(), e);
+    }
+
+    #[test]
     fn crafted_unordered_slew_thresholds_rejected_scl0010() {
         type Mutation = (&'static str, fn(&mut Library), &'static str);
         // `lib()` has lower 20 and upper 80 for fall, lower 10 and upper 90 for rise.
@@ -2010,17 +2117,135 @@ mod tests {
         );
     }
 
+    /// A library with one via, one via rule and the rules of its one layer.
+    fn route_lib() -> Library {
+        use super::super::route::{
+            CutSpacing, LayerRules, MinEnclosedArea, RouteRules, Spacing, SpacingRule,
+            SpacingTable, ViaDef, ViaRule,
+        };
+        use sc_core::geom::{Point, Rect};
+        let mut l = lib();
+        let l0 = LayerId::new(0);
+        l.route = RouteRules {
+            vias: vec![ViaDef {
+                name: "v".into(),
+                default: true,
+                bottom: l0,
+                cut: l0,
+                top: l0,
+                shapes: vec![Shape {
+                    layer: l0,
+                    rect: Rect::new(Point { x: -1, y: -1 }, Point { x: 1, y: 1 }),
+                }],
+                r_kohm: Some(0.004),
+                generated: None,
+            }],
+            via_rules: vec![ViaRule {
+                name: "r".into(),
+                generate: false,
+                default: false,
+                layers: Vec::new(),
+                vias: vec![0],
+            }],
+            layers: vec![LayerRules {
+                area_um2: Some(0.08),
+                spacing: vec![Spacing {
+                    min: 10,
+                    rule: SpacingRule::Cut {
+                        center_to_center: false,
+                        same_net: false,
+                        kind: CutSpacing::Layer {
+                            layer: l0,
+                            stack: true,
+                        },
+                    },
+                }],
+                spacing_tables: vec![SpacingTable::ParallelRunLength {
+                    lengths: vec![0],
+                    widths: vec![0, 30],
+                    spacing: vec![14, 28],
+                }],
+                min_enclosed_area: vec![MinEnclosedArea {
+                    area_um2: 0.14,
+                    width: None,
+                }],
+                ..LayerRules::default()
+            }],
+        };
+        l
+    }
+
+    #[test]
+    fn route_rules_round_trip() {
+        let l = route_lib();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0, l);
+    }
+
+    #[test]
+    fn crafted_route_rules_rejected() {
+        use super::super::route::{CutSpacing, LayerRules, SpacingRule, SpacingTable};
+        type Mutation = (&'static str, fn(&mut Library));
+        let cases: Vec<Mutation> = vec![
+            ("route.vias[0] v: layer out of range", |l| {
+                l.route.vias[0].cut = LayerId::new(9);
+            }),
+            ("route.vias[0] v: layer out of range", |l| {
+                l.route.vias[0].shapes[0].layer = LayerId::new(9);
+            }),
+            ("route.via_rules[0] r: via out of range", |l| {
+                l.route.via_rules[0].vias[0] = 1;
+            }),
+            ("route.layers[0]: layer out of range", |l| {
+                if let SpacingRule::Cut {
+                    kind: CutSpacing::Layer { layer, .. },
+                    ..
+                } = &mut l.route.layers[0].spacing[0].rule
+                {
+                    *layer = LayerId::new(9);
+                }
+            }),
+            ("route.layers[0]: SPACINGTABLE has the wrong shape", |l| {
+                l.route.layers[0].spacing_tables[0] = SpacingTable::ParallelRunLength {
+                    lengths: vec![0],
+                    widths: vec![0, 30],
+                    spacing: vec![14],
+                };
+            }),
+            ("route.layers has 2 entries for 1 layers", |l| {
+                l.route.layers.push(LayerRules::default());
+            }),
+            ("route.layers[0] AREA is -0.0", |l| {
+                l.route.layers[0].area_um2 = Some(-0.0);
+            }),
+            ("route.layers[0] MINENCLOSEDAREA", |l| {
+                l.route.layers[0].min_enclosed_area[0].area_um2 = f64::NAN;
+            }),
+            ("route.vias[0] v.r_kohm", |l| {
+                l.route.vias[0].r_kohm = Some(f64::INFINITY);
+            }),
+        ];
+        for (want, mutate) in cases {
+            let mut l = route_lib();
+            mutate(&mut l);
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains(want), "{want}: {e}");
+            // The reader rejects the same body.
+            assert_eq!(decode(&raw_file(&l)).unwrap_err(), e, "{want}");
+        }
+    }
+
     #[test]
     fn golden_bytes() {
         let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "a64ac24fa14339872ba42cf2692c091e7199be7fa9031236056c6c4ea28748af"
+            "bf3c7f72d869d79224bfe5b7b541a906be2fbe0d587850c4762c1b4a8e41ba11"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "7a0bb83941eb19b7d59f4b1e4dfa508a3e37a76929d6bc8f18dbc190a657efe4"
+            "daca49a6fe4cab760a9c6f5d0fbf80e89a51fcab77b279aee3d25afce8bacd9a"
         );
     }
 

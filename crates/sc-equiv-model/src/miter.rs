@@ -1,0 +1,1107 @@
+//! The miter and the cover model.
+//!
+//! [`build`] encodes the gold model (dual rail) and the implementation (two-valued) into one
+//! AIG and returns two finished graphs of the same circuit: `model` (a bad per output bit that
+//! says gold is defined and impl differs) and `cover` (a bad per output bit that says gold is
+//! defined after the reset phase). Neither holds a constraint, a justice or a fairness item.
+//!
+//! # Inputs, step 0 and the reset phase
+//!
+//! The top input ports are paired by the key of the port name and the position of the
+//! value bit (bit 0 is the least significant); both sides read the same AIG input. The key of a
+//! port is its name without the selectors of the last piece (`DeclName::key`), so a gold port
+//! declared with a range (`q[7:0]`) pairs with an impl port `q`; the widths must be equal
+//! (`EQV0324`). The clock port is the step and
+//! is not an input. The `first` latch (initial value 1, next state 0) is 1 in step 0 only.
+//!
+//! The reset phase is the steps `0..N` with `N = MiterSpec::reset_steps`: `phase` is `first`
+//! or one of `N - 1` more latches that shift it on (initial value 0), so it is 1 exactly in
+//! those steps. A reset port is forced to its active level while the phase lasts: the input the
+//! sides read is `phase | in` (active high) or `!phase & in` (active low), so the reset is
+//! active in the phase and free after. An asynchronous reset therefore acts in step 0 already.
+//! The output bads are `!phase & ..` and the output cover targets `!phase & !first & ..`: the
+//! comparison starts after the phase. Without a clock there is no latch and a reset is refused.
+//!
+//! # Library cells
+//!
+//! Instances of library cells are paired by instance name (the path of the instance with its
+//! name); the two instances must be the same library cell. An output pin of a cell is one AIG
+//! input that both sides read, and gold treats it as defined. The inputs of the cell become
+//! extra properties, one per bit, with the check of an output bit (a bad in `model.aig`, a
+//! cover target in `cover.aig`).
+//!
+//! Why sharing is sound: the cell is not modelled, so its real output is some function of its
+//! history. In every step the shared free input can take the real output of impl's cell. The
+//! real output of gold's cell may be possibly x; the defined value that gold reads from the
+//! shared input is one of the values a possibly-x output stands for, so it refines gold's real
+//! output and a pass proves the outputs equal wherever gold is defined. The refinement holds
+//! only while both cells read the same values: the input bads compare every cell input bit of
+//! gold, where gold is defined, with impl's, in every step including step 0 (the bads have no
+//! `first` excuse). A gold input bit that is x is not compared; its cover target is then
+//! unreachable and the run is vacuous there instead of passing.
+//!
+//! # Cost
+//!
+//! Linear in the sizes of both models and in the number of ports, pins, resets and registers:
+//! the two flattenings, the two encodings, one pairing map per table (ports, pins, resets, built
+//! once) and one entry of the rail map and the name table per signal bit and named register bit.
+//! The rail map and the name table are ordered maps, so the last two cost a logarithmic factor.
+//! `cover.aig` is built from a clone of the builder before the bads are added, so the graph is
+//! in memory twice while the miter is built (about the size of both models together) and
+//! twice in the result.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+
+use crate::aig::{Aig, AigBuilder, Init, Lit};
+use crate::blast::logic::G;
+use crate::blast::{Encoding, XLit};
+use crate::codes::{
+    EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
+    EQV0335, EQV0339, EQV0340,
+};
+use crate::ir::{Dir, Level, Model, Port};
+use crate::rules::Rules;
+use crate::seq::{
+    CellPin, CellPinInfo, ClockSpec, Encoded, Shared, bit_name, clock_nets_with, one_clock_shared,
+};
+use sc_equiv_aig::{NameTable, RailMap, Side};
+
+/// The most diagnostics of one kind that `build` returns before it counts the rest.
+const MAX_DIAGS: usize = 16;
+
+/// What a miter is built for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MiterSpec {
+    /// The clock of the run, the same for both sides.
+    pub clock: ClockSpec,
+    /// The reset ports (by the text of the port name) and their active levels. Each is active in
+    /// every step of the reset phase.
+    pub resets: Vec<(String, Level)>,
+    /// The length of the reset phase in steps (rule "reset phase"): the resets are held active
+    /// and the output bads and cover targets are masked in steps `0..reset_steps`. With 0 there
+    /// is no phase and no reset is forced. Without a clock there are no steps and it is unused.
+    pub reset_steps: u32,
+    /// The paired starts (rule "paired start"): each gold bit starts at the start of its impl
+    /// bit. A gold bit is in at most one pair (`EQV0339`); both registers must have free starts
+    /// (`EQV0340`). Without a clock there are no starts and they are unused.
+    pub start_pairs: Vec<StartPair>,
+}
+
+/// One bit of a register of the flattened design of one side: the register in the order of
+/// the flattened design and the bit (0 is the least significant).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct RegBitRef {
+    /// The register.
+    pub reg: u32,
+    /// The bit.
+    pub bit: u32,
+}
+
+/// A gold register bit that starts at the start of an impl register bit, or at its complement.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StartPair {
+    /// The gold bit.
+    pub gold: RegBitRef,
+    /// The impl bit.
+    pub imp: RegBitRef,
+    /// The gold bit starts at the complement of the impl start (the flop is read through an
+    /// inverted output).
+    pub inverted: bool,
+}
+
+/// The output bit (or the cell input bit) behind a bad.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OutputBitRef {
+    /// The port, by the text of its name; `inst:<instance>.<pin>` for a cell input.
+    pub port: String,
+    /// The bit, named by the declared index of gold (`q[7]`); `inst:<instance>.<pin>[i]` for a
+    /// cell input.
+    pub bit: String,
+}
+
+/// The miter and the cover model of a pair of models.
+#[derive(Clone, Debug)]
+pub struct Miter {
+    /// The bads say that gold is defined and impl differs: one per output bit in port then bit
+    /// order, then one per bit of every library cell input pin.
+    pub model: Aig,
+    /// The same circuit; one bad per entry of `outputs`, in the same order, that says gold is
+    /// defined after the reset phase, or after step 0 for a cell input bit (cell input bits are
+    /// included, so a cut point cannot hide a gold x).
+    pub cover: Aig,
+    /// The literal that is 1 in step 0 only; `None` without a clock.
+    pub first: Option<Lit>,
+    /// What each bad of `model` and each target of `cover` stands for, one to one.
+    pub outputs: Vec<OutputBitRef>,
+    /// The declared bit behind each register latch, by side.
+    pub names: NameTable,
+    /// The x literal of each gold value literal.
+    pub rails: RailMap,
+    /// The register bit behind each value latch (by its positive literal), by side.
+    pub reg_bits: BTreeMap<Lit, (Side, RegBitRef)>,
+    /// The shared start input of each paired impl bit (rule "paired start"); empty without
+    /// start pairs.
+    pub start_inputs: BTreeMap<RegBitRef, Lit>,
+    /// The free values that the blasters add on the gold side (`free<n>`, from an `Op::Free`
+    /// node). They stand for any value gold may take, so the gold start check of a trace leaves
+    /// them free. The RTL mapping makes no such node today.
+    pub gold_frees: Vec<Lit>,
+}
+
+fn diags_cap(mut v: Vec<Diagnostic>, code_more: &str) -> Vec<Diagnostic> {
+    if v.len() > MAX_DIAGS {
+        let more = v.len() - MAX_DIAGS;
+        v.truncate(MAX_DIAGS);
+        if let Some(l) = v.last_mut() {
+            l.message = format!("{}; and {more} more ({code_more})", l.message);
+        }
+    }
+    v
+}
+
+fn tag(side: &str, ds: Vec<Diagnostic>) -> impl Iterator<Item = Diagnostic> + use<'_> {
+    ds.into_iter().map(move |d| {
+        let m = format!("{side}: {}", d.message);
+        d.with_message(m)
+    })
+}
+
+/// The paired ports as positions in the port lists of the tops, in the order of gold.
+#[derive(Default)]
+struct Paired {
+    /// The input ports of gold (the clock excluded).
+    ins: Vec<usize>,
+    /// The output ports: position in gold, position in impl.
+    outs: Vec<(usize, usize)>,
+}
+
+struct TopPort {
+    width: u32,
+    port: usize,
+}
+
+/// The ports of one direction of the top module, by the text of the name.
+fn ports_by_name(m: &Model, dir: Dir) -> BTreeMap<String, TopPort> {
+    let top = &m.modules[m.top.index()];
+    top.ports
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.dir == dir)
+        .map(|(i, p)| {
+            (
+                p.name.key(),
+                TopPort {
+                    width: top.sigs[p.sig.index()].width,
+                    port: i,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The declared name of bit `i` of a port of gold, for reports.
+fn bit_label(m: &Model, port: &Port, i: u32) -> String {
+    let top = &m.modules[m.top.index()];
+    let sig = &top.sigs[port.sig.index()];
+    let w = u64::from(sig.width);
+    if port.name.width() == Some(w)
+        && let Some(b) = port.name.try_bit(u64::from(i))
+    {
+        return b;
+    }
+    if let Some(n) = sig.name.as_ref().filter(|n| n.width() == Some(w))
+        && let Some(b) = n.try_bit(u64::from(i))
+    {
+        return b;
+    }
+    bit_name(&port.name.to_string(), sig.width, i)
+}
+
+/// Checks that both tops have the same ports (inputs and outputs, except the clock) with the same
+/// widths, and returns the names in the order of gold.
+fn pair_ports(
+    ins: &[BTreeMap<String, TopPort>; 2],
+    gold: &Model,
+    imp: &Model,
+    clock: Option<&str>,
+    diags: &mut Vec<Diagnostic>,
+) -> Paired {
+    let mut found = Paired::default();
+    let outs = [ports_by_name(gold, Dir::Out), ports_by_name(imp, Dir::Out)];
+    for dir in [Dir::In, Dir::Out] {
+        let (g, i) = if dir == Dir::In {
+            (&ins[0], &ins[1])
+        } else {
+            (&outs[0], &outs[1])
+        };
+        let skip = |n: &str| dir == Dir::In && clock == Some(n);
+        let word = if dir == Dir::In { "input" } else { "output" };
+        let mut order: Vec<(&String, &TopPort)> = g.iter().collect();
+        order.sort_by_key(|(_, p)| p.port);
+        for (name, gp) in order {
+            if skip(name) {
+                continue;
+            }
+            match i.get(name) {
+                None => diags.push(Diagnostic::new(
+                    EQV0323,
+                    format!("the {word} port `{name}` is in gold only"),
+                )),
+                Some(ip) if ip.width != gp.width => diags.push(Diagnostic::new(
+                    EQV0324,
+                    format!(
+                        "the {word} port `{name}` has {} bits in gold and {} in impl",
+                        gp.width, ip.width
+                    ),
+                )),
+                Some(ip) => {
+                    if dir == Dir::In {
+                        found.ins.push(gp.port);
+                    } else {
+                        found.outs.push((gp.port, ip.port));
+                    }
+                }
+            }
+        }
+        for name in i.keys().filter(|n| !skip(n) && !g.contains_key(*n)) {
+            diags.push(Diagnostic::new(
+                EQV0323,
+                format!("the {word} port `{name}` is in impl only"),
+            ));
+        }
+    }
+    found
+}
+
+/// What the pairing needs of a cell pin.
+struct PinData {
+    width: u32,
+    cell: Arc<str>,
+    ordinal: u32,
+    /// The instance for messages.
+    inst: String,
+}
+
+/// An instance as a sequence of names, the pin and the direction.
+type PinKey = (Vec<String>, String, Dir);
+
+/// The pins of one side by (instance, pin, direction). The instance is the structured key of the
+/// flattened path, so a `/` inside a name cannot make two instances one. A key that is met a
+/// second time is `EQV0328`: either one pin bound twice in one instance, or two instances (two
+/// ordinals) under one key.
+fn pin_map(
+    side: &str,
+    pins: Vec<CellPinInfo>,
+    diags: &mut Vec<Diagnostic>,
+) -> BTreeMap<PinKey, PinData> {
+    let mut m: BTreeMap<PinKey, PinData> = BTreeMap::new();
+    for p in pins {
+        let key = (p.key.clone(), p.port.clone(), p.dir);
+        if let Some(old) = m.get(&key) {
+            let why = if old.ordinal == p.ordinal {
+                "is bound twice in the instance"
+            } else {
+                "is bound by two instances with one name"
+            };
+            diags.push(Diagnostic::new(
+                EQV0328,
+                format!(
+                    "{side}: the pin `{}` of the cell instance `{}` {why}, so the instance \
+                     cannot be paired by name",
+                    p.port, p.inst
+                ),
+            ));
+            continue;
+        }
+        m.insert(
+            key,
+            PinData {
+                width: p.width,
+                cell: p.cell,
+                ordinal: p.ordinal,
+                inst: p.inst,
+            },
+        );
+    }
+    m
+}
+
+/// The cell and the name for messages of each instance of one side, by structured key.
+fn instances(m: &BTreeMap<PinKey, PinData>) -> BTreeMap<&[String], (&Arc<str>, &str)> {
+    m.iter()
+        .map(|(k, d)| (k.0.as_slice(), (&d.cell, d.inst.as_str())))
+        .collect()
+}
+
+/// Pairs the library cell instances by name: both sides must have the instance, with the same
+/// cell, the same pins and the same pin widths.
+fn pair_cells(g: Vec<CellPinInfo>, i: Vec<CellPinInfo>, diags: &mut Vec<Diagnostic>) {
+    let (gm, im) = (pin_map("gold", g, diags), pin_map("impl", i, diags));
+    let (gi, ii) = (instances(&gm), instances(&im));
+    for (k, (gc, n)) in &gi {
+        match ii.get(k) {
+            None => diags.push(Diagnostic::new(
+                EQV0325,
+                format!("the cell instance `{n}` is in gold, impl has no instance of that name"),
+            )),
+            Some((ic, _)) if ic != gc => diags.push(Diagnostic::new(
+                EQV0327,
+                format!("the cell instance `{n}` is a `{gc}` in gold and a `{ic}` in impl"),
+            )),
+            Some(_) => {}
+        }
+    }
+    for (k, (_, n)) in &ii {
+        if !gi.contains_key(k) {
+            diags.push(Diagnostic::new(
+                EQV0325,
+                format!("the cell instance `{n}` is in impl, gold has no instance of that name"),
+            ));
+        }
+    }
+    for ((key, port, dir), gd) in &gm {
+        if !ii.contains_key(key.as_slice()) {
+            continue;
+        }
+        match im.get(&(key.clone(), port.clone(), *dir)) {
+            None if im.contains_key(&(key.clone(), port.clone(), flip(*dir))) => {
+                diags.push(Diagnostic::new(
+                    EQV0335,
+                    format!(
+                        "the pin `{port}` of the cell instance `{}` is an {dir} in gold \
+                         and an {} in impl",
+                        gd.inst,
+                        flip(*dir)
+                    ),
+                ));
+            }
+            None => diags.push(Diagnostic::new(
+                EQV0323,
+                format!(
+                    "the pin `{port}` of the cell instance `{}` is in gold only",
+                    gd.inst
+                ),
+            )),
+            Some(id) if id.width != gd.width => diags.push(Diagnostic::new(
+                EQV0324,
+                format!(
+                    "the pin `{port}` of the cell instance `{}` has {} bits in gold \
+                     and {} in impl",
+                    gd.inst, gd.width, id.width
+                ),
+            )),
+            Some(_) => {}
+        }
+    }
+    for ((key, port, dir), id) in &im {
+        let other = gm.contains_key(&(key.clone(), port.clone(), flip(*dir)));
+        if gi.contains_key(key.as_slice())
+            && !gm.contains_key(&(key.clone(), port.clone(), *dir))
+            && !other
+        {
+            diags.push(Diagnostic::new(
+                EQV0323,
+                format!(
+                    "the pin `{port}` of the cell instance `{}` is in impl only",
+                    id.inst
+                ),
+            ));
+        }
+    }
+}
+
+fn flip(d: Dir) -> Dir {
+    match d {
+        Dir::In => Dir::Out,
+        Dir::Out => Dir::In,
+    }
+}
+
+/// Checks the resets of the run against the input ports of both tops. The port maps are built
+/// once; the cost is `R log R + R log P`.
+fn check_resets(
+    spec: &MiterSpec,
+    ins: [(&str, &BTreeMap<String, TopPort>); 2],
+    clock: Option<&str>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if spec.resets.is_empty() {
+        return;
+    }
+    if clock.is_none() {
+        diags.push(Diagnostic::new(
+            EQV0329,
+            "resets are given, but the clock is `none`: there is no step 0 to force them in",
+        ));
+        return;
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (name, _) in &spec.resets {
+        if !seen.insert(name) {
+            diags.push(Diagnostic::new(
+                EQV0331,
+                format!("the reset port `{name}` is named twice"),
+            ));
+            continue;
+        }
+        if clock == Some(name.as_str()) {
+            diags.push(Diagnostic::new(
+                EQV0330,
+                format!("the reset port `{name}` is the clock port"),
+            ));
+            continue;
+        }
+        for (side, ports) in ins {
+            match ports.get(name) {
+                None => diags.push(Diagnostic::new(
+                    EQV0326,
+                    format!("the top module of {side} has no input port `{name}`"),
+                )),
+                Some(p) if p.width != 1 => diags.push(Diagnostic::new(
+                    EQV0326,
+                    format!(
+                        "the reset port `{name}` has {} bits in {side}, but a reset is one bit",
+                        p.width
+                    ),
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+/// `!gx & (gv != iv)`: gold is defined and the sides differ.
+fn differs(g: &mut G<'_>, gold: XLit, imp: XLit) -> Lit {
+    let d = g.xor(gold.v, imp.v);
+    g.and(!gold.x, d)
+}
+
+/// Builds the miter and the cover model.
+///
+/// # Errors
+///
+/// The diagnostics of the clock trace and of the encoder for either side (their messages start
+/// with `gold:` or `impl:`), `EQV0319` among them for a clock port that is missing or not one
+/// bit; `EQV0323` for a top port or a cell pin that is on one side only, `EQV0324` for a width
+/// that differs, `EQV0325` for a cell instance without a partner, `EQV0327` for paired
+/// instances of different cells, `EQV0328` for an instance name bound twice on one side,
+/// `EQV0326` for a reset port that is not a one-bit input, `EQV0329` for resets without a
+/// clock, `EQV0330` for a reset that names the clock and `EQV0331` for a reset named twice.
+/// `EQV0320` for a broken invariant of the encoding (a missing value, a bit count that differs
+/// after pairing, an input bound twice).
+///
+/// # Panics
+///
+/// Never on a valid model; an index of a paired port is checked by the pairing.
+#[allow(clippy::too_many_lines, reason = "one pass per phase of the build")]
+pub fn build(
+    gold: &Model,
+    imp: &Model,
+    spec: &MiterSpec,
+    rules: &Rules,
+) -> Result<Miter, Vec<Diagnostic>> {
+    let (gn, inn) = (
+        clock_nets_with(gold, &spec.clock, rules),
+        clock_nets_with(imp, &spec.clock, rules),
+    );
+    let (gn, inn) = match (gn, inn) {
+        (Ok(g), Ok(i)) => (g, i),
+        (g, i) => {
+            let mut d = Vec::new();
+            d.extend(tag("gold", g.err().unwrap_or_default()));
+            d.extend(tag("impl", i.err().unwrap_or_default()));
+            return Err(d);
+        }
+    };
+    let clock = match &spec.clock {
+        ClockSpec::None => None,
+        ClockSpec::One { port, .. } => Some(port.as_str()),
+    };
+    let ins = [ports_by_name(gold, Dir::In), ports_by_name(imp, Dir::In)];
+    let mut ports = Vec::new();
+    let paired = pair_ports(&ins, gold, imp, clock, &mut ports);
+    let mut cells = Vec::new();
+    pair_cells(gn.cell_pins(), inn.cell_pins(), &mut cells);
+    let mut resets = Vec::new();
+    check_resets(
+        spec,
+        [("gold", &ins[0]), ("impl", &ins[1])],
+        clock,
+        &mut resets,
+    );
+    let mut diags = diags_cap(ports, "ports");
+    diags.extend(diags_cap(cells, "cell pins"));
+    diags.extend(diags_cap(resets, "resets"));
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+
+    let mut b = AigBuilder::new();
+    let first = clock.map(|_| {
+        let id = b.latch("first", Init::One);
+        b.set_next(id, Lit::FALSE);
+        b.latch_lit(id)
+    });
+    let phase = first.map(|f| reset_phase(&mut b, f, spec.reset_steps));
+    let mut shared = Shared::new();
+    let gtop = &gold.modules[gold.top.index()];
+    let levels: BTreeMap<&str, Level> = spec.resets.iter().map(|(n, l)| (n.as_str(), *l)).collect();
+    for &pi in &paired.ins {
+        let port = &gtop.ports[pi];
+        let name = port.name.key();
+        let w = gtop.sigs[port.sig.index()].width;
+        let level = levels.get(name.as_str()).copied();
+        for i in 0..w {
+            let n = bit_name(&name, w, i);
+            let raw = b.input(n);
+            let lit = match (phase, level) {
+                (Some(p), Some(Level::High)) => !b.and(!p, !raw),
+                (Some(p), Some(Level::Low)) => b.and(!p, raw),
+                _ => raw,
+            };
+            shared.bind_top(&name, i, lit)?;
+        }
+    }
+
+    let tagged = |side: &'static str| move |d: Vec<Diagnostic>| tag(side, d).collect::<Vec<_>>();
+    let (gold_starts, imp_starts) = start_maps(&spec.start_pairs)?;
+    let pairs = first.filter(|_| !spec.start_pairs.is_empty());
+    if let Some(f) = pairs {
+        shared.set_starts(f, gold_starts.clone());
+    }
+    let gold_inputs = b.num_inputs();
+    let ge = one_clock_shared(gold, &gn, Encoding::Dual, rules, &mut b, &mut shared)
+        .map_err(tagged("gold"))?;
+    let gold_inputs = gold_inputs..b.num_inputs();
+    check_starts_used(&shared, pairs, gold_starts.len(), "gold")?;
+    if let Some(f) = pairs {
+        shared.set_starts(f, imp_starts.clone());
+    }
+    let ie = one_clock_shared(imp, &inn, Encoding::Two, rules, &mut b, &mut shared)
+        .map_err(tagged("impl"))?;
+    check_starts_used(&shared, pairs, imp_starts.len(), "impl")?;
+    let start_inputs = shared
+        .start_inputs()
+        .iter()
+        .map(|(&(reg, bit), &l)| (RegBitRef { reg, bit }, l))
+        .collect();
+    let mut reg_bits = BTreeMap::new();
+    for (side, e) in [(Side::Gold, &ge), (Side::Impl, &ie)] {
+        for (ri, bits) in e.regs.iter().enumerate() {
+            for (k, bit) in bits.iter().enumerate() {
+                let r = RegBitRef {
+                    reg: u32::try_from(ri).unwrap_or(u32::MAX),
+                    bit: u32::try_from(k).unwrap_or(u32::MAX),
+                };
+                reg_bits.insert(b.latch_lit(bit.value), (side, r));
+            }
+        }
+    }
+
+    let mut names = NameTable::new();
+    for (side, e) in [(Side::Gold, &ge), (Side::Impl, &ie)] {
+        for bit in e.regs.iter().flatten() {
+            if let Some(n) = &bit.name {
+                names.insert(bit.value, side, n.clone());
+                if bit.inverted {
+                    names.mark_inverted(bit.value);
+                }
+            }
+        }
+    }
+
+    let mut props = Props::default();
+    let itop = &imp.modules[imp.top.index()];
+    {
+        let mut g = G::new(&mut b);
+        for &(gi, ii) in &paired.outs {
+            let (gp, ip) = (&gtop.ports[gi], &itop.ports[ii]);
+            let name = gp.name.to_string();
+            let (Some(gb), Some(ib)) = (ge.sigs.get(&gp.sig), ie.sigs.get(&ip.sig)) else {
+                return Err(internal_msg(format!(
+                    "the output port `{name}` has no value"
+                )));
+            };
+            if gb.len() != ib.len() {
+                return Err(internal_msg(format!(
+                    "the output port `{name}` has {} bits in gold and {} in impl after encoding",
+                    gb.len(),
+                    ib.len()
+                )));
+            }
+            let (gd, id) = (ge.drives.get(&gp.sig), ie.drives.get(&ip.sig));
+            for (i, (gx, ix)) in gb.iter().zip(ib).enumerate() {
+                let label = bit_label(gold, gp, u32::try_from(i).unwrap_or(u32::MAX));
+                if gd.is_none() && id.is_none() {
+                    props.add(&mut g, first, phase, *gx, *ix, &name, label);
+                } else {
+                    // Either side can leave the bit undriven: a bit that has no drive entry is
+                    // driven (a plain net).
+                    let driven = XLit::defined(Lit::TRUE);
+                    let gdrive = gd.and_then(|d| d.get(i)).copied().unwrap_or(driven);
+                    let idrive = id.and_then(|d| d.get(i)).copied().unwrap_or(driven);
+                    props.add_tristate(
+                        &mut g,
+                        first,
+                        phase,
+                        (*gx, gdrive),
+                        (*ix, idrive),
+                        &name,
+                        label,
+                    );
+                }
+            }
+        }
+        cell_input_props(&ge.cells, &ie.cells, &mut g, first, &mut props)?;
+    }
+    let Props {
+        model_bads,
+        cover_bads,
+        outputs,
+    } = props;
+
+    let rails = rail_map(&mut b, &ge);
+    let mut cover = b.clone();
+    for (n, l) in model_bads {
+        b.bad(n, l);
+    }
+    for (n, l) in cover_bads {
+        cover.bad(n, l);
+    }
+    let model = b.finish().map_err(|e| internal(&e))?;
+    let gold_frees = model
+        .inputs()
+        .enumerate()
+        .filter(|(k, (name, _))| gold_inputs.contains(k) && name.starts_with("free"))
+        .map(|(_, (_, var))| Lit::new(var, false))
+        .collect();
+    let cover = cover.finish().map_err(|e| internal(&e))?;
+    Ok(Miter {
+        model,
+        cover,
+        first,
+        outputs,
+        names,
+        rails,
+        reg_bits,
+        start_inputs,
+        gold_frees,
+    })
+}
+
+/// `!marker & lit`, or `lit` without a marker.
+fn after(g: &mut G<'_>, marker: Option<Lit>, lit: Lit) -> Lit {
+    match marker {
+        Some(m) => g.and(!m, lit),
+        None => lit,
+    }
+}
+
+/// The literal that is 1 exactly in steps `0..steps` (rule "reset phase"): `first` and
+/// `steps - 1` more latches, each starting at 0 and taking the one before, joined by or. With 0
+/// steps it is constant 0.
+fn reset_phase(b: &mut AigBuilder, first: Lit, steps: u32) -> Lit {
+    if steps == 0 {
+        return Lit::FALSE;
+    }
+    let mut prev = first;
+    let mut phase = first;
+    for k in 1..steps {
+        let id = b.latch(format!("reset_phase{k}"), Init::Zero);
+        b.set_next(id, prev);
+        prev = b.latch_lit(id);
+        phase = !b.and(!phase, !prev);
+    }
+    phase
+}
+
+/// The paired bits of each side: gold (register, bit) to the impl bit and the polarity, and
+/// each impl bit to itself. `EQV0339` for a gold bit in two pairs.
+#[allow(clippy::type_complexity, reason = "two maps of the same shape")]
+fn start_maps(
+    pairs: &[StartPair],
+) -> Result<
+    (
+        BTreeMap<(u32, u32), ((u32, u32), bool)>,
+        BTreeMap<(u32, u32), ((u32, u32), bool)>,
+    ),
+    Vec<Diagnostic>,
+> {
+    let mut gold = BTreeMap::new();
+    let mut imp = BTreeMap::new();
+    for p in pairs {
+        let g = (p.gold.reg, p.gold.bit);
+        let i = (p.imp.reg, p.imp.bit);
+        if gold.insert(g, (i, p.inverted)).is_some() {
+            return Err(vec![Diagnostic::new(
+                EQV0339,
+                format!(
+                    "gold register {} bit {} is in more than one start pair",
+                    g.0, g.1
+                ),
+            )]);
+        }
+        imp.insert(i, (i, false));
+    }
+    Ok((gold, imp))
+}
+
+/// `EQV0340` when the encoding of a side met fewer paired bits than it was given: a pair names
+/// a bit the design does not have.
+fn check_starts_used(
+    shared: &Shared,
+    pairs: Option<Lit>,
+    want: usize,
+    side: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    if pairs.is_none() || shared.starts_used() == want {
+        return Ok(());
+    }
+    Err(vec![Diagnostic::new(
+        EQV0340,
+        format!(
+            "{side}: {} of the {want} paired register bits are not in the design",
+            want - shared.starts_used().min(want)
+        ),
+    )])
+}
+
+fn internal(e: &sc_equiv_aig::AigError) -> Vec<Diagnostic> {
+    internal_msg(format!("the miter is not a valid graph: {e}"))
+}
+
+fn internal_msg(message: String) -> Vec<Diagnostic> {
+    vec![Diagnostic::new(EQV0320, message)]
+}
+
+/// The properties of the miter: for each output bit and each cell input bit a bad of
+/// `model.aig` and a target of `cover.aig`, and what each stands for.
+#[derive(Default)]
+struct Props {
+    model_bads: Vec<(String, Lit)>,
+    cover_bads: Vec<(String, Lit)>,
+    outputs: Vec<OutputBitRef>,
+}
+
+impl Props {
+    /// Adds the two properties of an output bit that either side can leave undriven. The enable
+    /// bad `port[i].en` says gold's drive is known and differs from impl's enable; the value bad
+    /// `port[i]` says gold drives a defined value and impl's differs. The targets of the cover
+    /// model are the same conditions at a step after step 0 with the value or the enable
+    /// replaced by its defined case: the drive is known, and the value is driven and defined.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the two step markers and the bit"
+    )]
+    fn add_tristate(
+        &mut self,
+        g: &mut G<'_>,
+        first: Option<Lit>,
+        phase: Option<Lit>,
+        gold: (XLit, XLit),
+        imp: (XLit, XLit),
+        port: &str,
+        label: String,
+    ) {
+        let ((gv, gd), (iv, id)) = (gold, imp);
+        // Enable: gold's drive is known and the sides differ.
+        let en_label = format!("{label}.en");
+        let diff = g.xor(gd.v, id.v);
+        let en_bad = g.and(!gd.x, diff);
+        let en_bad = after(g, phase, en_bad);
+        self.model_bads.push((en_label.clone(), en_bad));
+        let known = after(g, first, !gd.x);
+        let known = after(g, phase, known);
+        self.cover_bads.push((en_label.clone(), known));
+        self.outputs.push(OutputBitRef {
+            port: port.to_owned(),
+            bit: en_label,
+        });
+        // Value: gold drives a defined value and the sides differ. `gd.v` implies `!gd.x`.
+        let vdiff = g.xor(gv.v, iv.v);
+        let vbad = {
+            let t = g.and(gd.v, !gv.x);
+            g.and(t, vdiff)
+        };
+        let vbad = after(g, phase, vbad);
+        self.model_bads.push((label.clone(), vbad));
+        let defined = {
+            let t = g.and(gd.v, !gv.x);
+            let t = after(g, first, t);
+            after(g, phase, t)
+        };
+        self.cover_bads.push((label.clone(), defined));
+        self.outputs.push(OutputBitRef {
+            port: port.to_owned(),
+            bit: label,
+        });
+    }
+
+    /// Adds the bad `!phase & !gx & (gv != iv)` and the target `!phase & !first & !gx` of one
+    /// bit. A cell input bit passes `None` as `phase`: it is compared in every step.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the two step markers and the bit"
+    )]
+    fn add(
+        &mut self,
+        g: &mut G<'_>,
+        first: Option<Lit>,
+        phase: Option<Lit>,
+        gold: XLit,
+        imp: XLit,
+        port: &str,
+        label: String,
+    ) {
+        let bad = differs(g, gold, imp);
+        let bad = after(g, phase, bad);
+        self.model_bads.push((label.clone(), bad));
+        let defined = after(g, first, !gold.x);
+        let defined = after(g, phase, defined);
+        self.cover_bads.push((label.clone(), defined));
+        self.outputs.push(OutputBitRef {
+            port: port.to_owned(),
+            bit: label,
+        });
+    }
+}
+
+/// The properties of every bit of every cell input pin, in the order of the pins of gold. The
+/// pairing has checked that both sides have the pins with the same widths, so a pin without a
+/// partner, without values or with another number of bits is an internal error.
+fn cell_input_props(
+    gold: &[CellPin],
+    imp: &[CellPin],
+    g: &mut G<'_>,
+    first: Option<Lit>,
+    props: &mut Props,
+) -> Result<(), Vec<Diagnostic>> {
+    let theirs: BTreeMap<(&[String], &str), &CellPin> = imp
+        .iter()
+        .filter(|p| p.dir == Dir::In)
+        .map(|p| ((p.key.as_slice(), p.port.as_str()), p))
+        .collect();
+    let mut used = 0usize;
+    for p in gold.iter().filter(|p| p.dir == Dir::In) {
+        let Some(q) = theirs.get(&(p.key.as_slice(), p.port.as_str())) else {
+            return Err(internal_msg(format!(
+                "the cell input `{}.{}` of gold has no partner in impl after pairing",
+                p.inst, p.port
+            )));
+        };
+        if p.bits.len() != q.bits.len() || p.bits.is_empty() {
+            return Err(internal_msg(format!(
+                "the cell input `{}.{}` has {} bits in gold and {} in impl after encoding",
+                p.inst,
+                p.port,
+                p.bits.len(),
+                q.bits.len()
+            )));
+        }
+        used += 1;
+        let base = format!("inst:{}.{}", p.inst, p.port);
+        let w = u32::try_from(p.bits.len()).unwrap_or(u32::MAX);
+        for (i, (a, c)) in p.bits.iter().zip(&q.bits).enumerate() {
+            let bit = bit_name(&base, w, u32::try_from(i).unwrap_or(u32::MAX));
+            // No reset phase mask: the shared cell outputs are sound only while the cell inputs
+            // agree in every step (see the module description).
+            props.add(g, first, None, *a, *c, &base, bit);
+        }
+    }
+    if used != theirs.len() {
+        return Err(internal_msg(format!(
+            "impl has {} cell input pins and gold {used} after pairing",
+            theirs.len()
+        )));
+    }
+    Ok(())
+}
+
+/// The x literal of every non-constant gold value literal that can be x. When two bits share a
+/// value literal with different x literals the entry is the or of both: a lemma guarded by it
+/// is weaker, so it stays valid for each bit.
+fn rail_map(b: &mut AigBuilder, gold: &Encoded) -> RailMap {
+    let mut rails = RailMap::new();
+    let mut bits: Vec<XLit> = gold
+        .regs
+        .iter()
+        .flatten()
+        .filter_map(|r| {
+            r.x.map(|x| XLit {
+                v: b.latch_lit(r.value),
+                x: b.latch_lit(x),
+            })
+        })
+        .collect();
+    bits.extend(gold.all.iter().copied());
+    let mut g = G::new(b);
+    for bit in &bits {
+        if bit.v.is_const() || bit.x == Lit::FALSE {
+            continue;
+        }
+        let x = match rails.get(bit.v) {
+            Some(old) if old != bit.x => g.or(old, bit.x),
+            _ => bit.x,
+        };
+        rails.insert(bit.v, x);
+    }
+    rails
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::unwrap_used,
+    reason = "test code: a failed unwrap is the failure"
+)]
+mod tests {
+    use super::*;
+    use crate::seq::Shared;
+
+    fn pin(inst: &str, port: &str, dir: Dir, bits: Vec<XLit>) -> CellPin {
+        CellPin {
+            inst: inst.to_owned(),
+            key: vec![inst.to_owned()],
+            port: port.to_owned(),
+            dir,
+            bits,
+        }
+    }
+
+    fn run(gold: &[CellPin], imp: &[CellPin]) -> Result<usize, Vec<Diagnostic>> {
+        let mut b = AigBuilder::new();
+        let mut g = G::new(&mut b);
+        let mut props = Props::default();
+        cell_input_props(gold, imp, &mut g, None, &mut props)?;
+        Ok(props.outputs.len())
+    }
+
+    fn lits(n: usize) -> Vec<XLit> {
+        let mut b = AigBuilder::new();
+        (0..n)
+            .map(|i| XLit::defined(b.input(format!("i{i}"))))
+            .collect()
+    }
+
+    #[test]
+    fn cell_input_helper_refuses_what_pairing_should_have_caught() {
+        let two = || pin("u0", "I", Dir::In, lits(2));
+        // The happy path: two bits make two properties.
+        assert_eq!(run(&[two()], &[two()]).unwrap(), 2);
+        // A pin of gold without a partner, a bit count that differs and a pin of impl without a
+        // partner are internal errors, never a dropped property.
+        let d = run(&[two()], &[]).unwrap_err();
+        assert_eq!(d[0].code().as_str(), "EQV0320");
+        assert!(
+            d[0].message.contains("no partner in impl"),
+            "{}",
+            d[0].message
+        );
+        let d = run(&[two()], &[pin("u0", "I", Dir::In, lits(1))]).unwrap_err();
+        assert_eq!(d[0].code().as_str(), "EQV0320");
+        assert!(
+            d[0].message.contains("2 bits in gold and 1 in impl"),
+            "{}",
+            d[0].message
+        );
+        let d = run(&[two()], &[two(), pin("u0", "E", Dir::In, lits(1))]).unwrap_err();
+        assert_eq!(d[0].code().as_str(), "EQV0320");
+        assert!(
+            d[0].message.contains("2 cell input pins"),
+            "{}",
+            d[0].message
+        );
+        // Output pins are not compared.
+        assert_eq!(
+            run(&[two()], &[two(), pin("u0", "Z", Dir::Out, lits(1))]).unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn one_key_under_two_ordinals_is_eqv0328() {
+        let info = |ordinal: u32, port: &str| CellPinInfo {
+            inst: "u0".to_owned(),
+            key: vec!["u0".to_owned()],
+            ordinal,
+            port: port.to_owned(),
+            dir: Dir::In,
+            width: 1,
+            cell: Arc::from("BUF"),
+        };
+        let mut d = Vec::new();
+        // Two instances under one key, a pin bound twice in one instance, and a fine pin.
+        let m = pin_map(
+            "gold",
+            vec![info(0, "I"), info(1, "I"), info(1, "J"), info(1, "J")],
+            &mut d,
+        );
+        assert_eq!(m.len(), 2);
+        let texts: Vec<(&str, bool, bool)> = d
+            .iter()
+            .map(|x| {
+                (
+                    x.code().as_str(),
+                    x.message.contains("bound by two instances with one name"),
+                    x.message.contains("bound twice in the instance"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![("EQV0328", true, false), ("EQV0328", false, true)]
+        );
+    }
+
+    #[test]
+    fn shared_table_refuses_a_second_binding() {
+        let mut s = Shared::new();
+        s.bind_top("a", 0, Lit::TRUE).unwrap();
+        s.bind_top("a", 1, Lit::TRUE).unwrap();
+        s.bind_top("a[0]", 0, Lit::TRUE).unwrap();
+        let d = s.bind_top("a", 0, Lit::FALSE).unwrap_err();
+        assert_eq!(d[0].code().as_str(), "EQV0320");
+        assert!(
+            d[0].message.contains("`a` bit 0 is bound twice"),
+            "{}",
+            d[0].message
+        );
+    }
+
+    #[test]
+    fn rail_map_merges_two_x_rails_of_one_value_literal_with_or() {
+        // Two bits share the value literal `v` and have the x literals `p` and `q`.
+        let mut b = AigBuilder::new();
+        let v = b.input("v");
+        let p = b.input("p");
+        let q = b.input("q");
+        let enc = Encoded {
+            drives: BTreeMap::new(),
+            sigs: BTreeMap::new(),
+            cells: Vec::new(),
+            regs: Vec::new(),
+            all: vec![XLit { v, x: p }, XLit { v: !v, x: q }],
+        };
+        let rails = rail_map(&mut b, &enc);
+        let x = rails.get(v).unwrap();
+        assert_ne!(x, p);
+        assert_ne!(x, q);
+        b.bad("x", x);
+        let aig = b.finish().unwrap();
+        // The merged literal is p | q on all four combinations.
+        for (pv, qv) in [(false, false), (true, false), (false, true), (true, true)] {
+            let t = sc_equiv_aig::Trace {
+                init: vec![],
+                steps: vec![vec![false, pv, qv]],
+            };
+            assert_eq!(
+                sc_equiv_aig::eval(&aig, &t).bad_at(0, 0),
+                pv || qv,
+                "{pv} {qv}"
+            );
+        }
+    }
+}

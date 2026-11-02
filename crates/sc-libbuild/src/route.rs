@@ -1,0 +1,828 @@
+//! Vias, via rules and layer routing rules from the technology LEF (LEF/DEF 6.0 p88, Via;
+//! p99, Via Rule; p101, Via Rule Generate; chapters 2 and 5 for the layer rules).
+//!
+//! Lengths become DBU (`LB0002` when not whole), names become layer IDs (`LB0063`). A fixed via
+//! keeps its rectangles; a polygon is stored as the rectangles that cover it exactly (`LB0066`
+//! when it is not rectilinear). A generated via keeps its parameters and the rectangles they
+//! give (`LB0068` when they give none).
+
+use sc_core::geom::{Dbu, Point, Rect};
+use sc_core::id::LayerId;
+use sc_core::units::DbuPerMicron;
+use sc_db::library::{
+    Direction, Layer, LayerKind, LayerRules, RouteRules, Shape, ViaDef, ViaParams, ViaRule,
+    ViaRuleLayer,
+};
+use sc_io::Span;
+use sc_io::lef::{Lef, Via, ViaGen};
+
+use crate::codes::{
+    LB0002, LB0007, LB0016, LB0020, LB0063, LB0064, LB0065, LB0066, LB0067, LB0068, LB0070, LB0071,
+};
+use crate::ctx::Ctx;
+
+/// The most points of a via polygon.
+pub(crate) const MAX_POLYGON_POINTS: usize = 4096;
+
+/// The cuts that the generated vias of a file may make in all, per byte of the file.
+const CUTS_PER_BYTE: u64 = 16;
+
+/// The cuts that the generated vias of a file may make in all, whatever its size.
+const MIN_CUT_BUDGET: u64 = 1 << 16;
+
+/// Converts microns to DBU; `LB0002` or `LB0007` at `span` gives 0.
+fn conv(dbu: DbuPerMicron, v: f64, file: &str, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
+    if !v.is_finite() {
+        ctx.emit(
+            LB0007,
+            format!("{what} is not finite"),
+            Some(span.loc(file)),
+        );
+        return 0;
+    }
+    match dbu.to_dbu(v) {
+        Ok(d) => d,
+        Err(e) => {
+            ctx.emit(LB0002, format!("{what}: {e}"), Some(span.loc(file)));
+            0
+        }
+    }
+}
+
+/// Replaces `-0.0` with `0.0`.
+fn clean(v: f64) -> f64 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
+struct Tech<'a> {
+    dbu: DbuPerMicron,
+    file: &'a str,
+    layers: &'a [Layer],
+    /// The cuts that generated vias may still make.
+    cuts_left: std::cell::Cell<u64>,
+}
+
+impl Tech<'_> {
+    fn layer(&self, name: &str) -> Option<LayerId> {
+        let i = self.layers.iter().position(|l| l.name == name)?;
+        u32::try_from(i).ok().map(LayerId::new)
+    }
+
+    /// The layer, or `LB0063` naming `owner`.
+    fn need_layer(&self, name: &str, owner: &str, span: Span, ctx: &mut Ctx) -> Option<LayerId> {
+        let l = self.layer(name);
+        if l.is_none() {
+            ctx.emit(
+                LB0063,
+                format!("{owner}: unknown layer `{name}`"),
+                Some(span.loc(self.file)),
+            );
+        }
+        l
+    }
+
+    fn d(&self, v: f64, span: Span, what: &str, ctx: &mut Ctx) -> Dbu {
+        conv(self.dbu, v, self.file, span, what, ctx)
+    }
+
+    fn pt(&self, v: (f64, f64), span: Span, what: &str, ctx: &mut Ctx) -> Point {
+        Point {
+            x: self.d(v.0, span, what, ctx),
+            y: self.d(v.1, span, what, ctx),
+        }
+    }
+
+    fn rect(&self, r: [f64; 4], span: Span, what: &str, ctx: &mut Ctx) -> Rect {
+        Rect::new(
+            self.pt((r[0], r[1]), span, what, ctx),
+            self.pt((r[2], r[3]), span, what, ctx),
+        )
+    }
+
+    fn kind(&self, l: LayerId) -> LayerKind {
+        self.layers[l.index()].kind
+    }
+
+    /// The resistance per cut of a cut layer in kOhm.
+    fn cut_r(&self, l: LayerId) -> Option<f64> {
+        self.layers[l.index()].via_r_kohm
+    }
+}
+
+/// Reads the vias, via rules and layer rules of a technology LEF. `layers` are the library
+/// layers made from the same file, in the same order.
+pub(crate) fn route(
+    tech: &Lef,
+    file: &str,
+    dbu: DbuPerMicron,
+    layers: &[Layer],
+    ctx: &mut Ctx,
+) -> RouteRules {
+    let t = Tech {
+        dbu,
+        file,
+        layers,
+        cuts_left: std::cell::Cell::new(
+            tech.bytes.saturating_mul(CUTS_PER_BYTE).max(MIN_CUT_BUDGET),
+        ),
+    };
+    let layer_rules = tech
+        .layers
+        .iter()
+        .map(|l| layer_rules(&t, l, ctx))
+        .collect();
+    let mut names = std::collections::BTreeSet::new();
+    let mut vias: Vec<ViaDef> = Vec::with_capacity(tech.vias.len());
+    for v in &tech.vias {
+        if !names.insert(v.name.as_str()) {
+            ctx.emit(
+                LB0070,
+                format!("via {} is defined twice", v.name),
+                Some(v.span.loc(file)),
+            );
+            continue;
+        }
+        vias.extend(via(&t, tech, v, ctx));
+    }
+    let via_rules = tech
+        .via_rules
+        .iter()
+        .filter_map(|r| via_rule(&t, r, &vias, ctx))
+        .collect();
+    RouteRules {
+        vias,
+        via_rules,
+        layers: layer_rules,
+    }
+}
+
+fn layer_rules(t: &Tech<'_>, l: &sc_io::lef::Layer, ctx: &mut Ctx) -> LayerRules {
+    let owner = format!("layer {}", l.name);
+    for name in l.rules.layer_refs() {
+        t.need_layer(name, &owner, l.span, ctx);
+    }
+    let what = format!("{owner} rule");
+    let mut rules = l
+        .rules
+        .map(&mut |v| t.d(v, l.span, &what, ctx), &mut |name: &String| {
+            t.layer(name).unwrap_or(LayerId::new(0))
+        });
+    rules.area_um2 = rules.area_um2.map(clean);
+    rules.max_density_pct = rules.max_density_pct.map(clean);
+    rules.min_density_pct = rules.min_density_pct.map(clean);
+    for m in &mut rules.min_enclosed_area {
+        m.area_um2 = clean(m.area_um2);
+    }
+    for (name, v) in rules.reals() {
+        if !v.is_finite() {
+            ctx.emit(
+                LB0007,
+                format!("{owner}: {name} is not finite"),
+                Some(l.span.loc(t.file)),
+            );
+            return LayerRules::default();
+        }
+    }
+    rules
+}
+
+/// The bottom, cut and top layer of three layers, by kind and layer order.
+fn stack(t: &Tech<'_>, ls: &[LayerId]) -> Option<(LayerId, LayerId, LayerId)> {
+    let mut ls = ls.to_vec();
+    ls.sort_unstable();
+    ls.dedup();
+    let [a, b, c] = ls[..] else {
+        return None;
+    };
+    let cuts: Vec<LayerId> = [a, b, c]
+        .into_iter()
+        .filter(|&l| t.kind(l) == LayerKind::Cut)
+        .collect();
+    let [cut] = cuts[..] else {
+        return None;
+    };
+    let metal = |l: LayerId| matches!(t.kind(l), LayerKind::Routing | LayerKind::Masterslice);
+    let mut others = [a, b, c].into_iter().filter(|&l| l != cut);
+    let (bottom, top) = (others.next()?, others.next()?);
+    (metal(bottom) && metal(top)).then_some((bottom, cut, top))
+}
+
+fn via(t: &Tech<'_>, tech: &Lef, v: &Via, ctx: &mut Ctx) -> Option<ViaDef> {
+    let owner = format!("via {}", v.name);
+    if let Some(g) = &v.generated {
+        return generated(t, tech, v, g, &owner, ctx);
+    }
+    let mut ids = Vec::with_capacity(v.layers.len());
+    let mut shapes = Vec::new();
+    let mut bad = false;
+    for l in &v.layers {
+        let Some(id) = t.need_layer(&l.name, &owner, l.span, ctx) else {
+            bad = true;
+            continue;
+        };
+        ids.push(id);
+        for r in &l.rects {
+            shapes.push(Shape {
+                layer: id,
+                rect: t.rect(*r, l.span, &format!("{owner} RECT"), ctx),
+            });
+        }
+        for p in &l.polygons {
+            let what = format!("{owner} POLYGON");
+            let pts: Vec<Point> = p.iter().map(|&q| t.pt(q, l.span, &what, ctx)).collect();
+            if let Some(rs) = rects_of_polygon(&pts) {
+                shapes.extend(rs.into_iter().map(|rect| Shape { layer: id, rect }));
+            } else {
+                ctx.emit(
+                    LB0066,
+                    format!(
+                        "{owner}: a POLYGON on layer {} is not rectilinear or has more than {MAX_POLYGON_POINTS} points",
+                        l.name
+                    ),
+                    Some(l.span.loc(t.file)),
+                );
+                bad = true;
+            }
+        }
+    }
+    if bad {
+        return None;
+    }
+    let Some((bottom, cut, top)) = stack(t, &ids) else {
+        let names: Vec<&str> = v.layers.iter().map(|l| l.name.as_str()).collect();
+        ctx.emit(
+            LB0064,
+            format!(
+                "{owner}: layers {} are not one cut layer between two routing or masterslice layers",
+                names.join(", ")
+            ),
+            Some(v.span.loc(t.file)),
+        );
+        return None;
+    };
+    let cuts = shapes.iter().filter(|s| s.layer == cut).count();
+    let r_kohm = if let Some(r) = v.resistance {
+        Some(clean(r / 1000.0))
+    } else {
+        per_cut(t, ctx, v.span, t.cut_r(cut), cuts)
+    };
+    Some(ViaDef {
+        name: v.name.clone(),
+        default: v.default,
+        bottom,
+        cut,
+        top,
+        shapes,
+        r_kohm,
+        generated: None,
+    })
+}
+
+/// The resistance of `cuts` cuts in parallel, each of `r` kOhm; the reference gives the via
+/// resistance from the cut layer when the via has none (LEF/DEF 6.0 p88).
+fn per_cut(t: &Tech<'_>, ctx: &mut Ctx, span: Span, r: Option<f64>, cuts: usize) -> Option<f64> {
+    let r = r?;
+    let n = u32::try_from(cuts).ok().filter(|&n| n > 0)?;
+    ctx.fold(
+        LB0020,
+        "via RESISTANCE",
+        "via without RESISTANCE; using the cut layer resistance divided by the number of cuts (LEF/DEF 6.0, p88)",
+        Some(span.loc(t.file)),
+    );
+    Some(clean(r / f64::from(n)))
+}
+
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one pass over the parameters of the via"
+)]
+fn generated(
+    t: &Tech<'_>,
+    tech: &Lef,
+    v: &Via,
+    g: &ViaGen,
+    owner: &str,
+    ctx: &mut Ctx,
+) -> Option<ViaDef> {
+    let at = Some(v.span.loc(t.file));
+    // The reader checked that these are present.
+    let (Some(names), Some(cut_size), Some(cut_spacing), Some(enc)) =
+        (&g.layers, g.cut_size, g.cut_spacing, g.enclosure)
+    else {
+        return None;
+    };
+    let ids: Vec<Option<LayerId>> = names
+        .iter()
+        .map(|n| t.need_layer(n, owner, v.span, ctx))
+        .collect();
+    let [Some(b), Some(c), Some(tp)] = ids[..] else {
+        return None;
+    };
+    if stack(t, &[b, c, tp]) != Some((b, c, tp)) {
+        ctx.emit(
+            LB0064,
+            format!(
+                "{owner}: LAYERS {} are not a bottom routing layer, a cut layer and a top routing layer",
+                names.join(" ")
+            ),
+            at,
+        );
+        return None;
+    }
+    // The rule: by name, or the default generate rule of the layers (LEF/DEF 6.0 p88).
+    let rule = if g.rule == "DEFAULT" {
+        tech.via_rules.iter().find(|r| {
+            r.generate
+                && r.default
+                && r.layers.len() == 3
+                && names.iter().all(|n| r.layers.iter().any(|l| &l.name == n))
+        })
+    } else {
+        tech.via_rules
+            .iter()
+            .find(|r| r.generate && r.name == g.rule)
+    };
+    let Some(rule) = rule else {
+        ctx.emit(
+            LB0065,
+            format!(
+                "{owner}: VIARULE {} is not a VIARULE GENERATE of the technology LEF",
+                g.rule
+            ),
+            at,
+        );
+        return None;
+    };
+    if v.resistance.is_some() {
+        ctx.fold(
+            LB0067,
+            "generated via RESISTANCE",
+            "RESISTANCE of a generated via is ignored (LEF/DEF 6.0, p88)",
+            at.clone(),
+        );
+    }
+    let what = format!("{owner} parameter");
+    let defaults = |ctx: &mut Ctx, kw: &str, value: &str| {
+        ctx.fold(
+            LB0020,
+            &format!("via {kw}"),
+            &format!("generated via without {kw}; using {value} (LEF/DEF 6.0, p88)"),
+            at.clone(),
+        );
+    };
+    let (rows, cols) = g.rowcol.unwrap_or_else(|| {
+        defaults(ctx, "ROWCOL", "1 1");
+        (1, 1)
+    });
+    let origin = g.origin.unwrap_or_else(|| {
+        defaults(ctx, "ORIGIN", "0 0");
+        (0.0, 0.0)
+    });
+    let offset = g.offset.unwrap_or_else(|| {
+        defaults(ctx, "OFFSET", "0 0 0 0");
+        [0.0; 4]
+    });
+    let span = v.span;
+    let cuts = u64::from(rows) * u64::from(cols);
+    let left = t.cuts_left.get();
+    if cuts > left {
+        ctx.emit(
+            LB0071,
+            format!(
+                "{owner}: its {cuts} cuts pass the limit of the generated vias of the file ({left} left)"
+            ),
+            at,
+        );
+        return None;
+    }
+    t.cuts_left.set(left - cuts);
+    let params = ViaParams {
+        rule: g.rule.clone(),
+        cut_size: t.pt(cut_size, span, &what, ctx),
+        cut_spacing: t.pt(cut_spacing, span, &what, ctx),
+        enc_bottom: t.pt((enc[0], enc[1]), span, &what, ctx),
+        enc_top: t.pt((enc[2], enc[3]), span, &what, ctx),
+        rows,
+        cols,
+        origin: t.pt(origin, span, &what, ctx),
+        offset_bottom: t.pt((offset[0], offset[1]), span, &what, ctx),
+        offset_top: t.pt((offset[2], offset[3]), span, &what, ctx),
+        pattern: g.pattern.clone(),
+    };
+    let shapes = params.shapes(b, c, tp).unwrap_or_else(|| {
+        let why = if params.pattern.is_some() {
+            "a cut PATTERN"
+        } else {
+            "an odd cut array size or too many cuts"
+        };
+        ctx.fold(
+            LB0068,
+            why,
+            &format!("generated via with {why}: no rectangles stored"),
+            at.clone(),
+        );
+        Vec::new()
+    });
+    // The resistance per cut: the rule's cut layer, else the cut layer (LEF/DEF 6.0 p101).
+    let rule_r = rule
+        .layers
+        .iter()
+        .find(|l| l.name == names[1])
+        .and_then(|l| l.resistance)
+        .map(|r| r / 1000.0);
+    let cuts = if params.pattern.is_some() {
+        0
+    } else {
+        usize::try_from(u64::from(rows) * u64::from(cols)).unwrap_or(0)
+    };
+    let r_kohm = per_cut(t, ctx, span, rule_r.or(t.cut_r(c)), cuts);
+    Some(ViaDef {
+        name: v.name.clone(),
+        default: v.default,
+        bottom: b,
+        cut: c,
+        top: tp,
+        shapes,
+        r_kohm,
+        generated: Some(params),
+    })
+}
+
+fn via_rule(
+    t: &Tech<'_>,
+    r: &sc_io::lef::ViaRule,
+    vias: &[ViaDef],
+    ctx: &mut Ctx,
+) -> Option<ViaRule> {
+    let owner = format!("via rule {}", r.name);
+    let mut layers = Vec::with_capacity(r.layers.len());
+    for l in &r.layers {
+        let id = t.need_layer(&l.name, &owner, l.span, ctx)?;
+        let what = format!("{owner} layer {}", l.name);
+        let direction = match l.direction.as_deref() {
+            None => None,
+            Some("HORIZONTAL") => Some(Direction::Horizontal),
+            Some("VERTICAL") => Some(Direction::Vertical),
+            Some(other) => {
+                ctx.emit(
+                    LB0016,
+                    format!("{what}: unknown DIRECTION `{other}`"),
+                    Some(l.span.loc(t.file)),
+                );
+                None
+            }
+        };
+        layers.push(ViaRuleLayer {
+            layer: id,
+            direction,
+            width: l
+                .width
+                .map(|(a, b)| (t.d(a, l.span, &what, ctx), t.d(b, l.span, &what, ctx))),
+            enclosure: l
+                .enclosure
+                .map(|(a, b)| (t.d(a, l.span, &what, ctx), t.d(b, l.span, &what, ctx))),
+            rect: l.rect.map(|q| t.rect(q, l.span, &what, ctx)),
+            spacing: l.spacing.map(|q| t.pt(q, l.span, &what, ctx)),
+            r_kohm: l.resistance.map(|v| clean(v / 1000.0)),
+        });
+    }
+    let mut list = Vec::with_capacity(r.vias.len());
+    for (name, span) in &r.vias {
+        let Some(i) = vias.iter().position(|v| &v.name == name) else {
+            ctx.emit(
+                LB0065,
+                format!("{owner}: VIA {name} is not a via of the technology LEF"),
+                Some(span.loc(t.file)),
+            );
+            return None;
+        };
+        list.push(u32::try_from(i).ok()?);
+    }
+    Some(ViaRule {
+        name: r.name.clone(),
+        generate: r.generate,
+        default: r.default,
+        layers,
+        vias: list,
+    })
+}
+
+/// The rectangles that cover a rectilinear polygon exactly: one per horizontal slab between
+/// two neighbouring vertex y values and per run inside the outline (even-odd rule), with runs
+/// of equal x merged across slabs. `None` for an edge that is neither horizontal nor
+/// vertical, fewer than three or more than [`MAX_POLYGON_POINTS`] points. A polygon without
+/// area (all points on one line) gives its bounding box, as a `RECT` without area stays a
+/// rectangle without area.
+pub(crate) fn rects_of_polygon(pts: &[Point]) -> Option<Vec<Rect>> {
+    let n = pts.len();
+    if !(3..=MAX_POLYGON_POINTS).contains(&n) {
+        return None;
+    }
+    // Vertical edges as (x, y low, y high); every edge must be axis-parallel.
+    let mut verticals = Vec::new();
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        if a.x == b.x {
+            if a.y != b.y {
+                verticals.push((a.x, a.y.min(b.y), a.y.max(b.y)));
+            }
+        } else if a.y != b.y {
+            return None;
+        }
+    }
+    let mut ys: Vec<Dbu> = pts.iter().map(|p| p.y).collect();
+    ys.sort_unstable();
+    ys.dedup();
+    // Open rectangles by x run: (x0, x1) -> y start.
+    let mut open: Vec<(Dbu, Dbu, Dbu)> = Vec::new();
+    let mut out = Vec::new();
+    for w in ys.windows(2) {
+        let (y0, y1) = (w[0], w[1]);
+        let mut xs: Vec<Dbu> = verticals
+            .iter()
+            .filter(|&&(_, lo, hi)| lo <= y0 && hi >= y1)
+            .map(|&(x, _, _)| x)
+            .collect();
+        xs.sort_unstable();
+        let runs: Vec<(Dbu, Dbu)> = xs
+            .chunks(2)
+            .filter_map(|c| match c {
+                [a, b] if a < b => Some((*a, *b)),
+                _ => None,
+            })
+            .collect();
+        let mut next = Vec::with_capacity(runs.len());
+        for &(x0, x1, ys0) in &open {
+            if runs.contains(&(x0, x1)) {
+                next.push((x0, x1, ys0));
+            } else {
+                out.push(Rect {
+                    lo: Point { x: x0, y: ys0 },
+                    hi: Point { x: x1, y: y0 },
+                });
+            }
+        }
+        for &(x0, x1) in &runs {
+            if !open.iter().any(|&(a, b, _)| (a, b) == (x0, x1)) {
+                next.push((x0, x1, y0));
+            }
+        }
+        open = next;
+    }
+    let top = *ys.last()?;
+    for (x0, x1, y0) in open {
+        out.push(Rect {
+            lo: Point { x: x0, y: y0 },
+            hi: Point { x: x1, y: top },
+        });
+    }
+    if out.is_empty() {
+        let lo = Point {
+            x: pts.iter().map(|p| p.x).min()?,
+            y: pts.iter().map(|p| p.y).min()?,
+        };
+        let hi = Point {
+            x: pts.iter().map(|p| p.x).max()?,
+            y: pts.iter().map(|p| p.y).max()?,
+        };
+        return Some(vec![Rect { lo, hi }]);
+    }
+    out.sort_unstable_by_key(|r| (r.lo.y, r.lo.x, r.hi.y, r.hi.x));
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: Dbu, y: Dbu) -> Point {
+        Point { x, y }
+    }
+
+    fn r(x0: Dbu, y0: Dbu, x1: Dbu, y1: Dbu) -> Rect {
+        Rect {
+            lo: p(x0, y0),
+            hi: p(x1, y1),
+        }
+    }
+
+    const TECH: &str = "\
+VERSION 5.8 ;
+UNITS DATABASE MICRONS 1000 ; END UNITS
+LAYER m1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.2 ;
+  SPACING 0.2 ; AREA 0.05 ; END m1
+LAYER v1 TYPE CUT ; RESISTANCE 6 ; SPACING 0.2 LAYER m1 ; END v1
+LAYER m2 TYPE ROUTING ; DIRECTION VERTICAL ; PITCH 1 ; WIDTH 0.2 ; END m2
+VIARULE g GENERATE
+  LAYER m1 ; ENCLOSURE 0.01 0.02 ;
+  LAYER m2 ; ENCLOSURE 0.03 0.04 ;
+  LAYER v1 ; RECT -0.05 -0.05 0.05 0.05 ; SPACING 0.2 BY 0.2 ;
+END g
+VIA fixed
+  LAYER v1 ; RECT -0.05 -0.05 0.05 0.05 ; RECT 0.15 -0.05 0.25 0.05 ;
+  LAYER m1 ; POLYGON -0.1 -0.1 0.3 -0.1 0.3 0.1 -0.1 0.1 ;
+  LAYER m2 ; RECT -0.1 -0.1 0.3 0.1 ;
+END fixed
+VIA made
+  VIARULE g ;
+  CUTSIZE 0.1 0.1 ;
+  LAYERS m1 v1 m2 ;
+  CUTSPACING 0.1 0.1 ;
+  ENCLOSURE 0.01 0.02 0.03 0.04 ;
+  ROWCOL 1 2 ;
+END made
+VIARULE list
+  LAYER m1 ; DIRECTION HORIZONTAL ;
+  LAYER m2 ; DIRECTION VERTICAL ;
+  VIA fixed ;
+END list
+END LIBRARY
+";
+
+    fn run(src: &str) -> (RouteRules, Vec<sc_api::diag::Diagnostic>) {
+        let (lef, _) = sc_io::lef::read(src.as_bytes(), "t.tlef").unwrap();
+        let mut ctx = Ctx::new();
+        let (dbu, _, layers, _) = crate::physical::tech(&lef, "t.tlef", &mut ctx).unwrap();
+        let r = route(&lef, "t.tlef", dbu, &layers, &mut ctx);
+        (r, ctx.finish())
+    }
+
+    fn has(d: &[sc_api::diag::Diagnostic], code: &str, msg: &str) -> bool {
+        d.iter()
+            .any(|d| d.code().as_str() == code && d.message.contains(msg))
+    }
+
+    #[test]
+    fn vias_rules_and_resistance_are_built() {
+        let (rr, d) = run(TECH);
+        assert!(
+            d.iter()
+                .all(|d| d.severity() != sc_api::diag::Severity::Error),
+            "{d:?}"
+        );
+        let (m1, v1, m2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
+        let fixed = &rr.vias[0];
+        assert_eq!((fixed.bottom, fixed.cut, fixed.top), (m1, v1, m2));
+        // Two cuts of 6 ohm in parallel.
+        assert_eq!(fixed.r_kohm, Some(0.003));
+        assert!(fixed.shapes.contains(&Shape {
+            layer: m1,
+            rect: r(-100, -100, 300, 100)
+        }));
+        let made = &rr.vias[1];
+        let p = made.generated.as_ref().unwrap();
+        assert_eq!((p.rows, p.cols), (1, 2));
+        assert_eq!(p.origin, Point::default());
+        // The cut array is 300 x 100; the bottom metal encloses it by 10 and 20.
+        assert_eq!(
+            made.shapes[0],
+            Shape {
+                layer: m1,
+                rect: r(-160, -70, 160, 70)
+            }
+        );
+        assert_eq!(made.shapes.len(), 4);
+        assert_eq!(made.r_kohm, Some(0.003));
+        assert!(has(&d, "LB0020", "ORIGIN"));
+        assert_eq!(rr.via_rules[1].vias, vec![0]);
+        assert_eq!(
+            rr.via_rules[1].layers[1].direction,
+            Some(Direction::Vertical)
+        );
+        assert_eq!(rr.layers[0].spacing[0].min, 200);
+        assert_eq!(rr.layers[0].area_um2, Some(0.05));
+    }
+
+    #[test]
+    fn bad_routing_data_gives_its_code() {
+        let cases = [
+            (
+                "LAYERS m1 v1 m2",
+                "LAYERS m1 v9 m2",
+                "LB0063",
+                "via made: unknown layer `v9`",
+            ),
+            (
+                "SPACING 0.2 LAYER m1",
+                "SPACING 0.2 LAYER m7",
+                "LB0063",
+                "layer v1: unknown layer `m7`",
+            ),
+            (
+                "LAYERS m1 v1 m2",
+                "LAYERS m1 m2 v1",
+                "LB0064",
+                "via made: LAYERS m1 m2 v1",
+            ),
+            (
+                "  LAYER m2 ; RECT -0.1 -0.1 0.3 0.1 ;\n",
+                "",
+                "LB0064",
+                "via fixed: layers v1, m1",
+            ),
+            (
+                "VIARULE g ;",
+                "VIARULE h ;",
+                "LB0065",
+                "VIARULE h is not a VIARULE GENERATE",
+            ),
+            (
+                "VIA fixed ;",
+                "VIA nothing ;",
+                "LB0065",
+                "VIA nothing is not a via",
+            ),
+            (
+                "POLYGON -0.1 -0.1 0.3 -0.1 0.3 0.1 -0.1 0.1",
+                "POLYGON -0.1 -0.1 0.3 -0.1 0.3 0.1 -0.1 0.2",
+                "LB0066",
+                "via fixed: a POLYGON on layer m1",
+            ),
+            (
+                "ROWCOL 1 2 ;",
+                "ROWCOL 1 2 ;\n  PATTERN 1_8 ;",
+                "LB0068",
+                "a cut PATTERN",
+            ),
+            (
+                "CUTSPACING 0.1 0.1",
+                "CUTSPACING 0.101 0.1",
+                "LB0068",
+                "odd cut array size",
+            ),
+            (
+                "ROWCOL 1 2 ;",
+                "ROWCOL 1 2 ;\n  RESISTANCE 9 ;",
+                "LB0067",
+                "RESISTANCE of a generated via",
+            ),
+            (
+                "CUTSPACING 0.1 0.1",
+                "CUTSPACING 0.1005 0.1",
+                "LB0002",
+                "via made parameter",
+            ),
+            (
+                "END fixed\n",
+                "END fixed\nVIA fixed\n  LAYER m1 ; RECT 0 0 1 1 ;\nEND fixed\n",
+                "LB0070",
+                "via fixed is defined twice",
+            ),
+            (
+                "ROWCOL 1 2 ;",
+                "ROWCOL 1000 1000 ;",
+                "LB0071",
+                "via made: its 1000000 cuts",
+            ),
+        ];
+        for (from, to, code, msg) in cases {
+            assert!(TECH.contains(from), "{from}");
+            let (_, d) = run(&TECH.replacen(from, to, 1));
+            assert!(has(&d, code, msg), "{to}: {d:?}");
+        }
+    }
+
+    #[test]
+    fn rectangle_polygon_is_one_rectangle() {
+        let pts = [p(0, 0), p(4, 0), p(4, 2), p(0, 2)];
+        assert_eq!(rects_of_polygon(&pts), Some(vec![r(0, 0, 4, 2)]));
+    }
+
+    #[test]
+    fn l_shape_is_two_rectangles() {
+        // An L: a 4 x 1 foot and a 1 x 3 post.
+        let pts = [p(0, 0), p(4, 0), p(4, 1), p(1, 1), p(1, 3), p(0, 3)];
+        assert_eq!(
+            rects_of_polygon(&pts),
+            Some(vec![r(0, 0, 4, 1), r(0, 1, 1, 3)])
+        );
+    }
+
+    #[test]
+    fn u_shape_keeps_its_hole() {
+        let pts = [
+            p(0, 0),
+            p(3, 0),
+            p(3, 2),
+            p(2, 2),
+            p(2, 1),
+            p(1, 1),
+            p(1, 2),
+            p(0, 2),
+        ];
+        assert_eq!(
+            rects_of_polygon(&pts),
+            Some(vec![r(0, 0, 3, 1), r(0, 1, 1, 2), r(2, 1, 3, 2)])
+        );
+    }
+
+    #[test]
+    fn diagonal_or_tiny_polygons_are_refused() {
+        assert_eq!(rects_of_polygon(&[p(0, 0), p(2, 0), p(1, 1)]), None);
+        assert_eq!(
+            rects_of_polygon(&[p(0, 0), p(2, 0), p(2, 2), p(1, 3)]),
+            None
+        );
+    }
+}

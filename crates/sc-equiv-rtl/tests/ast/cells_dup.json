@@ -1,0 +1,215 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "cells_dup",
+"kind": "Instance",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "cells_dup",
+"kind": "InstanceBody",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 31,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 31,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "b",
+"kind": "Port",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 46,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 b"
+},
+{
+"name": "b",
+"kind": "Net",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 46,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 62,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "12 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 62,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "u",
+"kind": "UninstantiatedDef",
+"source_file": "cells_dup.sv",
+"source_line": 3,
+"source_column": 26,
+"addr": 13,
+"definitionName": "sky130_fd_sc_hd__inv_1",
+"parameters": [
+],
+"ports": [
+{
+"name": "A",
+"expr": {
+"source_file_start": "cells_dup.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 32,
+"source_column_end": 33,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+}
+},
+{
+"name": "A",
+"expr": {
+"source_file_start": "cells_dup.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 39,
+"source_column_end": 40,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 b"
+}
+},
+{
+"name": "Y",
+"expr": {
+"source_file_start": "cells_dup.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 46,
+"source_column_end": 47,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 y"
+}
+}
+]
+}
+],
+"definition": "14 cells_dup"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "cells_dup",
+"kind": "Definition",
+"source_file": "cells_dup.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 14,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

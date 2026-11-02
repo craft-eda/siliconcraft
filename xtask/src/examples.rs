@@ -14,8 +14,11 @@
 //!   block. The path must be relative, start with `out/`, have only plain components and pass
 //!   no symbolic link.
 //!
-//! Pages run in sidebar order (`sidebar.order`, then file name) in the same folder `out/`
-//! (ignored by git, removed first). A page that uses files of another says so in its front
+//! Pages run in sidebar order (`sidebar.order`, then file name) in the same folder `out/`. That
+//! folder belongs to one run: it is the `out/` of a private working directory
+//! (`target/xtask-work/<name>-<pid>/`, see [`Work`]) that holds a link to `target/debug/sc`, so
+//! two runs in one checkout, or a clean of the checkout's own `out/`, cannot remove the files
+//! of this run. Absolute paths in the output show as `<root>`. A page that uses files of another says so in its front
 //! matter with `requires: <page>`; that page must come earlier, and `--only <page>` runs the
 //! required pages first.
 //!
@@ -361,9 +364,87 @@ fn write_target(root: &Path, title: &str) -> Result<PathBuf> {
     Ok(cur)
 }
 
-/// Runs `script` from `root`; returns the merged output and the exit status (`None` when it
-/// was killed by a signal or by the timeout).
-pub(crate) fn run_script(root: &Path, script: &str) -> Result<(String, Option<i32>)> {
+/// How a script ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Exit {
+    Code(i32),
+    Signal(i32),
+    TimedOut,
+}
+
+impl Exit {
+    pub(crate) fn code(self) -> Option<i32> {
+        match self {
+            Exit::Code(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Exit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Exit::Code(c) => write!(f, "{c}"),
+            Exit::Signal(n) => write!(f, "none (killed by signal {n})"),
+            Exit::TimedOut => write!(f, "none (timed out after {} s)", TIMEOUT.as_secs()),
+        }
+    }
+}
+
+/// The output of a failed script, or a note that there is none.
+pub(crate) fn shown(output: &str) -> &str {
+    if output.trim().is_empty() {
+        "(no output)"
+    } else {
+        output
+    }
+}
+
+/// A private working directory of one run: `<root>/target/xtask-work/<name>-<pid>/`. It holds
+/// `out/` (made by the run), `target/debug/sc` (a link to the built binary) and links to the other entries of the checkout. [`Work::finish`]
+/// removes it after a good run; after a failed one it stays and its path is in the error.
+pub(crate) struct Work {
+    dir: PathBuf,
+}
+
+impl Work {
+    pub(crate) fn new(root: &Path, name: &str) -> Result<Work> {
+        let dir = root
+            .join("target")
+            .join("xtask-work")
+            .join(format!("{name}-{}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        let bin = dir.join("target").join("debug");
+        std::fs::create_dir_all(&bin)?;
+        let built = root.join("target").join("debug").join("sc");
+        if built.exists() {
+            std::os::unix::fs::symlink(built.canonicalize()?, bin.join("sc"))
+                .context("cannot link the built sc")?;
+        }
+        // The repository files the examples read (`crates/...`, `data/...`) are linked.
+        for e in std::fs::read_dir(root)? {
+            let name = e?.file_name();
+            if !["target", "out", ".git"].iter().any(|n| name == *n) {
+                std::os::unix::fs::symlink(root.join(&name), dir.join(&name))?;
+            }
+        }
+        Ok(Work { dir })
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        std::fs::remove_dir_all(&self.dir)?;
+        Ok(())
+    }
+}
+
+/// Runs `script` from `root`; returns the merged output and how it ended.
+pub(crate) fn run_script(root: &Path, script: &str) -> Result<(String, Exit)> {
     let mut sink = tempfile::tempfile()?;
     let mut child = Command::new("sh")
         .arg("-c")
@@ -380,12 +461,16 @@ pub(crate) fn run_script(root: &Path, script: &str) -> Result<(String, Option<i3
     let mut left = TIMEOUT.as_millis() / tick.as_millis();
     let status = loop {
         if let Some(s) = child.try_wait()? {
-            break s.code();
+            break match (s.code(), std::os::unix::process::ExitStatusExt::signal(&s)) {
+                (Some(c), _) => Exit::Code(c),
+                (None, Some(n)) => Exit::Signal(n),
+                (None, None) => Exit::Signal(0),
+            };
         }
         if left == 0 {
             child.kill()?;
             child.wait()?;
-            break None;
+            break Exit::TimedOut;
         }
         left -= 1;
         std::thread::sleep(tick);
@@ -433,10 +518,10 @@ fn page(root: &Path, path: &Path, bless: bool) -> Result<(usize, Vec<String>)> {
                 );
             }
             let actual = normalise(&raw, &rootstr);
-            if code != Some(want) {
-                let got = code.map_or("none (killed or timed out)".to_owned(), |c| c.to_string());
+            if code.code() != Some(want) {
                 failures.push(format!(
-                    "{name}:{at}: exit status is {got}, expected {want}; output:\n{actual}"
+                    "{name}:{at}: exit status is {code}, expected {want}; output:\n{}",
+                    shown(&actual)
                 ));
             }
             let next = bl.get(k + 1).filter(|n| {
@@ -512,26 +597,29 @@ pub fn run(root: &Path, bless: bool, only: Option<&str>) -> Result<()> {
     }
     cmd::run("cargo", &["build", "-p", "sc-cli", "--locked"])?;
     link_binary(root)?;
-    let out = root.join("out");
-    if out.exists() {
-        std::fs::remove_dir_all(&out)?;
-    }
+    let work = Work::new(root, "examples")?;
     let mut failures = Vec::new();
     let mut ran = 0;
     for p in select(pages(root)?, only)? {
         // A required page is only checked, never rewritten, when another page is selected.
-        let (n, f) = page(root, &p.path, bless && only.is_none_or(|o| o == p.stem))?;
+        let (n, f) = page(
+            work.dir(),
+            &p.path,
+            bless && only.is_none_or(|o| o == p.stem),
+        )?;
         ran += n;
         failures.extend(f);
     }
     if !failures.is_empty() {
         bail!(
-            "{} example(s) differ from their page. Run `cargo xtask examples --bless` to update \
-             the pages if the change is intended.\n\n{}",
+            "{} example(s) differ from their page (files of the run: {}). Run `cargo xtask \
+             examples --bless` to update the pages if the change is intended.\n\n{}",
             failures.len(),
+            work.dir().display(),
             failures.join("\n")
         );
     }
+    work.finish()?;
     eprintln!("examples: {ran} commands ran, outputs match");
     Ok(())
 }
@@ -639,7 +727,7 @@ mod tests {
         guard("HD=$SC_SKY130_HD\ntarget/debug/sc lib build \\\n  --out out/hd.sclib 2>out/log")
             .unwrap();
         guard("mkdir -p out\n\nls out out/run1").unwrap();
-        guard("target/debug/sc flow run out/f.toml > out/x 2>&1").unwrap();
+        guard("target/debug/sc run out/f.toml > out/x 2>&1").unwrap();
     }
 
     #[test]
@@ -814,5 +902,58 @@ mod tests {
             pages(dir.path()).is_err(),
             "b requires a, which now comes later"
         );
+    }
+
+    #[test]
+    fn script_end_is_reported_with_its_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |s: &str| run_script(dir.path(), s).unwrap();
+        assert_eq!(run("exit 3").1, Exit::Code(3));
+        assert_eq!(run("kill -9 $$").1, Exit::Signal(9));
+        let (out, e) = run("echo hi; echo err >&2; exit 1");
+        assert_eq!((out.as_str(), e), ("hi\nerr\n", Exit::Code(1)));
+        assert_eq!(Exit::Signal(9).to_string(), "none (killed by signal 9)");
+        assert!(
+            Exit::TimedOut
+                .to_string()
+                .starts_with("none (timed out after")
+        );
+        assert_eq!(shown(" \n"), "(no output)");
+        assert_eq!(shown("x\n"), "x\n");
+    }
+
+    /// The flaky runs: the files of a run must survive a clean of the checkout's `out/` and
+    /// the start of another run.
+    #[test]
+    fn a_run_keeps_its_out_when_another_run_cleans() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("target/debug");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("sc"), "").unwrap();
+        let a = Work::new(root.path(), "a").unwrap();
+        let first = format!(
+            "{SETUP}{}",
+            fence("toml write title=\"out/hd.sclib\"", "lib")
+        );
+        let (_d, p) = fixture(&first);
+        let (_, f) = page(a.dir(), &p, false).unwrap();
+        assert!(f.is_empty(), "{f:?}");
+        // Another run starts and the checkout's own `out/` is cleaned.
+        std::fs::create_dir_all(root.path().join("out")).unwrap();
+        let b = Work::new(root.path(), "b").unwrap();
+        std::fs::remove_dir_all(root.path().join("out")).unwrap();
+        b.finish().unwrap();
+        let second = format!(
+            "{SETUP}{}{}",
+            fence("sh run", "ls out"),
+            fence("text out", "hd.sclib")
+        );
+        let (_d2, p2) = fixture(&second);
+        let (_, f) = page(a.dir(), &p2, false).unwrap();
+        assert!(f.is_empty(), "the file of run a is gone: {f:?}");
+        assert!(a.dir().join("target/debug/sc").exists());
+        let dir = a.dir().to_path_buf();
+        a.finish().unwrap();
+        assert!(!dir.exists());
     }
 }

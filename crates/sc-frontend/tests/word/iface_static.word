@@ -1,0 +1,10 @@
+sc.word 1
+module "iface_static" {
+  %0 = input "clk" : i1 loc "iface_static.sv" 329..332
+  %1 = input "x" : i1 loc "iface_static.sv" 350..351
+  %2 = reg "a.w" %0, %1 : i1 loc "iface_static.sv" 198..276
+  %3 = reg "a.blk.t" %0, %1 : i1 loc "iface_static.sv" 198..276
+  %4 = reg "b.w" %0, %2 : i1 loc "iface_static.sv" 198..276
+  %5 = reg "b.blk.t" %0, %2 : i1 loc "iface_static.sv" 198..276
+  output "y" %4 loc "iface_static.sv" 370..371
+}

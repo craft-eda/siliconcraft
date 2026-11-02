@@ -2,7 +2,8 @@
 //
 // Rules (see `crates/sc-frontend/src/exchange/format.md` for the format):
 //  - modules are the distinct (definition, parameter values) pairs, in post-order of the
-//    instance tree from the tops, so callees come before callers;
+//    instance tree from the tops, so callees come before callers; a type parameter counts by its
+//    canonical type, never by the name of a typedef (two typedefs can share a name);
 //  - expressions and statements are numbered in post-order, one fresh node per use;
 //  - packed types collapse to `bits`;
 //  - a constant that slang can evaluate is sent as `const`;
@@ -15,16 +16,20 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <set>
+#include <type_traits>
+#include <tuple>
 #include <iostream>
 #include <map>
 #include <optional>
-#include <set>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "json.h"
 #include "slang/ast/ASTContext.h"
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/EvalContext.h"
 #include "slang/ast/Expression.h"
 #include "slang/ast/Statement.h"
@@ -50,7 +55,9 @@
 #include "slang/ast/symbols/VariableSymbols.h"
 #include "slang/ast/types/AllTypes.h"
 #include "slang/ast/types/NetType.h"
+#include "slang/ast/types/TypePrinter.h"
 #include "slang/diagnostics/DiagnosticEngine.h"
+#include "slang/driver/CompatSettings.h"
 #include "slang/diagnostics/Diagnostics.h"
 #include "slang/diagnostics/LookupDiags.h"
 #include "slang/diagnostics/PreprocessorDiags.h"
@@ -89,6 +96,71 @@ const KindRow* findKind(std::string_view en, std::string_view kind) {
     throw std::logic_error("kinds.tsv has no row for " + std::string(en) + " " + std::string(kind));
 }
 
+// String-only logic (IEEE 1800-2023 6.16): a variable whose whole type is `string`, and the
+// statements that only write it. No string reaches the Word IR, so such a variable, an
+// assignment to it and a `$sformat`-style call that formats into it are records that the
+// frontend drops with a note, while a read of the variable in an operand is an unsupported
+// node, which is an error. Dropping is sound only when the dropped code has no side effect
+// on anything else, so a call of a user subroutine, an assignment or an increment inside
+// the dropped code keeps the construct an error.
+namespace {
+struct ImpureFinder : ASTVisitor<ImpureFinder, VisitFlags::Expressions> {
+    bool impure = false;
+    // Only these system functions and string methods leave their arguments alone. Any other
+    // system call is impure: `$random(seed)` and `$dist_*(seed, ...)` write their seed, and a
+    // name that is not listed is not known to be free of effects.
+    static bool pureSystem(std::string_view name) {
+        static const std::set<std::string_view> pure = {
+            "$sformatf", "$psprintf", "$bits", "$clog2", "$signed", "$unsigned", "$countones",
+            "$onehot", "$onehot0", "$isunknown", "$typename", "$size", "$left", "$right", "$low",
+            "$high", "$increment", "$dimensions", "$unpacked_dimensions",
+            // String methods that return a value and do not change the string.
+            "len", "getc", "toupper", "tolower", "compare", "icompare", "substr", "atoi",
+            "atohex", "atooct", "atobin", "atoreal"};
+        return pure.count(name) > 0;
+    }
+    void handle(const CallExpression& c) {
+        if (c.isSystemCall() && pureSystem(c.getSubroutineName())) visitDefault(c);
+        else impure = true;
+    }
+    void handle(const AssignmentExpression&) { impure = true; }
+    void handle(const UnaryExpression& u) {
+        switch (u.op) {
+        case UnaryOperator::Preincrement:
+        case UnaryOperator::Predecrement:
+        case UnaryOperator::Postincrement:
+        case UnaryOperator::Postdecrement: impure = true; break;
+        default: visitDefault(u); break;
+        }
+    }
+};
+} // namespace
+
+static bool sideEffectFree(const Expression& e) {
+    ImpureFinder f;
+    e.visit(f);
+    return !f.impure;
+}
+
+static bool isStringVar(const Symbol& s) {
+    if (s.kind != SymbolKind::Variable) return false;
+    auto& v = s.as<VariableSymbol>();
+    if (v.getFirstPortBackref()) return false;
+    if (!v.getType().getCanonicalType().isString()) return false;
+    auto* init = v.getInitializer();
+    return !init || sideEffectFree(*init);
+}
+
+// The string variable that `e` names, else null.
+static const Symbol* stringVarOf(const Expression& e) {
+    // The output argument of a system task is bound as an assignment with no right side.
+    if (e.kind == ExpressionKind::Assignment && e.as<AssignmentExpression>().isLValueArg())
+        return stringVarOf(e.as<AssignmentExpression>().left());
+    if (e.kind != ExpressionKind::NamedValue) return nullptr;
+    auto& s = e.as<NamedValueExpression>().symbol;
+    return isStringVar(s) ? &s : nullptr;
+}
+
 // ---------------------------------------------------------------------------------------
 // The kinds that the worker lists. Every value of each slang enum, every built-in system
 // subroutine name and the worker's own attributes.
@@ -122,6 +194,12 @@ const char* const kAttributes[] = {
     "inside:tolerance",
     "port:multi",
     "port:no symbol",
+    "stream:narrow",
+    "stream:select",
+    "stream:unpacked",
+    "stream:with",
+    "string:assignment",
+    "string:formatting",
     "pattern:if",
     "net:interconnect",
     "net:nettype",
@@ -155,6 +233,7 @@ const char* const kAttributes[] = {
     "type:sequence",
     "type:shortreal",
     "type:string",
+    "type:string variable",
     "type:tagged union",
     "type:typeref",
     "type:unbounded",
@@ -241,6 +320,15 @@ struct Mod {
     std::vector<const SubroutineSymbol*> subQueue;
     size_t subDone = 0;
     std::unordered_map<const Expression*, bool> constMemo;
+    // The interface ports that are an error, so a name through one is a placeholder and not a
+    // second record.
+    std::unordered_set<const Symbol*> badIfacePorts;
+    // The interface instances inside an interface, which are an error, with the arrays they
+    // are elements of.
+    std::unordered_set<const Symbol*> badNested;
+    // The full name of each interface instance of the module, for the variables whose name is
+    // found by their place (static variables of a procedure).
+    std::unordered_map<const InstanceBodySymbol*, std::string> ifaceBodyName;
 };
 
 // One instance shape: the representative body and its place in the table.
@@ -364,9 +452,9 @@ void putRanges(JsonWriter& w, const std::vector<RangeItem>& items) {
 class Emitter {
 public:
     Emitter(Compilation& c, SourceManager& sm, const FileTable& files, std::string_view version,
-            uint32_t errorLimit, const std::vector<WorkerDiag>& extra,
+            uint32_t errorLimit, bool compatVcs, const std::vector<WorkerDiag>& extra,
             const std::vector<SourceLocation>& suppressed) :
-        comp_(c), sm_(sm), files_(files), version_(version), errorLimit_(errorLimit),
+        comp_(c), sm_(sm), files_(files), version_(version), errorLimit_(errorLimit), compatVcs_(compatVcs),
         extra_(extra), suppressed_(suppressed) {}
 
     std::string run();
@@ -384,7 +472,8 @@ private:
 
     // ---- types
     std::optional<uint32_t> typeOf(const Type& t);
-    uint32_t bitsType(uint32_t width, bool isSigned, bool fourState);
+    uint32_t bitsType(uint32_t width, bool isSigned, bool fourState,
+                      const std::vector<std::pair<int32_t, int32_t>>& packed = {});
     uint32_t placeholderType() { return bitsType(1, false, false); }
     uint32_t tyOrPlaceholder(const Type& t) { return typeOf(t).value_or(placeholderType()); }
     // The bits of a constant over the storage of its type, as three masks.
@@ -420,6 +509,16 @@ private:
     uint32_t emitNamed(const ValueExpressionBase& v, const Expression& e);
     std::optional<uint32_t> constTable(const ConstantValue& cv, const Type& t, const Sp& sp);
     uint32_t emitConversion(const ConversionExpression& c, const Expression& e);
+    // ---- streaming concatenation (IEEE 1800-2023 11.4.14)
+    std::optional<uint32_t> streamBad(const StreamingConcatenationExpression& s, const Sp& sp);
+    static bool streamFour(const StreamingConcatenationExpression& s);
+    uint32_t streamValue(const StreamingConcatenationExpression& s);
+    uint32_t streamTarget(const StreamingConcatenationExpression& s);
+    uint32_t emitStreamConv(const ConversionExpression& c, const Expression& e);
+    uint32_t exprLhs(const Expression& e);
+    uint32_t lvalueArg(const AssignmentExpression& a);
+    std::optional<uint32_t> partRun(const Expression& op, uint32_t lo, uint32_t width);
+    uint32_t assignRhs(const Expression& left, const Expression& right);
     std::string simpleExpr(const char* tag, const std::function<void(JsonWriter&)>& fields,
                            uint32_t ty, const Sp& sp);
 
@@ -450,14 +549,38 @@ private:
     std::string emitModule(uint32_t index);
     void emitMember(const Symbol& s, const std::string& prefix);
     void emitProc(const ProceduralBlockSymbol& p);
-    void emitInstance(const InstanceSymbol& inst);
-    void expandArray(const InstanceArraySymbol& a, const std::string& name,
+    void emitInstance(const InstanceSymbol& inst, const std::string& prefix);
+    void expandArray(const InstanceArraySymbol& a, const std::string& name, const std::string& esc,
                      const std::string& prefix,
                      const std::function<void(const Symbol&, const std::string&)>& f);
+    // The name of an element of an instance array, `u[1]`, and the same with the identifier
+    // escaped as in the name of a variable.
     std::unordered_map<const Symbol*, std::string> instName_;
-    void emitLibraryCell(const UninstantiatedDefSymbol& u);
-    std::vector<const PortSymbol*> portSymbols(const InstanceBodySymbol& body, const Sp& sp,
-                                               bool record);
+    std::unordered_map<const Symbol*, std::string> instEsc_;
+    void emitLibraryCell(const UninstantiatedDefSymbol& u, const std::string& prefix);
+    // A port of the module as the body lists it: an ordinary port, or an interface port that
+    // is flattened into the signals of its modport.
+    struct PortEntry {
+        const PortSymbol* port = nullptr;
+        const InterfacePortSymbol* iface = nullptr;
+    };
+    std::vector<PortEntry> portEntries(const InstanceBodySymbol& body, const Sp& sp, bool record);
+    // One signal of an interface port: its name, its direction at the port and the variable
+    // or net of the interface instance that it stands for.
+    struct IfaceMember {
+        std::string name;
+        ArgumentDirection dir;
+        const Symbol* sym;
+    };
+    // The signals of every interface port of a body, in port order. With `inst` the
+    // connections are the ones of that instance, else the ones of the body itself.
+    std::vector<std::pair<const InterfacePortSymbol*, std::vector<IfaceMember>>> ifacePorts(
+        const InstanceBodySymbol& body, const InstanceSymbol* inst, bool record);
+    void ifaceLeaves(const Symbol& conn, std::span<const ConstantRange> dims, const std::string& name,
+                     std::vector<std::pair<std::string, const InstanceSymbol*>>& out, bool& ok);
+    std::string connKey(const Symbol* conn);
+    uint32_t refNode(uint32_t var, const Sp& sp);
+    void emitInterfaceInstance(const InstanceSymbol& inst);
     struct D {
         int64_t file = -1;
         uint32_t start = 0, end = 0;
@@ -466,7 +589,26 @@ private:
     };
     std::vector<D> diags_;
     void collectDiags();
+    // True when slang has reported an error, any error: a mismatch that the worker meets is
+    // then slang's to report, and the worker adds nothing.
+    bool anyError() const;
+    std::set<std::string> nestedReported_;
     void addError(const char* name, std::string msg, const Sp& sp);
+    void addWarning(const char* name, std::string msg, const Sp& sp);
+    // The warning `UnknownCondition` for a condition of an `if` that is x or z (IEEE 1800-2023
+    // 12.4, 27.5), once for each place and text.
+    void warnUnknownConditions(const std::vector<const Expression*>& conds, const char* what,
+                               bool generate);
+    void warnGenerateConditions(const Scope& scope);
+    // The warning `UnknownToTwoState` (IEEE 1800-2023 6.11.2).
+    void warnTwoStateValue(const Type& target, const Expression& init, const Scope& scope,
+                           const std::string& subject);
+    void warnTwoStateScope(const Scope& scope);
+    void warnTwoStateConversions(const Expression& e);
+    std::set<std::tuple<uint32_t, uint32_t, uint32_t>> twoStateSeen_;
+    void warnTwoStateAssign(const AssignmentExpression& a);
+    std::optional<SVInt> evalIn(const Scope& scope, const Expression& e);
+    bool twoStateUnitsDone_ = false;
     std::string diagsJson();
 
     Compilation& comp_;
@@ -474,10 +616,12 @@ private:
     const FileTable& files_;
     std::string version_;
     uint32_t errorLimit_;
+    bool compatVcs_;
     const std::vector<WorkerDiag>& extra_;
     const std::vector<SourceLocation>& suppressed_;
     // The last diagnostic, when slang stopped before it visited the whole design.
     std::optional<D> cut_;
+    std::set<std::tuple<uint32_t, uint32_t, uint32_t, std::string>> warned_;
 
     std::vector<std::string> constructs_;
     std::vector<std::string> types_;
@@ -487,6 +631,8 @@ private:
     std::vector<uint32_t> tops_;
     Mod m_;
     int poison_ = -1;
+    // Set by `exprLhs` for the streaming concatenation that is the target of an assignment.
+    bool lhsStream_ = false;
     // The expression that is the whole of a statement; its value is not used.
     const Expression* stmtRoot_ = nullptr;
     std::optional<ASTContext> ctx_;
@@ -565,7 +711,11 @@ uint32_t Emitter::useKind(std::string_view en, std::string_view kind, const Sp& 
 // ---------------------------------------------------------------------------------------
 // Types
 
-uint32_t Emitter::bitsType(uint32_t width, bool isSigned, bool fourState) {
+// The packed dimensions are the declared bounds, outermost first, so that a bit of a variable
+// can be named by its declared index (`q[5]` for `logic [11:4] q`). A type with no declared
+// range sends none.
+uint32_t Emitter::bitsType(uint32_t width, bool isSigned, bool fourState,
+                           const std::vector<std::pair<int32_t, int32_t>>& packed) {
     JsonWriter w;
     w.beginObject();
     w.key("k");
@@ -576,6 +726,15 @@ uint32_t Emitter::bitsType(uint32_t width, bool isSigned, bool fourState) {
     w.boolean(isSigned);
     w.key("four_state");
     w.boolean(fourState);
+    w.key("packed");
+    w.beginArray();
+    for (auto& [l, r] : packed) {
+        w.beginArray();
+        w.i64(l);
+        w.i64(r);
+        w.endArray();
+    }
+    w.endArray();
     w.endObject();
     std::string j = w.take();
     auto [it, fresh] = typeIdx_.emplace(j, static_cast<uint32_t>(types_.size()));
@@ -727,7 +886,13 @@ std::optional<uint32_t> Emitter::typeOf(const Type& t) {
     if (c.isIntegral()) {
         uint64_t w = c.getBitWidth();
         if (w == 0 || w > UINT32_MAX) return std::nullopt;
-        return bitsType(static_cast<uint32_t>(w), c.isSigned(), c.isFourState());
+        std::vector<std::pair<int32_t, int32_t>> packed;
+        for (const Type* cur = &c; cur->kind == SymbolKind::PackedArrayType;) {
+            auto& pa = cur->as<PackedArrayType>();
+            packed.emplace_back(pa.range.left, pa.range.right);
+            cur = &pa.elementType.getCanonicalType();
+        }
+        return bitsType(static_cast<uint32_t>(w), c.isSigned(), c.isFourState(), packed);
     }
     if (c.kind == SymbolKind::FixedSizeUnpackedArrayType) {
         auto& a = c.as<FixedSizeUnpackedArrayType>();
@@ -888,6 +1053,7 @@ std::string Emitter::simpleExpr(const char* tag, const std::function<void(JsonWr
 }
 
 uint32_t Emitter::exprRoot(const Expression& e, bool asStatement) {
+    warnTwoStateConversions(e);
     poison_ = -1;
     stmtRoot_ = asStatement ? &e : nullptr;
     uint32_t r = expr(e);
@@ -920,11 +1086,19 @@ bool Emitter::constTree(const Expression& e) {
     switch (e.kind) {
     case ExpressionKind::IntegerLiteral:
     case ExpressionKind::UnbasedUnsizedIntegerLiteral: r = true; break;
+    // A string literal itself has a packed type, the bit value of its characters (IEEE 1800-2023
+    // 5.9). A conversion to `string` around it has the type string, which is not integral, so
+    // only a literal used as a packed value is a constant.
+    case ExpressionKind::StringLiteral: r = e.type->isIntegral(); break;
     case ExpressionKind::NamedValue: {
         auto k = e.as<NamedValueExpression>().symbol.kind;
         r = k == SymbolKind::Parameter || k == SymbolKind::EnumValue;
         break;
     }
+    case ExpressionKind::HierarchicalValue:
+        // A parameter of an interface, read through a port or an instance of it.
+        r = e.as<HierarchicalValueExpression>().symbol.kind == SymbolKind::Parameter;
+        break;
     case ExpressionKind::UnaryOp: {
         auto& u = e.as<UnaryExpression>();
         r = unaryName(u.op) && constTree(u.operand());
@@ -1000,6 +1174,29 @@ std::optional<int64_t> Emitter::evalInt(const Expression& e) {
     return cv.integer().as<int64_t>();
 }
 
+// The path of a hierarchical reference as slang resolved it: `^.` for each step up, then the
+// names of the scopes and the target, with the index of an array element in brackets.
+static std::string hierPath(const HierarchicalReference& ref) {
+    std::string out;
+    for (size_t i = 0; i < ref.upwardCount; i++) out += "^.";
+    bool first = true;
+    for (auto& el : ref.path) {
+        if (auto* idx = std::get_if<int32_t>(&el.selector)) {
+            out += "[" + std::to_string(*idx) + "]";
+            continue;
+        }
+        if (auto* range = std::get_if<std::pair<int32_t, int32_t>>(&el.selector)) {
+            out += "[" + std::to_string(range->first) + ":" + std::to_string(range->second) + "]";
+            continue;
+        }
+        if (el.symbol->name.empty()) continue;
+        if (!first) out += ".";
+        first = false;
+        out += std::string(el.symbol->name);
+    }
+    return out;
+}
+
 uint32_t Emitter::exprInner(const Expression& e) {
     Sp sp = spanOf(e.sourceRange);
     // A constant that slang can evaluate.
@@ -1022,8 +1219,53 @@ uint32_t Emitter::exprInner(const Expression& e) {
     case ExpressionKind::UnboundedLiteral:
     case ExpressionKind::StringLiteral: return unsupExpr(e, "ExpressionKind", toString(e.kind), true);
     case ExpressionKind::NamedValue: return emitNamed(e.as<NamedValueExpression>(), e);
-    case ExpressionKind::HierarchicalValue:
-        return unsupExpr(e, "ExpressionKind", "HierarchicalValue", true);
+    case ExpressionKind::HierarchicalValue: {
+        // A member of an interface, read through a port or an instance of the interface, is a
+        // row of the construct table. Any other hierarchical name is a read into another
+        // instance, up or down, and an error of its own.
+        auto& hv = e.as<HierarchicalValueExpression>();
+        // A label of a generate block, an element of a loop generate and the name of the module
+        // itself give a path that stays in this module: the symbol is one of its own, and it
+        // reads like a local name (IEEE 1800-2023 23.6).
+        if (m_.varOf.count(&hv.symbol)) return emitNamed(hv, e);
+        // A signal of an interface, reached through a port or an instance of the interface
+        // that this module declares or is connected to, is a variable of this module
+        // (`ifacePorts`, `emitModule`). The modport port that a name through a modport finds
+        // stands for the signal behind it.
+        // A name through an interface port that is an error is a placeholder: the error of the
+        // port is the record.
+        bool bad = !hv.ref.path.empty() && m_.badIfacePorts.count(hv.ref.path[0].symbol);
+        for (auto& el : hv.ref.path) bad = bad || m_.badNested.count(el.symbol);
+        if (bad) {
+            auto ty = typeOf(*e.type);
+            if (!ty) return errorPlaceholder(e);
+            return pushConst(SVInt(static_cast<uint32_t>(e.type->getBitWidth()), 0, false), *ty, sp);
+        }
+        if (hv.symbol.kind == SymbolKind::ModportPort) {
+            if (auto* t = hv.symbol.as<ModportPortSymbol>().internalSymbol) {
+                auto v = m_.varOf.find(t);
+                if (v != m_.varOf.end()) {
+                    if (m_.unsupSym.count(t)) return pushUnsup(m_.unsupSym.at(t), tyOrPlaceholder(*e.type), sp);
+                    auto ty = typeOf(*e.type);
+                    if (!ty) return unsupExpr(e, "SymbolKind", toString(hv.symbol.kind));
+                    return refNode(v->second, sp);
+                }
+            }
+        }
+        // What is left is a name through an interface that is not a signal of this module, or a
+        // read into another instance. A path through a module instance, or up, is the second.
+        bool viaInterface = hv.ref.isViaIfacePort();
+        bool intoModule = hv.ref.upwardCount > 0;
+        for (auto& el : hv.ref.path) {
+            if (el.symbol->kind != SymbolKind::Instance) continue;
+            if (el.symbol->as<InstanceSymbol>().isInterface()) viaInterface = true;
+            else intoModule = true;
+        }
+        if (viaInterface && !intoModule) return unsupExpr(e, "ExpressionKind", "HierarchicalValue", true);
+        return bail(e, "HierarchicalReference",
+                    "hierarchical reference `" + hierPath(hv.ref) +
+                        "` in synthesised logic is not supported (it reaches into another instance); connect the signal through a port");
+    }
     case ExpressionKind::UnaryOp: return emitUnary(e.as<UnaryExpression>(), e);
     case ExpressionKind::BinaryOp: {
         auto& b = e.as<BinaryExpression>();
@@ -1158,7 +1400,14 @@ uint32_t Emitter::exprInner(const Expression& e) {
                      }, *ty, sp),
                      *ty});
     }
-    case ExpressionKind::Streaming: return unsupExpr(e, "ExpressionKind", "Streaming", true);
+    case ExpressionKind::Streaming: {
+        // The target of an assignment is read with `exprLhs`; any other streaming concatenation
+        // is the packed stream of its operands.
+        bool lhs = lhsStream_;
+        lhsStream_ = false;
+        auto& st = e.as<StreamingConcatenationExpression>();
+        return lhs ? streamTarget(st) : streamValue(st);
+    }
     case ExpressionKind::ElementSelect:
     case ExpressionKind::RangeSelect: return emitSelect(e);
     case ExpressionKind::MemberAccess: return emitMember(e.as<MemberAccessExpression>(), e);
@@ -1182,8 +1431,40 @@ uint32_t Emitter::exprInner(const Expression& e) {
                     return bail(e, "UnsupportedByWorker", "the count of a replicated pattern is not a constant");
                 times = static_cast<uint64_t>(*count);
             }
-            for (uint64_t t = 0; t < times; t++)
-                for (auto* el : base.elements()) items.push_back(expr(*el));
+            // The width of each element is the width of its member. An element that slang marks
+            // invalid (it has reported the error) stands in as a zero of that width, so that
+            // the items still add up to the width of the pattern and the error of slang is
+            // the one that is reported.
+            std::vector<uint32_t> widths;
+            const Type& ct = e.type->getCanonicalType();
+            if (ct.kind == SymbolKind::PackedStructType) {
+                for (auto& f : ct.as<PackedStructType>().membersOfType<FieldSymbol>())
+                    widths.push_back(static_cast<uint32_t>(f.getType().getBitWidth()));
+            } else if (ct.kind == SymbolKind::PackedArrayType) {
+                widths.assign(base.elements().size(),
+                              static_cast<uint32_t>(ct.as<PackedArrayType>().elementType.getBitWidth()));
+            }
+            // An invalid element whose member width is unknown (a packed union, or a count that
+            // differs) cannot be sized alone: the whole pattern stands in as a zero of the width
+            // of its type, which no width check can fault.
+            for (size_t k = 0; k < base.elements().size(); k++) {
+                if (base.elements()[k]->bad() && (k >= widths.size() || widths[k] == 0))
+                    return pushConst(SVInt(static_cast<bitwidth_t>(e.type->getBitWidth()), 0, false),
+                                     *ty, sp);
+            }
+            for (uint64_t t = 0; t < times; t++) {
+                size_t k = 0;
+                for (auto* el : base.elements()) {
+                    if (el->bad()) {
+                        items.push_back(pushConst(SVInt(widths[k], 0, false),
+                                                  bitsType(widths[k], false, e.type->isFourState()),
+                                                  spanOf(el->sourceRange)));
+                    } else {
+                        items.push_back(expr(*el));
+                    }
+                    k++;
+                }
+            }
             return push({Node::Plain,
                          simpleExpr("concat", [&](JsonWriter& w) {
                              w.key("items");
@@ -1289,7 +1570,8 @@ uint32_t Emitter::emitNamed(const ValueExpressionBase& v, const Expression& e) {
     }
     auto var = varFor(s);
     if (!var) {
-        uint32_t use = m_.unsupSym.at(&s);
+        // A read of a string variable is a record of its own, at the read.
+        uint32_t use = isStringVar(s) ? useAttr("type:string variable", sp) : m_.unsupSym.at(&s);
         return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
     }
     auto ty = typeOf(*e.type);
@@ -1344,9 +1626,12 @@ uint32_t Emitter::emitUnary(const UnaryExpression& u, const Expression& e) {
                  *ty});
 }
 
+static std::string trimmedText(const Expression& e);
+
 uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e) {
     Sp sp = spanOf(e.sourceRange);
-    if (a.isLValueArg()) return expr(a.left());
+    if (a.isLValueArg()) return lvalueArg(a);
+    warnTwoStateAssign(a);
     if (a.timingControl) {
         const TimingControl& t = *a.timingControl;
         uint32_t use = intraUse(t, spanOf(t.sourceRange));
@@ -1354,7 +1639,17 @@ uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e)
             t.kind != TimingControlKind::OneStepDelay)
             return pushUnsup(use, tyOrPlaceholder(*e.type), sp);
     }
-    auto ty = typeOf(*e.type);
+    // A streaming concatenation as the target has no type; the assignment has the width of the
+    // stream.
+    std::optional<uint32_t> ty;
+    if (a.left().kind == ExpressionKind::Streaming) {
+        auto& ls = a.left().as<StreamingConcatenationExpression>();
+        uint64_t n = ls.getBitstreamWidth();
+        ty = bitsType(n >= 1 && n <= UINT32_MAX ? static_cast<uint32_t>(n) : 1, false,
+                      streamFour(ls));
+    } else {
+        ty = typeOf(*e.type);
+    }
     if (ty && &e != stmtRoot_) return pushUnsup(useAttr("increment:value", sp), *ty, sp);
     if (!ty) {
         // The sides name the type, or the symbol that has it.
@@ -1370,7 +1665,7 @@ uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e)
         m_.exprs.resize(mark);
         return unsupExpr(e, "ExpressionKind", "Assignment");
     }
-    uint32_t lhs = expr(a.left());
+    uint32_t lhs = exprLhs(a.left());
     const Expression* rhsE = &a.right();
     std::optional<BinaryOperator> op = a.op;
     if (op) {
@@ -1380,7 +1675,7 @@ uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e)
         while (r->kind == ExpressionKind::Conversion) r = &r->as<ConversionExpression>().operand();
         if (r->kind == ExpressionKind::BinaryOp) rhsE = &r->as<BinaryExpression>().right();
     }
-    uint32_t rhs = expr(*rhsE);
+    uint32_t rhs = assignRhs(a.left(), *rhsE);
     bool nb = a.isNonBlocking();
     const char* opn = op ? binaryName(*op) : nullptr;
     return push({Node::Plain,
@@ -1400,8 +1695,10 @@ uint32_t Emitter::emitAssign(const AssignmentExpression& a, const Expression& e)
 
 uint32_t Emitter::emitConversion(const ConversionExpression& c, const Expression& e) {
     Sp sp = spanOf(e.sourceRange);
-    if (c.conversionKind == ConversionKind::StreamingConcat)
-        return unsupExpr(e, "ExpressionKind", "Streaming", true);
+    if (c.conversionKind == ConversionKind::StreamingConcat ||
+        (c.conversionKind == ConversionKind::BitstreamCast &&
+         c.operand().kind == ExpressionKind::Streaming))
+        return emitStreamConv(c, e);
     auto ty = typeOf(*e.type);
     auto from = typeOf(*c.operand().type);
     // A value whose type is outside the schema names that type, on either side.
@@ -1420,6 +1717,396 @@ uint32_t Emitter::emitConversion(const ConversionExpression& c, const Expression
                      w.u64(a);
                  }, *ty, sp),
                  *ty});
+}
+
+// ---------------------------------------------------------------------------------------
+// Streaming concatenation (IEEE 1800-2023 11.4.14, pages 290 to 293)
+//
+// The generic stream is the `concat` of the operands, the first one in the most significant
+// bits (11.4.14.1). `<<` with a slice size below the width reorders it: the blocks are cut from
+// the right, the last (left-most) one may be shorter, and they are written in reverse order
+// (11.4.14.2); that is the node `reorder`. `>>` and a slice size of at least the width leave the
+// stream as it is. The operands must be packed; a `with` clause, an unpacked value and a
+// dynamically sized value are records.
+
+// The record of the first form of `s` that has no node, or nothing.
+std::optional<uint32_t> Emitter::streamBad(const StreamingConcatenationExpression& s, const Sp& sp) {
+    for (auto& st : s.streams()) {
+        if (st.withExpr) return useAttr("stream:with", sp);
+        const Expression& op = *st.operand;
+        if (op.kind == ExpressionKind::Streaming) {
+            if (auto r = streamBad(op.as<StreamingConcatenationExpression>(), sp)) return r;
+            continue;
+        }
+        const Type& t = op.type->getCanonicalType();
+        if (t.isIntegral()) continue;
+        // A queue, a dynamic array, a string or a class names itself; any other value that is
+        // not packed is an unpacked array, structure or union.
+        if (!typeOf(t)) {
+            if (auto u = useTypeAttr(t, sp)) return u;
+        }
+        return useAttr("stream:unpacked", sp);
+    }
+    return std::nullopt;
+}
+
+// Whether the stream holds any 4-state bit (11.4.14: the result is then a 4-state stream).
+bool Emitter::streamFour(const StreamingConcatenationExpression& s) {
+    for (auto& st : s.streams()) {
+        const Expression& op = *st.operand;
+        if (op.kind == ExpressionKind::Streaming) {
+            if (streamFour(op.as<StreamingConcatenationExpression>())) return true;
+        } else if (op.type->isFourState()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The packed stream of `s`, as a source or as an operand of another stream.
+uint32_t Emitter::streamValue(const StreamingConcatenationExpression& s) {
+    Sp sp = spanOf(s.sourceRange);
+    if (auto use = streamBad(s, sp)) return pushUnsup(*use, placeholderType(), sp);
+    uint64_t n = s.getBitstreamWidth();
+    if (n == 0 || n > UINT32_MAX) {
+        addError("UnsupportedByWorker", "a streaming concatenation of no bits or of too many bits", sp);
+        return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
+    }
+    uint32_t ty = bitsType(static_cast<uint32_t>(n), false, streamFour(s));
+    std::vector<uint32_t> items;
+    for (auto& st : s.streams()) {
+        const Expression& op = *st.operand;
+        items.push_back(op.kind == ExpressionKind::Streaming
+                            ? streamValue(op.as<StreamingConcatenationExpression>())
+                            : expr(op));
+    }
+    uint32_t cat = push({Node::Plain,
+                         simpleExpr("concat", [&](JsonWriter& w) {
+                             w.key("items");
+                             w.beginArray();
+                             for (auto i : items) w.u64(i);
+                             w.endArray();
+                         }, ty, sp),
+                         ty});
+    uint64_t block = s.getSliceSize();
+    if (block == 0 || block >= n) return cat;
+    return push({Node::Plain,
+                 simpleExpr("reorder", [&](JsonWriter& w) {
+                     w.key("a");
+                     w.u64(cat);
+                     w.key("block");
+                     w.u64(block);
+                 }, ty, sp),
+                 ty});
+}
+
+namespace {
+
+// Where bit `j` (counted from the left) of a generic stream of `n` bits goes in the reordered
+// stream, for blocks of `block` bits cut from the right (11.4.14.2).
+uint64_t reorderedIndex(uint64_t j, uint64_t n, uint64_t block) {
+    if (block == 0 || block >= n) return j;
+    uint64_t r = n - 1 - j;
+    uint64_t b = r / block;
+    uint64_t t = r % block;
+    uint64_t last = (n - 1) / block;
+    uint64_t size = b == last ? n - last * block : block;
+    return b * block + (size - 1 - t);
+}
+
+// One operand of a target: the expression and, for each of its bits counted from the left, the
+// position in the stream that is unpacked (also counted from the left) that feeds it.
+struct StreamLeaf {
+    const Expression* e;
+    std::vector<uint64_t> from;
+};
+
+void collectLeaves(const StreamingConcatenationExpression& s, const std::vector<uint64_t>& out,
+                   std::vector<StreamLeaf>& leaves) {
+    uint64_t n = out.size();
+    uint64_t block = s.getSliceSize();
+    uint64_t off = 0;
+    for (auto& st : s.streams()) {
+        const Expression& op = *st.operand;
+        bool nested = op.kind == ExpressionKind::Streaming;
+        uint64_t w = nested ? op.as<StreamingConcatenationExpression>().getBitstreamWidth()
+                            : op.type->getBitstreamWidth();
+        std::vector<uint64_t> from(w);
+        for (uint64_t k = 0; k < w; k++) from[k] = out[reorderedIndex(off + k, n, block)];
+        if (nested) collectLeaves(op.as<StreamingConcatenationExpression>(), from, leaves);
+        else leaves.push_back({&op, std::move(from)});
+        off += w;
+    }
+}
+
+}  // namespace
+
+// The target of an unpack (11.4.14.3): the stream that is unpacked is the reordered stream, so
+// the operand bits are written from the positions that `reorderedIndex` gives. The target is
+// the concatenation of runs of operand bits, in the order of the unpacked stream: each run is
+// the whole operand or a bit range of it, and an operand is written once per run.
+uint32_t Emitter::streamTarget(const StreamingConcatenationExpression& s) {
+    Sp sp = spanOf(s.sourceRange);
+    if (auto use = streamBad(s, sp)) return pushUnsup(*use, placeholderType(), sp);
+    uint64_t n = s.getBitstreamWidth();
+    if (n == 0 || n > (1u << 22)) {
+        addError("UnsupportedByWorker", "a streaming target of no bits or of more than 4194304 bits", sp);
+        return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
+    }
+    std::vector<uint64_t> identity(n);
+    for (uint64_t q = 0; q < n; q++) identity[q] = q;
+    std::vector<StreamLeaf> leaves;
+    collectLeaves(s, identity, leaves);
+    // The operand and the bit of it that each position of the unpacked stream feeds.
+    std::vector<std::pair<uint32_t, uint32_t>> owner(n);
+    for (size_t l = 0; l < leaves.size(); l++)
+        for (uint64_t k = 0; k < leaves[l].from.size(); k++)
+            owner[leaves[l].from[k]] = {static_cast<uint32_t>(l), static_cast<uint32_t>(k)};
+    std::vector<uint32_t> pieces;
+    std::map<const Expression*, uint32_t> selUse;
+    for (uint64_t q = 0; q < n;) {
+        auto [l, k0] = owner[q];
+        uint64_t run = 1;
+        while (q + run < n && owner[q + run].first == l && owner[q + run].second == k0 + run) run++;
+        const Expression& op = *leaves[l].e;
+        uint32_t w = static_cast<uint32_t>(leaves[l].from.size());
+        bool partSel = run != w && op.kind == ExpressionKind::RangeSelect &&
+                       op.as<RangeSelectExpression>().getSelectionKind() != RangeSelectionKind::Simple;
+        uint32_t base = partSel ? 0 : expr(op);
+        if (run == w) {
+            pieces.push_back(base);
+        } else {
+            // Bit `k` counted from the left is bit `w - 1 - k` of the operand.
+            uint32_t width = static_cast<uint32_t>(run);
+            uint32_t lo = w - static_cast<uint32_t>(k0 + run);
+            uint32_t ty = bitsType(width, false, op.type->isFourState());
+            if (partSel) {
+                // A part select with a computed start cut in runs: one part select per run,
+                // since a bit range of a part select is not lowered.
+                if (auto pr = partRun(op, lo, width)) {
+                    pieces.push_back(*pr);
+                } else {
+                    // One record for each select, not for each run.
+                    auto it = selUse.find(&op);
+                    if (it == selUse.end())
+                        it = selUse.emplace(&op, useAttr("stream:select", spanOf(op.sourceRange))).first;
+                    pieces.push_back(pushUnsup(it->second, ty, spanOf(op.sourceRange)));
+                }
+                q += run;
+                continue;
+            }
+            pieces.push_back(push({Node::Plain,
+                                   simpleExpr("member", [&](JsonWriter& jw) {
+                                       jw.key("base");
+                                       jw.u64(base);
+                                       jw.key("lo");
+                                       jw.u64(lo);
+                                       jw.key("width");
+                                       jw.u64(width);
+                                   }, ty, spanOf(op.sourceRange)),
+                                   ty}));
+        }
+        q += run;
+    }
+    if (pieces.size() == 1) return pieces[0];
+    uint32_t ty = bitsType(static_cast<uint32_t>(n), false, streamFour(s));
+    return push({Node::Plain,
+                 simpleExpr("concat", [&](JsonWriter& w) {
+                     w.key("items");
+                     w.beginArray();
+                     for (auto i : pieces) w.u64(i);
+                     w.endArray();
+                 }, ty, sp),
+                 ty});
+}
+
+// A streaming concatenation that is the source of an assignment or the operand of a cast: the
+// stream, widened with zero bits on the right to the width of the target (11.4.14), and
+// converted to the type of the target.
+uint32_t Emitter::emitStreamConv(const ConversionExpression& c, const Expression& e) {
+    Sp sp = spanOf(e.sourceRange);
+    auto& s = c.operand().as<StreamingConcatenationExpression>();
+    const Type& tt = e.type->getCanonicalType();
+    if (!tt.isIntegral()) {
+        std::optional<uint32_t> use;
+        if (!typeOf(tt)) use = useTypeAttr(tt, sp);
+        if (!use && tt.isError()) return errorPlaceholder(e);
+        if (!use) use = useAttr("stream:unpacked", sp);
+        return pushUnsup(*use, placeholderType(), sp);
+    }
+    uint32_t sv = streamValue(s);
+    if (m_.exprs[sv].kind == Node::Unsup) return sv;
+    uint64_t n = s.getBitstreamWidth();
+    uint64_t w = tt.getBitWidth();
+    if (n > w || w > UINT32_MAX) {
+        addError("UnsupportedByWorker", "a stream wider than its target", sp);
+        return pushConst(SVInt(1, 0, false), bitsType(1, false, false), sp);
+    }
+    uint32_t cur = sv;
+    uint32_t curTy = m_.exprs[sv].ty;
+    if (n < w) {
+        uint32_t pad = static_cast<uint32_t>(w - n);
+        uint32_t zero = pushConst(SVInt(pad, 0, false), bitsType(pad, false, false), sp);
+        curTy = bitsType(static_cast<uint32_t>(w), false, streamFour(s));
+        cur = push({Node::Plain,
+                    simpleExpr("concat", [&](JsonWriter& jw) {
+                        jw.key("items");
+                        jw.beginArray();
+                        jw.u64(sv);
+                        jw.u64(zero);
+                        jw.endArray();
+                    }, curTy, sp),
+                    curTy});
+    }
+    auto ty = typeOf(*e.type);
+    if (!ty) return unsupExpr(e, "ExpressionKind", "Conversion");
+    if (*ty == curTy) return cur;
+    return push({Node::Plain,
+                 simpleExpr("conv", [&](JsonWriter& jw) {
+                     jw.key("kind");
+                     jw.str("keep");
+                     jw.key("a");
+                     jw.u64(cur);
+                 }, *ty, sp),
+                 *ty});
+}
+
+// One run of a stream target that is a part select `v[s +: w]` or `v[s -: w]` with a computed
+// start: the part select of the `width` bits that are `lo` bits above the lowest bit of the
+// window, written as `v[s + delta +: width]` (a bit range of a part select is not lowered).
+// Only a vector of single bits with a descending range and a start of at most 62 bits.
+std::optional<uint32_t> Emitter::partRun(const Expression& op, uint32_t lo, uint32_t width) {
+    auto& s = op.as<RangeSelectExpression>();
+    Sp sp = spanOf(op.sourceRange);
+    const Type& vt = s.value().type->getCanonicalType();
+    if (!vt.isIntegral() || !s.left().type->isIntegral()) return std::nullopt;
+    ConstantRange range = vt.getFixedRange();
+    const Type* et = vt.getArrayElementType();
+    if (range.left < range.right || (et && et->isIntegral() && et->getBitWidth() != 1))
+        return std::nullopt;
+    auto w = evalInt(s.right());
+    uint64_t startW = s.left().type->getBitWidth();
+    if (!w || *w < 1 || startW > 62) return std::nullopt;
+    bool up = s.getSelectionKind() == RangeSelectionKind::IndexedUp;
+    int64_t delta = up ? static_cast<int64_t>(lo) : static_cast<int64_t>(lo) - *w + 1;
+    // The sum holds the start and an offset of at most 2^32 in magnitude: 33 bits or the start, and
+    // two more for the sign and the carry. At most 64 bits, so the constant fits a uint64_t.
+    uint32_t sw = std::max<uint32_t>(static_cast<uint32_t>(startW), 33) + 2;
+    uint32_t wide = bitsType(sw, true, s.left().type->isFourState());
+    auto ty = typeOf(*op.type);
+    if (!ty) return std::nullopt;
+    uint32_t base = expr(s.value());
+    uint32_t start = expr(s.left());
+    uint32_t ext = push({Node::Plain,
+                         simpleExpr("conv", [&](JsonWriter& jw) {
+                             jw.key("kind");
+                             jw.str("resize");
+                             jw.key("a");
+                             jw.u64(start);
+                         }, wide, sp),
+                         wide});
+    uint64_t mask = sw >= 64 ? ~uint64_t{0} : (uint64_t{1} << sw) - 1;
+    uint32_t off = pushConst(SVInt(sw, static_cast<uint64_t>(delta) & mask, true), wide, sp);
+    uint32_t sum = push({Node::Plain,
+                         simpleExpr("binary", [&](JsonWriter& jw) {
+                             jw.key("op");
+                             jw.str("add");
+                             jw.key("a");
+                             jw.u64(ext);
+                             jw.key("b");
+                             jw.u64(off);
+                         }, wide, sp),
+                         wide});
+    uint32_t pty = bitsType(width, false, op.type->isFourState());
+    return push({Node::Plain,
+                 simpleExpr("part", [&](JsonWriter& jw) {
+                     jw.key("base");
+                     jw.u64(base);
+                     jw.key("start");
+                     jw.u64(sum);
+                     jw.key("width");
+                     jw.u64(width);
+                     jw.key("dir");
+                     jw.str("up");
+                     jw.key("left");
+                     jw.i64(range.left);
+                     jw.key("right");
+                     jw.i64(range.right);
+                     jw.key("elem");
+                     jw.u64(1);
+                 }, pty, sp),
+                 pty});
+}
+
+// An output port connection or an output argument whose target is a streaming concatenation:
+// the port value (or the value of the argument) is the stream that is unpacked, so the target is
+// the unpack of the stream (11.4.14.3). A port wider than the stream would drop its right-most
+// bits, which a connection cannot do, so that is a record.
+uint32_t Emitter::lvalueArg(const AssignmentExpression& a) {
+    if (a.left().kind != ExpressionKind::Streaming) return expr(a.left());
+    auto& ls = a.left().as<StreamingConcatenationExpression>();
+    Sp sp = spanOf(a.left().sourceRange);
+    uint64_t n = ls.getBitstreamWidth();
+    const Type& rt = a.right().type->getCanonicalType();
+    if (!rt.isIntegral()) {
+        std::optional<uint32_t> use;
+        if (!typeOf(rt) && !rt.isError()) use = useTypeAttr(rt, sp);
+        if (!use) use = useAttr("stream:unpacked", sp);
+        return pushUnsup(*use, placeholderType(), sp);
+    }
+    if (rt.getBitWidth() > n)
+        return pushUnsup(useAttr("stream:narrow", sp), placeholderType(), sp);
+    return exprLhs(a.left());
+}
+
+// The left side of an assignment.
+uint32_t Emitter::exprLhs(const Expression& e) {
+    lhsStream_ = e.kind == ExpressionKind::Streaming;
+    uint32_t r = expr(e);
+    lhsStream_ = false;
+    return r;
+}
+
+// The right side of an assignment. A streaming target unpacks the most significant bits of the
+// source that it needs (11.4.14.3): a wider source gives up its right-most bits.
+uint32_t Emitter::assignRhs(const Expression& left, const Expression& right) {
+    warnTwoStateConversions(right);
+    if (left.kind != ExpressionKind::Streaming) return expr(right);
+    Sp sp = spanOf(right.sourceRange);
+    bool stream = right.kind == ExpressionKind::Streaming;
+    if (!stream && !right.type->isIntegral()) {
+        const Type& t = right.type->getCanonicalType();
+        std::optional<uint32_t> use;
+        if (!typeOf(t) && !t.isError()) use = useTypeAttr(t, sp);
+        if (!use && t.isError()) return errorPlaceholder(right);
+        if (!use) use = useAttr("stream:unpacked", sp);
+        return pushUnsup(*use, placeholderType(), sp);
+    }
+    uint32_t r = expr(right);
+    if (m_.exprs[r].kind == Node::Unsup) return r;
+    uint64_t n = left.as<StreamingConcatenationExpression>().getBitstreamWidth();
+    uint64_t wr = stream ? right.as<StreamingConcatenationExpression>().getBitstreamWidth()
+                         : right.type->getBitWidth();
+    if (wr == n) return r;
+    if (wr < n || wr > UINT32_MAX) {
+        addError("UnsupportedByWorker", "a source with fewer bits than the streaming target", sp);
+        return r;
+    }
+    uint32_t width = static_cast<uint32_t>(n);
+    uint32_t lo = static_cast<uint32_t>(wr - n);
+    bool four = stream ? streamFour(right.as<StreamingConcatenationExpression>())
+                       : right.type->isFourState();
+    uint32_t ty = bitsType(width, false, four);
+    return push({Node::Plain,
+                 simpleExpr("member", [&](JsonWriter& jw) {
+                     jw.key("base");
+                     jw.u64(r);
+                     jw.key("lo");
+                     jw.u64(lo);
+                     jw.key("width");
+                     jw.u64(width);
+                 }, ty, sp),
+                 ty});
 }
 
 uint32_t Emitter::emitSelect(const Expression& e) {
@@ -1632,6 +2319,16 @@ uint32_t Emitter::emitCall(const CallExpression& c, const Expression& e) {
         uint32_t u = dpiRecord(*sub, sp);
         return pushUnsup(u, tyOrPlaceholder(*e.type), sp);
     }
+    // A task or function of an interface is an error when a call reaches it, as the module
+    // rule is for a subroutine: the call is the record.
+    for (const Scope* sc = sub->getParentScope(); sc; sc = sc->asSymbol().getParentScope()) {
+        if (sc->asSymbol().kind != SymbolKind::InstanceBody) continue;
+        auto* pi = sc->asSymbol().as<InstanceBodySymbol>().parentInstance;
+        if (pi && pi->isInterface())
+            return pushUnsup(addConstruct("interface", "interface task or function", sp),
+                             tyOrPlaceholder(*e.type), sp);
+        break;
+    }
     uint32_t index = subFor(*sub);
     uint32_t ty = typeOf(*e.type).value_or(placeholderType());
     std::vector<uint32_t> args;
@@ -1746,6 +2443,16 @@ uint32_t Emitter::emitCaseStmt(const CaseStatement& c) {
     case CaseStatementCondition::Inside: kind = "inside"; break;
     }
     uint32_t sel = exprRoot(c.expr);
+    if (c.condition == CaseStatementCondition::Normal && c.expr.type->isIntegral() &&
+        constTree(c.expr)) {
+        if (auto v = tryEval(c.expr); v && v->hasUnknown())
+            addWarning("UnknownCaseSelector",
+                       "the selector `" + trimmedText(c.expr) + "` of this `case` is " +
+                           v->toString(LiteralBase::Binary) +
+                           ", a value with x or z bits; the case equality of IEEE 1800-2023 12.5 "
+                           "matches only an item with the same bits, otherwise the default is taken",
+                       spanOf(c.expr.sourceRange));
+    }
     struct Item {
         std::vector<uint32_t> matches;
         std::vector<RangeItem> ranges;
@@ -1818,10 +2525,26 @@ uint32_t Emitter::stmt(const Statement& s) {
     case StatementKind::ExpressionStatement: {
         auto& es = s.as<ExpressionStatement>();
         const Expression& e = es.expr;
+        // String-only logic: a write of a string variable that nothing else depends on.
+        if (e.kind == ExpressionKind::Assignment) {
+            auto& a = e.as<AssignmentExpression>();
+            // An event or repeat control inside the assignment changes the timing of the
+            // statements after it, so only an assignment with no timing control is dropped.
+            if (stringVarOf(a.left()) && !a.timingControl && sideEffectFree(a.right()))
+                return unsupStmt(useAttr("string:assignment", sp), sp);
+        }
         if (e.kind == ExpressionKind::Call) {
             auto& c = e.as<CallExpression>();
             if (c.isSystemCall()) {
                 std::string name(c.getSubroutineName());
+                static const std::set<std::string> formatTasks = {"$sformat", "$swrite", "$swriteb",
+                                                               "$swriteh", "$swriteo"};
+                if (formatTasks.count(name) && !c.arguments().empty() &&
+                    stringVarOf(*c.arguments()[0])) {
+                    bool pure = true;
+                    for (auto* a : c.arguments().subspan(1)) pure = pure && sideEffectFree(*a);
+                    if (pure) return unsupStmt(useAttr("string:formatting", sp), sp);
+                }
                 static const std::set<std::string> native = {"$signed", "$unsigned", "$countones",
                                                               "$onehot", "$onehot0"};
                 if (name.empty() || name[0] != '$') {
@@ -1874,6 +2597,11 @@ uint32_t Emitter::stmt(const Statement& s) {
         auto& c = s.as<ConditionalStatement>();
         for (auto& cond : c.conditions)
             if (cond.pattern) return unsupStmt(useAttr("pattern:if", sp), sp);
+        {
+            std::vector<const Expression*> conds;
+            for (auto& cond : c.conditions) conds.push_back(cond.expr);
+            warnUnknownConditions(conds, "`if`", false);
+        }
         uint32_t cnd = exprRoot(*c.conditions[0].expr);
         uint32_t one = bitsType(1, false, false);
         for (size_t i = 1; i < c.conditions.size(); i++) {
@@ -2082,6 +2810,15 @@ static bool isStaticProcLocal(const Symbol& s) {
 }
 
 std::string Emitter::varName(const Symbol& s) const {
+    // A variable in the body of an interface instance of the module is named after the
+    // instance, as the variables of the interface are.
+    std::string home;
+    for (const Scope* sc = s.getParentScope(); sc; sc = sc->asSymbol().getParentScope()) {
+        if (sc->asSymbol().kind != SymbolKind::InstanceBody) continue;
+        auto it = m_.ifaceBodyName.find(&sc->asSymbol().as<InstanceBodySymbol>());
+        if (it != m_.ifaceBodyName.end()) home = it->second + ".";
+        break;
+    }
     if (isStaticProcLocal(s)) {
         // The path of the blocks, from the module to the declaration. A block without a name
         // is named after its place in the source, so the name needs no counter.
@@ -2103,7 +2840,7 @@ std::string Emitter::varName(const Symbol& s) const {
         }
         std::string out;
         for (auto it = parts.rbegin(); it != parts.rend(); ++it) out += *it + ".";
-        return out + escName(s.name);
+        return home + out + escName(s.name);
     }
     std::vector<std::string> parts;
     const Scope* sc = s.getParentScope();
@@ -2119,7 +2856,7 @@ std::string Emitter::varName(const Symbol& s) const {
     }
     std::string out;
     for (auto it = parts.rbegin(); it != parts.rend(); ++it) out += *it + ".";
-    return out + escName(s.name);
+    return home + out + escName(s.name);
 }
 
 uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool moduleLevel) {
@@ -2192,7 +2929,8 @@ uint32_t Emitter::registerVar(const Symbol& s, const std::string& name, bool mod
             rec.ty = *t;
         } else {
             // A type that slang reported as an error has no record.
-            unsupUse = useTypeAttr(*type, sp);
+            if (isStringVar(s)) unsupUse = useAttr("type:string variable", sp);
+            else unsupUse = useTypeAttr(*type, sp);
             unsup = unsupUse.has_value();
             rec.ty = placeholderType();
         }
@@ -2331,17 +3069,19 @@ void Emitter::emitSubBody(const SubroutineSymbol& s, uint32_t index) {
 // An array of instances is one instance per element, named like `u[0]`; a nested array adds
 // one index per level.
 void Emitter::expandArray(const InstanceArraySymbol& a, const std::string& name,
-                          const std::string& prefix,
+                          const std::string& esc, const std::string& prefix,
                           const std::function<void(const Symbol&, const std::string&)>& f) {
-    int32_t step = a.range.left <= a.range.right ? 1 : -1;
-    int32_t idx = a.range.left;
+    // slang stores the elements lowest index first, whatever the direction of the range, so
+    // element k has the declared index `lower() + k`.
+    int32_t idx = a.range.lower();
     for (auto* e : a.elements) {
-        std::string n = name + "[" + std::to_string(idx) + "]";
-        idx += step;
+        std::string idxs = "[" + std::to_string(idx) + "]";
+        idx++;
         if (e->kind == SymbolKind::InstanceArray) {
-            expandArray(e->as<InstanceArraySymbol>(), n, prefix, f);
+            expandArray(e->as<InstanceArraySymbol>(), name + idxs, esc + idxs, prefix, f);
         } else {
-            instName_[e] = n;
+            instName_[e] = name + idxs;
+            instEsc_[e] = esc + idxs;
             f(*e, prefix);
         }
     }
@@ -2356,7 +3096,7 @@ void Emitter::walkMembers(const Scope& scope, const std::string& prefix,
             walkMembers(g, prefix + genName(g) + ".", f);
         } else if (m.kind == SymbolKind::InstanceArray) {
             expandArray(m.as<InstanceArraySymbol>(), std::string(m.as<InstanceArraySymbol>().name),
-                        prefix, f);
+                        escName(m.as<InstanceArraySymbol>().name), prefix, f);
         } else if (m.kind == SymbolKind::GenerateBlockArray) {
             auto& a = m.as<GenerateBlockArraySymbol>();
             for (auto* g : a.entries) {
@@ -2379,6 +3119,16 @@ void Emitter::walkInstances(const InstanceBodySymbol& body,
     });
 }
 
+// The key of a type parameter value: the type with every typedef expanded, at every depth, so
+// that two typedefs of the same name and path but different content differ. Two identical
+// anonymous types of different places may get different keys; that only splits a module.
+static std::string typeKey(const Type& t) {
+    TypePrinter printer;
+    printer.options.skipTypeDefs = true;
+    printer.append(t.getCanonicalType());
+    return printer.toString();
+}
+
 std::string Emitter::shapeKey(const InstanceBodySymbol& body) {
     std::string key(body.getDefinition().name);
     key += "(";
@@ -2391,9 +3141,31 @@ std::string Emitter::shapeKey(const InstanceBodySymbol& body) {
         if (p->symbol.kind == SymbolKind::Parameter)
             key += p->symbol.as<ParameterSymbol>().getValue().toString();
         else if (p->symbol.kind == SymbolKind::TypeParameter)
-            key += p->symbol.as<TypeParameterSymbol>().targetType.getType().toString();
+            key += typeKey(p->symbol.as<TypeParameterSymbol>().targetType.getType());
     }
-    return key + ")";
+    key += ")";
+    // The signals of an interface port are ports of the module, so the interface that is
+    // connected and its modport are part of the shape.
+    // Two ports that reach one interface instance are an error of that instance only, so the
+    // pattern of the instances is part of the shape: each instance is its number of first use.
+    std::unordered_map<const Symbol*, size_t> firstUse;
+    std::function<std::string(const Symbol*)> pattern = [&](const Symbol* c) -> std::string {
+        if (!c) return "";
+        if (c->kind == SymbolKind::InstanceArray) {
+            std::string out;
+            for (auto* el : c->as<InstanceArraySymbol>().elements) out += pattern(el);
+            return out;
+        }
+        return std::to_string(firstUse.emplace(c, firstUse.size()).first->second) + ",";
+    };
+    for (auto* p : body.getPortList()) {
+        if (p->kind != SymbolKind::InterfacePort) continue;
+        auto conn = p->as<InterfacePortSymbol>().getConnection();
+        key += "|" + std::string(p->name) + ":" + connKey(conn.first) + "." +
+               std::string(conn.second ? conn.second->name : std::string_view()) + "#" +
+               pattern(conn.first);
+    }
+    return key;
 }
 
 void Emitter::collectShapes() {
@@ -2420,22 +3192,203 @@ void Emitter::collectShapes() {
 }
 
 // The ports that the exchange holds, for a module and for every instance of it. A port that
-// cannot be held is left out on both sides and, once per module (`record`), is a record.
-std::vector<const PortSymbol*> Emitter::portSymbols(const InstanceBodySymbol& body, const Sp& sp,
-                                                    bool record) {
-    std::vector<const PortSymbol*> out;
+// cannot be held is left out on both sides and, once per module (`record`), is a record. An
+// interface port stays in its place and is flattened by `ifacePorts`.
+std::vector<Emitter::PortEntry> Emitter::portEntries(const InstanceBodySymbol& body, const Sp& sp,
+                                                     bool record) {
+    std::vector<PortEntry> out;
     for (auto* p : body.getPortList()) {
         if (p->kind == SymbolKind::Port) {
             auto& q = p->as<PortSymbol>();
-            if (q.internalSymbol) out.push_back(&q);
+            if (q.internalSymbol) out.push_back({&q, nullptr});
             else if (record) useAttr("port:no symbol", spanOfSym(q));
         } else if (p->kind == SymbolKind::MultiPort) {
             if (record) useAttr("port:multi", spanOfSym(*p));
+        } else if (p->kind == SymbolKind::InterfacePort) {
+            out.push_back({nullptr, &p->as<InterfacePortSymbol>()});
         } else if (record) {
             useKind("SymbolKind", toString(p->kind), sp);
         }
     }
     return out;
+}
+
+// The leaf instances of an interface connection, each with the name of the port element:
+// `p` for a scalar port, `p[3]` for an element of an array port. The elements of the
+// connection go to the elements of the port by position, the left one first. slang stores the
+// elements of an array lowest index first, so the left element of a descending range is the
+// last one stored.
+void Emitter::ifaceLeaves(const Symbol& conn, std::span<const ConstantRange> dims,
+                          const std::string& name,
+                          std::vector<std::pair<std::string, const InstanceSymbol*>>& out,
+                          bool& ok) {
+    if (dims.empty()) {
+        if (conn.kind == SymbolKind::Instance && conn.as<InstanceSymbol>().isInterface())
+            out.emplace_back(name, &conn.as<InstanceSymbol>());
+        else
+            ok = false;
+        return;
+    }
+    if (conn.kind != SymbolKind::InstanceArray) {
+        ok = false;
+        return;
+    }
+    auto& a = conn.as<InstanceArraySymbol>();
+    if (a.elements.size() != dims[0].width()) {
+        ok = false;
+        return;
+    }
+    int32_t step = dims[0].left <= dims[0].right ? 1 : -1;
+    int32_t idx = dims[0].left;
+    bool ascending = a.range.left <= a.range.right;
+    size_t n = a.elements.size();
+    for (size_t pos = 0; pos < n; pos++) {
+        auto* el = a.elements[ascending ? pos : n - 1 - pos];
+        ifaceLeaves(*el, dims.subspan(1), name + "[" + std::to_string(idx) + "]", out, ok);
+        idx += step;
+    }
+}
+
+// The signals of the interface ports of a body, in the order of the ports. The signals of a
+// port are the ports of its modport, in the order of the modport, with the direction of the
+// modport; an interface array gives them for each element. Nothing else of the interface
+// crosses the port, so the module has one port per signal and no hierarchical name.
+std::vector<std::pair<const InterfacePortSymbol*, std::vector<Emitter::IfaceMember>>>
+Emitter::ifacePorts(const InstanceBodySymbol& body, const InstanceSymbol* inst, bool record) {
+    std::vector<std::pair<const InterfacePortSymbol*, std::vector<IfaceMember>>> out;
+    std::unordered_set<const Symbol*> seen;
+    for (auto* p : body.getPortList()) {
+        if (p->kind != SymbolKind::InterfacePort) continue;
+        auto& port = p->as<InterfacePortSymbol>();
+        Sp ps = spanOfSym(port);
+        out.emplace_back(&port, std::vector<IfaceMember>());
+        auto& members = out.back().second;
+        InterfacePortSymbol::IfaceConn conn;
+        if (inst) {
+            const PortConnection* pc = inst->getPortConnection(port);
+            if (pc) conn = pc->getIfaceConn();
+        } else {
+            conn = port.getConnection();
+        }
+        // An unconnected port is slang's error; it has no signals.
+        if (!conn.first) continue;
+        if (port.isGeneric) {
+            if (record) m_.badIfacePorts.insert(&port);
+            if (record)
+                addError("GenericInterfacePort",
+                         "the interface port `" + std::string(port.name) +
+                             "` is generic (`interface`); name the interface in the port declaration",
+                         ps);
+            continue;
+        }
+        if (!conn.second) {
+            if (record) m_.badIfacePorts.insert(&port);
+            if (record)
+                addError("InterfacePortNoModport",
+                         "the interface port `" + std::string(port.name) +
+                             "` has no modport, so its signals have no direction (without a modport they are inout or ref); name a modport in the port declaration or in the connection",
+                         ps);
+            continue;
+        }
+        std::vector<ConstantRange> dims;
+        if (auto r = port.getDeclaredRange()) dims.assign(r->begin(), r->end());
+        std::vector<std::pair<std::string, const InstanceSymbol*>> leaves;
+        bool ok = true;
+        ifaceLeaves(*conn.first, dims, escName(port.name), leaves, ok);
+        std::string modport(conn.second->name);
+        bool clash = false;
+        std::vector<IfaceMember> mine;
+        if (ok) {
+            for (auto& [leafName, leaf] : leaves) {
+                const Symbol* mps = leaf->body.find(modport);
+                if (!mps || mps->kind != SymbolKind::Modport) {
+                    ok = false;
+                    break;
+                }
+                for (auto& m : mps->as<ModportSymbol>().members()) {
+                    if (m.kind != SymbolKind::ModportPort) {
+                        // A task or function of the interface is an error when a call reaches
+                        // it (`emitCall`), as in a module.
+                        if (m.kind == SymbolKind::Subroutine || m.kind == SymbolKind::MethodPrototype)
+                            continue;
+                        const KindRow* row = findKind("SymbolKind", toString(m.kind));
+                        if (!row) missingKind("SymbolKind", toString(m.kind));
+                        if (!row->yes && record) addConstruct(row->context, row->name, spanOfSym(m));
+                        continue;
+                    }
+                    auto& mp = m.as<ModportPortSymbol>();
+                    Sp ms = spanOfSym(mp);
+                    if (!mp.internalSymbol) {
+                        if (record) addConstruct("interface", "modport expression", ms);
+                        continue;
+                    }
+                    if (mp.direction == ArgumentDirection::InOut) {
+                        if (record) addConstruct("hierarchy", "inout", ms);
+                        continue;
+                    }
+                    if (mp.direction == ArgumentDirection::Ref) {
+                        if (record) addConstruct("hierarchy", "ref port", ms);
+                        continue;
+                    }
+                    // A port of the interface listed in the modport (`clk`) stands for the
+                    // variable or net behind the port.
+                    const Symbol* sym = mp.internalSymbol;
+                    if (sym->kind == SymbolKind::Port) sym = sym->as<PortSymbol>().internalSymbol;
+                    if (!sym || (sym->kind != SymbolKind::Variable && sym->kind != SymbolKind::Net)) {
+                        const KindRow* row = findKind("SymbolKind", toString(mp.internalSymbol->kind));
+                        if (!row) missingKind("SymbolKind", toString(mp.internalSymbol->kind));
+                        if (!row->yes && record) addConstruct(row->context, row->name, ms);
+                        continue;
+                    }
+                    if (!seen.insert(sym).second) {
+                        clash = true;
+                        continue;
+                    }
+                    mine.push_back({leafName + "." + escName(mp.name), mp.direction, sym});
+                }
+            }
+        }
+        if (!ok) {
+            // slang refuses a connection to an array of another size or to another modport.
+            if (record) m_.badIfacePorts.insert(&port);
+            if (!anyError()) throw std::logic_error("an interface connection that slang accepts does not match its port");
+            continue;
+        }
+        if (clash) {
+            if (record) m_.badIfacePorts.insert(&port);
+            if (record)
+                addError("InterfacePortAlias",
+                         "the interface port `" + std::string(port.name) +
+                             "` reaches an interface instance that another port of the module reaches too; one instance can be connected to one port of a module",
+                         ps);
+            continue;
+        }
+        members = std::move(mine);
+    }
+    return out;
+}
+
+// The key of an interface connection: the shape of the interface instance, or the count and
+// the shape of the first element of an array.
+std::string Emitter::connKey(const Symbol* conn) {
+    if (!conn) return "-";
+    if (conn->kind == SymbolKind::Instance) return shapeKey(conn->as<InstanceSymbol>().body);
+    if (conn->kind == SymbolKind::InstanceArray) {
+        auto& a = conn->as<InstanceArraySymbol>();
+        if (a.elements.empty()) return "[0]";
+        return "[" + std::to_string(a.elements.size()) + "]" + connKey(a.elements[0]);
+    }
+    return "?";
+}
+
+uint32_t Emitter::refNode(uint32_t var, const Sp& sp) {
+    uint32_t ty = m_.vars[var].ty;
+    return push({Node::Plain,
+                 simpleExpr("ref", [&](JsonWriter& w) {
+                     w.key("var");
+                     w.u64(var);
+                 }, ty, sp),
+                 ty});
 }
 
 void Emitter::emitProc(const ProceduralBlockSymbol& p) {
@@ -2531,24 +3484,51 @@ void Emitter::emitProc(const ProceduralBlockSymbol& p) {
     m_.procs.push_back(w.take());
 }
 
-void Emitter::emitInstance(const InstanceSymbol& inst) {
+void Emitter::emitInstance(const InstanceSymbol& inst, const std::string& prefix) {
     Sp sp = spanOfSym(inst);
     auto it = shapeIdx_.find(shapeKey(inst.body));
     if (it == shapeIdx_.end()) return;
-    auto ports = portSymbols(inst.body, sp, false);
+    auto entries = portEntries(inst.body, sp, false);
+    auto ifaces = ifacePorts(inst.body, &inst, false);
     std::vector<std::optional<uint32_t>> conns;
-    for (auto* p : ports) {
-        const PortConnection* pc = inst.getPortConnection(*p);
-        const Expression* e = pc ? pc->getExpression() : nullptr;
-        if (e) conns.push_back(exprRoot(*e));
-        else conns.push_back(std::nullopt);
+    for (auto& e : entries) {
+        if (e.port) {
+            const PortConnection* pc = inst.getPortConnection(*e.port);
+            const Expression* x = pc ? pc->getExpression() : nullptr;
+            if (x) conns.push_back(exprRoot(*x));
+            else conns.push_back(std::nullopt);
+            continue;
+        }
+        // An interface port is one connection for each signal of its modport: the variable
+        // of this module that stands for the signal of the interface instance.
+        for (auto& [port, members] : ifaces) {
+            if (port != e.iface) continue;
+            for (auto& m : members) {
+                auto v = m_.varOf.find(m.sym);
+                if (v == m_.varOf.end()) {
+                    // The modport of the port of this module is another one than the modport of
+                    // the instance, which slang refuses (`ModportConnMismatch`); the worker
+                    // only checks that slang has reported an error.
+                    if (!anyError())
+                        throw std::logic_error("an interface signal of an instance is not a variable of the module");
+                    conns.push_back(std::nullopt);
+                } else if (auto u = m_.unsupSym.find(m.sym); u != m_.unsupSym.end()) {
+                    // A signal of a type outside the schema: its record exists.
+                    conns.push_back(pushUnsup(u->second, m_.vars[v->second].ty, sp));
+                } else {
+                    conns.push_back(refNode(v->second, sp));
+                }
+            }
+        }
     }
     JsonWriter w;
     w.beginObject();
     w.key("name");
     {
-        auto n = instName_.find(&inst);
-        w.str(n == instName_.end() ? std::string(inst.name) : n->second);
+        auto n = instEsc_.find(&inst);
+        // The name is unique in the module: the path of the generate blocks leads it and the
+        // name is escaped, as the name of a variable is.
+        w.str(prefix + (n == instEsc_.end() ? escName(inst.name) : n->second));
     }
     w.key("module");
     w.u64(it->second);
@@ -2569,7 +3549,77 @@ void Emitter::emitInstance(const InstanceSymbol& inst) {
     m_.insts.push_back(w.take());
 }
 
-void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u) {
+// An interface instance is part of the module that declares it: its variables and nets are
+// variables of the module, named `<instance>.<signal>`, and its continuous assignments and
+// procedures run in the module. The ports of the interface (`clk`) are driven by their
+// connections like the ports of a module.
+void Emitter::emitInterfaceInstance(const InstanceSymbol& inst) {
+    Sp sp = spanOfSym(inst);
+    for (auto* p : inst.body.getPortList()) {
+        if (p->kind == SymbolKind::InterfacePort) {
+            addError("InterfaceOfInterface",
+                     "the interface `" + std::string(inst.body.getDefinition().name) +
+                         "` has an interface port `" + std::string(p->name) +
+                         "`; an interface that is connected to another interface is not supported",
+                     sp);
+            continue;
+        }
+        if (p->kind != SymbolKind::Port) {
+            useKind("SymbolKind", toString(p->kind), sp);
+            continue;
+        }
+        auto& q = p->as<PortSymbol>();
+        if (!q.internalSymbol) {
+            useAttr("port:no symbol", spanOfSym(q));
+            continue;
+        }
+        if (q.direction == ArgumentDirection::Ref) {
+            addConstruct("hierarchy", "ref port", spanOfSym(q));
+            continue;
+        }
+        if (q.direction == ArgumentDirection::InOut) {
+            addConstruct("hierarchy", "inout", spanOfSym(q));
+            continue;
+        }
+        const PortConnection* pc = inst.getPortConnection(q);
+        const Expression* x = pc ? pc->getExpression() : nullptr;
+        if (!x) continue;
+        auto var = varFor(*q.internalSymbol);
+        if (!var) continue;
+        poison_ = -1;
+        uint32_t ext = exprRoot(*x);
+        uint32_t in = refNode(*var, sp);
+        JsonWriter w;
+        w.beginObject();
+        w.key("lhs");
+        w.u64(q.direction == ArgumentDirection::In ? in : ext);
+        w.key("rhs");
+        w.u64(q.direction == ArgumentDirection::In ? ext : in);
+        putSpan(w, sp);
+        w.endObject();
+        m_.assigns.push_back(w.take());
+    }
+    walkMembers(inst.body, "", [&](const Symbol& s, const std::string& prefix) {
+        if (s.kind == SymbolKind::Net) return;
+        if (s.kind == SymbolKind::Instance && s.as<InstanceSymbol>().isInterface()) {
+            // Once for each definition and instance name, an array once for all its elements.
+            auto n = instName_.find(&s);
+            std::string name = n == instName_.end() ? std::string(s.name) : n->second;
+            name = name.substr(0, name.find('['));
+            std::string def(inst.body.getDefinition().name);
+            if (nestedReported_.insert(def + "|" + name).second)
+                addError("InterfaceInInterface",
+                         "the interface `" + def + "` has the interface instance `" + name +
+                             "`; an interface inside an interface is not supported",
+                         spanOfSym(s));
+            return;
+        }
+        emitMember(s, prefix);
+        drainSubs();
+    });
+}
+
+void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u, const std::string& prefix) {
     Sp sp = spanOfSym(u);
     if (u.isChecker()) {
         addConstruct("verification", "checker instantiation", sp);
@@ -2622,7 +3672,7 @@ void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u) {
     JsonWriter w;
     w.beginObject();
     w.key("name");
-    w.str(u.name);
+    w.str(prefix + escName(u.name));
     w.key("module");
     w.null();
     w.key("library_cell");
@@ -2643,10 +3693,10 @@ void Emitter::emitLibraryCell(const UninstantiatedDefSymbol& u) {
     m_.insts.push_back(w.take());
 }
 
-void Emitter::emitMember(const Symbol& s, const std::string&) {
+void Emitter::emitMember(const Symbol& s, const std::string& prefix) {
     Sp sp = spanOfSym(s);
     switch (s.kind) {
-    case SymbolKind::UninstantiatedDef: emitLibraryCell(s.as<UninstantiatedDefSymbol>()); return;
+    case SymbolKind::UninstantiatedDef: emitLibraryCell(s.as<UninstantiatedDefSymbol>(), prefix); return;
     case SymbolKind::Variable:
     case SymbolKind::Net:  // registered before
     case SymbolKind::MultiPort: return;  // a record of the module, not of the member
@@ -2671,9 +3721,10 @@ void Emitter::emitMember(const Symbol& s, const std::string&) {
         strength("drive1", s1);
         if (a.kind != ExpressionKind::Assignment) return;
         auto& as = a.as<AssignmentExpression>();
+        warnTwoStateAssign(as);
         poison_ = -1;
-        uint32_t lhs = expr(as.left());
-        uint32_t rhs = expr(as.right());
+        uint32_t lhs = exprLhs(as.left());
+        uint32_t rhs = assignRhs(as.left(), as.right());
         poison_ = -1;
         JsonWriter w;
         w.beginObject();
@@ -2690,13 +3741,15 @@ void Emitter::emitMember(const Symbol& s, const std::string&) {
     case SymbolKind::Instance: {
         auto& i = s.as<InstanceSymbol>();
         if (i.isModule()) {
-            emitInstance(i);
+            emitInstance(i, prefix);
+        } else if (i.isInterface()) {
+            emitInterfaceInstance(i);
         } else {
-            if (i.isInterface()) addConstruct("interface", "interface instance", sp);
-            else addConstruct("hierarchy", "program", sp);
+            addConstruct("hierarchy", "program", sp);
         }
         return;
     }
+    case SymbolKind::Modport: return;  // the signals of a modport cross a port, see `ifacePorts`
     case SymbolKind::Subroutine: {
         // A subroutine is sent when a call reaches it, and a declaration that nothing calls is
         // nothing to lower. A DPI import is foreign code, so it has its record either way.
@@ -2719,15 +3772,50 @@ std::string Emitter::emitModule(uint32_t index) {
     Sp modSpan = body.getDefinition().getSyntax() ? spanOf(body.getDefinition().getSyntax()->sourceRange())
                                                   : spanOfSym(body.getDefinition());
 
+    // The signals of the interface ports are variables of the module, registered first: an
+    // initial value or a net declaration assignment may read them.
+    auto ifaces = ifacePorts(body, nullptr, true);
+    for (auto& [port, members] : ifaces) {
+        for (auto& m : members) {
+            registerVar(*m.sym, m.name, true);
+        }
+    }
+
     // Module-level nets and variables first, so no node is emitted while one is registered.
-    std::vector<std::pair<const Symbol*, std::string>> declared;
+    // The interface instances of the module hold variables and nets too: they are variables
+    // of the module, named after the instance.
+    std::vector<const Symbol*> declared;
+    auto declare = [&](const Symbol& s, const std::string& name) {
+        registerVar(s, name, true);
+        declared.push_back(&s);
+    };
+    warnGenerateConditions(body);
+    warnTwoStateScope(body);
+    if (!twoStateUnitsDone_) {
+        twoStateUnitsDone_ = true;
+        for (auto* p : comp_.getPackages()) warnTwoStateScope(*p);
+        for (auto* u : comp_.getCompilationUnits()) warnTwoStateScope(*u);
+    }
     walkMembers(body, "", [&](const Symbol& s, const std::string& prefix) {
         if (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) {
-            registerVar(s, prefix + escName(s.name), true);
-            declared.emplace_back(&s, prefix);
+            declare(s, prefix + escName(s.name));
+        } else if (s.kind == SymbolKind::Instance && s.as<InstanceSymbol>().isInterface()) {
+            auto& i = s.as<InstanceSymbol>();
+            auto n = instEsc_.find(&i);
+            std::string full = prefix + (n == instEsc_.end() ? escName(i.name) : n->second);
+            m_.ifaceBodyName[&i.body] = full;
+            walkMembers(i.body, "", [&](const Symbol& t, const std::string& inner) {
+                if (t.kind == SymbolKind::Variable || t.kind == SymbolKind::Net) {
+                    declare(t, full + "." + inner + escName(t.name));
+                } else if (t.kind == SymbolKind::Instance && t.as<InstanceSymbol>().isInterface()) {
+                    m_.badNested.insert(&t);
+                    if (auto* sc = t.getParentScope(); sc && sc->asSymbol().kind == SymbolKind::InstanceArray)
+                        m_.badNested.insert(&sc->asSymbol());
+                }
+            });
         }
     });
-    for (auto& [s, prefix] : declared) {
+    for (auto* s : declared) {
         if (m_.unsupSym.count(s)) continue;
         // A net declaration assignment is the `init` of the net.
         const Expression* init = s->kind == SymbolKind::Variable ? s->as<VariableSymbol>().getInitializer()
@@ -2750,23 +3838,35 @@ std::string Emitter::emitModule(uint32_t index) {
 
     // Ports.
     {
-        auto ports = portSymbols(body, modSpan, true);
-        for (auto* p : ports) {
-            Sp ps = spanOfSym(*p);
-            if (p->direction == ArgumentDirection::Ref) addConstruct("hierarchy", "ref port", ps);
-            if (p->direction == ArgumentDirection::InOut) addConstruct("hierarchy", "inout", ps);
-            varFor(*p->internalSymbol);
-            uint32_t v = m_.varOf.at(p->internalSymbol);
+        auto entries = portEntries(body, modSpan, true);
+        auto addPort = [&](const std::string& name, ArgumentDirection dir, uint32_t v) {
             JsonWriter w;
             w.beginObject();
             w.key("name");
-            w.str(p->name);
+            w.str(name);
             w.key("dir");
-            w.str(dirName(p->direction));
+            w.str(dirName(dir));
             w.key("var");
             w.u64(v);
             w.endObject();
             m_.ports.push_back(w.take());
+        };
+        for (auto& e : entries) {
+            if (e.port) {
+                auto* p = e.port;
+                Sp ps = spanOfSym(*p);
+                if (p->direction == ArgumentDirection::Ref) addConstruct("hierarchy", "ref port", ps);
+                if (p->direction == ArgumentDirection::InOut) addConstruct("hierarchy", "inout", ps);
+                varFor(*p->internalSymbol);
+                // Escaped like the names of the flattened ports, so the port named `\p.v ` and the signal `v` of
+                // the interface port `p` are two names.
+                addPort(escName(p->name), p->direction, m_.varOf.at(p->internalSymbol));
+                continue;
+            }
+            for (auto& [port, members] : ifaces) {
+                if (port != e.iface) continue;
+                for (auto& m : members) addPort(m.name, m.dir, m_.varOf.at(m.sym));
+            }
         }
     }
 
@@ -2843,6 +3943,13 @@ std::string Emitter::emitModule(uint32_t index) {
 
 void Emitter::collectDiags() {
     DiagnosticEngine engine(sm_);
+    // The severities of `--compat=vcs` of the slang driver; the default mode keeps the table
+    // of slang as it is.
+    if (compatVcs_) {
+        slang::driver::CompatSettings compat;
+        compat.setMode(slang::driver::CompatMode::Vcs);
+        compat.configureDiagnostics(engine);
+    }
     std::vector<D>& out = diags_;
     for (auto& d : comp_.getAllDiagnostics()) {
         DiagnosticSeverity sev = engine.getSeverity(d.code, d.location);
@@ -2877,7 +3984,7 @@ void Emitter::collectDiags() {
     for (auto& d : out) errors += d.sev == "error";
     for (auto& w : extra_) {
         D x;
-        x.sev = "error";
+        x.sev = w.sev;
         x.name = w.name;
         x.msg = w.msg;
         x.hasSpan = w.hasSpan;
@@ -2903,6 +4010,12 @@ void Emitter::collectDiags() {
     }
 }
 
+bool Emitter::anyError() const {
+    for (auto& d : diags_)
+        if (d.sev == "error") return true;
+    return false;
+}
+
 void Emitter::addError(const char* name, std::string msg, const Sp& sp) {
     D x;
     x.sev = "error";
@@ -2913,6 +4026,299 @@ void Emitter::addError(const char* name, std::string msg, const Sp& sp) {
     x.start = sp.start;
     x.end = sp.end;
     diags_.push_back(std::move(x));
+}
+
+void Emitter::addWarning(const char* name, std::string msg, const Sp& sp) {
+    if (!warned_.emplace(sp.file, sp.start, sp.end, msg).second) return;
+    D x;
+    x.sev = "warning";
+    x.name = name;
+    x.msg = std::move(msg);
+    x.hasSpan = true;
+    x.file = sp.file;
+    x.start = sp.start;
+    x.end = sp.end;
+    diags_.push_back(std::move(x));
+}
+
+static std::string trimmedText(const Expression& e) {
+    std::string text;
+    if (e.syntax) text = e.syntax->toString();
+    auto b = text.find_first_not_of(" \t\r\n");
+    auto t = text.find_last_not_of(" \t\r\n");
+    return b == std::string::npos ? std::string() : text.substr(b, t - b + 1);
+}
+
+namespace {
+// The constant parts of an expression that have an x or z bit and reach it. A constant
+// subexpression is judged by its own value (so `P[3]`, `P === 1'bx` and `1'b0 && P` are known
+// values). Where only the truth of a value matters (the condition and the operands of a logical
+// operator) a known 1 bit makes it true. The z and x bits of the right side of a wildcard
+// comparison and of the set of `inside` are wildcards (IEEE 1800-2023 11.4.6, 11.4.13).
+struct UnknownReads : ASTVisitor<UnknownReads, VisitFlags::Expressions> {
+    struct Hit {
+        const Expression* e;
+        SVInt v;
+    };
+    std::function<std::optional<SVInt>(const Expression&)> eval;
+    std::vector<Hit> hits;
+    bool truth = true;
+
+    bool judge(const Expression& e) {
+        auto v = eval(e);
+        if (!v) return false;
+        if (v->hasUnknown() && (!truth || v->reductionOr().isUnknown())) hits.push_back({&e, *v});
+        return true;
+    }
+    template <typename T>
+    void handle(const T& t) {
+        if constexpr (std::is_base_of_v<Expression, T>) {
+            if (judge(t)) return;
+            bool saved = truth;
+            truth = false;
+            this->visitDefault(t);
+            truth = saved;
+        } else {
+            this->visitDefault(t);
+        }
+    }
+    void handle(const ConversionExpression& e) {
+        if (judge(e)) return;
+        e.operand().visit(*this);
+    }
+    void handle(const UnaryExpression& e) {
+        if (judge(e)) return;
+        bool saved = truth;
+        truth = e.op == UnaryOperator::LogicalNot;
+        e.operand().visit(*this);
+        truth = saved;
+    }
+    void handle(const InsideExpression& e) {
+        if (judge(e)) return;
+        bool saved = truth;
+        truth = false;
+        e.left().visit(*this);
+        truth = saved;
+    }
+    void handle(const BinaryExpression& e) {
+        if (judge(e)) return;
+        bool saved = truth;
+        truth = e.op == BinaryOperator::LogicalAnd || e.op == BinaryOperator::LogicalOr ||
+                e.op == BinaryOperator::LogicalImplication ||
+                e.op == BinaryOperator::LogicalEquivalence;
+        e.left().visit(*this);
+        if (e.op != BinaryOperator::WildcardEquality && e.op != BinaryOperator::WildcardInequality)
+            e.right().visit(*this);
+        truth = saved;
+    }
+};
+
+// The conversions to a two-state type of a constant with x or z bits (IEEE 1800-2023 6.11.2).
+struct TwoStateConversions : ASTVisitor<TwoStateConversions, VisitFlags::Expressions> {
+    struct Hit {
+        const ConversionExpression* c;
+        SVInt v;
+    };
+    std::function<std::optional<SVInt>(const Expression&)> eval;
+    std::vector<Hit> hits;
+    std::vector<const AssignmentExpression*> assigns;
+    void handle(const AssignmentExpression& a) {
+        assigns.push_back(&a);
+        visitDefault(a);
+    }
+    void handle(const ConversionExpression& c) {
+        const Type& t = c.type->getCanonicalType();
+        const Expression& o = c.operand();
+        if (t.isIntegral() && !t.isFourState() && o.type->isIntegral() && o.type->isFourState()) {
+            if (auto v = eval(o)) {
+                if (v->hasUnknown()) {
+                    hits.push_back({&c, *v});
+                    return;
+                }
+            }
+        }
+        visitDefault(c);
+    }
+};
+} // namespace
+
+std::optional<SVInt> Emitter::evalIn(const Scope& scope, const Expression& e) {
+    if (!e.type->isIntegral()) return std::nullopt;
+    ASTContext c(scope, LookupLocation::max);
+    EvalContext ec(c);
+    ConstantValue cv = e.eval(ec);
+    if (!cv.isInteger()) return std::nullopt;
+    return cv.integer();
+}
+
+void Emitter::warnUnknownConditions(const std::vector<const Expression*>& conds, const char* what,
+                                    bool generate) {
+    const char* clause = generate ? "27.5" : "12.4";
+    struct Leaf {
+        const Expression* e;
+        std::optional<SVInt> v;
+    };
+    std::vector<Leaf> leaves;
+    for (auto* c : conds) {
+        std::optional<SVInt> v;
+        if (c->type->isIntegral() && (generate || constTree(*c))) v = tryEval(*c);
+        // The conditions of `&&&` join as a logical and: a known 0 decides it.
+        if (v) {
+            auto r = v->reductionOr();
+            if (!r.isUnknown() && !bool(r)) return;
+        }
+        leaves.push_back({c, std::move(v)});
+    }
+    bool allConst = true;
+    for (auto& l : leaves) allConst &= l.v.has_value();
+    // The truth of a value is the reduction or of its bits: a known 1 bit makes it true, so
+    // only a value with no known 1 bit and an x or z bit is unknown. When every operand is a
+    // constant the condition is decided: the else branch is taken.
+    if (allConst) {
+        for (auto& l : leaves) {
+            if (!l.v->hasUnknown() || !l.v->reductionOr().isUnknown()) continue;
+            std::string text = trimmedText(*l.e);
+            const Expression* inner = l.e;
+            while (inner->kind == ExpressionKind::Conversion)
+                inner = &inner->as<ConversionExpression>().operand();
+            std::string subject = "the condition `" + text + "`";
+            if (inner->kind == ExpressionKind::NamedValue &&
+                inner->as<NamedValueExpression>().symbol.kind == SymbolKind::Parameter)
+                subject = "the parameter `" + text + "`";
+            addWarning("UnknownCondition",
+                       subject + " of this " + what + " is " + l.v->toString(LiteralBase::Binary) +
+                           ", an unknown value, so the condition is false and the else branch is "
+                           "taken (IEEE 1800-2023 " + clause + ")",
+                       spanOf(l.e->sourceRange));
+            return;
+        }
+        return;
+    }
+    // Some operand is not a constant: the condition is not decided, the lowering keeps it as
+    // logic and an unknown constant part of it is a don't-care.
+    for (auto& l : leaves) {
+        UnknownReads ur;
+        ur.eval = [&](const Expression& e) -> std::optional<SVInt> {
+            if (!e.type->isIntegral() || !constTree(e)) return std::nullopt;
+            return tryEval(e);
+        };
+        l.e->visit(ur);
+        for (auto& h : ur.hits) {
+            const Expression* n = h.e;
+            while (n->kind == ExpressionKind::Conversion &&
+                   n->as<ConversionExpression>().isImplicit())
+                n = &n->as<ConversionExpression>().operand();
+            bool param = n->kind == ExpressionKind::NamedValue &&
+                         n->as<NamedValueExpression>().symbol.kind == SymbolKind::Parameter;
+            addWarning("UnknownCondition",
+                       "the condition `" + trimmedText(*l.e) + "` of this " + what + " reads the " +
+                           (param ? "parameter `" : "value `") + trimmedText(*n) + "` = " +
+                           h.v.toString(LiteralBase::Binary) +
+                           ", an unknown value; an unknown condition is false (IEEE 1800-2023 " +
+                           clause + "), so the branch is taken only where the condition is a known 1",
+                       spanOf(l.e->sourceRange));
+        }
+    }
+}
+
+void Emitter::warnGenerateConditions(const Scope& scope) {
+    // The branches of one construct share a construct index. A condition after a branch that
+    // is instantiated (`else if`) is never evaluated.
+    std::set<uint32_t> decided;
+    for (auto& m : scope.members()) {
+        if (m.kind == SymbolKind::GenerateBlock) {
+            auto& g = m.as<GenerateBlockSymbol>();
+            if (g.branchKind == GenerateBranchKind::IfTrue && g.conditionExpression &&
+                !decided.count(g.constructIndex))
+                warnUnknownConditions({g.conditionExpression}, "generate `if`", true);
+            // A branch that is not taken has no members, and one that is taken is walked.
+            if (!g.isUninstantiated) {
+                decided.insert(g.constructIndex);
+                warnGenerateConditions(g);
+            }
+        } else if (m.kind == SymbolKind::GenerateBlockArray) {
+            for (auto* g : m.as<GenerateBlockArraySymbol>().entries)
+                if (!g->isUninstantiated) warnGenerateConditions(*g);
+        }
+    }
+}
+
+// IEEE 1800-2023 6.11.2: a value with x or z bits that is converted to a two-state type has
+// 0 for those bits. `init` is the value that the object takes; the conversions around it are
+// looked through.
+void Emitter::warnTwoStateValue(const Type& target, const Expression& init, const Scope& scope,
+                                const std::string& subject) {
+    const Type& t = target.getCanonicalType();
+    if (!t.isIntegral() || t.isFourState()) return;
+    const Expression* in = &init;
+    while (in->kind == ExpressionKind::Conversion)
+        in = &in->as<ConversionExpression>().operand();
+    if (!in->type->isIntegral() || !in->type->isFourState() || !constTree(*in)) return;
+    auto v = evalIn(scope, *in);
+    if (!v || !v->hasUnknown()) return;
+    Sp sp = spanOf(in->sourceRange);
+    twoStateSeen_.emplace(sp.file, sp.start, sp.end);
+    addWarning("UnknownToTwoState",
+               subject + " takes the unknown value " + v->toString(LiteralBase::Binary) +
+                   "; its unknown bits become 0 (IEEE 1800-2023 6.11.2)",
+               sp);
+}
+
+// A conversion to a two-state type inside an expression: an explicit cast, a port connection,
+// the argument of a call, a returned value. A value that a declaration or an assignment
+// converts is reported there with its object.
+void Emitter::warnTwoStateConversions(const Expression& e) {
+    if (!ctx_) return;
+    TwoStateConversions tc;
+    tc.eval = [&](const Expression& x) -> std::optional<SVInt> {
+        if (!x.type->isIntegral() || !constTree(x)) return std::nullopt;
+        return tryEval(x);
+    };
+    e.visit(tc);
+    // An assignment reports its own target first; the conversion of its value is then seen.
+    for (auto* a : tc.assigns)
+        if (!a->isLValueArg()) warnTwoStateAssign(*a);
+    for (auto& h : tc.hits) {
+        Sp sp = spanOf(h.c->operand().sourceRange);
+        if (!twoStateSeen_.emplace(sp.file, sp.start, sp.end).second) continue;
+        addWarning("UnknownToTwoState",
+                   "the " + std::string(h.c->isImplicit() ? "implicit" : "explicit") +
+                       " conversion of `" + trimmedText(h.c->operand()) + "` to the two-state type `" +
+                       h.c->type->toString() + "` takes the unknown value " +
+                       h.v.toString(LiteralBase::Binary) +
+                       "; its unknown bits become 0 (IEEE 1800-2023 6.11.2)",
+                   sp);
+    }
+}
+
+void Emitter::warnTwoStateAssign(const AssignmentExpression& a) {
+    if (a.isCompound() || !ctx_) return;
+    warnTwoStateValue(*a.left().type, a.right(), *ctx_->scope,
+                      "the assignment to the two-state `" + trimmedText(a.left()) + "`");
+}
+
+void Emitter::warnTwoStateScope(const Scope& scope) {
+    for (auto& m : scope.members()) {
+        if (m.kind == SymbolKind::Parameter) {
+            auto& p = m.as<ParameterSymbol>();
+            if (auto* i = p.getInitializer())
+                warnTwoStateValue(p.getType(), *i, scope,
+                                  std::string("the two-state ") +
+                                      (p.isOverridden() ? "overridden parameter `" : "parameter `") +
+                                      std::string(p.name) + "`");
+        } else if (m.kind == SymbolKind::Variable) {
+            auto& v = m.as<VariableSymbol>();
+            if (auto* i = v.getInitializer())
+                warnTwoStateValue(v.getType(), *i, scope,
+                                  "the two-state variable `" + std::string(v.name) + "`");
+        } else if (m.kind == SymbolKind::GenerateBlock) {
+            auto& g = m.as<GenerateBlockSymbol>();
+            if (!g.isUninstantiated) warnTwoStateScope(g);
+        } else if (m.kind == SymbolKind::GenerateBlockArray) {
+            for (auto* g : m.as<GenerateBlockArraySymbol>().entries)
+                if (!g->isUninstantiated) warnTwoStateScope(*g);
+        }
+    }
 }
 
 std::string Emitter::diagsJson() {
@@ -3004,10 +4410,10 @@ std::string Emitter::run() {
 }  // namespace
 
 std::string emitExchange(Compilation& compilation, SourceManager& sm, const FileTable& files,
-                         std::string_view version, uint32_t errorLimit,
+                         std::string_view version, uint32_t errorLimit, bool compatVcs,
                          const std::vector<WorkerDiag>& extra,
                          const std::vector<SourceLocation>& suppressed) {
-    Emitter e(compilation, sm, files, version, errorLimit, extra, suppressed);
+    Emitter e(compilation, sm, files, version, errorLimit, compatVcs, extra, suppressed);
     return e.run();
 }
 

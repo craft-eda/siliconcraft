@@ -293,6 +293,7 @@ fn line_globals_preserve_policy() {
         ("--hermetic", "hermetic"),
         ("--set run.seed=1", "set"),
         ("--sarif x", "sarif"),
+        ("--trace debug", "trace"),
         (
             "--sarif x --set run.seed=1 --hermetic --run-dir x",
             "run-dir",

@@ -28,7 +28,7 @@ use sc_frontend::exchange::model::{Edge, Exchange, ProcKind, UnaryOp};
 use sc_frontend::exchange::write;
 use sc_frontend::rtl::{FileKind, RTL, Rtl};
 use sc_kernel::Ctx;
-use sc_word::{WORD, WordIr};
+use sc_word::{Role, WORD, WORD_GOLDEN, WordIr};
 use serde_json::{Value, json};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
@@ -176,7 +176,7 @@ fn elaborate_contract() {
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);
     assert_eq!(m.stability, Stability::Experimental);
-    assert_eq!(m.knobs, ["frontend", "worker", "word"]);
+    assert_eq!(m.knobs, ["frontend", "worker", "word", "synth"]);
     assert!(m.inputs.is_empty() && m.outputs.is_empty());
     let schema = reg.command("synth.elaborate").unwrap().params_schema();
     let names: Vec<&str> = schema["properties"]
@@ -195,6 +195,21 @@ fn frontend_knobs_are_registered() {
     assert_eq!(unroll.default, KnobValue::Int(65536));
     let array = reg.knob("frontend.array_warn_bits").unwrap();
     assert_eq!(array.default, KnobValue::Int(4096));
+    // The slang options default to what IEEE 1800-2023 and slang's own defaults say.
+    let compat = reg.knob("frontend.compat").unwrap();
+    assert_eq!(compat.default, KnobValue::Str("default".into()));
+    let before = reg.knob("frontend.allow_use_before_declare").unwrap();
+    assert_eq!(before.default, KnobValue::Bool(false));
+    let scale = reg.knob("frontend.default_timescale").unwrap();
+    assert_eq!(scale.default, KnobValue::Str("none".into()));
+    // A synthesis read skips translate-off regions and defines SYNTHESIS, so both are on.
+    let off = reg.knob("frontend.translate_off").unwrap();
+    assert_eq!(off.default, KnobValue::Bool(true));
+    let define = reg.knob("frontend.synthesis_define").unwrap();
+    assert_eq!(define.default, KnobValue::Bool(true));
+    // A value outside the choices is refused.
+    assert!(compat.check(&KnobValue::Str("all".into())).is_err());
+    assert!(scale.check(&KnobValue::Str("1ps/1ps".into())).is_err());
 }
 
 // ----- rtl.read -----
@@ -572,10 +587,20 @@ fn elaborate_through_fake_worker() {
         std::fs::read_to_string(format!("{FRONTEND_TESTS}/word/ff_async_reset.word")).unwrap();
     assert_eq!(out["modules"], 1);
     assert_eq!(out["tops"], json!(["ff_async_reset"]));
-    assert_eq!(out["ops"], 13);
+    // The frontend golden with the register controls taken: the hold of `q` is its enable.
+    assert_eq!(out["ops"], 12);
     let d = design(&c);
     let printed = sc_word::print(word_of(&d), &d);
-    assert_eq!(printed, golden);
+    let (front, _) = sc_word::text::parse_with(
+        &golden,
+        "golden.word",
+        &mut sc_word::text::Detached::default(),
+    )
+    .unwrap();
+    let (taken, counts) = sc_synth::take_controls(&front).unwrap();
+    assert_eq!((counts.registers, counts.holds), (1, 1));
+    assert_eq!(printed, sc_word::print(&taken, &d));
+    assert!(printed.contains("en %2 rst async"), "{printed}");
     assert!(
         !printed.contains(dir.path().to_str().unwrap()),
         "an absolute path reached the Word IR"
@@ -638,6 +663,75 @@ fn parameter_overrides_reach_the_worker_bundle() {
     )
     .unwrap_err();
     assert!(e.message.contains(r#""params":[]"#), "{}", e.message);
+}
+
+/// The knobs `frontend.compat`, `frontend.allow_use_before_declare` and
+/// `frontend.default_timescale`, `frontend.translate_off` and `frontend.synthesis_define` reach
+/// the request bundle of the worker as its `options`, with the defaults of the knobs. The probe worker prints the `options` of its bundle to stderr and exits
+/// with code 3; the message of `RTL0110` carries that text.
+#[test]
+fn slang_option_knobs_reach_the_worker_bundle() {
+    use std::os::unix::fs::PermissionsExt;
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("probe.sh");
+    std::fs::write(
+        &probe,
+        "#!/bin/sh\ngrep -o '\"options\":{[^}]*}' bundle.json >&2\n: > exchange.json\nexit 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let w = workers_at(dir.path(), probe.to_str().unwrap());
+    let options = |set: &[(&str, KnobValue)], n: u32| -> String {
+        let scratch = dir.path().join(format!("scratch{n}"));
+        std::fs::create_dir(&scratch).unwrap();
+        let mut c = ctx(&reg, Some((&w, &scratch)));
+        for (k, v) in set {
+            c.env.knobs.insert((*k).to_owned(), v.clone());
+        }
+        call(
+            &reg,
+            &mut c,
+            "rtl.read",
+            fake_read(dir.path(), &write(&ff_exchange())),
+        )
+        .unwrap();
+        let e = call(
+            &reg,
+            &mut c,
+            "synth.elaborate",
+            json!({"top": ["ff"], "parameters": []}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code().as_str(), "RTL0110");
+        e.message
+    };
+    let off = options(&[], 0);
+    assert!(
+        off.contains(
+            r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null,"translate_off":true,"synthesis_define":true}"#
+        ),
+        "{off}"
+    );
+    let on = options(
+        &[
+            ("frontend.compat", KnobValue::Str("vcs".into())),
+            ("frontend.allow_use_before_declare", KnobValue::Bool(true)),
+            (
+                "frontend.default_timescale",
+                KnobValue::Str("1ns/1ns".into()),
+            ),
+            ("frontend.translate_off", KnobValue::Bool(false)),
+            ("frontend.synthesis_define", KnobValue::Bool(false)),
+        ],
+        1,
+    );
+    assert!(
+        on.contains(
+            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns","translate_off":false,"synthesis_define":false}"#
+        ),
+        "{on}"
+    );
 }
 
 #[test]
@@ -938,7 +1032,6 @@ fn run_flow(
             run_dir: Some(run.clone()),
             input_run: input.map(|i| dir.join(i)),
             sarif: None,
-            terminal: None,
             notes: Vec::new(),
         },
     )
@@ -1027,6 +1120,36 @@ fn resume_after_elaborate() {
     assert!(sa.content_eq(&sb));
 }
 
+/// `word.golden` is stored in the checkpoint of the step, loads back as a golden copy equal to
+/// the working value, and a resumed run holds the same one.
+#[test]
+fn golden_survives_checkpoint_and_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = workers(dir.path());
+    let flow = flow_for(dir.path(), &write(&ff_exchange()));
+    let (a, ra) = run_flow(dir.path(), "a", &flow, &w, None, None);
+    assert!(a.ok, "{a:?}");
+    let (b, rb) = run_flow(dir.path(), "b", &flow, &w, Some("elaborate"), Some("a"));
+    assert!(b.ok, "{b:?}");
+    let read = checkpoint_design(&ra, "read").0.snapshot().design;
+    assert!(read.ext::<WordIr>(&WORD_GOLDEN).is_none());
+    let mut seen = Vec::new();
+    for run in [&ra, &rb] {
+        let d = checkpoint_design(run, "elaborate").0.snapshot().design;
+        let g = d.ext::<WordIr>(&WORD_GOLDEN).unwrap();
+        assert_eq!(g.role(), Role::Golden);
+        assert!(g.content_eq(&word_of(&d).golden()));
+        assert_eq!(g.modules().len(), 1);
+        seen.push(d);
+    }
+    assert!(
+        seen[0]
+            .ext::<WordIr>(&WORD_GOLDEN)
+            .unwrap()
+            .content_eq(seen[1].ext::<WordIr>(&WORD_GOLDEN).unwrap())
+    );
+}
+
 #[test]
 fn events_hold_no_absolute_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -1073,7 +1196,10 @@ fn events_hold_no_absolute_path() {
 fn section_registry_has_rtl() {
     let reg = sc_app::sections::section_registry();
     let names: Vec<_> = reg.extensions().iter().map(|d| d.name).collect();
-    assert_eq!(names, ["bit", "rtl", "word", "word.golden"]);
+    assert_eq!(
+        names,
+        ["bit", "hier", "rtl", "slang.bundle", "word", "word.golden"]
+    );
 }
 
 // ----- the step hash of `rtl.read` covers the bundle it reads (#177) -----
@@ -1133,7 +1259,6 @@ fn resume_elaborate(
             run_dir: Some(dir.join(name)),
             input_run: Some(dir.join("a")),
             sarif: None,
-            terminal: None,
             notes: Vec::new(),
         },
     );

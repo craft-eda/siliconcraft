@@ -16,11 +16,15 @@
     {
       packages = forAllSystems (pkgs: {
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
+        sky130-sram = pkgs.callPackage ./nix/sky130-sram.nix { };
         limbo-src = pkgs.callPackage ./nix/limbo-src.nix { };
         limbo-bookshelf-dump = pkgs.callPackage ./nix/limbo-bookshelf-dump {
           limbo-src = self.packages.${pkgs.stdenv.hostPlatform.system}.limbo-src;
         };
         ispd2005 = pkgs.callPackage ./nix/ispd2005.nix { };
+        # The headless Tracy 0.14.1 tools (`tracy-capture`, `tracy-csvexport`) that
+        # `cargo xtask bench corpus profile` runs; the version of the Tracy client of `sc`.
+        tracy-tools = pkgs.callPackage ./nix/tracy-tools.nix { };
         # The ISPD 2005 contest scripts (hpwl.pl, legal2.pl); run only by `cargo xtask`.
         ispd2005-scripts = pkgs.callPackage ./nix/ispd2005-scripts.nix { };
         # The RTL frontend corpus: Ibex, the EPFL suite and sv-tests (`bench/frontend`).
@@ -29,6 +33,8 @@
         # The clock domain crossing FIFO of the pinned gate-level designs (`bench/designs`).
         common-cells-src = pkgs.callPackage ./nix/common-cells-src.nix { };
         sv-tests = pkgs.callPackage ./nix/sv-tests.nix { };
+        # The PULP benchmark suite, release package (`bench/corpus/pulp.toml`).
+        pulp-bench = pkgs.callPackage ./nix/pulp-bench.nix { };
         # External timing references (GPL-3.0 OpenSTA, BSD-3-Clause OpenROAD). Only the
         # `ref` shell uses them, as processes run by `cargo xtask bench`.
         opensta = pkgs.callPackage ./nix/opensta.nix { };
@@ -38,14 +44,33 @@
         # SystemVerilog frontend built in and its own copy of ABC.
         yosys = pkgs.yosys;
         kepler-formal = pkgs.callPackage ./nix/kepler-formal.nix { };
+        # rIC3, the model checker that decides the sign-off equivalence (`cargo xtask bench sec`),
+        # and the PDK functional model of the clock gate cell that the hand-written model is
+        # checked against. Only the `ref` shell uses them.
+        ric3 = pkgs.callPackage ./nix/ric3.nix { };
+        sky130-models = pkgs.callPackage ./nix/sky130-models.nix { };
         # slang v12.1 and the worker that links it. Only the `synth` shell and the nightly
         # job use them; the default shell and CI never build slang.
         slang = pkgs.callPackage ./nix/slang.nix { };
         sc-slang-worker = pkgs.callPackage ./workers/slang {
           slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
         };
+        # The equivalence check tools, run as processes: certifaiger with CaDiCaL and lrat-trim
+        # (checked certificates) and the manifest `SC_EQUIV_TOOLS` of them and the slang driver.
+        lrat-trim = pkgs.callPackage ./nix/lrat-trim.nix { };
+        certifaiger = pkgs.callPackage ./nix/certifaiger.nix {
+          lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
+        };
+        equiv-tools = pkgs.callPackage ./nix/equiv-tools.nix {
+          slang = self.packages.${pkgs.stdenv.hostPlatform.system}.slang;
+          certifaiger = self.packages.${pkgs.stdenv.hostPlatform.system}.certifaiger;
+          lrat-trim = self.packages.${pkgs.stdenv.hostPlatform.system}.lrat-trim;
+          ric3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
+        };
+        # The manifest of the pinned workers: the slang worker and `yosys-abc` of the Yosys pin.
         sc-workers = pkgs.callPackage ./nix/sc-workers.nix {
           sc-slang-worker = self.packages.${pkgs.stdenv.hostPlatform.system}.sc-slang-worker;
+          yosys = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
         };
       });
 
@@ -77,6 +102,9 @@
           ] ++ nativeLibraries;
           # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
+          # The efabless sky130 SRAM macros (LEF, Liberty, logs): the data behind the abstract
+          # SRAM views.
+          SC_SKY130_SRAM = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-sram;
           # Every build goes through sccache; the cache directory and size come
           # from the environment (CI sets them in the runner unit).
           RUSTC_WRAPPER = "sccache";
@@ -100,16 +128,32 @@
           SC_OPENROAD = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad;
           SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
           SC_KEPLER = self.packages.${pkgs.stdenv.hostPlatform.system}.kepler-formal;
+          SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
+          SC_SKY130_MODELS = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-models;
+          SC_IVERILOG = pkgs.iverilog;
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
+          SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
+          SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
         });
-        # The default shell plus the pinned workers (slang): `SC_WORKERS` is the manifest. The
-        # RTL corpus is `SC_IBEX`, `SC_EPFL` and `SC_SV_TESTS`.
+        # The default shell plus the pinned workers (slang and abc): `SC_WORKERS` is the manifest. The
+        # RTL corpus is `SC_IBEX`, `SC_EPFL`, `SC_SV_TESTS`, `SC_COMMON_CELLS` and the PULP suite
+        # `SC_PULP_BENCH`.
         synth = default.overrideAttrs (_: {
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_EPFL = self.packages.${pkgs.stdenv.hostPlatform.system}.epfl;
           SC_SV_TESTS = self.packages.${pkgs.stdenv.hostPlatform.system}.sv-tests;
+          SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
+          SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;
+          # The tools of the sign-off of our own netlists (`bench synth-area`).
+          SC_YOSYS = self.packages.${pkgs.stdenv.hostPlatform.system}.yosys;
+          SC_RIC3 = self.packages.${pkgs.stdenv.hostPlatform.system}.ric3;
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
+          # The Tracy command-line tools of `cargo xtask bench corpus profile`.
+          SC_TRACY_TOOLS = self.packages.${pkgs.stdenv.hostPlatform.system}.tracy-tools;
+          # The equivalence tools (slang driver, certifaiger with CaDiCaL and lrat-trim); the
+          # Yosys and rIC3 are set above; the other reference tools stay in the `ref` shell.
+          SC_EQUIV_TOOLS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.equiv-tools}/equiv-tools.json";
         });
       });
     };

@@ -173,7 +173,6 @@ fn go(
             run_dir: Some(root.join(name)),
             input_run: input.map(|i| root.join(i)),
             sarif: None,
-            terminal: None,
             notes: Vec::new(),
         },
     )

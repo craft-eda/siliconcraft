@@ -6,7 +6,14 @@ use std::collections::BTreeMap;
 use sc_api::coverage::{Construct, Support, ignored_message, times};
 use sc_api::diag::{Diagnostic, Location};
 
-use crate::codes::{RTL0225, RTL0301, RTL0302};
+use crate::codes::{RTL0225, RTL0301, RTL0302, RTL0304};
+
+/// The ignored rows that drop string-only logic: their note is `RTL0304`, not `RTL0301`.
+const STRING_ONLY: &[(&str, &str)] = &[
+    ("type", "string variable"),
+    ("statement", "string assignment"),
+    ("system", "string formatting"),
+];
 
 /// The uses of one kind: how many, and the earliest.
 struct Slot {
@@ -49,6 +56,8 @@ pub(crate) struct Fold {
     unknown: Option<Slot>,
     /// The largest sizes that the run met.
     peaks: Peaks,
+    /// The ops built as their value instead of an op (`expr::fold_op`).
+    folded: u64,
 }
 
 /// The largest sizes that a lowering met, for measuring the limits of the frontend.
@@ -79,6 +88,16 @@ fn unknown_message(count: u64) -> String {
 }
 
 impl Fold {
+    /// Records an op that was built as its value.
+    pub(crate) fn note_folded(&mut self) {
+        self.folded += 1;
+    }
+
+    /// The ops built as their value so far.
+    pub(crate) fn folded(&self) -> u64 {
+        self.folded
+    }
+
     /// Records the iterations and calls of one procedure run.
     pub(crate) fn peak_run(&mut self, iterations: u64, calls: u64) {
         self.peaks.iterations = self.peaks.iterations.max(iterations);
@@ -171,7 +190,12 @@ impl Fold {
                         ),
                     )
                 } else {
-                    Diagnostic::new(RTL0301, ignored_message(c.name, c.context, count, c.note))
+                    let code = if STRING_ONLY.contains(&(c.context, c.name)) {
+                        RTL0304
+                    } else {
+                        RTL0301
+                    };
+                    Diagnostic::new(code, ignored_message(c.name, c.context, count, c.note))
                 };
                 out.push((first.clone(), d.at(first).with_payload(payload(count))));
             }

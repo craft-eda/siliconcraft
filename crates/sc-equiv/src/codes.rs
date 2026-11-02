@@ -1,0 +1,228 @@
+//! The diagnostic codes of this crate (`EQV0001` to `EQV0099`).
+
+use sc_api::diag::{Code, CodeInfo};
+
+/// Every output bit is proved equivalent.
+pub const EQV0001: Code = Code::note("EQV0001");
+/// An output bit differs.
+pub const EQV0002: Code = Code::error("EQV0002");
+/// An output bit has no reachable defined state.
+pub const EQV0003: Code = Code::error("EQV0003");
+/// Output bits are neither proved nor refuted.
+pub const EQV0004: Code = Code::error("EQV0004");
+/// The run refused its input.
+pub const EQV0005: Code = Code::error("EQV0005");
+/// The checker rejected the certificate of the search.
+pub const EQV0006: Code = Code::error("EQV0006");
+/// A trace of the search failed the trace check.
+pub const EQV0007: Code = Code::error("EQV0007");
+/// A tool cannot be found or identified.
+pub const EQV0008: Code = Code::error("EQV0008");
+/// A tool exited in a way the driver does not know.
+pub const EQV0009: Code = Code::error("EQV0009");
+/// A tool was stopped at its time or memory limit.
+pub const EQV0010: Code = Code::warning("EQV0010");
+/// An output bit is x in a large share of random simulation steps.
+pub const EQV0011: Code = Code::warning("EQV0011");
+/// The top has no output bit to compare.
+pub const EQV0012: Code = Code::error("EQV0012");
+/// A file of the run cannot be written.
+pub const EQV0013: Code = Code::error("EQV0013");
+/// The output of a tool is not one the driver recognises.
+pub const EQV0014: Code = Code::error("EQV0014");
+/// A tool was stopped because the run was cancelled.
+pub const EQV0015: Code = Code::warning("EQV0015");
+/// A trace refutes its gold start, not the claim.
+pub const EQV0016: Code = Code::note("EQV0016");
+/// A witness of rIC3 failed the trace check.
+pub const EQV0017: Code = Code::note("EQV0017");
+
+/// The codes of this crate.
+pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: EQV0001,
+        summary: "equivalent",
+        explanation: "Every output bit is proved equivalent: an accepted certificate covers \
+                      the bit and a checked trace covers its cover target. Nothing to fix. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0002,
+        summary: "an output bit differs",
+        explanation: "An output bit of the implementation differs from gold in a state \
+                      where gold is defined. The message names the bits that differ. \
+                      Fix the implementation or the gold source. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0003,
+        summary: "an output bit is vacuous",
+        explanation: "An output bit has no reachable defined state: its cover target is \
+                      proved unreachable, so gold is x in every reachable state and the \
+                      comparison says nothing. The message names the bit. Check the reset \
+                      and the initial values of gold. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0004,
+        summary: "output bits are undecided",
+        explanation: "When the run ended, some output bits are undecided: a bit has no \
+                      accepted certificate, or it is proved but its cover target is open. \
+                      For example a budget ran out or a result was not certified. The \
+                      message names each undecided bit with its reason. Raise the budget \
+                      or simplify the design. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0005,
+        summary: "the run refused its input",
+        explanation: "The run did not start the search because an input is not supported. \
+                      The refusal diagnostics that come with it name the reason. Fix the \
+                      input the refusal names. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0006,
+        summary: "certificate rejected",
+        explanation: "The certificate checker rejected the certificate of the search: a \
+                      check failed, or the checker refused to read the witness. The \
+                      message names the checks or gives the message of the checker. This \
+                      is an internal error, never a difference in the design. Report it \
+                      with the run directory. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0007,
+        summary: "trace not confirmed",
+        explanation: "A trace from the search failed the trace check. This is an internal \
+                      error, never a difference in the design. Report it with the run \
+                      directory. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0008,
+        summary: "tool unavailable",
+        explanation: "The runner cannot find a tool, or cannot identify it (version or \
+                      hash). The message names the tool and the path searched. Install the \
+                      pinned tool or fix its path. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0009,
+        summary: "tool failed",
+        explanation: "A tool exited in a way the driver does not know: an exit code or a \
+                      signal outside its documented set. The message names the tool and \
+                      the exit. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0010,
+        summary: "tool limit",
+        explanation: "A tool was stopped at its time or memory limit. The message names \
+                      the tool and the limit. The result of the run may be undecided. \
+                      Raise the limit. Severity: warning.",
+    },
+    CodeInfo {
+        code: EQV0011,
+        summary: "high x rate",
+        explanation: "An output bit of gold is x after reset in a share of random \
+                      simulation steps above the knob. The simulation is untrusted: this is \
+                      a hint, not a verdict. Check the reset and the initial values of the \
+                      design. Severity: warning.",
+    },
+    CodeInfo {
+        code: EQV0012,
+        summary: "no output bits",
+        explanation: "The top module has no output bit to compare, so there is nothing to \
+                      prove. Add an output port or name another top. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0013,
+        summary: "run file not written",
+        explanation: "A file of the run directory, such as the checker log, cannot be \
+                      written. The message names the file and the cause. Check the space \
+                      and the permissions of the run directory. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0014,
+        summary: "tool output not recognised",
+        explanation: "The output of a tool does not match what the driver expects from the \
+                      pinned build: a run that exits normally without the accept pattern, \
+                      an error line of another kind such as a missing input file, or output \
+                      cut at its cap. The message names the cause and the stream. The \
+                      driver never takes such a run as a pass. Report it with the run \
+                      directory. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0015,
+        summary: "tool cancelled",
+        explanation: "A tool was stopped because the run was cancelled. Its result is not \
+                      used and the outcome of the run may be undecided. Severity: warning.",
+    },
+    CodeInfo {
+        code: EQV0016,
+        summary: "only the gold start of a trace refuted",
+        explanation: "A trace differs, but with the impl start and the inputs of the trace \
+                      some gold start keeps every compared bit equal over its steps. The \
+                      trace refutes its own gold start (a paired or a free one), not the claim \
+                      that some gold start matches, so the bit stays undecided. The message \
+                      names the bit. A register pair by name that does not hold, or a gold \
+                      register that no name pairs, is the usual cause. Severity: note.",
+    },
+    CodeInfo {
+        code: EQV0017,
+        summary: "a witness of rIC3 not confirmed",
+        explanation: "rIC3, an untrusted engine, answered that a bad is reachable, but its \
+                      witness failed the trace check on the model file. The witness counts \
+                      for nothing and the bit stays undecided unless the bounded search of the \
+                      run finds a trace of its own. The message names the trace file and the \
+                      reason. Severity: note.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_api::diag::Severity;
+
+    #[test]
+    fn codes_have_their_severity_sentence() {
+        let mut seen = std::collections::BTreeSet::new();
+        for c in CODES {
+            let id = c.code.as_str();
+            assert!(c.code.is_valid(), "{id}");
+            assert!(seen.insert(id.to_owned()), "{id} twice");
+            let n: u32 = id.strip_prefix("EQV").unwrap().parse().unwrap();
+            assert!((1..=99).contains(&n), "{id} outside EQV0001 to EQV0099");
+            let word = match c.severity() {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                Severity::Note => "note",
+            };
+            assert!(
+                c.explanation.ends_with(&format!("Severity: {word}.")),
+                "{id}: {}",
+                c.explanation
+            );
+            assert!(!c.explanation.contains('\u{2014}'), "{id}");
+        }
+        assert_eq!(seen.len(), 17);
+        let expected = [
+            (EQV0001, Severity::Note),
+            (EQV0002, Severity::Error),
+            (EQV0003, Severity::Error),
+            (EQV0004, Severity::Error),
+            (EQV0005, Severity::Error),
+            (EQV0006, Severity::Error),
+            (EQV0007, Severity::Error),
+            (EQV0008, Severity::Error),
+            (EQV0009, Severity::Error),
+            (EQV0010, Severity::Warning),
+            (EQV0011, Severity::Warning),
+            (EQV0012, Severity::Error),
+            (EQV0013, Severity::Error),
+            (EQV0014, Severity::Error),
+            (EQV0015, Severity::Warning),
+            (EQV0016, Severity::Note),
+            (EQV0017, Severity::Note),
+        ];
+        assert_eq!(expected.len(), CODES.len());
+        for (code, sev) in expected {
+            assert_eq!(code.severity(), Some(sev), "{}", code.as_str());
+            let info = CODES.iter().find(|c| c.code == code).unwrap();
+            assert_eq!(info.severity(), sev, "{}", code.as_str());
+        }
+    }
+}

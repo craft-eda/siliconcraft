@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn every_code_constant_is_registered_exactly_once() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let root = crate::xtask_dir().join("../crates");
         let mut consts = Vec::new();
         for krate in registered() {
             constants(&root.join(krate.krate).join("src"), &mut consts);
@@ -111,14 +111,23 @@ mod tests {
             ("sc-db", vec!["SCL", "DB"]),
             ("sc-libbuild", vec!["LB"]),
             ("sc-word", vec!["WRD"]),
+            ("sc-aiger", vec!["BIT"]),
             ("sc-bit", vec!["BIT"]),
             ("sc-worker", vec!["WRK"]),
             ("sc-sat", vec!["SAT"]),
+            ("sc-check", vec!["CHK"]),
+            ("sc-synth", vec!["SYN"]),
+            ("sc-steiner", vec!["STN"]),
             ("sc-timing", vec!["TIM"]),
             ("sc-floorplan", vec!["FLP"]),
             ("sc-place", vec!["PLC"]),
             ("sc-frontend", vec!["RTL"]),
             ("sc-app", vec!["APP"]),
+            ("sc-equiv", vec!["EQV"]),
+            ("sc-equiv-rtl", vec!["EQV"]),
+            ("sc-equiv-word", vec!["EQV"]),
+            ("sc-equiv-model", vec!["EQV"]),
+            ("sc-equiv-net", vec!["EQV"]),
         ];
         for krate in registered() {
             let want = &prefixes
@@ -136,6 +145,118 @@ mod tests {
                 assert!(want.contains(&letters.as_str()), "{}", c.code.as_str());
             }
         }
+    }
+
+    /// The `EQV` numbers a crate of the equivalence group may use, as an inclusive range.
+    /// `sc-equiv-aig`, `sc-equiv-search` and `sc-equiv-cert` raise no codes and have no range.
+    fn equiv_range(krate: &str) -> Option<(u32, u32)> {
+        match krate {
+            "sc-equiv" => Some((1, 99)),
+            "sc-equiv-rtl" => Some((100, 199)),
+            "sc-equiv-word" => Some((200, 299)),
+            "sc-equiv-model" => Some((300, 399)),
+            "sc-equiv-net" => Some((400, 499)),
+            _ => None,
+        }
+    }
+
+    /// Why `code`, registered by `krate`, is not allowed, or `None` if it is.
+    fn equiv_out_of_range(krate: &str, code: &str) -> Option<String> {
+        let Some(number) = code.strip_prefix("EQV") else {
+            return krate
+                .starts_with("sc-equiv")
+                .then(|| format!("{code} in {krate} does not have the prefix EQV"));
+        };
+        let Some((lo, hi)) = equiv_range(krate) else {
+            return Some(format!("{krate} may not raise {code}: it has no EQV range"));
+        };
+        match number.parse::<u32>() {
+            Ok(n) if (lo..=hi).contains(&n) => None,
+            _ => Some(format!(
+                "{code} in {krate} is outside EQV{lo:04} to EQV{hi:04}"
+            )),
+        }
+    }
+
+    /// The `BIT` numbers of `sc-aiger`: the reader (0201 to 0214) and the writer codes 0301,
+    /// 0304 and 0305. `sc-bit` has every other `BIT` number.
+    fn is_aiger_bit(n: u32) -> bool {
+        (201..=214).contains(&n) || matches!(n, 301 | 304 | 305)
+    }
+
+    /// Why `code`, registered by `krate`, is not allowed in the `BIT` split, or `None`.
+    fn bit_out_of_range(krate: &str, code: &str) -> Option<String> {
+        let number = code.strip_prefix("BIT")?.parse::<u32>().ok()?;
+        match krate {
+            "sc-aiger" if !is_aiger_bit(number) => Some(format!(
+                "{code} in sc-aiger is not one of BIT0201 to BIT0214, BIT0301, BIT0304, BIT0305"
+            )),
+            "sc-bit" if is_aiger_bit(number) => {
+                Some(format!("{code} in sc-bit belongs to sc-aiger"))
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn bit_codes_stay_in_their_crate_range() {
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                if c.code.as_str().starts_with("BIT") {
+                    seen += 1;
+                }
+                if let Some(why) = bit_out_of_range(krate.krate, c.code.as_str()) {
+                    bad.push(why);
+                }
+            }
+        }
+        assert!(seen > 40, "{seen}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+        // The check can fail.
+        assert!(bit_out_of_range("sc-aiger", "BIT0201").is_none());
+        assert!(bit_out_of_range("sc-aiger", "BIT0305").is_none());
+        assert!(bit_out_of_range("sc-aiger", "BIT0302").is_some());
+        assert!(bit_out_of_range("sc-aiger", "BIT0101").is_some());
+        assert!(bit_out_of_range("sc-aiger", "BIT0215").is_some());
+        assert!(bit_out_of_range("sc-bit", "BIT0214").is_some());
+        assert!(bit_out_of_range("sc-bit", "BIT0301").is_some());
+        assert!(bit_out_of_range("sc-bit", "BIT0302").is_none());
+        assert!(bit_out_of_range("sc-bit", "BIT0601").is_none());
+    }
+
+    #[test]
+    fn equiv_codes_stay_in_their_crate_range() {
+        let mut seen = 0;
+        let mut bad = Vec::new();
+        for krate in registered() {
+            for c in krate.codes.iter().flat_map(|t| t.iter()) {
+                seen += 1;
+                if let Some(why) = equiv_out_of_range(krate.krate, c.code.as_str()) {
+                    bad.push(why);
+                }
+            }
+        }
+        assert!(seen > 0);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+        // The check can fail: synthetic codes outside the ranges.
+        assert!(equiv_out_of_range("sc-equiv", "EQV0001").is_none());
+        assert!(equiv_out_of_range("sc-equiv", "EQV0099").is_none());
+        assert!(equiv_out_of_range("sc-equiv", "EQV0100").is_some());
+        assert!(equiv_out_of_range("sc-equiv-rtl", "EQV0099").is_some());
+        assert!(equiv_out_of_range("sc-equiv-rtl", "EQV0199").is_none());
+        assert!(equiv_out_of_range("sc-equiv-word", "EQV0300").is_some());
+        assert!(equiv_out_of_range("sc-equiv-model", "EQV0399").is_none());
+        assert!(equiv_out_of_range("sc-equiv-model", "EQV0400").is_some());
+        assert!(equiv_out_of_range("sc-equiv-net", "EQV0400").is_none());
+        assert!(equiv_out_of_range("sc-equiv-net", "EQV0499").is_none());
+        assert!(equiv_out_of_range("sc-equiv-net", "EQV0399").is_some());
+        assert!(equiv_out_of_range("sc-equiv-model", "WRD0300").is_some());
+        assert!(equiv_out_of_range("sc-equiv-search", "EQV0001").is_some());
+        assert!(equiv_out_of_range("sc-equiv-cert", "EQV0001").is_some());
     }
 
     /// Checks that an explanation ends with `Severity: <error|warning|note>.` as its last
@@ -277,7 +398,7 @@ mod tests {
     /// literal of a registered code with another severity. This finds those.
     #[test]
     fn every_code_literal_has_the_registered_severity() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let root = crate::xtask_dir().join("../crates");
         let mut registry = BTreeMap::new();
         let mut files = Vec::new();
         for krate in registered() {
@@ -343,7 +464,7 @@ mod tests {
     /// its code has. Only the severity policy may use it.
     #[test]
     fn only_the_policy_changes_a_severity() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let root = crate::xtask_dir().join("../crates");
         let mut files = Vec::new();
         for krate in registered() {
             rust_files(&root.join(krate.krate).join("src"), &mut files);

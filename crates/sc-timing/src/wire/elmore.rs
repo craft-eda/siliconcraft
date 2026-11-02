@@ -14,10 +14,10 @@
 use sc_core::geom::Point;
 use sc_core::id::LibCellId;
 
-use super::steiner::Tree;
 use super::unit_rc::UnitRc;
 use crate::delay::PackedLib;
 use crate::types::Rf;
+use sc_steiner::Tree;
 
 /// An RC tree in preorder: the parent of node `i` has a lower index than `i`, and node 0 is the
 /// root, the driver. All sums run in node order, so results are the same on every run.
@@ -51,7 +51,7 @@ impl RcTree {
     ///
     /// # Panics
     /// Panics when an edge of `tree` has a parent that no earlier edge reached, which a tree
-    /// from [`steiner`](super::steiner::steiner) never has.
+    /// from [`steiner`](sc_steiner::steiner) never has.
     #[must_use]
     #[allow(clippy::many_single_char_names, reason = "the symbols of the paper")]
     pub fn build(tree: &Tree, unit: &UnitRc, dbu_per_um: f64, pin_caps_ff: &[f64]) -> RcTree {

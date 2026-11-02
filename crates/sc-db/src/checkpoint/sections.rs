@@ -24,6 +24,9 @@ use crate::tables::{
     is_normalised,
 };
 
+#[path = "route_sections.rs"]
+mod route;
+
 /// One section of the format, for the generated documentation.
 #[derive(Copy, Clone, Debug)]
 pub struct SectionDoc {
@@ -125,6 +128,31 @@ pub const SECTIONS: &[SectionDoc] = &[
         "dp_regions.name",
         ElemKind::U32,
         "The name of each region, as a name ID.",
+    ),
+    sd(
+        "gcell_grid.alive",
+        ElemKind::U8,
+        "Tells live gcell grid patterns from deleted rows.",
+    ),
+    sd(
+        "gcell_grid.axis",
+        ElemKind::U8,
+        "The axis of each pattern: 0 lines at X positions, 1 lines at Y positions.",
+    ),
+    sd(
+        "gcell_grid.count",
+        ElemKind::U32,
+        "The number of grid lines of each pattern (DEF DO), at least 1.",
+    ),
+    sd(
+        "gcell_grid.start",
+        ElemKind::I32,
+        "The position of the first line of each pattern.",
+    ),
+    sd(
+        "gcell_grid.step",
+        ElemKind::I32,
+        "The distance between the lines of each pattern, at least 1.",
     ),
     sd(
         "groups.alive",
@@ -416,7 +444,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         ElemKind::I32x2,
         "The distance between sites in each row. A vertical row has an X of 0. (0, 0) for a row of one site, which has no direction and no spacing; the reader rejects another value (DB0106).",
     ),
-    sd("segs.a", ElemKind::I32x2, "One end of each route segment."),
+    sd(
+        "segs.a",
+        ElemKind::I32x2,
+        "One end of each route segment, or the lower left corner of a rectangle.",
+    ),
     sd(
         "segs.alive",
         ElemKind::U8,
@@ -425,7 +457,27 @@ pub const SECTIONS: &[SectionDoc] = &[
     sd(
         "segs.b",
         ElemKind::I32x2,
-        "The other end of each route segment. The segment is horizontal or vertical.",
+        "The other end of each route segment, or the upper right corner of a rectangle. A path is horizontal or vertical.",
+    ),
+    sd(
+        "segs.ext_a",
+        ElemKind::I32,
+        "The extension of each path past `a`, at least 0; i32::MIN for the DEF default (half the width for regular wiring, 0 for special wiring) and for a rectangle or virtual connection.",
+    ),
+    sd(
+        "segs.ext_b",
+        ElemKind::I32,
+        "The extension of each path past `b`, as `segs.ext_a`.",
+    ),
+    sd(
+        "segs.form",
+        ElemKind::U8,
+        "What each row describes: 0 path, 1 rectangle (DEF RECT), 2 virtual connection (DEF VIRTUAL).",
+    ),
+    sd(
+        "segs.kind",
+        ElemKind::U8,
+        "The wiring of each row: 0 regular (DEF NETS), 1 special (DEF SPECIALNETS).",
     ),
     sd(
         "segs.layer",
@@ -438,9 +490,19 @@ pub const SECTIONS: &[SectionDoc] = &[
         "The net each route segment belongs to.",
     ),
     sd(
+        "segs.shape",
+        ElemKind::U8,
+        "The DEF special wiring SHAPE of each row: 0 none, then RING, PADRING, BLOCKRING, STRIPE, FOLLOWPIN, IOWIRE, COREWIRE, BLOCKWIRE, BLOCKAGEWIRE, FILLWIRE, FILLWIREOPC, DRCFILL as 1 to 12.",
+    ),
+    sd(
+        "segs.status",
+        ElemKind::U8,
+        "The route status of each row: 0 ROUTED, 1 FIXED, 2 COVER, 3 NOSHIELD.",
+    ),
+    sd(
         "segs.width",
         ElemKind::I32,
-        "The wire width of each route segment, at least 1.",
+        "The wire width of each path, at least 1; 0 for a rectangle or virtual connection.",
     ),
     sd(
         "tracks.alive",
@@ -471,6 +533,143 @@ pub const SECTIONS: &[SectionDoc] = &[
         "tracks.step",
         ElemKind::I32,
         "The distance between tracks in each pattern.",
+    ),
+    sd(
+        "via_def_rects.hi",
+        ElemKind::I32x2,
+        "The upper right corner of each rectangle of the fixed via definitions, in definition order.",
+    ),
+    sd(
+        "via_def_rects.layer",
+        ElemKind::U32,
+        "The layer of each rectangle of the fixed via definitions.",
+    ),
+    sd(
+        "via_def_rects.lo",
+        ElemKind::I32x2,
+        "The lower left corner of each rectangle of the fixed via definitions.",
+    ),
+    sd(
+        "via_defs.alive",
+        ElemKind::U8,
+        "Tells live via definitions from deleted rows.",
+    ),
+    sd(
+        "via_defs.bottom",
+        ElemKind::U32,
+        "The lower layer of each via definition.",
+    ),
+    sd(
+        "via_defs.cut",
+        ElemKind::U32,
+        "The cut layer of each via definition.",
+    ),
+    sd(
+        "via_defs.cut_size",
+        ElemKind::I32x2,
+        "The cut width and height of each generated via; (0, 0) for a fixed via.",
+    ),
+    sd(
+        "via_defs.cut_spacing",
+        ElemKind::I32x2,
+        "The x and y spacing between the cut edges of each generated via; (0, 0) for a fixed via.",
+    ),
+    sd(
+        "via_defs.enc_bottom",
+        ElemKind::I32x2,
+        "The enclosure of the cut array by the bottom layer; (0, 0) for a fixed via.",
+    ),
+    sd(
+        "via_defs.enc_top",
+        ElemKind::I32x2,
+        "The enclosure of the cut array by the top layer; (0, 0) for a fixed via.",
+    ),
+    sd(
+        "via_defs.generated",
+        ElemKind::U8,
+        "1 for a via made by a via rule (DEF VIAS with VIARULE), 0 for a fixed via of rectangles.",
+    ),
+    sd(
+        "via_defs.name",
+        ElemKind::U32,
+        "The name of each via definition, as a name ID.",
+    ),
+    sd(
+        "via_defs.offset_bottom",
+        ElemKind::I32x2,
+        "The extra offset of the bottom layer shape; (0, 0) for a fixed via.",
+    ),
+    sd(
+        "via_defs.offset_top",
+        ElemKind::I32x2,
+        "The extra offset of the top layer shape; (0, 0) for a fixed via.",
+    ),
+    sd(
+        "via_defs.origin",
+        ElemKind::I32x2,
+        "The offset of all shapes of a generated via; (0, 0) for a fixed via.",
+    ),
+    sd(
+        "via_defs.pattern",
+        ElemKind::U32,
+        "The cut pattern of a generated via, as a name ID; u32::MAX for none.",
+    ),
+    sd(
+        "via_defs.rect_count",
+        ElemKind::U32,
+        "The number of rectangles of each via definition in the via_def_rects sections; 0 for a generated via. The counts add up to the length of the pool.",
+    ),
+    sd(
+        "via_defs.rowcol",
+        ElemKind::U32x2,
+        "The cut rows and columns of a generated via, each at least 1; (0, 0) for a fixed via.",
+    ),
+    sd(
+        "via_defs.rule",
+        ElemKind::U32,
+        "The via rule of a generated via, as a name ID; 0 for a fixed via.",
+    ),
+    sd(
+        "via_defs.top",
+        ElemKind::U32,
+        "The upper layer of each via definition.",
+    ),
+    sd(
+        "vias.alive",
+        ElemKind::U8,
+        "Tells live vias from deleted rows.",
+    ),
+    sd("vias.at", ElemKind::I32x2, "The origin of each via."),
+    sd(
+        "vias.def",
+        ElemKind::U32,
+        "The via definition of each via: an index into the vias of the library set, or a via definition ID of the design (see vias.def_kind).",
+    ),
+    sd(
+        "vias.def_kind",
+        ElemKind::U8,
+        "0 when vias.def is a library via, 1 when it is a design via definition.",
+    ),
+    sd(
+        "vias.kind",
+        ElemKind::U8,
+        "The wiring of each via: 0 regular, 1 special.",
+    ),
+    sd("vias.net", ElemKind::U32, "The net each via belongs to."),
+    sd(
+        "vias.orient",
+        ElemKind::U8,
+        "The orientation of each via around its origin.",
+    ),
+    sd(
+        "vias.shape",
+        ElemKind::U8,
+        "The DEF special wiring SHAPE of each via, coded as segs.shape.",
+    ),
+    sd(
+        "vias.status",
+        ElemKind::U8,
+        "The route status of each via: 0 ROUTED, 1 FIXED, 2 COVER, 3 NOSHIELD.",
     ),
 ];
 
@@ -885,7 +1084,7 @@ pub(crate) fn design_sections<'a>(
     let pt = |c: &[Point]| mapped(c, |q| [q.x, q.y]);
     let (offsets, bytes) = name_sections(names)?;
     let [lib_corner, lib_digest, lib_path] = libset_sections(d, names)?;
-    Ok(vec![
+    let mut out = vec![
         col("blockages.alive", U8, &blockages.alive, alive),
         col("blockages.kind", U8, &blockages.kind, |c| {
             mapped(c, |k| blockage_kind_code(*k))
@@ -1025,7 +1224,10 @@ pub(crate) fn design_sections<'a>(
         }),
         col("tracks.start", I32, &tracks.start, le),
         col("tracks.step", I32, &tracks.step, le),
-    ])
+    ];
+    out.extend(route::route_sections(d));
+    out.sort_by(|a, b| a.name.cmp(b.name));
+    Ok(out)
 }
 
 /// `names.offsets` and `names.bytes`.
@@ -1744,6 +1946,7 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
         b: load(r, "segs.b", point)?,
         width: load(r, "segs.width", Some::<i32>)?,
         alive: alive("segs.alive")?,
+        ..SegTable::default()
     };
     table_len(&[
         ("segs.net", segs.net.len()),
@@ -1753,6 +1956,8 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
         ("segs.width", segs.width.len()),
         ("segs.alive", segs.alive.len()),
     ])?;
+    let mut segs = segs;
+    route::load_seg_columns(r, &mut segs)?;
     Ok(Physical {
         blockages,
         regions,
@@ -1852,14 +2057,15 @@ fn check_physical_refs(d: &Design) -> Result<(), CheckpointError> {
             return Err(bad("segs.layer", "is the reserved no-layer value"));
         }
         let (a, b) = (t.a.get(i), t.b.get(i));
-        if a.x != b.x && a.y != b.y {
+        let path = *t.form.get(i) == crate::route_tables::SegForm::Path;
+        if path && a.x != b.x && a.y != b.y {
             return Err(bad("segs.b", "is not horizontal or vertical"));
         }
-        if *t.width.get(i) < 1 {
+        if path && *t.width.get(i) < 1 {
             return Err(bad("segs.width", "is below 1"));
         }
     }
-    Ok(())
+    route::check_route_refs(d)
 }
 
 /// Live rows must use cells and layers the library set has. Without a library set there
@@ -1908,7 +2114,7 @@ fn check_lib_refs(d: &Design) -> Result<(), CheckpointError> {
             return Err(bad("segs.layer", "names a layer outside the library set"));
         }
     }
-    Ok(())
+    route::check_route_lib_refs(d, outside)
 }
 
 fn check_region_ref(d: &Design, section: &str, region: RegionId) -> Result<(), CheckpointError> {
@@ -1950,6 +2156,7 @@ fn check_io_pin_refs(d: &Design) -> Result<(), CheckpointError> {
 /// Builds the design from a checkpoint, checking every value and every reference.
 ///
 /// `generation` is 0. The derived pin-list columns are rebuilt.
+#[allow(clippy::too_many_lines, reason = "one table after the other")]
 pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, CheckpointError> {
     let present = check_sections(r, reg)?;
     let names = load_names(r)?;
@@ -2000,6 +2207,7 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
     ])?;
     let floorplan = load_floorplan(r)?;
     let physical = load_physical(r, nn)?;
+    let rt = route::load_route(r, nn)?;
 
     check_high_water(&[
         ("hwm.modules", ml, hwm.modules),
@@ -2021,6 +2229,9 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         ("hwm.groups", physical.groups.len(), hwm.groups),
         ("hwm.segs", physical.segs.len(), hwm.segs),
         ("hwm.dp_regions", physical.dp_regions.len(), hwm.dp_regions),
+        ("hwm.vias", rt.vias.len(), hwm.vias),
+        ("hwm.via_defs", rt.via_defs.len(), hwm.via_defs),
+        ("hwm.gcell_grid", rt.gcell_grid.len(), hwm.gcell_grid),
     ])?;
     let libs = load_libs(r, &names)?;
     let constraints = load_constraints(r)?;
@@ -2045,6 +2256,9 @@ pub(crate) fn to_design(r: &Reader, reg: &SectionRegistry) -> Result<Design, Che
         groups: physical.groups,
         dp_regions: physical.dp_regions,
         segs: physical.segs,
+        vias: rt.vias,
+        via_defs: rt.via_defs,
+        gcell_grid: rt.gcell_grid,
         libs,
         constraints,
         extensions,

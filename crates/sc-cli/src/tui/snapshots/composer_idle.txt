@@ -1,0 +1,5 @@
+
+ › type a command, or "help"
+
+  .sc/runs/003 · 2/4 synth.map · 0:42                          ⚠ 1 · ✗ 0
+  Tab complete · ↑ history · Ctrl-R search · Ctrl-T trace · Ctrl-D quit

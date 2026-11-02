@@ -13,7 +13,7 @@ use sc_db::DpRegionTable;
 
 use crate::codes::{
     BIT0101, BIT0102, BIT0103, BIT0104, BIT0105, BIT0106, BIT0107, BIT0108, BIT0109, BIT0110,
-    BIT0111, BIT0112, BIT0113,
+    BIT0111, BIT0112, BIT0113, BIT0402, BIT0403, BIT0404, BIT0405,
 };
 use crate::ids::{BInstId, BModuleId, BPortId, CellId, NONE, NodeId, SeqId, TriId};
 use crate::ir::BitIr;
@@ -49,8 +49,8 @@ enum Obj {
 }
 
 /// Checks every rule of the Bit IR: fanins, sorted operands, loops through logic, ports,
-/// sequential rows, cell and instance shapes, region tags, tri-state ports and the
-/// hierarchy.
+/// sequential rows, element names, cell and instance shapes, master pin rows of fixed cells,
+/// region tags, tri-state ports and the hierarchy.
 ///
 /// A region tag must be in range on every node and cell row, live or dead, because the
 /// loader checks every row; it must name a live region, and one region must tag one
@@ -66,7 +66,10 @@ pub fn verify(ir: &BitIr, dp_regions: &DpRegionTable) -> Report {
     let mut v = Verifier::new(ir);
     v.nodes();
     v.seq_rows();
+    v.seq_names();
     v.cells();
+    v.master_pins();
+    v.cell_names();
     v.insts();
     v.ports();
     v.tris();
@@ -406,6 +409,36 @@ impl<'a> Verifier<'a> {
         }
     }
 
+    /// Every live sequential element has a name that no other live element of its module has.
+    fn seq_names(&mut self) {
+        let ir = self.ir;
+        let mut seen: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        for s in 0..ir.seqs.node.len() {
+            let node = *ir.seqs.node.get(s);
+            if !self.live(node) {
+                continue;
+            }
+            let (name, module) = (*ir.seqs.name.get(s), *ir.nodes.module.get(node));
+            let text = (name < ir.strings.len()).then(|| &**ir.strings.get(name));
+            let seq = SeqId::new(s);
+            if text.is_none_or(str::is_empty) {
+                self.err(BIT0403, Obj::Seq, s, || {
+                    format!("{seq}: the element has no name")
+                });
+            } else if let Some(&first) = seen.get(&(module, name)) {
+                let first = SeqId::new(first);
+                self.err(BIT0403, Obj::Seq, s, || {
+                    format!(
+                        "{seq}: the name `{}` is also the name of {first}",
+                        text.unwrap_or_default()
+                    )
+                });
+            } else {
+                seen.insert((module, name), s);
+            }
+        }
+    }
+
     // ---- cells and instances ----
 
     /// The live output nodes of cells or instances, per row.
@@ -443,13 +476,19 @@ impl<'a> Verifier<'a> {
             let kind: CellKind = *ir.cells.kind.get(c);
             let module = *ir.cells.module.get(c);
             let pins = *ir.cells.pins.get(c);
-            if pins[1] != kind.input_count() {
+            if let Some(n_in) = kind.input_count()
+                && pins[1] != n_in
+            {
                 self.err(BIT0106, Obj::Cell, c, || {
-                    format!(
-                        "{id}: {} input pins, a {kind:?} cell has {}",
-                        pins[1],
-                        kind.input_count()
-                    )
+                    format!("{id}: {} input pins, a {kind:?} cell has {n_in}", pins[1])
+                });
+            }
+            let n_out = *ir.cells.n_out.get(c);
+            if let Some(want) = kind.output_count()
+                && n_out != want
+            {
+                self.err(BIT0106, Obj::Cell, c, || {
+                    format!("{id}: {n_out} output pins, a {kind:?} cell has {want}")
                 });
             }
             if let Some(range) = pin_range(pins, ir.cells.pin_lit.len()) {
@@ -463,12 +502,9 @@ impl<'a> Verifier<'a> {
                 });
             }
             let o = outs.remove(&c).unwrap_or_default();
-            match output_fault(&o, kind.output_count()) {
+            match output_fault(&o, n_out) {
                 Some(Fault::Shape) => self.err(BIT0106, Obj::Cell, c, || {
-                    format!(
-                        "{id}: needs exactly one live output node for each of {} pins",
-                        kind.output_count()
-                    )
+                    format!("{id}: needs exactly one live output node for each of {n_out} pins")
                 }),
                 Some(Fault::Order) => self.err(BIT0109, Obj::Cell, c, || {
                     format!("{id}: output nodes are not contiguous and in pin order")
@@ -480,6 +516,105 @@ impl<'a> Verifier<'a> {
                     self.err(BIT0109, Obj::Node, n, || {
                         format!("{}: not in the module of {id}", NodeId::new(n))
                     });
+                }
+            }
+        }
+    }
+
+    /// The master pin rows of the fixed cells fill the pool exactly: each fixed cell, live or
+    /// dead, owns its inputs then its outputs, in cell order.
+    fn master_pins(&mut self) {
+        let ir = self.ir;
+        let pool = u64::from(ir.cells.master_pin.len());
+        let mut next = 0u64;
+        let mut last = 0;
+        for c in 0..ir.cells.alive.len() {
+            if *ir.cells.kind.get(c) != CellKind::Fixed {
+                continue;
+            }
+            last = c;
+            let id = CellId::new(c);
+            let rows = u64::from(ir.cells.pins.get(c)[1]) + u64::from(*ir.cells.n_out.get(c));
+            if u64::from(*ir.cells.master_start.get(c)) != next {
+                self.err(BIT0402, Obj::Cell, c, || {
+                    format!(
+                        "{id}: its master pin rows do not start where the cell before them ends"
+                    )
+                });
+            } else if next + rows > pool {
+                self.err(BIT0402, Obj::Cell, c, || {
+                    format!(
+                        "{id}: needs {rows} master pin rows from {next}, but the pool has {pool}"
+                    )
+                });
+            }
+            if next + rows <= pool {
+                let (ins, outs) = ir.cell_master_pins(id);
+                let mut used = BTreeSet::new();
+                for pin in ins.iter().chain(&outs) {
+                    if !used.insert(*pin) {
+                        self.err(BIT0405, Obj::Cell, c, || {
+                            format!("{id}: master pin {pin} is used twice")
+                        });
+                        break;
+                    }
+                }
+            }
+            next += rows;
+        }
+        if next != pool {
+            self.err(BIT0402, Obj::Cell, last, || {
+                format!("the fixed cells own {next} master pin rows, but the pool has {pool}")
+            });
+        }
+    }
+
+    /// Every live fixed cell and live instance has a non-empty name, unique in its module.
+    fn cell_names(&mut self) {
+        let ir = self.ir;
+        let text = |id: u32| (id < ir.strings.len()).then(|| &**ir.strings.get(id));
+        let mut seen: BTreeMap<(u32, u32), String> = BTreeMap::new();
+        for c in 0..ir.cells.alive.len() {
+            if !*ir.cells.alive.get(c) || *ir.cells.kind.get(c) != CellKind::Fixed {
+                continue;
+            }
+            let (module, name) = (*ir.cells.module.get(c), *ir.cells.name.get(c));
+            let who = CellId::new(c).to_string();
+            self.check_name(Obj::Cell, c, &who, module, name, text(name), &mut seen);
+        }
+        for i in 0..ir.insts.alive.len() {
+            if !*ir.insts.alive.get(i) {
+                continue;
+            }
+            let (module, name) = (*ir.insts.module.get(i), *ir.insts.name.get(i));
+            let who = BInstId::new(i).to_string();
+            self.check_name(Obj::Inst, i, &who, module, name, text(name), &mut seen);
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per fact of the name"
+    )]
+    fn check_name(
+        &mut self,
+        obj: Obj,
+        row: u32,
+        who: &str,
+        module: u32,
+        name: u32,
+        text: Option<&str>,
+        seen: &mut BTreeMap<(u32, u32), String>,
+    ) {
+        match text {
+            None | Some("") => self.err(BIT0404, obj, row, || format!("{who}: it has no name")),
+            Some(t) => {
+                if let Some(first) = seen.get(&(module, name)) {
+                    self.err(BIT0404, obj, row, || {
+                        format!("{who}: the name `{t}` is also the name of {first}")
+                    });
+                } else {
+                    seen.insert((module, name), who.to_owned());
                 }
             }
         }

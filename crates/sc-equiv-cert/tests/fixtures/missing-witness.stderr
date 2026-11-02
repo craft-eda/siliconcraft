@@ -1,0 +1,2 @@
+head: cannot open 'no-such-witness.aag' for reading: No such file or directory
+.check_unsat-wrapped: Error: missing file no-such-witness.aag

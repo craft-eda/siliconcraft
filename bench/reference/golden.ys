@@ -1,5 +1,6 @@
-# The golden form of the RTL for the equivalence check against the reference netlist (issue
-# #194). `cargo xtask bench ref-synth` fills every {field} and runs it with the pinned Yosys.
+# The golden form of the RTL for the kepler-formal check against the reference netlist, a
+# column that decides nothing (the sign-off check reads the RTL directly: bench/reference/sec-gold.ys).
+# `cargo xtask bench ref-synth` fills every {field} and runs it with the pinned Yosys.
 #
 # kepler-formal reads the golden side with the Naja Verilog parser, which accepts neither
 # `reg [11:0] acc;` (what `write_verilog` writes for a flop after `proc; flatten`) nor

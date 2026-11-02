@@ -12,8 +12,8 @@ use crate::types::VertexId;
 /// Whether only constant nets reach each vertex: it is a sink of a constant net (tied, or
 /// driven by a tie cell, whose arcs are disabled), or it has fan-in arcs and every one of them
 /// is a timed arc from such a vertex. Clock pins and the arcs that start paths (clock to
-/// output, latch data to output) never count: they launch. Vertices are in level order, so
-/// the start of a timed arc is computed first.
+/// output, latch data to output) never count: they launch. Vertices are visited level by
+/// level, so the start of a timed arc is computed first.
 pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
     let nv = graph.vertices();
     let mut tied = vec![false; nv];
@@ -24,7 +24,8 @@ pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
             }
         }
     }
-    for v in 0..nv {
+    for v in (0..graph.levels()).flat_map(|l| graph.level_verts(l)) {
+        let v = v as usize;
         if tied[v] || clk.is_member(VertexId(u32::try_from(v).unwrap_or(NONE))) {
             continue;
         }
@@ -37,7 +38,11 @@ pub(crate) fn tied_vertices(graph: &Graph, clk: &ClockNet) -> Vec<bool> {
             }
             any = true;
             let from = graph.arcs.from[ai] as usize;
-            if graph.arcs.disabled[ai] || graph.arcs.cut[ai] || from >= v || !tied[from] {
+            if graph.arcs.disabled[ai]
+                || graph.arcs.cut[ai]
+                || graph.vlevel[from] >= graph.vlevel[v]
+                || !tied[from]
+            {
                 all = false;
             }
         }

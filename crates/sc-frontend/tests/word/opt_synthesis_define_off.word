@@ -1,0 +1,7 @@
+sc.word 1
+module "opt_synthesis_define_off" {
+  %0 = input "a" : i1 loc "opt_synthesis_define_off.sv" 196..197
+  %1 = input "b" : i1 loc "opt_synthesis_define_off.sv" 216..217
+  %2 = or %0, %1 : i1 loc "opt_synthesis_define_off.sv" 297..302
+  output "y" %2 loc "opt_synthesis_define_off.sv" 236..237
+}

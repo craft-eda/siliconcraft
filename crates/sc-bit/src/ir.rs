@@ -13,7 +13,8 @@ use sc_db::Column;
 use sc_db::error::{DB0001, DB0002};
 
 use crate::codes::{
-    BIT0001, BIT0002, BIT0003, BIT0101, BIT0104, BIT0106, BIT0107, BIT0111, BIT0112,
+    BIT0001, BIT0002, BIT0003, BIT0004, BIT0005, BIT0101, BIT0104, BIT0106, BIT0107, BIT0111,
+    BIT0112, BIT0114,
 };
 use crate::ids::{
     BInstId, BModuleId, BPortId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId, TriId,
@@ -99,6 +100,7 @@ pub(crate) struct SeqTable {
     pub data: Column<u32>,
     pub flags: Column<u8>,
     pub kind: Column<NodeKind>,
+    pub name: Column<u32>,
     pub node: Column<u32>,
     pub sync: Column<u32>,
 }
@@ -109,9 +111,17 @@ pub(crate) struct CellTable {
     pub kind: Column<CellKind>,
     pub libcell: Column<u32>,
     pub module: Column<u32>,
+    pub n_out: Column<u32>,
+    pub name: Column<u32>,
     pub pins: Column<[u32; 2]>,
     pub dp_region: Column<Option<DpRegionId>>,
     pub pin_lit: Column<u32>,
+    /// The master pin index of each input then each output of every fixed cell, in cell
+    /// order.
+    pub master_pin: Column<u16>,
+    /// Per cell: where its master pins start in `master_pin`, or `NONE` for a cell that is
+    /// not fixed. Not stored: the loader and the builder derive it.
+    pub master_start: Column<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +143,39 @@ pub(crate) struct TriTable {
     pub module: Column<u32>,
 }
 
+/// The rows of one module in each table, live and dead, in ID order. Not stored: the loader
+/// derives them and the builders append to them, so a per-module query visits the rows of
+/// its module only. Rows are never removed or moved to another module (a kill only clears
+/// `alive`), so appends keep the lists right.
+#[derive(Clone, Debug, Default)]
+struct ModRows {
+    nodes: Vec<u32>,
+    ports: Vec<u32>,
+    cells: Vec<u32>,
+    insts: Vec<u32>,
+    tris: Vec<u32>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The rows that the per-module queries visited on this thread, for the tests that pin
+    /// their cost.
+    static ROWS_VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one row visited by a per-module query (tests only).
+#[inline]
+fn visit() {
+    #[cfg(test)]
+    ROWS_VISITED.with(|c| c.set(c.get() + 1));
+}
+
+/// The rows the per-module queries visited on this thread so far.
+#[cfg(test)]
+pub(crate) fn rows_visited() -> u64 {
+    ROWS_VISITED.with(std::cell::Cell::get)
+}
+
 /// A place that holds a literal.
 #[derive(Copy, Clone)]
 enum Slot {
@@ -146,6 +189,19 @@ enum Slot {
     PortDriver(u32),
     TriEn(u32),
     TriData(u32),
+}
+
+/// The number of rows of every table at one moment: a module added now has all its rows at
+/// or after it. See [`BitIr::mark`] and [`BitIr::resolve_placeholders_since`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct BitMark {
+    modules: u32,
+    nodes: u32,
+    seqs: u32,
+    cells: u32,
+    insts: u32,
+    ports: u32,
+    tris: u32,
 }
 
 /// A row that defines output nodes and holds literals.
@@ -186,6 +242,8 @@ pub struct BitIr {
     /// Per module: the number of input ports, of output ports (tri-state ports excluded), of
     /// tri-state ports, and of live instances of the module.
     mod_ports: Vec<[u32; 4]>,
+    /// Per module: its rows of every table ([`ModRows`]).
+    rows: Vec<ModRows>,
     /// Per (module, name, is input): the last bit of that name, by the builder's rule that
     /// bits ascend.
     port_bits: BTreeMap<(u32, u32, bool), u32>,
@@ -214,6 +272,7 @@ impl BitIr {
             strings,
             interner,
             mod_ports,
+            rows,
             port_bits,
             #[cfg(test)]
                 max_nodes: _,
@@ -256,6 +315,7 @@ impl BitIr {
             kind: seqs_kind,
             node: seqs_node,
             sync: seqs_sync,
+            name: seqs_name,
         } = seqs;
         seqs_async_.account_retained(a)?;
         seqs_ctrl.account_retained(a)?;
@@ -264,6 +324,7 @@ impl BitIr {
         seqs_kind.account_retained(a)?;
         seqs_node.account_retained(a)?;
         seqs_sync.account_retained(a)?;
+        seqs_name.account_retained(a)?;
         let CellTable {
             alive: cells_alive,
             kind: cells_kind,
@@ -272,6 +333,10 @@ impl BitIr {
             pins: cells_pins,
             dp_region: cells_dp_region,
             pin_lit: cells_pin_lit,
+            n_out: cells_n_out,
+            name: cells_name,
+            master_pin: cells_master_pin,
+            master_start: cells_master_start,
         } = cells;
         cells_alive.account_retained(a)?;
         cells_kind.account_retained(a)?;
@@ -280,6 +345,10 @@ impl BitIr {
         cells_pins.account_retained(a)?;
         cells_dp_region.account_retained(a)?;
         cells_pin_lit.account_retained(a)?;
+        cells_n_out.account_retained(a)?;
+        cells_name.account_retained(a)?;
+        cells_master_pin.account_retained(a)?;
+        cells_master_start.account_retained(a)?;
         let InstTable {
             alive: insts_alive,
             callee: insts_callee,
@@ -313,6 +382,21 @@ impl BitIr {
         a.btree_map(interner)?;
         for s in interner.keys() {
             a.arc_str(s)?;
+        }
+        a.vec(rows)?;
+        for ModRows {
+            nodes,
+            ports,
+            cells,
+            insts,
+            tris,
+        } in rows
+        {
+            a.vec(nodes)?;
+            a.vec(ports)?;
+            a.vec(cells)?;
+            a.vec(insts)?;
+            a.vec(tris)?;
         }
         a.vec(mod_ports)?;
         a.btree_map(port_bits)?;
@@ -367,6 +451,27 @@ impl BitIr {
                 .or_insert_with(|| u32::try_from(i).unwrap_or(NONE));
         }
         let mut mod_ports = vec![[0u32; 4]; modules.alive.len() as usize];
+        let mut rows = vec![ModRows::default(); modules.alive.len() as usize];
+        let mut add = |m: u32, f: fn(&mut ModRows) -> &mut Vec<u32>, i: u32| {
+            if let Some(r) = rows.get_mut(m as usize) {
+                f(r).push(i);
+            }
+        };
+        for i in 0..nodes.module.len() {
+            add(*nodes.module.get(i), |r| &mut r.nodes, i);
+        }
+        for i in 0..ports.module.len() {
+            add(*ports.module.get(i), |r| &mut r.ports, i);
+        }
+        for i in 0..cells.module.len() {
+            add(*cells.module.get(i), |r| &mut r.cells, i);
+        }
+        for i in 0..insts.module.len() {
+            add(*insts.module.get(i), |r| &mut r.insts, i);
+        }
+        for i in 0..tris.module.len() {
+            add(*tris.module.get(i), |r| &mut r.tris, i);
+        }
         let mut port_bits = BTreeMap::new();
         for i in 0..ports.dir.len() {
             let m = *ports.module.get(i);
@@ -401,6 +506,7 @@ impl BitIr {
             strings,
             interner,
             mod_ports,
+            rows,
             port_bits,
             #[cfg(test)]
             max_nodes: MAX_NODES,
@@ -525,6 +631,9 @@ impl BitIr {
         self.nodes.kind.push(kind);
         self.nodes.module.push(module);
         self.nodes.dp_region.push(dp);
+        if let Some(r) = self.rows.get_mut(module as usize) {
+            r.nodes.push(id);
+        }
         NodeId::new(id)
     }
 
@@ -542,6 +651,9 @@ impl BitIr {
         self.ports.driver.push(driver);
         self.ports.module.push(m.raw());
         self.ports.name.push(name);
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.ports.push(id);
+        }
         let col = match dir {
             BitPortDir::In => 0,
             BitPortDir::Out => 1,
@@ -561,6 +673,7 @@ impl BitIr {
         let id = self.modules.alive.push(true);
         self.modules.name.push(name);
         self.mod_ports.push([0; 4]);
+        self.rows.push(ModRows::default());
         BModuleId::new(id)
     }
 
@@ -628,13 +741,7 @@ impl BitIr {
         }
         self.check_port_bit(m, name, bit, BitPortDir::TriOut)?;
         self.check_lits(m, &[en, data])?;
-        let id = self.tris.alive.push(true);
-        self.tris.cell.push(cell.raw());
-        self.tris.data.push(data.raw());
-        self.tris.en.push(en.raw());
-        self.tris.module.push(m.raw());
-        self.push_port(m, name, bit, BitPortDir::TriOut, id);
-        Ok(TriId::new(id))
+        Ok(self.raw_tri_output(m, name, bit, en, data, cell))
     }
 
     /// Adds `a & b`. The fanins are stored in literal order. There is no hashing and no
@@ -690,8 +797,10 @@ impl BitIr {
         async_: u32,
         sync: u32,
         flags: u8,
+        name: &str,
         dp: Option<DpRegionId>,
     ) -> (SeqId, Lit) {
+        let name = self.intern(name);
         let seq = self.seqs.node.len();
         let node = self.push_node(m.raw(), kind, [seq, 0], dp);
         self.seqs.async_.push(async_);
@@ -699,13 +808,15 @@ impl BitIr {
         self.seqs.data.push(data);
         self.seqs.flags.push(flags);
         self.seqs.kind.push(kind);
+        self.seqs.name.push(name);
         self.seqs.node.push(node.raw());
         self.seqs.sync.push(sync);
         (SeqId::new(seq), Lit::new(node, false))
     }
 
-    /// Adds a `bit.dff` and returns it with its output literal. For feedback, give a
-    /// placeholder `d` and close the loop with [`BitIr::set_seq_data`].
+    /// Adds a `bit.dff` called `name` and returns it with its output literal. For feedback,
+    /// give a placeholder `d` and close the loop with [`BitIr::set_seq_data`]. The name of an
+    /// element is unique in its module; the verifier checks that (`BIT0403`).
     ///
     /// # Errors
     /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for a literal that is not
@@ -714,6 +825,7 @@ impl BitIr {
         &mut self,
         m: BModuleId,
         spec: DffSpec,
+        name: &str,
         dp_region: Option<DpRegionId>,
     ) -> Result<(SeqId, Lit), Diagnostic> {
         self.check_module(m)?;
@@ -742,11 +854,12 @@ impl BitIr {
             raw(spec.async_ctrl),
             raw(spec.sync_ctrl),
             flags,
+            name,
             dp_region,
         ))
     }
 
-    /// Adds a `bit.latch`, transparent while `en` is active.
+    /// Adds a `bit.latch` called `name`, transparent while `en` is active.
     ///
     /// # Errors
     /// As [`BitIr::dff`].
@@ -755,6 +868,7 @@ impl BitIr {
         m: BModuleId,
         en: Lit,
         d: Lit,
+        name: &str,
         dp_region: Option<DpRegionId>,
     ) -> Result<(SeqId, Lit), Diagnostic> {
         self.check_module(m)?;
@@ -768,11 +882,12 @@ impl BitIr {
             NONE,
             NONE,
             0,
+            name,
             dp_region,
         ))
     }
 
-    /// Adds a `bit.clock_gate`: `clk` gated by `en` or the test enable `te`.
+    /// Adds a `bit.clock_gate` called `name`: `clk` gated by `en` or the test enable `te`.
     ///
     /// # Errors
     /// As [`BitIr::dff`].
@@ -782,6 +897,7 @@ impl BitIr {
         clk: Lit,
         en: Lit,
         te: Lit,
+        name: &str,
         dp_region: Option<DpRegionId>,
     ) -> Result<(SeqId, Lit), Diagnostic> {
         self.check_module(m)?;
@@ -795,6 +911,7 @@ impl BitIr {
             NONE,
             NONE,
             0,
+            name,
             dp_region,
         ))
     }
@@ -822,9 +939,9 @@ impl BitIr {
     /// order; the outputs are new `cell_out` nodes with consecutive IDs, in pin order.
     ///
     /// # Errors
-    /// `BIT0106` when the input count is not the one of `kind`, `DB0001` or `DB0002` for a
-    /// dead or missing module, `BIT0101` for an input that is not valid, `BIT0002` at the
-    /// node limit.
+    /// `BIT0106` when `kind` is `Fixed` (use [`BitIr::fixed_cell`]) or the input count is not
+    /// the one of `kind`, `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for an
+    /// input that is not valid, `BIT0002` at the node limit.
     pub fn cell(
         &mut self,
         m: BModuleId,
@@ -834,18 +951,66 @@ impl BitIr {
         dp_region: Option<DpRegionId>,
     ) -> Result<(CellId, Vec<Lit>), Diagnostic> {
         self.check_module(m)?;
-        if inputs.len() != kind.input_count() as usize {
+        let (Some(n_in), Some(n_out)) = (kind.input_count(), kind.output_count()) else {
+            return Err(Diagnostic::new(
+                BIT0106,
+                format!("a {kind:?} cell takes its pins from `fixed_cell`"),
+            ));
+        };
+        if inputs.len() != n_in as usize {
             return Err(Diagnostic::new(
                 BIT0106,
                 format!(
-                    "a {kind:?} cell has {} input pins, but {} were given",
-                    kind.input_count(),
+                    "a {kind:?} cell has {n_in} input pins, but {} were given",
                     inputs.len()
                 ),
             ));
         }
         self.check_lits(m, inputs)?;
-        self.room(kind.output_count())?;
+        self.room(n_out)?;
+        let name = self.intern("");
+        Ok(self.push_cell(m, kind, cell, name, inputs, n_in, n_out, dp_region))
+    }
+
+    /// Adds a library cell that the RTL instantiates, kept as it is. `inputs` pairs the pin
+    /// index in the master with the literal on that pin, in the order of the instance;
+    /// `outputs` lists the master pin of each output. The outputs are new `cell_out` nodes
+    /// with consecutive IDs, in that order. The name of a fixed cell is its instance name.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0101` for an input that is not
+    /// valid, `BIT0002` at the node limit.
+    pub fn fixed_cell(
+        &mut self,
+        m: BModuleId,
+        cell: LibCellId,
+        name: &str,
+        inputs: &[(u16, Lit)],
+        outputs: &[u16],
+        dp_region: Option<DpRegionId>,
+    ) -> Result<(CellId, Vec<Lit>), Diagnostic> {
+        self.check_module(m)?;
+        let lits: Vec<Lit> = inputs.iter().map(|p| p.1).collect();
+        self.check_lits(m, &lits)?;
+        let too_many = || Diagnostic::new(BIT0002, "a cell has more pins than a Bit IR holds");
+        u32::try_from(inputs.len()).map_err(|_| too_many())?;
+        let n_out = u32::try_from(outputs.len()).map_err(|_| too_many())?;
+        self.room(n_out)?;
+        Ok(self.raw_fixed_cell(m, cell, name, inputs, outputs, dp_region))
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "one argument per stored column")]
+    fn push_cell(
+        &mut self,
+        m: BModuleId,
+        kind: CellKind,
+        cell: LibCellId,
+        name: u32,
+        inputs: &[Lit],
+        n_in: u32,
+        n_out: u32,
+        dp_region: Option<DpRegionId>,
+    ) -> (CellId, Vec<Lit>) {
         let start = self.cells.pin_lit.len();
         for l in inputs {
             self.cells.pin_lit.push(l.raw());
@@ -854,15 +1019,21 @@ impl BitIr {
         self.cells.kind.push(kind);
         self.cells.libcell.push(cell.raw());
         self.cells.module.push(m.raw());
-        self.cells.pins.push([start, kind.input_count()]);
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.cells.push(id);
+        }
+        self.cells.n_out.push(n_out);
+        self.cells.name.push(name);
+        self.cells.pins.push([start, n_in]);
         self.cells.dp_region.push(dp_region);
-        let outs = (0..kind.output_count())
+        self.cells.master_start.push(NONE);
+        let outs = (0..n_out)
             .map(|pin| {
                 let n = self.push_node(m.raw(), NodeKind::CellOut, [id, pin], dp_region);
                 Lit::new(n, false)
             })
             .collect();
-        Ok((CellId::new(id), outs))
+        (CellId::new(id), outs)
     }
 
     /// Adds an instance of `callee` in `m`. The inputs are in the port order of the callee's
@@ -912,7 +1083,148 @@ impl BitIr {
         }
         self.check_lits(m, inputs)?;
         self.room(n_out)?;
+        Ok(self.raw_inst(m, callee, name, inputs, n_out))
+    }
+
+    // ---- unchecked builders ----
+    //
+    // The text reader builds rows in the order of the text, where a literal may name a node
+    // that does not exist yet, and leaves every rule to the verifier. These builders check
+    // nothing and never panic; they do keep the counters that the builder rules read.
+
+    /// Adds an input port bit and its node without any check.
+    pub(crate) fn raw_input(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        dp_region: Option<DpRegionId>,
+    ) -> NodeId {
+        let port = self.ports.bit.len();
+        let node = self.push_node(m.raw(), NodeKind::Input, [port, 0], dp_region);
+        self.push_port(m, name, bit, BitPortDir::In, node.raw() << 1);
+        node
+    }
+
+    /// Adds an output port bit driven by the raw literal `driver`.
+    pub(crate) fn raw_output(&mut self, m: BModuleId, name: &str, bit: u32, driver: u32) {
+        self.push_port(m, name, bit, BitPortDir::Out, driver);
+    }
+
+    /// Adds a tri-state output port bit.
+    pub(crate) fn raw_tri_output(
+        &mut self,
+        m: BModuleId,
+        name: &str,
+        bit: u32,
+        en: Lit,
+        data: Lit,
+        cell: LibCellId,
+    ) -> TriId {
+        let id = self.tris.alive.push(true);
+        self.tris.cell.push(cell.raw());
+        self.tris.data.push(data.raw());
+        self.tris.en.push(en.raw());
+        self.tris.module.push(m.raw());
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.tris.push(id);
+        }
+        self.push_port(m, name, bit, BitPortDir::TriOut, id);
+        TriId::new(id)
+    }
+
+    /// Adds an `and` or `xor` node with the given raw operands, as they are.
+    pub(crate) fn raw_gate(
+        &mut self,
+        m: BModuleId,
+        kind: NodeKind,
+        fanin: [u32; 2],
+        dp_region: Option<DpRegionId>,
+    ) -> NodeId {
+        self.push_node(m.raw(), kind, fanin, dp_region)
+    }
+
+    /// Adds a sequential element and its node. The controls are raw literals, `NONE` for none.
+    #[allow(clippy::too_many_arguments, reason = "one argument per stored column")]
+    pub(crate) fn raw_seq(
+        &mut self,
+        m: BModuleId,
+        kind: NodeKind,
+        ctrl: [u32; 2],
+        data: u32,
+        async_: u32,
+        sync: u32,
+        flags: u8,
+        name: &str,
+        dp_region: Option<DpRegionId>,
+    ) -> NodeId {
+        self.push_seq(m, kind, ctrl, data, async_, sync, flags, name, dp_region)
+            .1
+            .node()
+    }
+
+    /// Adds a cell that is not fixed with `n_out` output nodes.
+    pub(crate) fn raw_cell(
+        &mut self,
+        m: BModuleId,
+        kind: CellKind,
+        cell: LibCellId,
+        inputs: &[Lit],
+        n_out: u32,
+        dp_region: Option<DpRegionId>,
+    ) -> CellId {
+        let name = self.intern("");
+        let n_in = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+        self.push_cell(m, kind, cell, name, inputs, n_in, n_out, dp_region)
+            .0
+    }
+
+    /// Adds a fixed cell.
+    pub(crate) fn raw_fixed_cell(
+        &mut self,
+        m: BModuleId,
+        cell: LibCellId,
+        name: &str,
+        inputs: &[(u16, Lit)],
+        outputs: &[u16],
+        dp_region: Option<DpRegionId>,
+    ) -> (CellId, Vec<Lit>) {
+        let lits: Vec<Lit> = inputs.iter().map(|p| p.1).collect();
+        let n_in = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+        let n_out = u32::try_from(outputs.len()).unwrap_or(u32::MAX);
         let name = self.intern(name);
+        let start = self.cells.master_pin.len();
+        for (pin, _) in inputs {
+            self.cells.master_pin.push(*pin);
+        }
+        for pin in outputs {
+            self.cells.master_pin.push(*pin);
+        }
+        let r = self.push_cell(
+            m,
+            CellKind::Fixed,
+            cell,
+            name,
+            &lits,
+            n_in,
+            n_out,
+            dp_region,
+        );
+        self.cells.master_start.set(r.0.raw(), start);
+        r
+    }
+
+    /// Adds an instance with `n_out` output nodes.
+    pub(crate) fn raw_inst(
+        &mut self,
+        m: BModuleId,
+        callee: BModuleId,
+        name: &str,
+        inputs: &[Lit],
+        n_out: u32,
+    ) -> (BInstId, Vec<Lit>) {
+        let name = self.intern(name);
+        let n_in = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
         let start = self.insts.pin_lit.len();
         for l in inputs {
             self.insts.pin_lit.push(l.raw());
@@ -920,18 +1232,24 @@ impl BitIr {
         let id = self.insts.alive.push(true);
         self.insts.callee.push(callee.raw());
         self.insts.module.push(m.raw());
+        if let Some(r) = self.rows.get_mut(m.index()) {
+            r.insts.push(id);
+        }
         self.insts.name.push(name);
         self.insts.pins.push([start, n_in]);
-        self.mod_ports[callee.index()][3] += 1;
+        if let Some(c) = self.mod_ports.get_mut(callee.index()) {
+            c[3] += 1;
+        }
         let outs = (0..n_out)
             .map(|k| {
-                Lit::new(
-                    self.push_node(m.raw(), NodeKind::InstOut, [id, k], None),
-                    false,
+                Lit::from_raw(
+                    self.push_node(m.raw(), NodeKind::InstOut, [id, k], None)
+                        .raw()
+                        << 1,
                 )
             })
             .collect();
-        Ok((BInstId::new(id), outs))
+        (BInstId::new(id), outs)
     }
 
     // ---- queries ----
@@ -981,49 +1299,85 @@ impl BitIr {
         self.cells.alive.len()
     }
 
-    /// The live nodes of a module, in ID order. Node 0 is in no module.
+    /// The rows of module `m`, or none for a module that does not exist.
+    fn rows_of(&self, m: BModuleId) -> &ModRows {
+        static EMPTY: ModRows = ModRows {
+            nodes: Vec::new(),
+            ports: Vec::new(),
+            cells: Vec::new(),
+            insts: Vec::new(),
+            tris: Vec::new(),
+        };
+        self.rows.get(m.index()).unwrap_or(&EMPTY)
+    }
+
+    /// The number of rows of module `m` in all tables, live and dead.
+    #[cfg(test)]
+    pub(crate) fn module_rows(&self, m: BModuleId) -> u64 {
+        let r = self.rows_of(m);
+        (r.nodes.len() + r.ports.len() + r.cells.len() + r.insts.len() + r.tris.len()) as u64
+    }
+
+    /// The rows of `list` for which `keep` holds, visiting `list` only.
+    fn pick<T>(list: &[u32], keep: impl Fn(u32) -> bool, make: fn(u32) -> T) -> Vec<T> {
+        list.iter()
+            .copied()
+            .filter(|&i| {
+                visit();
+                keep(i)
+            })
+            .map(make)
+            .collect()
+    }
+
+    /// The live nodes of a module, in ID order. Node 0 is in no module. The cost follows
+    /// the rows of the module, not the design.
     #[must_use]
     pub fn nodes_of(&self, m: BModuleId) -> Vec<NodeId> {
-        (0..self.nodes.alive.len())
-            .filter(|&i| *self.nodes.alive.get(i) && *self.nodes.module.get(i) == m.raw())
-            .map(NodeId::new)
-            .collect()
+        Self::pick(
+            &self.rows_of(m).nodes,
+            |i| *self.nodes.alive.get(i),
+            NodeId::new,
+        )
     }
 
-    /// The ports of a module, in ID order.
+    /// The ports of a module, in ID order. The cost follows the rows of the module.
     #[must_use]
     pub fn ports_of(&self, m: BModuleId) -> Vec<BPortId> {
-        (0..self.ports.module.len())
-            .filter(|&i| *self.ports.module.get(i) == m.raw())
-            .map(BPortId::new)
-            .collect()
+        Self::pick(&self.rows_of(m).ports, |_| true, BPortId::new)
     }
 
-    /// The live cell nodes of a module, in ID order.
+    /// The live cell nodes of a module, in ID order. The cost follows the rows of the
+    /// module.
     #[must_use]
     pub fn cells_of(&self, m: BModuleId) -> Vec<CellId> {
-        (0..self.cells.alive.len())
-            .filter(|&i| *self.cells.alive.get(i) && *self.cells.module.get(i) == m.raw())
-            .map(CellId::new)
-            .collect()
+        Self::pick(
+            &self.rows_of(m).cells,
+            |i| *self.cells.alive.get(i),
+            CellId::new,
+        )
     }
 
-    /// The live instances of a module, in ID order.
+    /// The live instances of a module, in ID order. The cost follows the rows of the
+    /// module.
     #[must_use]
     pub fn insts_of(&self, m: BModuleId) -> Vec<BInstId> {
-        (0..self.insts.alive.len())
-            .filter(|&i| *self.insts.alive.get(i) && *self.insts.module.get(i) == m.raw())
-            .map(BInstId::new)
-            .collect()
+        Self::pick(
+            &self.rows_of(m).insts,
+            |i| *self.insts.alive.get(i),
+            BInstId::new,
+        )
     }
 
-    /// The live tri-state port nodes of a module, in ID order.
+    /// The live tri-state port nodes of a module, in ID order. The cost follows the rows of
+    /// the module.
     #[must_use]
     pub fn tris_of(&self, m: BModuleId) -> Vec<TriId> {
-        (0..self.tris.alive.len())
-            .filter(|&i| *self.tris.alive.get(i) && *self.tris.module.get(i) == m.raw())
-            .map(TriId::new)
-            .collect()
+        Self::pick(
+            &self.rows_of(m).tris,
+            |i| *self.tris.alive.get(i),
+            TriId::new,
+        )
     }
 
     /// The kind of a node.
@@ -1132,6 +1486,15 @@ impl BitIr {
         *self.cells.kind.get(c.raw())
     }
 
+    /// The datapath region tag of a cell, if any. A cell's output nodes carry the same tag.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_dp_region(&self, c: CellId) -> Option<DpRegionId> {
+        *self.cells.dp_region.get(c.raw())
+    }
+
     /// The library cell a cell node is bound to.
     ///
     /// # Panics
@@ -1139,6 +1502,61 @@ impl BitIr {
     #[must_use]
     pub fn cell_libcell(&self, c: CellId) -> LibCellId {
         LibCellId::new(*self.cells.libcell.get(c.raw()))
+    }
+
+    /// The name of a cell node: the instance name of a fixed cell, empty for another kind.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_name(&self, c: CellId) -> BStrId {
+        BStrId::new(*self.cells.name.get(c.raw()))
+    }
+
+    /// The number of output pins of a cell node.
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_output_count(&self, c: CellId) -> u32 {
+        *self.cells.n_out.get(c.raw())
+    }
+
+    /// The master pin index of each input, then of each output, of a fixed cell, in the order
+    /// of [`BitIr::cell_inputs`] and of the output nodes. Both lists are empty for a cell
+    /// that is not fixed, and when the rows do not fit the pool (the verifier reports that).
+    ///
+    /// # Panics
+    /// Panics when `c` is not a cell of this value.
+    #[must_use]
+    pub fn cell_master_pins(&self, c: CellId) -> (Vec<u16>, Vec<u16>) {
+        let i = c.raw();
+        let start = *self.cells.master_start.get(i);
+        if *self.cells.kind.get(i) != CellKind::Fixed || start == NONE {
+            return (Vec::new(), Vec::new());
+        }
+        let n_in = u64::from(self.cells.pins.get(i)[1]);
+        let n_out = u64::from(*self.cells.n_out.get(i));
+        let mid = u64::from(start) + n_in;
+        let end = mid + n_out;
+        if end > u64::from(self.cells.master_pin.len()) {
+            return (Vec::new(), Vec::new());
+        }
+        let pins = |from: u64, to: u64| {
+            (from..to)
+                .map(|k| *self.cells.master_pin.get(u32::try_from(k).unwrap_or(0)))
+                .collect()
+        };
+        (pins(u64::from(start), mid), pins(mid, end))
+    }
+
+    /// The name of a sequential element.
+    ///
+    /// # Panics
+    /// Panics when `s` is not an element of this value.
+    #[must_use]
+    pub fn seq_name(&self, s: SeqId) -> BStrId {
+        BStrId::new(*self.seqs.name.get(s.raw()))
     }
 
     /// The inputs of a cell node in pin order.
@@ -1213,14 +1631,14 @@ impl BitIr {
     // ---- edits ----
 
     /// Every slot that holds a literal and belongs to a live row.
-    fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
-        let fanins = (0..self.nodes.alive.len())
+    fn slots_from(&self, from: BitMark) -> impl Iterator<Item = Slot> + '_ {
+        let fanins = (from.nodes..self.nodes.alive.len())
             .filter(|&i| {
                 *self.nodes.alive.get(i)
                     && matches!(self.nodes.kind.get(i), NodeKind::And | NodeKind::Xor)
             })
             .flat_map(|i| [Slot::Fanin(i, 0), Slot::Fanin(i, 1)]);
-        let seqs = (0..self.seqs.node.len())
+        let seqs = (from.seqs..self.seqs.node.len())
             .filter(|&s| *self.nodes.alive.get(*self.seqs.node.get(s)))
             .flat_map(|s| {
                 [
@@ -1231,22 +1649,22 @@ impl BitIr {
                     Slot::SeqSync(s),
                 ]
             });
-        let cells = (0..self.cells.alive.len())
+        let cells = (from.cells..self.cells.alive.len())
             .filter(|&c| *self.cells.alive.get(c))
             .flat_map(|c| {
                 let [start, count] = *self.cells.pins.get(c);
                 (start..start + count).map(Slot::CellPin)
             });
-        let insts = (0..self.insts.alive.len())
+        let insts = (from.insts..self.insts.alive.len())
             .filter(|&c| *self.insts.alive.get(c))
             .flat_map(|c| {
                 let [start, count] = *self.insts.pins.get(c);
                 (start..start + count).map(Slot::InstPin)
             });
-        let ports = (0..self.ports.dir.len())
+        let ports = (from.ports..self.ports.dir.len())
             .filter(|&p| *self.ports.dir.get(p) == BitPortDir::Out)
             .map(Slot::PortDriver);
-        let tris = (0..self.tris.alive.len())
+        let tris = (from.tris..self.tris.alive.len())
             .filter(|&t| *self.tris.alive.get(t))
             .flat_map(|t| [Slot::TriEn(t), Slot::TriData(t)]);
         fanins
@@ -1255,6 +1673,16 @@ impl BitIr {
             .chain(insts)
             .chain(ports)
             .chain(tris)
+    }
+
+    /// The number of slots the scan from `from` visits.
+    #[cfg(test)]
+    pub(crate) fn slot_count_from(&self, from: BitMark) -> usize {
+        self.slots_from(from).count()
+    }
+
+    fn slots(&self) -> impl Iterator<Item = Slot> + '_ {
+        self.slots_from(BitMark::default())
     }
 
     fn read(&self, s: Slot) -> u32 {
@@ -1400,6 +1828,248 @@ impl BitIr {
         Ok(count)
     }
 
+    /// [`BitIr::replace_uses`] for several pairs in one pass over the slots, with the same
+    /// result as the calls in order. The pairs must be independent: no old node twice and no
+    /// new node that is an old node of a pair (the calls would chain). Pairs with
+    /// `new == old` are skipped. Nothing changes on an error.
+    ///
+    /// # Errors
+    /// As `replace_uses` for each pair, and `BIT0101` for a pair that is not independent.
+    pub fn replace_uses_many(&mut self, pairs: &[(Lit, Lit)]) -> Result<u32, Diagnostic> {
+        let mut map: BTreeMap<u32, (Lit, Lit, Option<Owner>)> = BTreeMap::new();
+        for &(old, new) in pairs {
+            self.check_node(old.node())?;
+            let o = old.node().raw();
+            if o == 0 {
+                return Err(bit0101("the constant cannot be replaced".to_owned()));
+            }
+            self.check_lit(BModuleId::new(*self.nodes.module.get(o)), new)?;
+            if new.node() == old.node() {
+                if new == old {
+                    continue;
+                }
+                return Err(bit0101(format!(
+                    "{} cannot be replaced by itself with another polarity",
+                    old.node()
+                )));
+            }
+            let own = self.owner_of(new.node().raw());
+            if map.insert(o, (old, new, own)).is_some() {
+                return Err(bit0101(format!("{} is replaced twice", old.node())));
+            }
+        }
+        if let Some((_, new, _)) = map.values().find(|v| map.contains_key(&v.1.node().raw())) {
+            return Err(bit0101(format!(
+                "{} is replaced and also a replacement",
+                new.node()
+            )));
+        }
+        let hits: Vec<(Slot, u32)> = self
+            .slots()
+            .filter_map(|s| {
+                let u = self.read(s);
+                if u == NONE {
+                    return None;
+                }
+                let &(old, new, own) = map.get(&(u >> 1))?;
+                if own.is_some_and(|w| self.owns(w, s)) {
+                    return None;
+                }
+                Some((s, new.raw() ^ ((u ^ old.raw()) & 1)))
+            })
+            .collect();
+        let count = u32::try_from(hits.len()).unwrap_or(NONE);
+        let mut rows = Vec::new();
+        for (s, v) in hits {
+            self.write_raw(s, v);
+            if let Slot::Fanin(i, _) = s {
+                rows.push(i);
+            }
+        }
+        for i in rows {
+            self.sort_fanin(i);
+        }
+        Ok(count)
+    }
+
+    /// Kills the `and` and `xor` nodes of `nodes`, users first (the list is walked from the
+    /// end), skipping each that a live row still reads. Same result as [`BitIr::kill_node`] on
+    /// each node in that order with `BIT0001` ignored, but in one pass over the slots.
+    /// Returns the number killed.
+    ///
+    /// # Errors
+    /// `DB0002`, `BIT0003` and `DB0001` as `kill_node`, and `BIT0101` for a node that is not
+    /// an `and` or `xor`.
+    pub(crate) fn kill_unused_gates(&mut self, nodes: &[NodeId]) -> Result<u32, Diagnostic> {
+        let mut uses: std::collections::HashMap<u32, u32> =
+            nodes.iter().map(|n| (n.raw(), 0)).collect();
+        for s in self.slots() {
+            let u = self.read(s);
+            if u == NONE {
+                continue;
+            }
+            if let Some(c) = uses.get_mut(&(u >> 1))
+                && !matches!(s, Slot::Fanin(i, _) if i == u >> 1)
+            {
+                *c += 1;
+            }
+        }
+        let mut killed = 0;
+        for &n in nodes.iter().rev() {
+            if n.raw() >= self.nodes.alive.len() {
+                return Err(Diagnostic::new(DB0002, format!("{n} is out of range")));
+            }
+            if n.raw() == 0 {
+                return Err(Diagnostic::new(
+                    BIT0003,
+                    "node 0 is the constant and cannot be removed",
+                ));
+            }
+            self.check_node(n)?;
+            if !matches!(self.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                return Err(bit0101(format!("{n} is not an and or xor node")));
+            }
+            if uses.get(&n.raw()).copied().unwrap_or(0) > 0 {
+                continue;
+            }
+            let fanins = *self.nodes.fanin.get(n.raw());
+            self.nodes.alive.set(n.raw(), false);
+            killed += 1;
+            for f in fanins {
+                if f != NONE
+                    && f >> 1 != n.raw()
+                    && let Some(c) = uses.get_mut(&(f >> 1))
+                {
+                    *c = c.saturating_sub(1);
+                }
+            }
+        }
+        Ok(killed)
+    }
+
+    /// Resolves placeholders in one pass over all slots. Each pair is a placeholder and the
+    /// literal that takes its place: the placeholder is an `and` node of two constant 1
+    /// literals (made by `and(TRUE, TRUE)`), every use of it, complemented or not, becomes a
+    /// use of the literal, and the placeholder is killed. A literal that is itself a
+    /// placeholder of the list is followed. Unlike [`BitIr::replace_uses`], the slots of the
+    /// row that defines the literal are replaced too, so a register can read its own output.
+    /// Returns the number of uses replaced. Nothing changes on an error.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing placeholder, `BIT0101` when a placeholder
+    /// is not an `and` of two constant 1 literals, is listed twice, when a literal is not
+    /// valid in the module of its placeholder, or when the literals form a cycle of
+    /// placeholders.
+    pub fn resolve_placeholders(&mut self, pairs: &[(NodeId, Lit)]) -> Result<u32, Diagnostic> {
+        self.resolve_placeholders_from(BitMark::default(), pairs)
+    }
+
+    /// The row counts of every table now. Take it right before [`BitIr::add_module`] and
+    /// hand it to [`BitIr::resolve_placeholders_since`].
+    #[must_use]
+    pub fn mark(&self) -> BitMark {
+        BitMark {
+            modules: self.modules.alive.len(),
+            nodes: self.nodes.alive.len(),
+            seqs: self.seqs.node.len(),
+            cells: self.cells.alive.len(),
+            insts: self.insts.alive.len(),
+            ports: self.ports.dir.len(),
+            tris: self.tris.alive.len(),
+        }
+    }
+
+    /// [`BitIr::resolve_placeholders`] that reads only the rows added since `since`, so the
+    /// cost follows the module that was built and not the design so far. The caller
+    /// guarantees that every row that can use a placeholder of `pairs` is at or after
+    /// `since`: the module of every placeholder was added after the mark, which holds for
+    /// the module that the mark was taken before.
+    ///
+    /// # Errors
+    /// As [`BitIr::resolve_placeholders`]; also `BIT0114` for a placeholder in a module that
+    /// is older than the mark.
+    pub fn resolve_placeholders_since(
+        &mut self,
+        since: BitMark,
+        pairs: &[(NodeId, Lit)],
+    ) -> Result<u32, Diagnostic> {
+        for (h, _) in pairs {
+            if h.raw() < self.nodes.alive.len() && *self.nodes.module.get(h.raw()) < since.modules {
+                return Err(Diagnostic::new(
+                    BIT0114,
+                    format!("{h} is in a module that is older than the mark"),
+                ));
+            }
+        }
+        self.resolve_placeholders_from(since, pairs)
+    }
+
+    fn resolve_placeholders_from(
+        &mut self,
+        from: BitMark,
+        pairs: &[(NodeId, Lit)],
+    ) -> Result<u32, Diagnostic> {
+        if pairs.is_empty() {
+            return Ok(0);
+        }
+        let mut map: BTreeMap<u32, u32> = BTreeMap::new();
+        for (holder, new) in pairs {
+            self.check_node(*holder)?;
+            let h = holder.raw();
+            let is_holder = *self.nodes.kind.get(h) == NodeKind::And
+                && *self.nodes.fanin.get(h) == [Lit::TRUE.raw(); 2];
+            if h == 0 || !is_holder {
+                return Err(bit0101(format!("{holder} is not a placeholder")));
+            }
+            self.check_lit(BModuleId::new(*self.nodes.module.get(h)), *new)?;
+            if map.insert(h, new.raw()).is_some() {
+                return Err(bit0101(format!("{holder} is listed twice")));
+            }
+        }
+        // Follow a literal that is a placeholder itself, at most once per entry.
+        let mut resolved: BTreeMap<u32, u32> = BTreeMap::new();
+        for (&h, &raw) in &map {
+            let mut cur = raw;
+            for _ in 0..=map.len() {
+                match map.get(&(cur >> 1)) {
+                    Some(&next) => cur = next ^ (cur & 1),
+                    None => break,
+                }
+            }
+            if map.contains_key(&(cur >> 1)) {
+                return Err(bit0101(format!(
+                    "{} is in a cycle of placeholders",
+                    NodeId::new(h)
+                )));
+            }
+            resolved.insert(h, cur);
+        }
+        let hits: Vec<Slot> = self
+            .slots_from(from)
+            .filter(|&s| {
+                let v = self.read(s);
+                v != NONE && resolved.contains_key(&(v >> 1))
+            })
+            .collect();
+        let count = u32::try_from(hits.len()).unwrap_or(NONE);
+        let mut rows = Vec::new();
+        for s in hits {
+            let u = self.read(s);
+            let new = resolved[&(u >> 1)];
+            self.write_raw(s, new ^ (u & 1));
+            if let Slot::Fanin(i, _) = s {
+                rows.push(i);
+            }
+        }
+        for i in rows {
+            self.sort_fanin(i);
+        }
+        for &h in resolved.keys() {
+            self.nodes.alive.set(h, false);
+        }
+        Ok(count)
+    }
+
     /// The row that defines the output node `n`, if any.
     fn owner_of(&self, n: u32) -> Option<Owner> {
         let first = self.nodes.fanin.get(n)[0];
@@ -1433,10 +2103,10 @@ impl BitIr {
     /// checked here.
     ///
     /// # Errors
-    /// `DB0002` for a missing node, `BIT0003` for node 0, `DB0001` for a dead node, `BIT0001`
+    /// `DB0002` for a missing node, `BIT0003` for node 0, `DB0001` for a dead node, `BIT0005`
     /// for an `input`, `cell_out` or `inst_out` node (an input belongs to its port; remove a
-    /// cell with [`BitIr::kill_cell`] and an instance with [`BitIr::kill_inst`]) and when a
-    /// live row still reads the node.
+    /// cell with [`BitIr::kill_cell`] and an instance with [`BitIr::kill_inst`]) and `BIT0001`
+    /// when a live row still reads the node.
     pub fn kill_node(&mut self, node: NodeId) -> Result<(), Diagnostic> {
         if node.raw() >= self.nodes.alive.len() {
             return Err(Diagnostic::new(DB0002, format!("{node} is out of range")));
@@ -1450,13 +2120,13 @@ impl BitIr {
         self.check_node(node)?;
         let Some(owner) = self.owner_of(node.raw()) else {
             return Err(Diagnostic::new(
-                BIT0001,
+                BIT0005,
                 format!("{node} is an input node of its port and cannot be removed"),
             ));
         };
         if matches!(owner, Owner::Cell(_) | Owner::Inst(_)) {
             return Err(Diagnostic::new(
-                BIT0001,
+                BIT0005,
                 format!("{node} is an output of a cell or instance; use kill_cell or kill_inst"),
             ));
         }
@@ -1467,6 +2137,181 @@ impl BitIr {
             return Err(Diagnostic::new(BIT0001, format!("{node} still has users")));
         }
         self.nodes.alive.set(node.raw(), false);
+        Ok(())
+    }
+
+    /// The live `and`, `xor`, `dff`, `latch` and `clock_gate` nodes that nothing reads, in ID
+    /// order: the nodes that no output port bit, tri-state port node, cell input or instance
+    /// input reaches through the operands, clocks, enables, data and controls of live rows.
+    /// A register read only by itself or by other unread registers is unread. An output of
+    /// an instance or a cell, and every port, count as read, so nothing leaves a module
+    /// boundary. One pass over the live rows, linear in the size of the value.
+    ///
+    /// [`BitIr::kill_nodes`] removes the whole list.
+    ///
+    /// # Errors
+    /// `BIT0101` when a live row holds a literal of a node that does not exist (a value that
+    /// the verifier refuses).
+    pub fn unread_nodes(&self) -> Result<Vec<NodeId>, Diagnostic> {
+        self.unread_nodes_with_roots(&[])
+    }
+
+    /// As [`BitIr::unread_nodes`], with the nodes `roots` counted as read too, and so
+    /// everything they read.
+    ///
+    /// # Errors
+    /// `BIT0101` as for [`BitIr::unread_nodes`], and for a root that is not a node of this
+    /// value.
+    pub fn unread_nodes_with_roots(&self, roots: &[NodeId]) -> Result<Vec<NodeId>, Diagnostic> {
+        /// Marks the node of `v`; false when the literal names no node.
+        fn mark(v: u32, live: &mut [bool], stack: &mut Vec<u32>) -> bool {
+            if v == NONE {
+                return true;
+            }
+            let k = v >> 1;
+            match live.get_mut(k as usize) {
+                None => false,
+                Some(l) => {
+                    if !*l {
+                        *l = true;
+                        stack.push(k);
+                    }
+                    true
+                }
+            }
+        }
+        let mut valid = true;
+        let mut live = vec![false; self.nodes.alive.len() as usize];
+        let mut stack: Vec<u32> = Vec::new();
+        for r in roots {
+            valid &= mark(r.raw() << 1, &mut live, &mut stack);
+        }
+        for s in self.slots() {
+            if matches!(
+                s,
+                Slot::CellPin(_)
+                    | Slot::InstPin(_)
+                    | Slot::PortDriver(_)
+                    | Slot::TriEn(_)
+                    | Slot::TriData(_)
+            ) {
+                valid &= mark(self.read(s), &mut live, &mut stack);
+            }
+        }
+        while let Some(n) = stack.pop() {
+            let fanin = *self.nodes.fanin.get(n);
+            match self.nodes.kind.get(n) {
+                NodeKind::And | NodeKind::Xor => {
+                    valid &= mark(fanin[0], &mut live, &mut stack);
+                    valid &= mark(fanin[1], &mut live, &mut stack);
+                }
+                NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
+                    let row = fanin[0];
+                    let [c0, c1] = *self.seqs.ctrl.get(row);
+                    for v in [
+                        c0,
+                        c1,
+                        *self.seqs.data.get(row),
+                        *self.seqs.async_.get(row),
+                        *self.seqs.sync.get(row),
+                    ] {
+                        valid &= mark(v, &mut live, &mut stack);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !valid {
+            return Err(bit0101(
+                "a live row holds a literal of a node that does not exist".to_owned(),
+            ));
+        }
+        Ok((0..self.nodes.alive.len())
+            .filter(|&i| {
+                *self.nodes.alive.get(i)
+                    && !live[i as usize]
+                    && matches!(
+                        self.nodes.kind.get(i),
+                        NodeKind::And
+                            | NodeKind::Xor
+                            | NodeKind::Dff
+                            | NodeKind::Latch
+                            | NodeKind::ClockGate
+                    )
+            })
+            .map(NodeId::new)
+            .collect())
+    }
+
+    /// Marks a set of `and`, `xor`, `dff`, `latch` and `clock_gate` nodes dead together, in one
+    /// pass over the live rows. The rows of the set do not count as users of each other, so a
+    /// register that only feeds itself or another register of the set (a cycle of registers
+    /// included) can be removed, which [`BitIr::kill_node`] one at a time cannot do.
+    ///
+    /// Nothing is changed when an error is returned.
+    ///
+    /// # Errors
+    /// `DB0002` for a missing node, `DB0001` for a dead one, `BIT0003` for node 0, `BIT0004`
+    /// for a node listed twice, `BIT0005` for an `input`, `cell_out` or `inst_out` node,
+    /// `BIT0001` when a live row outside the set still reads a node of the set, `BIT0101` when
+    /// a live row holds a literal of a node that does not exist.
+    pub fn kill_nodes(&mut self, nodes: &[NodeId]) -> Result<(), Diagnostic> {
+        let mut in_set = vec![false; self.nodes.alive.len() as usize];
+        for &node in nodes {
+            if node.raw() >= self.nodes.alive.len() {
+                return Err(Diagnostic::new(DB0002, format!("{node} is out of range")));
+            }
+            if node.raw() == 0 {
+                return Err(Diagnostic::new(
+                    BIT0003,
+                    "node 0 is the constant and cannot be removed",
+                ));
+            }
+            self.check_node(node)?;
+            if !matches!(
+                self.nodes.kind.get(node.raw()),
+                NodeKind::And
+                    | NodeKind::Xor
+                    | NodeKind::Dff
+                    | NodeKind::Latch
+                    | NodeKind::ClockGate
+            ) {
+                return Err(Diagnostic::new(
+                    BIT0005,
+                    format!("{node} is not an and, xor or sequential node and cannot be removed"),
+                ));
+            }
+            if std::mem::replace(&mut in_set[node.raw() as usize], true) {
+                return Err(Diagnostic::new(BIT0004, format!("{node} is listed twice")));
+            }
+        }
+        let owned = |s: Slot| match s {
+            Slot::Fanin(i, _) => in_set[i as usize],
+            Slot::SeqCtrl(i, _) | Slot::SeqData(i) | Slot::SeqAsync(i) | Slot::SeqSync(i) => {
+                in_set[*self.seqs.node.get(i) as usize]
+            }
+            _ => false,
+        };
+        for s in self.slots() {
+            let v = self.read(s);
+            if v == NONE {
+                continue;
+            }
+            let Some(&hit) = in_set.get((v >> 1) as usize) else {
+                return Err(bit0101(
+                    "a live row holds a literal of a node that does not exist".to_owned(),
+                ));
+            };
+            if hit && !owned(s) {
+                return Err(Diagnostic::new(
+                    BIT0001,
+                    format!("{} still has users", NodeId::new(v >> 1)),
+                ));
+            }
+        }
+        for &node in nodes {
+            self.nodes.alive.set(node.raw(), false);
+        }
         Ok(())
     }
 
@@ -1603,12 +2448,16 @@ impl BitIr {
             && same(&a.seqs.data, &b.seqs.data)
             && same(&a.seqs.flags, &b.seqs.flags)
             && same(&a.seqs.kind, &b.seqs.kind)
+            && same(&a.seqs.name, &b.seqs.name)
             && same(&a.seqs.node, &b.seqs.node)
             && same(&a.seqs.sync, &b.seqs.sync)
             && same(&a.cells.alive, &b.cells.alive)
             && same(&a.cells.kind, &b.cells.kind)
             && same(&a.cells.libcell, &b.cells.libcell)
             && same(&a.cells.module, &b.cells.module)
+            && same(&a.cells.n_out, &b.cells.n_out)
+            && same(&a.cells.name, &b.cells.name)
+            && same(&a.cells.master_pin, &b.cells.master_pin)
             && same(&a.cells.pins, &b.cells.pins)
             && same(&a.cells.dp_region, &b.cells.dp_region)
             && same(&a.cells.pin_lit, &b.cells.pin_lit)
@@ -1653,5 +2502,60 @@ mod accounting_capacity_tests {
         let mut modules = empty.clone();
         modules.mod_ports.reserve(1024);
         assert!(bytes(&modules) >= base + 1024 * std::mem::size_of::<[u32; 4]>());
+    }
+}
+
+#[cfg(test)]
+mod integration_accounting_tests {
+    use super::*;
+    fn bytes(ir: &BitIr) -> usize {
+        let mut a = sc_db::accounting::Accounting::new(100_000);
+        ir.account_retained(&mut a).unwrap();
+        a.bytes()
+    }
+    #[test]
+    fn module_row_lists_charge_each_reserved_capacity() {
+        let mut seed = BitIr::new();
+        seed.rows.push(ModRows::default());
+        macro_rules! list {
+            ($field:ident) => {{
+                let mut ir = seed.clone();
+                let before = bytes(&ir);
+                ir.rows[0].$field.reserve(32_768);
+                assert!(
+                    bytes(&ir) >= before + 32_768 * std::mem::size_of::<u32>(),
+                    stringify!($field)
+                );
+            }};
+        }
+        list!(nodes);
+        list!(ports);
+        list!(cells);
+        list!(insts);
+        list!(tris);
+        let mut ir = seed.clone();
+        let before = bytes(&ir);
+        ir.rows.reserve(32_768);
+        assert!(bytes(&ir) >= before + 32_768 * std::mem::size_of::<ModRows>());
+    }
+    #[test]
+    fn added_sequential_and_cell_columns_charge_backing() {
+        let seed = BitIr::new();
+        let before = bytes(&seed);
+        macro_rules! column {
+            ($table:ident, $field:ident, $value:expr) => {{
+                let mut ir = seed.clone();
+                let mut values = Vec::with_capacity(32_768);
+                values.push($value);
+                let expected = values.capacity() * std::mem::size_of_val(&values[0]);
+                ir.$table.$field = Column::from_chunks(vec![values]).unwrap();
+                assert!(bytes(&ir) >= before + expected, stringify!($field));
+            }};
+        }
+        column!(seqs, name, 0u32);
+        column!(cells, n_out, 0u32);
+        column!(cells, name, 0u32);
+        column!(cells, master_pin, 0u16);
+        column!(cells, master_start, 0u32);
     }
 }

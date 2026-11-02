@@ -16,6 +16,7 @@ sc-bit = { path = "../crates/sc-bit", features = ["testing"] }
 sc-db = { path = "../crates/sc-db", features = ["testing"] }
 sc-alloc-probe = { path = "../crates/sc-alloc-probe" }
 sc-io = { path = "../crates/sc-io", features = ["testing"] }
+sc-libbuild = { path = "../crates/sc-libbuild", features = ["testing"] }
 sc-frontend = { path = "../crates/sc-frontend", features = ["testing"] }
 sc-word = { path = "../crates/sc-word", features = ["testing"] }
 
@@ -76,6 +77,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bit_text"
+path = "fuzz_targets/bit_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "aiger"
 path = "fuzz_targets/aiger.rs"
 test = false
@@ -92,6 +100,13 @@ bench = false
 [[bin]]
 name = "checkpoint"
 path = "fuzz_targets/checkpoint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bus_expansion"
+path = "fuzz_targets/bus_expansion.rs"
 test = false
 doc = false
 bench = false

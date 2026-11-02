@@ -1,0 +1,286 @@
+//! The hierarchy written back from a flat design that was edited after the flatten: the
+//! written Verilog, read again and flattened, is the flat design (needs `SC_SKY130_HD`).
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use sc_api::diag::Diagnostic;
+use sc_app::{BuildId, Registry};
+use sc_core::id::{InstId, NetId};
+use sc_core::names::NameLookup;
+use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef, PortDir};
+use sc_kernel::Ctx;
+use sc_libbuild::{LibInputs, SourceFile, build};
+use serde_json::{Value, json};
+
+fn file(path: &Path) -> SourceFile {
+    SourceFile {
+        bytes: std::fs::read(path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn sky130() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let dir = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let built = build(&inputs, "test").unwrap();
+        let lib = LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(built.library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+fn registry() -> Arc<Registry> {
+    let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    Arc::new(Registry::standard(&build).unwrap())
+}
+
+fn ctx(reg: &Registry) -> Ctx {
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = sc_api::knob::KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    c.env.knobs = knobs;
+    let mut t = c.db.begin();
+    t.set_libs(sky130().clone()).unwrap();
+    let _ = t.commit("setup");
+    c
+}
+
+fn call(reg: &Registry, c: &mut Ctx, cmd: &str, params: Value) -> Result<Value, Diagnostic> {
+    reg.command(cmd).unwrap().run_json(c, params)
+}
+
+const HIER_V: &str = "
+module stage (clk, d, q);
+  input clk;
+  input d;
+  output q;
+  wire n0;
+  sky130_fd_sc_hd__buf_1 b0 (.A(d), .X(n0));
+  sky130_fd_sc_hd__dfxtp_1 f0 (.D(n0), .CLK(clk), .Q(q));
+endmodule
+
+module pair (clk, d, q);
+  input clk;
+  input [1:0] d;
+  output [1:0] q;
+  stage s0 (.clk(clk), .d(d[0]), .q(q[0]));
+  stage s1 (.clk(clk), .d(d[1]), .q(q[1]));
+endmodule
+
+module top (clk, d, q, y);
+  input clk;
+  input [3:0] d;
+  output [3:0] q;
+  output y;
+  wire m0;
+  pair p0 (.clk(clk), .d(d[1:0]), .q(q[1:0]));
+  pair p1 (.clk(clk), .d(d[3:2]), .q(q[3:2]));
+  sky130_fd_sc_hd__nor2_1 u_nor (.A(q[0]), .B(q[3]), .Y(m0));
+  sky130_fd_sc_hd__inv_1 u_inv (.A(m0), .Y(y));
+endmodule
+";
+
+/// Reads `file` into a new context and flattens it.
+fn read_flat(reg: &Registry, file: &Path) -> Ctx {
+    let mut c = ctx(reg);
+    call(reg, &mut c, "io.read_verilog", json!({"files": [file]})).unwrap();
+    call(reg, &mut c, "design.flatten", json!({})).unwrap();
+    c
+}
+
+/// Every module of the design as text lines: cells with their masters and connected pins,
+/// nets with bit and constant, ports and buses, kept modules included.
+fn view(d: &Design) -> BTreeMap<String, Vec<String>> {
+    sc_db::view::view(
+        d,
+        sc_db::view::ViewOpts {
+            sorted: true,
+            // The reader adds every pin of a cell; a cell added by hand has the pins it was
+            // given. An unconnected pin is not written.
+            connected_only: true,
+        },
+    )
+}
+
+#[test]
+fn an_edited_flat_design_is_written_as_a_hierarchy_that_flattens_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("hier.v");
+    std::fs::write(&src, HIER_V).unwrap();
+    let reg = registry();
+    let mut c = read_flat(&reg, &src);
+
+    // Without edits the written text is the text that was read.
+    let plain = dir.path().join("plain.v");
+    call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": plain, "hierarchy": "recorded"}),
+    )
+    .unwrap();
+    let mut a = ctx(&reg);
+    call(&reg, &mut a, "io.read_verilog", json!({"files": [src]})).unwrap();
+    let original = dir.path().join("original.v");
+    call(
+        &reg,
+        &mut a,
+        "io.write_verilog",
+        json!({"out": original, "hierarchy": "stored"}),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&plain).unwrap(),
+        std::fs::read_to_string(&original).unwrap()
+    );
+
+    // Edits: a buffer and its net inside p0/s1; one cell of p1/s0 resized; a port on the top.
+    let flat = c.db.snapshot().design;
+    let find_net = |name: &str| {
+        (0..flat.nets.len())
+            .find(|&n| *flat.nets.alive.get(n) && flat.name(*flat.nets.name.get(n)) == name)
+            .map_or_else(|| panic!("no net {name}"), NetId::new)
+    };
+    let find_cell = |name: &str| {
+        (0..flat.insts.len())
+            .find(|&i| *flat.insts.alive.get(i) && flat.name(*flat.insts.name.get(i)) == name)
+            .map_or_else(|| panic!("no cell {name}"), InstId::new)
+    };
+    let libs = flat.libs.as_deref().unwrap();
+    let buf1 = MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__buf_1").unwrap());
+    let buf2 = MasterRef::LibCell(libs.cell("sky130_fd_sc_hd__buf_2").unwrap());
+    let top = flat.top.unwrap();
+    let mut t = c.db.begin();
+    let w = t.add_net("p0/s1/w", top).unwrap();
+    let buf = t.add_inst("p0/s1/buf", top, buf1).unwrap();
+    let pin = t.add_pin(buf, "A").unwrap();
+    t.connect(pin, Some(find_net("p0/s1/n0"))).unwrap();
+    let pin = t.add_pin(buf, "X").unwrap();
+    t.connect(pin, Some(w)).unwrap();
+    // The flop's D pin moves to the new net.
+    let f0 = find_cell("p0/s1/f0");
+    let d_pin = flat
+        .pins_of(f0)
+        .into_iter()
+        .find(|&p| flat.name(*flat.pins.port.get(p.raw())) == "D")
+        .unwrap();
+    t.connect(d_pin, Some(w)).unwrap();
+    t.set_master(find_cell("p1/s0/b0"), buf2).unwrap();
+    let spare = t.add_net("spare", top).unwrap();
+    let port = t.add_port(top, "spare", None, PortDir::Input).unwrap();
+    t.connect_port(port, Some(spare)).unwrap();
+    let _ = t.commit("edit");
+    let edited = c.db.snapshot().design;
+
+    let written = dir.path().join("written.v");
+    call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": written, "hierarchy": "recorded"}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&written).unwrap();
+    // The three scopes that changed have modules of their own.
+    for module in ["module stage_1 ", "module stage_2 ", "module pair_1 "] {
+        assert!(text.contains(module), "{module}\n{text}");
+    }
+    let back = read_flat(&reg, &written);
+    let want = view(&edited);
+    let got = view(&back.db.snapshot().design);
+    assert_eq!(got, want);
+    let top = &got["top"];
+    assert!(top.contains(&"inst p0/s1/buf sky130_fd_sc_hd__buf_1 A=p0/s1/n0,X=p0/s1/w".to_owned()));
+    assert!(
+        top.iter()
+            .any(|l| l.starts_with("inst p1/s0/b0 sky130_fd_sc_hd__buf_2 "))
+    );
+    assert!(top.contains(&"port spare Input -> spare".to_owned()));
+}
+
+#[test]
+fn write_hierarchy_without_a_flatten_is_db0025() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("hier.v");
+    std::fs::write(&src, HIER_V).unwrap();
+    let mut c = ctx(&reg);
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [src]})).unwrap();
+    let e = call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": dir.path().join("x.v"), "hierarchy": "recorded"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "DB0025");
+    assert_eq!(
+        e.message,
+        "the design has no recorded hierarchy; run design.flatten first"
+    );
+    assert!(!dir.path().join("x.v").exists());
+}
+
+#[test]
+fn a_kept_block_is_written_as_it_is_and_the_scopes_around_it_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("hier.v");
+    std::fs::write(&src, HIER_V).unwrap();
+    let reg = registry();
+    let kept = |c: &mut Ctx| {
+        call(
+            &reg,
+            c,
+            "design.keep",
+            json!({"module": "stage", "kind": "block"}),
+        )
+        .unwrap();
+    };
+    let mut c = ctx(&reg);
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [src]})).unwrap();
+    kept(&mut c);
+    call(&reg, &mut c, "design.flatten", json!({})).unwrap();
+    let flat = c.db.snapshot().design;
+    // Four instances of `stage` stay cells of the flat view, with the module as master.
+    let modules: Vec<_> = view(&flat).into_keys().collect();
+    assert_eq!(modules, ["stage", "top"]);
+    let written = dir.path().join("written.v");
+    call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": written, "hierarchy": "recorded"}),
+    )
+    .unwrap();
+    let mut back = ctx(&reg);
+    call(
+        &reg,
+        &mut back,
+        "io.read_verilog",
+        json!({"files": [written]}),
+    )
+    .unwrap();
+    kept(&mut back);
+    call(&reg, &mut back, "design.flatten", json!({})).unwrap();
+    assert_eq!(view(&back.db.snapshot().design), view(&flat));
+}

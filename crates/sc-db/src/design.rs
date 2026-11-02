@@ -84,6 +84,12 @@ pub struct Design {
     pub dp_regions: DpRegionTable,
     /// Route segments.
     pub segs: SegTable,
+    /// Via instances of the routing.
+    pub vias: crate::route_tables::ViaTable,
+    /// Design via definitions (DEF `VIAS`).
+    pub via_defs: crate::route_tables::ViaDefTable,
+    /// The gcell grid patterns (DEF `GCELLGRID`).
+    pub gcell_grid: crate::route_tables::GcellGridTable,
     /// The library set the design uses, if one is loaded. See [`LibSet`].
     pub libs: Option<Arc<LibSet>>,
     /// The timing constraints, as typed commands. See [`Constraints`].
@@ -234,6 +240,7 @@ impl Design {
     /// rows that are live, so the name stores may differ in length and order.
     /// `generation` is not compared.
     #[must_use]
+    #[allow(clippy::too_many_lines, reason = "one line per column")]
     pub fn content_eq(&self, other: &Design) -> bool {
         let (a, b) = (self, other);
         let (am, bm) = (&a.modules, &b.modules);
@@ -251,6 +258,9 @@ impl Design {
         let (aq, bq) = (&a.groups, &b.groups);
         let (ad, bd) = (&a.dp_regions, &b.dp_regions);
         let (asg, bsg) = (&a.segs, &b.segs);
+        let (av, bv) = (&a.vias, &b.vias);
+        let (avd, bvd) = (&a.via_defs, &b.via_defs);
+        let (agc, bgc) = (&a.gcell_grid, &b.gcell_grid);
         self.extensions_eq(other)
             && col_eq(&am.alive, &bm.alive)
             && self.names_eq(other, &am.name, &bm.name, |i| *am.alive.get(i))
@@ -316,6 +326,33 @@ impl Design {
             && col_eq_live(&asg.a, &bsg.a, &asg.alive)
             && col_eq_live(&asg.b, &bsg.b, &asg.alive)
             && col_eq_live(&asg.width, &bsg.width, &asg.alive)
+            && col_eq_live(&asg.ext_a, &bsg.ext_a, &asg.alive)
+            && col_eq_live(&asg.ext_b, &bsg.ext_b, &asg.alive)
+            && col_eq_live(&asg.kind, &bsg.kind, &asg.alive)
+            && col_eq_live(&asg.status, &bsg.status, &asg.alive)
+            && col_eq_live(&asg.shape, &bsg.shape, &asg.alive)
+            && col_eq_live(&asg.form, &bsg.form, &asg.alive)
+            && col_eq(&av.alive, &bv.alive)
+            && col_eq_live(&av.net, &bv.net, &av.alive)
+            && col_eq_live(&av.via, &bv.via, &av.alive)
+            && col_eq_live(&av.at, &bv.at, &av.alive)
+            && col_eq_live(&av.orient, &bv.orient, &av.alive)
+            && col_eq_live(&av.kind, &bv.kind, &av.alive)
+            && col_eq_live(&av.status, &bv.status, &av.alive)
+            && col_eq_live(&av.shape, &bv.shape, &av.alive)
+            && col_eq(&avd.alive, &bvd.alive)
+            && self.names_eq(other, &avd.name, &bvd.name, |i| *avd.alive.get(i))
+            && col_eq_live(&avd.bottom, &bvd.bottom, &avd.alive)
+            && col_eq_live(&avd.cut, &bvd.cut, &avd.alive)
+            && col_eq_live(&avd.top, &bvd.top, &avd.alive)
+            && col_eq_live(&avd.rects, &bvd.rects, &avd.alive)
+            && col_eq_live(&avd.generated, &bvd.generated, &avd.alive)
+            && self.via_params_eq(other)
+            && col_eq(&agc.alive, &bgc.alive)
+            && col_eq_live(&agc.axis, &bgc.axis, &agc.alive)
+            && col_eq_live(&agc.start, &bgc.start, &agc.alive)
+            && col_eq_live(&agc.count, &bgc.count, &agc.alive)
+            && col_eq_live(&agc.step, &bgc.step, &agc.alive)
             && a.die == b.die
             && col_eq(&ao.alive, &bo.alive)
             && col_eq_live(&ao.module, &bo.module, &ao.alive)
@@ -341,6 +378,30 @@ impl Design {
                 .iter()
                 .zip(&other.extensions)
                 .all(|((ka, va), (kb, vb))| ka == kb && va.content_eq(&**vb))
+    }
+
+    /// Compares the parameters of live via definitions, with the rule and pattern names as
+    /// text. The caller has already checked that the live flags of both sides are equal.
+    fn via_params_eq(&self, other: &Design) -> bool {
+        let (a, b) = (&self.via_defs.params, &other.via_defs.params);
+        let alive = &self.via_defs.alive;
+        let text = |d: &Design, n: Option<NameId>| n.map(|n| d.name(n).to_owned());
+        a.len() == b.len()
+            && (0..a.len()).all(|i| {
+                if !*alive.get(i) {
+                    return true;
+                }
+                let (x, y) = (a.get(i), b.get(i));
+                let strip =
+                    |p: &crate::route_tables::ViaDefParams| crate::route_tables::ViaDefParams {
+                        rule: NameId::new(0),
+                        pattern: None,
+                        ..*p
+                    };
+                strip(x) == strip(y)
+                    && text(self, Some(x.rule)) == text(other, Some(y.rule))
+                    && text(self, x.pattern) == text(other, y.pattern)
+            })
     }
 
     /// Compares two name columns as text for rows where `live` is true.
@@ -372,12 +433,15 @@ fn col_eq_live<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>, alive: &Colum
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::route_tables::{
+        RouteKind, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef, ViaDefParams, ViaRef,
+    };
     use crate::tables::TrackDir;
     use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind};
     use sc_core::geom::{Orient, Point, Rect};
     use sc_core::id::{
-        BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId,
-        NetId, PinId, PortId, RegionId, RowId, SegId, TrackId,
+        BlockageId, BusId, DpRegionId, GcellGridId, GroupId, InstId, IoPinId, LayerId, LibCellId,
+        ModuleId, NetId, PinId, PortId, RegionId, RowId, SegId, TrackId, ViaDefId, ViaId,
     };
 
     fn intern(d: &mut Design, s: &str) -> NameId {
@@ -528,13 +592,47 @@ mod tests {
         let dp_name = intern(&mut d, "mac_0");
         let dp = d.dp_regions.push(dp_name);
         d.insts.dp_region.set(0, Some(dp));
-        d.segs.push(
+        d.segs.push(&Seg::wire(
             NetId::new(0),
             LayerId::new(1),
             Point { x: 1, y: 2 },
             Point { x: 1, y: 9 },
             3,
-        );
+        ));
+        let via_name = intern(&mut d, "v12");
+        let rule = intern(&mut d, "rule12");
+        let fixed = d.via_defs.push(&ViaDef {
+            name: via_name,
+            bottom: LayerId::new(1),
+            cut: LayerId::new(2),
+            top: LayerId::new(3),
+            rects: Arc::from([(LayerId::new(2), box0)]),
+            params: None,
+        });
+        d.via_defs.push(&ViaDef {
+            name: via_name,
+            bottom: LayerId::new(1),
+            cut: LayerId::new(2),
+            top: LayerId::new(3),
+            rects: Arc::from([]),
+            params: Some(ViaDefParams {
+                rule,
+                rows: 1,
+                cols: 2,
+                pattern: Some(rule),
+                ..crate::route_tables::NO_PARAMS
+            }),
+        });
+        d.vias.push(&Via {
+            net: NetId::new(0),
+            via: ViaRef::Design(fixed),
+            at: Point { x: 1, y: 9 },
+            orient: Orient::N,
+            kind: RouteKind::Regular,
+            status: RouteStatus::Routed,
+            shape: RouteShape::None,
+        });
+        d.gcell_grid.push(TrackDir::X, 0, 3, 10);
         d
     }
 
@@ -902,17 +1000,131 @@ mod tests {
                 Box::new(|d| d.segs.b.set(0, Point { x: 1, y: 8 })),
             ),
             ("segs.width", Box::new(|d| d.segs.width.set(0, 4))),
+            ("segs.ext_a", Box::new(|d| d.segs.ext_a.set(0, Some(0)))),
+            ("segs.ext_b", Box::new(|d| d.segs.ext_b.set(0, Some(5)))),
+            (
+                "segs.kind",
+                Box::new(|d| d.segs.kind.set(0, RouteKind::Special)),
+            ),
+            (
+                "segs.status",
+                Box::new(|d| d.segs.status.set(0, RouteStatus::Cover)),
+            ),
+            (
+                "segs.shape",
+                Box::new(|d| d.segs.shape.set(0, RouteShape::Stripe)),
+            ),
+            ("segs.form", Box::new(|d| d.segs.form.set(0, SegForm::Rect))),
             (
                 "segs.len",
                 Box::new(|d| {
-                    d.segs.push(
+                    d.segs.push(&Seg::wire(
                         NetId::new(0),
                         LayerId::new(0),
                         Point { x: 0, y: 0 },
                         Point { x: 1, y: 0 },
                         1,
-                    );
+                    ));
                 }),
+            ),
+            ("vias.alive", Box::new(|d| d.vias.kill(ViaId::new(0)))),
+            ("vias.net", Box::new(|d| d.vias.net.set(0, NetId::new(1)))),
+            ("vias.via", Box::new(|d| d.vias.via.set(0, ViaRef::Lib(0)))),
+            (
+                "vias.at",
+                Box::new(|d| d.vias.at.set(0, Point { x: 0, y: 0 })),
+            ),
+            (
+                "vias.orient",
+                Box::new(|d| d.vias.orient.set(0, Orient::FS)),
+            ),
+            (
+                "vias.kind",
+                Box::new(|d| d.vias.kind.set(0, RouteKind::Special)),
+            ),
+            (
+                "vias.status",
+                Box::new(|d| d.vias.status.set(0, RouteStatus::Fixed)),
+            ),
+            (
+                "vias.shape",
+                Box::new(|d| d.vias.shape.set(0, RouteShape::DrcFill)),
+            ),
+            (
+                "via_defs.alive",
+                Box::new(|d| d.via_defs.kill(ViaDefId::new(1))),
+            ),
+            (
+                "via_defs.name",
+                Box::new(|d| {
+                    let n = intern(d, "other");
+                    d.via_defs.name.set(0, n);
+                }),
+            ),
+            (
+                "via_defs.bottom",
+                Box::new(|d| d.via_defs.bottom.set(0, LayerId::new(0))),
+            ),
+            (
+                "via_defs.cut",
+                Box::new(|d| d.via_defs.cut.set(0, LayerId::new(0))),
+            ),
+            (
+                "via_defs.top",
+                Box::new(|d| d.via_defs.top.set(0, LayerId::new(0))),
+            ),
+            (
+                "via_defs.rects",
+                Box::new(|d| d.via_defs.rects.set(0, Arc::from([]))),
+            ),
+            (
+                "via_defs.generated",
+                Box::new(|d| d.via_defs.generated.set(0, true)),
+            ),
+            (
+                "via_defs.params",
+                Box::new(|d| {
+                    let mut p = *d.via_defs.params.get(1);
+                    p.cols = 3;
+                    d.via_defs.params.set(1, p);
+                }),
+            ),
+            (
+                "via_defs.params.rule",
+                Box::new(|d| {
+                    let n = intern(d, "other_rule");
+                    let mut p = *d.via_defs.params.get(1);
+                    p.rule = n;
+                    d.via_defs.params.set(1, p);
+                }),
+            ),
+            (
+                "via_defs.params.pattern",
+                Box::new(|d| {
+                    let mut p = *d.via_defs.params.get(1);
+                    p.pattern = None;
+                    d.via_defs.params.set(1, p);
+                }),
+            ),
+            (
+                "gcell_grid.alive",
+                Box::new(|d| d.gcell_grid.kill(GcellGridId::new(0))),
+            ),
+            (
+                "gcell_grid.axis",
+                Box::new(|d| d.gcell_grid.axis.set(0, TrackDir::Y)),
+            ),
+            (
+                "gcell_grid.start",
+                Box::new(|d| d.gcell_grid.start.set(0, 1)),
+            ),
+            (
+                "gcell_grid.count",
+                Box::new(|d| d.gcell_grid.count.set(0, 4)),
+            ),
+            (
+                "gcell_grid.step",
+                Box::new(|d| d.gcell_grid.step.set(0, 11)),
             ),
         ];
         let base = full_sample();

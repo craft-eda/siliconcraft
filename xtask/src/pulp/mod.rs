@@ -1,0 +1,239 @@
+//! `cargo xtask bench corpus`: the PULP benchmark suite as a corpus.
+//!
+//! The package comes from nix (`SC_PULP_BENCH`, `nix/pulp-bench.nix`) in `nix develop .#synth`
+//! and `.#ref`. `manifest` writes or checks `bench/corpus/pulp.toml` from it; `elaborate`
+//! runs one elaboration target over the variants and writes a result file under
+//! `bench/results/corpus/pulp/`. Results are tracking only.
+
+mod elaborate;
+pub(crate) mod filelist;
+pub(crate) mod manifest;
+pub(crate) mod proctree;
+mod profile;
+pub(crate) mod results;
+pub(crate) mod slang_args;
+mod synth;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use clap::{Subcommand, ValueEnum};
+
+pub use elaborate::Tool;
+
+/// The actions of `bench corpus`.
+#[derive(Subcommand)]
+pub enum Action {
+    /// Write `bench/corpus/pulp.toml` from the package (`SC_PULP_BENCH`), or with `--check`
+    /// fail if the file differs from what the package gives.
+    Manifest {
+        #[arg(long)]
+        check: bool,
+    },
+    /// Elaborate the variants of the manifest and write a result file (tracking only). `sc`
+    /// runs `rtl.read` and `synth.elaborate` with the pinned slang worker (`nix develop
+    /// .#synth`); `yosys` runs the package's own `make elaborate` with `SC_YOSYS` (`nix develop
+    /// .#ref`) in a writable copy of the package under `out/corpus/`.
+    Elaborate {
+        /// The tool that elaborates.
+        #[arg(long, value_enum, default_value_t = Tool::Sc)]
+        tool: Tool,
+        /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
+        #[arg(long = "variant", value_name = "ID")]
+        variants: Vec<String>,
+        /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
+        #[arg(long, value_name = "CELLS", default_value = "5M")]
+        max_size: String,
+        /// The time limit of one variant, in seconds. A variant that reaches it is killed and
+        /// recorded as `timeout`.
+        #[arg(long, value_name = "SECONDS", default_value_t = 1800)]
+        timeout: u64,
+        /// The memory cap of one variant, in GiB: the sum of the resident sets of the process
+        /// and its children, read every 100 ms. A variant above it is killed and recorded as
+        /// `memory_cap`.
+        #[arg(long, value_name = "GIB", default_value_t = 24)]
+        mem_cap: u64,
+        /// Print the summary but write no result file.
+        #[arg(long)]
+        dry: bool,
+        /// With `--tool sc`: read the variants without the Slang options (every knob of them
+        /// at its default). The rows then say `slang_args_applied = false`. It is the baseline
+        /// that shows what the options change.
+        #[arg(long)]
+        no_slang_options: bool,
+    },
+    /// Take the variants through our synthesis flow with the sky130 HD library (`lib.load`,
+    /// `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.logic_opt`, `synth.map`,
+    /// `synth.insert_ties`, `synth.check`, `io.write_verilog`), one `sc run` per step, and
+    /// write a result file (tracking only). Needs `nix develop .#synth`.
+    Synth {
+        /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
+        #[arg(long = "variant", value_name = "ID")]
+        variants: Vec<String>,
+        /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
+        #[arg(long, value_name = "CELLS", default_value = "5M")]
+        max_size: String,
+        /// The CPU time limit of one variant (the sum over its steps and their processes), in
+        /// seconds. The step that reaches it is killed and recorded as `timeout`. The wall
+        /// time limit is 4 times this.
+        #[arg(long, value_name = "SECONDS", default_value_t = 1800)]
+        cpu_limit: u64,
+        /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
+        /// Default: the memory of the host divided by `--jobs`. The command refuses a value
+        /// with `--jobs` times it above the memory of the host.
+        #[arg(long, value_name = "GIB")]
+        mem_cap: Option<u64>,
+        /// How many variants run at the same time. The time limit counts wall time, so on a
+        /// loaded host fewer jobs give fewer timeouts.
+        #[arg(long, value_name = "N", default_value_t = 1)]
+        jobs: usize,
+        /// Print the summary but write no result file.
+        #[arg(long)]
+        dry: bool,
+    },
+    /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `sc`
+    /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
+    /// 0.14.1 tools (`SC_TRACY_TOOLS`, `nix develop .#synth`). Writes `<step>.tracy`, the CSV
+    /// exports and the logs to the folder it prints, and prints the top zones by total and by
+    /// self time of each step with the CPU time and peak memory of the step. The ABC and slang
+    /// workers are other processes: they are in the CPU time and memory, not in the zones.
+    Profile {
+        /// The variant (`design.variant`).
+        #[arg(long = "variant", value_name = "ID")]
+        variant: String,
+        /// The last step to run: `load`, `read`, `elaborate`, `lower`, `opt`, `constraints`,
+        /// `map`, `ties`, `check` or `verilog`.
+        #[arg(long, value_name = "STEP", default_value = "opt")]
+        to: String,
+        /// The CPU time limit of the run, in seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = 7200)]
+        cpu_limit: u64,
+        /// Also record every allocation (the Tracy memory profile, `sc-cli` feature
+        /// `tracy-alloc`). Costly; off by default.
+        #[arg(long)]
+        alloc: bool,
+    },
+    /// Runs a command as a measured process tree, for `elaborate`: writes the measurement as
+    /// JSON. Runs in its own process because the child rusage covers every child it reaped.
+    #[command(hide = true)]
+    Measure {
+        #[arg(long)]
+        timeout: u64,
+        #[arg(long)]
+        cap_kib: u64,
+        /// Kill the tree when its CPU time reaches this many seconds.
+        #[arg(long)]
+        cpu_limit: Option<u64>,
+        #[arg(long)]
+        log: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// The command and its arguments.
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// One variant through our frontend, for `elaborate`: writes its outcome as JSON.
+    #[command(hide = true)]
+    ElaborateOne {
+        #[arg(long)]
+        variant: String,
+        #[arg(long)]
+        out: PathBuf,
+        /// Read the variant without the Slang options.
+        #[arg(long)]
+        no_slang_options: bool,
+    },
+}
+
+/// The package directory.
+pub(crate) fn package() -> Result<PathBuf> {
+    std::env::var_os("SC_PULP_BENCH")
+        .map(PathBuf::from)
+        .context("SC_PULP_BENCH is not set; run inside `nix develop .#synth` or `.#ref`")
+}
+
+/// Runs an action.
+pub fn run(root: &Path, action: &Action) -> Result<()> {
+    match action {
+        Action::Manifest { check } => manifest::run(root, &package()?, *check),
+        Action::Elaborate {
+            tool,
+            variants,
+            max_size,
+            timeout,
+            mem_cap,
+            dry,
+            no_slang_options,
+        } => elaborate::run(
+            root,
+            &elaborate::Options {
+                tool: *tool,
+                variants: variants.clone(),
+                max_cells: manifest::parse_cells(max_size)?,
+                max_size: max_size.clone(),
+                timeout_s: *timeout,
+                mem_cap_mib: mem_cap * 1024,
+                dry: *dry,
+                with_slang_args: !*no_slang_options,
+            },
+        ),
+        Action::Synth {
+            variants,
+            max_size,
+            cpu_limit,
+            mem_cap,
+            jobs,
+            dry,
+        } => synth::run(
+            root,
+            &synth::Options {
+                variants: variants.clone(),
+                max_cells: manifest::parse_cells(max_size)?,
+                max_size: max_size.clone(),
+                cpu_limit_s: *cpu_limit,
+                mem_cap_mib: mem_cap.map(|g| g * 1024),
+                jobs: *jobs,
+                dry: *dry,
+                to: None,
+                profile: None,
+            },
+        )
+        .map(|_| ()),
+        Action::Profile {
+            variant,
+            to,
+            cpu_limit,
+            alloc,
+        } => profile::run(root, variant, to, *cpu_limit, *alloc),
+        Action::ElaborateOne {
+            variant,
+            out,
+            no_slang_options,
+        } => elaborate::one(root, variant, out, !*no_slang_options),
+        Action::Measure {
+            timeout,
+            cap_kib,
+            cpu_limit,
+            log,
+            out,
+            argv,
+        } => proctree::run(
+            argv,
+            log,
+            out,
+            proctree::Limits {
+                timeout: std::time::Duration::from_secs(*timeout),
+                cpu: cpu_limit.map(std::time::Duration::from_secs),
+                cap_kib: *cap_kib,
+            },
+        ),
+    }
+}
+
+/// The name of the tool as `--tool` takes it.
+impl std::fmt::Display for Tool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let v = self.to_possible_value();
+        f.write_str(v.as_ref().map_or("?", |v| v.get_name()))
+    }
+}
