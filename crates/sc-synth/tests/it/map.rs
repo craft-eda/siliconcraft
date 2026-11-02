@@ -181,6 +181,7 @@ fn mapped(ir: &BitIr) -> (Db, sc_synth::Mapped) {
             stats,
             notes,
             builds: sc_synth::BuildCounts::default(),
+            timing: Vec::new(),
         },
     )
 }

@@ -1,0 +1,463 @@
+//! The delay cover (`cover_timed`): arrivals computed by hand from the cell lines, exact in
+//! femtoseconds, on hand-made libraries whose cells have fitted lines `p + g*h`; the fanout
+//! term; required times kept by the area-recovery passes; relaxed outputs.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    reason = "tests; a, b, c, d are circuit inputs"
+)]
+
+use std::sync::Arc;
+
+use sc_bit::{BModuleId, BitIr, Lit};
+use sc_core::geom::Point;
+use sc_core::id::{FootprintId, LibCellId};
+use sc_db::library::{
+    ArcKind, DelayKind, Fit, FittedDelay, FnVar, Footprint, Function, Library, Master, MasterClass,
+    MasterPin, Nldm, PinDirection, PinUse, Sense, Symmetry, TimingArc,
+};
+use sc_db::{LibSet, LoadedLib};
+use sc_synth::codes::{SYN0411, SYN0413};
+use sc_synth::timing::NoWire;
+use sc_synth::{
+    CellLine, Cover, DontUse, FS_INF, Fs, MatchDelay, MatchLib, ModuleTimes, Timed, cover,
+    cover_timed, enumerate_priced,
+};
+
+// ---- a library of cells with lines ------------------------------------------------------------
+
+fn fit(p: f64, g: f64) -> Fit {
+    Fit {
+        a_ps: p,
+        b_ps: g,
+        c: 0.0,
+        e_ps: 0.0,
+        rms_ps: 0.0,
+        max_ps: 0.0,
+        samples: 0,
+        clamped: 0,
+        slew_lo_ps: 0.0,
+        slew_hi_ps: 0.0,
+        gain_lo: 0.0,
+        gain_hi: 10.0,
+        log_term: false,
+    }
+}
+
+fn pin(name: &str, dir: PinDirection, cap: f64, function: Option<Function>) -> MasterPin {
+    MasterPin {
+        name: name.into(),
+        direction: dir,
+        use_: PinUse::Signal,
+        cap_ff: cap,
+        rise_cap_ff: None,
+        fall_cap_ff: None,
+        max_transition_ps: None,
+        max_cap_ff: None,
+        function,
+        three_state: None,
+        thresholds: sc_db::library::PinThresholds::default(),
+        shapes: Vec::new(),
+    }
+}
+
+/// A cell with inputs `A`, `B`, ... of capacitance `cap` and output `Y` of function `bits`;
+/// the arc from input `i` has the line `lines[i]` (parasitic, effort) on both edges.
+fn comb(name: &str, area: f64, k: u8, bits: u64, cap: f64, lines: &[(f64, f64)]) -> Master {
+    let mut pins: Vec<MasterPin> = (0..k)
+        .map(|i| {
+            pin(
+                &char::from(b'A' + i).to_string(),
+                PinDirection::Input,
+                cap,
+                None,
+            )
+        })
+        .collect();
+    let vars = (0..u16::from(k)).map(FnVar::Pin).collect();
+    pins.push(pin(
+        "Y",
+        PinDirection::Output,
+        0.0,
+        Some(Function::TruthTable { vars, bits }),
+    ));
+    let arcs = (0..u16::from(k))
+        .map(|i| {
+            let (p, g) = lines[usize::from(i)];
+            TimingArc {
+                from: i,
+                to: u16::from(k),
+                kind: ArcKind::Combinational,
+                sense: Sense::Non,
+                when: None,
+                tables: Arc::new(Nldm::default()),
+                fit: Some(Arc::new(FittedDelay {
+                    rise: Some(fit(p, g)),
+                    fall: Some(fit(p, g)),
+                    rise_slew: None,
+                    fall_slew: None,
+                })),
+            }
+        })
+        .collect();
+    Master {
+        name: name.into(),
+        class: MasterClass::Core,
+        size: Point { x: 1, y: 1 },
+        site: None,
+        symmetry: Symmetry::default(),
+        area_um2: Some(area),
+        dont_use: false,
+        special: Vec::new(),
+        has_liberty: true,
+        liberty_footprint: None,
+        estimated: false,
+        buses: Vec::new(),
+        pins,
+        obstructions: Vec::new(),
+        seq: None,
+        arcs,
+        family: None,
+        footprint: FootprintId::new(0),
+    }
+}
+
+fn libset(mut masters: Vec<Master>) -> LibSet {
+    masters.sort_by(|a, b| a.name.cmp(&b.name));
+    let members = (0..masters.len())
+        .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
+        .collect();
+    let library = Library {
+        route: sc_db::library::RouteRules::default(),
+        name: "built".into(),
+        dbu_per_micron: 1000,
+        manufacturing_grid: 5,
+        delay: DelayKind::Liberty,
+        ref_slew: None,
+        thresholds: sc_db::library::Thresholds::default(),
+        source_units: None,
+        inputs: Vec::new(),
+        layers: Vec::new(),
+        sites: Vec::new(),
+        masters,
+        families: Vec::new(),
+        footprints: vec![Footprint { members }],
+    };
+    LibSet::from_libraries(
+        "tt",
+        vec![LoadedLib {
+            path: "built.sclib".into(),
+            digest: [0; 32],
+            library: Arc::new(library),
+        }],
+    )
+    .unwrap()
+}
+
+const AND2: u64 = 0b1000;
+const AND4: u64 = 0x8000;
+const INV: u64 = 0b01;
+const BUF: u64 = 0b10;
+
+/// At gain 4: INV 25 ps, AND2 30 ps on both pins (10 + 5 * 4), AND4 90 ps (10 + 20 * 4),
+/// BUF 25 ps. AND4 is cheaper than three AND2 and slower than two levels of them.
+fn lib_and4(cap: f64) -> LibSet {
+    libset(vec![
+        comb("INV", 1.0, 1, INV, cap, &[(5.0, 5.0)]),
+        comb("BUF", 1.0, 1, BUF, cap, &[(5.0, 5.0)]),
+        comb("AND2", 2.0, 2, AND2, cap, &[(10.0, 5.0); 2]),
+        comb("AND4", 3.0, 4, AND4, cap, &[(10.0, 20.0); 4]),
+    ])
+}
+
+fn ps(x: i64) -> Fs {
+    x * 1000
+}
+
+fn timed(
+    ir: &BitIr,
+    m: BModuleId,
+    libs: &LibSet,
+    times: &ModuleTimes,
+    fanout_term: bool,
+) -> Result<Cover, sc_api::diag::Diagnostic> {
+    let lib = MatchLib::new(libs, &DontUse::none()).unwrap();
+    let model = CellLine::new(libs, &lib, 4.0, fanout_term);
+    let cuts = enumerate_priced(ir, m, 6, 8, &lib);
+    let demands: Vec<Lit> = sc_check::comb_cut(ir, m)
+        .outputs
+        .iter()
+        .map(|o| o.1)
+        .collect();
+    let t = Timed {
+        model: &model,
+        wire: &NoWire,
+        times,
+    };
+    cover_timed(ir, m, &cuts, &lib, 2, &demands, &t)
+}
+
+fn names(libs: &LibSet, c: &Cover) -> Vec<String> {
+    let mut v: Vec<String> = c
+        .gates
+        .iter()
+        .map(|g| libs.master(g.cell).name.clone())
+        .collect();
+    v.sort();
+    v
+}
+
+/// `o = (a & b) & (c & d)`.
+fn and4_tree() -> (BitIr, BModuleId, [Lit; 4], Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let i = [0, 1, 2, 3].map(|k| ir.add_input(m, "i", k).unwrap());
+    let ab = ir.and(m, i[0], i[1], None).unwrap();
+    let cd = ir.and(m, i[2], i[3], None).unwrap();
+    let o = ir.and(m, ab, cd, None).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    (ir, m, i, o)
+}
+
+fn required(o: Lit, r: Fs) -> ModuleTimes {
+    ModuleTimes {
+        inputs: Vec::new(),
+        outputs: vec![(o, r)],
+        missing: 0,
+    }
+}
+
+// ---- tests ------------------------------------------------------------------------------------
+
+#[test]
+fn the_cell_line_is_exact_per_pin_in_femtoseconds() {
+    let libs = lib_and4(0.0);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let model = CellLine::new(&libs, &lib, 4.0, true);
+    let cell = |n: &str| {
+        (0..libs.cell_count())
+            .map(LibCellId::new)
+            .find(|c| libs.master(*c).name == n)
+            .unwrap()
+    };
+    assert_eq!(model.pin_delay(cell("AND2"), 1, 0.0), Some(ps(30)));
+    assert_eq!(model.pin_delay(cell("AND4"), 3, 0.0), Some(ps(90)));
+    assert_eq!(model.pin_delay(cell("INV"), 0, 0.0), Some(ps(25)));
+    // The output pin has no arc.
+    assert_eq!(model.pin_delay(cell("AND2"), 2, 0.0), None);
+    assert_eq!(model.stage(), ps(25));
+}
+
+#[test]
+fn the_reference_buffer_is_a_buffer_not_the_smaller_inverter() {
+    // The NPN class of a buffer holds the inverter. INV is smaller (area 0.5) and faster
+    // (10 + 2 * 4 = 18 ps) than BUF (25 ps): the stage must still be BUF's.
+    let libs = libset(vec![
+        comb("INV", 0.5, 1, INV, 1.0, &[(10.0, 2.0)]),
+        comb("BUF", 1.0, 1, BUF, 1.0, &[(5.0, 5.0)]),
+        comb("AND2", 2.0, 2, AND2, 1.0, &[(10.0, 5.0); 2]),
+    ]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    assert_eq!(CellLine::new(&libs, &lib, 4.0, true).stage(), ps(25));
+    // Without a buffer, two inverters a stage.
+    let libs = libset(vec![
+        comb("INV", 0.5, 1, INV, 1.0, &[(10.0, 2.0)]),
+        comb("AND2", 2.0, 2, AND2, 1.0, &[(10.0, 5.0); 2]),
+    ]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    assert_eq!(CellLine::new(&libs, &lib, 4.0, true).stage(), ps(36));
+}
+
+#[test]
+fn a_cell_without_a_delay_is_syn0413_where_the_area_cover_works() {
+    // AND2 has no arc on pin B: the delay cover has no candidate for `a & b`.
+    let mut and2 = comb("AND2", 2.0, 2, AND2, 0.0, &[(10.0, 5.0); 2]);
+    and2.arcs.truncate(1);
+    let libs = libset(vec![comb("INV", 1.0, 1, INV, 0.0, &[(5.0, 5.0)]), and2]);
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, x).unwrap();
+    let e = timed(&ir, m, &libs, &ModuleTimes::default(), true).unwrap_err();
+    assert_eq!(e.code(), SYN0413);
+    assert!(e.message.contains("1 of the cells"), "{}", e.message);
+}
+
+#[test]
+fn unconstrained_the_area_passes_keep_the_area_cover() {
+    let (ir, m, _, o) = and4_tree();
+    let libs = lib_and4(0.0);
+    let run = timed(&ir, m, &libs, &ModuleTimes::default(), true).unwrap();
+    let t = run.timing.as_ref().unwrap();
+    // Pass D: two levels of AND2.
+    assert_eq!(t.worst[0], ps(60));
+    // Recovery with an infinite required time: the AND4, as the area cover.
+    assert_eq!(names(&libs, &run), ["AND4"]);
+    assert_eq!(t.arrival, [(o, ps(90))]);
+    assert_eq!(t.required, [(o, FS_INF)]);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let area = cover(&ir, m, &enumerate_priced(&ir, m, 6, 8, &lib), &lib).unwrap();
+    assert_eq!(run.gates, area.gates);
+}
+
+#[test]
+fn a_required_time_keeps_the_fast_tree_through_recovery() {
+    let (ir, m, _, o) = and4_tree();
+    let libs = lib_and4(0.0);
+    let run = timed(&ir, m, &libs, &required(o, ps(60)), true).unwrap();
+    let t = run.timing.as_ref().unwrap();
+    assert_eq!(names(&libs, &run), ["AND2", "AND2", "AND2"]);
+    assert_eq!(t.arrival, [(o, ps(60))]);
+    assert_eq!(t.relaxed, 0);
+    assert_eq!(t.worst, [ps(60), ps(60), ps(60), ps(60)]);
+    assert_eq!(run.area, 6.0);
+    // Between the two, at 90 ps, the AND4 fits again.
+    let run = timed(&ir, m, &libs, &required(o, ps(90)), true).unwrap();
+    assert_eq!(names(&libs, &run), ["AND4"]);
+}
+
+#[test]
+fn an_output_that_pass_d_cannot_meet_is_relaxed_to_its_arrival() {
+    let (ir, m, _, o) = and4_tree();
+    let libs = lib_and4(0.0);
+    let run = timed(&ir, m, &libs, &required(o, ps(50)), true).unwrap();
+    let t = run.timing.as_ref().unwrap();
+    assert_eq!(t.relaxed, 1);
+    assert_eq!(t.required, [(o, ps(60))]);
+    assert_eq!(t.arrival, [(o, ps(60))]);
+    assert_eq!(names(&libs, &run), ["AND2", "AND2", "AND2"]);
+}
+
+#[test]
+fn arrivals_are_exact_per_pin_on_a_chain() {
+    // AND2 with a fast pin A (30 ps) and a slow pin B (60 ps); no AND4. A chain
+    // `o = ((a & b) & c) & d` with `d` arriving at 100 ps. A symmetric cell takes its leaves in
+    // ascending node order (the lower node on pin A): `a & b` arrives at 60 ps (`b` on pin B),
+    // `(a & b) & c` at 120 ps (`c` on pin A, `a & b` on pin B), `o` at max(100 + 30, 120 + 60)
+    // = 180 ps (`d` on pin A).
+    let libs = libset(vec![
+        comb("INV", 1.0, 1, INV, 0.0, &[(5.0, 5.0)]),
+        comb("AND2", 2.0, 2, AND2, 0.0, &[(10.0, 5.0), (40.0, 5.0)]),
+    ]);
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let i = [0, 1, 2, 3].map(|k| ir.add_input(m, "i", k).unwrap());
+    let ab = ir.and(m, i[0], i[1], None).unwrap();
+    let abc = ir.and(m, ab, i[2], None).unwrap();
+    let o = ir.and(m, abc, i[3], None).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    let times = ModuleTimes {
+        inputs: vec![(i[3], ps(100))],
+        outputs: vec![(o, ps(180))],
+        missing: 0,
+    };
+    let run = timed(&ir, m, &libs, &times, true).unwrap();
+    let t = run.timing.as_ref().unwrap();
+    assert_eq!(t.arrival, [(o, ps(180))]);
+    assert_eq!(t.worst[0], ps(180));
+    assert_eq!(t.relaxed, 0);
+    let root = run.gates.iter().find(|g| g.root == o).unwrap();
+    assert_eq!(root.inputs, [i[3], abc], "pin A, then pin B");
+}
+
+#[test]
+fn a_high_fanout_node_pays_for_its_buffer_tree() {
+    // `x = a & b` read by 20 outputs: the load is 20 C_ref = 20 fF on an AND2 of 1 fF, a gain
+    // of 20: 4^3 >= 20 > 4^2, so the ideal tree has two stages of the 25 ps buffer.
+    let libs = lib_and4(1.0);
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    for k in 0..20 {
+        ir.add_output(m, "o", k, x).unwrap();
+    }
+    let with = timed(&ir, m, &libs, &ModuleTimes::default(), true).unwrap();
+    let t = with.timing.as_ref().unwrap();
+    assert!(t.arrival.iter().all(|e| *e == (x, ps(30 + 2 * 25))));
+    let without = timed(&ir, m, &libs, &ModuleTimes::default(), false).unwrap();
+    let t = without.timing.as_ref().unwrap();
+    assert!(t.arrival.iter().all(|e| *e == (x, ps(30))));
+}
+
+#[test]
+fn every_used_node_meets_its_required_time_on_random_circuits() {
+    // Required times at the pass-D arrival: the recovery passes must keep every output at or
+    // before its time (a forward check raises SYN0411 otherwise). A mixed library with
+    // inverting cells of other lines and areas, so that inverter phases change in the passes.
+    let libs = libset(vec![
+        comb("INV", 0.7, 1, INV, 1.0, &[(6.0, 4.0)]),
+        comb("BUF", 1.2, 1, BUF, 1.0, &[(9.0, 4.0)]),
+        comb("AND2", 2.0, 2, AND2, 1.0, &[(12.0, 6.0), (16.0, 6.0)]),
+        comb("NAND2", 1.4, 2, 0b0111, 1.0, &[(7.0, 5.0), (9.0, 5.0)]),
+        comb("NOR2", 1.6, 2, 0b0001, 1.2, &[(9.0, 7.0), (11.0, 7.0)]),
+        comb("OR2", 2.1, 2, 0b1110, 1.0, &[(14.0, 6.0); 2]),
+        comb("AND4", 3.0, 4, AND4, 1.0, &[(10.0, 20.0); 4]),
+        comb(
+            "NAND3",
+            2.2,
+            3,
+            0x7F,
+            1.0,
+            &[(9.0, 8.0), (10.0, 8.0), (12.0, 8.0)],
+        ),
+    ]);
+    for seed in 0..40u64 {
+        let (ir, m) = random_ands(seed, 40);
+        let free = timed(&ir, m, &libs, &ModuleTimes::default(), true).unwrap();
+        let ft = free.timing.as_ref().unwrap();
+        let outputs: Vec<(Lit, Fs)> = {
+            let mut v: Vec<(Lit, Fs)> = ft.arrival.iter().map(|(l, _)| (*l, ft.worst[0])).collect();
+            v.sort_by_key(|e| e.0.raw());
+            v.dedup();
+            v
+        };
+        let times = ModuleTimes {
+            inputs: Vec::new(),
+            outputs,
+            missing: 0,
+        };
+        let run = timed(&ir, m, &libs, &times, true).unwrap_or_else(|d| {
+            assert_ne!(d.code(), SYN0411, "seed {seed}: {}", d.message);
+            panic!("{d:#?}")
+        });
+        let t = run.timing.as_ref().unwrap();
+        for ((l, a), (_, r)) in t.arrival.iter().zip(&t.required) {
+            assert!(a <= r, "seed {seed}: literal {} at {a} > {r}", l.raw());
+        }
+    }
+}
+
+/// Four inputs and `gates` ANDs over everything so far, some inverted, the last four outputs.
+fn random_ands(seed: u64, gates: usize) -> (BitIr, BModuleId) {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut pool: Vec<Lit> = (0..4).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    for _ in 0..gates {
+        let a = pool[(next() % pool.len() as u64) as usize];
+        let mut b = pool[(next() % pool.len() as u64) as usize];
+        while b.node() == a.node() {
+            b = pool[(next() % pool.len() as u64) as usize];
+        }
+        let a = if next() & 1 == 1 { a.not() } else { a };
+        let g = ir.and(m, a, b, None).unwrap();
+        pool.push(g);
+    }
+    let n = pool.len();
+    for (bit, l) in pool[n - 4..].iter().enumerate() {
+        ir.add_output(m, "o", bit as u32, *l).unwrap();
+    }
+    (ir, m)
+}

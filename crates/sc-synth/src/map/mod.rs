@@ -11,14 +11,16 @@ use sc_kernel::try_map;
 
 pub mod cover;
 pub mod cuts;
+pub mod delay;
 pub mod import;
 pub mod netlist;
 pub mod seq;
 
-pub use cover::{Cover, Gate, cover, cover_demands, cover_passes};
+pub use cover::{Cover, CoverTiming, Gate, Timed, cover, cover_demands, cover_passes, cover_timed};
 pub use cuts::{
     Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced, enumerate_priced_nodes,
 };
+pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
 pub use import::{check_netlist, check_netlist_with, import};
 pub use netlist::{NetlistStats, reg_name, scalar_ports, uninstantiated, write};
 pub use seq::{
@@ -26,7 +28,32 @@ pub use seq::{
     map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,
 };
 
+use crate::codes::SYN0410;
 use crate::matchlib::MatchLib;
+use crate::timing::WireModel;
+
+/// What a delay map reads besides the library: the delay model, the wire model and the times
+/// of each module (`map.objective = delay`).
+#[derive(Clone, Copy)]
+pub struct DelayRun<'a> {
+    /// The delay of a match.
+    pub model: &'a dyn MatchDelay,
+    /// The wire model of the structural load.
+    pub wire: &'a dyn WireModel,
+    /// The times of the modules, ascending by module; a module without an entry has inputs at
+    /// 0 and unconstrained outputs.
+    pub times: &'a [(BModuleId, ModuleTimes)],
+}
+
+impl DelayRun<'_> {
+    /// The times of module `m`.
+    fn of(&self, m: BModuleId) -> Option<&ModuleTimes> {
+        self.times
+            .binary_search_by_key(&m.raw(), |e| e.0.raw())
+            .ok()
+            .map(|i| &self.times[i].1)
+    }
+}
 
 /// The options of [`map_design`].
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +86,9 @@ pub struct Mapped {
     pub notes: Vec<Diagnostic>,
     /// How the flops with an enable or a synchronous control were built, over all modules.
     pub builds: BuildCounts,
+    /// The times of the cover of each module of a delay map, in module order; empty for an
+    /// area map.
+    pub timing: Vec<(BModuleId, CoverTiming)>,
 }
 
 /// Maps every module of `ir` and writes the netlist into `txn`, in one pass.
@@ -112,6 +142,24 @@ pub fn map_design_with(
     txn: &mut Txn<'_>,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Mapped, Vec<Diagnostic>> {
+    map_design_timed(ir, lib, libs, opts, txn, None, progress)
+}
+
+/// [`map_design_with`] that covers each module with [`cover_timed`] when `delay` is given:
+/// for delay under the module's times, then for area under the required times. The note
+/// `SYN0410` counts the relaxed outputs of each module, in module order.
+///
+/// # Errors
+/// The errors of [`map_design`] and of [`cover_timed`].
+pub fn map_design_timed(
+    ir: &BitIr,
+    lib: &MatchLib,
+    libs: &LibSet,
+    opts: &MapOpts,
+    txn: &mut Txn<'_>,
+    delay: Option<&DelayRun<'_>>,
+    progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<Mapped, Vec<Diagnostic>> {
     let mut work = ir.clone();
     let mut merged = SeqMap::default();
     let modules = ir.modules();
@@ -127,7 +175,18 @@ pub fn map_design_with(
     let covers: Vec<(BModuleId, Cover)> = try_map(&items, |_, &(m, map)| {
         let cuts = enumerate_priced(work_ref, m, opts.cut_size, opts.priority_cuts, lib);
         let demands = netlist::demands(work_ref, m, map, libs)?;
-        let cover = cover_demands(work_ref, m, &cuts, lib, 2, &demands)?;
+        let cover = match delay {
+            None => cover_demands(work_ref, m, &cuts, lib, 2, &demands)?,
+            Some(run) => {
+                let none = ModuleTimes::default();
+                let timed = Timed {
+                    model: run.model,
+                    wire: run.wire,
+                    times: run.of(m).unwrap_or(&none),
+                };
+                cover_timed(work_ref, m, &cuts, lib, 2, &demands, &timed)?
+            }
+        };
         if let Ok(mut d) = done.lock() {
             *d += 1;
             progress(*d, steps);
@@ -144,6 +203,17 @@ pub fn map_design_with(
         merged.bindings.extend(map.bindings);
     }
     merged.bindings.sort_by_key(|b| b.seq.raw());
+    let timing: Vec<(BModuleId, CoverTiming)> = covers
+        .iter()
+        .filter_map(|(m, c)| c.timing.clone().map(|t| (*m, t)))
+        .collect();
+    if let Some(run) = delay {
+        for (m, t) in &timing {
+            if let Some(note) = relax_note(ir, run, *m, t) {
+                merged.notes.push(note);
+            }
+        }
+    }
     let mut stats = write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?;
     let mut notes = merged.notes;
     notes.append(&mut stats.notes);
@@ -151,7 +221,38 @@ pub fn map_design_with(
         stats,
         notes,
         builds: merged.builds,
+        timing,
     })
+}
+
+/// `SYN0410` for module `m` when its cover relaxed outputs: their count and the relaxed output
+/// that arrives latest, with its required time.
+fn relax_note(ir: &BitIr, run: &DelayRun<'_>, m: BModuleId, t: &CoverTiming) -> Option<Diagnostic> {
+    if t.relaxed == 0 {
+        return None;
+    }
+    let none = ModuleTimes::default();
+    let times = run.of(m).unwrap_or(&none);
+    let (a, r) = t
+        .required
+        .iter()
+        .map(|(l, held)| (*held, times.required(*l)))
+        .filter(|(held, r)| held > r)
+        .max()
+        .unwrap_or((0, 0));
+    let module = ir.module_name(m);
+    Some(
+        Diagnostic::new(
+            SYN0410,
+            format!(
+                "module `{module}`: {} outputs miss their required time under the delay model and are held to their delay-optimal arrival; the latest arrives at {a} fs against {r} fs",
+                t.relaxed
+            ),
+        )
+        .with_payload(serde_json::json!({
+            "module": module, "relaxed": t.relaxed, "arrival_fs": a, "required_fs": r,
+        })),
+    )
 }
 
 /// The sequential maps of the modules done, and the error that ended the pass, if any.

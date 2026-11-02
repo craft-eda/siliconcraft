@@ -161,7 +161,10 @@ fn contract_and_knobs() {
     assert_eq!(m.requires, row.requires);
     assert_eq!(m.requires, [Fact::Bit, Fact::Library, Fact::Constraints]);
     assert_eq!(m.provides, [Fact::Netlist]);
-    assert_eq!(m.knobs, ["map", "synth", "hier", "check", "sat"]);
+    assert_eq!(
+        m.knobs,
+        ["map", "synth", "hier", "check", "sat", "timing", "wire"]
+    );
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
     assert!(m.cancellable);
@@ -397,4 +400,106 @@ fn without_the_self_check_several_roots_warn_and_leave_the_top_unset() {
         notes[1].message,
         "2 modules are not instantiated (alpha, beta), so the netlist has no top"
     );
+}
+
+/// Eight inputs combined by AND and XOR in a chain into a flop and an output `y`.
+fn chain_design() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let ins: Vec<_> = (0..8).map(|i| ir.add_input(m, "a", i).unwrap()).collect();
+    let mut c = ins[0];
+    for (k, x) in ins.iter().enumerate().skip(1) {
+        c = if k % 3 == 0 {
+            ir.xor(m, c, *x, None).unwrap()
+        } else {
+            ir.and(m, c, x.not(), None).unwrap()
+        };
+    }
+    let spec = DffSpec {
+        clk,
+        d: c,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "q", None).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir.add_output(m, "y", 0, c).unwrap();
+    ir
+}
+
+/// A context with the chain design and a clock of `period_ps` on `clk`, inputs at 0 and `y`
+/// due at the period.
+fn timed_ctx(reg: &Registry, period_ps: u32) -> Ctx {
+    let mut c = ctx(reg, true, Some(chain_design()));
+    let sdc = format!(
+        "set_units -time ps -capacitance fF\ncreate_clock -name clk -period {period_ps} [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_output_delay 0 -clock clk [get_ports y]\n"
+    );
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("t.sdc", cmds).unwrap();
+    let _ = t.commit("sdc");
+    c
+}
+
+fn objective(c: &mut Ctx, v: &str) {
+    c.env
+        .knobs
+        .insert("map.objective".into(), KnobValue::Str(v.into()));
+}
+
+#[test]
+fn a_delay_map_without_an_area_map_is_syn0412_and_changes_nothing() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    objective(&mut c, "delay");
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0412");
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(live_modules(&c), 0);
+}
+
+#[test]
+fn a_delay_map_replaces_the_area_netlist() {
+    let reg = registry();
+    let run = |period: u32| {
+        let mut c = timed_ctx(&reg, period);
+        let area = call(&reg, &mut c).unwrap();
+        assert!(area.get("relaxed").is_none(), "{area}");
+        let lit_nets = |c: &Ctx| {
+            c.db.snapshot()
+                .design
+                .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+                .map(sc_synth::StoredLitNets::lit_nets)
+        };
+        let after_area = c.db.snapshot().epoch;
+        let area_nets = lit_nets(&c);
+        objective(&mut c, "delay");
+        let delay = call(&reg, &mut c).unwrap();
+        // One netlist, read back and compared with the Bit IR (self-check on).
+        assert_eq!(live_modules(&c), 1);
+        assert!(c.db.snapshot().design.top.is_some());
+        assert_ne!(c.db.snapshot().epoch, after_area);
+        c.db.undo().unwrap();
+        assert_eq!(lit_nets(&c), area_nets, "undo brings the area netlist back");
+        assert_eq!(live_modules(&c), 1);
+        (area, delay)
+    };
+    // A loose clock: every candidate meets its required time, so the recovery passes choose
+    // what the area passes chose.
+    let (area, loose) = run(1_000_000);
+    assert_eq!(loose["relaxed"], 0, "{loose}");
+    assert_eq!(loose["area_um2"], area["area_um2"]);
+    assert_eq!(loose["by_cell"], area["by_cell"]);
+    // A clock no cover meets: every output is held to its delay-optimal arrival.
+    let (_, tight) = run(10);
+    assert!(tight["relaxed"].as_u64().unwrap() >= 1, "{tight}");
+    let (t, l) = (
+        tight["worst_arrival_ps"].as_f64().unwrap(),
+        loose["worst_arrival_ps"].as_f64().unwrap(),
+    );
+    assert!(t > 0.0 && t <= l, "tight {t} ps, loose {l} ps");
+    assert!(tight["area_um2"].as_f64().unwrap() >= loose["area_um2"].as_f64().unwrap());
 }

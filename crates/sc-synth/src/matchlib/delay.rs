@@ -12,7 +12,9 @@
 //! interpolated, outside them it is the value at the edge. A library with one delay for every
 //! arc (`DelayKind::Unit`) gives that delay and no setup time.
 
-use sc_db::library::{ArcKind, DelayKind, Library, Master, Table, TableVar, TimingArc};
+use sc_db::library::{
+    ArcKind, DelayKind, Library, Master, PinDirection, PinUse, Table, TableVar, TimingArc,
+};
 
 /// The gain of the operating point.
 pub const GAIN: f64 = 4.0;
@@ -66,19 +68,19 @@ fn ref_slew(lib: &Library) -> f64 {
     lib.ref_slew.as_ref().map_or(0.0, |r| r.ps)
 }
 
-/// The delay of one arc at the operating point.
-fn arc_delay(lib: &Library, m: &Master, arc: &TimingArc) -> f64 {
+/// The delay of one arc at the reference slew and gain `gain`.
+fn arc_delay(lib: &Library, m: &Master, arc: &TimingArc, gain: f64) -> f64 {
     let slew = ref_slew(lib);
     if let Some(fit) = &arc.fit {
         return [&fit.rise, &fit.fall]
             .into_iter()
             .flatten()
-            .map(|f| f.delay_ps(GAIN, slew))
+            .map(|f| f.delay_ps(gain, slew))
             .fold(0.0, f64::max);
     }
     let cap = m.pins.get(usize::from(arc.from)).map_or(0.0, |p| p.cap_ff);
     let value = |v: TableVar| match v {
-        TableVar::LoadFf => GAIN * cap,
+        TableVar::LoadFf => gain * cap,
         _ => slew,
     };
     [&arc.tables.cell_rise, &arc.tables.cell_fall]
@@ -97,8 +99,38 @@ pub fn cell_delay_ps(lib: &Library, m: &Master) -> f64 {
     m.arcs
         .iter()
         .filter(|a| a.kind == ArcKind::Combinational)
-        .map(|a| arc_delay(lib, m, a))
+        .map(|a| arc_delay(lib, m, a, GAIN))
         .fold(0.0, f64::max)
+}
+
+/// The delay of each input pin of a combinational cell to its output at the reference slew
+/// and stage gain `gain`, by index in `Master::pins`: the largest rise or fall delay over the
+/// combinational arcs from the pin (the fitted line `p + g*gain` when the arc has one, else
+/// the table at the load `gain` times the pin capacitance), `None` for a pin without such an
+/// arc or with a delay that is not a number. A fixed-delay library gives its delay for every
+/// pin.
+#[must_use]
+pub fn pin_delays_ps(lib: &Library, m: &Master, gain: f64) -> Vec<Option<f64>> {
+    let mut out = vec![None; m.pins.len()];
+    for a in m.arcs.iter().filter(|a| a.kind == ArcKind::Combinational) {
+        let d = match lib.delay {
+            DelayKind::Unit { delay_ps } => delay_ps,
+            DelayKind::Liberty => arc_delay(lib, m, a, gain),
+        };
+        if let Some(slot) = out.get_mut(usize::from(a.from)) {
+            *slot = Some(slot.map_or(d, |x: f64| x.max(d)));
+        }
+    }
+    if let DelayKind::Unit { delay_ps } = lib.delay {
+        for (slot, p) in out.iter_mut().zip(&m.pins) {
+            if p.direction == PinDirection::Input && p.use_ == PinUse::Signal {
+                *slot = Some(delay_ps);
+            }
+        }
+    }
+    out.into_iter()
+        .map(|d| d.filter(|x| x.is_finite()))
+        .collect()
 }
 
 /// The setup time of input pin `pin` of a flop: its largest setup constraint at the reference

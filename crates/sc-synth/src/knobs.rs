@@ -63,6 +63,15 @@ sc_api::knobs! {
         cut_size: i64 = 6, range(2, 6), proposed, experimental, semantic;
         /// The most cuts kept per node.
         priority_cuts: i64 = 8, range(1, 64), proposed, experimental, semantic;
+        /// What the cover minimises: `area` the cell area; `delay` the arrival under the
+        /// timing provider's boundary times of the netlist of an earlier area map, then the
+        /// area under the required times.
+        objective: String = "area", one_of("area", "delay"), proposed, experimental, semantic;
+        /// The target stage gain `h_t` of the delay of a match, `p + g*h_t` (fanout of 4).
+        gain: f64 = 4.0, range(1.5, 16.0), literature("Sutherland, Sproull and Harris, Logical Effort, 1999, the fanout-of-4 point"), experimental, semantic;
+        /// Whether a node whose load exceeds `map.gain` times the input capacitance of its cell
+        /// pays for the ideal buffer tree that buffering will build.
+        fanout_term: bool = true, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999; Rezvani and Pedram, 2003"), experimental, semantic;
     }
 }
 

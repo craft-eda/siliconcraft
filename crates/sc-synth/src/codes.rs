@@ -97,6 +97,14 @@ pub const SYN0407: Code = Code::error("SYN0407");
 pub const SYN0408: Code = Code::error("SYN0408");
 /// How the registers of a module were built.
 pub const SYN0409: Code = Code::note("SYN0409");
+/// Outputs of a module whose delay cover misses their required time, relaxed to it.
+pub const SYN0410: Code = Code::note("SYN0410");
+/// A demand of a timed cover arrives after the time it is held to.
+pub const SYN0411: Code = Code::error("SYN0411");
+/// `map.objective = delay` without the netlist of an area map to time.
+pub const SYN0412: Code = Code::error("SYN0412");
+/// A delay cover cannot implement a node because the model has no delay for the cells.
+pub const SYN0413: Code = Code::error("SYN0413");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -435,6 +443,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0409,
         summary: "how the registers of a module were built",
         explanation: "The register mapping chose, for each flop of the module with an enable or a synchronous set or reset, a library flop that has the control on a pin or a plain flop with the control as logic in front of its data pin, by area and by the delay of the data path. The message names the module and counts the flop bits: enables on a pin and in the data, synchronous controls on a pin and in the data, and the bits where the delay and not the area decided. Mapping goes on. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0410,
+        summary: "outputs whose delay cover misses their required time",
+        explanation: "With `map.objective = delay`, the delay-optimal pass of the cover could not bring some outputs of the module (ports, register and cell inputs, instance inputs) to their required times from the timing provider under the mapper's delay model. Each such output is held to its delay-optimal arrival instead, and its fan-in cone is mapped for delay. The message names the module, counts the outputs and gives the latest arrival and its required time in femtoseconds. Mapping goes on; buffering, sizing or a looser constraint may still close the timing. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0411,
+        summary: "a timed cover misses a required time after a pass",
+        explanation: "With `map.objective = delay`, every area-recovery pass of the cover chooses only implementations that meet the required times of their nodes, and a forward walk over the chosen cells then checks every output of the module against the time it is held to. An output arrived later: the passes broke their own invariant. The message names the module, the literal, the pass, the arrival and the required time in femtoseconds. This is a fault of the mapper, not of the design: report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0412,
+        summary: "a delay map without a netlist to time",
+        explanation: "`synth.map` with `map.objective = delay` reads the boundary times of each module from the timing provider on the netlist of an earlier area map, through the literal table that map stored. The design holds no netlist or no literal table. Run `synth.map` with `map.objective = area` first, then again with `delay`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0413,
+        summary: "a delay cover without a delay for the cells it needs",
+        explanation: "With `map.objective = delay`, a cell is a candidate only when the delay model gives a delay for every arc from its inputs to its output; the default model reads the fitted line or the delay table of the cell at the target gain. The area cover implements an output of the module, but no candidate with a delay does: the cells that would implement it have an input pin without a combinational arc in the library. The message names the module, the literal and the count of such cells; the payload lists them. Load a library whose cells have their timing arcs, or map with `map.objective = area`. Severity: error.",
     },
     CodeInfo {
         code: SYN0501,

@@ -1,0 +1,293 @@
+//! Time inside the mapper: integer femtoseconds, the delay of a match ([`MatchDelay`]) and the
+//! times of a module's cut points ([`ModuleTimes`]).
+//!
+//! Every arrival, required time and delay of the mapper is an [`Fs`], an `i64` count of
+//! femtoseconds. A library delay (`f64` ps) is rounded once per table entry and a provider time
+//! once at the entry, both half to even ([`fs_of_ps`]). An infinite required time is
+//! [`FS_INF`]; additions saturate and [`sub`] keeps [`FS_INF`]. Then `a + d <= r` and `r - d`
+//! are exact, so the incumbent of a node always meets the required time computed from it.
+//!
+//! The default model [`CellLine`] is the gain-based line of the cell the cover places: for each
+//! input pin, `d = p + g*h_t` of the cell's fitted plane at the reference slew of its library
+//! and the target stage gain `h_t`, the larger of rise and fall (Sutherland, Sproull and
+//! Harris, *Logical Effort*, 1999). It ignores the load in [`MatchDelay::pin_delay`]. Its
+//! fanout term gives a candidate whose node load `C` exceeds `h_t` times the largest input
+//! capacitance `C_in` of its cell the delay of an ideal buffer tree: `n` stages of the reference
+//! buffer at `h_t`, with `n` from [`sc_db::library::ideal_tree_stages`] (the function of the
+//! timer's gain mode) (Rezvani and Pedram, 2003).
+
+use std::collections::BTreeMap;
+
+use sc_bit::Lit;
+use sc_core::id::LibCellId;
+use sc_db::LibSet;
+use sc_db::library::{PinDirection, PinUse, ideal_tree_stages};
+
+use crate::matchlib::{MatchLib, delay::pin_delays_ps};
+
+/// A time or delay in femtoseconds.
+pub type Fs = i64;
+
+/// The infinite required time: no constraint.
+pub const FS_INF: Fs = i64::MAX;
+
+/// `ps` in femtoseconds, rounded half to even, saturating; `None` for a value that is not a
+/// number.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the value is clamped to the i64 range first"
+)]
+pub fn fs_of_ps(ps: f64) -> Option<Fs> {
+    if ps.is_nan() {
+        return None;
+    }
+    let x = (ps * 1000.0).round_ties_even();
+    // `as` saturates at the bounds and maps the infinities to them.
+    Some(x as i64)
+}
+
+/// `a + d`, saturating; an infinite `a` stays infinite.
+#[must_use]
+pub fn add(a: Fs, d: Fs) -> Fs {
+    if a == FS_INF {
+        FS_INF
+    } else {
+        a.saturating_add(d)
+    }
+}
+
+/// `r - d`, saturating; an infinite `r` stays infinite.
+#[must_use]
+pub fn sub(r: Fs, d: Fs) -> Fs {
+    if r == FS_INF {
+        FS_INF
+    } else {
+        r.saturating_sub(d)
+    }
+}
+
+/// The delay of a match (extension point E1 of the design page "Mapping with timing").
+pub trait MatchDelay: Send + Sync {
+    /// The name of the model, for records.
+    fn name(&self) -> &str;
+
+    /// The delay from input pin `pin` (index in `Master::pins`) of `cell` to its output, at the
+    /// load `load_ff` of its node; `None` when the model has no usable delay for the arc, which
+    /// makes the cell no candidate.
+    fn pin_delay(&self, cell: LibCellId, pin: u16, load_ff: f64) -> Option<Fs>;
+
+    /// The delay of the fanout of a candidate whose root cell is `cell` at the node load
+    /// `load_ff`.
+    fn fanout_delay(&self, load_ff: f64, cell: LibCellId) -> Fs;
+
+    /// The reference input capacitance `C_ref` in fF: the load of one logic sink.
+    fn c_ref_ff(&self) -> f64;
+}
+
+/// The default [`MatchDelay`]: the own-cell line at the target gain. See the module
+/// documentation.
+#[derive(Clone, Debug)]
+pub struct CellLine {
+    gain: f64,
+    fanout_term: bool,
+    c_ref: f64,
+    /// Per cell: the delay of each pin by index in `Master::pins`, and the largest input pin
+    /// capacitance.
+    cells: BTreeMap<LibCellId, (Vec<Option<Fs>>, f64)>,
+    /// One stage of the reference buffer at the target gain.
+    stage: Fs,
+}
+
+impl CellLine {
+    /// The model for the cells of `lib` at target gain `gain` (above 1), with the fanout term
+    /// when `fanout_term`.
+    ///
+    /// `C_ref` is the smallest input pin capacitance of the smallest usable 2-input AND cell
+    /// (any phase), else of the inverter. The reference buffer is the smallest usable buffer;
+    /// a library without one gets two inverters per stage.
+    #[must_use]
+    pub fn new(libs: &LibSet, lib: &MatchLib, gain: f64, fanout_term: bool) -> CellLine {
+        let mut cells = BTreeMap::new();
+        let (inv, _) = lib.inverter();
+        for cell in lib.comb_cells().chain(std::iter::once(inv)) {
+            let m = libs.master(cell);
+            let library = &libs.libs[libs.lib_of(cell).0].library;
+            let d: Vec<Option<Fs>> = pin_delays_ps(library, m, gain)
+                .into_iter()
+                .map(|d| d.and_then(fs_of_ps))
+                .collect();
+            let cin = m
+                .pins
+                .iter()
+                .filter(|p| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+                .map(|p| p.cap_ff)
+                .fold(0.0, f64::max);
+            cells.insert(cell, (d, cin));
+        }
+        let min_cap = |c: LibCellId| {
+            libs.master(c)
+                .pins
+                .iter()
+                .filter(|p| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+                .map(|p| p.cap_ff)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let c_ref = lib
+            .smallest(0b1000, 2)
+            .map_or_else(|| min_cap(inv), |(c, _)| min_cap(c));
+        let c_ref = if c_ref.is_finite() { c_ref } else { 0.0 };
+        // Every usable buffer is a combinational cell of the classes, so it is in `cells`.
+        let slowest = |c: LibCellId| {
+            cells.get(&c).map_or(0, |(d, _): &(Vec<Option<Fs>>, f64)| {
+                d.iter().flatten().copied().max().unwrap_or(0)
+            })
+        };
+        // The NPN class of a buffer holds the inverters too: the smallest cell of the class
+        // whose own function is the buffer, without a negation.
+        let buffer = lib
+            .matches(0b10, 1)
+            .into_iter()
+            .find(|m| !m.out_neg && m.in_neg == 0);
+        let stage = match buffer {
+            Some(b) => slowest(b.cell),
+            None => add(slowest(inv), slowest(inv)),
+        };
+        CellLine {
+            gain,
+            fanout_term,
+            c_ref,
+            cells,
+            stage,
+        }
+    }
+
+    /// One stage of the reference buffer at the target gain.
+    #[must_use]
+    pub fn stage(&self) -> Fs {
+        self.stage
+    }
+}
+
+impl MatchDelay for CellLine {
+    fn name(&self) -> &'static str {
+        "cell_line"
+    }
+
+    fn pin_delay(&self, cell: LibCellId, pin: u16, _load_ff: f64) -> Option<Fs> {
+        self.cells
+            .get(&cell)
+            .and_then(|(d, _)| d.get(usize::from(pin)).copied().flatten())
+    }
+
+    fn fanout_delay(&self, load_ff: f64, cell: LibCellId) -> Fs {
+        if !self.fanout_term {
+            return 0;
+        }
+        let cin = self.cells.get(&cell).map_or(0.0, |c| c.1);
+        if cin <= 0.0 {
+            return 0;
+        }
+        let n = ideal_tree_stages(load_ff / cin, self.gain);
+        self.stage.saturating_mul(i64::from(n))
+    }
+
+    fn c_ref_ff(&self) -> f64 {
+        self.c_ref
+    }
+}
+
+/// The times of the cut points of one module, in femtoseconds, as the provider gave them,
+/// collapsed over scenarios (the latest arrival and the earliest required time per cut point).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleTimes {
+    /// The arrival at each input literal, ascending by literal. A source without an entry
+    /// arrives at 0.
+    pub inputs: Vec<(Lit, Fs)>,
+    /// The required time of each output literal, ascending by literal. An output without an
+    /// entry is unconstrained.
+    pub outputs: Vec<(Lit, Fs)>,
+    /// The cut points whose arrival was missing (NaN) and taken as 0.
+    pub missing: u32,
+}
+
+impl ModuleTimes {
+    /// The times of `b` (ps, scenario by scenario) in femtoseconds: per cut point the latest
+    /// arrival and the earliest required time over the scenarios. A missing arrival is 0 and
+    /// counted; an infinite required time is no entry.
+    #[must_use]
+    pub fn from_bounds(b: &crate::timing::Bounds) -> ModuleTimes {
+        let s = b.scenarios.max(1);
+        let mut missing = 0;
+        let mut inputs = Vec::with_capacity(b.inputs.len());
+        for (i, &l) in b.inputs.iter().enumerate() {
+            let vals = b.arrival.get(i * s..(i + 1) * s).unwrap_or(&[]);
+            let a = vals.iter().filter_map(|&v| fs_of_ps(v)).max();
+            if a.is_none() {
+                missing += 1;
+            }
+            inputs.push((l, a.unwrap_or(0)));
+        }
+        let mut outputs = Vec::with_capacity(b.outputs.len());
+        for (i, &l) in b.outputs.iter().enumerate() {
+            let vals = b.required.get(i * s..(i + 1) * s).unwrap_or(&[]);
+            if let Some(r) = vals.iter().filter_map(|&v| fs_of_ps(v)).min()
+                && r != FS_INF
+            {
+                outputs.push((l, r));
+            }
+        }
+        inputs.sort_by_key(|e| e.0.raw());
+        outputs.sort_by_key(|e| e.0.raw());
+        ModuleTimes {
+            inputs,
+            outputs,
+            missing,
+        }
+    }
+
+    /// The arrival of input literal `l`, if given.
+    #[must_use]
+    pub fn arrival(&self, l: Lit) -> Option<Fs> {
+        self.inputs
+            .binary_search_by_key(&l.raw(), |e| e.0.raw())
+            .ok()
+            .map(|i| self.inputs[i].1)
+    }
+
+    /// The required time of output literal `l`, [`FS_INF`] without an entry.
+    #[must_use]
+    pub fn required(&self, l: Lit) -> Fs {
+        self.outputs
+            .binary_search_by_key(&l.raw(), |e| e.0.raw())
+            .map_or(FS_INF, |i| self.outputs[i].1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picoseconds_round_half_to_even() {
+        assert_eq!(fs_of_ps(1.0), Some(1000));
+        assert_eq!(fs_of_ps(0.0005), Some(0));
+        assert_eq!(fs_of_ps(0.0015), Some(2));
+        assert_eq!(fs_of_ps(0.0025), Some(2));
+        assert_eq!(fs_of_ps(-0.0015), Some(-2));
+        assert_eq!(fs_of_ps(f64::NAN), None);
+        assert_eq!(fs_of_ps(f64::INFINITY), Some(FS_INF));
+    }
+
+    #[test]
+    fn infinite_times_stay_infinite() {
+        assert_eq!(add(FS_INF, 5), FS_INF);
+        assert_eq!(sub(FS_INF, 5), FS_INF);
+        assert_eq!(sub(10, 3), 7);
+        assert_eq!(add(i64::MAX - 1, 5), FS_INF);
+        // Required times invert arrivals exactly.
+        for (a, d) in [(123_456, 789), (0, 1), (-5, 7)] {
+            assert_eq!(sub(add(a, d), d), a);
+        }
+    }
+}

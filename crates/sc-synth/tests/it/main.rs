@@ -5,6 +5,7 @@ mod common;
 mod controls;
 mod cover;
 mod cuts;
+mod delay;
 mod import;
 mod logic_opt;
 mod lower;

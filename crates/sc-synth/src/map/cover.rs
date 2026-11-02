@@ -43,8 +43,10 @@ use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
 use super::cuts::{Cut, Cuts};
-use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408};
+use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, fs_of_ps, sub};
+use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::matchlib::{Excluded, Match, MatchLib, Reason};
+use crate::timing::{NetShape, WireModel};
 
 /// One cell of the cover.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +79,34 @@ pub struct Cover {
     pub area: f64,
     /// The area of the cover after each pass: the area-flow pass first, then each exact pass.
     pub passes: Vec<f64>,
+    /// The times of a cover made by [`cover_timed`]; `None` for an area cover.
+    pub timing: Option<CoverTiming>,
+}
+
+/// The times of a cover made by [`cover_timed`], in femtoseconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverTiming {
+    /// The arrival of each demanded literal in the final cover, in the order of the demands
+    /// (a literal demanded twice appears twice).
+    pub arrival: Vec<(Lit, Fs)>,
+    /// The required time each demand was held to: its required time from the module times, or
+    /// its pass-D arrival when that was later (relaxed); [`FS_INF`] when unconstrained.
+    pub required: Vec<(Lit, Fs)>,
+    /// The demands whose pass-D arrival was later than their required time, relaxed to it.
+    pub relaxed: u32,
+    /// The latest arrival of a demand after pass D, and after each later pass.
+    pub worst: Vec<Fs>,
+}
+
+/// What [`cover_timed`] reads besides the cuts and the library.
+#[derive(Clone, Copy)]
+pub struct Timed<'a> {
+    /// The delay of a match.
+    pub model: &'a dyn MatchDelay,
+    /// The wire model of the structural load.
+    pub wire: &'a dyn WireModel,
+    /// The arrivals at the inputs and the required times of the outputs of the module.
+    pub times: &'a ModuleTimes,
 }
 
 impl Cover {
@@ -153,6 +183,98 @@ pub fn cover_demands(
         wires,
         area: st.area(),
         passes,
+        timing: None,
+    })
+}
+
+/// The cover of `demands` for delay, then for area under required times: pass D chooses per
+/// node and phase the candidate of least arrival (ties by area flow, then candidate order);
+/// demands whose pass-D arrival misses their required time are relaxed to it; required times
+/// are propagated backwards over the chosen cover; then the area-flow pass and `exact` exact
+/// passes choose only among candidates whose arrival meets the required time of their node,
+/// with required times recomputed before each exact pass. After each pass a forward walk
+/// checks every demand against its required time.
+///
+/// The arrival of a candidate is the latest over its leaves of the leaf arrival plus the pin
+/// delay of the model ([`MatchDelay::pin_delay`]), plus the fanout delay of its root cell at
+/// the node load ([`MatchDelay::fanout_delay`]) and the wire delay. The load of a node is its
+/// structural sink count (fanins of logic nodes and demands, at least one) times
+/// [`MatchDelay::c_ref_ff`], plus the wire capacitance of the wire model for that shape. A cell
+/// with a pin the model gives no delay for is no candidate.
+///
+/// # Errors
+/// As [`cover`]; `SYN0411` when a demand misses its required time after a pass.
+pub fn cover_timed(
+    ir: &BitIr,
+    m: BModuleId,
+    cuts: &Cuts,
+    lib: &MatchLib,
+    exact: u8,
+    demands: &[Lit],
+    timed: &Timed<'_>,
+) -> Result<Cover, Diagnostic> {
+    let mut st = State::new(ir, cuts, lib, demands);
+    let est = st.estimate(ir, demands);
+    let mut t = Clock::new(&st, lib, &est, timed);
+    st.flow_timed(&est, &mut t, true);
+    if let Some(d) = demands
+        .iter()
+        .find(|d| !st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())])
+    {
+        let d = *d;
+        st.flow(&est);
+        if st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())] {
+            return Err(st.no_delay(ir, m, &t, d));
+        }
+        return Err(st.explain(ir, m, cuts, lib, d));
+    }
+    st.select(demands);
+    st.forward(&mut t);
+    // Relax the demands that pass D cannot meet.
+    let mut relaxed = 0;
+    let mut required = Vec::with_capacity(demands.len());
+    for d in demands {
+        let a = t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())];
+        let r = timed.times.required(*d);
+        if a > r {
+            relaxed += 1;
+            required.push((*d, a));
+        } else {
+            required.push((*d, r));
+        }
+    }
+    let mut worst = vec![st.worst(&t, demands)];
+    st.backward(&mut t, &required);
+    st.flow_timed(&est, &mut t, false);
+    st.select(demands);
+    let mut passes = vec![st.area()];
+    st.forward(&mut t);
+    st.check(ir, m, &t, &required, "the area-flow pass")?;
+    worst.push(st.worst(&t, demands));
+    for i in 0..exact {
+        st.backward(&mut t, &required);
+        st.exact_timed(&mut t);
+        passes.push(st.area());
+        st.forward(&mut t);
+        st.check(ir, m, &t, &required, &format!("exact pass {}", i + 1))?;
+        worst.push(st.worst(&t, demands));
+    }
+    let (gates, wires) = st.emit();
+    let arrival = demands
+        .iter()
+        .map(|d| (*d, t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())]))
+        .collect();
+    Ok(Cover {
+        gates,
+        wires,
+        area: st.area(),
+        passes,
+        timing: Some(CoverTiming {
+            arrival,
+            required,
+            relaxed,
+            worst,
+        }),
     })
 }
 
@@ -839,6 +961,472 @@ impl<'a> State<'a> {
             ),
         )
         .with_payload(serde_json::json!({ "module": module, "node": n, "cells": names }))
+    }
+}
+
+// ---- times ------------------------------------------------------------------------------------
+
+/// The times of a timed cover, by local index, next to the [`State`].
+struct Clock<'a> {
+    model: &'a dyn MatchDelay,
+    /// The master pin of each input slot of each entry of `State::cells`.
+    pins: Vec<[u16; 6]>,
+    inv_pin: u16,
+    /// The structural load of each node in fF, and the delay its wire adds.
+    load: Vec<f64>,
+    wire_d: Vec<Fs>,
+    /// The arrival at each source node.
+    src: Vec<Fs>,
+    arr: Vec<[Fs; 2]>,
+    req: Vec<[Fs; 2]>,
+}
+
+impl<'a> Clock<'a> {
+    fn new(st: &State<'_>, lib: &MatchLib, est: &[f64], timed: &Timed<'a>) -> Clock<'a> {
+        let sorted = |cell: LibCellId| {
+            let mut out = [0u16; 6];
+            if let Some(p) = lib.var_pins(cell) {
+                let mut p = p.to_vec();
+                p.sort_unstable();
+                for (o, x) in out.iter_mut().zip(p) {
+                    *o = x;
+                }
+            }
+            out
+        };
+        let pins = st.cells.iter().map(|&(c, _)| sorted(c)).collect();
+        let inv_pin = sorted(st.inv_cell)[0];
+        let c_ref = timed.model.c_ref_ff();
+        let n = st.ids.len();
+        let mut load = Vec::with_capacity(n);
+        let mut wire_d = Vec::with_capacity(n);
+        for &uses in est {
+            let pin_cap = uses * c_ref;
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a use count is a small positive whole number"
+            )]
+            let shape = NetShape {
+                sinks: uses as u32,
+                pin_cap_ff: pin_cap,
+            };
+            if let Some(w) = timed.wire.net(&shape) {
+                load.push(pin_cap + w.cap_ff);
+                // kOhm times fF is ps.
+                let d = w.res_kohm * (w.cap_ff / 2.0 + pin_cap);
+                wire_d.push(fs_of_ps(d).unwrap_or(0).max(0));
+            } else {
+                load.push(pin_cap);
+                wire_d.push(0);
+            }
+        }
+        let src = (0..n)
+            .map(|x| {
+                let node = st.node(x);
+                let a = [false, true]
+                    .into_iter()
+                    .filter_map(|c| timed.times.arrival(Lit::new(node, c)))
+                    .max();
+                if x == 0 { 0 } else { a.unwrap_or(0) }
+            })
+            .collect();
+        Clock {
+            model: timed.model,
+            pins,
+            inv_pin,
+            load,
+            wire_d,
+            src,
+            arr: vec![[FS_INF; 2]; n],
+            req: vec![[FS_INF; 2]; n],
+        }
+    }
+}
+
+/// A best implementation of a phase found so far: area flow, arrival, the implementation.
+type Best = (f64, Fs, Imp);
+
+impl Clock<'_> {
+    /// The delay of the fanout and the wire of node `n` driven by `cell`.
+    fn fo(&self, n: usize, cell: LibCellId) -> Fs {
+        add(self.model.fanout_delay(self.load[n], cell), self.wire_d[n])
+    }
+}
+
+#[allow(
+    clippy::many_single_char_names,
+    reason = "n is a node, p a phase, t the clock, r a required and a an arrival time throughout"
+)]
+impl State<'_> {
+    /// The delay through the inverter of node `n`, fanout included.
+    fn inv_delay(&self, t: &Clock<'_>, n: usize) -> Option<Fs> {
+        let d = t.model.pin_delay(self.inv_cell, t.inv_pin, t.load[n])?;
+        Some(add(d, t.fo(n, self.inv_cell)))
+    }
+
+    /// The arrival of phase `p` of node `n` implemented by `imp`, from the arrivals of what it
+    /// reads; `None` when it reads a phase without an implementation or the model has no delay
+    /// for one of its arcs.
+    fn arrival_of(&self, t: &Clock<'_>, n: usize, p: usize, imp: Imp) -> Option<Fs> {
+        match imp {
+            Imp::None => None,
+            Imp::Source => (p == 0).then(|| t.src[n]),
+            Imp::Inv => {
+                if !self.ok[n][1 - p] {
+                    return None;
+                }
+                Some(add(t.arr[n][1 - p], self.inv_delay(t, n)?))
+            }
+            Imp::Cand(i) => {
+                let pk = self.cands[self.cand_at[n] + i as usize];
+                let c = self.cand(n, i as usize);
+                match c.kind {
+                    Kind::Alias { leaf, flip } => {
+                        let x = self.loc(leaf);
+                        let q = p ^ usize::from(flip);
+                        self.ok[x][q].then(|| t.arr[x][q])
+                    }
+                    Kind::Gate { cell, out_neg } => {
+                        if usize::from(out_neg) != p {
+                            return None;
+                        }
+                        let mut a = Fs::MIN;
+                        for (slot, l) in c.inputs().iter().enumerate() {
+                            let x = self.loc(l.node().raw());
+                            let q = usize::from(l.is_compl());
+                            if !self.ok[x][q] {
+                                return None;
+                            }
+                            let pin = t.pins[pk.cell as usize][slot];
+                            let d = t.model.pin_delay(cell, pin, t.load[n])?;
+                            a = a.max(add(t.arr[x][q], d));
+                        }
+                        Some(add(a, t.fo(n, cell)))
+                    }
+                }
+            }
+        }
+    }
+
+    /// The required time phase `p` of node `n` must meet now: its own, and when the other
+    /// phase is a used inverter on it, that phase's required time less the inverter.
+    fn req_eff(&self, t: &Clock<'_>, n: usize, p: usize) -> Fs {
+        let mut r = t.req[n][p];
+        if self.imp[n][1 - p] == Imp::Inv && self.refs[n][1 - p] > 0 {
+            let d = self.inv_delay(t, n).unwrap_or(0);
+            r = r.min(sub(t.req[n][1 - p], d));
+        }
+        r
+    }
+
+    /// Chooses the implementation of each phase of `n` among the best direct ones and the
+    /// other phase plus an inverter; sets `af`, `ok`, `imp` and the arrival. By arrival then
+    /// area flow when `by_arrival`, else by area flow among those that meet the required time.
+    fn settle_timed(&mut self, t: &mut Clock<'_>, n: usize, direct: [Best; 2], by_arrival: bool) {
+        let inv = self.inv_delay(t, n);
+        let mut pick: [Best; 2] = [(INF, FS_INF, Imp::None); 2];
+        for p in 0..2 {
+            let o = direct[1 - p];
+            let alt = match inv {
+                Some(d) if o.0.is_finite() && n != 0 => {
+                    let a = add(o.1, d);
+                    (by_arrival || a <= t.req[n][p]).then_some((o.0 + self.inv_area, a, Imp::Inv))
+                }
+                _ => None,
+            };
+            let dp = direct[p];
+            pick[p] = match alt {
+                None => dp,
+                Some(alt) if !dp.0.is_finite() => alt,
+                Some(alt) => {
+                    let keep = if by_arrival {
+                        (dp.1, dp.0) <= (alt.1, alt.0)
+                    } else {
+                        dp.0 <= alt.0
+                    };
+                    if keep { dp } else { alt }
+                }
+            };
+        }
+        // Each inverter reads the direct implementation of the other phase; never both.
+        if pick[0].2 == Imp::Inv && pick[1].2 == Imp::Inv {
+            let q = usize::from(direct[1].0 < direct[0].0);
+            pick[q] = direct[q];
+        }
+        for (p, best) in pick.iter().enumerate() {
+            self.af[n][p] = best.0;
+            self.imp[n][p] = best.2;
+            self.ok[n][p] = best.0.is_finite();
+        }
+        for p in self.phase_order(n) {
+            t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+        }
+    }
+
+    /// The phases of `n`, the one that is not an inverter first.
+    fn phase_order(&self, n: usize) -> [usize; 2] {
+        if self.imp[n][0] == Imp::Inv {
+            [1, 0]
+        } else {
+            [0, 1]
+        }
+    }
+
+    /// The area-flow pass with times: pass D when `by_arrival`, else the area-flow pass under
+    /// the required times of `t`.
+    fn flow_timed(&mut self, est: &[f64], t: &mut Clock<'_>, by_arrival: bool) {
+        self.settle(0, [(0.0, Imp::Source), (0.0, Imp::Source)]);
+        t.arr[0] = [0, 0];
+        for n in 1..self.ids.len() {
+            if !self.is_logic(n) {
+                self.settle_timed(
+                    t,
+                    n,
+                    [(0.0, t.src[n], Imp::Source), (INF, FS_INF, Imp::None)],
+                    true,
+                );
+            }
+        }
+        for oi in 0..self.order.len() {
+            let n = self.order[oi] as usize;
+            let mut direct: [Best; 2] = [(INF, FS_INF, Imp::None); 2];
+            for ci in 0..self.count(n) {
+                let c = self.cand(n, ci);
+                let spread = |lits: &mut dyn Iterator<Item = (Lit, usize)>| -> Option<f64> {
+                    let mut s = 0.0;
+                    for (l, ph) in lits {
+                        let x = self.loc(l.node().raw());
+                        if !self.ok[x][ph] {
+                            return None;
+                        }
+                        s += self.af[x][ph] / est[x];
+                    }
+                    Some(s)
+                };
+                let phases: Vec<(usize, f64)> = match c.kind {
+                    Kind::Gate { out_neg, .. } => {
+                        let mut it = c.inputs().iter().map(|l| (*l, usize::from(l.is_compl())));
+                        spread(&mut it)
+                            .map(|s| (usize::from(out_neg), c.area + s))
+                            .into_iter()
+                            .collect()
+                    }
+                    Kind::Alias { leaf, flip } => (0..2)
+                        .filter_map(|p| {
+                            let lp = p ^ usize::from(flip);
+                            let mut it = std::iter::once((Lit::new(NodeId::new(leaf), false), lp));
+                            spread(&mut it).map(|s| (p, s))
+                        })
+                        .collect(),
+                };
+                for (p, cost) in phases {
+                    let imp = Imp::Cand(ci as u32);
+                    let Some(a) = self.arrival_of(t, n, p, imp) else {
+                        continue;
+                    };
+                    let better = if by_arrival {
+                        (a, cost) < (direct[p].1, direct[p].0)
+                    } else {
+                        a <= t.req[n][p] && cost < direct[p].0
+                    };
+                    if better {
+                        direct[p] = (cost, a, imp);
+                    }
+                }
+            }
+            self.settle_timed(t, n, direct, by_arrival);
+        }
+    }
+
+    /// The exact pass under required times: as [`State::exact`], each used phase choosing only
+    /// among the implementations whose arrival meets its required time. Arrivals are kept
+    /// current in visit order.
+    fn exact_timed(&mut self, t: &mut Clock<'_>) {
+        for oi in 0..self.order.len() {
+            let n = self.order[oi] as usize;
+            // The leaves of `n` may have moved earlier in this pass: both phases from them first,
+            // so an inverter option reads the arrival of the other phase as it is now.
+            for p in self.phase_order(n) {
+                t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+            }
+            for p in self.phase_order(n) {
+                if self.refs[n][p] == 0 {
+                    t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+                    continue;
+                }
+                let r = self.req_eff(t, n, p);
+                let cur = self.imp[n][p];
+                let mut best = (self.release(n, p, cur), cur);
+                for opt in self.options(n, p) {
+                    if opt == cur {
+                        continue;
+                    }
+                    match self.arrival_of(t, n, p, opt) {
+                        Some(a) if a <= r => {}
+                        _ => continue,
+                    }
+                    let a = self.trial(n, p, opt);
+                    if a < best.0 - 1e-9 {
+                        best = (a, opt);
+                    }
+                }
+                self.imp[n][p] = best.1;
+                for (cn, cp) in self.children(n, p, best.1) {
+                    self.bump(cn, cp, true);
+                }
+                t.arr[n][p] = self.arrival_of(t, n, p, best.1).unwrap_or(FS_INF);
+            }
+            for p in 0..2 {
+                if self.imp[n][p] == Imp::Inv {
+                    t.arr[n][p] = self.arrival_of(t, n, p, Imp::Inv).unwrap_or(FS_INF);
+                }
+            }
+        }
+    }
+
+    /// The required times of the used phases: `required` at the demands, then backwards over
+    /// the chosen cover in reverse visit order, `req(leaf) = min over users of (req(user) -
+    /// delay)`, the inverter phase of a node before the phase it reads.
+    fn backward(&mut self, t: &mut Clock<'_>, required: &[(Lit, Fs)]) {
+        t.req.iter_mut().for_each(|r| *r = [FS_INF; 2]);
+        for (d, r) in required {
+            let x = self.loc(d.node().raw());
+            let p = usize::from(d.is_compl());
+            t.req[x][p] = t.req[x][p].min(*r);
+        }
+        let nodes: Vec<usize> = (0..self.ids.len()).filter(|&n| !self.is_logic(n)).collect();
+        let order: Vec<usize> = self.order.iter().rev().map(|&n| n as usize).collect();
+        for n in order.into_iter().chain(nodes) {
+            let [a, b] = self.phase_order(n);
+            for p in [b, a] {
+                let r = t.req[n][p];
+                if self.refs[n][p] == 0 || r == FS_INF {
+                    continue;
+                }
+                match self.imp[n][p] {
+                    Imp::None | Imp::Source => {}
+                    Imp::Inv => {
+                        let d = self.inv_delay(t, n).unwrap_or(0);
+                        t.req[n][1 - p] = t.req[n][1 - p].min(sub(r, d));
+                    }
+                    Imp::Cand(i) => {
+                        let pk = self.cands[self.cand_at[n] + i as usize];
+                        let c = self.cand(n, i as usize);
+                        match c.kind {
+                            Kind::Alias { leaf, flip } => {
+                                let x = self.loc(leaf);
+                                let q = p ^ usize::from(flip);
+                                t.req[x][q] = t.req[x][q].min(r);
+                            }
+                            Kind::Gate { cell, .. } => {
+                                let r = sub(r, t.fo(n, cell));
+                                for (slot, l) in c.inputs().iter().enumerate() {
+                                    let x = self.loc(l.node().raw());
+                                    let q = usize::from(l.is_compl());
+                                    let pin = t.pins[pk.cell as usize][slot];
+                                    let d = t.model.pin_delay(cell, pin, t.load[n]).unwrap_or(0);
+                                    t.req[x][q] = t.req[x][q].min(sub(r, d));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The arrivals of every node and phase from the chosen implementations, from scratch in
+    /// visit order.
+    fn forward(&self, t: &mut Clock<'_>) {
+        t.arr[0] = [0, 0];
+        let sources: Vec<usize> = (1..self.ids.len()).filter(|&n| !self.is_logic(n)).collect();
+        let logic: Vec<usize> = self.order.iter().map(|&n| n as usize).collect();
+        for n in sources.into_iter().chain(logic) {
+            for p in self.phase_order(n) {
+                t.arr[n][p] = self.arrival_of(t, n, p, self.imp[n][p]).unwrap_or(FS_INF);
+            }
+        }
+    }
+
+    /// The latest arrival of a demand.
+    fn worst(&self, t: &Clock<'_>, demands: &[Lit]) -> Fs {
+        demands
+            .iter()
+            .map(|d| t.arr[self.loc(d.node().raw())][usize::from(d.is_compl())])
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// `SYN0413` for demand `d`, which the area cover implements and the delay cover cannot:
+    /// the cells the model gives no delay for, by name.
+    fn no_delay(&self, ir: &BitIr, m: BModuleId, t: &Clock<'_>, d: Lit) -> Diagnostic {
+        let mut cells: Vec<LibCellId> = self
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(e, (c, _))| {
+                (0..6).any(|slot| {
+                    let pin = t.pins[*e][slot];
+                    slot < usize::from(self.cell_inputs(*e))
+                        && t.model.pin_delay(*c, pin, 0.0).is_none()
+                })
+            })
+            .map(|(_, (c, _))| *c)
+            .collect();
+        if t.model.pin_delay(self.inv_cell, t.inv_pin, 0.0).is_none() {
+            cells.push(self.inv_cell);
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        let module = ir.module_name(m);
+        let ids: Vec<u32> = cells.iter().map(|c| c.raw()).collect();
+        Diagnostic::new(
+            SYN0413,
+            format!(
+                "module `{module}`: the delay cover cannot implement literal {}: the delay model has no delay for an arc of {} of the cells that would",
+                d.raw(),
+                cells.len()
+            ),
+        )
+        .with_payload(serde_json::json!({ "module": module, "literal": d.raw(), "cells": ids }))
+    }
+
+    /// The input count of the cell of entry `e` of `State::cells`: the inputs of a candidate
+    /// that names it.
+    fn cell_inputs(&self, e: usize) -> u8 {
+        self.cands
+            .iter()
+            .find(|p| p.flags & Packed::WIRE == 0 && p.cell as usize == e)
+            .map_or(0, |p| p.flags & 0b111)
+    }
+
+    /// `SYN0411` for the first demand whose arrival exceeds the time it is held to.
+    fn check(
+        &self,
+        ir: &BitIr,
+        m: BModuleId,
+        t: &Clock<'_>,
+        required: &[(Lit, Fs)],
+        pass: &str,
+    ) -> Result<(), Diagnostic> {
+        for (d, r) in required {
+            let a = t.arr[self.loc(d.node().raw())][usize::from(d.is_compl())];
+            if a > *r {
+                let module = ir.module_name(m);
+                return Err(Diagnostic::new(
+                    SYN0411,
+                    format!(
+                        "module `{module}`: after {pass} the literal {} arrives at {a} fs, later than its required time {r} fs",
+                        d.raw()
+                    ),
+                )
+                .with_payload(serde_json::json!({
+                    "module": module, "literal": d.raw(), "arrival_fs": a, "required_fs": r, "pass": pass,
+                })));
+            }
+        }
+        Ok(())
     }
 }
 

@@ -513,6 +513,21 @@ impl MatchLib {
         self.var_pins.get(&cell).map(Vec::as_slice)
     }
 
+    /// The usable combinational cells of the classes, ascending by `LibCellId`.
+    pub fn comb_cells(&self) -> impl Iterator<Item = LibCellId> + '_ {
+        self.var_pins.keys().copied()
+    }
+
+    /// The smallest usable cell of the NPN class of the function `tt` of `k` leaves, with its
+    /// area: the cell the cover places for that class.
+    #[must_use]
+    pub fn smallest(&self, tt: u64, k: u8) -> Option<(LibCellId, f64)> {
+        self.classes
+            .get(&(k, canonical(tt & mask(k), k).0))
+            .and_then(|v| v.first())
+            .map(|m| (m.cell, m.area))
+    }
+
     /// As [`MatchLib::matches`], with every way to wire each cell, not only the first one the
     /// search reaches: a cell whose function has symmetries (the two data inputs of a
     /// multiplexer with the select negated, the inputs of a NAND) implements the target with

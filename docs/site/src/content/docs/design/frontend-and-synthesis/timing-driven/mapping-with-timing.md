@@ -3,7 +3,11 @@ title: Mapping with timing
 description: The delay of a match, the structural load model, the delay-ranked cuts and passes, area recovery under required times, the critical-set selector, scope and splice, shared modules, register builds, K covers per node and the cover objectives.
 ---
 
-Not built yet. This page states the design the code follows. The mapper of today is on [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): priority cuts ranked by area flow, an area-flow pass and two exact-area passes, with the smallest cell of each class.
+This page states the design the code follows; part of it is built. The area mapper is on [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): priority cuts ranked by area flow, an area-flow pass and two exact-area passes, with the smallest cell of each class.
+
+**Built.** `synth.map` with `map.objective = delay` maps again over the netlist of an earlier area map (`SYN0412` without one) and replaces it in one transaction. It reads the boundary times of each module from the provider and runs, per module, pass D, the required times with relaxed outputs (`SYN0410`), the area-flow pass and both exact-area passes under the required times, and the forward check after each pass (`SYN0411`). Times are integer femtoseconds. The delay of a match is `CellLine`, the default `MatchDelay`, with the structural load and the fanout term; the wire term reads the wire model, which is `none` today. Knobs: `map.objective` (`area`, `delay`), `map.gain`, `map.fanout_term`. A netlist with a module instantiated more than once needs `design.uniquify` before the delay map, as the timer does (`TIM0101`); the times of the first copy are used.
+
+**Not built yet.** The library view, delay-ranked cuts with the area slot, `ModuleTimes` slack and WNS, scope and splice, the critical-set selector, shared-module copies, register builds on the model, K covers, `area_delay`, `map.tie_tolerance` and the read-back stamps. Two simplifications of the built part: a cut-point sink counts as one `C_ref` in the load, not as its own pin capacitance, and the leaves of a symmetric cell keep the wiring of the area mapper (the lower node on the lower pin), so a late leaf is not moved to a faster pin; arrivals are exact for that wiring.
 
 ## Decision
 

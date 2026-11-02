@@ -395,8 +395,8 @@ name = "Cut-based technology mapping with timing and area cost"
 need = "Map to library cells under delay and area cost"
 reference = "Yosys abc -liberty"
 status = "in-progress"
-issues = [68, 102]
-note = "`synth.map`: priority cuts, an area-flow pass and two exact-area passes over the usable cells, and the netlist written with the hierarchy kept, then read back as a Bit IR from the Liberty data of its cells and compared with the Bit IR it came from (a self-check, not sign-off). Area only: no delay model yet."
+issues = [68, 102, 295, 318, 300, 296, 676]
+note = "`synth.map`: priority cuts, an area-flow pass and two exact-area passes over the usable cells, and the netlist written with the hierarchy kept, then read back as a Bit IR from the Liberty data of its cells and compared with the Bit IR it came from (a self-check, not sign-off). With `map.objective = delay` it maps again over the netlist of an area map: boundary times from the timing provider, a delay-optimal pass on the gain-based line of each cell pin at `map.gain` with an ideal-buffer-tree fanout term, outputs that miss their required time relaxed, then the area passes under the required times, checked after each pass. Cuts are still ranked by area flow; no scope, splice, K covers or weighted objective yet."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -405,7 +405,7 @@ need = "Arrival and required times at the cut points of each module, slack per c
 reference = "ABC with a timing-driven mapper; OpenROAD repair_timing estimates"
 status = "in-progress"
 issues = [117, 738, 336]
-note = "`TimingProvider` (sc-synth) on the netlist timer (sc-app `NetlistTiming`): boundary times per module, slack per literal, region times, delay modes `nldm` and `gain` (the timer's gain mode with an ideal buffer tree); `nldm_drc` refuses to run without design-rule buffering; the wire model `none` only. The literal table comes back from `map_design` in memory; no command reads the provider yet."
+note = "`TimingProvider` (sc-synth) on the netlist timer (sc-app `NetlistTiming`): boundary times per module, slack per literal, region times, delay modes `nldm` and `gain` (the timer's gain mode with an ideal buffer tree); `nldm_drc` refuses to run without design-rule buffering; the wire model `none` only. The literal table comes back from `map_design` in memory; `synth.map` with `map.objective = delay` reads the boundary times."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

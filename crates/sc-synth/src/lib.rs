@@ -43,10 +43,11 @@ pub use logic_opt::{
 };
 pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_with};
 pub use map::{
-    BuildCounts, Cover, Cut, CutMatcher, Cuts, DFF_NODES, GATE_NODES, Gate, MapOpts, Mapped,
-    NetlistStats, PinBind, Priced, SeqBinding, SeqMap, SeqPending, carriers, check_netlist,
-    check_netlist_with, cover, cover_demands, cover_passes, cut_matches, enumerate,
-    enumerate_priced, import, map_design, map_design_with, map_seq, map_seq_build, map_seq_cuts,
+    BuildCounts, CellLine, Cover, CoverTiming, Cut, CutMatcher, Cuts, DFF_NODES, DelayRun, FS_INF,
+    Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, ModuleTimes, NetlistStats, PinBind, Priced,
+    SeqBinding, SeqMap, SeqPending, Timed, carriers, check_netlist, check_netlist_with, cover,
+    cover_demands, cover_passes, cover_timed, cut_matches, enumerate, enumerate_priced, fs_of_ps,
+    import, map_design, map_design_timed, map_design_with, map_seq, map_seq_build, map_seq_cuts,
     map_seq_priced, map_seq_within, reg_name, scalar_ports, uninstantiated, write,
 };
 pub use matchlib::{
