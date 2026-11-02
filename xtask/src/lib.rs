@@ -14,6 +14,7 @@ pub mod examples;
 pub mod labels;
 mod layers;
 mod lints;
+mod merge;
 mod runner;
 mod stack;
 mod testcache;
@@ -65,6 +66,17 @@ pub enum Command {
         /// Run every test binary, also the ones whose content already passed.
         #[arg(long)]
         no_test_cache: bool,
+    },
+    /// Land a batch of green branches on `main` with about one CI run: cherry-pick them on
+    /// `origin/main` in the merge worktree, run `ci` once (bisecting on a failure), push with
+    /// `[skip ci]` when `origin/main` did not move, and fast-forward a clean main checkout.
+    Merge {
+        /// The branches to land (local or `origin/` names), in stacking order.
+        #[arg(required = true)]
+        branches: Vec<String>,
+        /// Stack and test, but do not push.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Print the parser coverage per format. Fails if an inventory entry has no construct row
     /// or a construct row has no inventory entry.
@@ -193,6 +205,9 @@ pub fn run(cli: Cli) -> Result<()> {
             },
             !no_test_cache,
         ),
+        Command::Merge { branches, dry_run } => {
+            merge::run(&std::env::current_dir()?, branches, dry_run)
+        }
         Command::UiReview {
             output,
             width,

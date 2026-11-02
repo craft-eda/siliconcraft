@@ -1,0 +1,621 @@
+//! `cargo xtask merge <branch>...`: land a batch of green agent branches with about one CI run.
+//!
+//! The work happens in a dedicated worktree (git config `sc.mergeWorktree`, default
+//! `<main checkout>/.claude/worktrees/merge`), so its `target/` stays warm between merges. The
+//! branches are cherry-picked on `origin/main` one after the other; a branch that conflicts is
+//! dropped from the batch. `cargo xtask ci` (affected mode) runs once over the stack. On a failure
+//! the batch is halved until the failing branches are found (the test-result cache makes the
+//! reruns cheap); they are dropped and the rest lands. If `origin/main` did not move, the head
+//! commit gets `[skip ci]` (the tree is the tested tree) and is pushed; otherwise the stack is
+//! rebuilt on the new `origin/main` and tested again, a bounded number of times.
+//!
+//! The CI step is injected ([`Ci`]) so the tests do not run real CI. Commit messages are kept as
+//! the agents wrote them.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Context, Result, bail};
+
+/// How often the stack is rebuilt because `origin/main` moved before the push.
+const MAX_RETRIES: usize = 3;
+
+/// The CI step: runs in the given worktree, returns whether the checks passed.
+pub type Ci<'a> = &'a mut dyn FnMut(&Path) -> Result<bool>;
+
+/// What the command was asked to do.
+pub struct Options {
+    /// The main checkout (where the config lives and `main` is fast-forwarded).
+    pub repo: PathBuf,
+    pub branches: Vec<String>,
+    /// Stack and test, but neither push nor touch the main checkout.
+    pub dry_run: bool,
+}
+
+/// The outcome.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub landed: Vec<String>,
+    /// Branch and a one-line reason.
+    pub dropped: Vec<(String, String)>,
+    /// The pushed commit.
+    pub pushed: Option<String>,
+    /// Whether the pushed message carries `[skip ci]`.
+    pub skip_ci: bool,
+    /// How many times CI ran.
+    pub ci_runs: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Branch {
+    name: String,
+    /// Commits not yet upstream, oldest first.
+    commits: Vec<String>,
+}
+
+struct Conflict {
+    branch: String,
+    commit: String,
+}
+
+#[derive(Clone)]
+struct Git {
+    dir: PathBuf,
+}
+
+impl Git {
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(&self.dir).args(args);
+        c
+    }
+
+    /// Trimmed standard output; an error with git's message on failure.
+    fn out(&self, args: &[&str]) -> Result<String> {
+        let o = self
+            .cmd(args)
+            .stdin(Stdio::null())
+            .output()
+            .context("cannot start git")?;
+        if !o.status.success() {
+            bail!(
+                "`git {}` failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8(o.stdout)?.trim().to_owned())
+    }
+
+    fn ok(&self, args: &[&str]) -> bool {
+        self.cmd(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn rev(&self, spec: &str) -> Result<String> {
+        self.out(&["rev-parse", "--verify", spec])
+    }
+}
+
+/// The merge worktree path from `sc.mergeWorktree`, or the default below `repo`.
+fn worktree_path(repo: &Git) -> PathBuf {
+    match repo.out(&["config", "--get", "sc.mergeWorktree"]) {
+        Ok(p) if !p.is_empty() => {
+            let p = PathBuf::from(p);
+            if p.is_absolute() { p } else { repo.dir.join(p) }
+        }
+        _ => repo.dir.join(".claude/worktrees/merge"),
+    }
+}
+
+struct Merger<'a> {
+    wt: Git,
+    ci: Ci<'a>,
+    tested_tree: Option<String>,
+    ci_runs: usize,
+    dropped: Vec<(String, String)>,
+}
+
+impl Merger<'_> {
+    fn reset_to(&self, rev: &str) -> Result<()> {
+        self.wt.out(&["reset", "--hard", "-q", rev])?;
+        self.wt.out(&["clean", "-fdq"])?;
+        Ok(())
+    }
+
+    /// Cherry-picks `b` on HEAD. On a conflict the pick is aborted and HEAD is as before.
+    fn pick(&self, b: &Branch) -> Result<Option<Conflict>> {
+        let before = self.wt.rev("HEAD")?;
+        for c in &b.commits {
+            if !self.wt.ok(&[
+                "cherry-pick",
+                "--allow-empty",
+                "--keep-redundant-commits",
+                c,
+            ]) {
+                let _ = self.wt.ok(&["cherry-pick", "--abort"]);
+                self.reset_to(&before)?;
+                return Ok(Some(Conflict {
+                    branch: b.name.clone(),
+                    commit: self.wt.out(&["log", "-1", "--format=%h %s", c])?,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resets to `base` and picks all `branches`; the first conflict ends it.
+    fn stack_strict(&self, base: &str, branches: &[Branch]) -> Result<Option<Conflict>> {
+        self.reset_to(base)?;
+        for b in branches {
+            if let Some(c) = self.pick(b)? {
+                return Ok(Some(c));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resets to `base`, picks the branches in turn and drops each one that conflicts.
+    fn stack_dropping(&mut self, base: &str, branches: Vec<Branch>) -> Result<Vec<Branch>> {
+        self.reset_to(base)?;
+        let mut kept = Vec::new();
+        for b in branches {
+            match self.pick(&b)? {
+                None => kept.push(b),
+                Some(c) => self
+                    .dropped
+                    .push((c.branch, format!("conflict at {}", c.commit))),
+            }
+        }
+        Ok(kept)
+    }
+
+    fn run_ci(&mut self) -> Result<bool> {
+        self.ci_runs += 1;
+        let dir = self.wt.dir.clone();
+        (self.ci)(&dir)
+    }
+
+    /// The branches of `batch` that pass on top of `prefix` (already known good). Tests the
+    /// stack; on a failure (or a conflict) halves the batch.
+    fn resolve(&mut self, base: &str, prefix: &[Branch], batch: &[Branch]) -> Result<Vec<Branch>> {
+        if batch.is_empty() {
+            return Ok(Vec::new());
+        }
+        let all: Vec<Branch> = prefix.iter().chain(batch).cloned().collect();
+        let why = match self.stack_strict(base, &all)? {
+            Some(c) => format!("conflict at {} with the other branches", c.commit),
+            None if self.run_ci()? => {
+                self.tested_tree = Some(self.wt.rev("HEAD^{tree}")?);
+                return Ok(batch.to_vec());
+            }
+            None => "ci failed".to_owned(),
+        };
+        if batch.len() == 1 {
+            self.dropped.push((batch[0].name.clone(), why));
+            return Ok(Vec::new());
+        }
+        let (l, r) = batch.split_at(batch.len() / 2);
+        let mut good = self.resolve(base, prefix, l)?;
+        let with_l: Vec<Branch> = prefix.iter().chain(&good).cloned().collect();
+        good.extend(self.resolve(base, &with_l, r)?);
+        Ok(good)
+    }
+
+    /// The commits of `name` that are not upstream of `base`; `None` for an unknown branch.
+    fn branch(&self, base: &str, name: &str) -> Result<Option<Branch>> {
+        let tip = if self.wt.rev(&format!("{name}^{{commit}}")).is_ok() {
+            name.to_owned()
+        } else if self.wt.rev(&format!("origin/{name}^{{commit}}")).is_ok() {
+            format!("origin/{name}")
+        } else {
+            return Ok(None);
+        };
+        let cherry = self.wt.out(&["cherry", base, &tip])?;
+        let commits = cherry
+            .lines()
+            .filter_map(|l| l.strip_prefix("+ "))
+            .map(str::to_owned)
+            .collect();
+        Ok(Some(Branch {
+            name: name.to_owned(),
+            commits,
+        }))
+    }
+}
+
+fn skip_ci_message(msg: &str) -> String {
+    let mut lines = msg.trim_end().lines();
+    let subject = lines.next().unwrap_or_default();
+    let rest: Vec<&str> = lines.collect();
+    let mut out = format!("{subject} [skip ci]");
+    if !rest.is_empty() {
+        out.push('\n');
+        out.push_str(&rest.join("\n"));
+    }
+    out.push('\n');
+    out
+}
+
+/// Lands the branches. See the module documentation.
+///
+/// # Errors
+/// Git fails, CI cannot run, or `origin/main` keeps moving.
+pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
+    let repo = Git {
+        dir: opts.repo.clone(),
+    };
+    let wt_path = worktree_path(&repo);
+    repo.out(&["fetch", "-q", "origin"])?;
+    if !wt_path.join(".git").exists() {
+        if let Some(p) = wt_path.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let p = wt_path.to_string_lossy();
+        repo.out(&["worktree", "add", "-q", "--detach", &p, "origin/main"])?;
+    }
+    let wt = Git { dir: wt_path };
+    let mut m = Merger {
+        wt: wt.clone(),
+        ci,
+        tested_tree: None,
+        ci_runs: 0,
+        dropped: Vec::new(),
+    };
+    let mut live = opts.branches.clone();
+    let mut report = Report::default();
+    let mut good: Vec<Branch> = Vec::new();
+    for attempt in 0..=MAX_RETRIES {
+        if attempt > 0 {
+            eprintln!("merge: origin/main moved, rebuilding the stack (retry {attempt})");
+        }
+        wt.out(&["fetch", "-q", "origin"])?;
+        let base = wt.rev("origin/main")?;
+        m.tested_tree = None;
+        let mut batch = Vec::new();
+        for name in std::mem::take(&mut live) {
+            match m.branch(&base, &name)? {
+                None => m.dropped.push((name, "unknown branch".to_owned())),
+                Some(b) if b.commits.is_empty() => m
+                    .dropped
+                    .push((name, "nothing to land (already upstream)".to_owned())),
+                Some(b) => batch.push(b),
+            }
+        }
+        let kept = m.stack_dropping(&base, batch)?;
+        good = m.resolve(&base, &[], &kept)?;
+        live = good.iter().map(|b| b.name.clone()).collect();
+        if good.is_empty() {
+            break;
+        }
+        // Rebuild the final stack. Its tree is the tested one unless dropping a branch changed
+        // what the others were tested with; then CI runs once more.
+        if let Some(c) = m.stack_strict(&base, &good)? {
+            bail!(
+                "branch {} conflicts at {} on a stack that passed",
+                c.branch,
+                c.commit
+            );
+        }
+        let head_tree = wt.rev("HEAD^{tree}")?;
+        if m.tested_tree.as_deref() != Some(head_tree.as_str()) {
+            if !m.run_ci()? {
+                bail!("ci failed on the final stack of the surviving branches");
+            }
+            m.tested_tree = Some(head_tree.clone());
+        }
+        if opts.dry_run {
+            break;
+        }
+        wt.out(&["fetch", "-q", "origin"])?;
+        if wt.rev("origin/main")? != base {
+            continue;
+        }
+        // CI passed on exactly this tree and the push fast-forwards an unchanged main, so the
+        // message may say `[skip ci]`. The amend keeps the tree.
+        let msg = wt.out(&["log", "-1", "--format=%B"])?;
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), skip_ci_message(&msg))?;
+        let f = file.path().to_string_lossy();
+        wt.out(&["commit", "-q", "--amend", "--allow-empty", "-F", &f])?;
+        if wt.rev("HEAD^{tree}")? != head_tree {
+            bail!("the tree changed while amending the head commit");
+        }
+        if !wt.ok(&["push", "-q", "origin", "HEAD:main"]) {
+            continue;
+        }
+        report.skip_ci = true;
+        report.pushed = Some(wt.rev("HEAD")?);
+        break;
+    }
+    if !opts.dry_run && !good.is_empty() && report.pushed.is_none() {
+        bail!("origin/main kept moving; nothing was pushed (run again)");
+    }
+    report.landed = good.iter().map(|b| b.name.clone()).collect();
+    report.dropped = m.dropped;
+    report.ci_runs = m.ci_runs;
+    if report.pushed.is_some() {
+        wt.out(&["fetch", "-q", "origin"])?;
+        fast_forward_main(&repo);
+    }
+    Ok(report)
+}
+
+/// Fast-forwards the main checkout's `main` if it is on `main` and has no changes to tracked
+/// files; otherwise prints one line.
+fn fast_forward_main(repo: &Git) {
+    let on_main = repo
+        .out(&["symbolic-ref", "--short", "-q", "HEAD"])
+        .is_ok_and(|b| b == "main");
+    let clean = repo
+        .out(&["status", "--porcelain", "--untracked-files=no"])
+        .is_ok_and(|s| s.is_empty());
+    if on_main && clean && repo.ok(&["merge", "--ff-only", "-q", "origin/main"]) {
+        println!("main checkout fast-forwarded");
+    } else {
+        println!(
+            "note: main checkout not updated (not on a clean main); run `git merge --ff-only origin/main`"
+        );
+    }
+}
+
+/// The main checkout: the first entry of `git worktree list`.
+fn main_checkout(from: &Path) -> Result<PathBuf> {
+    let g = Git {
+        dir: from.to_owned(),
+    };
+    let list = g.out(&["worktree", "list", "--porcelain"])?;
+    list.lines()
+        .find_map(|l| l.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .context("no worktree listed")
+}
+
+/// The real CI step: `cargo xtask ci --base origin/main` in the merge worktree.
+fn real_ci(dir: &Path) -> Result<bool> {
+    let s = Command::new("cargo")
+        .args(["xtask", "ci", "--base", "origin/main"])
+        .current_dir(dir)
+        .status()
+        .context("cannot start cargo")?;
+    Ok(s.success())
+}
+
+/// The command: prints one line per branch and the pushed commit.
+///
+/// # Errors
+/// See [`merge`].
+pub fn run(from: &Path, branches: Vec<String>, dry_run: bool) -> Result<()> {
+    let opts = Options {
+        repo: main_checkout(from)?,
+        branches,
+        dry_run,
+    };
+    let r = merge(&opts, &mut real_ci)?;
+    for b in &r.landed {
+        println!("{} {b}", if dry_run { "would land" } else { "landed" });
+    }
+    for (b, why) in &r.dropped {
+        println!("dropped {b}: {why}");
+    }
+    match &r.pushed {
+        Some(sha) => println!("pushed {sha}"),
+        None if dry_run => println!("dry run: nothing pushed"),
+        None => println!("nothing to push"),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        Git {
+            dir: dir.to_owned(),
+        }
+        .out(args)
+        .unwrap()
+    }
+
+    fn identity(dir: &Path) {
+        for (k, v) in [("user.name", "t"), ("user.email", "t@example.org")] {
+            git(dir, &["config", k, v]);
+        }
+    }
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        remote: PathBuf,
+        work: PathBuf,
+    }
+
+    fn fixture() -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let remote = root.join("remote.git");
+        let work = root.join("work");
+        git(&root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        git(&root, &["clone", "-q", "remote.git", "work"]);
+        identity(&work);
+        git(
+            &work,
+            &[
+                "config",
+                "sc.mergeWorktree",
+                root.join("mwt").to_str().unwrap(),
+            ],
+        );
+        git(&work, &["checkout", "-q", "-b", "main"]);
+        for f in ["a.txt", "b.txt", "c.txt", "shared.txt"] {
+            std::fs::write(work.join(f), "base\n").unwrap();
+        }
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "base"]);
+        git(&work, &["push", "-q", "-u", "origin", "main"]);
+        Fixture {
+            _tmp: tmp,
+            root,
+            remote,
+            work,
+        }
+    }
+
+    impl Fixture {
+        /// A branch from main with one commit that writes `content` to `file`.
+        fn branch(&self, name: &str, file: &str, content: &str) {
+            git(&self.work, &["checkout", "-q", "-b", name, "main"]);
+            std::fs::write(self.work.join(file), content).unwrap();
+            git(&self.work, &["add", "."]);
+            git(
+                &self.work,
+                &["commit", "-q", "-m", &format!("feat: {name}")],
+            );
+            git(&self.work, &["checkout", "-q", "main"]);
+        }
+
+        fn opts(&self, branches: &[&str], dry_run: bool) -> Options {
+            Options {
+                repo: self.work.clone(),
+                branches: branches.iter().map(|s| (*s).to_owned()).collect(),
+                dry_run,
+            }
+        }
+
+        fn remote_log(&self) -> String {
+            git(&self.remote, &["log", "--format=%s", "main"])
+        }
+    }
+
+    #[test]
+    fn three_independent_branches_land_with_one_ci_run() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        f.branch("two", "b.txt", "2\n");
+        f.branch("three", "c.txt", "3\n");
+        let r = merge(&f.opts(&["one", "two", "three"], false), &mut |_| Ok(true)).unwrap();
+        assert_eq!(r.ci_runs, 1);
+        assert_eq!(r.landed, ["one", "two", "three"]);
+        assert_eq!(r.dropped.len(), 0);
+        assert!(r.skip_ci);
+        let log = f.remote_log();
+        assert!(
+            log.starts_with("feat: three [skip ci]\nfeat: two\nfeat: one\nbase"),
+            "{log}"
+        );
+        // The clean main checkout followed.
+        let head = git(&f.remote, &["rev-parse", "main"]);
+        assert_eq!(git(&f.work, &["rev-parse", "HEAD"]), head);
+        assert_eq!(r.pushed.as_deref(), Some(head.as_str()));
+    }
+
+    #[test]
+    fn conflicting_branch_is_dropped_without_blocking_the_others() {
+        let f = fixture();
+        f.branch("one", "shared.txt", "one\n");
+        f.branch("clash", "shared.txt", "clash\n");
+        f.branch("two", "b.txt", "2\n");
+        let r = merge(&f.opts(&["one", "clash", "two"], false), &mut |_| Ok(true)).unwrap();
+        assert_eq!(r.landed, ["one", "two"]);
+        assert_eq!(r.dropped.len(), 1);
+        assert_eq!(r.dropped[0].0, "clash");
+        assert!(
+            r.dropped[0].1.starts_with("conflict at "),
+            "{:?}",
+            r.dropped
+        );
+        assert_eq!(r.ci_runs, 1);
+        assert!(!f.remote_log().contains("clash"));
+    }
+
+    #[test]
+    fn failing_branch_is_bisected_out() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        f.branch("bad", "b.txt", "BAD\n");
+        f.branch("two", "c.txt", "2\n");
+        let mut ci =
+            |dir: &Path| Ok(std::fs::read_to_string(dir.join("b.txt")).unwrap() != "BAD\n");
+        let r = merge(&f.opts(&["one", "bad", "two"], false), &mut ci).unwrap();
+        assert_eq!(r.landed, ["one", "two"]);
+        assert_eq!(r.dropped, [("bad".to_owned(), "ci failed".to_owned())]);
+        assert!(r.ci_runs > 1);
+        assert!(r.skip_ci);
+        let log = f.remote_log();
+        assert!(log.contains("feat: one") && log.contains("feat: two") && !log.contains("bad"));
+    }
+
+    #[test]
+    fn moved_origin_triggers_a_rebase_and_another_ci_run() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        let other = f.root.join("other");
+        git(&f.root, &["clone", "-q", "remote.git", "other"]);
+        identity(&other);
+        let moved = Cell::new(false);
+        let mut ci = |_: &Path| {
+            if !moved.replace(true) {
+                std::fs::write(other.join("c.txt"), "moved\n").unwrap();
+                git(&other, &["commit", "-q", "-am", "chore: someone else"]);
+                git(&other, &["push", "-q", "origin", "main"]);
+            }
+            Ok(true)
+        };
+        let r = merge(&f.opts(&["one"], false), &mut ci).unwrap();
+        assert_eq!(r.ci_runs, 2);
+        assert_eq!(r.landed, ["one"]);
+        let log = f.remote_log();
+        assert!(
+            log.starts_with("feat: one [skip ci]\nchore: someone else\nbase"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn dry_run_pushes_nothing() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        let before = git(&f.remote, &["rev-parse", "main"]);
+        let r = merge(&f.opts(&["one"], true), &mut |_| Ok(true)).unwrap();
+        assert_eq!(r.landed, ["one"]);
+        assert!(r.pushed.is_none());
+        assert_eq!(git(&f.remote, &["rev-parse", "main"]), before);
+    }
+
+    #[test]
+    fn dirty_main_checkout_is_left_alone() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        std::fs::write(f.work.join("b.txt"), "local edit\n").unwrap();
+        let before = git(&f.work, &["rev-parse", "HEAD"]);
+        merge(&f.opts(&["one"], false), &mut |_| Ok(true)).unwrap();
+        assert_eq!(git(&f.work, &["rev-parse", "HEAD"]), before);
+    }
+
+    #[test]
+    fn unknown_and_upstream_branches_are_dropped() {
+        let f = fixture();
+        git(&f.work, &["branch", "same", "main"]);
+        let r = merge(&f.opts(&["nope", "same"], false), &mut |_| Ok(true)).unwrap();
+        assert_eq!(r.landed.len(), 0);
+        assert_eq!(r.dropped.len(), 2);
+        assert_eq!(r.ci_runs, 0);
+        assert!(r.pushed.is_none());
+    }
+
+    #[test]
+    fn skip_ci_goes_on_the_subject_only() {
+        assert_eq!(
+            skip_ci_message("fix: x\n\nbody\nmore\n"),
+            "fix: x [skip ci]\n\nbody\nmore\n"
+        );
+        assert_eq!(skip_ci_message("fix: x\n"), "fix: x [skip ci]\n");
+    }
+}
