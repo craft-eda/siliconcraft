@@ -154,6 +154,9 @@ pub(crate) fn package() -> Result<PathBuf> {
 
 /// Runs an action.
 pub fn run(root: &Path, action: &Action) -> Result<()> {
+    if !matches!(action, Action::Manifest { .. }) {
+        proctree::ensure_supported()?;
+    }
     match action {
         Action::Manifest { check } => manifest::run(root, &package()?, *check),
         Action::Elaborate {
@@ -235,5 +238,25 @@ impl std::fmt::Display for Tool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let v = self.to_possible_value();
         f.write_str(v.as_ref().map_or("?", |v| v.get_name()))
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod platform_tests {
+    use super::*;
+
+    #[test]
+    fn elaborate_refuses_before_reading_inputs_or_starting_tools() {
+        let action = Action::Elaborate {
+            tool: Tool::Sc,
+            variants: Vec::new(),
+            max_size: "5M".to_owned(),
+            timeout: 1,
+            mem_cap: 1,
+            dry: false,
+            no_slang_options: false,
+        };
+        let err = run(Path::new("/nonexistent"), &action).unwrap_err();
+        assert_eq!(err.to_string(), "process tree measurement requires Linux");
     }
 }

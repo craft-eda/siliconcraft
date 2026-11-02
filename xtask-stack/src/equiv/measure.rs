@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::corpus::{EquivInput, equiv_inputs};
 use crate::frontend::Worker;
-use crate::pulp::proctree::{Limits, Measured, measure_tree};
+use crate::pulp::proctree::{Limits, Measured, ensure_supported, measure_tree};
 
 /// The gate: the most the JSON may weigh, as a multiple of the source bytes.
 pub const MAX_RATIO: f64 = 20.0;
@@ -92,6 +92,7 @@ fn load_average() -> String {
 /// The hidden action `measure-worker`: runs the worker in `--ast-json` mode on `dir/bundle.json`
 /// and writes `dir/measured.json`. A fresh process, so the rusage is the worker's alone.
 pub fn measure_worker(dir: &Path) -> Result<()> {
+    ensure_supported()?;
     let worker = Worker::from_env()?;
     let mut cmd = Command::new(worker.path());
     cmd.args(["--request", "bundle.json", "--ast-json", "ast.json"])
@@ -199,6 +200,7 @@ fn measure_one(input: &EquivInput) -> Result<Row> {
 
 /// Measures the designs and prints the table; fails when `ibex-small` misses the gate.
 pub fn run(root: &Path, design: Option<&str>) -> Result<()> {
+    ensure_supported()?;
     let only = match design {
         None => None,
         Some("corpus") => Some(None),
@@ -253,6 +255,13 @@ pub fn run(root: &Path, design: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn measure_refuses_before_reading_inputs_or_starting_tools() {
+        let err = run(Path::new("/nonexistent"), Some("ibex-small")).unwrap_err();
+        assert_eq!(err.to_string(), "process tree measurement requires Linux");
+    }
 
     fn row(json: u64, worker: f64, reader: f64) -> Row {
         Row {

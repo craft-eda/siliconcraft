@@ -20,6 +20,7 @@
 //! The rusage counts every child the calling process ever waited for, so each measurement
 //! runs in a fresh process: the hidden `bench corpus measure`, or one test process under
 //! nextest.
+//! Process tree measurement requires Linux and returns an error on other platforms.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -170,12 +171,22 @@ fn reap(main: u32, status: &mut Option<WaitStatus>) {
     }
 }
 
+/// Refuse measurement where child subreaping and `/proc` are unavailable.
+pub(crate) fn ensure_supported() -> Result<()> {
+    if !cfg!(target_os = "linux") {
+        bail!("process tree measurement requires Linux");
+    }
+    Ok(())
+}
+
 /// Runs `cmd` as described in the module documentation, with its output in `log`.
 #[allow(
     clippy::disallowed_methods,
     reason = "wall time is a measured result here"
 )]
 pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<Measured> {
+    ensure_supported()?;
+    #[cfg(target_os = "linux")]
     nix::sys::prctl::set_child_subreaper(true).context("PR_SET_CHILD_SUBREAPER")?;
     let me = std::process::id();
     let file =
@@ -288,6 +299,21 @@ pub(crate) fn run(argv: &[String], log: &Path, out: &Path, lim: Limits) -> Resul
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn unsupported_platform_does_not_start_or_create_a_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("started");
+        let log = tmp.path().join("log");
+        let mut cmd = Command::new("/usr/bin/touch");
+        cmd.arg(&marker);
+        let err = measure_tree(cmd, &log, lim(1, 1024)).unwrap_err();
+        assert_eq!(err.to_string(), "process tree measurement requires Linux");
+        assert!(!marker.exists());
+        assert!(!log.exists());
+    }
+
+    #[cfg(target_os = "linux")]
     fn sh(script: &str) -> Command {
         let mut c = Command::new("bash");
         c.arg("-c").arg(script);
@@ -302,10 +328,12 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn alive(p: u32) -> bool {
         Path::new(&format!("/proc/{p}")).exists()
     }
 
+    #[cfg(target_os = "linux")]
     fn read_pid(path: &Path) -> u32 {
         for _ in 0..100 {
             if let Ok(t) = std::fs::read_to_string(path)
@@ -318,6 +346,7 @@ mod tests {
         panic!("no pid in {}", path.display());
     }
 
+    #[cfg(target_os = "linux")]
     fn pgid(p: u32) -> u32 {
         let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap();
         let rest = &stat[stat.rfind(')').unwrap() + 1..];
@@ -339,6 +368,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_normal_exit_gives_its_code_and_a_peak() {
         let tmp = tempfile::tempdir().unwrap();
         let m = measure_tree(
@@ -359,6 +389,7 @@ mod tests {
 
     // The rusage covers every child of the process, so each measurement has its own test.
     #[test]
+    #[cfg(target_os = "linux")]
     fn cpu_time_counts_the_work_of_the_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let busy = measure_tree(
@@ -371,6 +402,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_cpu_limit_kills_a_busy_tree_and_not_a_sleeping_one() {
         let tmp = tempfile::tempdir().unwrap();
         let limit = Limits {
@@ -383,6 +415,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_cpu_limit_does_not_kill_a_waiting_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let limit = Limits {
@@ -395,6 +428,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn cpu_secs_reads_the_four_times() {
         let me = std::process::id();
         // Spin until the process has used a tick of CPU time (10 ms).
@@ -410,6 +444,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn cpu_time_does_not_count_waiting() {
         let tmp = tempfile::tempdir().unwrap();
         let idle = measure_tree(sh("sleep 2"), &tmp.path().join("log"), lim(60, u64::MAX)).unwrap();
@@ -420,6 +455,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_child_killed_by_a_signal_is_reported_with_it() {
         let tmp = tempfile::tempdir().unwrap();
         let m = measure_tree(
@@ -434,6 +470,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_timeout_kills_the_whole_tree_including_other_groups() {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("pid");
@@ -448,6 +485,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_grandchild_really_is_in_another_group() {
         // The control for the test above: without the harness the job has its own group.
         let tmp = tempfile::tempdir().unwrap();
@@ -464,6 +502,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_memory_cap_kills_the_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let m = measure_tree(sh("sleep 60"), &tmp.path().join("log"), lim(30, 0)).unwrap();
@@ -472,6 +511,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn orphans_left_after_a_normal_exit_are_killed_and_reaped() {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("pid");

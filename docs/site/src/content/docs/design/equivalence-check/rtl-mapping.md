@@ -46,7 +46,7 @@ The cases are `crates/sc-equiv-rtl/tests/rtl/read_*.sv`, written from the IEEE t
 
 ### Size and speed
 
-`cargo xtask equiv measure` builds the bundle of a manifest design through the frontend (default options), runs the worker in `--ast-json` mode and the reader, each in a fresh process, and prints the bytes of the sources and headers in the bundle, the bytes of the JSON, the wall time and peak resident set of each. The gate for `ibex-small` (proposed, for a 16-core host) is: JSON at most 20 times the source bytes, and worker plus reader under 30 s.
+`cargo xtask equiv measure` builds the bundle of a manifest design through the frontend (default options), runs the worker in `--ast-json` mode and the reader, each in a fresh process, and prints the bytes of the sources and headers in the bundle, the bytes of the JSON, the wall time and peak resident set of each. It requires Linux for process tree measurement and reports an error on other platforms before starting tools. The gate for `ibex-small` (proposed, for a 16-core host) is: JSON at most 20 times the source bytes, and worker plus reader under 30 s.
 
 Measured on a shared host (release build of `xtask`, 1-minute load average 130 before and after, the worker and reader unpinned):
 
