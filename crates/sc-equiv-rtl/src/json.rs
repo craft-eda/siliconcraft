@@ -558,16 +558,22 @@ impl Builder {
     /// hold, named `<body>.<parameter>`. A parameter is visible only in its own body, so an
     /// unresolved link of that name met inside an instance body named `<body>` that has the
     /// member is the alias of that member; the alias address then names the member everywhere.
-    /// An address that two members would claim is left unresolved. One walk over the nodes the
-    /// roots reach: `O(nodes + links)`.
+    /// The port connections of an instance whose body slang shares with another instance (the
+    /// body is a link) carry an alias of their own; a link of that name met inside the
+    /// connections of an instance is the alias of the member of its body, unless the instance
+    /// is inside a body of the same name. An address that two
+    /// members would claim is left unresolved. One walk over the nodes the roots reach:
+    /// `O(nodes + links)`.
     fn type_parameter_aliases(&mut self, roots: &[NodeId]) {
         let mut found: HashMap<u64, Option<NodeId>> = HashMap::new();
         // (node, index of the enclosing instance body in `scopes`).
         let mut scopes: Vec<(String, HashMap<String, NodeId>)> = Vec::new();
         let mut seen = vec![false; self.nodes.len()];
-        let mut stack: Vec<(NodeId, Option<usize>)> =
-            roots.iter().rev().map(|r| (*r, None)).collect();
-        while let Some((id, scope)) = stack.pop() {
+        // (node, index of the enclosing instance body in `scopes`, the body of the instance
+        // whose port connections hold the node).
+        let mut stack: Vec<(NodeId, Option<usize>, Option<NodeId>)> =
+            roots.iter().rev().map(|r| (*r, None, None)).collect();
+        while let Some((id, scope, conn)) = stack.pop() {
             if std::mem::replace(&mut seen[id.index()], true) {
                 continue;
             }
@@ -591,10 +597,53 @@ impl Builder {
             } else {
                 scope
             };
-            for (_, v) in &node.fields {
+            let conn = if node.kind == "InstanceBody" {
+                None
+            } else {
+                conn
+            };
+            // The body of an instance, inline or a link, for the links of its connections.
+            let inst_body = (node.kind == "Instance")
+                .then(|| node.fields.iter().find(|(k, _)| k == "body"))
+                .flatten()
+                .and_then(|(_, v)| match v {
+                    Value::Node(b) => Some(*b),
+                    Value::Link(l) => self.by_addr.get(&l.addr).copied(),
+                    _ => None,
+                })
+                .filter(|b| self.nodes[b.index()].kind == "InstanceBody");
+            for (key, v) in &node.fields {
+                // Inside the connections of an instance the links name its body.
+                let conn = match (inst_body, key.as_str()) {
+                    (Some(b), "connections") => Some(b),
+                    _ => conn,
+                };
+                if let Some(b) = conn {
+                    let body = &self.nodes[b.index()];
+                    // A body inside a body of its own name: the alias may be of either.
+                    let ambiguous = scope.is_some_and(|s| scopes[s].0 == body.name);
+                    alias_links(v, &mut |l: &Link| {
+                        if self.by_addr.contains_key(&l.addr) {
+                            return;
+                        }
+                        let Some((owner, name)) = l.name.rsplit_once('.') else {
+                            return;
+                        };
+                        if owner != body.name {
+                            return;
+                        }
+                        if let Some(p) = self.type_parameter(b, name) {
+                            let p = (!ambiguous).then_some(p);
+                            let e = found.entry(l.addr).or_insert(p);
+                            if *e != p {
+                                *e = None;
+                            }
+                        }
+                    });
+                }
                 let mut kids = Vec::new();
                 children(v, &mut kids);
-                stack.extend(kids.into_iter().rev().map(|k| (k, scope)));
+                stack.extend(kids.into_iter().rev().map(|k| (k, scope, conn)));
                 if let Some(s) = scope {
                     let (body, params) = &scopes[s];
                     alias_links(v, &mut |l: &Link| {
@@ -622,6 +671,24 @@ impl Builder {
                 self.by_addr.insert(addr, t);
             }
         }
+    }
+
+    /// The member `TypeParameter` named `name` of the instance body `body`.
+    fn type_parameter(&self, body: NodeId, name: &str) -> Option<NodeId> {
+        let Some((_, Value::List(members))) = self.nodes[body.index()]
+            .fields
+            .iter()
+            .find(|(k, _)| k == "members")
+        else {
+            return None;
+        };
+        members.iter().find_map(|m| match m {
+            Value::Node(m) => {
+                let n = &self.nodes[m.index()];
+                (n.kind == "TypeParameter" && n.name == name).then_some(*m)
+            }
+            _ => None,
+        })
     }
 
     /// One note per refused kind (`EQV0108`) and per ignored kind (`EQV0109`), in order.

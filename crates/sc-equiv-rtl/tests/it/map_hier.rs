@@ -511,6 +511,39 @@ fn type_parameter_gives_each_instance_its_type() {
 }
 
 #[test]
+fn a_type_parameter_passed_on_in_a_struct_keeps_its_type() {
+    let m = ok("hier_type_param_pass");
+    let t = top(&m);
+    let i = t.insts.iter().find(|i| i.name == "mid").unwrap();
+    let InstTarget::Module(id) = i.target else {
+        panic!("mid is a cell")
+    };
+    let mid = &m.modules[id.index()];
+    let i = mid.insts.iter().find(|i| i.name == "leaf").unwrap();
+    let InstTarget::Module(id) = i.target else {
+        panic!("leaf is a cell")
+    };
+    let leaf = &m.modules[id.index()];
+    assert_eq!(leaf.sigs[port(leaf, "a").sig.index()].width, 4);
+    assert_eq!(leaf.sigs[port(leaf, "y").sig.index()].width, 4);
+}
+
+#[test]
+fn a_shared_body_gives_the_connections_its_type_parameter() {
+    let m = ok("hier_type_param_shared");
+    let t = top(&m);
+    for inst in ["one", "two"] {
+        let i = t.insts.iter().find(|i| i.name == inst).unwrap();
+        let InstTarget::Module(id) = i.target else {
+            panic!("{inst} is a cell")
+        };
+        let c = &m.modules[id.index()];
+        assert_eq!(c.sigs[port(c, "a").sig.index()].width, 3, "{inst}");
+        assert_eq!(c.sigs[port(c, "y").sig.index()].width, 3, "{inst}");
+    }
+}
+
+#[test]
 fn an_empty_member_carries_no_hardware() {
     let m = ok("hier_empty_member");
     let t = top(&m);
