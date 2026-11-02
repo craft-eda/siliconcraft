@@ -46,6 +46,16 @@ flowchart TD
 | T14 | Give switched capacitance per clock net (pin plus wire); internal power of clock cells needs library power models | No power models |
 | T15 | List per selected endpoint, launch tag and edge the K worst paths with distinct start registers, for setup and for hold, with the slack at the current latencies (C0-D11) | `critical_paths` gives the worst path per tag and edge; two paths of one endpoint may start at the same register |
 
+**The per-net wire source.** `NetWireSource` is a trait of the timer; `steiner`, the stored topology of `ctree` and the routing estimate's `groute` are its implementations. It meets these requirements:
+
+1. **Content.** A source returns the wire only: a tree of nodes and segments with R and C per segment (and the layer, for reports), plus a map from each pin of the net to its node. The timer adds the pin capacitances (rise and fall, early and late) at those nodes.
+2. **Change notification.** The owner of a source pushes the nets whose wire changed, and the timer drops their cached RC trees. The timer's own dirty rule (pins moved) stays.
+3. **Precedence per net.** A net in `ctree` takes the stored topology until a stored global route that includes clock nets covers it; a routing estimate never overrides `ctree`; every other net covered by the active `groute` source takes it; the rest take `steiner`. Counts per source are reported in a note.
+4. **Determinism.** A net's tree depends only on the source's state and the design, never on query order or thread count.
+5. **SPEF.** `timing.write_spef` writes every net, clock nets included, from the active source, so OpenSTA times the same RC as our timer.
+
+See [serving timing](/design/routing/estimate/#serving-timing-the-groute-wire-source) on the routing estimate page.
+
 C0 holds T1 to T7, T9, T10 and T15, the clock forest index of T11, and `cts.schedule`. T8 is settled by the requirement above. T11 itself follows derates, T12 follows multi-scenario timing, T13 comes with useful-skew moves and T14 with power models. Driver slew parity with OpenSTA is a prerequisite of the 1 ps latency gate (see [Verification](/design/cts/verification/)).
 
 ## Decisions of the timer stage

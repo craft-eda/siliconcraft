@@ -39,9 +39,11 @@ The wire model is an argument of the provider, behind the trait `WireModel`. Syn
 | `wlm` | The Liberty wire-load table: length by fanout and design size, with the library's resistance and capacitance per length; the fallback | [@liberty-rm]; known to be a poor predictor on its own [@gopalakrishnan02] |
 | `table` | Tables per fanout bin and length bin, fitted from a trial placement of the same design | Wire delay estimation for physical synthesis [@puri02] |
 | `trial` | A trial placement, then a Steiner tree per net (`sc-steiner`) and the timer's steiner wire model | Physical synthesis on a fast placement [@alpert07; @alpert08] |
-| `route` | `route.estimate` with per-layer RC | Routing demand estimation [@rudy07] |
+| `route` | A trial placement, then the routing estimate run through the engine API on the overlay, and the timer's `groute` wire source: per-net RC with per-layer R and C | Routing demand estimation [@rudy07; @cugr20] |
 
-The `route` model is an implementation of the same trait that waits for `route.estimate`. Statistical lengths from Rent's rule stay a candidate behind the same trait.
+`WireModel` has two kinds. A lumped model answers per net from its sink count and pin capacitance (`none`, `wlm`, `table`). A placed model names the timer wire source the provider uses on the trial overlay, and the provider does not call `net()`: `trial` names `steiner`, `route` names `groute`. `sc-synth` stays free of `sc-timing` and `sc-route`; it names the source and `sc-app` maps it.
+
+The `route` model does not run the `route.estimate` command, which requires `placed` and reads the committed design. `sc-app` builds a `GlobalRouter` on the overlay's `PlacedView`, and the provider owns it between trial refreshes: after synthesis edits it calls `reroute(dirty, estimate)` on the changed nets, and the exact replay keeps the result equal to a fresh estimate (see [routing estimate](/design/routing/estimate/#serving-synthesis-the-route-wire-model)). Revisit when: the correlation gate shows `trial` and `route` tie on every technology; `route` then stays an option for congestion-driven selector lowering only. Statistical lengths from Rent's rule stay a candidate behind the same trait.
 
 ## The provider as built
 
@@ -112,4 +114,4 @@ For each technology, each wire model and each delay mode: the rank correlation (
 - One delay mode wins the correlation gate on every technology: the others become options only.
 - A commercial-grade kit arrives: the wire models are compared again on it.
 - The trial placement costs more than the mapping it serves: `table`, fitted once per design, becomes the default.
-- `route.estimate` exists: `route` joins the comparison.
+- The routing estimate exists: `route` joins the comparison.

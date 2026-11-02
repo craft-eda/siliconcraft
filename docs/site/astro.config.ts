@@ -184,6 +184,7 @@ export default defineConfig({
               items: [
                 "design/routing",
                 "design/routing/global-routing",
+                "design/routing/estimate",
                 "design/routing/detailed-routing",
                 "design/routing/verification",
                 "design/routing/extension-points",

@@ -1143,6 +1143,24 @@ pages = "1-6"
 year = 2007
 doi = "10.1109/DATE.2007.364463"
 
+[landman71]
+authors = ["B.S. Landman", "R.L. Russo"]
+title = "On a Pin Versus Block Relationship For Partitions of Logic Graphs"
+venue = "IEEE Transactions on Computers"
+volume = "C-20(12)"
+pages = "1469-1479"
+year = 1971
+doi = "10.1109/T-C.1971.223159"
+
+[donath79]
+authors = ["W. Donath"]
+title = "Placement and average interconnection lengths of computer logic"
+venue = "IEEE Transactions on Circuits and Systems"
+volume = "26(4)"
+pages = "272-277"
+year = 1979
+doi = "10.1109/TCS.1979.1084635"
+
 [glare12]
 authors = [
   "Yaoguang Wei",

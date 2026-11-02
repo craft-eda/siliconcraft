@@ -44,7 +44,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 | `sc-drc` | L3 | The design-rule checks and the rule queries; usable without the router |
 | `sc-route` | L3 | The GCell grid, global routing, pin access, track assignment, detailed routing, repair; depends on `sc-drc` and `sc-steiner`, not on `sc-timing` |
 
-`sc-route` reaches the timer through a criticality provider trait that `sc-app` implements, the same way placement does.
+`sc-route` reaches the timer through a criticality provider trait that `sc-app` implements, the same way placement does. It serves the timer the other way through the timer's `NetWireSource` trait, which `sc-app` implements over the router, and it reads the design through a `PlacedView` trait that `sc-app` implements for the committed design and for the trial placement overlay.
 
 ## Commands and facts
 
@@ -73,9 +73,10 @@ The power grid is a floorplan step; its commands are on the [power grid](/design
 ## Pages, in reading order
 
 1. [Global routing](/design/routing/global-routing/): the grid, capacity, pattern routing, the maze, determinism, estimate mode, guides and clock-first routing.
-2. [Detailed routing](/design/routing/detailed-routing/): pin access, track assignment, windows, the rule checker and repair.
-3. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
-4. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
+2. [Routing estimate](/design/routing/estimate/): `route.estimate`, the pass structure, the exact incremental replay, RC per net and the wire sources for timing and synthesis.
+3. [Detailed routing](/design/routing/detailed-routing/): pin access, track assignment, windows, the rule checker and repair.
+4. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
+5. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
 
 ## Data model
 
@@ -105,6 +106,13 @@ Every decision below has its evidence and its revisit condition on the page name
 | The estimate ships before the full global router | It gives placement and the optimisation loop a congestion map early and builds the grid, capacity model and topology that the router needs | The estimate and the router cannot share the grid | [Global routing](/design/routing/global-routing/) |
 | Global routing is 3D with layer assignment by dynamic programming | CUGR [@cugr20]: layer choice drives RC, and detailed-routability-aware 3D routing gave the best guides on ISPD 2018 and 2019 | The 2D plus layer assignment comparison wins on the pinned designs | [Global routing](/design/routing/global-routing/) |
 | The global route is stored as a checkpointed extension | Resume and the GUI need it; its size is bounded (about 128 bytes per net) | Recomputing costs less than storing at scale | [Global routing](/design/routing/global-routing/) |
+| The estimate is pattern routing with one L and Z rip-up pass; RUDY is a second implementation of the same trait | Pattern routing gives a layer per net and a committed route from the code the router needs [@cugr20] | RUDY or a probabilistic map predicts the router's overflow as well at a fraction of the cost | [Routing estimate](/design/routing/estimate/) |
+| Incremental estimates are exact: the first pass depends on capacity only, and the rip-up pass is replayed over every net on an overflowed edge | Loop decisions and gates must not depend on the order of moves | The replay set is too large for the incremental target on the pinned designs | [Routing estimate](/design/routing/estimate/) |
+| Trees are built on DBU pin points, then mapped onto the grid | `steiner` and `groute` then differ only in layers and detours | Trees on snapped points correlate better for congestion | [Routing estimate](/design/routing/estimate/) |
+| One RC geometry rule per route source: DBU legs for pattern routes, GCell centres plus pin stubs for stored maze routes | Pin offsets of up to half a GCell dominate the length of most nets | GCell-centre geometry correlates better with extraction | [Routing estimate](/design/routing/estimate/) |
+| RC per layer through an `RcModel`; a per-technology table with provenance overrides LEF RC | LEF C has no coupling term; the reference flow uses its own per-layer values | Every kit's LEF RC equals the reference values | [Routing estimate](/design/routing/estimate/) |
+| `groute` is a `NetWireSource` of the timer, wire only, with a pin-to-node map and a fixed precedence after `ctree` | One wire path in the timer for every source | The trait cannot carry per-segment RC with a pin map | [Routing estimate](/design/routing/estimate/) |
+| The scale run of the estimate uses a synthetic `PlacedView` with Rent-like locality [@landman71; @donath79] | The netlist of the largest design does not fit beside the estimate on the host | The flat path cannot hold the state even without the netlist | [Routing estimate](/design/routing/estimate/) |
 | Steiner code moves to `sc-steiner` | Routing must not depend on the timer; placement may need the trees | A second crate edge costs less than the move | This page |
 | Via, via definition and GCell grid tables live in the database, within schema version 1 | The route data must round-trip through DEF and checkpoints | The format is declared stable | This page |
 | The rule checker is its own crate, `sc-drc` | Used by `route.check`, extraction tests and ECO without the router | The two never diverge in use | [Detailed routing](/design/routing/detailed-routing/) |
