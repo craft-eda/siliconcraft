@@ -569,7 +569,9 @@ fn set_args(v: &Variant, dont_use: &[String], equiv: Option<&EquivRun>) -> Resul
             .with_context(|| format!("{EQUIV_TABLE} has no clock and resets for {}", v.id))?;
         for (name, value) in [
             ("equiv.clock", serde_json::to_string(&entry.clock)?),
-            ("equiv.resets", serde_json::to_string(&entry.resets)?),
+            // `--set` reads a TOML value: the table is an inline table (`{ "a" = "low" }`),
+            // whose keys and strings are written as JSON strings, which TOML reads the same.
+            ("equiv.resets", toml_inline_table(&entry.resets)?),
             ("equiv.time_s", e.time_s.to_string()),
             ("equiv.engine", serde_json::to_string(&e.engine)?),
         ] {
@@ -578,6 +580,19 @@ fn set_args(v: &Variant, dont_use: &[String], equiv: Option<&EquivRun>) -> Resul
         }
     }
     Ok(out)
+}
+
+/// A map of strings as a TOML inline table, the form `--set` reads.
+fn toml_inline_table(m: &BTreeMap<String, String>) -> Result<String> {
+    let mut parts = Vec::with_capacity(m.len());
+    for (k, v) in m {
+        parts.push(format!(
+            "{} = {}",
+            serde_json::to_string(k)?,
+            serde_json::to_string(v)?
+        ));
+    }
+    Ok(format!("{{ {} }}", parts.join(", ")))
 }
 
 /// The command of one step: `sc run flow.toml --from S --to S`, resuming from the run
@@ -1553,12 +1568,19 @@ mod tests {
         let sets = set_args(&broken_variant("a.b"), &[], Some(&run)).unwrap();
         for want in [
             "equiv.clock=[\"clk_i\",\"posedge\"]",
-            "equiv.resets={\"rst_ni\":\"low\"}",
+            "equiv.resets={ \"rst_ni\" = \"low\" }",
             "equiv.time_s=60",
             "equiv.engine=\"both\"",
         ] {
             assert!(sets.iter().any(|s| s == want), "{want} in {sets:?}");
         }
+        // `sc` reads the value of `--set` as TOML (`resolve::parse_set`): the resets are a table.
+        let resets = sets
+            .iter()
+            .find_map(|s| s.strip_prefix("equiv.resets="))
+            .unwrap();
+        let v: toml::Table = toml::from_str(&format!("v = {resets}")).unwrap();
+        assert_eq!(v["v"]["rst_ni"].as_str(), Some("low"), "{resets}");
         let e = set_args(&broken_variant("x.y"), &[], Some(&run)).unwrap_err();
         assert!(e.to_string().contains("x.y"), "{e}");
     }
