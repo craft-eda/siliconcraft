@@ -1959,6 +1959,7 @@ mod tests {
         let mut todo = vec![
             root.join("crates"),
             root.join("xtask"),
+            root.join("xtask-stack"),
             root.join("bench"),
             root.join("AGENTS.md"),
         ];

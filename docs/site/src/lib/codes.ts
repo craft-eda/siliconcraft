@@ -1,6 +1,6 @@
 // The diagnostic code table that `cargo xtask docs` writes (`docs/site/generated/codes.json`),
 // the rule that finds a code in text and the link to a code's entry on the codes page.
-// `xtask/src/codelinks.rs` states the same rule; both are tested on the cases of
+// `xtask-stack/src/codelinks.rs` states the same rule; both are tested on the cases of
 // `docs/site/test/code-cases.json`.
 
 import { readFileSync } from "node:fs";

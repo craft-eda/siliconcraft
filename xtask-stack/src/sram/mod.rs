@@ -1,9 +1,9 @@
 //! `cargo xtask sram`: abstract black-box SRAM views.
 //!
 //! - `fit` fits the model to the efabless sky130 macros (`SC_SKY130_SRAM`) and writes the
-//!   profile `xtask/data/sram/sky130-openram-v1.toml`.
+//!   profile `xtask-stack/data/sram/sky130-openram-v1.toml`.
 //! - `gen` writes a LEF and a Liberty file for each macro of a TOML spec.
-//! - `golden` compares (or with `--bless` rewrites) the golden files of `xtask/data/sram/golden`.
+//! - `golden` compares (or with `--bless` rewrites) the golden files of `xtask-stack/data/sram/golden`.
 //! - `demo` generates a small example design with one SRAM and runs it through `sc` (see `demo.rs`).
 //!
 //! Design page: `design/library-and-delay/sram-abstract-views`.
@@ -34,7 +34,7 @@ pub enum Action {
         #[arg(long)]
         extra: Option<PathBuf>,
         /// The profile file to read the further rows from and to write. Default: the built-in
-        /// one in `xtask/data/sram`.
+        /// one in `xtask-stack/data/sram`.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Fit again and fail if the profile file differs, instead of writing it.
@@ -78,7 +78,7 @@ pub enum Action {
 
 /// The folder of the profile and the golden files.
 fn data_dir(root: &Path) -> PathBuf {
-    root.join("xtask/data/sram")
+    root.join("xtask-stack/data/sram")
 }
 
 fn sky130_sram() -> Result<PathBuf> {

@@ -5994,15 +5994,28 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syn 2.0.119",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "xtask-stack"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
  "nix",
  "parquet",
- "proc-macro2",
  "pulldown-cmark",
  "sc-aiger",
  "sc-alloc-probe",
  "sc-api",
  "sc-app",
- "sc-bit",
  "sc-cli",
  "sc-core",
  "sc-db",
@@ -6022,9 +6035,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "syn 2.0.119",
  "tempfile",
  "toml",
+ "xtask",
 ]
 
 [[package]]

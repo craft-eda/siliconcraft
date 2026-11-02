@@ -54,10 +54,10 @@ use crate::cmd;
 const GUIDE: &str = "docs/site/src/content/docs/guide";
 
 /// The longest a `run` block may take.
-const TIMEOUT: Duration = Duration::from_secs(120);
+pub const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Variables a block may copy into another variable (`HD=$SC_SKY130_HD`).
-const VARS: &[&str] = &["SC_SKY130_HD"];
+pub const VARS: &[&str] = &["SC_SKY130_HD"];
 
 /// One fenced block of a page: its info string and the line range of its body.
 #[derive(Debug, PartialEq)]
@@ -139,7 +139,7 @@ fn replace_root(text: &str, root: &str) -> String {
 }
 
 /// Replaces the unstable parts of `text`; see the module documentation.
-pub(crate) fn normalise(text: &str, root: &str) -> String {
+pub fn normalise(text: &str, root: &str) -> String {
     let mut out = String::new();
     for line in replace_root(text, root).lines() {
         if let Some(pos) = line.find("\"input_hash\": \"") {
@@ -161,7 +161,7 @@ pub(crate) fn normalise(text: &str, root: &str) -> String {
 
 /// A line diff (`-` expected, `+` actual, two spaces for common lines) from the longest
 /// common subsequence.
-pub(crate) fn diff(expected: &str, actual: &str) -> String {
+pub fn diff(expected: &str, actual: &str) -> String {
     let old: Vec<&str> = expected.lines().collect();
     let new: Vec<&str> = actual.lines().collect();
     // `common[x][y]` is the length of the common subsequence of `old[x..]` and `new[y..]`.
@@ -282,7 +282,7 @@ fn select(list: Vec<Page>, only: Option<&str>) -> Result<Vec<Page>> {
 }
 
 /// Rejects a `run` block that does not follow the accident guard; see the module documentation.
-pub(crate) fn guard(script: &str) -> Result<()> {
+pub fn guard(script: &str) -> Result<()> {
     let mut logical = Vec::new();
     let mut cur = String::new();
     for l in script.lines() {
@@ -366,14 +366,14 @@ fn write_target(root: &Path, title: &str) -> Result<PathBuf> {
 
 /// How a script ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Exit {
+pub enum Exit {
     Code(i32),
     Signal(i32),
     TimedOut,
 }
 
 impl Exit {
-    pub(crate) fn code(self) -> Option<i32> {
+    pub fn code(self) -> Option<i32> {
         match self {
             Exit::Code(c) => Some(c),
             _ => None,
@@ -392,7 +392,7 @@ impl std::fmt::Display for Exit {
 }
 
 /// The output of a failed script, or a note that there is none.
-pub(crate) fn shown(output: &str) -> &str {
+pub fn shown(output: &str) -> &str {
     if output.trim().is_empty() {
         "(no output)"
     } else {
@@ -403,12 +403,12 @@ pub(crate) fn shown(output: &str) -> &str {
 /// A private working directory of one run: `<root>/target/xtask-work/<name>-<pid>/`. It holds
 /// `out/` (made by the run), `target/debug/sc` (a link to the built binary) and links to the other entries of the checkout. [`Work::finish`]
 /// removes it after a good run; after a failed one it stays and its path is in the error.
-pub(crate) struct Work {
+pub struct Work {
     dir: PathBuf,
 }
 
 impl Work {
-    pub(crate) fn new(root: &Path, name: &str) -> Result<Work> {
+    pub fn new(root: &Path, name: &str) -> Result<Work> {
         let dir = root
             .join("target")
             .join("xtask-work")
@@ -433,18 +433,18 @@ impl Work {
         Ok(Work { dir })
     }
 
-    pub(crate) fn dir(&self) -> &Path {
+    pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    pub(crate) fn finish(self) -> Result<()> {
+    pub fn finish(self) -> Result<()> {
         std::fs::remove_dir_all(&self.dir)?;
         Ok(())
     }
 }
 
 /// Runs `script` from `root`; returns the merged output and how it ended.
-pub(crate) fn run_script(root: &Path, script: &str) -> Result<(String, Exit)> {
+pub fn run_script(root: &Path, script: &str) -> Result<(String, Exit)> {
     let mut sink = tempfile::tempfile()?;
     let mut child = Command::new("sh")
         .arg("-c")
@@ -573,7 +573,7 @@ fn page(root: &Path, path: &Path, bless: bool) -> Result<(usize, Vec<String>)> {
 /// their output blocks with `bless`.
 /// The pages call `target/debug/sc`. When `CARGO_TARGET_DIR` puts the build elsewhere (the CI
 /// runner keeps it outside the checkout), that path becomes a link to the built binary.
-pub(crate) fn link_binary(root: &Path) -> Result<()> {
+pub fn link_binary(root: &Path) -> Result<()> {
     let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") else {
         return Ok(());
     };

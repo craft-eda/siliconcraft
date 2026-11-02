@@ -1,0 +1,73 @@
+//! The commands that need the platform crates run in the package `xtask-stack`, built on demand
+//! so that `cargo xtask ci` and the other driver commands start without building the stack.
+
+use std::ffi::OsString;
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+/// The `cargo` command that runs `xtask-stack` with `args`. It uses the profile `cargo xtask`
+/// uses (the default one) and the build id variables of [`crate::cmd`].
+fn command(args: &[OsString]) -> Command {
+    let mut c = Command::new("cargo");
+    c.args(["run", "--quiet", "--package", "xtask-stack", "--"]);
+    c.args(args);
+    c.envs(crate::cmd::build_env().iter().map(|(k, v)| (k, v)));
+    c
+}
+
+/// Runs `xtask-stack <name> <args…>`, streaming its output, and fails on a non-zero exit.
+///
+/// # Errors
+/// The command cannot start or exits with a non-zero code.
+pub fn run(name: &str, args: &[&str]) -> Result<()> {
+    let mut all = vec![OsString::from(name)];
+    all.extend(args.iter().map(OsString::from));
+    eprintln!("$ cargo xtask {name} {}", args.join(" "));
+    let status = command(&all).status().context("cannot start `cargo`")?;
+    if !status.success() {
+        bail!("`cargo xtask {name}` failed with {status}");
+    }
+    Ok(())
+}
+
+/// Runs `xtask-stack <name> <args…>` for the command line of the driver. A failure ends the
+/// process with the exit code of the command, so the caller sees that code.
+///
+/// # Errors
+/// The command cannot start.
+pub fn forward(name: &str, args: &[OsString]) -> Result<()> {
+    let mut all = vec![OsString::from(name)];
+    all.extend(args.iter().cloned());
+    let status = command(&all).status().context("cannot start `cargo`")?;
+    if status.success() {
+        return Ok(());
+    }
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_runs_the_stack_package_with_the_arguments() {
+        let c = command(&[OsString::from("bench"), OsString::from("--help")]);
+        let args: Vec<_> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--quiet",
+                "--package",
+                "xtask-stack",
+                "--",
+                "bench",
+                "--help"
+            ]
+        );
+    }
+}

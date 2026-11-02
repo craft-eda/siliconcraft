@@ -978,7 +978,14 @@ fn rerun_release(root: &Path) -> Result<()> {
     eprintln!("bench timing: building and running the release build");
     let status = std::process::Command::new(cargo)
         .current_dir(root)
-        .args(["run", "--quiet", "--release", "--package", "xtask", "--"])
+        .args([
+            "run",
+            "--quiet",
+            "--release",
+            "--package",
+            "xtask-stack",
+            "--",
+        ])
         .args(&args)
         .status()
         .context("cannot run cargo")?;

@@ -106,7 +106,7 @@ flowchart TD
 
 ### Differential fuzzing
 
-`cargo xtask fuzz synth-diff` (`xtask/src/fuzz_synth.rs`) tests a synthesis flow against the sign-off check with random RTL, the way Verismith tests FPGA synthesis tools [@herklotz20], but with a far smaller generator. It is not part of CI.
+`cargo xtask fuzz synth-diff` (`xtask-stack/src/fuzz_synth.rs`) tests a synthesis flow against the sign-off check with random RTL, the way Verismith tests FPGA synthesis tools [@herklotz20], but with a far smaller generator. It is not part of CI.
 
 - **Generator.** A module `fz` of 3 to 5 bit signals from SplitMix64, seeded by the seed of the run plus the case number, so a seed fixes the module. It has 2 to 4 inputs, up to 4 registers, up to 4 wires and 1 to 3 outputs. Registers have a reset (value 0 or a constant) and often an enable. The first clock domain has asynchronous or synchronous resets, the second domain only synchronous ones. One case in three has two clocks, each with its own reset, and registers in both domains read each other. Wires are `assign` or a `case` on two bits of a signal. Expressions use `+ - * & | ^ ~^ ~ << >>`, `?:`, comparisons, reduction operators and `&&` `||`. A test requires every construct the generator can write to be `Supported` in `sc_frontend::CONSTRUCTS`.
 - **Flow and verdict.** The flow under test is `reference`, the Yosys script of `bench ref-synth`. The check is the sign-off check of this page, with a time limit of 60 s a case and 20 s an output (proposed, not measured). One clock is the synchronous mode, two clocks the multi-clock mode.

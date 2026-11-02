@@ -10,13 +10,9 @@
 use std::path::Path;
 
 use anyhow::Result;
-use clap::CommandFactory;
 
 use crate::affected::{self, Selection};
-use crate::{
-    Cli, cache, cmd, conflict, coverage, docs, examples, help_examples, layers, lints, trailers,
-    workspace_root,
-};
+use crate::{cache, cmd, conflict, examples, layers, lints, stack, trailers, workspace_root};
 
 /// The fixed seed of property tests in CI.
 const PROPTEST_SEED: &str = "20261025";
@@ -125,7 +121,7 @@ pub fn run(mode: &Mode) -> Result<()> {
     cargo_checks(&sel, &scope)?;
     cmd::run("cargo", &["deny", "--locked", "check"])?;
     layers::check(&root)?;
-    coverage::run()?;
+    stack::run("coverage", &[])?;
     lints::check(&root)?;
     repo_text_checks(&root)?;
     if sel.guide {
@@ -137,12 +133,12 @@ pub fn run(mode: &Mode) -> Result<()> {
         );
     }
     if sel.help {
-        help_examples::run(&root, false)?;
+        stack::run("help-examples", &[])?;
     } else {
         skip("help examples", "the sc-cli closure is not affected");
     }
     if sel.docs {
-        docs::run(&root, docs::Action::Build, &Cli::command())?;
+        stack::run("docs", &["build"])?;
     } else {
         skip("docs build", "no change in docs/ or the sc-cli closure");
     }

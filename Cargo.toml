@@ -1,10 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["xtask", "crates/*"]
+members = ["xtask", "xtask-stack", "crates/*"]
 # The native workstation (sc-ui, sc-render, sc-craft-adapter: egui, eframe, wgpu) builds only
 # with `-p` or `--workspace`. A new crate needs an entry here.
 default-members = [
   "xtask",
+  "xtask-stack",
   "crates/sc-aiger",
   "crates/sc-alloc-probe",
   "crates/sc-api",

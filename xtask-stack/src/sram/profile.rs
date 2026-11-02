@@ -1,6 +1,6 @@
 //! The fitted profile of the abstract SRAM views: the coefficients of the model, the rows of
 //! the Apache-2.0 efabless macros they were fitted to and the fit errors. The file is
-//! `xtask/data/sram/sky130-openram-v1.toml`, written by `cargo xtask sram fit`.
+//! `xtask-stack/data/sram/sky130-openram-v1.toml`, written by `cargo xtask sram fit`.
 
 use serde::{Deserialize, Serialize};
 

@@ -32,7 +32,7 @@ const FULL_FILES: [&str; 8] = [
     "rust-toolchain.toml",
     "rustfmt.toml",
 ];
-const FULL_PREFIXES: [&str; 4] = ["xtask/", ".github/", "nix/", ".cargo/"];
+const FULL_PREFIXES: [&str; 5] = ["xtask/", "xtask-stack/", ".github/", "nix/", ".cargo/"];
 
 /// Files at the root that only the always-run checks read.
 const TEXT_ONLY: [&str; 10] = [
@@ -155,8 +155,8 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
             guide |= f.starts_with(GUIDE_PREFIX);
             mapped = true;
         }
-        if XTASK_INPUT_PREFIXES.iter().any(|p| f.starts_with(p)) && has("xtask") {
-            seeds.insert("xtask".to_owned());
+        if XTASK_INPUT_PREFIXES.iter().any(|p| f.starts_with(p)) && has("xtask-stack") {
+            seeds.insert("xtask-stack".to_owned());
             mapped = true;
         }
         if TEXT_ONLY.contains(&f.as_str()) {
@@ -380,7 +380,7 @@ mod tests {
         }
     }
 
-    /// word <- app <- cli <- xtask; word <- fmt; ui <- render; ui alone at the top.
+    /// word <- app <- cli <- xtask-stack; word <- fmt; ui <- render; ui alone at the top.
     fn small() -> Workspace {
         Workspace {
             packages: vec![
@@ -390,7 +390,7 @@ mod tests {
                 pkg("sc-fmt", "crates/sc-fmt", &["sc-word"]),
                 pkg("sc-render", "crates/sc-render", &[]),
                 pkg("sc-ui", "crates/sc-ui", &["sc-render"]),
-                pkg("xtask", "xtask", &["sc-cli"]),
+                pkg("xtask-stack", "xtask-stack", &["sc-cli"]),
             ],
             external_inputs: vec![(
                 "docs/site/src/content/docs/formats/word-text.md".to_owned(),
@@ -416,14 +416,14 @@ mod tests {
         let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
         assert_eq!(
             names(&s),
-            ["sc-app", "sc-cli", "sc-fmt", "sc-word", "xtask"]
+            ["sc-app", "sc-cli", "sc-fmt", "sc-word", "xtask-stack"]
         );
         assert!(!s.is_full());
         // A leaf selects itself only; the middle of the chain selects the chain above it.
         assert_eq!(names(&sel(&ws, &["crates/sc-fmt/src/a.rs"])), ["sc-fmt"]);
         assert_eq!(
             names(&sel(&ws, &["crates/sc-app/Cargo.toml"])),
-            ["sc-app", "sc-cli", "xtask"]
+            ["sc-app", "sc-cli", "xtask-stack"]
         );
     }
 
@@ -434,7 +434,7 @@ mod tests {
         let ws = small();
         let seeds: BTreeSet<String> = ["sc-word".to_owned()].into();
         assert_ne!(closure(&ws, &seeds), seeds);
-        assert!(closure(&ws, &seeds).contains("xtask"));
+        assert!(closure(&ws, &seeds).contains("xtask-stack"));
         let s = sel(&ws, &["crates/sc-word/src/lib.rs"]);
         assert!(s.crates.contains("sc-cli") && s.crates.contains("sc-fmt"));
     }
@@ -506,7 +506,11 @@ mod tests {
         let ws = small();
         assert!(sel(&ws, &["mystery/file.bin"]).is_full());
         assert!(!sel(&ws, &["bench/designs.toml"]).is_full());
-        assert!(sel(&ws, &["bench/designs.toml"]).crates.contains("xtask"));
+        assert!(
+            sel(&ws, &["bench/designs.toml"])
+                .crates
+                .contains("xtask-stack")
+        );
     }
 
     #[test]
@@ -535,7 +539,7 @@ mod tests {
         let word = sel(&ws, &["crates/sc-word/src/lib.rs"]);
         assert!(word.crates.contains("sc-word"));
         assert!(word.crates.contains("sc-app"), "a dependent of sc-word");
-        assert!(word.crates.contains("xtask"));
+        assert!(word.crates.contains("xtask-stack"));
         for g in GUI_CRATES {
             assert!(!word.crates.contains(g), "{g} must not follow sc-word");
         }
@@ -576,5 +580,6 @@ mod tests {
             }
         }
         assert!(defaults.contains("xtask"));
+        assert!(defaults.contains("xtask-stack"));
     }
 }

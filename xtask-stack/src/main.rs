@@ -1,0 +1,211 @@
+//! The commands of `cargo xtask` that need the platform crates. The driver (package `xtask`)
+//! runs this binary on demand, so its own commands start without building the stack.
+
+mod bench;
+mod capabilities;
+mod cite;
+mod codelinks;
+#[cfg(test)]
+mod codes;
+mod corpus;
+mod coverage;
+mod def_roundtrip;
+mod docs;
+mod equiv;
+mod frontend;
+mod fuzz;
+mod fuzz_synth;
+mod help_examples;
+mod mdtext;
+mod oracle;
+mod place;
+mod pulp;
+mod ref_designs;
+mod ref_synth;
+mod reference;
+mod sat_budget;
+mod sec;
+mod slang_settings;
+mod spef_roundtrip;
+mod sram;
+mod stats;
+mod synth_area;
+mod timing;
+
+pub use xtask::{cmd, examples, labels, workspace_root};
+
+/// The counting allocator for the memory measurement of `bench timing`; off outside it.
+#[global_allocator]
+static ALLOC: sc_alloc_probe::Live = sc_alloc_probe::Live::new();
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{CommandFactory, Parser, Subcommand};
+
+/// The commands that run here. The driver lists each with the same name and description.
+#[derive(Parser)]
+#[command(
+    name = "xtask",
+    bin_name = "cargo xtask",
+    about = "SiliconCraft repository helpers"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Print the parser coverage per format. Fails if an inventory entry has no construct row
+    /// or a construct row has no inventory entry.
+    Coverage,
+    /// Commands of the equivalence check that need the pinned tools.
+    Equiv {
+        #[command(subcommand)]
+        action: equiv::Action,
+    },
+    /// Checks of the RTL frontend that need local files.
+    Frontend {
+        #[command(subcommand)]
+        action: frontend::Action,
+    },
+    /// Fuzz a reader with cargo-fuzz (optional; not part of CI).
+    Fuzz {
+        /// The fuzz target.
+        #[arg(value_enum)]
+        target: fuzz::Target,
+        /// How long to run.
+        #[arg(long, default_value_t = 60)]
+        seconds: u32,
+        /// `synth-diff` only: the seed of the first generated module.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// `synth-diff` only: the flow under test.
+        #[arg(long, value_enum)]
+        flow: Option<fuzz_synth::Flow>,
+    },
+    /// Generate, build or serve the documentation site in `docs/site`.
+    Docs {
+        #[command(subcommand)]
+        action: Option<docs::Action>,
+    },
+    /// Run the examples of the command help and compare their output with the recorded output
+    /// (`crates/sc-app/help/examples.json`). Needs `SC_SKY130_HD` (run inside `nix develop`).
+    HelpExamples {
+        /// Record the output instead of failing on a difference.
+        #[arg(long)]
+        bless: bool,
+    },
+    /// Compare a reader with the reference parser of its format.
+    Oracle {
+        #[command(subcommand)]
+        format: oracle::Format,
+    },
+    /// Print masters, pin-list sharing and the exact scale of the ISPD 2005 benchmarks.
+    /// Needs `SC_ISPD2005` (run inside `nix develop .#bench`).
+    Ispd2005Stats,
+    /// Run a benchmark suite: check the inputs and the pinned reference table, optionally load them.
+    Bench {
+        #[command(subcommand)]
+        suite: bench::Suite,
+    },
+    /// Measure the in-process SAT conflict budget on the generated query set.
+    SatBudget {
+        /// The folder for the raw results. Default: `.scratch/experiments/sat-budget` in the
+        /// workspace root.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Abstract black-box SRAM views: fit the model, generate LEF and Liberty, run the demo.
+    Sram {
+        #[command(subcommand)]
+        action: sram::Action,
+    },
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Command::Coverage => coverage::run(),
+        Command::Equiv { action } => equiv::run(&workspace_root(), &action),
+        Command::Frontend { action } => frontend::run(&workspace_root(), &action),
+        Command::Fuzz {
+            target,
+            seconds,
+            seed,
+            flow,
+        } => fuzz::run(target, seconds, seed, flow),
+        Command::Docs { action } => docs::run(
+            &workspace_root(),
+            action.unwrap_or_default(),
+            &full_command(),
+        ),
+        Command::HelpExamples { bless } => help_examples::run(&workspace_root(), bless),
+        Command::Oracle { format } => oracle::run(&workspace_root(), &format),
+        Command::Ispd2005Stats => stats::run(),
+        Command::Bench { suite } => bench::run(&workspace_root(), &suite),
+        Command::SatBudget { out } => sat_budget::run(
+            &out.unwrap_or_else(|| workspace_root().join(".scratch/experiments/sat-budget")),
+        ),
+        Command::Sram { action } => sram::run(&workspace_root(), &action),
+    }
+}
+
+/// The whole `cargo xtask` command line for the generated command page: the commands of the
+/// driver, with the ones that run here taken from this binary (they have the real arguments).
+fn full_command() -> clap::Command {
+    let here = Cli::command();
+    let mut full = xtask::Cli::command();
+    let names: Vec<String> = xtask::forwarded();
+    for name in names {
+        let Some(real) = here.find_subcommand(&name) else {
+            continue;
+        };
+        full = full.mut_subcommand(&name, |_| real.clone());
+    }
+    full
+}
+
+/// The folder of this package, below the run-time workspace root (tests).
+#[cfg(test)]
+fn xtask_dir() -> &'static std::path::Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| workspace_root().join("xtask-stack"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_driver_lists_exactly_these_commands_with_their_description() {
+        let here = Cli::command();
+        let driver = xtask::Cli::command();
+        let forwarded = xtask::forwarded();
+        let mut mine: Vec<&str> = here
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .collect();
+        mine.sort_unstable();
+        let mut theirs: Vec<&str> = forwarded.iter().map(String::as_str).collect();
+        theirs.sort_unstable();
+        assert_eq!(mine, theirs);
+        for sub in here.get_subcommands() {
+            let stub = driver.find_subcommand(sub.get_name()).unwrap();
+            assert_eq!(
+                sub.get_about().map(ToString::to_string),
+                stub.get_about().map(ToString::to_string),
+                "description of `{}`",
+                sub.get_name()
+            );
+        }
+    }
+
+    #[test]
+    fn the_full_command_has_the_real_arguments_of_every_command() {
+        let full = full_command();
+        let bench = full.find_subcommand("bench").unwrap();
+        assert!(bench.get_subcommands().count() > 0);
+        assert!(full.find_subcommand("ci").is_some());
+    }
+}
