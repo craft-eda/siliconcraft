@@ -48,7 +48,7 @@ use sc_equiv_aig::{
 };
 use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::ir::{Level, Model};
-use sc_equiv_model::miter::{Miter, MiterSpec, StartPair, build};
+use sc_equiv_model::miter::{Miter, MiterSpec, OutputBitRef, StartPair, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
@@ -474,9 +474,6 @@ struct State {
     refusals: u64,
     bits: Vec<OutputBit>,
     accepted: bool,
-    /// An accepted certificate covers some bads: the `Proved` bits of `bits` are certified
-    /// even without `accepted`.
-    certified_some: bool,
     input_hashes: Vec<(String, String)>,
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
@@ -575,7 +572,8 @@ fn run(
         std::mem::take(&mut st.bits),
         st.internal_errors,
         st.refusals,
-        !st.accepted && !st.certified_some,
+        // `bits` marks as proved only the bits whose bads an accepted certificate covers.
+        false,
         std::mem::take(&mut st.input_hashes),
         std::mem::take(&mut st.model_hashes),
         std::mem::take(&mut st.tools),
@@ -1099,6 +1097,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
                 *b = true;
             }
         }
+        owned_together(&m.outputs, &mut proved_bits);
         let lemmas = proof.proves;
         let mut refuted = vec![false; n];
         if !proved && job.engine != Engine::Induct {
@@ -1120,7 +1119,6 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         cover = covered(cx, st, &m);
     }
     st.accepted = proved;
-    st.certified_some = proved_bits.iter().any(|b| *b);
     if proved {
         proved_bits = vec![true; n];
     }
@@ -1427,6 +1425,11 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         return none;
     }
     let full = proves.len() == bads;
+    // The shared outputs of library cells are sound only while every cell input bad holds, so
+    // a partial proof counts only when it holds all of them.
+    if !full && !cell_inputs_held(&m.outputs, &proves) {
+        return none;
+    }
 
     (cx.begin)("cert");
     let t = cx.clock.ms();
@@ -1446,6 +1449,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         )
     } else {
         let sub = restrict_bads(&m.model, &proves);
+        debug_assert_eq!(sub.bads().len(), proves.len());
         if !put_model(st, "model-partial.aig", &cx.layout.model_partial(), &sub) {
             return none;
         }
@@ -1483,6 +1487,31 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         full: ok && full,
         certified: if ok { proves.clone() } else { Vec::new() },
         proves,
+    }
+}
+
+/// Whether every cell input bad (`inst:<instance>.<pin>`) of `outputs` is in `proves`
+/// (increasing). The shared outputs of the library cells are sound only while the cells read
+/// the same values on both sides, which those bads say.
+fn cell_inputs_held(outputs: &[OutputBitRef], proves: &[u32]) -> bool {
+    outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.port.starts_with("inst:"))
+        .all(|(k, _)| u32::try_from(k).is_ok_and(|k| proves.binary_search(&k).is_ok()))
+}
+
+/// A bit of a three-state port owns two bads, `port[i].en` and then `port[i]`
+/// (`miter::build`): it counts as proved only when both are, so each such pair of `proved`
+/// keeps the and of the two.
+fn owned_together(outputs: &[OutputBitRef], proved: &mut [bool]) {
+    for k in 0..outputs.len().saturating_sub(1) {
+        let (en, v) = (&outputs[k], &outputs[k + 1]);
+        if en.port == v.port && en.bit.strip_suffix(".en") == Some(v.bit.as_str()) {
+            let both = proved[k] && proved[k + 1];
+            proved[k] = both;
+            proved[k + 1] = both;
+        }
     }
 }
 
@@ -2020,4 +2049,41 @@ fn bits(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OutputBitRef, cell_inputs_held, owned_together};
+
+    fn out(port: &str, bit: &str) -> OutputBitRef {
+        OutputBitRef {
+            port: port.to_owned(),
+            bit: bit.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_three_state_bit_is_proved_only_with_its_enable() {
+        let outs = [
+            out("q", "q[0].en"),
+            out("q", "q[0]"),
+            out("q", "q[1].en"),
+            out("q", "q[1]"),
+            out("y", "y"),
+        ];
+        let mut p = vec![true, false, true, true, true];
+        owned_together(&outs, &mut p);
+        assert_eq!(p, vec![false, false, true, true, true]);
+        let mut p = vec![false, true, false, false, false];
+        owned_together(&outs, &mut p);
+        assert_eq!(p, vec![false; 5]);
+    }
+
+    #[test]
+    fn a_partial_proof_needs_every_cell_input_bad() {
+        let outs = [out("y", "y"), out("inst:u.A", "inst:u.A[0]"), out("z", "z")];
+        assert!(!cell_inputs_held(&outs, &[0, 2]));
+        assert!(cell_inputs_held(&outs, &[0, 1]));
+        assert!(cell_inputs_held(&[out("y", "y")], &[]));
+    }
 }

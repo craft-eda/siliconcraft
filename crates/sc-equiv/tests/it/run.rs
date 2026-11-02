@@ -629,7 +629,8 @@ fn a_wrong_prune_is_caught_by_the_trace_check() {
         r.diagnostics
     );
     assert!(has(&r, &EQV0007), "{:?}", codes(&r));
-    assert!(rn.calls().len() <= 1);
+    assert_eq!(rn.calls().len(), 1);
+    assert!(has(&r, &EQV0006), "{:?}", codes(&r));
     assert!(
         r.verdict
             .bits()

@@ -1,0 +1,291 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "net_bbox",
+"kind": "Instance",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "net_bbox",
+"kind": "InstanceBody",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 30,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 30,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "b",
+"kind": "Port",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 45,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 b"
+},
+{
+"name": "b",
+"kind": "Net",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 45,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 61,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "12 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 61,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "z",
+"kind": "Port",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 77,
+"addr": 13,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "14 z"
+},
+{
+"name": "z",
+"kind": "Variable",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 77,
+"addr": 14,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "u",
+"kind": "UninstantiatedDef",
+"source_file": "net_bbox.sv",
+"source_line": 4,
+"source_column": 8,
+"addr": 15,
+"definitionName": "BBOX",
+"parameters": [
+],
+"ports": [
+{
+"name": "A",
+"expr": {
+"source_file_start": "net_bbox.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+}
+},
+{
+"name": "Y",
+"expr": {
+"source_file_start": "net_bbox.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 21,
+"source_column_end": 22,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 y"
+}
+}
+]
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "net_bbox.sv",
+"source_line": 5,
+"source_column": 10,
+"addr": 16,
+"assignment": {
+"source_file_start": "net_bbox.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "net_bbox.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "14 z"
+},
+"right": {
+"source_file_start": "net_bbox.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 16,
+"kind": "UnaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "net_bbox.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 b"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "17 net_bbox"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "net_bbox",
+"kind": "Definition",
+"source_file": "net_bbox.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 17,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}
