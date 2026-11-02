@@ -1810,6 +1810,11 @@ mod tests {
                 irs: (&a.0, &b.0),
                 enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
                 calls: 0,
+                hash: Strash::new(),
+                pos: (
+                    places(&ix_a, &check_cut(&a.0, &ix_a, &cut(0), &pats).unwrap()),
+                    places(&ix_b, &check_cut(&b.0, &ix_b, &cut(1), &pats).unwrap()),
+                ),
             };
             for p in &pairs.inputs {
                 let (la, lb) = (p.a.1, p.b.1);
@@ -1897,6 +1902,11 @@ mod tests {
             irs: (&ia, &ib),
             enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
             calls: 0,
+            hash: Strash::new(),
+            pos: (
+                places(&ix_a, &check_cut(&ia, &ix_a, &cut(0), &pats).unwrap()),
+                places(&ix_b, &check_cut(&ib, &ix_b, &cut(1), &pats).unwrap()),
+            ),
         };
         for p in &pairs.inputs {
             miter.enc.replace(p.b.1.node(), p.a.1);
