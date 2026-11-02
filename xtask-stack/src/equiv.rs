@@ -18,6 +18,7 @@ mod control;
 mod gold_size;
 mod kinds;
 mod measure;
+mod pair_drops;
 pub(crate) mod record;
 mod survey;
 
@@ -117,6 +118,10 @@ pub enum Action {
         /// registers each reaches and a simulation from reset (`rst_ni` low for one step).
         #[arg(long)]
         x_sources: bool,
+        /// Instead of the profile, replay why the first N register pairs leave the paired
+        /// stage of the induction (`pair_drops.rs`).
+        #[arg(long)]
+        pair_drops: Option<usize>,
         /// The rows of each table.
         #[arg(long, default_value_t = 20)]
         rows: usize,
@@ -162,6 +167,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             clock,
             gold_two,
             x_sources,
+            pair_drops,
             rows,
             focus,
         } => gold_size::run(&gold_size::Opts {
@@ -172,6 +178,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             clock,
             gold_two: *gold_two,
             x_sources: *x_sources,
+            pair_drops: *pair_drops,
             rows: *rows,
             focus,
         }),

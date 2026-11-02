@@ -37,6 +37,7 @@ pub struct Opts<'a> {
     pub clock: &'a str,
     pub gold_two: bool,
     pub x_sources: bool,
+    pub pair_drops: Option<usize>,
     pub rows: usize,
     /// The module name prefix of the instances whose table is printed at the end.
     pub focus: &'a str,
@@ -87,6 +88,9 @@ pub fn run(o: &Opts<'_>) -> Result<()> {
         port: o.clock.to_owned(),
         edge: Edge::Pos,
     };
+    if let Some(n) = o.pair_drops {
+        return super::pair_drops::run(&gold, &imp, &clock, rules, n);
+    }
     if o.x_sources {
         let r = sc_equiv_rtl::model::profile::x_sources(
             &gold,
