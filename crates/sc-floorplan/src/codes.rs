@@ -89,6 +89,8 @@ pub const SUPPLY_NET_MISSING: Code = Code::error("FLP0040");
 pub const REMOVE_PARAMS: Code = Code::error("FLP0041");
 /// Crossings where no cut of the via rule fits the overlap get no via (note).
 pub const VIA_SKIPPED: Code = Code::note("FLP0042");
+/// Declaring the supply nets again dropped strategies that name a net no longer declared.
+pub const STRATEGY_DROPPED: Code = Code::warning("FLP0043");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -301,5 +303,10 @@ pub const CODES: &[CodeInfo] = &[
         code: VIA_SKIPPED,
         summary: "crossings where no via fits get none",
         explanation: "A crossing of two shapes of one net on different layers overlaps too little for one cut of the via rule with its enclosures (for example a strap that ends inside a rail), or the cut array cannot be centred on the DBU grid, so no via was made. `floorplan.pdn_check` counts such a crossing as missing. The message gives the number and the first one. Severity: note.",
+    },
+    CodeInfo {
+        code: STRATEGY_DROPPED,
+        summary: "strategies of nets no longer declared are dropped",
+        explanation: "`floorplan.supply_nets` replaces the list of supply nets. A strategy of the power grid plan that names a net the new list does not declare cannot be built, so it is removed from the plan; its pattern stays. The message names each dropped strategy with its missing nets. Declare the strategies again with `floorplan.pdn_plan`. Severity: warning.",
     },
 ];

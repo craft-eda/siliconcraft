@@ -8,7 +8,9 @@
 //! The nets themselves are nets of the top module, so special wiring can name them.
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId};
+use std::collections::BTreeMap;
+
+use sc_core::id::{InstId, LibCellId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::library::PinUse;
 use sc_db::{Design, LibSet, MasterRef, Snapshot};
@@ -32,6 +34,8 @@ pub struct SupplyPlan {
     pub unconnected: u64,
     /// The warning `FLP0020` when some PG pin is unconnected.
     pub warning: Option<Diagnostic>,
+    /// The warning `FLP0043` when strategies of the plan name nets no longer declared.
+    pub dropped: Option<Diagnostic>,
 }
 
 /// The live scalar net of the top module named `name`.
@@ -62,19 +66,40 @@ pub(crate) fn top_cells(
         .collect()
 }
 
-/// The PG pins of the instances: `(instance, pin name, use)`, in instance and pin order.
-pub(crate) fn pg_pins<'a>(
-    d: &'a Design,
-    libs: &'a LibSet,
-    top: sc_core::id::ModuleId,
-) -> impl Iterator<Item = (InstId, &'a str, PinUse)> + 'a {
-    top_cells(d, top).into_iter().flat_map(move |(inst, c)| {
-        libs.master(c)
-            .pins
-            .iter()
-            .filter(|p| matches!(p.use_, PinUse::Power | PinUse::Ground))
-            .map(move |p| (inst, p.name.as_str(), p.use_))
-    })
+/// The supply of each pin of a master, by pin index: the index in `data.supplies` of the
+/// first supply whose patterns match a PG pin, `None` for a signal pin or a PG pin no pattern
+/// matches. Each master is matched once, so the cost follows the masters, not the instances.
+pub(crate) struct PinSupplies<'a> {
+    data: &'a PdnData,
+    memo: BTreeMap<LibCellId, Vec<Option<usize>>>,
+}
+
+impl<'a> PinSupplies<'a> {
+    pub(crate) fn new(data: &'a PdnData) -> Self {
+        Self {
+            data,
+            memo: BTreeMap::new(),
+        }
+    }
+
+    /// The supplies of the pins of master `c`, by pin index.
+    pub(crate) fn of(&mut self, libs: &LibSet, c: LibCellId) -> &[Option<usize>] {
+        let data = self.data;
+        self.memo.entry(c).or_insert_with(|| {
+            libs.master(c)
+                .pins
+                .iter()
+                .map(|p| {
+                    if !matches!(p.use_, PinUse::Power | PinUse::Ground) {
+                        return None;
+                    }
+                    data.supplies
+                        .iter()
+                        .position(|s| s.pins.iter().any(|pat| super::glob(pat, &p.name)))
+                })
+                .collect()
+        })
+    }
 }
 
 fn decl_error(msg: String) -> Diagnostic {
@@ -127,42 +152,69 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
         ..old
     };
     // A strategy that names a net that is no longer declared is dropped with its pattern
-    // kept: the plan is declared again by `pdn_plan`.
-    data.strategies
-        .retain(|s| s.nets.iter().all(|n| nets.iter().any(|x| &x.net == n)));
+    // kept, with the warning `FLP0043`: the plan is declared again by `pdn_plan`.
+    let mut gone: Vec<String> = Vec::new();
+    data.strategies.retain(|s| {
+        let missing: Vec<&str> = s
+            .nets
+            .iter()
+            .filter(|n| !nets.iter().any(|x| &x.net == *n))
+            .map(String::as_str)
+            .collect();
+        if missing.is_empty() {
+            return true;
+        }
+        gone.push(format!("`{}` (`{}`)", s.name, missing.join("`, `")));
+        false
+    });
+    let dropped = (!gone.is_empty()).then(|| {
+        Diagnostic::new(
+            codes::STRATEGY_DROPPED,
+            format!(
+                "{} strategies name supply nets that are no longer declared and are dropped: {}; declare them again with `floorplan.pdn_plan`",
+                gone.len(),
+                gone.join(", ")
+            ),
+        )
+    });
     data.built = vec![None; data.strategies.len()];
 
     let mut connected = 0u64;
     let mut unconnected = 0u64;
     let mut listed: Vec<String> = Vec::new();
-    for (inst, pin, use_) in pg_pins(d, libs, top) {
-        let Some(s) = data.supply_of_pin(pin) else {
-            unconnected += 1;
-            if listed.len() < LISTED {
-                listed.push(format!("{}/{pin}", d.name(*d.insts.name.get(inst.raw()))));
+    let mut rule = PinSupplies::new(&data);
+    for (inst, c) in top_cells(d, top) {
+        let m = libs.master(c);
+        for (p, sup) in m.pins.iter().zip(rule.of(libs, c)) {
+            if !matches!(p.use_, PinUse::Power | PinUse::Ground) {
+                continue;
             }
-            continue;
-        };
-        let want = match use_ {
-            PinUse::Power => SupplyUse::Power,
-            _ => SupplyUse::Ground,
-        };
-        if s.use_ != want {
-            let master = match *d.insts.master.get(inst.raw()) {
-                MasterRef::LibCell(c) => libs.master(c).name.clone(),
-                MasterRef::Module(_) => String::new(),
+            let pin = &p.name;
+            let Some(s) = sup.map(|k| &data.supplies[k]) else {
+                unconnected += 1;
+                if listed.len() < LISTED {
+                    listed.push(format!("{}/{pin}", d.name(*d.insts.name.get(inst.raw()))));
+                }
+                continue;
             };
-            return Err(Diagnostic::new(
-                codes::PG_USE,
-                format!(
-                    "supply net `{}` ({}) matches pin `{pin}` of master `{master}`, which is a {} pin",
-                    s.net,
-                    use_name(s.use_),
-                    use_name(want)
-                ),
-            ));
+            let want = match p.use_ {
+                PinUse::Power => SupplyUse::Power,
+                _ => SupplyUse::Ground,
+            };
+            if s.use_ != want {
+                return Err(Diagnostic::new(
+                    codes::PG_USE,
+                    format!(
+                        "supply net `{}` ({}) matches pin `{pin}` of master `{}`, which is a {} pin",
+                        s.net,
+                        use_name(s.use_),
+                        m.name,
+                        use_name(want)
+                    ),
+                ));
+            }
+            connected += 1;
         }
-        connected += 1;
     }
     let warning = (unconnected > 0).then(|| {
         Diagnostic::new(
@@ -184,6 +236,7 @@ pub fn supply_nets(snap: &Snapshot, nets: &[Supply]) -> Result<SupplyPlan, Diagn
         connected,
         unconnected,
         warning,
+        dropped,
     })
 }
 

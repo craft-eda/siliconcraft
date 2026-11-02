@@ -19,7 +19,7 @@ use sc_db::{PlaceStatus, RouteKind, Snapshot};
 use super::build::via_layers;
 use super::geom::{Index, blocked, layer_blockers, overlap, place_rect, seg_rect, touch};
 use super::plan::next_routing;
-use super::supply::{LISTED, top_cells, top_net};
+use super::supply::{LISTED, PinSupplies, top_cells, top_net};
 use crate::codes;
 
 /// The result of [`check`].
@@ -237,6 +237,7 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
     let mut rep = CheckReport::default();
 
     // 1. PG pins.
+    let mut rule = PinSupplies::new(data);
     for (inst, c) in top_cells(d, top) {
         let st = *d.insts.status.get(inst.raw());
         if st == PlaceStatus::Unplaced {
@@ -256,11 +257,10 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
             y: *d.insts.y.get(inst.raw()),
         };
         let o = *d.insts.orient.get(inst.raw());
-        for p in m
-            .pins
-            .iter()
-            .filter(|p| matches!(p.use_, PinUse::Power | PinUse::Ground))
-        {
+        for (p, &sup) in m.pins.iter().zip(rule.of(libs, c)) {
+            if !matches!(p.use_, PinUse::Power | PinUse::Ground) {
+                continue;
+            }
             let shapes_on_routing: Vec<_> = p
                 .shapes
                 .iter()
@@ -272,9 +272,10 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
                 continue;
             }
             rep.pins += 1;
-            let net = data
-                .supply_of_pin(&p.name)
-                .and_then(|s| nets.iter().find(|(n, _)| *n == s.net).map(|(_, x)| *x));
+            let net = sup.and_then(|k| {
+                let s = &data.supplies[k];
+                nets.iter().find(|(n, _)| *n == s.net).map(|(_, x)| *x)
+            });
             let reached = net.is_some_and(|net| {
                 shapes_on_routing.iter().any(|s| {
                     let Some(r) = place_rect(s.rect, m.size, o, at) else {

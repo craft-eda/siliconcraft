@@ -146,11 +146,11 @@ impl Command<Ctx> for SupplyNetsCmd {
         .with_description(
             "Declares the power and ground nets of the design and connects the power and ground pins of the cells to them by pin name pattern.\n\n\
             A PG pin is a pin of use power or ground in the library. It belongs to the first net, in list order, with a pattern that matches its name. The connection is a rule kept with the power grid plan; the netlist itself is not changed, so placement and timing see only the signal nets. Each net is made in the top module unless it has one of the name.\n\n\
-            A PG pin that no pattern matches is a warning (`FLP0020`) with the count and the first ones. A pattern of a power net that matches a ground pin, or the reverse, is an error (`FLP0021`). Declaring the nets again replaces the list; it is refused while strategies are built (`FLP0024`).",
+            A PG pin that no pattern matches is a warning (`FLP0020`) with the count and the first ones. A pattern of a power net that matches a ground pin, or the reverse, is an error (`FLP0021`). Declaring the nets again replaces the list; it is refused while strategies are built (`FLP0024`), and strategies of the plan that name a net the new list does not declare are dropped with a warning (`FLP0043`).",
         )
         .with_examples(const { &[Example::flow("Declare the sky130 supply nets", LOAD)] })
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn"])
-        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0019", "FLP0020", "FLP0021", "FLP0024"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0019", "FLP0020", "FLP0021", "FLP0024", "FLP0043"])
         .with_undoable(true)
         .with_plain_strings(&["nets[].name", "nets[].pins"])
         .with_facts(&[Fact::Library, Fact::Netlist], &[], &[])
@@ -187,7 +187,7 @@ impl Command<Ctx> for SupplyNetsCmd {
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("floorplan.supply_nets");
-        if let Some(w) = plan.warning {
+        for w in [plan.warning, plan.dropped].into_iter().flatten() {
             ctx.env.emit(w);
         }
         Ok(SupplyNetsOut {

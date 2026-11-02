@@ -16,30 +16,46 @@ pub mod supply;
 pub use data::{PDN, PdnData};
 
 /// Whether `name` matches the pattern `pat`: `*` matches any run of characters, `?` one
-/// character, every other character itself. Linear in the product of the lengths.
+/// character, every other character itself. At most the product of the lengths in steps, and
+/// no allocation: it runs once per PG pin name.
+///
+/// The scan keeps the last `*` only: on a mismatch the `*` takes one more character of the
+/// name. Taking more at an earlier `*` never helps once a later `*` matched, because the later
+/// `*` can take the same characters.
 #[must_use]
 pub fn glob(pat: &str, name: &str) -> bool {
-    let p: Vec<char> = pat.chars().collect();
-    let n: Vec<char> = name.chars().collect();
-    // `ok[j]`: the pattern read so far matches the first `j` characters of the name.
-    let mut ok = vec![false; n.len() + 1];
-    ok[0] = true;
-    for &c in &p {
-        let mut next = vec![false; n.len() + 1];
-        if c == '*' {
-            let mut any = false;
-            for j in 0..=n.len() {
-                any |= ok[j];
-                next[j] = any;
+    let (mut p, mut n) = (pat, name);
+    // The pattern after the last `*` and the name from where that `*` stops.
+    let mut star: Option<(&str, &str)> = None;
+    loop {
+        let mut pc = p.chars();
+        match pc.next() {
+            Some('*') => {
+                p = pc.as_str();
+                star = Some((p, n));
+                continue;
             }
-        } else {
-            for j in 1..=n.len() {
-                next[j] = ok[j - 1] && (c == '?' || c == n[j - 1]);
+            Some(c) => {
+                let mut nc = n.chars();
+                if nc.next().is_some_and(|x| c == '?' || c == x) {
+                    p = pc.as_str();
+                    n = nc.as_str();
+                    continue;
+                }
             }
+            None if n.is_empty() => return true,
+            None => {}
         }
-        ok = next;
+        // A mismatch: the last `*` takes one more character, or there is no match.
+        let Some((sp, sn)) = star else { return false };
+        let mut nc = sn.chars();
+        if nc.next().is_none() {
+            return false;
+        }
+        star = Some((sp, nc.as_str()));
+        p = sp;
+        n = nc.as_str();
     }
-    ok[n.len()]
 }
 
 /// The design, its library set and its top module, or the error of the missing one.
@@ -80,5 +96,14 @@ mod glob_tests {
         assert!(glob("*", ""));
         assert!(glob("*G*D", "VGND"));
         assert!(!glob("", "x"));
+        assert!(glob("", ""));
+        assert!(glob("*a*b", "aab"));
+        assert!(glob("*ab", "aab"));
+        assert!(!glob("*a*b", "aaba"));
+        assert!(glob("a*b*c", "abxbbc"));
+        assert!(!glob("a*", ""));
+        assert!(glob("**", "x"));
+        assert!(glob("V?", "Vé"));
+        assert!(!glob("V??", "Vé"));
     }
 }

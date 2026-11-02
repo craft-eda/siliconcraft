@@ -984,6 +984,36 @@ fn build_needs_rows_and_a_plan() {
 }
 
 #[test]
+fn declaring_supplies_again_drops_strategies_of_gone_nets_with_a_warning() {
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    let mut vdd_only = strategy("vdd_straps", "v");
+    vdd_only.nets = Some(vec!["VDD".into()]);
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), straps_pattern("v", "m2", Axis::Vertical)],
+        &[strategy("rails", "rails"), vdd_only, strategy("straps", "v")],
+    );
+    // The same nets again: nothing is dropped.
+    let same = supply_nets(&db.snapshot(), &supplies()).unwrap();
+    assert!(same.dropped.is_none());
+    assert_eq!(same.data.strategies.len(), 3);
+    // Without VSS, `rails` and `straps` (both on VDD and VSS) go; `vdd_straps` stays.
+    let vdd = vec![supplies()[0].clone()];
+    let plan = supply_nets(&db.snapshot(), &vdd).unwrap();
+    let names: Vec<_> = plan.data.strategies.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["vdd_straps"]);
+    assert_eq!(plan.data.built.len(), 1);
+    let w = plan.dropped.unwrap();
+    assert_eq!(code(&w), "FLP0043");
+    assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+    assert_eq!(
+        w.message,
+        "2 strategies name supply nets that are no longer declared and are dropped: `rails` (`VSS`), `straps` (`VSS`); declare them again with `floorplan.pdn_plan`"
+    );
+}
+
+#[test]
 fn a_built_grid_refuses_a_new_plan_or_supply() {
     let db = built(1);
     let snap = db.snapshot();
