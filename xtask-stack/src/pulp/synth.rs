@@ -1570,7 +1570,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (r.status.as_str(), r.outputs, r.proved, r.different, r.undecided),
+            (
+                r.status.as_str(),
+                r.outputs,
+                r.proved,
+                r.different,
+                r.undecided
+            ),
             ("different", 5, 3, 1, 1)
         );
         assert!(equiv_row(r#"{"status":"x"}"#).is_err());

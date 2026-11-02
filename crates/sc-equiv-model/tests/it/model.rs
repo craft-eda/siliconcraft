@@ -505,7 +505,10 @@ fn verify_loop_is_eqv0303() {
     let d = err(&model(vec![b.0]));
     let d = single(&d);
     assert_eq!(d.code(), &EQV0303);
-    assert_eq!(d.message, "module `top`: combinational loop through bits sig 0[0]");
+    assert_eq!(
+        d.message,
+        "module `top`: combinational loop through bits sig 0[0]"
+    );
 }
 
 #[test]

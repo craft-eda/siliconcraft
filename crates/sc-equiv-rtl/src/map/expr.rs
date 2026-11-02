@@ -1021,7 +1021,13 @@ pub(crate) fn power(a: &Bits4, a_signed: bool, b: &Bits4, b_signed: bool) -> Bit
     }
     let bits = |v: &Bits4| -> Vec<bool> { v.bits().iter().map(|x| *x == Bit4::One).collect() };
     let (av, bv) = (bits(a), bits(b));
-    let to = |v: Vec<bool>| Bits4::new(v.into_iter().map(|x| if x { Bit4::One } else { Bit4::Zero }).collect());
+    let to = |v: Vec<bool>| {
+        Bits4::new(
+            v.into_iter()
+                .map(|x| if x { Bit4::One } else { Bit4::Zero })
+                .collect(),
+        )
+    };
     let negative_b = b_signed && bv.last() == Some(&true);
     if negative_b {
         let zero = av.iter().all(|x| !x);

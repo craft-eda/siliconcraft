@@ -878,8 +878,8 @@ fn declare_scope<'a>(
                 }
             }
             "Parameter" | "TypeParameter" | "TypeAlias" | "EnumType" | "EnumValue"
-            | "TransparentMember"
-            | "Genvar" | "Iterator" | "WildcardImport" | "ExplicitImport" => {}
+            | "TransparentMember" | "Genvar" | "Iterator" | "WildcardImport" | "ExplicitImport" => {
+            }
             "InterfacePort" | "MultiPort" | "Modport" | "ModportPort" => {
                 iface::map_member(bm, m)?;
             }
