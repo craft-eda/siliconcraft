@@ -238,39 +238,93 @@ fn physical_large_dbu_roundtrip_pan_and_zoom_preserve_pointer() {
 }
 
 #[test]
+fn paint_records_preserves_borrowed_forward_reverse_and_same_layer_order() {
+    let first = record(Some(9), [0, 0, 10, 10]);
+    let second = record(Some(1), [0, 0, 10, 10]);
+    let mut pin = record(Some(8), [0, 0, 10, 10]);
+    pin.layer = LayerKind::Pins;
+    for records in [
+        vec![],
+        vec![first.clone()],
+        vec![first.clone(), second.clone(), pin.clone()],
+        vec![pin, first, second],
+    ] {
+        let scene = Scene::from_tile(key(), reply(tile(records))).unwrap();
+        let expected = if scene.records().len() > 1 {
+            vec![9, 1, 8]
+        } else {
+            scene
+                .records()
+                .iter()
+                .map(|record| record.object.unwrap().raw)
+                .collect()
+        };
+        let forward: Vec<_> = scene.paint_records().collect();
+        assert_eq!(
+            forward
+                .iter()
+                .map(|record| record.object.unwrap().raw)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            scene
+                .paint_records()
+                .rev()
+                .map(|record| record.object.unwrap().raw)
+                .collect::<Vec<_>>(),
+            expected.into_iter().rev().collect::<Vec<_>>()
+        );
+        for record in forward {
+            assert!(
+                scene
+                    .records()
+                    .iter()
+                    .any(|source| std::ptr::eq(source, record))
+            );
+        }
+    }
+}
+
+#[test]
 fn canonical_paint_order_hidden_layers_and_marquee_agree() {
     let mut pin = record(Some(8), [-5, -5, 10, 10]);
     pin.layer = LayerKind::Pins;
-    let scene = Scene::from_tile(
-        key(),
-        reply(tile(vec![
-            pin,
+    for records in [
+        vec![
+            pin.clone(),
             record(Some(9), [-5, -5, 10, 10]),
             record(Some(1), [-5, -5, 10, 10]),
-        ])),
-    )
-    .unwrap();
-    let mut visible = SceneVisibility::default();
-    assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible).unwrap().object.raw, 8);
-    visible.set(LayerKind::Pins, false);
-    assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible).unwrap().object.raw, 1);
-    let area = Rect {
-        x: -1.0,
-        y: -1.0,
-        width: 2.0,
-        height: 2.0,
-    };
-    assert_eq!(
-        scene
-            .pick_many(area, &visible)
-            .iter()
-            .map(|id| id.object.raw)
-            .collect::<Vec<_>>(),
-        vec![9, 1]
-    );
-    visible.set(LayerKind::Instances, false);
-    assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible), None);
-    assert_eq!(scene.pick_many(area, &visible), []);
+        ],
+        vec![
+            record(Some(9), [-5, -5, 10, 10]),
+            record(Some(1), [-5, -5, 10, 10]),
+            pin,
+        ],
+    ] {
+        let scene = Scene::from_tile(key(), reply(tile(records))).unwrap();
+        let mut visible = SceneVisibility::default();
+        assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible).unwrap().object.raw, 8);
+        visible.set(LayerKind::Pins, false);
+        assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible).unwrap().object.raw, 1);
+        let area = Rect {
+            x: -1.0,
+            y: -1.0,
+            width: 2.0,
+            height: 2.0,
+        };
+        assert_eq!(
+            scene
+                .pick_many(area, &visible)
+                .iter()
+                .map(|id| id.object.raw)
+                .collect::<Vec<_>>(),
+            vec![9, 1]
+        );
+        visible.set(LayerKind::Instances, false);
+        assert_eq!(scene.pick([0.0, 0.0], 0.0, &visible), None);
+        assert_eq!(scene.pick_many(area, &visible), []);
+    }
 }
 
 #[test]
@@ -977,6 +1031,16 @@ fn paint_fixture_with_context(
     scale: f64,
     visibility: &SceneVisibility,
 ) -> egui::FullOutput {
+    paint_fixture_with_selection(ctx, scene, scale, visibility, &[])
+}
+
+fn paint_fixture_with_selection(
+    ctx: &egui::Context,
+    scene: &Scene,
+    scale: f64,
+    visibility: &SceneVisibility,
+    selected: &[ObjectRef],
+) -> egui::FullOutput {
     let mut viewport = Viewport::physical();
     viewport.pan(egui::vec2(20.0, 180.0));
     viewport.zoom_at(scale, egui::pos2(20.0, 180.0));
@@ -993,7 +1057,7 @@ fn paint_fixture_with_context(
                 ui,
                 scene,
                 &mut viewport,
-                &[],
+                selected,
                 visibility,
                 crate::CanvasTool::Select,
             );
@@ -1242,6 +1306,141 @@ fn real_labels_reveal_more_source_at_capped_font_and_exact_width() {
 }
 
 #[test]
+fn empty_selection_keeps_base_inspection_overlay_and_active_marquee() {
+    use egui::{Event, Modifiers, PointerButton};
+    let scene =
+        Scene::from_tile(key(), reply(tile(vec![record(Some(7), [20, 20, 40, 40])]))).unwrap();
+    let endpoint = ObjectRef {
+        key: key(),
+        object: ObjectId {
+            kind: ObjectKind::Pin,
+            raw: 8,
+        },
+    };
+    let overlay = crate::InspectionOverlay::Endpoint {
+        object: endpoint,
+        geometry: sc_view::response::EndpointGeometry::Available {
+            source: endpoint.object,
+            bounds: [60, 20, 80, 40],
+            anchor: [60, 20],
+        },
+    };
+    let ctx = egui::Context::default();
+    let mut viewport = Viewport::physical();
+    viewport.pan(egui::vec2(20.0, 180.0));
+    let mut frame = |events, selected: &[ObjectRef]| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::draw_scene_with_overlay(
+                    ui,
+                    &scene,
+                    &mut viewport,
+                    selected,
+                    &SceneVisibility::default(),
+                    crate::CanvasTool::Select,
+                    Some(overlay),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let body = egui::Rect::from_min_max(egui::pos2(40.0, 140.0), egui::pos2(60.0, 160.0));
+    let inspection =
+        egui::Rect::from_min_max(egui::pos2(80.0, 140.0), egui::pos2(100.0, 160.0)).expand(2.0);
+    for selected in [
+        &[][..],
+        &[ObjectRef {
+            key: key(),
+            object: object(7),
+        }][..],
+    ] {
+        let output = frame(vec![], selected);
+        let strokes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => {
+                    Some((rect.rect, rect.stroke))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![(body, egui::Stroke::new(1.0, crate::canvas::CELL))];
+        if !selected.is_empty() {
+            expected.push((
+                body.expand(3.0),
+                egui::Stroke::new(2.0, crate::canvas::SELECTED),
+            ));
+        }
+        expected.push((inspection, egui::Stroke::new(1.5, crate::canvas::MACRO)));
+        assert_eq!(strokes, expected);
+    }
+    let start = egui::pos2(30.0, 130.0);
+    let end = egui::pos2(110.0, 170.0);
+    frame(
+        vec![
+            Event::PointerMoved(start),
+            Event::PointerButton {
+                pos: start,
+                pressed: true,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        &[],
+    )
+    .drop_without_applying_deltas();
+    let output = frame(vec![Event::PointerMoved(end)], &[]);
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Rect(rect) if rect.rect == egui::Rect::from_two_pos(start, end)
+        && rect.stroke == egui::Stroke::new(1.5, crate::canvas::SELECTED))));
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Rect(rect) if rect.rect == inspection
+        && rect.stroke.color == crate::canvas::MACRO)));
+}
+
+#[test]
+fn actual_label_paint_expands_same_scene_at_capped_font() {
+    let name = "design/cluster/instance_abcdefghij";
+    let scene = label_scene(name, [0, 0, 90, 30]);
+    let ctx = egui::Context::default();
+    let mut previous = String::new();
+    for (scale, narrow) in [(1.0, true), (3.0, false)] {
+        let output = paint_fixture_with_context(&ctx, &scene, scale, &SceneVisibility::default());
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((shape.clip_rect, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 1);
+        let (clip, text) = texts[0];
+        assert_eq!(text.galley.job.sections[0].format.font_id.size, 15.0);
+        let painted = &text.galley.job.text;
+        assert!(clip.contains_rect(text.galley.mesh_bounds.translate(text.pos.to_vec2())));
+        if narrow {
+            assert!(painted.starts_with('…'));
+            assert!(name.ends_with(painted.trim_start_matches('…')));
+            previous.clone_from(painted);
+        } else {
+            assert_eq!(painted, name);
+            assert!(painted.len() > previous.len());
+        }
+    }
+}
+
+#[test]
 fn real_labels_omit_hidden_missing_offscreen_and_unreadable_galleys() {
     for bounds in [
         [0, 0, 100, 11],
@@ -1383,6 +1582,38 @@ fn measure_visible_label_paint_cold_and_warm() {
         "visible_labels={count}; cell=18x14; font=12; cold_frame={cold:?}; warm_frame_mean={:?}; frames=20",
         started.elapsed() / 20
     );
+    let records = (0..65_536)
+        .map(|index| {
+            let x = (index % 256) * 2;
+            let y = (index / 256) - 100;
+            record(Some(u32::try_from(index).unwrap()), [x, y, x + 2, y + 1])
+        })
+        .collect();
+    let scene = Scene::from_tile(key(), reply(tile(records))).unwrap();
+    let one = [ObjectRef {
+        key: key(),
+        object: object(0),
+    }];
+    for selected in [&[][..], &one[..]] {
+        let ctx = egui::Context::default();
+        let started = std::time::Instant::now();
+        let output = paint_fixture_with_selection(&ctx, &scene, 1.0, &visible, selected);
+        let cold = started.elapsed();
+        let count = output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::CELL)).count();
+        assert_eq!(count, 65_536);
+        assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::SELECTED)).count(), selected.len());
+        output.drop_without_applying_deltas();
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            paint_fixture_with_selection(&ctx, &scene, 1.0, &visible, selected)
+                .drop_without_applying_deltas();
+        }
+        eprintln!(
+            "visible_geometry={count}; selected={}; cell=2x1; cold_frame={cold:?}; warm_frame_mean={:?}; frames=20",
+            selected.len(),
+            started.elapsed() / 20
+        );
+    }
 }
 
 #[test]

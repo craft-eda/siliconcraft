@@ -578,8 +578,8 @@ unwind. These tests establish local helper behavior, not pinned Ibex qualificati
 On Unix, `sc-render::Scene::from_tile` accepts an expected complete `ViewKey`
 and one `ReplyHandle<TileReply>`. The scene retains that handle and borrows its
 records, labels and correlated metadata. Clones share the same response credit.
-It stores only a geometry envelope and an unsupported-density flag beside the
-handle. It adds no geometry cache or spatial index. The session caller checks
+It stores only a geometry envelope, an unsupported-density flag and a layer-order
+flag beside the handle. It adds no geometry cache or spatial index. The session caller checks
 request generation and lease validity before constructing a displayed scene.
 
 Rectangles use the die, core, row, instance, pin and blockage layers. Instances
@@ -616,8 +616,23 @@ The scene exposes unavailable layers, partial status and truncation unchanged.
 No missing die, core, row or pin geometry is filled with sample data.
 
 The painter uses protocol layer order, then the unchanged source order within
-each layer. Labels are decorative and supply no point or marquee selection
-targets. Point picking reverses visible physical paint order, with one geometric
+each layer. The existing validation pass records whether every layer is in
+nondecreasing order, including unsupported density records. Sorted tiles use one
+borrowed slice traversal; arbitrary valid order uses the nine-layer filter
+fallback. Both paths support reverse traversal without allocation or geometry
+copies. Empty selection skips only the selected-object pass; ordinary inspection
+overlays and the active marquee still paint.
+
+The focused renderer measurement uses 65,536 visible 2-by-1-point instance
+rectangles, a 600-by-400-point canvas, scale 1 and twenty warm frames on an
+AMD Ryzen 7 7700 with the optimized test profile. Warm frame means are 2.849 ms
+with no selection and 2.973 ms with one selected object. The 768-label control
+uses 18-by-14-point rectangles and 12-point text, with a 0.553 ms warm mean.
+These measure renderer frame construction, not input latency or native display.
+A measured workload dominated by unsorted tiles would warrant revisiting the
+fallback; the current choice adds no index or dependency.
+
+Labels are decorative and supply no point or marquee selection targets. Point picking reverses visible physical paint order, with one geometric
 preference: a winning Pins-layer Rectangle with exact Pin identity selects the
 topmost visible Instances-layer Rectangle with exact Instance identity containing
 the same point, if one is supplied. This does not infer pin ownership. Hiding

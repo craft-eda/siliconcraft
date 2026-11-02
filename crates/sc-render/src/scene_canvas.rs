@@ -263,6 +263,9 @@ fn paint_scene(
             RecordValue::Rectangle | RecordValue::Label(_) | RecordValue::Density(_) => {}
         }
     }
+    if selected.is_empty() {
+        return;
+    }
     for record in scene
         .paint_records()
         .filter(|record| visibility.show_source(record.layer, record.object))

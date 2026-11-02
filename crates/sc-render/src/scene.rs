@@ -93,6 +93,7 @@ pub struct Scene {
     reply: ReplyHandle<TileReply>,
     bounds: Option<Rect>,
     density_unsupported: bool,
+    layer_sorted: bool,
 }
 impl Scene {
     /// Accept one complete correlated tile for the expected displayed key.
@@ -114,7 +115,11 @@ impl Scene {
         }
         let mut bounds: Option<Rect> = None;
         let mut density_unsupported = false;
+        let mut layer_sorted = true;
+        let mut previous_layer = None;
         for (index, record) in reply.tile.records.iter().enumerate() {
+            layer_sorted &= previous_layer.is_none_or(|previous| previous <= record.layer);
+            previous_layer = Some(record.layer);
             let invalid = |reason| SceneError::InvalidRecord { index, reason };
             let matched = match record.value {
                 RecordValue::Rectangle => matches!(
@@ -153,6 +158,7 @@ impl Scene {
             reply,
             bounds,
             density_unsupported,
+            layer_sorted,
         })
     }
     #[must_use]
@@ -200,11 +206,21 @@ impl Scene {
     }
     /// Fixed layer order, then unchanged canonical source record order within each layer.
     pub fn paint_records(&self) -> impl DoubleEndedIterator<Item = &TileRecord> {
-        LAYERS.into_iter().flat_map(|layer| {
-            self.records()
-                .iter()
-                .filter(move |record| record.layer == layer)
-        })
+        self.layer_sorted
+            .then_some(self.records())
+            .into_iter()
+            .flatten()
+            .chain(
+                (!self.layer_sorted)
+                    .then_some(LAYERS)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|layer| {
+                        self.records()
+                            .iter()
+                            .filter(move |record| record.layer == layer)
+                    }),
+            )
     }
     #[must_use]
     pub fn pick(
