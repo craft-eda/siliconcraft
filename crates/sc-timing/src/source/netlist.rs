@@ -361,11 +361,7 @@ impl NetlistSource {
     }
 
     fn port_name(&self, p: u32) -> String {
-        let name = self.d.names.get(self.d.ports.name.get(p).raw());
-        match self.d.ports.bit_of(PortId::new(p)) {
-            Some(b) => format!("{name}[{b}]"),
-            None => name.to_string(),
-        }
+        self.d.port_names(p).0
     }
 
     /// Whether leaf pin row `p` is a pin of the source.
@@ -424,7 +420,8 @@ impl NetlistSource {
     }
 
     /// The objects of `kind` with every name they are found by. A net has the flat name of each
-    /// design net that joined into it, so it appears once per member.
+    /// design net that joined into it, so it appears once per member; a bit of a vector port
+    /// has its own name and the name of the vector.
     fn named_objects(&self, kind: QueryKind) -> Box<dyn Iterator<Item = (String, ObjRef)> + '_> {
         if kind == QueryKind::Net {
             return Box::new(
@@ -437,6 +434,14 @@ impl NetlistSource {
                         )
                     }),
             );
+        }
+        if kind == QueryKind::Port {
+            // A bit of a vector port is also found by the name of the vector.
+            return Box::new(self.flat.ports.iter().flat_map(|&p| {
+                let o = ObjRef::Port(SrcPin(self.flat.pin_base + p));
+                let (bit, vector) = self.d.port_names(p);
+                std::iter::once((bit, o)).chain(vector.map(|v| (v, o)))
+            }));
         }
         Box::new(self.objects_of(kind).map(|o| (self.name(o), o)))
     }
@@ -526,8 +531,14 @@ impl ObjectIndex for NetlistSource {
     }
 
     fn all_names(&self, obj: ObjRef) -> Vec<String> {
-        let ObjRef::Net(n) = obj else {
-            return vec![self.name(obj)];
+        let n = match obj {
+            ObjRef::Net(n) => n,
+            ObjRef::Port(pin) => {
+                // Every name the port is found by: its bit name and the vector name.
+                let (bit, vector) = self.d.port_names(pin.0 - self.flat.pin_base);
+                return std::iter::once(bit).chain(vector).collect();
+            }
+            _ => return vec![self.name(obj)],
         };
         let members = self.members.get_or_init(|| {
             let mut m = vec![Vec::new(); self.flat.net_root.len()];

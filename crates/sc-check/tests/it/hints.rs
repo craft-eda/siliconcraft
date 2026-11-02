@@ -281,14 +281,15 @@ fn cofactors(netlist: bool) -> (BitIr, BModuleId, Lit) {
 
 #[test]
 fn a_node_merged_inside_a_cell_is_not_a_point_of_its_hint() {
-    // Local matching merges `f1` of the netlist with `z` of the subject. The cone of `y` of the
-    // subject does not read `z`, so with `f1` as a point the tables of the hint (or of local
-    // matching) are not comparable and, with no conflict allowed, `y` stays open. `f1` has no
-    // hint, so it is inside the cell of `y`: the hint is asked over `a`, `b`, `c` and proved.
+    // Structural hashing merges `f1` of the netlist with `z` of the subject. The cone of `y` of
+    // the subject does not read `z`, so with `f1` as a point the tables of the hint are not
+    // comparable and, with no conflict allowed and no local matching (which also tries the
+    // cut through hashed gates), `y` stays open. `f1` has no hint, so it is inside the cell of
+    // `y`: the hint is asked over `a`, `b`, `c` and proved.
     let (ira, ma, ya) = cofactors(false);
     let (irb, mb, yb) = cofactors(true);
     let o = CheckOpts {
-        local: true,
+        local: false,
         members: sc_check::MEMBER_TRIES,
         ..opts(0)
     };

@@ -684,7 +684,7 @@ mod standard {
     fn flow_text(dir: &Path, knobs: &str) -> String {
         let p = |n: &str| dir.join(n);
         std::fs::write(p("flat.v"), sc_io::testdata::SKY130_FLAT_V).unwrap();
-        let sdc = Path::new(env!("CARGO_MANIFEST_DIR")).join("help/data/flat.sdc");
+        let sdc = Path::new(crate::manifest_dir()).join("help/data/flat.sdc");
         let sclib = p("hd.sclib");
         let fp = serde_json::json!({
             "utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,

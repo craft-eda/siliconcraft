@@ -18,6 +18,8 @@
 /docs/site/generated/
 # Agent worktrees.
 /.claude/worktrees/
+# The build of the worktree hooks (`cargo xtask worktree`), apart from the checkout build.
+/.claude/xtask-target/
 # Optional cargo-fuzz crate: build output, corpus, crashes and lock file.
 /fuzz/target/
 /fuzz/corpus/

@@ -22,11 +22,12 @@
 //!   and the selector side is never a wildcard. A constant range of `inside` is the cubes that
 //!   cover it (at most `2 * width`).
 //! - `unique`, `unique0` and `priority` without `default` or `else` make the construct a full
-//!   case: when no item matches, or (for `unique`) when two items match, every variable the
-//!   construct assigns is x on the assigned bits. This is a named deviation from 12.4.2 and
-//!   12.5.3, which report a violation and let the simulation go on (see the semantics page). A
-//!   two-state variable gets 0 instead, because a two-state value never carries a gold x. With a
-//!   `default` or `else` the keyword changes nothing.
+//!   case: when no item matches, every variable the construct assigns is x on the assigned
+//!   bits. For `unique` and `unique0`, with or without `default` or `else`, two or more matching
+//!   items give the same x; the `default` or `else` covers only the case of no match, and
+//!   `priority` takes the first match. These are named rules (see the semantics page), a
+//!   deviation from 12.4.2 and 12.5.3, which report a violation and let the simulation go on. A
+//!   two-state variable gets 0 instead, because a two-state value never carries a gold x.
 //! - A `case` without `default` whose constant items cover every two-state value of the selector
 //!   is a full case: it infers no latch. The cover is decided by splitting the selector bits
 //!   with a budget of 65536 steps; past it the case counts as not covered.
@@ -85,8 +86,8 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("CaseStatementCondition", "casez: z in a constant label is a wildcard"; "WildcardJustZ");
     Supported("CaseStatementCondition", "case inside: x and z in a constant item are wildcards, ranges are cubes"; "Inside");
     Supported("UniquePriorityCheck", "no keyword"; "None");
-    Supported("UniquePriorityCheck", "unique: no match or two matches give x without default"; "Unique");
-    Supported("UniquePriorityCheck", "unique0: no match gives x without default"; "Unique0");
+    Supported("UniquePriorityCheck", "unique: two matches give x, no match gives x without default"; "Unique");
+    Supported("UniquePriorityCheck", "unique0: two matches give x, no match gives x without default"; "Unique0");
     Supported("UniquePriorityCheck", "priority: no match gives x without default"; "Priority");
     Supported("ExpressionKind", "a range of a case inside item with constant bounds"; "ValueRange");
     Supported("ValueRangeKind", "[low:high]"; "Simple");
@@ -1685,8 +1686,9 @@ impl Lower<'_, '_> {
                 return Ok(());
             }
         }
-        // Several conditions true is a violation of `unique` (without `else`).
-        let multi = if check == Check::Unique && tail_branch.is_none() && live.len() > 1 {
+        // Several conditions true is a violation of `unique` and `unique0`, with or without
+        // `else` (owner ruling of the semantics page).
+        let multi = if matches!(check, Check::Unique | Check::Unique0) && live.len() > 1 {
             let conds: Vec<SigId> = live.iter().map(|(s, _)| *s).collect();
             Some(self.more_than_one(&conds)?)
         } else {
@@ -1832,13 +1834,15 @@ impl Lower<'_, '_> {
             self.refuse_two_state(&syms, n, "selector")?;
         }
         let no_default_check = default_stmt.is_none() && check != Check::None && !full;
-        // `unique`, no `default`: two matching items violate the construct.
-        let multi_static = if check == Check::Unique && default_stmt.is_none() && all_const {
+        // `unique` and `unique0`, with or without `default`: two matching items violate the
+        // construct (owner ruling of the semantics page); the default covers no match only.
+        let one_match = matches!(check, Check::Unique | Check::Unique0);
+        let multi_static = if one_match && all_const {
             overlaps(&labels, sel_w as usize)
         } else {
             Vec::new()
         };
-        let multi_dynamic = if check == Check::Unique && default_stmt.is_none() && !all_const {
+        let multi_dynamic = if one_match && !all_const {
             Some(self.multi_match(sel, &labels, bodies.len())?)
         } else {
             None

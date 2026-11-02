@@ -102,6 +102,16 @@ title = "SDC Format Application Note"
 edition = "Version 2.2, June 2024"
 year = 2024
 
+[tcl86-if]
+title = "Tcl Built-In Commands: if"
+edition = "Tcl/Tk 8.6"
+url = "https://www.tcl-lang.org/man/tcl8.6/TclCmd/if.htm"
+
+[tcl86-expr]
+title = "Tcl Built-In Commands: expr"
+edition = "Tcl/Tk 8.6"
+url = "https://www.tcl-lang.org/man/tcl8.6/TclCmd/expr.htm"
+
 [aiger07]
 authors = ["A. Biere"]
 title = "The AIGER And-Inverter Graph (AIG) Format, Version 20071012"
@@ -1107,15 +1117,21 @@ pages = "105-115"
 year = 2016
 doi = "10.1016/j.mejo.2016.04.006"
 
-[asap5-22]
-authors = ["Vinay Vashishtha", "Lawrence T. Clark"]
-title = "ASAP5: A Predictive PDK for the 5 nm Node"
-venue = "Microelectronics Journal"
-volume = "126"
-pages = "105481"
-year = 2022
-doi = "10.1016/j.mejo.2022.105481"
-note = "Article number 105481."
+[gt2n]
+authors = [
+  "D. Jang",
+  "P. Kumar",
+  "M. N. H. Shazon",
+  "S. J. Ram",
+  "A. Svizhenko",
+  "V. Moroz",
+  "A. Ceyhan",
+  "N. A. Radhakrishn",
+  "A. Naeemi",
+]
+title = "GT2N: An Open-Source 2nm Nanosheet PDK Enabling Multi-Width/VT Benchmarking"
+year = 2026
+url = "https://ieeexplore.ieee.org/document/11562058"
 
 # SRAM macros and generators
 
@@ -1489,6 +1505,24 @@ venue = "DATE 2007"
 pages = "1-6"
 year = 2007
 doi = "10.1109/DATE.2007.364463"
+
+[landman71]
+authors = ["B.S. Landman", "R.L. Russo"]
+title = "On a Pin Versus Block Relationship For Partitions of Logic Graphs"
+venue = "IEEE Transactions on Computers"
+volume = "C-20(12)"
+pages = "1469-1479"
+year = 1971
+doi = "10.1109/T-C.1971.223159"
+
+[donath79]
+authors = ["W. Donath"]
+title = "Placement and average interconnection lengths of computer logic"
+venue = "IEEE Transactions on Circuits and Systems"
+volume = "26(4)"
+pages = "272-277"
+year = 1979
+doi = "10.1109/TCS.1979.1084635"
 
 [glare12]
 authors = [
@@ -1995,6 +2029,15 @@ venue = "ICCAD 1999"
 pages = "232-238"
 year = 1999
 doi = "10.1109/ICCAD.1999.810654"
+
+[dasdan04]
+authors = ["Ali Dasdan"]
+title = "Experimental analysis of the fastest optimum cycle ratio and mean algorithms"
+venue = "ACM TODAES"
+volume = "9(4)"
+pages = "385-418"
+year = 2004
+doi = "10.1145/1027084.1027085"
 
 [kourtev99]
 authors = ["Ivan S. Kourtev", "Eby G. Friedman"]

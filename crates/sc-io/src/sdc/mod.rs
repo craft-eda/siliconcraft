@@ -8,11 +8,15 @@
 mod cmds;
 pub mod constructs;
 pub mod eval;
+#[cfg(test)]
+mod flow_tests;
+pub mod ports;
 mod read;
 mod scan;
 pub mod scope;
 pub use constructs::{CONSTRUCTS, EVALUATED, PARSED};
-pub use read::read;
+pub use ports::{PortName, PortNames};
+pub use read::{read, read_with};
 
 /// The inventory of the SDC 2.2 application note: one line per command and argument (see the
 /// file header).

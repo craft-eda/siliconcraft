@@ -20,7 +20,7 @@ const LIMITS: Limits = Limits {
 };
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(crate::manifest_dir())
         .join("../sc-equiv-cert/tests/fixtures")
         .join(name)
 }
@@ -207,7 +207,7 @@ fn run_case_with(
     use sc_equiv::model::seq::ClockSpec;
     use sc_equiv::run::{FrontendJob, run_frontend};
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = Path::new(crate::manifest_dir()).join("..");
     let dir = tempfile::tempdir().unwrap();
     let word_text = dir.path().join("impl.wir");
     std::fs::write(&word_text, word).unwrap();
@@ -398,7 +398,7 @@ fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
     use sc_equiv::model::ir::{Edge, Level};
     use sc_equiv::model::seq::ClockSpec;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = Path::new(crate::manifest_dir()).join("..");
     let word = dir.join("impl.wir");
     std::fs::write(
         &word,

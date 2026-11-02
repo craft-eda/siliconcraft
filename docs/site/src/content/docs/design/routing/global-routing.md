@@ -49,14 +49,14 @@ The grid has one plane per routing layer. Resources are wire edges along each la
 
 ## The global route result
 
-The global route is a checkpointed extension, `groute`, with the grid (and the capacity model version) and, per net, a list of wires and vias in GCell coordinates. It names nets by row and compaction remaps it. A wire is a layer and two `u16` GCell points; a via is a layer and one point. A larger grid than 65535 GCells per axis is an error naming the axis.
+The global route is a checkpointed extension, `groute`, with the grid (and the capacity model version) and, per net, a list of wires and vias in GCell coordinates. It names nets by row and compaction remaps it. A wire is a layer and two `u16` GCell points; a via is a layer and one point. A larger grid than 65535 GCells per axis is an error naming the axis. An optional `groute.patterns` section keeps the pattern record of nets that the maze did not reroute, so their RC keeps the DBU geometry of the estimate.
 
 **Decision: store the global route.** Evidence: resume between `route.global` and `route.detailed` needs no reroute, timing (`timing.wire = groute`) and the GUI read it, and it is the guide source; the size is bounded at about 128 bytes per net. Revisit when: at design A scale recomputing the global route costs less than holding and loading it.
 
 ## Topology and pattern routing
 
-1. **Topology.** FLUTE [@flute08] for nets below the criticality threshold `route.timing.pd_threshold`, Prim-Dijkstra [@pd18] for critical nets. The code is the existing port, moved into `sc-steiner`. Pins snap to GCells and pins in one GCell merge. A net above `route.max_degree` uses net breaking.
-2. **3D pattern routing.** Each tree edge is an L; Z shapes are a later option (FastRoute's pattern set [@fastroute06]). Layers are chosen by a bottom-up DP over the tree that minimises wire, via and congestion cost, with the via stack to each pin included [@cugr20]. Layer assignment happens in this pass.
+1. **Topology.** A `TopologySource`: FLUTE [@flute08] for nets below the criticality threshold `route.timing.pd_threshold`, Prim-Dijkstra [@pd18] for critical nets, and the stored topology for clock nets in `ctree`. The code is the existing port in `sc-steiner`. The tree is built on the DBU pin points and then mapped onto the grid: each node goes to the GCell that holds it, and a tree edge inside one GCell is a local edge with no wire demand. A net above `route.max_degree` uses net breaking. See [topology](/design/routing/estimate/#topology) on the estimate page.
+2. **3D pattern routing.** Each tree edge is an L in the first pass; a pattern rip-up pass reroutes the nets on overflowed edges with L and Z shapes (FastRoute's pattern set [@fastroute06]), Z on by default (`route.estimate.z`). Layers are chosen by a bottom-up DP over the tree that minimises wire, via and congestion cost, with the via stack to each pin included [@cugr20]. Layer assignment happens in this pass.
 
 **Decision: the Steiner code lives in `sc-steiner`.** Evidence: routing should not depend on the timer, and placement may need the trees; one implementation serves timing and routing. No maintained Rust crate for rectilinear Steiner minimal trees was found. Revisit when: a maintained crate with a published-algorithm match appears.
 
@@ -98,7 +98,7 @@ The first implementation forms batches of nets with disjoint boxes, as in collis
 
 ## Estimate mode and the reroute API
 
-`route.estimate` runs topology and pattern routing, with one optional pattern rip-up pass. It has no maze and writes nothing to the design. Its outputs are:
+`route.estimate` runs topology and pattern routing, with one pattern rip-up pass. It has no maze and writes nothing to the design. The [routing estimate](/design/routing/estimate/) page holds its decisions; its outputs are:
 
 - per-layer demand and capacity per GCell (the congestion map);
 - the ACE congestion metric of GLARE [@glare12] (the average congestion of the x percent most congested edges, for x = 0.5, 1, 2, 5) as metrics;
@@ -106,9 +106,9 @@ The first implementation forms batches of nets with disjoint boxes, as in collis
 
 The estimate may run on a coarsened grid (`route.estimate.coarsen`, default 1, to be measured).
 
-**The engine API.** One stateful `GlobalRouter` has `reroute(view, dirty, mode) -> Estimate`, where `mode` is `estimate` (pattern only) or `full` (pattern plus maze rip-up and reroute of the dirty nets). The optimisation loop calls `estimate` after a batch of moves through a trait that `sc-app` implements, as placement does for timing; ECO routing and post-optimisation clean-up call `full`. `Estimate` can carry per-layer, per-length-bin wire R and C statistics, so a calibrated-table wire model for timing can be compared with per-net `groute` RC. No command exists per loop iteration.
+**The engine API.** One stateful `GlobalRouter` over a `PlacedView` has `reroute(view, dirty, mode) -> Estimate`, where `mode` is `estimate` (pattern only) or `full` (pattern plus maze rip-up and reroute of the dirty nets). The optimisation loop calls `estimate` after a batch of moves through a trait that `sc-app` implements, as placement does for timing; ECO routing and post-optimisation clean-up call `full`. `Estimate` can carry per-layer, per-length-bin wire R and C statistics, so a calibrated-table wire model for timing can be compared with per-net `groute` RC. No command exists per loop iteration.
 
-The router keeps its grid between calls. A call rips up the dirty nets (those whose pins moved) and pattern-routes them again. The reference is a full estimate on the same placement; an incremental call approximates it, because a dirty net sees the demand of the others, not the start costs. A test bounds the difference in total overflow and wirelength after a sequence of incremental calls; the bound is measured and recorded.
+The router keeps its grid and a route record per net between calls. An `estimate` call is exact: the first pass of every net depends only on the net and the capacity, so a call reroutes the first pass of the dirty nets and replays the rip-up pass over every net on an overflowed edge, and the result is bit-identical to a full estimate on the same placement. See [engine API and incremental update](/design/routing/estimate/#engine-api-and-incremental-update).
 
 **Placement feedback.** The estimate gives placement a demand and capacity grid per layer in fixed point, aligned to the GCell grid. Placement turns it into cell inflation (RePlAce's routability mode [@replace19]) or a smooth demand term. RUDY [@rudy07] is the router-free fallback and costs one pass over nets. The router map must correlate with RUDY on congestion-free designs and must predict the full router's overflow better than RUDY does.
 
@@ -122,7 +122,7 @@ The router keeps its grid between calls. A call rips up the dirty nets (those wh
 - **Order.** Critical nets route first and are ripped up last. A timing-guarded reroute refuses to lengthen the source-to-sink path of a critical net by more than `route.timing.guard` percent.
 - **Layer assignment.** The layer DP cost of a critical net adds criticality times the Elmore term (layer resistance times downstream capacitance) of TILA [@tila15], so long critical wires go to low-resistance upper layers.
 - **Crosstalk.** A coupling estimate per edge, the demand of critical nets over capacity on the same edge; a critical net pays `route.xtalk.weight` times the neighbour demand, following Ho et al. [@ho05xtalk]. Off by default until it correlates with extracted coupling.
-- **Extraction estimate.** `timing.wire = groute` builds each net's RC tree from its global route: GCell-centre geometry, length per layer times that layer's unit R and C from the library, via R from the via definitions, pin stubs on the lowest routing layer. Elmore and Ceff then run as for Steiner trees.
+- **Extraction estimate.** `timing.wire = groute` is a `NetWireSource` of the timer. A pattern route gives its RC tree on the DBU tree with each leg on the layer the DP chose (Rule P); a maze route in a stored `groute` gives wires between GCell centres plus DBU pin stubs (Rule G). Unit R and C per layer come from an `RcModel`, via R from the via definitions. Elmore and Ceff then run as for Steiner trees. See [RC per net](/design/routing/estimate/#rc-per-net).
 
 The threshold and the guard have no published source and are measured. Revisit when: correlation with post-route extraction shows the hooks do not pay.
 

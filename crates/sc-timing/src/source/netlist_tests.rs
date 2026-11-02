@@ -407,6 +407,48 @@ fn bus_net_and_port_names_carry_the_bit() {
 }
 
 #[test]
+fn a_counted_port_query_finds_the_same_ports_in_the_timer() {
+    // `sc_io::sdc::PortNames` counts `sizeof_collection` of a port query with the names and
+    // the matcher that this lookup uses, so the two must agree on every pattern.
+    let mut fx = Fixture::new();
+    let top = fx.top;
+    fx.edit(|t| {
+        for (name, bit, dir) in [
+            ("clk", None, PortDir::Input),
+            ("data", Some(0), PortDir::Input),
+            ("data", Some(1), PortDir::Input),
+            ("q", None, PortDir::Output),
+            ("q2", None, PortDir::Output),
+        ] {
+            let n = match bit {
+                Some(b) => t.add_net_bit(name, Some(b), top).unwrap(),
+                None => t.add_net(name, top).unwrap(),
+            };
+            let p = t.add_port(top, name, bit, dir).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+        }
+    });
+    let snap = fx.snap();
+    let names = sc_io::sdc::PortNames::from_netlist(&snap.design).unwrap();
+    let src = NetlistSource::new(&snap).unwrap();
+    for pat in [
+        "clk", "data", "data[0]", "data[*]", "data[?]", "d*", "*", "?", "q*", "q?", "nope", "da",
+        "dat?",
+    ] {
+        let mut steps = 1_000_000;
+        let counted = names.select(&[pat.to_owned()], &mut steps).unwrap().len();
+        let mut found = find(&src, QueryKind::Port, pat);
+        found.sort();
+        found.dedup();
+        assert_eq!(counted, found.len(), "{pat}: {found:?}");
+    }
+    // The name of a vector names every bit of it, and a scalar is only itself.
+    assert_eq!(find(&src, QueryKind::Port, "data"), ["data[0]", "data[1]"]);
+    assert_eq!(find(&src, QueryKind::Port, "clk"), ["clk"]);
+    assert_eq!(find(&src, QueryKind::Port, "da"), Vec::<String>::new());
+}
+
+#[test]
 fn locations_follow_the_instance_and_its_orientation() {
     let mut fx = Fixture::new();
     let inv = fx.cell("INV");

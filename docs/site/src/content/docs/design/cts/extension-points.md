@@ -22,6 +22,12 @@ flowchart TD
   gp["E6 GatePolicy"] --> ct
   ct --> rt["E10 Routing guides and rules"]
   est["E11 ClockEstimator"] --> tb
+  key["E14 ClockSinkKey"] --> ann["E16 Latency annotations"]
+  pair["E18 Register-pair query"] --> sch
+  sch -->|"Offset"| ann
+  fi["E15 Clock pre-pass and forest index"] --> pair
+  ws["E17 NetWireSource"] --> fi
+  ml["E19 Move::Latency"] --> sch
 ```
 
 ## Table
@@ -32,7 +38,7 @@ flowchart TD
 | E2 | Buffering strategy inside the DME builder: per merge, minimum buffers, a post-pass on the embedded tree [@vanginneken90], inverter pairs | Buffered DME variants [@chen96; @tellez97] | Buffer count and latency per strategy | A strategy with fewer buffers at equal skew and slew |
 | E3 | Sink offsets, early and late, as the only way to ask for a non-zero latency | Gates, macros, balance points, generated-clock balancing, useful skew [@tsao02; @ewetz17] | Offsets from different schedulers on the same builder | Not applicable; the interface is the point |
 | E4 | Skew groups with a target per group; balance points and exceptions as user data from commands or a constraints file, recorded in `ctree.meta`; inter-clock groups | Bounded skew per group; generated clocks balanced with their master | Zero against bounded skew per group: wire and power against setup slack | A bound that saves wire or power at no slack loss |
-| E5 | `SkewScheduler`: asymmetric per-sink earliest and latest bounds, piecewise-linear cost terms (timing, skew sum, buffer count, power), the determinism contract on the trait; runs before CTS on ideal clocks | Minimum mean cycle [@albrecht99], LP [@fishburn90] in or out of process, sparse-graph sweep [@ewetz15], robust QP [@kourtev99], hold and power terms | Schedulers compared on worst slack, TNS and hold buffers added | A scheduler with better slack at acceptable run time |
+| E5 | `SkewScheduler` on `RegisterGraph`: per timed pair the setup and hold slack at the current latencies, an appendable edge list, asymmetric per-sink earliest and latest bounds, fixed nodes, piecewise-linear cost terms (timing, skew sum, buffer count, power), the determinism contract on the trait; runs before CTS on ideal clocks | Minimum mean cycle [@albrecht99], LP [@fishburn90] in or out of process, sparse-graph sweep [@ewetz15], robust QP [@kourtev99], hold and power terms | Schedulers compared on worst slack, TNS and hold buffers added | A scheduler with better slack at acceptable run time |
 | E6 | `GatePolicy`: keep, clone, merge, move | Gated clock routing [@ohpedram01], activity-driven design [@farrahi01] | Clock capacitance and enable slack per policy | A policy with lower clock capacitance at equal skew and enable slack |
 | E7 | `DelayModel` for the inner loop (Elmore, Elmore wires with characterised buffers, a timer callback) and `CtsCost` (skew by default, slack with a skew bound, wire, buffer area, switched capacitance) as separate traits; refinement acceptance comes from `CtsCost` | Accurate timing in tuning [@contango10]; slack- and power-driven refinement | Skew error of each model against the timer and ngspice; skew against slack cost on the pinned designs | A model with lower error at acceptable run time; a cost with better slack at equal skew |
 | E8 | Per-scenario delay vectors in builder, cost and scheduler traits, of length 1 with one scenario; the cost is the worst over scenarios | Multi-corner tree resynthesis [@roy14] | Skew across corners once several scenarios exist | Measured skew across corners favours resynthesis |
@@ -41,6 +47,12 @@ flowchart TD
 | E11 | `ClockEstimator::estimate(view, dirty)`, a stateful API as for the routing estimate | Trial trees inside the placement and optimisation loops | Latency estimate error against `cts.build` per placement iteration | Not applicable |
 | E12 | `ctree` transaction hooks on resize, insert, remove and move of clock cells, and `cts.adopt` | Trees built or imported from other tools; edits by optimisation steps (hold repair, concurrent clock and data) | Our refinement on an adopted tree against the same tree unrefined | Not applicable |
 | E13 | A nearest-legal-site query used by embedding and relocation | Blockage-aware embedding [@shih10]; other legalisers | Delay error of embedding with and without the query | Not applicable |
+| E14 | `ClockSinkKey` (instance path from the top, pin name), interned and persisted; the timer maps it to its flat pin | Per-module timing with per-instance context; block abstracts whose clock ports take `Absolute` annotations | Bytes per pin of the flat timer in propagated mode (X6 on [Timer requirements](/design/cts/timer-requirements/)) | Not applicable; the key keeps the format stable |
+| E15 | Clock pre-pass entries per `ClockNet::reach` entry and the clock forest index (parent, depth, lowest common ancestor) | GBA or path-based CPPR [@uitimer14; @tau15], per-level skew, `cts.adopt` roles | Pre-pass cost against counted launch arcs (X3) | Counted launch arcs measure cheaper |
+| E16 | `LatencyAnnotations` with the kinds `Absolute` (zero-offset latency) and `Offset` (schedule target) and the writer of each entry | Estimates, schedules, macro and block latencies side by side; E3 sink offsets | Not applicable | Schedule targets wanted as absolute latencies |
+| E17 | `NetWireSource`, the wire of one net: `steiner` on every net, then `stored_topology` from `ctree`, `groute` from a global route and parasitics read from SPEF | D6, the routing estimate, imported parasitics | Clock skew with each source against OpenSTA on the same tree | Clock skew on Steiner wires outside the wire-model limits against an independent extraction; for stored topology, clock routing that does not follow it |
+| E18 | The register-pair query: per endpoint, launch tag and edge the K worst paths with distinct start registers, setup and hold, slack at the current latencies | Local skew, every scheduler, regions of concurrent clock and data optimisation | K against exact pairs (X1) | K = 4 loses more than 1 % of the exact worst slack |
+| E19 | `Move::Latency { sink, clock, delta }`, reserved in the cone evaluator | Sweep scheduler [@ewetz15], concurrent clock and data optimisation, hold repair | What-if slack against a committed update | Not applicable |
 
 ## How the points are used
 

@@ -7,7 +7,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Private repo. Never make it public.
 - Conventional Commits: `type(scope): summary`, scope = area (`db`, `place`, ...).
 - No AI attribution in commits or files. No em dashes.
-- Algorithms and defaults from published sources only. Nothing derived from reverse engineering of commercial tools. No vendor product names or proprietary terms; use `GLOSSARY.md`.
+- Algorithms and defaults from published sources only. No vendor product names or proprietary terms; use `GLOSSARY.md`.
 - Before adding a new concept (solver, optimiser, data structure, format), check for a good maintained Rust crate first: licence (must pass cargo-deny), last release, maintenance, fit. Record the choice and why on the design page.
 - Docs describe the current state only: no history, no plans. Git is the history. Outstanding work and roadmap live in GitHub issues and milestones. Working specs and plans stay in `.scratch/` (ignored).
 - Generate docs from schemas and code where possible; write prose for the rest.
@@ -18,17 +18,24 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Readers classify every construct of their format's published reference (supported, ignored with a note, or error). No unknown constructs; coverage is generated and checked in CI.
 - CI is reproducible: property tests run with a fixed seed in `cargo xtask ci`; exploration belongs in `cargo xtask fuzz`.
 - Helpers are `cargo xtask` commands. No one-off shell or Python scripts.
-- Tools come from `nix develop`. CI runs `cargo xtask ci`.
+- Tools come from `nix develop`. CI runs `cargo xtask ci`. Agent worktrees start from a clone of the donor build (git config `sc.targetDonor`; needs a copy-on-write filesystem; `cargo xtask worktree`, `cargo xtask donor`; see Contributing).
 - Gate: `cargo xtask ci` (changed crates, their dependents and the cheap checks) passes on the exact commit before merge; `cargo xtask ci --full` runs nightly and for workspace-wide changes (Cargo.toml/lock, xtask, CI, toolchain, nix). Agents run the affected mode, not repeated full runs.
+- Land agent branches with `cargo xtask merge <branch>...` (one CI run for the batch, `[skip ci]` push when `origin/main` did not move).
 - Reviews: one review round per change; a second only when the first finds a soundness problem; polish findings become issues.
 - Focus: follow-up and clean-up issues wait for a later iteration; work stays on the milestones.
 - Prefer agent-driven implementation. Give each job to the cheapest agent that can do it.
+- Agent process (details in `docs/agents/workflow.md`): name the absolute worktree in every dispatch; never `pkill` by pattern, stop only your own PIDs; delete `target/` of finished worktrees; keep three or more independent issues in flight; file issues for a plan only after it is approved; measure on an uncommitted tree, merge in batches.
+- Sign-off equivalence is decided by an external tool; checks inside our passes are self-checks. A benchmark netlist that is not proved equivalent fails CI; only the run time and memory of the check are metrics.
+- Writers (`io.write_*`) do not re-read their output at run time. Round-trip tests and the equivalence check cover them.
+- Fix readers, never inputs: real-world files (Liberty, LEF, generated or third-party) are read unmodified, and a reader gap becomes reader work in the same change. Do not shape generated files around a gap.
+- Reference and fit data stays in the repo when it makes checks reproducible; its source is recorded per row and its licence does not decide. Code dependencies still pass cargo-deny.
+- Format and text-form versions (`sc.word`, checkpoint, library) stay as they are until the first release candidate; until then a change of meaning changes the page in place. From the first release candidate on, a change of meaning bumps the version. The slang worker stamp `worker-<n>` is not a format and may be bumped.
 - Short, simple technical language everywhere.
 - Each crate (and `xtask/`) carries its own `AGENTS.md` with crate rules and a one-line `CLAUDE.md` that imports it. A new crate gets both. Run a crate's tests with `nix develop -c cargo nextest run -p <crate>`.
 - Tests must be able to fail. Write them first and see them fail, or prove them with a mutation. Assert codes and message details; a test that only counts diagnostics is not a test.
 - Integration tests of a crate go in `tests/it/` as modules of `tests/it/main.rs` (one binary per crate). A separate `[[test]]` is only for process-global state (global allocator, tracing subscriber, process-wide counters), with a comment saying why.
 - One meaning per diagnostic code. Never widen a code's explanation to cover a new case; add a code. A code constant carries its severity (`Code::error("X")`, `Code::warning(..)`, `Code::note(..)`), and `Diagnostic::new(CODE, ..)` takes the severity from it, so a raise site cannot choose one. The last sentence of the explanation is `Severity: <error|warning|note>.`, appears nowhere else and names the severity of the code (checked for every code). A case that needs another severity needs another code. Only the severity policy changes a severity.
-- Scale: a pass costs time and memory in proportion to the work it does, not to the design. A per-module or per-region step sizes its arrays by its own nodes (a dense local index), never by the design's node count. No loops over modules times design nodes.
+- Scale: the target is designs of millions of gates and flops; Ibex is a smoke test. Prefer decompositions that scale (per-cone and per-module work in parallel, induction over a register correspondence) over whole-design approaches. A pass costs time and memory in proportion to the work it does, not to the design. A per-module or per-region step sizes its arrays by its own nodes (a dense local index), never by the design's node count. No loops over modules times design nodes.
 - Parallel work: output is identical at any thread count, errors and notes come in input order, and peak memory is bounded by threads times the largest unit of work. The code states the bound; the change measures peak RSS and CPU at 1 and N threads against main, back to back, with the load average.
 - Instrumentation (profilers, tracing, probes) costs nothing when compiled out and stays bounded when on: no buffering that grows with run time.
 - Determinism: no `HashMap` iteration order in any output, IDs in creation order, floats written exactly, `-0.0` normalised, canonical encodings only.
@@ -47,3 +54,7 @@ Rust-style prefixed labels; triage roles map to `needs-triage`, `needs-info`, `S
 ### Domain docs
 
 Single-context: `GLOSSARY.md` plus current-state docs in `docs/`. See `docs/agents/domain.md`.
+
+### Workflow
+
+Task write-ups, worktrees, processes, pipeline and merging: `docs/agents/workflow.md`.

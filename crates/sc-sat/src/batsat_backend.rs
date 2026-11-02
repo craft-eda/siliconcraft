@@ -129,8 +129,11 @@ impl SatSolver for BatSolver {
         hooks.job_limit = job.remaining().unwrap_or(u64::MAX);
         hooks.learnt = 0;
         let before = self.inner.num_conflicts();
+        let (props, decs) = (self.inner.num_propagations(), self.inner.num_decisions());
         let res = self.inner.solve_limited(&assumps);
         let used = self.inner.num_conflicts() - before;
+        self.stats.propagations += self.inner.num_propagations() - props;
+        self.stats.decisions += self.inner.num_decisions() - decs;
         self.inner.cb_mut().job = Job::default();
         self.stats.calls += 1;
         self.stats.conflicts += used;
@@ -202,6 +205,23 @@ mod tests {
         };
         assert!(!model.lit_value(y));
         assert_eq!(s.stats().calls, 2);
+    }
+
+    #[test]
+    fn propagations_and_decisions_are_counted_across_a_reset() {
+        let mut s = loaded();
+        let job = Job::default();
+        assert_eq!(s.stats().propagations, 0);
+        let _ = s.solve(&[], Budget::conflicts(50), &job).unwrap();
+        let first = s.stats();
+        assert!(first.propagations > 0 && first.decisions > 0, "{first:?}");
+        s.reset();
+        pigeonhole(9).load(&mut s);
+        let _ = s.solve(&[], Budget::conflicts(50), &job).unwrap();
+        let second = s.stats();
+        // The same search again: the counts add up and the engine is deterministic.
+        assert_eq!(second.propagations, 2 * first.propagations, "{second:?}");
+        assert_eq!(second.decisions, 2 * first.decisions, "{second:?}");
     }
 
     #[test]

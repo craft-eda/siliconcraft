@@ -69,7 +69,7 @@ const GOLDEN: &[(&str, [u64; 4])] = &[
 ];
 
 fn load() -> sc_db::Snapshot {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let dir = std::path::Path::new(crate::manifest_dir()).join("testdata");
     let v = std::fs::read(dir.join("small.v")).unwrap();
     let sdc = std::fs::read_to_string(dir.join("small.sdc")).unwrap();
     let (netlist, _) = sc_io::verilog::read::read(&v, "small.v").unwrap();

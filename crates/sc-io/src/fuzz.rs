@@ -468,6 +468,18 @@ current_instance
 set_hierarchy_separator /
 set_false_path -to [get_cells [list u1/r1 u2/r2]]
 ",
+    r"
+set data_inputs [get_ports -quiet extra_i]
+if {[sizeof_collection $data_inputs] == 0} {
+  set data_inputs [get_ports a]
+} elseif {[sizeof_collection [all_inputs]] > 4 && 1 != 2} {
+  set data_inputs [all_inputs]
+} else {
+  set data_inputs [add_to_collection -unique [get_ports a] [get_ports b]]
+}
+set both [add_to_collection $data_inputs [all_outputs]]
+set_input_delay 1 -clock clk $both
+",
 ];
 
 /// Small valid Bookshelf files that cover every supported construct, keyed by file kind
@@ -1069,9 +1081,26 @@ mod tests {
             assert_eq!(n.modules.len(), 1);
         }
         for s in SEEDS_SDC {
-            let (cmds, diags) =
-                sdc::read(s.as_bytes(), "s.sdc").unwrap_or_else(|d| panic!("{d:?}"));
-            assert!(cmds.len() > 10);
+            let bit = |name: &str| sdc::PortName::new(name, None);
+            let ports = sdc::PortNames {
+                inputs: vec![bit("a"), bit("b"), bit("clk")],
+                outputs: vec![bit("q")],
+            };
+            let (cmds, diags) = sdc::read_with(s.as_bytes(), "s.sdc", Some(&ports))
+                .unwrap_or_else(|d| panic!("{d:?}"));
+            if s.contains("sizeof_collection") {
+                // `extra_i` is no port, so the `if` takes `a`: one `set_input_delay` on it.
+                assert_eq!(cmds.len(), 1);
+                let sc_db::constraints::Cmd::SetIoDelay { ports, .. } = &cmds[0].cmd else {
+                    panic!("{:?}", cmds[0].cmd);
+                };
+                let sc_db::constraints::ObjSpec::Query(q) = &ports[0] else {
+                    panic!("{ports:?}");
+                };
+                assert_eq!(q.patterns, ["a"]);
+            } else {
+                assert!(cmds.len() > 10);
+            }
             assert!(
                 diags
                     .iter()
@@ -1129,8 +1158,9 @@ mod tests {
     /// The part of `line` that belongs to `ctx`: for a query, `expr` or `list`, its bracket; for
     /// a command, the line without its brackets.
     fn segments(line: &str, ctx: &str) -> Vec<String> {
-        let query =
-            ctx.starts_with("get_") || ctx.starts_with("all_") || ["expr", "list"].contains(&ctx);
+        let query = ctx.starts_with("get_")
+            || ctx.starts_with("all_")
+            || ["expr", "list", "add_to_collection", "sizeof_collection"].contains(&ctx);
         if query {
             let mut out = Vec::new();
             let mut rest = line;

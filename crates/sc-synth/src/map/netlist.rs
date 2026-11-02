@@ -228,7 +228,6 @@ pub fn write(
         ids.insert(m.raw(), txn.add_module(ir.module_name(m)));
     }
     let mut stats = NetlistStats::default();
-    let mut instantiated: BTreeSet<u32> = BTreeSet::new();
     for &m in &modules {
         let Some((_, cover)) = covers.iter().find(|(c, _)| *c == m) else {
             return Err(Diagnostic::new(
@@ -236,9 +235,6 @@ pub fn write(
                 format!("module {} has no cover", ir.module_name(m)),
             ));
         };
-        for i in ir.insts_of(m) {
-            instantiated.insert(ir.inst_callee(i).raw());
-        }
         let mut w = Mw {
             ir,
             libs,
@@ -272,11 +268,7 @@ pub fn write(
         stats.modules += 1;
     }
     stats.lit_nets.modules.sort_by_key(|e| e.bit.raw());
-    let roots: Vec<ModuleId> = modules
-        .iter()
-        .filter(|m| !instantiated.contains(&m.raw()))
-        .map(|m| ids[&m.raw()])
-        .collect();
+    let roots: Vec<ModuleId> = uninstantiated(ir).iter().map(|m| ids[&m.raw()]).collect();
     match roots.as_slice() {
         [top] => txn.set_top(Some(*top))?,
         [] => {}
@@ -298,8 +290,26 @@ pub fn write(
     Ok(stats)
 }
 
-/// The names of ports that are scalar: one bit, and it is bit 0.
-fn scalar_ports(ir: &BitIr, m: BModuleId) -> BTreeSet<String> {
+/// The modules of `ir` that no module instantiates, in module order. The netlist top is the
+/// one of them when there is exactly one ([`write()`]).
+#[must_use]
+pub fn uninstantiated(ir: &BitIr) -> Vec<BModuleId> {
+    let modules = ir.modules();
+    let called: BTreeSet<u32> = modules
+        .iter()
+        .flat_map(|&m| ir.insts_of(m))
+        .map(|i| ir.inst_callee(i).raw())
+        .collect();
+    modules
+        .into_iter()
+        .filter(|m| !called.contains(&m.raw()))
+        .collect()
+}
+
+/// The names of ports that are scalar: one bit, and it is bit 0. The netlist writes these as
+/// scalar ports and every other port as a vector with a bit per port bit.
+#[must_use]
+pub fn scalar_ports(ir: &BitIr, m: BModuleId) -> BTreeSet<String> {
     let mut seen: BTreeMap<String, (u32, u32)> = BTreeMap::new();
     for p in ir.ports_of(m) {
         let info = ir.port_info(p);
@@ -941,5 +951,29 @@ mod tests {
         ] {
             assert_eq!(reg_name(from), to, "{from}");
         }
+    }
+
+    #[test]
+    fn the_top_is_the_uninstantiated_module_and_scalars_are_single_bit_zero() {
+        let mut ir = BitIr::new();
+        let top = ir.add_module("top");
+        let mid = ir.add_module("mid");
+        let leaf = ir.add_module("leaf");
+        let lone = ir.add_module("lone");
+        let x = ir.add_input(leaf, "x", 0).unwrap();
+        ir.add_output(leaf, "o", 0, x).unwrap();
+        let (_, o) = ir.inst(mid, leaf, "u0", &[Lit::FALSE]).unwrap();
+        ir.add_output(mid, "mo", 0, o[0]).unwrap();
+        ir.inst(top, mid, "u1", &[]).unwrap();
+        // `top` and `lone` are not instantiated; `mid` and `leaf` are.
+        assert_eq!(uninstantiated(&ir), [top, lone]);
+        // One bit at index 0 is a scalar; one bit at index 1, or two bits, are a vector.
+        let m = ir.add_module("ports");
+        ir.add_input(m, "s", 0).unwrap();
+        ir.add_input(m, "hi", 1).unwrap();
+        ir.add_input(m, "v", 0).unwrap();
+        ir.add_input(m, "v", 1).unwrap();
+        let scalar = scalar_ports(&ir, m);
+        assert_eq!(scalar.into_iter().collect::<Vec<_>>(), ["s"]);
     }
 }

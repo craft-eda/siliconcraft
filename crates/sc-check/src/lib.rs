@@ -5,6 +5,7 @@
 //! - [`index`] holds the dense local index of a module that the tables of a check use.
 //! - [`sim`] holds bit-parallel simulation of a cut.
 //! - [`cnf`] holds the Tseitin encoding of cones, built lazily.
+//! - [`hash`] holds the structural hashing of the gates of both circuits in one table.
 //! - [`local`] holds the matching of a node to a node of the other circuit by its function
 //!   over merged points.
 //! - [`sweep`] holds simulation classes, then SAT on candidate pairs, then the output pairs.
@@ -17,6 +18,7 @@
 pub mod cnf;
 pub mod codes;
 pub mod cut;
+pub mod hash;
 pub mod index;
 pub mod knobs;
 pub mod local;
@@ -24,7 +26,7 @@ pub mod patterns;
 pub mod sim;
 pub mod sweep;
 
-pub use cnf::{Encoder, Side};
+pub use cnf::{Encoder, Side, SideLit};
 pub use codes::{
     CHK0001, CHK0002, CHK0003, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CHK0106, CODES,
 };

@@ -12,7 +12,7 @@ use sc_kernel::Job;
 use sc_worker::{Budgets, Limits, Outcome, WorkerEnv, Workers, run};
 
 fn crate_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(crate::manifest_dir())
 }
 
 #[test]

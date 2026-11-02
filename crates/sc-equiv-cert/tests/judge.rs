@@ -9,7 +9,7 @@ use sc_equiv_cert::certifaiger::{
 };
 
 fn fx(name: &str) -> (Option<i32>, String, String) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = Path::new(manifest_dir()).join("tests/fixtures");
     let read = |ext: &str| std::fs::read_to_string(dir.join(format!("{name}.{ext}"))).unwrap();
     let exit = read("exit").trim().parse().unwrap();
     (Some(exit), read("stdout"), read("stderr"))
@@ -527,4 +527,15 @@ fn paths_in_unknown_error_lines_are_reduced_to_base_names() {
     assert!(m.contains("'Base.aig.cnf'"), "{m}");
     assert!(m.contains("(z)"), "{m}");
     assert!(!m.contains('/'), "{m}");
+}
+
+/// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
+/// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).
+fn manifest_dir() -> &'static str {
+    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| {
+            panic!("CARGO_MANIFEST_DIR is not set: run the tests with cargo test or nextest")
+        })
+    })
 }

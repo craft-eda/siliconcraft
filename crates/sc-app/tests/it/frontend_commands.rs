@@ -32,11 +32,15 @@ use sc_word::{Role, WORD, WORD_GOLDEN, WordIr};
 use serde_json::{Value, json};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_sc-app-fake-slang");
-const FRONTEND_TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../sc-frontend/tests");
-const SV: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../sc-frontend/tests/rtl/ff_async_reset.sv"
-);
+fn frontend_tests() -> String {
+    format!("{}/../sc-frontend/tests", crate::manifest_dir())
+}
+fn sv() -> String {
+    format!(
+        "{}/../sc-frontend/tests/rtl/ff_async_reset.sv",
+        crate::manifest_dir()
+    )
+}
 
 fn build() -> BuildId {
     BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false)
@@ -551,11 +555,11 @@ fn exchange_file(dir: &Path, bytes: &[u8]) -> PathBuf {
 fn fake_read(dir: &Path, bytes: &[u8]) -> Value {
     let ex = exchange_file(dir, bytes);
     json!({
-        "sources": [SV],
+        "sources": [sv()],
         "headers": [ex],
         "roots": [
             format!("sc-fake={}", dir.join("fake").display()),
-            format!("src={}", Path::new(SV).parent().unwrap().display()),
+            format!("src={}", Path::new(&sv()).parent().unwrap().display()),
         ],
         "compilation_unit": "single",
     })
@@ -574,7 +578,8 @@ fn elaborate_through_fake_worker() {
     std::fs::create_dir(&scratch).unwrap();
     let mut c = ctx(&reg, Some((&w, &scratch)));
     // The exchange and the golden are the ones that `cargo xtask frontend record` wrote.
-    let recorded = std::fs::read(format!("{FRONTEND_TESTS}/exchange/ff_async_reset.json")).unwrap();
+    let recorded =
+        std::fs::read(format!("{}/exchange/ff_async_reset.json", frontend_tests())).unwrap();
     call(&reg, &mut c, "rtl.read", fake_read(dir.path(), &recorded)).unwrap();
     let out = call(
         &reg,
@@ -584,7 +589,7 @@ fn elaborate_through_fake_worker() {
     )
     .unwrap();
     let golden =
-        std::fs::read_to_string(format!("{FRONTEND_TESTS}/word/ff_async_reset.word")).unwrap();
+        std::fs::read_to_string(format!("{}/word/ff_async_reset.word", frontend_tests())).unwrap();
     assert_eq!(out["modules"], 1);
     assert_eq!(out["tops"], json!(["ff_async_reset"]));
     // The frontend golden with the register controls taken: the hold of `q` is its enable.
@@ -1198,7 +1203,15 @@ fn section_registry_has_rtl() {
     let names: Vec<_> = reg.extensions().iter().map(|d| d.name).collect();
     assert_eq!(
         names,
-        ["bit", "hier", "rtl", "slang.bundle", "word", "word.golden"]
+        [
+            "bit",
+            "hier",
+            "lit_nets",
+            "rtl",
+            "slang.bundle",
+            "word",
+            "word.golden"
+        ]
     );
 }
 

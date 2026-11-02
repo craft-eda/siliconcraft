@@ -17,7 +17,6 @@ use crate::cmd;
 
 /// The crates of the native workstation. Nothing else depends on them, and the default members
 /// of the workspace leave them out.
-#[cfg(test)]
 pub const GUI_CRATES: [&str; 3] = ["sc-ui", "sc-render", "sc-craft-adapter"];
 
 /// Files and folders whose change selects the full run: they change every build, the toolchain
@@ -32,7 +31,8 @@ const FULL_FILES: [&str; 8] = [
     "rust-toolchain.toml",
     "rustfmt.toml",
 ];
-const FULL_PREFIXES: [&str; 5] = ["xtask/", "xtask-stack/", ".github/", "nix/", ".cargo/"];
+const FULL_PREFIXES: [&str; 2] = ["nix/", ".cargo/"];
+const TOOLING_PREFIXES: [&str; 3] = ["xtask/", "xtask-stack/", ".github/"];
 
 /// Files at the root that only the always-run checks read.
 const TEXT_ONLY: [&str; 10] = [
@@ -135,13 +135,15 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
     let mut seeds = BTreeSet::new();
     let mut docs = false;
     let mut guide = false;
+    let mut tooling = false;
     let has = |name: &str| ws.packages.iter().any(|p| p.name == name);
     for f in changed {
         if FULL_FILES.contains(&f.as_str()) || FULL_PREFIXES.iter().any(|p| f.starts_with(p)) {
             full.push(format!("{f} changes every build"));
             continue;
         }
-        let mut mapped = false;
+        let mut mapped = TOOLING_PREFIXES.iter().any(|p| f.starts_with(p));
+        tooling |= mapped;
         if let Some(p) = owner(ws, f) {
             seeds.insert(p.name.clone());
             mapped = true;
@@ -169,14 +171,22 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
     if !full.is_empty() {
         return full_selection(ws, full);
     }
-    let crates = closure(ws, &seeds);
+    let mut crates = closure(ws, &seeds);
+    if tooling {
+        crates.extend(
+            ws.packages
+                .iter()
+                .filter(|p| !GUI_CRATES.contains(&p.name.as_str()))
+                .map(|p| p.name.clone()),
+        );
+    }
     let cli = crates.contains(CLI_CRATE);
     Selection {
         full,
         crates,
-        docs: docs || cli,
-        guide: guide || cli,
-        help: cli,
+        docs: docs || cli || tooling,
+        guide: guide || cli || tooling,
+        help: cli || tooling,
     }
 }
 
@@ -450,6 +460,27 @@ mod tests {
     }
 
     #[test]
+    fn tooling_keeps_headless_coverage_without_unrelated_gui() {
+        let ws = small();
+        for path in [
+            "xtask/src/ci.rs",
+            "xtask-stack/src/main.rs",
+            ".github/workflows/ci.yml",
+        ] {
+            let s = sel(&ws, &[path]);
+            assert!(!s.is_full(), "{path}");
+            assert_eq!(
+                names(&s),
+                ["sc-app", "sc-cli", "sc-fmt", "sc-word", "xtask-stack"],
+                "{path}"
+            );
+            assert!(s.docs && s.guide && s.help);
+        }
+        let s = sel(&ws, &["xtask/src/ci.rs", "crates/sc-render/src/a.rs"]);
+        assert!(s.crates.contains("sc-render") && s.crates.contains("sc-ui"));
+    }
+
+    #[test]
     fn config_files_select_the_full_run() {
         let ws = small();
         for f in [
@@ -458,8 +489,6 @@ mod tests {
             "clippy.toml",
             "flake.nix",
             "nix/x.nix",
-            "xtask/src/ci.rs",
-            ".github/workflows/ci.yml",
             "rust-toolchain.toml",
             ".cargo/config.toml",
         ] {
@@ -552,6 +581,26 @@ mod tests {
                 .iter()
                 .all(|c| GUI_CRATES.contains(&c.as_str()))
         );
+        let core = sel(&ws, &["crates/sc-core/src/lib.rs"]);
+        let native: Vec<&str> = names(&core)
+            .into_iter()
+            .filter(|n| GUI_CRATES.contains(n))
+            .collect();
+        assert_eq!(native, ["sc-render", "sc-ui"]);
+        let craft = sel(&ws, &["crates/sc-craft-adapter/src/lib.rs"]);
+        assert_eq!(names(&craft), ["sc-craft-adapter", "sc-ui"]);
+        let view = sel(&ws, &["crates/sc-view/src/lib.rs"]);
+        let native: Vec<&str> = names(&view)
+            .into_iter()
+            .filter(|n| GUI_CRATES.contains(n))
+            .collect();
+        assert_eq!(native, ["sc-render", "sc-ui"]);
+        let asset = sel(&ws, &["assets/app-icon/siliconcraft-256.png"]);
+        let native: Vec<&str> = names(&asset)
+            .into_iter()
+            .filter(|n| GUI_CRATES.contains(n))
+            .collect();
+        assert_eq!(native, ["sc-craft-adapter", "sc-ui"]);
         assert!(sel(&ws, &["Cargo.lock"]).is_full());
         let docs = sel(&ws, &["docs/site/src/content/docs/design/index.md"]);
         assert!(docs.docs && docs.crates.is_empty());

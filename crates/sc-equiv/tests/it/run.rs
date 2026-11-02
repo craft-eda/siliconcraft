@@ -8,9 +8,9 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use common::{
-    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, TWO_READS, TWO_STATE, UNRESET_READ,
+    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, TWO_READS, TWO_READS_HALF, TWO_STATE, UNRESET_READ,
     UNRESET_READ_COMPLEMENT, UNRESET_READ_UNPAIRED, UNRESET_READ_WRONG, VAC, VALID_DATA, X_LOAD_5,
-    job, no_runner, runner,
+    job, no_runner, partial_runner, runner,
 };
 use sc_equiv::aig::{Claim, TraceVerdict, check_trace, read_trace};
 use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0008, EQV0012};
@@ -306,7 +306,7 @@ fn checker_log_written() {
 #[test]
 fn witness_fixture_is_accepted_by_judge() {
     use sc_equiv::cert::checker::certifaiger::{CertOutcome, EXPECT, judge};
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-search/tests/fixtures/cert");
+    let dir = Path::new(crate::manifest_dir()).join("../sc-equiv-search/tests/fixtures/cert");
     for name in ["two_counters", "x_miter"] {
         let text = std::fs::read_to_string(dir.join(format!("{name}.check.txt"))).unwrap();
         let body: String = text
@@ -612,7 +612,9 @@ fn an_x_constant_into_a_register_keeps_its_x_latches() {
 #[test]
 fn a_wrong_prune_is_caught_by_the_trace_check() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    // The wrong zeros let the induction prove some bads; the partial certificate of that proof
+    // is the checker's to reject (as the real checker does: the zero facts are in the witness).
+    let rn = partial_runner(d.path(), "reject-safety");
     let r = run_frontend_forcing_zeros(
         &clocked_case(d.path(), "run_x_load", X_LOAD_5),
         &rn,
@@ -627,7 +629,14 @@ fn a_wrong_prune_is_caught_by_the_trace_check() {
         r.diagnostics
     );
     assert!(has(&r, &EQV0007), "{:?}", codes(&r));
-    assert_eq!(rn.calls().len(), 0);
+    assert_eq!(rn.calls().len(), 1);
+    assert!(has(&r, &EQV0006), "{:?}", codes(&r));
+    assert!(
+        r.verdict
+            .bits()
+            .iter()
+            .all(|b| b.status != BitStatus::Proved)
+    );
 }
 
 /// Rule "paired start": the same register pairs with the gold register by name, so the gold
@@ -781,5 +790,79 @@ fn the_gold_start_check_is_per_bit() {
             .any(|x| x.code().as_str() == "EQV0016" && x.message.starts_with("`a_o")),
         "{:?}",
         r.diagnostics
+    );
+}
+
+/// The AIGER header fields `M I L O A B` of a binary model file.
+fn header(bytes: &[u8]) -> Vec<u64> {
+    let line = bytes.split(|b| *b == b'\n').next().unwrap();
+    std::str::from_utf8(line)
+        .unwrap()
+        .split(' ')
+        .skip(1)
+        .map(|f| f.parse().unwrap())
+        .collect()
+}
+
+/// A proof of some bads only: the bads the induction proves (`b_o`, through the pair of `r`)
+/// are checked against `model.aig` restricted to them, and only an accepted partial
+/// certificate makes their bits `proved`.
+#[test]
+fn accepted_partial_certificate_proves_exactly_its_bits() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = partial_runner(d.path(), "accept");
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_two_reads", TWO_READS_HALF),
+        &rn,
+        &meter(),
+    );
+    let st: Vec<(String, BitStatus)> = r
+        .verdict
+        .bits()
+        .iter()
+        .map(|b| (b.bit.clone(), b.status))
+        .collect();
+    assert_eq!(
+        st,
+        // `a_o` differs only for its gold start (`EQV0016`): another start matches.
+        vec![
+            ("a_o".to_owned(), BitStatus::Undecided),
+            ("b_o".to_owned(), BitStatus::Proved),
+        ],
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(rn.calls().len(), 1);
+    assert_eq!(r.verdict.status(), RunStatus::Undecided);
+    assert_eq!(r.verdict.counts().proved, 1);
+    let eq = d.path().join("equiv/cert");
+    let full = header(&std::fs::read(eq.join("model.aig")).unwrap());
+    let part = header(&std::fs::read(eq.join("model-partial.aig")).unwrap());
+    // The same inputs, latches, outputs and gates; one bad of the two.
+    assert_eq!(full.len(), 6, "{full:?}");
+    assert_eq!(full[..5], part[..5]);
+    assert_eq!((full[5], part[5]), (2, 1));
+    assert!(eq.join("witness-partial.aig").exists());
+    assert!(!eq.join("witness.aig").exists());
+}
+
+#[test]
+fn rejected_partial_certificate_proves_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = partial_runner(d.path(), "reject-safety");
+    let r = run_frontend(
+        &clocked_case(d.path(), "run_two_reads", TWO_READS_HALF),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(rn.calls().len(), 1);
+    assert!(has(&r, &EQV0006), "{:?}", codes(&r));
+    assert!(
+        r.verdict
+            .bits()
+            .iter()
+            .all(|b| b.status != BitStatus::Proved),
+        "{:?}",
+        r.verdict.bits()
     );
 }

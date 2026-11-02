@@ -63,7 +63,17 @@ flowchart LR
 
 The diagram is drawn in the browser, in the colours of the current theme. Without JavaScript the reader sees its source text, so keep the labels readable as text. A diagram flows top-down (`flowchart TD`) unless it is short, and long labels are shortened. A diagram keeps its natural size and scrolls in its box when it is wider than the page; the reader can open any diagram enlarged.
 
+## Style
+
+- Current state only. No before and after, no counts of past errors, no changelog prose.
+- Do not defend or mention standard tool behaviour that every reader of the format does (for example `translate_off` regions are not synthesised).
+- A results page is the settings, the current table and one line per failing case (code, construct, file).
+- The "On this page" list is a narrow column on the right on wide screens. Content takes the rest of the width and is never overlapped; prose is not capped to a line length.
+- A diagram is legible without zooming: top-down, short labels, no wide left-to-right chains.
+
 ## Interactive figures
+
+No new interactive figures are added for now. Page text, design pages and diagrams are unaffected. The benchmark result pages may use a chart library.
 
 Components are React files in `docs/site/src/components/`. A page that uses one is `.mdx`, imports it below the front matter and renders it with a client directive:
 

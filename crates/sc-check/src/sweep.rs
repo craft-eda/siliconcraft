@@ -6,20 +6,26 @@
 //! 2. Group the nodes by their values on all patterns (a node and its complement are one
 //!    class). A node of the second circuit that falls in the class of a node of the first is
 //!    a candidate pair.
-//! 3. In topological order, ask the solver whether each candidate pair can differ. A proven
-//!    pair is merged: its equality is added as clauses and the node of the second circuit is
+//! 3. Hash the first circuit: a gate with the structure of an earlier gate is merged with it
+//!    (`crate::hash`). With `CheckOpts::local` the first circuit is then reduced (equal gates
+//!    of one class merged by SAT).
+//! 4. In rounds, in topological order over the second circuit: hash each gate against both
+//!    circuits (a gate whose fanins are merged reads its partners, so a merge is hashed into
+//!    its fanouts), then ask the solver whether each candidate pair can differ. A proven pair
+//!    is merged: its equality is added as clauses and the node of the second circuit is
 //!    replaced by its partner, so later cones read the first circuit through it. A pair that
 //!    the budget does not decide is left alone. A pair that differs gives a counterexample;
 //!    every 64 of them are simulated as one more word, which splits the classes. With
-//!    `CheckOpts::local` the first circuit is reduced first (equal gates of one class merged)
-//!    and a node is matched by its function over merged points before SAT (`crate::local`);
-//!    with `CheckOpts::members` above 1 a refuted node is asked against the next members of
-//!    its class.
-//! 4. Decide each output pair: simulation first (a differing pattern is a counterexample),
+//!    `CheckOpts::local` a node is matched by its function over merged points before SAT
+//!    (`crate::local`); with `CheckOpts::members` above 1 a refuted node is asked against the
+//!    next members of its class. A node refuted against every member it was asked against is
+//!    asked again in the next round, after the counterexamples split the classes.
+//! 5. Decide each output pair: simulation first (a differing pattern is a counterexample),
 //!    then the solver. The outputs that the budget leaves undecided are asked again in
 //!    rounds, with the budget of a call doubled in each round, while the escalation
-//!    allowance lasts (`CheckOpts::escalation`).
-//! 5. Replay every counterexample through the simulator on both circuits. One that does not
+//!    allowance lasts (`CheckOpts::escalation`); the merges of a round are hashed into
+//!    their fanouts.
+//! 6. Replay every counterexample through the simulator on both circuits. One that does not
 //!    show its difference is a fault of the check (`CHK0003`), never a `CHK0001`.
 //!
 //! Only the cones asked about are loaded, and the solver is restarted when it has grown, so
@@ -44,9 +50,10 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_kernel::Job;
 use sc_sat::{Budget, SatResult, SatSolver};
 
-use crate::cnf::{Encoder, Side};
+use crate::cnf::{Encoder, Side, SideLit};
 use crate::codes::{CHK0001, CHK0002, CHK0003};
 use crate::cut::{Cut, CutPoint, Pairs, SeqPin};
+use crate::hash::Strash;
 use crate::index::LocalIndex;
 use crate::local::{Fanouts, local_match, table_equal};
 use crate::patterns::{Patterns, patterns};
@@ -107,6 +114,14 @@ pub struct CheckReport {
     pub asked: u32,
     /// Whether the check stopped before it asked every output ([`Stop`]).
     pub stopped: bool,
+    /// The gates merged by structural hashing, without a solver call: gates of the first
+    /// circuit onto earlier gates of the first, and gates of the second onto literals of
+    /// either circuit.
+    pub hashed: u32,
+    /// The rounds of the sweep: each asks the nodes of the second circuit that the round
+    /// before refuted against every member it asked, after their counterexamples split the
+    /// classes.
+    pub rounds: u32,
 }
 
 /// When a check gives up instead of spending the budget on the rest. A stop only turns work
@@ -222,8 +237,7 @@ fn signature(v: &Values, n: NodeId) -> Option<(Vec<u64>, bool)> {
 /// query leaves no assumption behind.
 fn can_differ(
     s: &mut dyn SatSolver,
-    x: sc_sat::Lit,
-    y: sc_sat::Lit,
+    (x, y): (sc_sat::Lit, sc_sat::Lit),
     budget: Budget,
     job: &Job,
 ) -> Result<SatResult, Diagnostic> {
@@ -239,8 +253,7 @@ fn can_differ(
 /// fixed false afterwards.
 fn can_fire(
     s: &mut dyn SatSolver,
-    x: sc_sat::Lit,
-    y: sc_sat::Lit,
+    (x, y): (sc_sat::Lit, sc_sat::Lit),
     budget: Budget,
     job: &Job,
 ) -> Result<SatResult, Diagnostic> {
@@ -305,9 +318,82 @@ struct Miter<'a> {
     enc: Encoder,
     /// Calls since the last restart.
     calls: u32,
+    /// The gates of both circuits by their structure.
+    hash: Strash,
+    /// Per node of each circuit (by local number): its place in the topological order.
+    pos: (Vec<u32>, Vec<u32>),
+}
+
+/// Per node of a module (by local number in `ix`): its place in `order`, `u32::MAX` for a
+/// node not in it.
+fn places(ix: &LocalIndex, order: &[NodeId]) -> Vec<u32> {
+    let mut pos = vec![u32::MAX; ix.len()];
+    for (i, &n) in order.iter().enumerate() {
+        if let Some(k) = ix.get(n) {
+            pos[k] = u32::try_from(i).unwrap_or(u32::MAX);
+        }
+    }
+    pos
 }
 
 impl Miter<'_> {
+    /// The place of node `n` of `side` in its topological order; the constant comes first.
+    fn place(&self, side: Side, n: NodeId) -> u32 {
+        if n.raw() == 0 {
+            return 0;
+        }
+        let k = self.enc.local_index(side).get(n);
+        let pos = if side == Side::A {
+            &self.pos.0
+        } else {
+            &self.pos.1
+        };
+        k.map_or(u32::MAX, |k| pos[k])
+    }
+
+    /// Hashes gate `n` of `side`, which is not replaced, and merges it with the literal of
+    /// the same structure, if there is one (`crate::hash`). A gate of the first circuit is
+    /// only merged onto an earlier gate of the first, a gate of the second onto any literal
+    /// of the first or an earlier one of the second, so the replacements stay acyclic.
+    fn hash(&mut self, s: &mut dyn SatSolver, side: Side, n: NodeId) -> bool {
+        let Some(to) = self.hash.find(self.irs, &self.enc, side, n) else {
+            return false;
+        };
+        let earlier = self.place(to.side, to.lit.node()) < self.place(side, n);
+        let ok = match (side, to.side) {
+            (Side::B, Side::A) => true,
+            (Side::A, Side::A) | (Side::B, Side::B) => earlier,
+            (Side::A, Side::B) => false,
+        };
+        if ok {
+            self.take(s, side, n, to);
+            if side == Side::B {
+                self.enc.mark_hashed(n);
+            }
+        }
+        ok
+    }
+
+    /// Replaces node `n` of `side` by `to`, which it equals. A variable that `n` already has
+    /// is tied to the variable of `to`.
+    fn take(&mut self, s: &mut dyn SatSolver, side: Side, n: NodeId, to: SideLit) {
+        let old = self.enc.var(side, n);
+        match (side, to.side) {
+            (Side::A, _) => self.enc.replace_a(n, to.lit),
+            (Side::B, Side::A) => self.enc.replace(n, to.lit),
+            (Side::B, Side::B) => self.enc.replace_b(n, to.lit),
+        }
+        if let Some(y) = old {
+            let x = self.lit(s, to.side, to.lit);
+            merge(s, x, y);
+            if side == Side::A {
+                self.enc.alias_a(n, x);
+            } else {
+                self.enc.alias(n, x);
+            }
+        }
+    }
+
     fn lit(&mut self, s: &mut dyn SatSolver, side: Side, l: Lit) -> sc_sat::Lit {
         self.enc.lit(s, self.irs, side, l)
     }
@@ -429,11 +515,16 @@ impl Classes {
     }
 
     /// Splits the classes by one more word of values: the nodes of the first circuit, and
-    /// the nodes `rest` of the second that are still to be asked.
+    /// the nodes `rest` of the second that may still be asked (the class of any other node of
+    /// the second is stale afterwards and is never read).
+    ///
+    /// The new classes of an old class are found from its index, each with its word: a class
+    /// splits into a few, so a short list per old class (linked in one table) is searched
+    /// instead of an ordered map of all of them. The new classes are numbered in the order of
+    /// their first member.
     fn refine(&mut self, wa: &Values, wb: &Values, ta: &[NodeId], rest: &[NodeId]) {
-        let mut ids: std::collections::BTreeMap<(u32, u64), u32> =
-            std::collections::BTreeMap::new();
-        ids.insert((0, 0), 0);
+        let mut split = Split::new(self.members.len());
+        split.add(0, 0, 0);
         let mut members = vec![vec![Lit::FALSE]];
         for &n in ta {
             let Some(i) = self.a(n) else { continue };
@@ -445,11 +536,15 @@ impl Classes {
                 self.class_a[i] = NONE;
                 continue;
             };
-            let next = u32::try_from(members.len()).unwrap_or(NONE);
-            let id = *ids.entry((self.class_a[i], w)).or_insert(next);
-            if id == next {
+            let c = self.class_a[i];
+            let id = if let Some(id) = split.find(c, w) {
+                id
+            } else {
+                let next = u32::try_from(members.len()).unwrap_or(NONE);
+                split.add(c, w, next);
                 members.push(Vec::new());
-            }
+                next
+            };
             members[id as usize].push(l);
             self.class_a[i] = id;
         }
@@ -460,10 +555,50 @@ impl Classes {
             }
             let w = wb.word(Lit::new(n, self.flip_b[i]), 0);
             self.class_b[i] = w
-                .and_then(|w| ids.get(&(self.class_b[i], w)).copied())
+                .and_then(|w| split.find(self.class_b[i], w))
                 .unwrap_or(NONE);
         }
         self.members = members;
+    }
+}
+
+/// The new classes of each old class in a refinement: per old class the head of a list of
+/// (word, new class) entries in one table.
+struct Split {
+    head: Vec<u32>,
+    /// The entries: word, new class, next entry of the same old class (`NONE` ends a list).
+    entries: Vec<(u64, u32, u32)>,
+}
+
+impl Split {
+    fn new(classes: usize) -> Split {
+        Split {
+            head: vec![NONE; classes],
+            entries: Vec::new(),
+        }
+    }
+
+    /// The new class of the members of old class `c` with word `w`.
+    fn find(&self, c: u32, w: u64) -> Option<u32> {
+        let mut e = *self.head.get(c as usize)?;
+        while e != NONE {
+            let (word, id, next) = self.entries[e as usize];
+            if word == w {
+                return Some(id);
+            }
+            e = next;
+        }
+        None
+    }
+
+    /// Records new class `id` for the members of old class `c` with word `w`.
+    fn add(&mut self, c: u32, w: u64, id: u32) {
+        let Some(h) = self.head.get_mut(c as usize) else {
+            return;
+        };
+        let e = u32::try_from(self.entries.len()).unwrap_or(NONE);
+        self.entries.push((w, id, *h));
+        *h = e;
     }
 }
 
@@ -518,10 +653,82 @@ fn replay(
     Ok(())
 }
 
-/// One word of patterns from the first 64 input assignments (the member search of one node can
-/// add up to `MEMBER_TRIES` counterexamples after the batch is full; the rest only refine
-/// later), assignment `k` in bit `k`. The bits after the last assignment are 0, which is an
-/// input assignment too.
+/// The rounds of the sweep at most. A proposed bound, not a measured one: a round only asks
+/// the nodes that the round before refuted, so the rounds end early when the classes stop
+/// splitting; see the design page `equivalence`.
+const ROUNDS: u32 = 8;
+
+/// One word of patterns for the refinement of the classes from up to 64 counterexamples:
+/// the counterexamples, then their distance-1 neighbours (one input flipped each, Mishchenko
+/// et al. 2006, "Improvements to Combinational Equivalence Checking", section 3.1) in the
+/// bits that are left, so the word splits more classes at no further cost. The paper flips
+/// the inputs in the support of the pair; here the flipped input is a fixed spread of all
+/// inputs, which needs no cone walk.
+fn refine_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
+    let cex = &cex[..cex.len().min(CEX_BATCH)];
+    if inputs == 0 || cex.is_empty() {
+        return cex_patterns(cex, inputs);
+    }
+    // Slot `k` below the counterexamples is counterexample `k`; slot `k` above is
+    // counterexample `k % len` with input `flip(k)` flipped.
+    let len = cex.len();
+    let flip = |j: usize| (j.wrapping_mul(0x9E37_79B9) >> 7) % inputs;
+    let mut rows: Vec<u64> = (0..inputs)
+        .map(|i| (0..CEX_BATCH).fold(0u64, |w, k| w | (u64::from(cex[k % len][i]) << k)))
+        .collect();
+    for k in len..CEX_BATCH {
+        rows[flip(k - len)] ^= 1u64 << k;
+    }
+    Patterns::from_rows(1, rows)
+}
+
+/// Splits the classes by the counterexamples `cex`, 64 a word ([`refine_patterns`]): the
+/// nodes of the first circuit in `ta` and of the second in `rest`. A node refuted against
+/// several members can leave more than 64, and every one of them is used.
+///
+/// # Errors
+/// The errors of the simulation.
+fn split(
+    classes: &mut Classes,
+    resim: &Resim<'_>,
+    (ta, rest): (&[NodeId], &[NodeId]),
+    cex: &[Vec<bool>],
+    inputs: usize,
+) -> Result<(), Diagnostic> {
+    for chunk in cex.chunks(CEX_BATCH) {
+        if let Some(word) = refine_patterns(chunk, inputs) {
+            let (wa, wb) = resim(&word)?;
+            classes.refine(&wa, &wb, ta, rest);
+        }
+    }
+    Ok(())
+}
+
+/// Splits the classes by the first 64 counterexamples of `cex`, one word for each 64, and
+/// keeps the rest for the next word: a member search can leave a few more than 64, and a
+/// word of them alone would cost a whole simulation for a few patterns.
+///
+/// # Errors
+/// The errors of the simulation.
+fn split_full(
+    classes: &mut Classes,
+    resim: &Resim<'_>,
+    (ta, rest): (&[NodeId], &[NodeId]),
+    cex: &mut Vec<Vec<bool>>,
+    inputs: usize,
+) -> Result<(), Diagnostic> {
+    while cex.len() >= CEX_BATCH {
+        if let Some(word) = cex_patterns(&cex[..CEX_BATCH], inputs) {
+            let (wa, wb) = resim(&word)?;
+            classes.refine(&wa, &wb, ta, rest);
+        }
+        cex.drain(..CEX_BATCH);
+    }
+    Ok(())
+}
+
+/// One word of patterns from the first 64 input assignments, assignment `k` in bit `k`. The
+/// bits after the last assignment are 0, which is an input assignment too.
 fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
     let rows = (0..inputs)
         .map(|i| {
@@ -548,7 +755,7 @@ fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
 /// go in topological order, the solver restarts at fixed points and is deterministic.
 ///
 /// With [`CheckOpts::local`], outputs that the check leaves undecided are asked once more by
-/// a second check without the reduction, the local matching and the member search (the
+/// a second check without the SAT reduction, the local matching and the member search (the
 /// representative only), which merges other pairs:
 /// the two strategies decide different outputs, and each answer is exact, so an output keeps
 /// the answer of whichever check decided it.
@@ -658,6 +865,8 @@ fn take_second(first: &mut CheckReport, second: CheckReport) {
         }
     }
     first.merged += second.merged;
+    first.hashed += second.hashed;
+    first.rounds += second.rounds;
     first.asked = first.asked.max(second.asked);
     first.stopped |= second.stopped;
     first.exhausted = second.exhausted || first.outputs.iter().any(|o| o.1 == OutStatus::Undecided);
@@ -716,6 +925,8 @@ fn check_once(
         irs: (ira, irb),
         enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
         calls: 0,
+        hash: Strash::new(),
+        pos: (places(&ix_a, &ta), places(&ix_b, &tb)),
     };
     for p in &pairs.inputs {
         let (la, lb) = (p.a.1, p.b.1);
@@ -745,101 +956,179 @@ fn check_once(
     let hint_table = HintTable::new(hints, &ix_a, &ix_b, irb);
     let mut cex: Vec<Vec<bool>> = Vec::new();
     let mut open: Vec<Open> = Vec::new();
-    let mut merged = 0u32;
-    if opts.local {
-        merged += reduce_first(
-            &mut miter,
-            solver,
-            (ira, &ta, &mark_a),
-            &tb,
-            &resim,
-            &mut classes,
-            pairs,
-            opts,
-            job,
-        )?;
+    // Both circuits are hashed first, the first, then the second onto it: a gate of the
+    // second with the structure of a gate of the first needs no candidate. Then the first
+    // circuit is reduced (with `local`, hashed again after each merge) in the classes that
+    // the second circuit still meets: those of its gates that are still open and of their
+    // fanins, which the open gates read.
+    let mut hashed = rehash(&mut miter, solver, Side::A, &ta, &mark_a);
+    hashed += rehash(&mut miter, solver, Side::B, &tb, &mark_b);
+    let mut meets = vec![false; ix_b.len()];
+    for &n in &tb {
+        let Some(i) = ix_b.get(n).filter(|&i| mark_b[i]) else {
+            continue;
+        };
+        if is_gate(irb, n) && !miter.enc.is_replaced(Side::B, n) {
+            meets[i] = true;
+            for f in irb.fanins(n) {
+                if let Some(k) = ix_b.get(f.node()) {
+                    meets[k] = true;
+                }
+            }
+        }
     }
+    let open_b: Vec<NodeId> = tb
+        .iter()
+        .copied()
+        .filter(|&n| ix_b.get(n).is_some_and(|i| meets[i]))
+        .collect();
+    let (mut merged, again) = reduce_first(
+        &mut miter,
+        solver,
+        (ira, &ta, &mark_a),
+        &open_b,
+        &resim,
+        &mut classes,
+        pairs,
+        opts,
+        job,
+    )?;
+    hashed += again;
     let fanouts = if opts.local {
         Fanouts::new(ira, &ta, &mark_a, &miter.enc)
     } else {
         Fanouts::empty()
     };
-    for (k, &n) in tb.iter().enumerate() {
-        if cex.len() >= CEX_BATCH {
-            if let Some(word) = cex_patterns(&cex, pairs.inputs.len()) {
-                let (wa, wb) = resim(&word)?;
-                classes.refine(&wa, &wb, &ta, &tb[k..]);
+    // Rounds over the second circuit in topological order. Every gate is hashed first (its
+    // fanins have their merges of this round). The first round asks every node that has a
+    // candidate; a later round asks again the nodes that the round before refuted against
+    // every member it asked, after their counterexamples split the classes (the iterations
+    // of fraiging of Mishchenko et al. 2006, section 4), so a refuted representative does
+    // not leave an equal member unasked.
+    let mut ask = vec![true; ix_b.len()];
+    let mut rounds = 0u32;
+    while rounds < ROUNDS {
+        rounds += 1;
+        let mut again = vec![false; ix_b.len()];
+        // The nodes of this round to ask again, in order: with the nodes still ahead, they are
+        // the nodes whose classes a split must keep.
+        let mut pend: Vec<NodeId> = Vec::new();
+        for (k, &n) in tb.iter().enumerate() {
+            if cex.len() >= CEX_BATCH {
+                let rest: Vec<NodeId> = pend.iter().chain(&tb[k..]).copied().collect();
+                split_full(
+                    &mut classes,
+                    &resim,
+                    (&ta, &rest),
+                    &mut cex,
+                    pairs.inputs.len(),
+                )?;
             }
-            cex.clear();
-        }
-        if ix_b.get(n).is_some_and(|i| mark_b[i]) && !hint_table.rows.is_empty() {
-            let mut ask = Ask {
-                miter: &mut miter,
-                solver: &mut *solver,
-                sim: (&va, &vb, &pats),
-                pairs,
-                budget: opts.budget,
-                job,
+            let Some(i) = ix_b.get(n).filter(|&i| mark_b[i]) else {
+                continue;
             };
-            let h = ask_hints(&mut ask, &hint_table, n)?;
-            sat_calls += h.calls;
-            exhausted |= h.exhausted;
-            cex.extend(h.cex);
-            if h.merged {
-                merged += 1;
-                hinted += 1;
+            if !is_gate(irb, n) || miter.enc.is_replaced(Side::B, n) {
                 continue;
             }
-        }
-        let (c, flip) = classes.of_b(n);
-        if c == NONE {
-            continue;
-        }
-        if opts.local && merge_local(&mut miter, solver, &fanouts, n) {
-            merged += 1;
-            continue;
-        }
-        let tries = classes.members[c as usize]
-            .len()
-            .min(opts.members.max(1) as usize);
-        // The members of the class in turn, until one is proved equal (Mishchenko et al. 2005,
-        // figure 4): a class of the first circuit can hold nodes that simulation did not tell
-        // apart, and the node may be equal to a later one. A refuted member is passed; an
-        // exhausted one ends the search.
-        for t in 0..tries {
-            let ra = classes.members[c as usize][t];
-            // A member replaced by an earlier one is that one, which was asked already.
-            if miter.enc.canon(ra.node()).node() != ra.node() {
+            if miter.hash(solver, Side::B, n) {
+                hashed += 1;
                 continue;
             }
-            miter.restart_if_due(solver);
-            let x = miter.lit(solver, Side::A, ra);
-            let y = miter.lit(solver, Side::B, Lit::new(n, flip));
-            if x == y {
-                break;
+            if !ask[i] {
+                continue;
             }
-            sat_calls += 1;
-            miter.calls += 1;
-            match can_differ(solver, x, y, opts.budget, job)? {
-                SatResult::Unsat(_) => {
-                    merge(solver, x, y);
-                    // Node `n` is `ra` complemented by `flip`: later cones read the first
-                    // circuit.
-                    miter.enc.replace(n, if flip { ra.not() } else { ra });
-                    miter.enc.alias(n, if flip { !x } else { x });
+            // The hints of the gate, in the first round, before its class.
+            if rounds == 1 && !hint_table.rows.is_empty() {
+                let mut q = Ask {
+                    miter: &mut miter,
+                    solver: &mut *solver,
+                    sim: (&va, &vb, &pats),
+                    pairs,
+                    budget: opts.budget,
+                    job,
+                };
+                let h = ask_hints(&mut q, &hint_table, n)?;
+                sat_calls += h.calls;
+                exhausted |= h.exhausted;
+                cex.extend(h.cex);
+                open.extend(h.open);
+                if h.merged {
                     merged += 1;
-                    break;
-                }
-                SatResult::Sat(model) => cex.push(miter.witness(pairs, &model)),
-                SatResult::Exhausted => {
-                    // A hard pair: the next members would cost as much. Escalation asks it
-                    // again.
-                    exhausted = true;
-                    open.push(Open { n, flip, ra });
-                    break;
+                    hinted += 1;
+                    continue;
                 }
             }
+            let (c, flip) = classes.of_b(n);
+            if c == NONE {
+                continue;
+            }
+            if opts.local && merge_local(&mut miter, solver, &fanouts, n) {
+                merged += 1;
+                continue;
+            }
+            // The members of the class in turn, until one is proved equal (Mishchenko et al.
+            // 2005, figure 4): a class of the first circuit can hold nodes that simulation did
+            // not tell apart, and the node may be equal to a later one. A refuted member is
+            // passed; an exhausted one ends the search. A member replaced by an earlier one
+            // is that one, so it is not asked.
+            let mut tried = 0u32;
+            let mut refuted = false;
+            for t in 0..classes.members[c as usize].len() {
+                if tried >= opts.members.max(1) {
+                    break;
+                }
+                let ra = classes.members[c as usize][t];
+                if miter.enc.canon(ra.node()).node() != ra.node() {
+                    continue;
+                }
+                tried += 1;
+                miter.restart_if_due(solver);
+                let x = miter.lit(solver, Side::A, ra);
+                let y = miter.lit(solver, Side::B, Lit::new(n, flip));
+                if x == y {
+                    refuted = false;
+                    break;
+                }
+                sat_calls += 1;
+                miter.calls += 1;
+                match can_differ(solver, (x, y), opts.budget, job)? {
+                    SatResult::Unsat(_) => {
+                        merge(solver, x, y);
+                        // Node `n` is `ra` complemented by `flip`: later cones read the first
+                        // circuit.
+                        miter.enc.replace(n, if flip { ra.not() } else { ra });
+                        miter.enc.alias(n, if flip { !x } else { x });
+                        merged += 1;
+                        refuted = false;
+                        break;
+                    }
+                    SatResult::Sat(model) => {
+                        cex.push(miter.witness(pairs, &model));
+                        refuted = true;
+                    }
+                    SatResult::Exhausted => {
+                        // A hard pair: the next members would cost as much. Escalation asks
+                        // it again.
+                        exhausted = true;
+                        open.push(Open { n, flip, ra });
+                        refuted = false;
+                        break;
+                    }
+                }
+            }
+            if refuted {
+                again[i] = true;
+                pend.push(n);
+            }
         }
+        // A round that refuted nothing ends the sweep; nothing reads the classes after it.
+        if pend.is_empty() {
+            break;
+        }
+        // The counterexamples of the round split the classes of the nodes asked next.
+        split(&mut classes, &resim, (&ta, &pend), &cex, pairs.inputs.len())?;
+        cex.clear();
+        ask = again;
     }
 
     sweep_span.record("sat_calls", sat_calls);
@@ -908,9 +1197,9 @@ fn check_once(
             &mut miter,
             solver,
             (pairs, &mut outputs, &fire),
-            (irb, &ix_b, &tb, &mut open, &mut merged, &fanouts),
+            (irb, &ix_b, &tb, &mark_b, &mut open, &fanouts),
             sim,
-            (opts, left),
+            (opts, left, &mut merged, &mut hashed),
             job,
         )?
     };
@@ -923,6 +1212,8 @@ fn check_once(
         merged,
         asked,
         stopped,
+        hashed,
+        rounds,
     })
 }
 
@@ -959,7 +1250,7 @@ fn decide(
         let x = miter.lit(solver, Side::A, la);
         let y = miter.lit(solver, Side::B, lb);
         miter.calls += 1;
-        match can_fire(solver, x, y, budget, job)? {
+        match can_fire(solver, (x, y), budget, job)? {
             SatResult::Sat(model) => {
                 let w = miter.witness(pairs, &model);
                 return Ok(OutStatus::Differs(assignment(&|i| w[i])));
@@ -979,7 +1270,7 @@ fn decide(
         return Ok(OutStatus::Equal);
     }
     miter.calls += 1;
-    Ok(match can_differ(solver, x, y, budget, job)? {
+    Ok(match can_differ(solver, (x, y), budget, job)? {
         SatResult::Unsat(_) => {
             merge(solver, x, y);
             OutStatus::Equal
@@ -1025,16 +1316,16 @@ fn escalate(
     miter: &mut Miter<'_>,
     solver: &mut dyn SatSolver,
     (pairs, outputs, fire): (&Pairs, &mut [(CutPoint, OutStatus)], &[bool]),
-    (irb, ix_b, tb, open, merged, fanouts): (
+    (irb, ix_b, tb, mark_b, open, fanouts): (
         &BitIr,
         &LocalIndex,
         &[NodeId],
+        &[bool],
         &mut Vec<Open>,
-        &mut u32,
         &Fanouts,
     ),
     sim: Sim<'_>,
-    (opts, left): (&CheckOpts, &mut u64),
+    (opts, left, merged, hashed): (&CheckOpts, &mut u64, &mut u32, &mut u32),
     job: &Job,
 ) -> Result<u32, Diagnostic> {
     let mut budget = opts.budget.conflicts.unwrap_or(0).max(1);
@@ -1113,6 +1404,8 @@ fn escalate(
         }
         kept.extend(pending);
         *open = kept;
+        // The pairs merged in this round are hashed into their fanouts.
+        *hashed += rehash(miter, solver, Side::B, tb, mark_b);
         if budget > *left {
             return Ok(decided);
         }
@@ -1120,7 +1413,9 @@ fn escalate(
     Ok(decided)
 }
 
-/// Reduces the first circuit: each gate of a class that is not its first member, in a class
+/// Hashes the first circuit and, with [`CheckOpts::local`], reduces it. Each gate in a cone
+/// of an output that has the structure of an earlier gate is merged with it
+/// (`crate::hash`). Then each gate of a class that is not its first member, in a class
 /// that a node of the second circuit is in and that is not the class of the constant, is
 /// asked, in topological order, against the
 /// earlier members that are not replaced, at most
@@ -1129,7 +1424,8 @@ fn escalate(
 /// circuit merged with one of two equal nodes of the first still matches the cones built on
 /// the other (Kuehlmann et al. 2002 and Mishchenko et al. 2005 merge every pair of equal
 /// nodes of the miter, not only pairs across the two circuits). Every 64 counterexamples
-/// split the classes, as in the sweep. Gives the number of nodes replaced.
+/// split the classes, as in the sweep. Gives the number of nodes replaced by SAT and by
+/// hashing.
 #[allow(
     clippy::too_many_arguments,
     reason = "both circuits with their cuts, as check_comb holds them"
@@ -1144,23 +1440,27 @@ fn reduce_first(
     pairs: &Pairs,
     opts: &CheckOpts,
     job: &Job,
-) -> Result<u32, Diagnostic> {
-    let mut merged = 0u32;
+) -> Result<(u32, u32), Diagnostic> {
+    let (mut merged, mut hashed) = (0u32, 0u32);
     let mut cex: Vec<Vec<bool>> = Vec::new();
     let mut met = classes.met(tb);
     for &x in ta {
         if cex.len() >= CEX_BATCH {
-            if let Some(word) = cex_patterns(&cex, pairs.inputs.len()) {
-                let (wa, wb) = resim(&word)?;
-                classes.refine(&wa, &wb, ta, tb);
-                met = classes.met(tb);
-            }
-            cex.clear();
+            split_full(classes, resim, (ta, tb), &mut cex, pairs.inputs.len())?;
+            met = classes.met(tb);
         }
         let Some(i) = classes.a(x).filter(|&i| mark_a[i]) else {
             continue;
         };
-        if !is_gate(ira, x) {
+        if !is_gate(ira, x) || miter.enc.is_replaced(Side::A, x) {
+            continue;
+        }
+        // Hashed again: an earlier gate may have been merged by SAT since the first pass.
+        if miter.hash(solver, Side::A, x) {
+            hashed += 1;
+            continue;
+        }
+        if !opts.local {
             continue;
         }
         let c = classes.class_a[i];
@@ -1187,7 +1487,7 @@ fn reduce_first(
                 break;
             }
             miter.calls += 1;
-            match can_differ(solver, a, b, opts.budget, job)? {
+            match can_differ(solver, (a, b), opts.budget, job)? {
                 SatResult::Unsat(_) => {
                     merge(solver, a, b);
                     // `x` complemented by `fx` is `m`.
@@ -1202,7 +1502,35 @@ fn reduce_first(
             }
         }
     }
-    Ok(merged)
+    Ok((merged, hashed))
+}
+
+/// Hashes every gate of `side` in a cone of an output (`mark`) that is not replaced, in the
+/// topological order `order`: before the sweep, and again after merges made outside it.
+/// Gives the number of gates merged.
+fn rehash(
+    miter: &mut Miter<'_>,
+    solver: &mut dyn SatSolver,
+    side: Side,
+    order: &[NodeId],
+    mark: &[bool],
+) -> u32 {
+    let ir = if side == Side::A {
+        miter.irs.0
+    } else {
+        miter.irs.1
+    };
+    let mut hashed = 0;
+    for &n in order {
+        if miter.enc.local_index(side).get(n).is_some_and(|i| mark[i])
+            && is_gate(ir, n)
+            && !miter.enc.is_replaced(side, n)
+            && miter.hash(solver, side, n)
+        {
+            hashed += 1;
+        }
+    }
+    hashed
 }
 
 /// Merges node `n` of the second circuit with a literal of the first that
@@ -1300,13 +1628,16 @@ struct Asked {
     exhausted: bool,
     /// The counterexamples of the refuted hints.
     cex: Vec<Vec<bool>>,
+    /// The hints that the budget left open, for the escalation.
+    open: Vec<Open>,
 }
 
 /// Asks the hinted literals of node `n` of the second circuit in turn until one is proved
 /// equal and merged: simulation first (a difference refutes the hint), then the truth tables
 /// over the inputs of the cell ([`table_equal`], with the hinted nodes as the cell
-/// boundaries; equal tables prove the pair, different ones leave it to the class search), then the solver within the budget of a call when no table
-/// is at hand.
+/// boundaries; equal tables prove the pair), then the solver within the budget of a call when
+/// there is no table or the tables differ (over points that depend on each other, equal
+/// functions can have different tables).
 fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Asked, Diagnostic> {
     let hints = table.of(n);
     let mut out = Asked::default();
@@ -1318,14 +1649,12 @@ fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Aske
         if first_difference(va, vb, l, Lit::new(n, false), pats.words()).is_some() {
             continue;
         }
-        match table_equal(ask.miter.irs, &ask.miter.enc, n, target, &|v| table.has(v)) {
-            Some(true) => {
-                merge_proved(ask.miter, ask.solver, n, target);
-                out.merged = true;
-                return Ok(out);
-            }
-            Some(false) => continue,
-            None => {}
+        // Different tables prove nothing (the points can depend on each other), so they go to
+        // the solver like a cone without a table.
+        if table_equal(ask.miter.irs, &ask.miter.enc, n, target, &|v| table.has(v)) == Some(true) {
+            merge_proved(ask.miter, ask.solver, n, target);
+            out.merged = true;
+            return Ok(out);
         }
         ask.miter.restart_if_due(ask.solver);
         let x = ask.miter.lit(ask.solver, Side::A, target);
@@ -1333,7 +1662,7 @@ fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Aske
         if x != y {
             out.calls += 1;
             ask.miter.calls += 1;
-            match can_differ(ask.solver, x, y, ask.budget, ask.job)? {
+            match can_differ(ask.solver, (x, y), ask.budget, ask.job)? {
                 SatResult::Unsat(_) => merge(ask.solver, x, y),
                 SatResult::Sat(model) => {
                     out.cex.push(ask.miter.witness(ask.pairs, &model));
@@ -1341,6 +1670,11 @@ fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Aske
                 }
                 SatResult::Exhausted => {
                     out.exhausted = true;
+                    out.open.push(Open {
+                        n,
+                        flip: false,
+                        ra: target,
+                    });
                     continue;
                 }
             }
@@ -1367,7 +1701,7 @@ fn prove_open(
         SatResult::Unsat(Vec::new())
     } else {
         miter.calls += 1;
-        can_differ(solver, x, y, budget, job)?
+        can_differ(solver, (x, y), budget, job)?
     };
     if let SatResult::Unsat(_) = r {
         merge(solver, x, y);
@@ -1393,6 +1727,7 @@ mod tests {
 
     use super::*;
     use crate::cut::{comb_cut, id_key, pair};
+    use crate::sim::simulate;
 
     /// `y` is the AND (or the OR) of `x[0]` and `x[1]`.
     fn gate(or: bool) -> (BitIr, BModuleId) {
@@ -1422,6 +1757,185 @@ mod tests {
         assert_eq!(p.row(1), [u64::MAX]);
     }
 
+    /// The parity of 10 inputs: chained XOR nodes up, or (`ands`) XORs of three ANDs chained
+    /// down. The two forms are a pair the solver needs conflicts for.
+    fn parity(ands: bool) -> (BitIr, BModuleId, Lit) {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("par");
+        let x: Vec<Lit> = (0..10).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
+        let p = if ands {
+            x.iter().rev().skip(1).fold(x[9], |acc, &l| {
+                let a = ir.and(m, acc, l.not(), None).unwrap();
+                let b = ir.and(m, acc.not(), l, None).unwrap();
+                ir.and(m, a.not(), b.not(), None).unwrap().not()
+            })
+        } else {
+            x[1..]
+                .iter()
+                .fold(x[0], |acc, &l| ir.xor(m, acc, l, None).unwrap())
+        };
+        ir.add_output(m, "p", 0, p).unwrap();
+        (ir, m, p)
+    }
+
+    #[test]
+    fn a_hint_the_budget_leaves_open_is_kept_for_the_escalation() {
+        let (a, b) = (parity(false), parity(true));
+        let pairs = pair(
+            &comb_cut(&a.0, a.1),
+            &comb_cut(&b.0, b.1),
+            &id_key(&a.0),
+            &id_key(&b.0),
+        )
+        .unwrap();
+        let pats = patterns(1, 10, 1);
+        let cut = |side: usize| Cut {
+            inputs: pairs
+                .inputs
+                .iter()
+                .map(|p| if side == 0 { p.a } else { p.b })
+                .collect(),
+            outputs: Vec::new(),
+        };
+        let va = simulate(&a.0, a.1, &cut(0), &pats).unwrap();
+        let vb = simulate(&b.0, b.1, &cut(1), &pats).unwrap();
+        let (ix_a, ix_b) = (
+            Arc::new(LocalIndex::new(&a.0, a.1)),
+            Arc::new(LocalIndex::new(&b.0, b.1)),
+        );
+        let table = HintTable::new(&[Hint { a: a.2, b: b.2 }], &ix_a, &ix_b, &b.0);
+        let want = if b.2.is_compl() { a.2.not() } else { a.2 };
+        let ask_with = |conflicts: u64| {
+            let mut miter = Miter {
+                irs: (&a.0, &b.0),
+                enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
+                calls: 0,
+                hash: Strash::new(),
+                pos: (
+                    places(&ix_a, &check_cut(&a.0, &ix_a, &cut(0), &pats).unwrap()),
+                    places(&ix_b, &check_cut(&b.0, &ix_b, &cut(1), &pats).unwrap()),
+                ),
+            };
+            for p in &pairs.inputs {
+                let (la, lb) = (p.a.1, p.b.1);
+                miter.enc.replace(
+                    lb.node(),
+                    Lit::new(la.node(), la.is_compl() != lb.is_compl()),
+                );
+            }
+            let mut solver = sc_sat::BatSolver::new();
+            let job = Job::default();
+            let mut ask = Ask {
+                miter: &mut miter,
+                solver: &mut solver,
+                sim: (&va, &vb, &pats),
+                pairs: &pairs,
+                budget: Budget::conflicts(conflicts),
+                job: &job,
+            };
+            ask_hints(&mut ask, &table, b.2.node()).unwrap()
+        };
+        // No conflict allowed: the hint stays open and is handed to the escalation.
+        let open = ask_with(0);
+        assert!(!open.merged && open.exhausted);
+        assert_eq!(open.open.len(), 1);
+        assert_eq!(
+            (open.open[0].n, open.open[0].flip, open.open[0].ra),
+            (b.2.node(), false, want)
+        );
+        // With a budget it is proved and merged, and nothing is left open.
+        let proved = ask_with(100_000);
+        assert!(proved.merged && proved.open.is_empty());
+    }
+
+    #[test]
+    fn a_hint_whose_tables_differ_is_asked_of_the_solver() {
+        // a: u = x0 & x1. b: u = x0 & x1 and n = u & x0, a cell over the output `u` of another
+        // cell and `x0`. `n` is hinted with `u`: over the points `u` and `x0` the tables differ
+        // (`u & x0` against `u`), because `u` depends on `x0`; the solver proves the pair.
+        let mut ia = BitIr::new();
+        let ma = ia.add_module("t");
+        let (a0, a1) = (
+            ia.add_input(ma, "x", 0).unwrap(),
+            ia.add_input(ma, "x", 1).unwrap(),
+        );
+        let ua = ia.and(ma, a0, a1, None).unwrap();
+        ia.add_output(ma, "y", 0, ua).unwrap();
+        let mut ib = BitIr::new();
+        let mb = ib.add_module("t");
+        let (b0, b1) = (
+            ib.add_input(mb, "x", 0).unwrap(),
+            ib.add_input(mb, "x", 1).unwrap(),
+        );
+        let ub = ib.and(mb, b0, b1, None).unwrap();
+        let nb = ib.and(mb, ub, b0, None).unwrap();
+        ib.add_output(mb, "y", 0, nb).unwrap();
+        let pairs = pair(
+            &comb_cut(&ia, ma),
+            &comb_cut(&ib, mb),
+            &id_key(&ia),
+            &id_key(&ib),
+        )
+        .unwrap();
+        let pats = patterns(1, 2, 1);
+        let cut = |side: usize| Cut {
+            inputs: pairs
+                .inputs
+                .iter()
+                .map(|p| if side == 0 { p.a } else { p.b })
+                .collect(),
+            outputs: Vec::new(),
+        };
+        let va = simulate(&ia, ma, &cut(0), &pats).unwrap();
+        let vb = simulate(&ib, mb, &cut(1), &pats).unwrap();
+        let (ix_a, ix_b) = (
+            Arc::new(LocalIndex::new(&ia, ma)),
+            Arc::new(LocalIndex::new(&ib, mb)),
+        );
+        let table = HintTable::new(
+            &[Hint { a: ua, b: ub }, Hint { a: ua, b: nb }],
+            &ix_a,
+            &ix_b,
+            &ib,
+        );
+        let mut miter = Miter {
+            irs: (&ia, &ib),
+            enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
+            calls: 0,
+            hash: Strash::new(),
+            pos: (
+                places(&ix_a, &check_cut(&ia, &ix_a, &cut(0), &pats).unwrap()),
+                places(&ix_b, &check_cut(&ib, &ix_b, &cut(1), &pats).unwrap()),
+            ),
+        };
+        for p in &pairs.inputs {
+            miter.enc.replace(p.b.1.node(), p.a.1);
+        }
+        // `u` of b is merged, as its own hint would have done.
+        miter.enc.replace(ub.node(), ua);
+        assert_eq!(
+            crate::local::table_equal((&ia, &ib), &miter.enc, nb.node(), ua, &|v| table.has(v)),
+            Some(false)
+        );
+        let mut solver = sc_sat::BatSolver::new();
+        let job = Job::default();
+        let mut ask = Ask {
+            miter: &mut miter,
+            solver: &mut solver,
+            sim: (&va, &vb, &pats),
+            pairs: &pairs,
+            budget: Budget::conflicts(1000),
+            job: &job,
+        };
+        let out = ask_hints(&mut ask, &table, nb.node()).unwrap();
+        assert!(
+            out.merged && out.calls == 1,
+            "{:?}",
+            (out.merged, out.calls)
+        );
+        assert_eq!(miter.enc.replacement(nb.node()), Some(ua));
+    }
+
     #[test]
     fn the_second_check_answers_what_the_first_left_open() {
         let p = |i: u32| CutPoint::Port {
@@ -1439,6 +1953,8 @@ mod tests {
             merged: 3,
             asked: 0,
             stopped: false,
+            hashed: 0,
+            rounds: 1,
         };
         let second = CheckReport {
             outputs: vec![
@@ -1450,6 +1966,8 @@ mod tests {
             merged: 4,
             asked: 0,
             stopped: false,
+            hashed: 0,
+            rounds: 1,
         };
         take_second(&mut first, second);
         // An answer of the first check stays; the open ones take the answers of the second.
@@ -1472,6 +1990,8 @@ mod tests {
             merged: 0,
             asked: 0,
             stopped: false,
+            hashed: 0,
+            rounds: 1,
         };
         take_second(
             &mut open,
@@ -1481,6 +2001,8 @@ mod tests {
                 merged: 0,
                 asked: 0,
                 stopped: false,
+                hashed: 0,
+                rounds: 1,
             },
         );
         assert!(open.exhausted);

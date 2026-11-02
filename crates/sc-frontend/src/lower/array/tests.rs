@@ -2168,8 +2168,8 @@ fn recorded_constant_tables_read_their_elements_and_defaults() {
     // descending range and a signed element, each read with a computed index. An index outside
     // the range reads the default of the element type (IEEE 1800-2023 7.4.5): dontcare, so 0
     // or all ones by the evaluation mode, for these four-state elements.
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/exchange/rom_param_shapes.json");
+    let path =
+        std::path::Path::new(crate::manifest_dir()).join("tests/exchange/rom_param_shapes.json");
     let ex = crate::exchange::read(&std::fs::read(path).unwrap()).unwrap();
     let l = lowered(&ex);
     let run = |ins: &[(&str, u128)], dc: Dc| {

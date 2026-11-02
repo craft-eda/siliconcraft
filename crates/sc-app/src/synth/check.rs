@@ -6,11 +6,12 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_api::knob::Knobs;
+use sc_bit::{BIT, BitIr};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0006, SYN0110, SYN0532};
-use sc_synth::{DatapathKnobs, DontUse, MatchLib, check_golden_with};
+use sc_synth::{DatapathKnobs, DontUse, LIT_NETS, MatchLib, StoredLitNets, check_golden_with};
 use sc_word::{VerifyOptions, WORD_GOLDEN, WordIr, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -183,13 +184,18 @@ command = "synth.check"
             local: check.local_match,
             seed: ctx.env.rng(TaskKey(0)).next_u64(),
         };
+        // The Bit IR that `synth.map` covered and its literal table, for the hints.
+        let table = design
+            .ext::<StoredLitNets>(&LIT_NETS)
+            .map(StoredLitNets::lit_nets);
+        let subject = design.ext::<BitIr>(&BIT).zip(table.as_ref());
         let _phase = ctx.env.live.phase("check");
         let checked = match check_golden_with(
             golden,
             design,
-            libs,
-            &lib,
+            (libs, &lib),
             datapath,
+            subject,
             &limits,
             &ctx.env.job,
             &|d, n| ctx.env.live.progress(d, n),

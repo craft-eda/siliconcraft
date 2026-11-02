@@ -21,7 +21,7 @@ use super::{LowerOptions, lower};
 use crate::exchange::model::Exchange;
 
 fn recorded(name: &str) -> Exchange {
-    let path = format!("{}/tests/exchange/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/tests/exchange/{name}.json", crate::manifest_dir());
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     crate::exchange::read(&bytes).unwrap_or_else(|d| panic!("{name}: {d:?}"))
 }

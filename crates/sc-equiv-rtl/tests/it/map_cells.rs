@@ -40,7 +40,7 @@ fn augment(v: &mut J) {
 }
 
 fn bytes(name: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let p = PathBuf::from(crate::manifest_dir())
         .join("tests/ast")
         .join(format!("{name}.json"));
     let mut v: J = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();

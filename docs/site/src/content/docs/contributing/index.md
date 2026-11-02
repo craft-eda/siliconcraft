@@ -13,6 +13,24 @@ nix develop
 
 Run single commands with `nix develop -c <command>`.
 
+## Agent worktrees
+
+`.claude/settings.json` sets the Claude Code `WorktreeCreate` and `WorktreeRemove` hooks to `cargo xtask worktree create` and `worktree remove`, run in the main checkout. Create fetches `origin/main` (ten seconds; the cached ref when that fails), adds `.claude/worktrees/<name>` on a new branch `worktree-<name>` at `origin/main` and prints the path. Remove keeps the worktree (it exits non-zero with one line) when it has uncommitted changes, untracked files that are not ignored, or ignored files under `.scratch/`; otherwise it deletes the worktree, and its `worktree-*` branch when `origin/main` contains it. The hooks build `xtask` in their own `.claude/xtask-target`, so they never wait for a build of the checkout. If the branch `worktree-<name>` exists, create fails with a message. Without the setup below the hooks still create worktrees from `origin/main`; they only skip the clone, and the first build compiles everything.
+
+A worktree starts with a finished build when it can clone the `target/` of a donor worktree. The clone is a copy-on-write copy, so `.claude/worktrees` and the donor must be on the same filesystem, one that supports it: btrfs, XFS with reflink, or APFS. It never falls back to a full copy; it prints one line and skips. After the clone, every tracked file that is identical in both trees gets the donor's modification time, because cargo rebuilds a crate whose source is newer than its build record. At the donor's commit `cargo build --workspace --all-targets` then compiles nothing; a few commits behind, only the changed crates. The first edit of a crate still rebuilds that crate's incremental state (about three minutes for `sc-db`).
+
+Setup, all optional:
+
+```sh
+ln -s /mnt/btrfs/worktrees .claude/worktrees    # a folder on a copy-on-write filesystem
+git worktree add --detach /mnt/btrfs/worktrees/donor origin/main
+(cd /mnt/btrfs/worktrees/donor && nix develop -c cargo build --workspace --all-targets)
+git config sc.targetDonor /mnt/btrfs/worktrees/donor
+cargo xtask donor install                       # keeps the donor at origin/main
+```
+
+`cargo xtask donor refresh` (what the timer runs every ten minutes at low priority) fetches (20 s limit), checks out a new `origin/main` in the clean donor and builds it (30 minute limit). The build counts only when it is green: `target/.donor-built` names the built commit, so a failed build is retried at the next tick. A clone takes shared locks, so clones run side by side; while `refresh` runs or cargo builds in the donor, a clone finds the donor locked and skips. `cargo xtask worktree clone [path]` clones into a worktree made by hand. The driver has no `sc-*` dependency, so it builds in seconds before any clone.
+
 ## Checks
 
 ```sh
@@ -20,9 +38,12 @@ cargo xtask ci                  # affected crates, their dependents and the chea
 cargo xtask ci --base <ref>     # the same, against another base than the merge base with origin/main
 cargo xtask ci --full           # the whole workspace, the native workstation included
 cargo xtask ci --no-test-cache  # run every test binary, also those whose content already passed
+cargo xtask merge <branch>...   # land green branches on main with about one CI run
 ```
 
-CI on a push or pull request runs `cargo xtask ci --affected` against the previous `main` commit or the pull request base; the nightly workflow runs `--full`. The run maps the changed files (committed since the base, in the working tree and untracked) to crates, adds every crate that depends on them (normal, build and dev edges) and runs clippy, rustdoc and the tests with `-p` for that set. It prints the selected crates and the reason for every skipped step. Format, layers, codes, conflict markers, trailers, `cargo deny`, `cargo-machete` and parser coverage run in every mode. The guide examples, help examples and docs build run when `docs/` (the guide pages for the examples) or the `sc-cli` closure changed. A change to `Cargo.toml`, `Cargo.lock`, `xtask/`, `.github/`, `nix/`, `flake.nix`, `flake.lock`, the toolchain files, `clippy.toml` or `.cargo/` selects the full run, and so does a file that belongs to no crate. Test binaries are cached: nextest runs only the binaries whose key (the binary bytes, the fixture files its tests may read, the nextest arguments and the test environment) has not passed before, and the run prints `cached: N binaries`. After a rebase most binaries are byte-identical, so a rerun is nearly free. The record is under `target/` and is per host; a failing run records nothing. The native workstation crates (`sc-ui`, `sc-render`, `sc-craft-adapter`) are not default members: a plain `cargo build` or `cargo nextest run` skips them, and they build with `-p` or `--workspace`.
+CI on a push or pull request runs `cargo xtask ci --affected` against the previous `main` commit or the pull request base; the nightly workflow runs `--full`. The run maps the changed files (committed since the base, in the working tree and untracked) to crates, adds every crate that depends on them (normal, build and dev edges) and runs clippy, rustdoc and the tests with `-p` for that set. It prints the selected crates and the reason for every skipped step. Format, layers, codes, conflict markers, trailers, `cargo deny`, `cargo-machete` and parser coverage run in every mode. The guide examples, help examples and docs build run when `docs/` (the guide pages for the examples) or the `sc-cli` closure changed. A change under `xtask/`, `xtask-stack/` or `.github/` selects all non-workstation crates and the docs steps; changed GUI files and shared dependencies also select the affected workstation crates. A change to `Cargo.toml`, `Cargo.lock`, `nix/`, `flake.nix`, `flake.lock`, the toolchain files, `clippy.toml` or `.cargo/` selects the full run, and so does a file that belongs to no crate. Test binaries are cached: nextest runs only the binaries whose key (the binary bytes, the fixture files its tests may read, the nextest arguments and the test environment) has not passed before, and the run prints `cached: N binaries`. After a rebase most binaries are byte-identical, so a rerun is nearly free. The record is under `target/` and is per host; a failing run records nothing. The native workstation crates (`sc-ui`, `sc-render`, `sc-craft-adapter`) are not default members: a plain `cargo build` or `cargo nextest run` skips them, and they build with `-p` or `--workspace`.
+
+`cargo xtask merge [--dry-run] <branch>...` lands agent branches. In a dedicated worktree (config `sc.mergeWorktree`, default `.claude/worktrees/merge`, so its `target/` stays warm) it cherry-picks the commits of each branch that are not upstream onto `origin/main` and drops a branch that conflicts. It runs `cargo xtask ci` (affected mode) once over the stack; on a failure it halves the batch to find the failing branches, drops them and lands the rest. If `origin/main` did not move, the head commit gets `[skip ci]` (CI passed on exactly the pushed tree) and is pushed; if it moved, the stack is rebuilt and tested again, at most three times. A clean main checkout is then fast-forwarded. Each landed or dropped branch gets one line, with the reason for a dropped one. Commit messages are kept as written, except that the head subject gets `[skip ci]`. A branch with merge commits is dropped; rebase it first.
 
 ## Commits and issues
 

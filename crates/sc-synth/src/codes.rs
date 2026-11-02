@@ -339,7 +339,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0202,
         summary: "a job result was not accepted, the gain is below the threshold",
-        explanation: "The worker answered a job, the answer is equal to the job, and its estimated area is not smaller by at least `logic_opt.accept_gain` (a share of the area before). The estimate prices each 2-input AND and XOR at the smallest usable cell of its class. The job keeps its logic. The message names the job, the area before and after, and the gain. Severity: note.",
+        explanation: "The worker answered a job, and the estimated area of its answer is not smaller by at least `logic_opt.accept_gain` (a share of the area before). The answer is then not checked. The estimate prices each 2-input AND and XOR at the smallest usable cell of its class. The job keeps its logic. The message names the job, the area before and after, and the gain. Severity: note.",
     },
     CodeInfo {
         code: SYN0203,

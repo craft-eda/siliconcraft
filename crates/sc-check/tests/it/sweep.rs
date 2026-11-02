@@ -475,12 +475,11 @@ fn budget_zero_gives_undecided_and_exhausted() {
         .filter(|o| o.1 == OutStatus::Undecided)
         .map(|o| key(&o.0).unwrap())
         .collect();
-    // Every output needs a search: none is decided by unit propagation alone.
-    let want: Vec<String> = [
-        "cout[0]", "s[0]", "s[1]", "s[2]", "s[3]", "s[4]", "s[5]", "s[6]", "s[7]",
-    ]
-    .map(String::from)
-    .to_vec();
+    // `s[0]` to `s[3]` read carries of the same structure in both adders and are hashed;
+    // every other output needs a search: none is decided by unit propagation alone.
+    let want: Vec<String> = ["cout[0]", "s[4]", "s[5]", "s[6]", "s[7]"]
+        .map(String::from)
+        .to_vec();
     assert_eq!(undecided, want);
     assert!(
         r.outputs
@@ -996,8 +995,9 @@ fn a_large_check_is_deterministic_at_any_thread_count() {
 
 #[test]
 fn a_large_check_at_budget_zero_decides_nothing() {
-    // No call gets a conflict, so nothing is merged across the restarts and no output is
-    // proved; none of the outputs is the same literal on both sides (no structural sharing).
+    // No call gets a conflict, so nothing is merged by the solver across the restarts. The
+    // sums of bits 0 to 3 read carries of the same structure in both adders and are hashed;
+    // every other output is open.
     let a = lanes(LANES, Adder::Ripple, &[]);
     let b = lanes(LANES, Adder::Sklansky, &[]);
     let o = CheckOpts {
@@ -1008,11 +1008,19 @@ fn a_large_check_at_budget_zero_decides_nothing() {
     assert!(r.exhausted);
     assert_eq!(r.outputs.len(), LANES * 9);
     let key = id_key(&a.0);
+    assert_eq!(r.merged, 0, "{r:?}");
     for (point, st) in &r.outputs {
-        assert_eq!(*st, OutStatus::Undecided, "{}", key(point).unwrap());
+        let name = key(point).unwrap();
+        let low = name.starts_with('s') && matches!(point, CutPoint::Port { bit, .. } if *bit < 4);
+        let want = if low {
+            OutStatus::Equal
+        } else {
+            OutStatus::Undecided
+        };
+        assert_eq!(*st, want, "{name}");
     }
     let diags = r.diagnostics(&key);
-    assert_eq!(diags.len(), LANES * 9);
+    assert_eq!(diags.len(), LANES * 5);
     assert!(diags.iter().all(|d| d.code().as_str() == CHK0002.as_str()));
 }
 
@@ -1054,15 +1062,18 @@ fn run_counted(
 fn escalation_decides_outputs_that_the_first_budget_leaves_open() {
     let a = adder(Adder::Ripple, None);
     let b = adder(Adder::Sklansky, None);
-    // Without escalation the first budget decides no output.
+    // Without escalation the first budget decides only the outputs that hashing proves
+    // (`s[0]` to `s[3]`).
     let (r, _) = run_counted(&a, &b, &escalating(0));
     assert_eq!(r.outputs.len(), 9);
-    assert!(
-        r.outputs.iter().all(|o| o.1 == OutStatus::Undecided),
-        "{r:?}"
-    );
+    let open = r
+        .outputs
+        .iter()
+        .filter(|o| o.1 == OutStatus::Undecided)
+        .count();
+    assert_eq!(open, 5, "{r:?}");
     let diags = r.diagnostics(&id_key(&a.0));
-    assert_eq!(diags.len(), 9);
+    assert_eq!(diags.len(), 5);
     assert!(diags.iter().all(|d| d.code().as_str() == CHK0002.as_str()));
     // The rounds decide every output, as equal; the first queries were still exhausted.
     let (r, used) = run_counted(&a, &b, &escalating(1_000_000));
@@ -1092,38 +1103,14 @@ fn escalation_asks_the_open_pairs_of_the_sweep_again() {
             ..opts()
         },
     );
-    // The rounds merged pairs of the sweep (every merge at budget 0 is theirs), up to the
-    // pairs that a sweep with a budget large enough for each of them merges.
-    assert!(sweep.merged >= 8, "{sweep:?}");
-    assert!(r.merged >= 8 && r.merged <= sweep.merged, "{r:?} {sweep:?}");
-}
-
-#[test]
-fn a_node_refuted_against_the_representative_is_asked_against_the_next_members() {
-    // On one word of patterns every AND of six or more of the 16 inputs reads 0, so these
-    // nodes share the class of the constant, the representative. A node of the second
-    // circuit is refuted against the constant and is equal to a later member of the class,
-    // the same AND of the first circuit (Mishchenko et al. 2005, figure 4).
-    let a = wide_and(16, Some(16), None);
-    let b = wide_and(16, Some(16), None);
-    let one = |members: u32| {
-        run(
-            &a,
-            &b,
-            &CheckOpts {
-                sim_words: 1,
-                members,
-                ..opts()
-            },
-        )
-    };
-    let (r1, r16) = (one(1), one(MEMBER_TRIES));
-    assert!(r1.all_equal(), "{r1:?}");
-    assert!(r16.all_equal(), "{r16:?}");
-    // The chain has 16 AND gates; with the members asked in turn every one is merged, with
-    // the representative only the narrow ones are.
-    assert_eq!(r16.merged, 16, "{r16:?}");
-    assert!(r1.merged < 8, "{r1:?}");
+    // The rounds merged pairs of the sweep (every merge by SAT at budget 0 is theirs), at
+    // least as many as a sweep with a budget large enough for each of them; hashing merges
+    // the gates above them.
+    assert!(sweep.merged >= 4, "{sweep:?}");
+    assert!(r.merged >= sweep.merged, "{r:?} {sweep:?}");
+    // The merges of the rounds are hashed into their fanouts.
+    let (open, _) = run_counted(&a, &b, &escalating(0));
+    assert!(r.hashed > open.hashed, "{r:?} {open:?}");
 }
 
 #[test]
@@ -1143,13 +1130,16 @@ fn escalation_stays_within_its_conflicts() {
         r.outputs.iter().any(|o| o.1 == OutStatus::Undecided),
         "{r:?}"
     );
-    // An allowance below the budget of the first round asks nothing again.
+    // An allowance below the budget of the first round asks nothing again: the outputs that
+    // hashing does not prove stay open.
     let (r, used) = run_counted(&a, &b, &escalating(1));
     assert_eq!(used, 0);
-    assert!(
-        r.outputs.iter().all(|o| o.1 == OutStatus::Undecided),
-        "{r:?}"
-    );
+    let open = r
+        .outputs
+        .iter()
+        .filter(|o| o.1 == OutStatus::Undecided)
+        .count();
+    assert_eq!(open, 5, "{r:?}");
 }
 
 #[test]
@@ -1294,11 +1284,12 @@ fn local_matching_proves_a_restructured_circuit_without_sat() {
         "{r:?}"
     );
     // Each XOR built from ANDs closes on merged points and matches the XOR of the first
-    // circuit, so every node is merged and every output is the same literal.
+    // circuit (16 of them), and the gates of the plain structure are hashed, so every node is
+    // merged and every output is the same literal.
     let (r, used) = run_counted(&a, &b, &local(true));
     assert!(r.all_equal(), "{r:?}");
     assert_eq!(used, 0, "no conflict was needed");
-    assert!(r.merged >= 8 * 3, "{r:?}");
+    assert_eq!(r.merged, 16, "{r:?}");
 }
 
 #[test]
@@ -1349,10 +1340,11 @@ fn redundant() -> (BitIr, BModuleId) {
 }
 
 #[test]
-fn the_first_circuit_is_reduced_before_the_second_is_matched() {
-    // The first circuit holds `x` and `p`, two nodes of one function. Reducing it replaces
-    // `u` by `b` and `x` by `p` (two SAT calls); the cones built on `x` then close on `p`, so
-    // every node of the second circuit is matched locally, without a SAT call.
+fn a_copy_is_hashed_before_the_first_circuit_is_reduced() {
+    // The first circuit holds `x` and `p`, two nodes of one function. The second circuit, a
+    // copy, is hashed onto it gate for gate before the reduction, so it meets no class: the
+    // reduction asks nothing and the check makes no SAT call. (A second circuit that reads
+    // `p` where the first reads `x` needs the reduction; see the next test.)
     let (a, b) = (redundant(), redundant());
     let o = CheckOpts {
         local: true,
@@ -1371,7 +1363,9 @@ fn the_first_circuit_is_reduced_before_the_second_is_matched() {
     )
     .unwrap();
     assert!(r.all_equal(), "{r:?}");
-    assert_eq!(solver.stats().calls, 2, "{r:?}");
+    assert_eq!(solver.stats().calls, 0, "{r:?}");
+    assert_eq!(r.merged, 0, "{r:?}");
+    assert_eq!(r.hashed, 8, "{r:?}");
 }
 
 /// [`redundant`] without its second structure: `y[i]` is `p | d[i]`.
@@ -1422,9 +1416,9 @@ fn only_the_classes_that_the_second_circuit_meets_are_reduced() {
 fn the_class_of_the_constant_is_not_reduced() {
     // On one word of patterns the wide ANDs of the chain read 0, so they share the class of
     // the constant. That class is not reduced (its members are rarely equal and slow to
-    // refute): the second circuit, a copy of the first, is matched with 2 SAT calls, where
-    // reducing the class of the constant too asks 38.
-    let (a, b) = (wide_and(16, Some(16), None), wide_and(16, Some(16), None));
+    // refute): the second circuit, the same ANDs on another structure, is matched with 1
+    // SAT call, where reducing the class of the constant too asks 37.
+    let (a, b) = (wide_and(16, Some(16), None), wide_and_pairs());
     let o = CheckOpts {
         sim_words: 1,
         local: true,
@@ -1443,7 +1437,7 @@ fn the_class_of_the_constant_is_not_reduced() {
     )
     .unwrap();
     assert!(r.all_equal(), "{r:?}");
-    assert_eq!(solver.stats().calls, 2, "{r:?}");
+    assert_eq!(solver.stats().calls, 1, "{r:?}");
 }
 
 #[test]
@@ -1700,4 +1694,241 @@ fn a_difference_shown_by_simulation_after_a_stop_is_reported() {
     let (_, last) = r.outputs.last().unwrap();
     assert!(matches!(last, OutStatus::Differs(_)), "{last:?}");
     assert_eq!(r.outputs[0].1, OutStatus::Undecided);
+}
+
+// ---- structural hashing and rounds ----
+
+/// [`ripple`] with the XOR of the operands of bit `at` built from ANDs, `(x & !y) | (!x & y)`:
+/// the function of the plain adder with three other gates in one place.
+fn ripple_one(at: usize) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("r");
+    let a: Vec<Lit> = (0..8).map(|i| ir.add_input(m, "a", i).unwrap()).collect();
+    let b: Vec<Lit> = (0..8).map(|i| ir.add_input(m, "b", i).unwrap()).collect();
+    let mut c = ir.add_input(m, "ci", 0).unwrap();
+    for i in 0..8 {
+        let p = if i == at {
+            let l = ir.and(m, a[i], b[i].not(), None).unwrap();
+            let r = ir.and(m, a[i].not(), b[i], None).unwrap();
+            or(&mut ir, m, l, r)
+        } else {
+            ir.xor(m, a[i], b[i], None).unwrap()
+        };
+        let s = ir.xor(m, p, c, None).unwrap();
+        ir.add_output(m, "s", i as u32, s).unwrap();
+        let g = ir.and(m, a[i], b[i], None).unwrap();
+        let t = ir.and(m, p, c, None).unwrap();
+        c = or(&mut ir, m, g, t);
+    }
+    ir.add_output(m, "cout", 0, c).unwrap();
+    (ir, m)
+}
+
+/// `check_comb` of `a` and `b` and the solver calls it made.
+fn run_calls(
+    a: &(BitIr, BModuleId),
+    b: &(BitIr, BModuleId),
+    o: &CheckOpts,
+) -> (sc_check::CheckReport, u64) {
+    let pairs = paired(a, b);
+    let mut solver = BatSolver::new();
+    let r = check_comb(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        &pairs,
+        o,
+        &mut solver,
+        &Job::default(),
+    )
+    .unwrap();
+    (r, solver.stats().calls)
+}
+
+#[test]
+fn a_copy_is_proved_by_hashing_without_a_solver_call() {
+    // Budget 0 decides nothing by SAT; every gate of the copy has the fanins of its original,
+    // so every output is the same literal.
+    let (a, b) = (ripple(false, None), ripple(false, None));
+    let o = CheckOpts {
+        budget: Budget::conflicts(0),
+        ..opts()
+    };
+    let (r, calls) = run_calls(&a, &b, &o);
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(calls, 0, "{r:?}");
+    assert_eq!(r.hashed, 8 * 5, "{r:?}");
+    assert!(!r.exhausted);
+}
+
+#[test]
+fn a_merge_proved_by_sat_is_hashed_into_its_fanouts() {
+    // One XOR of bit 3 is built from ANDs. Its output is proved equal to the XOR of the first
+    // circuit by one solver call; every gate above it then has the fanins of its original and
+    // is merged by hashing, so the carries and sums of bits 3 to 7 need no call.
+    let a = ripple(false, None);
+    let b = ripple_one(3);
+    let (r, calls) = run_calls(&a, &b, &opts());
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(r.merged, 1, "{r:?}");
+    assert_eq!(calls, 1, "{r:?}");
+    // The 39 other gates have the shape of their original.
+    assert_eq!(r.hashed, 8 * 5 - 1, "{r:?}");
+}
+
+#[test]
+fn hashing_moves_the_complements_of_an_xor_to_its_output() {
+    // `y = !(!x0 ^ x1)` is `x0 ^ x1`, and `z = (x0 & x1) & !x0` is 0, which is not one level
+    // deep: hashing proves `y` and leaves `z` to the solver.
+    let build = |twisted: bool| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("x");
+        let x0 = ir.add_input(m, "x", 0).unwrap();
+        let x1 = ir.add_input(m, "x", 1).unwrap();
+        let y = if twisted {
+            ir.xor(m, x0.not(), x1, None).unwrap().not()
+        } else {
+            ir.xor(m, x0, x1, None).unwrap()
+        };
+        ir.add_output(m, "y", 0, y).unwrap();
+        let z = if twisted {
+            let w = ir.and(m, x0, x1, None).unwrap();
+            ir.and(m, w, x0.not(), None).unwrap()
+        } else {
+            Lit::FALSE
+        };
+        ir.add_output(m, "z", 0, z).unwrap();
+        (ir, m)
+    };
+    let (a, b) = (build(false), build(true));
+    let o = CheckOpts {
+        budget: Budget::conflicts(0),
+        ..opts()
+    };
+    let (r, _) = run_calls(&a, &b, &o);
+    assert_eq!(*status(&r, port(&a, "y", 0)), OutStatus::Equal, "{r:?}");
+    assert_eq!(r.hashed, 1, "{r:?}");
+    assert_eq!(*status(&r, port(&a, "z", 0)), OutStatus::Undecided, "{r:?}");
+}
+
+/// Inputs `x[0..16]`; output `y` is the AND of all of them, as `x0`, then `x1 & x2`,
+/// `x3 & x4` and so on joined in turn, and `x15` last: the node after each pair is the AND
+/// of the first `2k + 1` inputs, a node of the chain of [`wide_and`] on another structure.
+fn wide_and_pairs() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("w");
+    let xs: Vec<Lit> = (0..16).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
+    let mut acc = xs[0];
+    for k in (1..15).step_by(2) {
+        let p = ir.and(m, xs[k], xs[k + 1], None).unwrap();
+        acc = ir.and(m, acc, p, None).unwrap();
+    }
+    let y = ir.and(m, acc, xs[15], None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    ir.add_output(m, "z", 0, Lit::FALSE).unwrap();
+    (ir, m)
+}
+
+#[test]
+fn a_node_refuted_against_its_representative_is_asked_again_after_the_classes_split() {
+    // On one word of patterns the ANDs of six or more inputs read 0, so they share the class
+    // of the constant, the representative. With one member, a node refuted against the
+    // constant is asked again in the next round, when the counterexamples have split the
+    // class, until it meets the node of the chain it equals: every one is merged, as with the
+    // member search.
+    let a = wide_and(16, Some(16), None);
+    let b = wide_and_pairs();
+    let one = |members: u32| {
+        run(
+            &a,
+            &b,
+            &CheckOpts {
+                sim_words: 1,
+                members,
+                ..opts()
+            },
+        )
+    };
+    let (r1, r16) = (one(1), one(MEMBER_TRIES));
+    assert!(r1.all_equal(), "{r1:?}");
+    assert!(r16.all_equal(), "{r16:?}");
+    // The 7 nodes after a pair have an equal node in the chain; the last AND then has the
+    // fanins of the last node of the chain and is hashed.
+    assert_eq!(r16.merged, 7, "{r16:?}");
+    assert_eq!(r1.merged, 7, "{r1:?}");
+    assert_eq!(r16.rounds, 1, "{r16:?}");
+    assert!(r1.rounds > 1, "{r1:?}");
+}
+
+#[test]
+fn a_planted_difference_is_found_and_replayed_through_hashing() {
+    // Lane 1 of the second circuit differs only when its 16 inputs are 1. Everything else is
+    // the same structure and is hashed; the planted XOR is not, and SAT finds the witness.
+    let a = lanes(2, Adder::Ripple, &[]);
+    let b = lanes(2, Adder::Ripple, &[1]);
+    let pairs = paired(&a, &b);
+    let (r, _) = run_calls(&a, &b, &opts());
+    assert!(r.hashed > 0, "{r:?}");
+    for (k, (p, st)) in r.outputs.iter().enumerate() {
+        let name = id_key(&a.0)(p).unwrap();
+        if name == "cout1[0]" {
+            let OutStatus::Differs(cex) = st else {
+                panic!("{name} differs: {r:?}");
+            };
+            assert!(replay_differs(&a, &b, &pairs, k, cex), "{name}");
+        } else {
+            assert_eq!(*st, OutStatus::Equal, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_gate_of_the_second_circuit_follows_an_earlier_copy_into_its_merge() {
+    // The first circuit computes `x0 ^ x1` once for both outputs. The second builds it from
+    // ANDs twice, as two copies of one structure that the first circuit does not have. The
+    // second copy is hashed onto the first (no candidate is needed); the first copy is
+    // proved equal to the XOR by one solver call, and the second follows it, so both outputs
+    // are the same literal.
+    let first = {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("x");
+        let x0 = ir.add_input(m, "x", 0).unwrap();
+        let x1 = ir.add_input(m, "x", 1).unwrap();
+        let y = ir.xor(m, x0, x1, None).unwrap();
+        ir.add_output(m, "y", 0, y).unwrap();
+        ir.add_output(m, "y", 1, y).unwrap();
+        (ir, m)
+    };
+    let second = {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("x");
+        let x0 = ir.add_input(m, "x", 0).unwrap();
+        let x1 = ir.add_input(m, "x", 1).unwrap();
+        for k in 0..2 {
+            let l = ir.and(m, x0, x1.not(), None).unwrap();
+            let r = ir.and(m, x0.not(), x1, None).unwrap();
+            let y = or(&mut ir, m, l, r);
+            ir.add_output(m, "y", k, y).unwrap();
+        }
+        (ir, m)
+    };
+    let (r, calls) = run_calls(&first, &second, &opts());
+    assert!(r.all_equal(), "{r:?}");
+    assert_eq!(r.hashed, 3, "{r:?}");
+    assert_eq!(r.merged, 1, "{r:?}");
+    assert_eq!(calls, 1, "{r:?}");
+}
+
+#[test]
+fn hashing_and_rounds_are_deterministic() {
+    let a = wide_and(16, Some(16), None);
+    let b = wide_and_pairs();
+    let o = CheckOpts {
+        sim_words: 1,
+        ..opts()
+    };
+    let first = run_calls(&a, &b, &o);
+    assert_eq!(determinism_check(|| run_calls(&a, &b, &o)), first);
+    let (c, d) = (ripple(false, None), ripple_one(5));
+    let first = run_calls(&c, &d, &opts());
+    assert_eq!(determinism_check(|| run_calls(&c, &d, &opts())), first);
 }

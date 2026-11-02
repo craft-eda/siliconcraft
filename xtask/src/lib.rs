@@ -8,16 +8,19 @@ mod ci;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod cmd;
 mod conflict;
+mod donor;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod examples;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 pub mod labels;
 mod layers;
 mod lints;
+mod merge;
 mod runner;
 mod stack;
 mod testcache;
 mod trailers;
+mod worktree;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -69,6 +72,17 @@ pub enum Command {
         #[arg(long)]
         no_test_cache: bool,
     },
+    /// Land a batch of green branches on `main` with about one CI run: cherry-pick them on
+    /// `origin/main` in the merge worktree, run `ci` once (bisecting on a failure), push with
+    /// `[skip ci]` when `origin/main` did not move, and fast-forward a clean main checkout.
+    Merge {
+        /// The branches to land (local or `origin/` names), in stacking order.
+        #[arg(required = true)]
+        branches: Vec<String>,
+        /// Stack and test, but do not push.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Print the parser coverage per format. Fails if an inventory entry has no construct row
     /// or a construct row has no inventory entry.
     #[command(disable_help_flag = true)]
@@ -97,6 +111,17 @@ pub enum Command {
     Runner {
         #[command(subcommand)]
         action: runner::Action,
+    },
+    /// Agent worktrees: the Claude Code create and remove hooks, and the clone of the donor
+    /// build into a worktree.
+    Worktree {
+        #[command(subcommand)]
+        action: worktree::Action,
+    },
+    /// The donor worktree whose build new worktrees start from (git config `sc.targetDonor`).
+    Donor {
+        #[command(subcommand)]
+        action: donor::Action,
     },
     /// Generate, build or serve the documentation site in `docs/site`.
     #[command(disable_help_flag = true)]
@@ -180,10 +205,15 @@ pub fn run(cli: Cli) -> Result<()> {
             },
             !no_test_cache,
         ),
+        Command::Merge { branches, dry_run } => {
+            merge::run(&std::env::current_dir()?, branches, dry_run)
+        }
         Command::UiReview(f) => stack::forward("ui-review", &f.args),
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),
+        Command::Worktree { action } => worktree::run(&action),
+        Command::Donor { action } => donor::run(&action),
         Command::Examples { bless, only } => {
             examples::run(&workspace_root(), bless, only.as_deref())
         }

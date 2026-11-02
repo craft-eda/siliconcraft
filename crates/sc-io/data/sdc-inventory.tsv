@@ -489,3 +489,15 @@ set_units	top	2.2	p15 Table 3, General-Purpose Commands
 foreach	top	extra	Tcl control flow is not part of SDC 2.2 and is refused so that it is never read as something else	
 proc	top	extra	Tcl routines are not part of SDC 2.2 and are refused so that they are never read as something else	
 source	top	extra	Tcl file inclusion is not part of SDC 2.2 and is refused so that it is never read as something else	
+if	top	extra	Tcl conditional of the Tcl manual, not in SDC 2.2 Table 3; run by the evaluator over numbers, variables and collection sizes, and only the chosen body is read	
+condition	if argument	extra	Tcl test of a branch, written as a braced expression	
+body	if argument	extra	Tcl conditional; the braced script of a branch (then, elseif and else)	
+add_to_collection	top	extra	Tcl dialect command for object collections, not in SDC 2.2 Table 3; joins two collections of object queries	
+-unique	add_to_collection	extra	Tcl dialect option; an object already in the result is not added again	
+collection1	add_to_collection argument	extra	Tcl dialect command argument; the first group of objects, which is extended	
+collection2	add_to_collection argument	extra	Tcl dialect command argument; the second group of objects, which is added	
+sizeof_collection	top	extra	Tcl dialect command for object collections, not in SDC 2.2 Table 3; the number of objects, counted for port queries of the top module	
+collection	sizeof_collection argument	extra	Tcl dialect command argument; the group of objects to count	
+then	if argument	extra	Tcl conditional; optional word between a test and its body	
+elseif	if argument	extra	Tcl conditional; starts a further test and body after the first	
+else	if argument	extra	Tcl conditional; starts the body that runs when no test held	

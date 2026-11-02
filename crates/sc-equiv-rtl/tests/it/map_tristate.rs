@@ -28,7 +28,7 @@ use sc_equiv_rtl::map::tristate::refuse_assignment_z;
 type J = serde_json::Value;
 
 fn bytes(name: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let p = PathBuf::from(crate::manifest_dir())
         .join("tests/ast")
         .join(format!("{name}.json"));
     std::fs::read(&p).unwrap()

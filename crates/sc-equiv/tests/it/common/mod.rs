@@ -17,7 +17,7 @@ use sc_equiv::runner::{ProcessResult, Tool, ToolIdentity};
 use sc_equiv::testing::FakeRunner;
 
 pub fn ast(name: &str) -> Vec<u8> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let p = Path::new(crate::manifest_dir())
         .join("../sc-equiv-rtl/tests/ast")
         .join(format!("{name}.json"));
     std::fs::read(p).unwrap()
@@ -95,6 +95,12 @@ pub const X_LOAD_0: &str = "sc.word 1\nmodule \"run_x_load\" {\n  \
     %6 = const 0x0 : i4\n  %8 = mux %3, %6, %4 : i4\n  \
     %9 = or %3, %2 : i1\n  %10 = reg \"q_o[3:0]\" %0, %8 en %9 rst async %5, %6 : i4\n  \
     output \"q_o\" %10\n}\n";
+/// The impl of `run_two_reads` with `a_o` reading `!r`: `b_o` is provable, `a_o` differs after
+/// a load.
+pub const TWO_READS_HALF: &str = "sc.word 1\nmodule \"run_two_reads\" {\n  \
+    %0 = input \"clk_i\" : i1\n  %1 = input \"rst_ni\" : i1\n  %2 = input \"ld_i\" : i1\n  \
+    %3 = input \"d_i\" : i1\n  %4 = and %2, %1 : i1\n  %5 = reg \"r\" %0, %3 en %4 : i1\n  \
+    %6 = not %5 : i1\n  output \"a_o\" %6\n  output \"b_o\" %5\n}\n";
 pub const EMPTY: &str = "sc.word 1\nmodule \"read_empty\" {\n}\n";
 
 pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
@@ -127,7 +133,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
 }
 
 pub fn certifaiger_result(name: &str) -> ProcessResult {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sc-equiv-cert/tests/fixtures");
+    let dir = Path::new(crate::manifest_dir()).join("../sc-equiv-cert/tests/fixtures");
     let read = |ext: &str| std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
     ProcessResult {
         exit: Some(
@@ -168,6 +174,30 @@ pub fn runner_with(dir: &Path, result: ProcessResult) -> FakeRunner {
             Tool::Certifaiger,
             [abs(eq.join("model.aig")), abs(eq.join("witness.aig"))],
             result,
+        )
+}
+
+/// A runner whose certifaiger answers the partial check (`model-partial.aig` with
+/// `witness-partial.aig`) with the recorded output `name`.
+pub fn partial_runner(dir: &Path, name: &str) -> FakeRunner {
+    let eq = dir.join("equiv/cert");
+    let abs = |p: PathBuf| std::path::absolute(p).unwrap();
+    FakeRunner::new()
+        .with_identity(
+            Tool::Certifaiger,
+            ToolIdentity {
+                path: PathBuf::from("/nix/store/x/bin/check"),
+                version: "10.4.0".to_owned(),
+                blake3: "00".repeat(32),
+            },
+        )
+        .with_run(
+            Tool::Certifaiger,
+            [
+                abs(eq.join("model-partial.aig")),
+                abs(eq.join("witness-partial.aig")),
+            ],
+            certifaiger_result(name),
         )
 }
 

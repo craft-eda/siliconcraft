@@ -239,7 +239,7 @@ const ERROR_CASES: [&str; 36] = [
 ];
 
 fn crate_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(crate::manifest_dir())
 }
 
 fn worker_dir() -> PathBuf {

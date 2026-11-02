@@ -37,6 +37,9 @@ pub const PARSED: &[&str] = &[
 
 /// The general-purpose commands among the evaluated ones; the rest are object queries.
 pub const GENERAL: &[&str] = &[
+    "if",
+    "add_to_collection",
+    "sizeof_collection",
     "set",
     "expr",
     "list",
@@ -45,8 +48,12 @@ pub const GENERAL: &[&str] = &[
 ];
 
 /// The commands the evaluator runs itself: the general-purpose commands `set`, `expr`, `list`,
-/// `current_instance` and `set_hierarchy_separator`, and the object queries.
+/// `current_instance` and `set_hierarchy_separator`, the Tcl `if` and the collection commands
+/// `add_to_collection` and `sizeof_collection` (not in SDC 2.2), and the object queries.
 pub const EVALUATED: &[&str] = &[
+    "if",
+    "add_to_collection",
+    "sizeof_collection",
     "set",
     "expr",
     "list",
@@ -71,7 +78,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "set_multicycle_path", "current_design", "set_units");
     Supported("top", "run by the evaluator, not stored";
         "get_clocks", "get_ports", "all_inputs", "all_outputs", "get_cells", "get_pins", "get_nets",
-        "all_registers", "current_instance", "expr", "list", "set", "set_hierarchy_separator");
+        "all_registers", "current_instance", "expr", "list", "set", "set_hierarchy_separator",
+        "if", "add_to_collection", "sizeof_collection");
     Warned("top", "the clock transition is not applied (#150)"; "set_clock_transition");
     Warned("top", "the check is not done (#124)"; "set_data_check", "set_min_pulse_width");
     Warned("top", "ideal network settings are not applied (#130)";
@@ -466,6 +474,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("current_instance argument", ""; "instance");
 
     Supported("expr argument", ""; "args");
+    Supported("if argument", ""; "condition", "body", "then", "elseif", "else");
+    Supported("add_to_collection", ""; "-unique");
+    Supported("add_to_collection argument", ""; "collection1", "collection2");
+    Supported("sizeof_collection argument", ""; "collection");
 
     Supported("list argument", ""; "args");
 

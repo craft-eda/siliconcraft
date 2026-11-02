@@ -9,6 +9,7 @@
 )]
 
 use sc_api::diag::Diagnostic;
+use sc_bit::{BitIr, Lit};
 use sc_check::CheckOpts;
 use sc_core::id::InstId;
 use sc_db::{Db, Design, MasterRef};
@@ -16,7 +17,8 @@ use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{SYN0518, SYN0527, SYN0528, SYN0530, SYN0531, SYN0533};
 use sc_synth::{
-    Checked, DatapathKnobs, LowerOpts, MapOpts, check_golden, check_netlist, lower, map_design,
+    Checked, DatapathKnobs, LitNets, LowerOpts, MapOpts, check_golden, check_golden_with,
+    check_netlist, lower, map_design,
 };
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, ValueId, WModuleId, WordIr};
 
@@ -326,6 +328,93 @@ fn an_undecided_output_is_reported_and_is_not_a_pass() {
             "synth.check: {n} outputs are not decided within the conflict budget, so the netlist is not shown equal to the Word IR; raise `check.escalation_conflicts`"
         )
     );
+}
+
+/// The netlist that `ir` maps to, the Bit IR it was mapped from and the literal table.
+fn mapped_with_table(ir: &WordIr) -> (Db, BitIr, LitNets) {
+    let l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
+    let mut db = new_db();
+    let mut t = db.begin();
+    let out = map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    (db, l.bit, out.stats.lit_nets)
+}
+
+fn check_hinted(
+    golden: &WordIr,
+    d: &Design,
+    conflicts: u64,
+    subject: (&BitIr, &LitNets),
+) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_with(
+        &golden.golden(),
+        d,
+        (libs(), match_lib()),
+        DatapathKnobs::default(),
+        Some(subject),
+        &opts(conflicts),
+        &Job::default(),
+        &|_, _| {},
+    )
+}
+
+#[test]
+fn the_hints_of_the_mapping_decide_what_the_budget_leaves_open() {
+    // The design of `an_undecided_output_is_reported_and_is_not_a_pass`, with no conflict
+    // allowed: the lowered Word IR matches the Bit IR the mapper covered node for node, so each
+    // cell output is asked first against its node and proved by its truth table.
+    let ir = design_ir(false);
+    let (db, bit, table) = mapped_with_table(&ir);
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 0).unwrap_err();
+    assert_eq!(*errs.last().unwrap().code(), SYN0531, "{errs:?}");
+    check_hinted(&ir, &snap.design, 0, (&bit, &table)).unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+#[test]
+fn a_wrong_table_never_passes_a_wrong_netlist() {
+    // A rotated table (each net hinted with the literal of the next one) on the right netlist
+    // still passes; with one gate of the dual function, the true table (now a wrong hint for
+    // that gate) and the rotated one both give `CHK0001`.
+    let ir = design_ir(false);
+    let (mut db, bit, table) = mapped_with_table(&ir);
+    let mut rotated = table.clone();
+    for m in &mut rotated.modules {
+        let lits: Vec<Lit> = m.nets.iter().map(|e| e.0).collect();
+        for (k, e) in m.nets.iter_mut().enumerate() {
+            e.0 = lits[(k + 1) % lits.len()];
+        }
+    }
+    let snap = db.snapshot();
+    check_hinted(&ir, &snap.design, 200_000, (&bit, &rotated)).unwrap_or_else(|d| panic!("{d:#?}"));
+    let mut t = db.begin();
+    let d = t.design();
+    let other = |n: &str| match n {
+        "sky130_fd_sc_hd__and2_1" => Some("or2_1"),
+        "sky130_fd_sc_hd__or2_1" => Some("and2_1"),
+        "sky130_fd_sc_hd__nand2_1" => Some("nor2_1"),
+        "sky130_fd_sc_hd__nor2_1" => Some("nand2_1"),
+        "sky130_fd_sc_hd__nand3_1" => Some("nor3_1"),
+        "sky130_fd_sc_hd__nor3_1" => Some("nand3_1"),
+        _ => None,
+    };
+    let (inst, new) = (0..d.insts.len())
+        .find_map(|i| {
+            let MasterRef::LibCell(c) = *d.insts.master.get(i) else {
+                return None;
+            };
+            let to = other(&libs().master(c).name)?;
+            Some((InstId::new(i), cell(to)))
+        })
+        .expect("a gate with a dual");
+    t.set_master(inst, MasterRef::LibCell(new)).unwrap();
+    let _ = t.commit("edit");
+    let snap = db.snapshot();
+    for tab in [&table, &rotated] {
+        let errs = check_hinted(&ir, &snap.design, 200_000, (&bit, tab)).unwrap_err();
+        assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
+    }
 }
 
 #[test]

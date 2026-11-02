@@ -1179,7 +1179,7 @@ fn nary_operand_counts_agree_with_the_builder() {
 
 /// The `sc.word` blocks of the page, each with the `expect` block that follows it.
 fn page_examples() -> Vec<(String, String)> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = std::path::Path::new(crate::manifest_dir())
         .join("../../docs/site/src/content/docs/formats/word-text.md");
     let page = std::fs::read_to_string(&path).unwrap();
     let mut blocks: Vec<(String, String)> = Vec::new();

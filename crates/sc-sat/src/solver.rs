@@ -67,6 +67,11 @@ pub struct SatStats {
     pub conflicts: u64,
     /// Conflicts used by the last call.
     pub last_conflicts: u64,
+    /// Unit propagations of all calls: the work of a call grows with the clauses it
+    /// propagates over, not only with its conflicts.
+    pub propagations: u64,
+    /// Decisions of all calls.
+    pub decisions: u64,
 }
 
 /// A SAT solver that takes clauses once and answers many calls under assumptions.

@@ -142,7 +142,7 @@ impl Rng {
 // ----- the harness -----
 
 fn recorded(name: &str) -> Lowered {
-    let path = format!("{}/tests/exchange/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/tests/exchange/{name}.json", crate::manifest_dir());
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let ex = crate::exchange::read(&bytes).unwrap_or_else(|d| panic!("{name}: {d:?}"));
     lowered(&ex)

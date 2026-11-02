@@ -3,7 +3,7 @@
 use sc_db::SectionRegistry;
 
 /// The registry of every checkpoint section this build reads: the core sections and the
-/// extensions `rtl`, `bit`, `hier`, `word` and `word.golden`.
+/// extensions `rtl`, `bit`, `hier`, `word`, `word.golden` and `lit_nets`.
 ///
 /// Every checkpoint read and `db.migrate` use it, so a checkpoint with Word or Bit IR
 /// sections loads, and one with a section no build here knows is `DB0108`.
@@ -24,6 +24,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_frontend::rtl::RTL,
         &sc_word::WORD,
         &sc_word::WORD_GOLDEN,
+        &sc_synth::LIT_NETS,
     ] {
         reg.register(def)
             .expect("the extension definitions of this build are valid");
@@ -48,7 +49,15 @@ mod tests {
         let names: Vec<_> = reg.extensions().iter().map(|d| d.name).collect();
         assert_eq!(
             names,
-            ["bit", "hier", "rtl", "slang.bundle", "word", "word.golden"]
+            [
+                "bit",
+                "hier",
+                "lit_nets",
+                "rtl",
+                "slang.bundle",
+                "word",
+                "word.golden"
+            ]
         );
     }
 

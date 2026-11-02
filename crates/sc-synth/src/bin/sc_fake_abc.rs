@@ -10,6 +10,7 @@
 //! - `swap`: the first two outputs swapped.
 //! - `extra_input`: one input more than the job.
 //! - `garbage`: bytes that are not AIGER.
+//! - `zero`: no gates, every output the constant 0 (a smaller answer with another function).
 //! - `hard`: a multiplier of the first half of the inputs by the second half, with the
 //!   partial products added in the reverse order, so a proof that it equals an array
 //!   multiplier of the same operands is beyond a budget of one conflict.
@@ -174,7 +175,7 @@ fn main() -> ExitCode {
             return ExitCode::from(3);
         }
         "no_output" => return ExitCode::SUCCESS,
-        "strash" | "swap" | "extra_input" | "hard" => {
+        "strash" | "swap" | "extra_input" | "hard" | "zero" => {
             let Ok(aig) = read(&bytes, "in.aig") else {
                 eprintln!("sc-fake-abc: in.aig is not AIGER");
                 return ExitCode::from(2);
@@ -187,6 +188,12 @@ fn main() -> ExitCode {
                         a.outputs.swap(0, 1);
                     }
                     a
+                }
+                "zero" => {
+                    let mut a = aig;
+                    a.ands.clear();
+                    a.outputs.iter_mut().for_each(|o| *o = 0);
+                    a.reencode()
                 }
                 "extra_input" => {
                     let mut a = aig;

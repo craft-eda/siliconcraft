@@ -6,7 +6,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{netlist_job, no_runner, runner};
+use common::{netlist_job, no_runner, partial_runner, runner};
 use sc_equiv::aig::read_trace;
 use sc_equiv::codes::{EQV0005, EQV0007, EQV0008};
 use sc_equiv::model::ir::{Edge, Level};
@@ -517,4 +517,54 @@ fn inverted_flop_pair_proves() {
         "{:?}",
         r.stats.counts
     );
+}
+
+/// A library of one cell without a function: a black box whose output both sides share.
+const BBOX_LIB: &str = "library (bbox) {
+  cell (BBOX) {
+    pin (A) { direction : input; }
+    pin (Y) { direction : output; }
+  }
+}
+";
+
+/// The impl of `net_bbox` that feeds the black box with `!a`: its output bit `y` still agrees
+/// (both sides read the shared cell output), but the cell input bad does not hold.
+const BBOX_WRONG_INPUT: &str = "module net_bbox (a, b, y, z);
+  input a, b;
+  output y, z;
+  wire na;
+  sky130_fd_sc_hd__inv_1 i0 (.A(a), .Y(na));
+  BBOX u (.A(na), .Y(y));
+  sky130_fd_sc_hd__inv_1 i1 (.A(b), .Y(z));
+endmodule
+";
+
+/// A partial proof that leaves a cell input bad open certifies nothing: the shared output of
+/// the cell is sound only while the cell reads the same values on both sides.
+#[test]
+fn a_partial_proof_without_the_cell_inputs_proves_no_bit() {
+    let d = tempfile::tempdir().unwrap();
+    let lib = d.path().join("bbox.lib");
+    std::fs::write(&lib, BBOX_LIB).unwrap();
+    let mut j = netlist_job(d.path(), "net_bbox", BBOX_WRONG_INPUT);
+    j.liberty.push(lib);
+    let rn = partial_runner(d.path(), "accept");
+    let r = run_netlist(&j, &rn, &meter());
+    let bits: Vec<(String, BitStatus)> = r
+        .verdict
+        .bits()
+        .iter()
+        .map(|b| (b.bit.clone(), b.status))
+        .collect();
+    assert!(
+        bits.iter().any(|(b, _)| b.starts_with("inst:u.A")),
+        "{bits:?} {:?}",
+        r.diagnostics
+    );
+    assert!(
+        bits.iter().all(|(_, s)| *s != BitStatus::Proved),
+        "{bits:?}"
+    );
+    assert_eq!(rn.calls().len(), 0, "no partial certificate is asked for");
 }

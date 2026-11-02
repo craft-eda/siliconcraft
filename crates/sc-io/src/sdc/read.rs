@@ -6,7 +6,8 @@
 
 use super::cmds::{Cx, PARSERS};
 use super::constructs::find;
-use super::eval::{Command, eval};
+use super::eval::{Command, eval_with};
+use super::ports::PortNames;
 use crate::codes::{SDC0002, SDC0003, SDC0004, SDC0015};
 use crate::coverage::{Support, Tally};
 use crate::{ReadResult, Span};
@@ -31,7 +32,18 @@ fn span_of(d: &Diagnostic) -> Option<Span> {
 ///
 /// The diagnostics, when there is at least one error.
 pub fn read(src: &[u8], file: &str) -> ReadResult<Vec<Constraint>> {
-    let (cmds, eval_diags) = eval(src, file);
+    read_with(src, file, None)
+}
+
+/// [`read`] with the port bits of the top module, which `sizeof_collection` counts for
+/// `get_ports`, `all_inputs` and `all_outputs`. Without them the size of such a query is
+/// `SDC0018`.
+///
+/// # Errors
+///
+/// The diagnostics, when there is at least one error.
+pub fn read_with(src: &[u8], file: &str, ports: Option<&PortNames>) -> ReadResult<Vec<Constraint>> {
+    let (cmds, eval_diags) = eval_with(src, file, ports);
     let mut cx = Cx {
         src,
         file,
@@ -115,9 +127,11 @@ fn command(cx: &mut Cx<'_>, c: &Command) -> Option<sc_db::constraints::Cmd> {
         }
         Support::Supported => {
             let Some((_, parse)) = PARSERS.iter().find(|(n, _)| *n == name) else {
-                unreachable!(
-                    "`{name}` is a supported command without a parser; `parsers_cover_parsed` checks this"
-                );
+                // The evaluator runs these commands; one that comes here was spelled in a way
+                // it did not take, and storing it would drop it.
+                let msg = format!("`{name}` is run by the evaluator and cannot be stored");
+                error(cx, SDC0002, msg);
+                return None;
             };
             parse(cx, c).ok()
         }
@@ -1074,7 +1088,7 @@ mod tests {
 
     #[test]
     fn example_file_reads_clean() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/sdc/example.sdc");
+        let path = format!("{}/testdata/sdc/example.sdc", crate::manifest_dir());
         let src = std::fs::read_to_string(path).unwrap();
         let (c, d) = run(&src).unwrap();
         assert!(d.is_empty(), "{d:?}");

@@ -910,8 +910,12 @@ fn wrong_function_is_refused() {
     let s = sample();
     let before = s.ir.clone();
     let mut ir = s.ir;
-    let r = run("swap", &mut ir, &opts()).unwrap();
-    assert!(ir.content_eq(&before));
+    // The answer has no gain; a threshold below zero lets it reach the self-check.
+    let o = LogicOptOpts {
+        accept_gain: f64::NEG_INFINITY,
+        ..opts()
+    };
+    let r = run("swap", &mut ir, &o).unwrap();
     let d = &r.diags[0];
     assert_eq!(d.code().as_str(), "SYN0204");
     assert_eq!(d.severity(), Severity::Warning);
@@ -922,9 +926,11 @@ fn wrong_function_is_refused() {
         d.message
     );
     assert!(d.message.contains("counterexample"), "{}", d.message);
-    // The region has one output only, so swapping the first two outputs changes nothing there.
+    // The region has one output only, so the swap changes nothing there: same function, accepted.
     assert_eq!(r.jobs[0].status, JobStatus::Refused);
-    assert_eq!(r.jobs[1].status, JobStatus::BelowGain);
+    assert_eq!(r.jobs[1].status, JobStatus::Accepted);
+    // The refused job kept its logic and the accepted one is the same function.
+    assert!(equal(&before, &ir, s.m));
 }
 
 #[test]
@@ -935,6 +941,7 @@ fn undecided_is_refused() {
     assert_eq!(nodes(&spec.outputs), nodes(&product));
     let o = LogicOptOpts {
         conflicts: 1,
+        accept_gain: f64::NEG_INFINITY,
         ..opts()
     };
     let r = run("hard", &mut ir, &o).unwrap();
@@ -948,7 +955,8 @@ fn undecided_is_refused() {
         "{}",
         d.message
     );
-    // The check stops at the first open output; the rest is not asked.
+    // The check stops at the first open output; the rest is not asked. The lowest product
+    // bit has the same structure in both and is proved by hashing.
     assert!(
         d.message
             .contains("the check stopped after 2 of 12 outputs, the first open is"),
@@ -956,6 +964,76 @@ fn undecided_is_refused() {
         d.message
     );
     assert_eq!(r.jobs[0].status, JobStatus::Refused);
+}
+
+#[test]
+fn an_answer_below_the_gain_is_not_self_checked() {
+    // `hard` is refused SYN0205 at one conflict (`undecided_is_refused`) and `swap` is refused
+    // SYN0204 when the gain is reached; with the gain out of reach neither is checked.
+    for (mode, ir0) in [("hard", multiplier_ir(6).0), ("swap", sample().ir)] {
+        let o = LogicOptOpts {
+            conflicts: 1,
+            accept_gain: 0.99,
+            ..opts()
+        };
+        let mut ir = ir0.clone();
+        let r = run(mode, &mut ir, &o).unwrap();
+        assert!(ir.content_eq(&ir0), "{mode}");
+        assert_eq!(r.count(JobStatus::Refused), 0, "{mode}: {:?}", r.diags);
+        assert_eq!(r.count(JobStatus::BelowGain), r.jobs.len(), "{mode}");
+        assert!(
+            r.diags.iter().all(|d| d.code().as_str() == "SYN0202"),
+            "{mode}: {:?}",
+            r.diags
+        );
+    }
+}
+
+#[test]
+fn a_differing_answer_that_clears_the_threshold_is_refused() {
+    // `zero` drops every gate (gain 1.0) and changes the function. At a positive threshold it
+    // clears, so it is checked and refused; at one above its gain it is dropped unchecked.
+    let (ir0, _) = duplicated();
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        accept_gain: 0.5,
+        ..opts()
+    };
+    let r = run("zero", &mut ir, &o).unwrap();
+    assert!(ir.content_eq(&ir0));
+    assert_eq!(r.diags[0].code().as_str(), "SYN0204");
+    assert_eq!(r.jobs[0].status, JobStatus::Refused);
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        accept_gain: 1.0001,
+        ..opts()
+    };
+    let r = run("zero", &mut ir, &o).unwrap();
+    assert_eq!(r.diags[0].code().as_str(), "SYN0202");
+    assert_eq!(r.jobs[0].status, JobStatus::BelowGain);
+}
+
+#[test]
+fn a_gain_exactly_at_the_threshold_is_accepted() {
+    // `strash` halves the four gates of `duplicated`: a gain of exactly 0.5.
+    let (ir0, m) = duplicated();
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        accept_gain: 0.5,
+        ..opts()
+    };
+    let r = run("strash", &mut ir, &o).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(r.count(JobStatus::Accepted), 1);
+    assert!(equal(&ir0, &ir, m));
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        accept_gain: 0.5001,
+        ..opts()
+    };
+    let r = run("strash", &mut ir, &o).unwrap();
+    assert_eq!(r.diags[0].code().as_str(), "SYN0202");
+    assert_eq!(r.count(JobStatus::BelowGain), 1);
 }
 
 #[test]
@@ -1180,6 +1258,26 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Spans {
             .unwrap()
             .push((attrs.metadata().name().to_owned(), f.0));
     }
+}
+
+#[test]
+fn a_job_kept_for_its_gain_still_records_the_answer_size_and_opens_no_self_check() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let (mut ir, _) = duplicated();
+    let spans = Spans::default();
+    let sub = tracing_subscriber::registry().with(spans.clone());
+    let r = tracing::subscriber::with_default(sub, || run("", &mut ir, &opts())).unwrap();
+    assert_eq!(r.jobs.len(), 1);
+    assert_eq!(r.count(JobStatus::BelowGain), 1);
+    let seen = spans.0.lock().unwrap();
+    let count = |n: &str| seen.iter().filter(|(s, _)| s == n).count();
+    assert_eq!(count("job"), 1);
+    assert_eq!(count("self_check"), 0);
+    let recorded = seen
+        .iter()
+        .filter(|(s, f)| s == "record" && f.contains("and_after="))
+        .count();
+    assert_eq!(recorded, 3, "worker, job and top");
 }
 
 #[test]

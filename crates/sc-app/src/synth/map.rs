@@ -5,6 +5,7 @@
 //! step leaves the design as it was.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
@@ -15,7 +16,7 @@ use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0005, SYN0506, SYN0507};
 use sc_synth::{
-    DontUse, HierKnobs, MapKnobs, MapOpts, MatchLib, SynthKnobs, check_netlist_with,
+    DontUse, HierKnobs, MapKnobs, MapOpts, MatchLib, StoredLitNets, SynthKnobs, check_netlist_with,
     map_design_with,
 };
 use schemars::JsonSchema;
@@ -283,6 +284,11 @@ command = "synth.map"
             instances: s.instances,
             by_cell: s.by_cell.clone(),
         };
+        // The literal table, for the hints of `synth.check` and later readers.
+        if let Err(e) = t.set_extension(Arc::new(StoredLitNets::new(&s.lit_nets))) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
         let _ = t.commit("synth.map");
         record(ctx, &out);
         for note in mapped.notes {

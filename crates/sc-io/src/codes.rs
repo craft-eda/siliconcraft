@@ -332,6 +332,8 @@ pub const SDC0015: Code = Code::warning("SDC0015");
 pub const SDC0016: Code = Code::error("SDC0016");
 /// A name that depends on a hierarchy separator the model cannot hold (error).
 pub const SDC0017: Code = Code::error("SDC0017");
+/// The size of a collection that is not known when the file is read (error).
+pub const SDC0018: Code = Code::error("SDC0018");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::error("VLG0001");
@@ -1308,7 +1310,7 @@ pub const CODES: &[CodeInfo] = &[
         code: SDC0002,
         summary: "SDC command or option not supported",
         explanation: "The SDC file uses a command or option that the reader knows and does \
-                      not support, such as an object query, `list` or `expr` used as a command, a `list` element with an unbalanced brace or a backslash, or an option \
+                      not support, such as an object query, `list`, `expr`, `sizeof_collection` or `add_to_collection` used as a command, a `list` element with an unbalanced brace or a backslash, or an option \
                       whose result would make timing optimistic, or a variable with a namespace \
                       (`$::x`, `$ns::x`, #141). The message names it and the tracked issue \
                       where there is one. Severity: error.",
@@ -1359,19 +1361,26 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SDC0008,
         summary: "SDC expression is not a finite number",
-        explanation: "An `expr` has an operand that is not a number, divides by zero, \
-                      divides two integers and the quotient is not whole (Tcl truncates; write \
-                      `10.0/4`), or gives a result that is not finite, such as `1e999`. Only numbers, \
-                      `$name` numbers, unary and binary `+ - * /` and parentheses are \
-                      accepted. Severity: error.",
+        explanation: "An `expr` or the condition of an `if` has an operand that is not a plain \
+                      decimal number (optional sign, digits with at most one `.`, an optional \
+                      exponent, at most 64 bytes; `0x10`, `Inf`, a string or a word such as \
+                      `yes` is refused, never compared as a string), an integer with a leading \
+                      zero (Tcl reads it as octal), a division by zero, a division of two \
+                      integers whose quotient is not whole (Tcl truncates; write `10.0/4`), a \
+                      result that is not finite, such as `1e999`, or text after an operand. \
+                      Only numbers, `$name` and `[command]` operands (in the braced condition \
+                      of an `if`), unary `+ - !`, binary `+ - * /`, the comparisons \
+                      `< <= > >= == !=`, `&&`, `||` and parentheses are accepted. Severity: \
+                      error.",
     },
     CodeInfo {
         code: SDC0009,
         summary: "SDC limit exceeded",
         explanation: "Brackets, braces or parentheses are nested deeper than the limit of \
-                      64, a list has more than 1048576 elements, or a file copies \
-                      more than 64 MiB out of variables in total. Severity: \
-                      error.",
+                      64, a list has more than 1048576 \
+                      elements, a file copies more than 64 MiB out of variables in total, or \
+                      the sizes of collections need more than 67108864 pattern matching \
+                      steps. Severity: error.",
     },
     CodeInfo {
         code: SDC0010,
@@ -1400,7 +1409,8 @@ pub const CODES: &[CodeInfo] = &[
         summary: "bracket command not allowed in SDC",
         explanation: "A bracket holds something other than one object query (`get_ports`, \
                       `get_pins`, `get_cells`, `get_nets`, `get_clocks`, `all_inputs`, \
-                      `all_outputs`, `all_registers`), `list` or `expr`. Tcl commands such as `foreach`, \
+                      `all_outputs`, `all_registers`), `list`, `expr`, `sizeof_collection` or \
+                      `add_to_collection`. Tcl commands such as `foreach`, \
                       `lindex` or `proc` are not supported. An empty bracket, or a bracket \
                       with more than one command, is an error too. Severity: error.",
     },
@@ -1445,6 +1455,17 @@ pub const CODES: &[CodeInfo] = &[
                       contains the separator. The reader refuses it \
                       instead of guessing where the levels split. Write the name with the default \
                       separator. Severity: error.",
+    },
+    CodeInfo {
+        code: SDC0018,
+        summary: "size of a collection not known when the file is read",
+        explanation: "`sizeof_collection` needs a number while the file is read, and the \
+                      reader cannot give one: the collection holds cells, pins, nets, clocks \
+                      or registers, or a `-regexp`, `-nocase` or `-hierarchical` query, or it \
+                      is a `get_ports`, `all_inputs` or `all_outputs` query and the caller gave \
+                      no list of the top module ports, or it holds a bare name, or two parts of the collection name the \
+                      same port, so the size depends on how duplicates are counted. Write the \
+                      condition without the size, or name each port once. Severity: error.",
     },
     CodeInfo {
         code: VLG0001,
@@ -1777,6 +1798,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 195);
+        assert_eq!(CODES.len(), 196);
     }
 }

@@ -37,7 +37,7 @@ struct Harness {
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let p = PathBuf::from(crate::manifest_dir())
         .join("tests/ast")
         .join(format!("{name}.json"));
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))

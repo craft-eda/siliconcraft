@@ -110,7 +110,24 @@ pub fn local_match(
     fanouts: &Fanouts,
     n: NodeId,
 ) -> Option<Lit> {
-    let (leaves, want) = cut_table(irb, enc, n, &|v| enc.replaced(v))?;
+    // The cut at every replaced point first. A gate merged by structural hashing can be a
+    // function of the other points; when the first cut meets one and finds no match, the cut
+    // through the hashed gates is tried.
+    let met = std::cell::Cell::new(false);
+    let at_merged = |v: NodeId| {
+        let r = enc.replaced(v);
+        met.set(met.get() || (r && enc.hashed(v)));
+        r
+    };
+    if let Some((leaves, want)) = cut_table(irb, enc, n, &at_merged)
+        && let Some(l) = find_in_first(ira, enc, fanouts, &leaves, want)
+    {
+        return Some(l);
+    }
+    if !met.get() {
+        return None;
+    }
+    let (leaves, want) = cut_table(irb, enc, n, &|v| enc.replaced(v) && !enc.hashed(v))?;
     find_in_first(ira, enc, fanouts, &leaves, want)
 }
 

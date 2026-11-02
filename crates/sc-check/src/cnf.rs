@@ -5,8 +5,9 @@
 //! A node of the second circuit can be replaced by a literal of the first (its inputs by
 //! their pair, its gates once they are proved equal), so its cone is the cone of that
 //! literal. A node of the first circuit can be replaced by an earlier literal of the first
-//! that it is proved equal to. [`Encoder::forget`] drops the variables after a restart of the
-//! solver; the replacements stay.
+//! that it is proved equal to, and a node of the second circuit by an earlier literal of the
+//! second that has its structure (`crate::hash`). [`Encoder::forget`] drops the variables
+//! after a restart of the solver; the replacements stay.
 #![allow(
     clippy::many_single_char_names,
     reason = "literals and nodes read best as a, b, n, x, y"
@@ -20,12 +21,41 @@ use sc_sat::SatSolver;
 use crate::index::LocalIndex;
 
 /// One of the two circuits of a comparison.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
     /// The first circuit.
     A,
     /// The second circuit.
     B,
+}
+
+/// A literal of one of the two circuits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SideLit {
+    /// The circuit.
+    pub side: Side,
+    /// The literal in it.
+    pub lit: Lit,
+}
+
+impl SideLit {
+    /// The literal complemented when `c` is set.
+    #[must_use]
+    pub fn complement(self, c: bool) -> SideLit {
+        SideLit {
+            side: self.side,
+            lit: if c { self.lit.not() } else { self.lit },
+        }
+    }
+
+    /// The literal without its complement.
+    #[must_use]
+    pub fn positive(self) -> SideLit {
+        SideLit {
+            side: self.side,
+            lit: Lit::new(self.lit.node(), false),
+        }
+    }
 }
 
 /// The encoding of two circuits in one solver.
@@ -45,6 +75,12 @@ pub struct Encoder {
     /// Per node of the first circuit (by local number): an earlier literal of the first circuit it is proved
     /// equal to, which is not replaced itself.
     subst_a: Vec<Option<Lit>>,
+    /// Per node of the second circuit (by local number): an earlier literal of the second
+    /// circuit it is equal to by its structure.
+    subst_b: Vec<Option<Lit>>,
+    /// Per node of the second circuit (by local number): whether it was merged by structural
+    /// hashing, not by a proof of its own function.
+    hashed_b: Vec<bool>,
     konst: Option<sc_sat::Lit>,
 }
 
@@ -63,6 +99,8 @@ impl Encoder {
             used_b: Vec::new(),
             subst: vec![None; nb],
             subst_a: vec![None; na],
+            subst_b: vec![None; nb],
+            hashed_b: vec![false; nb],
             konst: None,
         }
     }
@@ -110,16 +148,79 @@ impl Encoder {
         self.subst_a[self.at(Side::A, a)].unwrap_or(Lit::new(a, false))
     }
 
-    /// Whether node `b` of the second circuit is replaced by a literal of the first.
-    #[must_use]
-    pub fn replaced(&self, b: NodeId) -> bool {
-        self.subst[self.at(Side::B, b)].is_some()
+    /// Makes node `b` of the second circuit equal to `to`, an earlier literal of the second
+    /// circuit that is not replaced itself, that has the structure of `b`. Cones encoded
+    /// later read `to` in place of `b`, and `b` follows any replacement of `to`.
+    pub fn replace_b(&mut self, b: NodeId, to: Lit) {
+        let k = self.at(Side::B, b);
+        self.subst_b[k] = Some(to);
     }
 
-    /// The literal of the first circuit that node `b` of the second circuit is replaced by.
+    /// Records that gate `b` of the second circuit was merged by structural hashing.
+    pub fn mark_hashed(&mut self, b: NodeId) {
+        let k = self.at(Side::B, b);
+        self.hashed_b[k] = true;
+    }
+
+    /// Whether gate `b` of the second circuit was merged by structural hashing.
+    #[must_use]
+    pub fn hashed(&self, b: NodeId) -> bool {
+        self.hashed_b[self.at(Side::B, b)]
+    }
+
+    /// The literal that `l` of `side` stands for: through its replacements, to a node that is
+    /// not replaced. The constant of either side is the constant of the first.
+    #[must_use]
+    pub fn canon_of(&self, side: Side, l: Lit) -> SideLit {
+        let (mut side, mut n, mut c) = (side, l.node(), l.is_compl());
+        loop {
+            if n.raw() == 0 {
+                return SideLit {
+                    side: Side::A,
+                    lit: Lit::new(n, c),
+                };
+            }
+            let k = self.at(side, n);
+            let next = match side {
+                Side::A => self.subst_a[k].map(|r| (Side::A, r)),
+                Side::B => self.subst[k]
+                    .map(|r| (Side::A, r))
+                    .or(self.subst_b[k].map(|r| (Side::B, r))),
+            };
+            let Some((s, r)) = next else {
+                return SideLit {
+                    side,
+                    lit: Lit::new(n, c),
+                };
+            };
+            side = s;
+            n = r.node();
+            c ^= r.is_compl();
+        }
+    }
+
+    /// Whether node `b` of the second circuit stands for a literal of the first.
+    #[must_use]
+    pub fn replaced(&self, b: NodeId) -> bool {
+        self.replacement(b).is_some()
+    }
+
+    /// The literal of the first circuit that node `b` of the second circuit stands for,
+    /// through its replacements.
     #[must_use]
     pub fn replacement(&self, b: NodeId) -> Option<Lit> {
-        self.subst[self.at(Side::B, b)]
+        let c = self.canon_of(Side::B, Lit::new(b, false));
+        (c.side == Side::A).then_some(c.lit)
+    }
+
+    /// Whether node `n` of `side` is replaced by another literal.
+    #[must_use]
+    pub fn is_replaced(&self, side: Side, n: NodeId) -> bool {
+        let k = self.at(side, n);
+        match side {
+            Side::A => self.subst_a[k].is_some(),
+            Side::B => self.subst[k].is_some() || self.subst_b[k].is_some(),
+        }
     }
 
     /// Drops every variable, for a solver that was reset. The replacements stay.
@@ -208,15 +309,20 @@ impl Encoder {
                 continue;
             }
             let r = match sd {
-                Side::B => self.subst[self.at(Side::B, n)],
-                Side::A => self.subst_a[self.at(Side::A, n)],
+                Side::B => {
+                    let k = self.at(Side::B, n);
+                    self.subst[k]
+                        .map(|r| (Side::A, r))
+                        .or(self.subst_b[k].map(|r| (Side::B, r)))
+                }
+                Side::A => self.subst_a[self.at(Side::A, n)].map(|r| (Side::A, r)),
             };
-            if let Some(r) = r {
-                if let Some(v) = self.var(Side::A, r.node()) {
+            if let Some((rs, r)) = r {
+                if let Some(v) = self.var(rs, r.node()) {
                     self.set(sd, n, if r.is_compl() { !v } else { v });
                     stack.pop();
                 } else {
-                    stack.push((Side::A, r.node()));
+                    stack.push((rs, r.node()));
                 }
                 continue;
             }

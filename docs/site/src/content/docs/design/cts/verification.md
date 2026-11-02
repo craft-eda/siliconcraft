@@ -26,7 +26,9 @@ flowchart TD
 
 | Check | Tool | Why |
 |---|---|---|
-| Propagated latency, skew, setup and hold slack on our wires | OpenSTA at the pinned commit, reading our Verilog, our SPEF and the SDC with all clocks propagated | The harness of the timing correlation |
+| Propagated latency, skew, setup and hold slack on our wires | OpenSTA at the pinned commit, reading our Verilog, our SPEF and the SDC with all clocks propagated (`report_clock_latency`, `report_clock_skew`, endpoint slacks) | The harness of the timing correlation |
+| Design-rule check counts | OpenSTA `report_check_types -max_slew -max_capacitance -max_fanout` on the same SPEF | Our `timing.drc` counts are self-checks |
+| Useful-skew schedule | OpenSTA in ideal mode with the schedule as SDC pin latencies (base latency plus `Offset`), with the hold-margin check | Our WNS, TNS and hold floor of the schedule are self-checks |
 | The same with independent wires | OpenROAD on our placed DEF with its own placement parasitics | Independent tree RC |
 | Baseline | OpenROAD clock tree synthesis on our pre-CTS placed DEF, then legalisation and the same reports | A published open tool on the same placement |
 | Placement legality after CTS | The OpenROAD placement checker | Independent of `place.check` |
@@ -51,11 +53,17 @@ Tools run through `cargo xtask` only, never linked. Command names and options of
 
 ## Gates per stage
 
-- **Timer readiness.** On `ibex-small` and two corpus designs with OpenROAD's tree: per-sink propagated latency within 1 ps of OpenSTA on the same parasitics and Spearman's rho of at least 0.9 on endpoint slacks; the same with OpenROAD's own extraction within the existing wire-model limits; design-rule check counts equal to OpenSTA's on the same SPEF; an incremental clock edit gives bit-identical values to a full update.
+- **Timer readiness and schedule.** On `ibex-small` and two corpus designs with OpenROAD's tree (`bench cts-correlate`), at the OpenSTA CPPR setting that experiment X5 fixes:
+  - per-sink propagated latency within 1 ps of OpenSTA on our SPEF, and Spearman's rho of at least 0.9 on setup and hold endpoint slacks; the same with OpenROAD's own extraction within the existing wire-model limits. The 1 ps limit needs driver slew parity with OpenSTA; until the timer has it, the latency gate is Spearman's rho of at least 0.9 on per-sink latencies with the median error recorded;
+  - design-rule check counts equal to OpenSTA's on the same SPEF;
+  - every incremental clock edit kind gives bit-identical values to a full update (`timing.check_full`), and `rebuilds_clock_network` stays 0 on a refine-like edit trace;
+  - `cts.schedule` on `ibex-small` and one corpus design: its latencies (base latency plus `Offset`) written as SDC `set_clock_latency` per pin and timed by OpenSTA in ideal mode give our WNS and TNS within the correlation limits, and every hold slack under OpenSTA is at least `cts.skew.hold_margin`; the setup WNS and TNS gain over ideal zero skew is recorded; `mean_cycle` reaches the LP optimum of the worst setup slack on small designs (self-check);
+  - the same values at 1, 8 and 16 threads and after checkpoint and resume;
+  - propagated full update and `cts.schedule` on `mempool.minpool` and on a synthetic 2 million sink design, time and memory recorded as targets, not gates (D13).
 - **Estimate.** Per-sink latency of `cts.estimate` correlates with `cts.build` plus propagated timing (rank correlation and median error recorded); pre-CTS WNS with annotations is closer to post-CTS WNS than with ideal clocks.
 - **Build.** On the sky130 set, by OpenSTA on our SPEF and by OpenROAD's extraction: global skew per clock no worse than OpenROAD's tree on the same placement plus a margin set at the gate review; latency within 10 % of the baseline; clock buffer area and clock wirelength within 10 % (geometric mean); no clock slew or capacitance violations; legal placement by both checkers; setup and hold WNS and TNS no worse than with OpenROAD's tree beyond the margin; equivalence proved; bit-identical at 1, 8 and 16 threads and on resume.
 - **Refine.** Skew after refinement at least as good as after the build on every pinned design, on built and adopted trees; ISPD 2010 within the published range of the contest finalists when an evaluator exists.
-- **Useful skew and hold.** Setup WNS and TNS gain over the zero-skew tree recorded; no hold violations after hold repair; the default scheduler's targets equal the LP scheduler's optimum of the worst slack on small designs.
+- **Useful skew and hold.** Setup WNS and TNS gain of the tree built to the schedule over the zero-skew tree recorded; no hold violations after hold repair.
 - **Gates and power.** Clock switched capacitance lower than the build at equal skew and enable slack, on a gated design.
 
 ## Tests
@@ -63,4 +71,7 @@ Tools run through `cargo xtask` only, never linked. Command names and options of
 - Hand-made trees: the zero-skew tapping point of two sinks against the formula [@tsay93]; a case that needs a detour; merging segments of four sinks; a gate with an offset.
 - Property tests with a fixed seed: every sink reached exactly once; Elmore skew 0 within float rounding for zero-skew builds; slew limits met by the characterised model; equal results at 1 and N threads; checkpoint and resume equal; `cts.remove` restores a netlist equal to the one before CTS; `cts.adopt` of a built tree gives the same `ctree` roles and topology; a `ctree` hook after a resize, insert or remove leaves the record equal to a fresh `cts.adopt`.
 - Characterisation against the timer's own delay of one buffer driving a wire.
-- One timer test per requirement with a coded expectation, such as a propagated latency through two buffers equal to the sum of their arc and wire delays.
+- One timer test per requirement with a coded expectation: a propagated latency through two buffers equal to the sum of their arc and wire delays; a propagated clock replaces the network latency and keeps the source latency; a generated clock through a divider takes the master's propagated delay; each annotation precedence rule; `Absolute` plus `Offset` with no double count after `cts.annotate` of a tree built to offsets; an annotated pin equal to the same SDC pin latency; the enable of a clock gate reads the propagated gate arrival; clock slew changes the clock-to-output delay as the table says; a resize of a clock buffer changes the arrivals of its siblings.
+- Timer property tests with a fixed seed: random clock edits (insert, remove, resize and move of clock buffers and inverters) equal a full update after each; 1, 8 and 16 threads equal; checkpoint and resume equal; the top-K distinct-start lists equal brute-force enumeration on small graphs, ties included.
+- Scheduler property tests with a fixed seed: `mean_cycle` equals `lp` on random small register graphs; a hold-only negative cycle gives the coded diagnostic and the fixed-node response.
+- Mutations, each failing a named test: drop the slew at clock pins; drop the generated-clock master delay; skip the sibling update on resize; drop the distinct-start check in the K lists; skip the timer's check at the end of `cts.schedule`.

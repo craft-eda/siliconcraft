@@ -130,6 +130,7 @@ pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
         skip("parser coverage", "xtask-stack is not affected");
     }
     lints::check(&root)?;
+    lints::manifest_dir(&root)?;
     repo_text_checks(&root)?;
     if sel.guide {
         examples::run(&root, false, None)?;
@@ -329,6 +330,39 @@ mod tests {
             dev.lines().any(|l| l.starts_with("sc-equiv-model")
                 && l.contains("features = [\"mutation-controls\"]")),
             "the self dev-dependency that turns on mutation-controls is missing"
+        );
+    }
+
+    #[test]
+    fn tooling_scope_passes_headless_packages_not_workspace() {
+        let ws = affected::Workspace {
+            packages: ["sc-core", "sc-ui", "sc-render", "sc-craft-adapter", "xtask"]
+                .into_iter()
+                .map(|name| affected::Package {
+                    name: name.into(),
+                    dir: format!("crates/{name}"),
+                    deps: vec![],
+                })
+                .collect(),
+            external_inputs: vec![],
+        };
+        let tooling = affected::select(&ws, &["xtask/src/ci.rs".into()]);
+        assert_eq!(Scope::of(&tooling).args(), ["-p", "sc-core", "-p", "xtask"]);
+        let combined = affected::select(
+            &ws,
+            &["xtask/src/ci.rs".into(), "crates/sc-ui/src/lib.rs".into()],
+        );
+        assert_eq!(
+            Scope::of(&combined).args(),
+            ["-p", "sc-core", "-p", "sc-ui", "-p", "xtask"]
+        );
+        assert_eq!(
+            Scope::of(&affected::full_selection(&ws, vec!["--full".into()])).args(),
+            ["--workspace"]
+        );
+        assert_eq!(
+            Scope::of(&affected::select(&ws, &["Cargo.lock".into()])).args(),
+            ["--workspace"]
         );
     }
 

@@ -10,8 +10,11 @@
 //! This is a check of our own work, never the sign-off verdict: sign-off is the external
 //! checker (`cargo xtask bench sec`). An output the solver does not decide is not a pass.
 
+use std::collections::{BTreeMap, HashMap};
+
 use sc_api::diag::Diagnostic;
-use sc_check::CheckOpts;
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use sc_check::{CheckOpts, LocalIndex, comb_cut};
 use sc_db::{Design, LibSet};
 use sc_kernel::Job;
 use sc_word::WordIr;
@@ -20,6 +23,7 @@ use crate::knobs::DatapathKnobs;
 use crate::lower::{LowerOpts, lower};
 use crate::map::import::{Pass, compare_netlist};
 use crate::matchlib::MatchLib;
+use crate::timing::{LitNets, ModuleNets};
 
 /// What the check covered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,12 +56,27 @@ pub fn check_golden(
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<Checked, Vec<Diagnostic>> {
-    check_golden_with(golden, design, libs, lib, datapath, opts, job, &|_, _| {})
+    check_golden_with(
+        golden,
+        design,
+        (libs, lib),
+        datapath,
+        None,
+        opts,
+        job,
+        &|_, _| {},
+    )
 }
 
 /// [`check_golden`] that calls `progress(modules compared, modules)` before the first module
 /// and after each one as it finishes (the modules are checked in parallel, the calls are
 /// serialised, so the count only goes up). The result does not depend on `progress`.
+///
+/// With `subject`, the Bit IR that `synth.map` covered and its literal table
+/// (`StoredLitNets`), the check gets hints: each node of the lowered Word IR that matches a
+/// node of the subject by structure ([`golden_hints`]) is asked first against the netlist
+/// literal of the net the mapper wrote for that node. The hints only order the questions, every
+/// merge is proved, so a stale or wrong table costs time and never makes an output equal.
 ///
 /// # Errors
 /// The errors of [`check_golden`].
@@ -68,9 +87,9 @@ pub fn check_golden(
 pub fn check_golden_with(
     golden: &WordIr,
     design: &Design,
-    libs: &LibSet,
-    lib: &MatchLib,
+    (libs, lib): (&LibSet, &MatchLib),
     datapath: DatapathKnobs,
+    subject: Option<(&BitIr, &LitNets)>,
     opts: &CheckOpts,
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
@@ -84,10 +103,11 @@ pub fn check_golden_with(
             carriers: None,
         },
     )?;
+    let hints = subject.map(|(s, t)| golden_hints(&lowered.bit, s, t));
     let c = compare_netlist(
         &lowered.bit,
         design,
-        (opts, None),
+        (opts, hints.as_ref()),
         job,
         Pass::Check,
         progress,
@@ -99,4 +119,173 @@ pub fn check_golden_with(
         unread: c.unread,
         nodes: lowered.bit.node_count(),
     })
+}
+
+/// The literal table of `subject` (the Bit IR that `synth.map` covered) moved onto
+/// `lowered` (the Bit IR lowered again from the frozen Word IR): a node of `lowered` takes the
+/// nets of the node of `subject` that it matches by structure.
+///
+/// Modules pair by name. The cut inputs (ports, register outputs, cell and instance outputs)
+/// match by `sc_bit::name_key`; then a gate matches the gate of `subject` of the same kind on
+/// the matched fanins (structural hashing; an XOR up to the complements of its fanins). Logic
+/// that `synth.logic_opt` replaced has no match and no entry. The table is a guess: a node of
+/// `lowered` with another function than its match would only make a wrong hint.
+#[must_use]
+pub fn golden_hints(lowered: &BitIr, subject: &BitIr, table: &LitNets) -> LitNets {
+    let by_name: BTreeMap<&str, BModuleId> = subject
+        .modules()
+        .into_iter()
+        .map(|m| (subject.module_name(m), m))
+        .collect();
+    let mut modules = Vec::new();
+    for m in lowered.modules() {
+        let Some(&sm) = by_name.get(lowered.module_name(m)) else {
+            continue;
+        };
+        let Some(entry) = table.module(sm) else {
+            continue;
+        };
+        let (ix_s, matched) = match_module((lowered, m), (subject, sm));
+        // The node of `lowered` of each matched node of `subject`, the first in ID order.
+        let mut back: Vec<Option<Lit>> = vec![None; ix_s.len()];
+        for (l, s) in matched {
+            if let Some(k) = ix_s.get(s.node()) {
+                back[k].get_or_insert(Lit::new(l, s.is_compl()));
+            }
+        }
+        let mut nets: Vec<_> = entry
+            .nets
+            .iter()
+            .filter_map(|&(s, net)| {
+                let l = back[ix_s.get(s.node())?]?;
+                Some((if s.is_compl() { l.not() } else { l }, net))
+            })
+            .collect();
+        nets.sort_by_key(|e| e.0.raw());
+        nets.dedup_by_key(|e| e.0.raw());
+        modules.push(ModuleNets {
+            bit: m,
+            module: entry.module,
+            nets,
+            gates: Vec::new(),
+        });
+    }
+    modules.sort_by_key(|e| e.bit.raw());
+    LitNets { modules }
+}
+
+/// The key of a gate for structural hashing: the kind and the fanins in order, an XOR with
+/// its fanins uncomplemented, and the complement the key takes off.
+fn gate_key(kind: NodeKind, a: Lit, b: Lit) -> ((bool, u32, u32), bool) {
+    if kind == NodeKind::Xor {
+        let flip = a.is_compl() != b.is_compl();
+        let (x, y) = (
+            Lit::new(a.node(), false).raw(),
+            Lit::new(b.node(), false).raw(),
+        );
+        ((true, x.min(y), x.max(y)), flip)
+    } else {
+        ((false, a.raw().min(b.raw()), a.raw().max(b.raw())), false)
+    }
+}
+
+/// What [`match_module`] knows of a node of `lowered`: not seen yet, its match, or no match.
+#[derive(Clone, Copy)]
+enum State {
+    New,
+    Match(Lit),
+    Unmatched,
+}
+
+/// The index of module `sm` of `subject`, and the nodes of module `m` of `lowered` that match
+/// a literal of `subject`, in ID order.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "nodes and literals read best as n, u, a, b, s"
+)]
+fn match_module(
+    (lowered, m): (&BitIr, BModuleId),
+    (subject, sm): (&BitIr, BModuleId),
+) -> (LocalIndex, Vec<(NodeId, Lit)>) {
+    let is_gate = |ir: &BitIr, n: NodeId| matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor);
+    let ix = LocalIndex::new(lowered, m);
+    let ix_s = LocalIndex::new(subject, sm);
+    let mut state = vec![State::New; ix.len()];
+    let at = |n: NodeId| ix.get(n);
+    if let Some(k) = at(NodeId::new(0)) {
+        state[k] = State::Match(Lit::FALSE);
+    }
+    // The cut inputs by name.
+    let (kl, ks) = (sc_bit::name_key(lowered, m), sc_bit::name_key(subject, sm));
+    let inputs: HashMap<String, Lit> = comb_cut(subject, sm)
+        .inputs
+        .iter()
+        .filter_map(|(p, l)| Some((ks(p)?, *l)))
+        .collect();
+    for (p, l) in comb_cut(lowered, m).inputs {
+        if let (Some(&s), Some(k)) = (kl(&p).and_then(|k| inputs.get(&k)), at(l.node())) {
+            state[k] = State::Match(if l.is_compl() { s.not() } else { s });
+        }
+    }
+    // The gates of `subject` by key, the first in ID order.
+    let mut hash: HashMap<(bool, u32, u32), Lit> = HashMap::new();
+    for n in subject.nodes_of(sm) {
+        if is_gate(subject, n) {
+            let [a, b] = subject.fanins(n);
+            let (key, flip) = gate_key(subject.node_kind(n), a, b);
+            hash.entry(key).or_insert(Lit::new(n, flip));
+        }
+    }
+    let nodes = lowered.nodes_of(m);
+    // The gates of `lowered`, fanins first.
+    let mut stack = Vec::new();
+    for &n in &nodes {
+        stack.push(n);
+        while let Some(&u) = stack.last() {
+            let Some(k) = at(u) else {
+                stack.pop();
+                continue;
+            };
+            if !matches!(state[k], State::New) || !is_gate(lowered, u) {
+                stack.pop();
+                continue;
+            }
+            let [a, b] = lowered.fanins(u);
+            let fresh = |f: Lit| {
+                is_gate(lowered, f.node())
+                    && at(f.node()).is_some_and(|i| matches!(state[i], State::New))
+            };
+            let before = stack.len();
+            for f in [a, b] {
+                if fresh(f) {
+                    stack.push(f.node());
+                }
+            }
+            if stack.len() > before {
+                continue;
+            }
+            stack.pop();
+            let side = |f: Lit| match at(f.node()).map(|i| state[i]) {
+                Some(State::Match(s)) => Some(if f.is_compl() { s.not() } else { s }),
+                _ => None,
+            };
+            state[k] = match (side(a), side(b)) {
+                (Some(fa), Some(fb)) => {
+                    let (key, flip) = gate_key(lowered.node_kind(u), fa, fb);
+                    hash.get(&key).map_or(State::Unmatched, |&s| {
+                        State::Match(if flip { s.not() } else { s })
+                    })
+                }
+                _ => State::Unmatched,
+            };
+        }
+    }
+    let matched = nodes
+        .into_iter()
+        .filter_map(|n| match at(n).map(|k| state[k]) {
+            Some(State::Match(s)) => Some((n, s)),
+            _ => None,
+        })
+        .collect();
+    (ix_s, matched)
 }

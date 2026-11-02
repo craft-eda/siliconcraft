@@ -1331,8 +1331,9 @@ fn an_output_the_solver_cannot_decide_is_syn0529() {
     );
 }
 
-/// `y = a ^ b ^ c`, and 600 outputs `o[k] = a & i[k]`: input `a` has more fanouts than local
-/// matching follows from a cut point (`sc_check::local::MAX_EDGES`).
+/// `y = a ^ b ^ c` built from ANDs (so the XOR cells that map it do not hash onto it), and
+/// 600 outputs `o[k] = a & i[k]`: input `a` has more fanouts than local matching follows from
+/// a cut point (`sc_check::local::MAX_EDGES`).
 fn wide_fanout() -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
@@ -1344,8 +1345,13 @@ fn wide_fanout() -> BitIr {
         let o = ir.and(m, a, i, None).unwrap();
         ir.add_output(m, "o", k, o).unwrap();
     }
-    let ab = ir.xor(m, a, b, None).unwrap();
-    let y = ir.xor(m, ab, c, None).unwrap();
+    let xor = |ir: &mut BitIr, x: Lit, z: Lit| {
+        let l = ir.and(m, x, z.not(), None).unwrap();
+        let r = ir.and(m, x.not(), z, None).unwrap();
+        ir.and(m, l.not(), r.not(), None).unwrap().not()
+    };
+    let ab = xor(&mut ir, a, b);
+    let y = xor(&mut ir, ab, c);
     ir.add_output(m, "y", 0, y).unwrap();
     ir
 }

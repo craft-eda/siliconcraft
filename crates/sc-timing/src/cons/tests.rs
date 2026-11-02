@@ -1536,3 +1536,129 @@ fn a_list_of_pins_off_the_graph_matches_nothing() {
         assert_eq!(r.exceptions.len(), 0, "{cmd}");
     }
 }
+
+/// `top` with the input ports `clk` and `data[0]`, `data[1]`, the scalar `d` and the vector
+/// `\\a[0] ` (an escaped name with a bracket) bit 0, the output port `o`.
+fn bus_design() -> Fixture {
+    let mut fx = Fixture::new();
+    let top = fx.top;
+    fx.edit(|t| {
+        let mut port = |name: &str, bit: Option<i32>, dir: PortDir| {
+            let n = match bit {
+                Some(b) => t.add_net_bit(name, Some(b), top).unwrap(),
+                None => t.add_net(name, top).unwrap(),
+            };
+            let p = t.add_port(top, name, bit, dir).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+        };
+        port("clk", None, PortDir::Input);
+        port("data", Some(0), PortDir::Input);
+        port("data", Some(1), PortDir::Input);
+        port("d", None, PortDir::Input);
+        port("o", None, PortDir::Output);
+    });
+    fx
+}
+
+#[test]
+fn a_vector_name_gives_one_delay_per_bit() {
+    let fx = bus_design();
+    let by_vector = ok(run(
+        &fx,
+        &format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports data]\n"),
+    ))
+    .0;
+    let by_bits = ok(run(
+        &fx,
+        &format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports {{data[*]}}]\n"),
+    ))
+    .0;
+    // Four entries (early and late, rise and fall) for each of the two bits.
+    assert_eq!(by_vector.io_delays.len(), 8);
+    let ports: Vec<VertexId> = by_vector.io_delays.iter().map(|x| x.port).collect();
+    assert!(ports.contains(&vertex(&fx, "data[0]")));
+    assert!(ports.contains(&vertex(&fx, "data[1]")));
+    assert_eq!(delays(&by_vector), delays(&by_bits));
+    assert_eq!(
+        by_vector
+            .io_delays
+            .iter()
+            .map(|x| x.port)
+            .collect::<Vec<_>>(),
+        by_bits.io_delays.iter().map(|x| x.port).collect::<Vec<_>>()
+    );
+    // `-hierarchical` finds the bits by the vector name too (the last level of a top level
+    // name is the name).
+    let hier = ok(run(
+        &fx,
+        &format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports -hierarchical data]\n"),
+    ))
+    .0;
+    assert_eq!(delays(&hier), delays(&by_vector));
+}
+
+#[test]
+fn a_bit_name_a_scalar_and_a_prefix_resolve_as_before() {
+    let fx = bus_design();
+    let one = ok(run(
+        &fx,
+        &format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports {{data[1]}}]\n"),
+    ))
+    .0;
+    assert_eq!(one.io_delays.len(), 4);
+    assert!(
+        one.io_delays
+            .iter()
+            .all(|x| x.port == vertex(&fx, "data[1]"))
+    );
+    // The scalar `d` is only itself, though `d` is a prefix of `data`.
+    let scalar = ok(run(
+        &fx,
+        &format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports d]\n"),
+    ))
+    .0;
+    assert!(scalar.io_delays.iter().all(|x| x.port == vertex(&fx, "d")));
+    assert_eq!(scalar.io_delays.len(), 4);
+    // A name that is neither a bit, a vector nor a scalar finds nothing.
+    for name in ["dat", "data[2]", "data_"] {
+        let text = format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports {{{name}}}]\n");
+        assert_eq!(
+            codes(&err(run(&fx, &text))),
+            [QUERY_EMPTY.as_str()],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_escaped_vector_name_with_a_bracket_does_not_name_bit_zero_of_another_vector() {
+    let mut fx = Fixture::new();
+    let top = fx.top;
+    fx.edit(|t| {
+        let mut port = |name: &str, bit: i32| {
+            let n = t.add_net_bit(name, Some(bit), top).unwrap();
+            let p = t.add_port(top, name, Some(bit), PortDir::Input).unwrap();
+            t.connect_port(p, Some(n)).unwrap();
+        };
+        port("a", 0);
+        port("a[0]", 0);
+        port("a[0]", 1);
+        let n = t.add_net("clk", top).unwrap();
+        let p = t.add_port(top, "clk", None, PortDir::Input).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+    });
+    // `a[0]` is bit 0 of `a` and nothing else; the escaped vector is found by its bits.
+    let r = ok(run(
+        &fx,
+        &format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports {{a[0]}}]\n"),
+    ))
+    .0;
+    assert_eq!(r.io_delays.len(), 4);
+    assert!(r.io_delays.iter().all(|x| x.port == vertex(&fx, "a[0]")));
+    let r = ok(run(
+        &fx,
+        &format!("{U}{CLK}set_input_delay 1 -clock clk [get_ports {{a[0][*]}}]\n"),
+    ))
+    .0;
+    assert_eq!(r.io_delays.len(), 8);
+}

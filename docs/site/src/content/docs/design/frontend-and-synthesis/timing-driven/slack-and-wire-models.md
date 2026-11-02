@@ -39,15 +39,17 @@ The wire model is an argument of the provider, behind the trait `WireModel`. Syn
 | `wlm` | The Liberty wire-load table: length by fanout and design size, with the library's resistance and capacitance per length; the fallback | [@liberty-rm]; known to be a poor predictor on its own [@gopalakrishnan02] |
 | `table` | Tables per fanout bin and length bin, fitted from a trial placement of the same design | Wire delay estimation for physical synthesis [@puri02] |
 | `trial` | A trial placement, then a Steiner tree per net (`sc-steiner`) and the timer's steiner wire model | Physical synthesis on a fast placement [@alpert07; @alpert08] |
-| `route` | `route.estimate` with per-layer RC | Routing demand estimation [@rudy07] |
+| `route` | A trial placement, then the routing estimate run through the engine API on the overlay, and the timer's `groute` wire source: per-net RC with per-layer R and C | Routing demand estimation [@rudy07; @cugr20] |
 
-The `route` model is an implementation of the same trait that waits for `route.estimate`. Statistical lengths from Rent's rule stay a candidate behind the same trait.
+`WireModel` has two kinds. A lumped model answers per net from its sink count and pin capacitance (`none`, `wlm`, `table`). A placed model names the timer wire source the provider uses on the trial overlay, and the provider does not call `net()`: `trial` names `steiner`, `route` names `groute`. `sc-synth` stays free of `sc-timing` and `sc-route`; it names the source and `sc-app` maps it.
+
+The `route` model does not run the `route.estimate` command, which requires `placed` and reads the committed design. `sc-app` builds a `GlobalRouter` on the overlay's `PlacedView`, and the provider owns it between trial refreshes: after synthesis edits it calls `reroute(dirty, estimate)` on the changed nets, and the exact replay keeps the result equal to a fresh estimate (see [routing estimate](/design/routing/estimate/#serving-synthesis-the-route-wire-model)). Revisit when: the correlation gate shows `trial` and `route` tie on every technology; `route` then stays an option for congestion-driven selector lowering only. Statistical lengths from Rent's rule stay a candidate behind the same trait.
 
 ## The provider as built
 
 The trait `sc_synth::TimingProvider` has `bounds(module)`, `slack(module, literals)`, `region_bounds(region)`, `refresh(db, table)`, `notes()`, the delay mode, the wire model and `scenarios()`. Every time is a vector over the scenarios, laid out scenario by scenario after each cut point; there is one scenario. `sc_app::NetlistTiming` implements it on the netlist timer: one timer build and one full update, then every value is read from that state.
 
-**Literal table.** `map_design` returns, with the netlist, the net of each literal and the gate of each cover root, per module (`LitNets`, in `NetlistStats::lit_nets`). The provider takes the table as an argument; it is not stored in the design. A literal the table lacks has slack NaN; a module or net of the table that the timed netlist lacks is `SYN0704`.
+**Literal table.** `map_design` returns, with the netlist, the net of each literal and the gate of each cover root, per module (`LitNets`, in `NetlistStats::lit_nets`). The provider takes the table as an argument. `synth.map` also stores it in the design (extension `lit_nets`), for the hints of `synth.check`; the provider does not read the stored copy. A literal the table lacks has slack NaN; a module or net of the table that the timed netlist lacks is `SYN0704`.
 
 **Cut points.** The inputs of a module are the literals of its nets that no gate of the module drives (ports, register, latch, instance and cell outputs); the arrival is the arrival at the driver pin of the flat net. The outputs are the roots of gates of the module whose nets have a sink that is not a gate input of the module: the input pins of its other cells, and, when the net leaves the module through an output port or an instance of another module, every sink of the flat net outside the module. A flat net has one driver, so these walks cost the design once over all modules. Pins of the ideal clock network carry no data: they give no arrival and are no sinks of a cut point. Values come in literal order.
 
@@ -98,7 +100,7 @@ The coarse stop needs no change: `place.global.overflow_stop` and `place.global.
 
 ## The correlation gate
 
-For each technology, each wire model and each delay mode: the rank correlation (Spearman) of endpoint slack before placement against slack after OpenROAD placement, routing and extraction, timed by OpenSTA on our netlist. The model with the best correlation is the default for that technology (`synth.wire.model`). The gate runs on sky130 and on the open predictive kits ASAP7 and ASAP5 [@asap7-16; @asap5-22].
+For each technology, each wire model and each delay mode: the rank correlation (Spearman) of endpoint slack before placement against slack after OpenROAD placement, routing and extraction, timed by OpenSTA on our netlist. The model with the best correlation is the default for that technology (`synth.wire.model`). The gate runs on sky130 and on the open predictive kits GT2N and ASAP7 [@gt2n; @asap7-16].
 
 ## Evidence
 
@@ -112,4 +114,4 @@ For each technology, each wire model and each delay mode: the rank correlation (
 - One delay mode wins the correlation gate on every technology: the others become options only.
 - A commercial-grade kit arrives: the wire models are compared again on it.
 - The trial placement costs more than the mapping it serves: `table`, fitted once per design, becomes the default.
-- `route.estimate` exists: `route` joins the comparison.
+- The routing estimate exists: `route` joins the comparison.

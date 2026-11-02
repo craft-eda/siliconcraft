@@ -26,7 +26,7 @@ use sc_equiv_rtl::map::proc_comb::SUPPORTED;
 type J = serde_json::Value;
 
 fn bytes(name: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let p = PathBuf::from(crate::manifest_dir())
         .join("tests/ast")
         .join(format!("{name}.json"));
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
@@ -275,14 +275,40 @@ fn priority_no_match_is_x_12_4_2() {
     assert_eq!(u_out(&m, &[("s", "00")], "yp"), "0001");
 }
 
+/// Owner ruling: for `unique` and `unique0`, two matching items give x with or without a
+/// `default` or `else`; the default covers no match only.
 #[test]
-fn unique_with_default_unchanged() {
+fn unique_overlap_with_default_is_x() {
     let m = ok("comb_unique");
-    // Two items match at 00, the default exists: the first item wins.
-    assert_eq!(u_out(&m, &[("s", "00")], "yd"), "0001");
+    // `yd`: `2'b00` and `2'b0?` both match 00.
+    assert_eq!(u_out(&m, &[("s", "00")], "yd"), "xxxx");
+    assert_eq!(u_out(&m, &[("s", "01")], "yd"), "0010");
     assert_eq!(u_out(&m, &[("s", "10")], "yd"), "0101");
-    assert_eq!(u_out(&m, &[("c", "1"), ("e", "1")], "yic"), "0001");
+    // `y0d` (unique0): `2'b0?` and `2'b?1` both match 01.
+    assert_eq!(u_out(&m, &[("s", "01")], "y0d"), "xxxx");
+    assert_eq!(u_out(&m, &[("s", "00")], "y0d"), "0001");
+    assert_eq!(u_out(&m, &[("s", "11")], "y0d"), "0010");
+    assert_eq!(u_out(&m, &[("s", "10")], "y0d"), "0101");
+    // The if form with `else`: both conditions true.
+    assert_eq!(u_out(&m, &[("c", "1"), ("e", "1")], "yic"), "xxxx");
+    assert_eq!(u_out(&m, &[("c", "1"), ("e", "0")], "yic"), "0001");
     assert_eq!(u_out(&m, &[("c", "0"), ("e", "0")], "yic"), "0101");
+}
+
+#[test]
+fn priority_overlap_with_default_takes_the_first_match() {
+    let m = ok("comb_unique");
+    assert_eq!(u_out(&m, &[("s", "01")], "ypd"), "0001");
+    assert_eq!(u_out(&m, &[("s", "11")], "ypd"), "0010");
+    assert_eq!(u_out(&m, &[("s", "10")], "ypd"), "0101");
+}
+
+#[test]
+fn unique_overlap_into_a_two_state_variable_is_0() {
+    let m = ok("comb_unique");
+    assert_eq!(u_out(&m, &[("s", "01")], "yb"), "0000");
+    assert_eq!(u_out(&m, &[("s", "00")], "yb"), "0001");
+    assert_eq!(u_out(&m, &[("s", "10")], "yb"), "0101");
 }
 
 /// The unique rule on the model of the given rules: `Err` with what differs.

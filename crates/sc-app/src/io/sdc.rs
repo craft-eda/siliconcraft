@@ -35,6 +35,40 @@ pub struct SdcRead {
     pub warned: u32,
 }
 
+/// The port bits of the top module, for `sizeof_collection`: the netlist top when one is set,
+/// else the one module of the Bit IR that no other module instantiates. `None` when the design
+/// has neither (no top is known).
+fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
+    if d.top.is_some() {
+        return sdc::PortNames::from_netlist(d);
+    }
+    let ir = d.ext::<sc_bit::BitIr>(&sc_bit::BIT)?;
+    // The top and the scalar ports are the ones `synth.map` writes the netlist with.
+    let tops = sc_synth::uninstantiated(ir);
+    let [top] = tops.as_slice() else {
+        return None;
+    };
+    let scalar = sc_synth::scalar_ports(ir, *top);
+    let mut out = sdc::PortNames::default();
+    for p in ir.ports_of(*top) {
+        let info = ir.port_info(p);
+        let name = ir.str(info.name);
+        // `synth.map` writes a scalar port as a scalar and any other as a vector.
+        let bit = if scalar.contains(name) {
+            None
+        } else {
+            Some(i32::try_from(info.bit).unwrap_or(i32::MAX))
+        };
+        let full = sdc::PortName::new(name, bit);
+        if info.dir == sc_bit::BitPortDir::In {
+            out.inputs.push(full);
+        } else {
+            out.outputs.push(full);
+        }
+    }
+    Some(out)
+}
+
 struct ReadSdcCmd;
 
 impl Command<Ctx> for ReadSdcCmd {
@@ -51,7 +85,7 @@ impl Command<Ctx> for ReadSdcCmd {
             &["files"],
         )
         .with_description(
-            "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here. The timing commands resolve them against the netlist later.\n\n\
+            "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here, except that `sizeof_collection` of a port query counts the ports of the top module (the netlist top, or the Bit IR). The timing commands resolve them against the netlist later.\n\n\
             Constructs the reader ignores are notes. A command that the reader skips although that can make timing optimistic is a warning (`SDC0015`).\n\n\
             If any file fails, the design is unchanged. The notes and warnings of the files read before the failure are still reported.",
         )
@@ -76,7 +110,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
             ),
         ]})
         .with_see_also(&["timing.report", "io.read_verilog"])
-        .with_diagnostics(&["IO0002", "SDC0001", "SDC0002", "SDC0003", "SDC0004", "SDC0015"])
+        .with_diagnostics(&["IO0002", "SDC0001", "SDC0002", "SDC0003", "SDC0004", "SDC0015", "SDC0018"])
         .with_undoable(true)
         .with_facts(&[], &[Fact::Constraints], &[])
     }
@@ -88,6 +122,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                 "`files` names no SDC file",
             ));
         }
+        let ports = top_ports(&ctx.db.snapshot().design);
         let mut t = ctx.db.begin();
         let mut commands = 0_u32;
         let mut ignored = 0_u64;
@@ -105,7 +140,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                     break;
                 }
             };
-            match sdc::read(&src, file) {
+            match sdc::read_with(&src, file, ports.as_ref()) {
                 Ok((cmds, diags)) => {
                     for d in &diags {
                         let count = d.payload["count"].as_u64().unwrap_or(1);
@@ -174,11 +209,10 @@ mod tests {
     }
 
     fn example() -> String {
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../sc-io/testdata/sdc/example.sdc"
+        format!(
+            "{}/../sc-io/testdata/sdc/example.sdc",
+            crate::manifest_dir()
         )
-        .to_owned()
     }
 
     fn write_file(dir: &std::path::Path, name: &str, text: &str) -> String {
@@ -406,5 +440,189 @@ mod tests {
         let mut ctx = Ctx::new(Db::new());
         let e = run(&reg, &mut ctx, json!({"files": [], "x": 1})).unwrap_err();
         assert_eq!(e.code().as_str(), "API0001");
+    }
+    const GATE: &str = "set d [get_ports -quiet missing_i]\n\
+        if {[sizeof_collection $d] == 0} {\n  set d [get_ports inputs_i]\n}\n\
+        set_input_delay 1 -clock clk $d\n";
+
+    fn first_pattern(ctx: &Ctx) -> Vec<String> {
+        let snap = ctx.db.snapshot();
+        let sc_db::constraints::Cmd::SetIoDelay { ports, .. } =
+            &snap.design.constraints.cmds[0].cmd
+        else {
+            panic!("{:?}", snap.design.constraints.cmds[0].cmd);
+        };
+        let sc_db::constraints::ObjSpec::Query(q) = &ports[0] else {
+            panic!("{:?}", ports[0]);
+        };
+        q.patterns.clone()
+    }
+
+    #[test]
+    fn read_sdc_sizes_a_port_query_from_the_netlist_top() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let f = write_file(dir.path(), "g.sdc", GATE);
+        let mut ctx = Ctx::new(Db::new());
+        let mut t = ctx.db.begin();
+        let top = t.add_module("top");
+        t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
+        t.add_port(top, "inputs_i", Some(0), sc_db::PortDir::Input)
+            .unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("setup");
+        run(&reg, &mut ctx, json!({"files": [f.clone()]})).unwrap();
+        assert_eq!(first_pattern(&ctx), ["inputs_i"]);
+
+        // A port of that name makes the collection non-empty, so the body is not read.
+        let mut ctx = Ctx::new(Db::new());
+        let mut t = ctx.db.begin();
+        let top = t.add_module("top");
+        t.add_port(top, "missing_i", None, sc_db::PortDir::Input)
+            .unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("setup");
+        run(&reg, &mut ctx, json!({"files": [f]})).unwrap();
+        assert_eq!(first_pattern(&ctx), ["missing_i"]);
+    }
+
+    /// `then` when the top module has these port counts, else `else`: each size is checked
+    /// on its own so a wrong count fails the test that names it.
+    fn gate(cond: &str) -> String {
+        format!(
+            "if {{{cond}}} {{\n  set_input_delay 1 -clock clk [get_ports yes_i]\n}} else {{\n  \
+             set_input_delay 1 -clock clk [get_ports no_i]\n}}\n"
+        )
+    }
+
+    fn taken(ctx: &Ctx) -> Vec<String> {
+        first_pattern(ctx)
+    }
+
+    fn read_gate(ctx: &mut Ctx, cond: &str) -> Vec<String> {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let f = write_file(dir.path(), "g.sdc", &gate(cond));
+        run(&reg, ctx, json!({"files": [f]})).unwrap();
+        taken(ctx)
+    }
+
+    #[test]
+    fn read_sdc_counts_the_ports_of_the_netlist_top_only() {
+        let mut ctx = Ctx::new(Db::new());
+        let mut t = ctx.db.begin();
+        let top = t.add_module("top");
+        let other = t.add_module("other");
+        t.add_port(top, "clk", None, sc_db::PortDir::Input).unwrap();
+        t.add_port(top, "v", Some(0), sc_db::PortDir::Input)
+            .unwrap();
+        t.add_port(top, "v", Some(1), sc_db::PortDir::Input)
+            .unwrap();
+        t.add_port(top, "q", None, sc_db::PortDir::Output).unwrap();
+        t.add_port(top, "pad", None, sc_db::PortDir::Inout).unwrap();
+        // A port that was deleted and a port of another module are not top ports.
+        let dead = t
+            .add_port(top, "gone", None, sc_db::PortDir::Input)
+            .unwrap();
+        t.delete_port(dead).unwrap();
+        t.add_port(other, "other_i", None, sc_db::PortDir::Input)
+            .unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("setup");
+        // Inputs: clk, v[0], v[1], pad. Outputs: q, pad. All: 5 distinct.
+        let cond = "[sizeof_collection [all_inputs]] == 4 && [sizeof_collection [all_outputs]] == 2 \
+                    && [sizeof_collection [get_ports *]] == 5 \
+                    && [sizeof_collection [get_ports -quiet gone]] == 0 \
+                    && [sizeof_collection [get_ports -quiet other_i]] == 0 \
+                    && [sizeof_collection [get_ports v]] == 2 \
+                    && [sizeof_collection [get_ports {v[*]}]] == 2 \
+                    && [sizeof_collection [get_ports clk]] == 1";
+        assert_eq!(read_gate(&mut ctx, cond), ["yes_i"]);
+        // The gate is not always true.
+        let mut ctx2 = Ctx::new(Db::new());
+        let mut t = ctx2.db.begin();
+        let top = t.add_module("top");
+        t.add_port(top, "other_i", None, sc_db::PortDir::Input)
+            .unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("setup");
+        assert_eq!(read_gate(&mut ctx2, cond), ["no_i"]);
+    }
+
+    #[test]
+    fn read_sdc_counts_the_ports_of_the_bit_ir_top() {
+        let mut ctx = Ctx::new(Db::new());
+        let mut t = ctx.db.begin();
+        let mut bit = sc_bit::BitIr::new();
+        let m = bit.add_module("top");
+        let x = bit.add_input(m, "x", 0).unwrap();
+        let v0 = bit.add_input(m, "v", 0).unwrap();
+        bit.add_input(m, "v", 1).unwrap();
+        bit.add_output(m, "o", 0, x).unwrap();
+        bit.add_tri_output(m, "t", 0, x, v0, sc_core::id::LibCellId::new(0))
+            .unwrap();
+        // A module that top instantiates is not the top.
+        let leaf = bit.add_module("leaf");
+        let l = bit.add_input(leaf, "leaf_i", 0).unwrap();
+        bit.add_output(leaf, "leaf_o", 0, l).unwrap();
+        bit.inst(m, leaf, "u0", &[x]).unwrap();
+        t.set_extension(std::sync::Arc::new(bit)).unwrap();
+        let _ = t.commit("setup");
+        // Inputs x, v[0], v[1]; outputs o and the tri-state t. The scalar `x` is `x`, not
+        // `x[0]`; the vector `v` is named by `v` and by each `v[i]`.
+        let cond = "[sizeof_collection [all_inputs]] == 3 && [sizeof_collection [all_outputs]] == 2 \
+                    && [sizeof_collection [get_ports x]] == 1 \
+                    && [sizeof_collection [get_ports -quiet {x[0]}]] == 0 \
+                    && [sizeof_collection [get_ports v]] == 2 \
+                    && [sizeof_collection [get_ports {v[*]}]] == 2 \
+                    && [sizeof_collection [get_ports t]] == 1 \
+                    && [sizeof_collection [get_ports -quiet leaf_i]] == 0";
+        assert_eq!(read_gate(&mut ctx, cond), ["yes_i"]);
+        // A port that exists makes a size non-zero.
+        let mut ctx2 = Ctx::new(Db::new());
+        let mut t = ctx2.db.begin();
+        let mut bit = sc_bit::BitIr::new();
+        let m = bit.add_module("top");
+        bit.add_input(m, "missing_i", 0).unwrap();
+        t.set_extension(std::sync::Arc::new(bit)).unwrap();
+        let _ = t.commit("setup");
+        assert_eq!(
+            read_gate(
+                &mut ctx2,
+                "[sizeof_collection [get_ports -quiet missing_i]] == 0"
+            ),
+            ["no_i"]
+        );
+    }
+
+    #[test]
+    fn read_sdc_two_tops_in_the_bit_ir_have_no_port_list() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let f = write_file(
+            dir.path(),
+            "g.sdc",
+            &gate("[sizeof_collection [all_inputs]] == 0"),
+        );
+        let mut ctx = Ctx::new(Db::new());
+        let mut t = ctx.db.begin();
+        let mut bit = sc_bit::BitIr::new();
+        bit.add_module("a");
+        bit.add_module("b");
+        t.set_extension(std::sync::Arc::new(bit)).unwrap();
+        let _ = t.commit("setup");
+        let e = run(&reg, &mut ctx, json!({"files": [f]})).unwrap_err();
+        assert_eq!(e.code().as_str(), "SDC0018");
+    }
+
+    #[test]
+    fn read_sdc_without_a_top_cannot_size_a_port_query() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let f = write_file(dir.path(), "g.sdc", GATE);
+        let mut ctx = Ctx::new(Db::new());
+        let e = run(&reg, &mut ctx, json!({"files": [f]})).unwrap_err();
+        assert_eq!(e.code().as_str(), "SDC0018");
+        assert_eq!(ctx.db.snapshot().design.constraints.cmds.len(), 0);
     }
 }

@@ -703,7 +703,7 @@ fn ibex_netlist() -> Option<String> {
     if let Ok(p) = std::env::var("SC_IBEX_NETLIST") {
         candidates.push(std::path::PathBuf::from(p));
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = std::path::Path::new(manifest_dir()).join("../..");
     candidates.push(root.join("out/designs/ibex-small/netlist.v"));
     candidates
         .into_iter()
@@ -1353,4 +1353,15 @@ fn a_flop_instance_named_after_its_register_names_the_flop() {
             (Some("u0.rd_o[0]"), false),
         ]
     );
+}
+
+/// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
+/// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).
+fn manifest_dir() -> &'static str {
+    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| {
+            panic!("CARGO_MANIFEST_DIR is not set: run the tests with cargo test or nextest")
+        })
+    })
 }
