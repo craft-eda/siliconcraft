@@ -272,6 +272,15 @@ impl LibSet {
         self.libs.first().map_or(&[], |l| &l.library.route.vias)
     }
 
+    /// The via rules of the technology (`VIARULE`, with or without `GENERATE`): those of the
+    /// first library, like [`LibSet::vias`].
+    #[must_use]
+    pub fn via_rules(&self) -> &[crate::library::ViaRule] {
+        self.libs
+            .first()
+            .map_or(&[], |l| &l.library.route.via_rules)
+    }
+
     /// The ID of the layer named `name`.
     #[must_use]
     pub fn layer(&self, name: &str) -> Option<LayerId> {
