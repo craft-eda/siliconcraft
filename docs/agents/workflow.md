@@ -47,10 +47,11 @@ Before a task is dispatched, its write-up says:
 
 ## Merging
 
-- An agent rebases on the latest `origin/main`, runs `cargo xtask ci` (affected mode) and commits. If `origin/main` did not move, the exact commit is pushed (fast-forward) without another run; if it moved, rebase and run again.
+- While working, an agent runs the tests of the crates it touches (`nix develop -c cargo nextest run -p <crate>`). The gate is the CI run inside `cargo xtask merge`; the agent does not run `cargo xtask ci` before it.
 - A push to `main` whose exact tree passed `cargo xtask ci` locally gets `[skip ci]`. Agents never run `--full` when GitHub CI or the nightly run will.
 - The implementer runs the one review round itself (a reviewer agent, fix, report the verdict) before handing back. The lead adds a second round only for soundness findings: a wrong verdict, a false pass, a crash.
-- Merge each item as soon as it is green. Do not stack batches behind one CI run.
+- Land finished branches as a train: `cargo xtask merge <a> <b> <c>` runs about one CI run for all of them and drops a branch that conflicts or fails. An agent working through small tickets lands 3 to 4 per train; the lead puts the branches of agents that finish together into one train. A finished branch does not wait for a train that is not ready.
+- A branch that selects the full CI run (Cargo.toml/lock, xtask, CI, toolchain, nix; see `xtask/AGENTS.md`) goes in its own train, after the others.
 - An agent reports a fix as soon as it lands; long measurements follow as a separate report.
 - After a push to `main`, fast-forward the main checkout (`git merge --ff-only origin/main`, only when it is clean): worktrees branch from its local HEAD.
 - After every push, check `gh run list --limit 3` and fix a failing run first. A local pass does not replace it. The self-hosted runner keeps its caches under `~/.cache/siliconcraft-ci/` between runs, and a disk-full event can corrupt them: clear the matching folder and run `gh run rerun`. A run that stays queued means the runner may be offline: `gh api repos/zarubaf/siliconcraft/actions/runners`.
