@@ -147,7 +147,7 @@ pub struct Fixtures<'a> {
     root: &'a Path,
     ws: &'a Workspace,
     memo: BTreeMap<(String, bool), String>,
-    refs: BTreeMap<String, Refs>,
+    refs: BTreeMap<(String, bool), Refs>,
 }
 
 impl<'a> Fixtures<'a> {
@@ -210,8 +210,11 @@ impl<'a> Fixtures<'a> {
     }
 
     /// What the Rust sources of `pkg` name by a path.
-    fn references(&mut self, pkg: &str) -> Refs {
-        if let Some(r) = self.refs.get(pkg) {
+    ///
+    /// Of a dependency (`own` false) only `src/` is compiled into the test binary of another
+    /// crate, so its tests and examples are not read.
+    fn references(&mut self, pkg: &str, own: bool) -> Refs {
+        if let Some(r) = self.refs.get(&(pkg.to_owned(), own)) {
             return r.clone();
         }
         let mut r = Refs::default();
@@ -221,6 +224,7 @@ impl<'a> Fixtures<'a> {
             let texts: Vec<String> = all
                 .iter()
                 .filter(|f| is_rust(f))
+                .filter(|f| own || f.strip_prefix(&dir).is_ok_and(|r| r.starts_with("src")))
                 .map(|f| fs::read_to_string(f).unwrap_or_default())
                 .collect();
             for p in &self.ws.packages {
@@ -245,7 +249,7 @@ impl<'a> Fixtures<'a> {
                 }
             }
         }
-        self.refs.insert(pkg.to_owned(), r.clone());
+        self.refs.insert((pkg.to_owned(), own), r.clone());
         r
     }
 
@@ -270,7 +274,7 @@ impl<'a> Fixtures<'a> {
         let mut files = BTreeSet::new();
         let mut root = false;
         for p in &seen {
-            let r = self.references(p);
+            let r = self.references(p, p == pkg);
             extra.extend(r.crates);
             files.extend(r.files);
             root |= r.root;
@@ -285,7 +289,7 @@ impl<'a> Fixtures<'a> {
         let files: Vec<PathBuf> = files.iter().map(|f| self.root.join(f)).collect();
         h.update(hash_files(self.root, &files));
         // The executables that the tests of the package start (`CARGO_BIN_EXE_<name>`).
-        for name in self.references(pkg).bins {
+        for name in self.references(pkg, true).bins {
             h.update(name.as_bytes());
             h.update(
                 fs::read(bin_dir.join(&name))
@@ -659,6 +663,11 @@ mod tests {
         );
         w("crates/cc/tests/q.rs", "env!(\"CARGO_BIN_EXE_tool-x\");\n");
         w("out/tool-x", "v1");
+        // The tests of a dependency are not part of the binary of its dependent.
+        w(
+            "crates/b/tests/r.rs",
+            "const P: &str = \"../../docs/site/page.md\";\n",
+        );
         ws.external_inputs
             .push(("shared/inc.txt".into(), "a".into()));
         w("shared/inc.txt", "x");
@@ -667,6 +676,7 @@ mod tests {
         let (a, c, cc) = (dg(&ws, "a"), dg(&ws, "c"), dg(&ws, "cc"));
         w("docs/site/page.md", "two");
         assert_ne!(c, dg(&ws, "c"));
+        assert_eq!(a, dg(&ws, "a"));
         assert_eq!(cc, dg(&ws, "cc"));
         w("out/tool-x", "v2");
         assert_ne!(cc, dg(&ws, "cc"));
