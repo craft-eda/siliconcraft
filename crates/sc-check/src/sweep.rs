@@ -204,17 +204,34 @@ fn cone(
     order: &[NodeId],
     roots: impl Iterator<Item = Lit>,
 ) -> Vec<bool> {
-    cone_until(ir, ix, order, roots, &|_| false)
+    let mut mark = vec![false; ix.len()];
+    for r in roots {
+        if let Some(k) = ix.get(r.node()) {
+            mark[k] = true;
+        }
+    }
+    for &n in order.iter().rev() {
+        if ix.get(n).is_some_and(|k| mark[k]) && is_gate(ir, n) {
+            for f in ir.fanins(n) {
+                if let Some(k) = ix.get(f.node()) {
+                    mark[k] = true;
+                }
+            }
+        }
+    }
+    mark
 }
 
-/// [`cone`] that does not go below a node for which `stop` holds: the node is marked, its
-/// fanins are not marked through it.
-fn cone_until(
+/// The nodes of the second circuit on a path from `roots` that avoids every node replaced by a
+/// literal of the first circuit, as marks by local number. Such a node is marked and the walk
+/// does not go below it. A gate hashed onto an earlier gate of the second circuit stands for
+/// that gate: its target is marked in place of its fanins.
+fn open_cone(
     ir: &BitIr,
     ix: &LocalIndex,
     order: &[NodeId],
     roots: impl Iterator<Item = Lit>,
-    stop: &dyn Fn(NodeId) -> bool,
+    enc: &Encoder,
 ) -> Vec<bool> {
     let mut mark = vec![false; ix.len()];
     for r in roots {
@@ -223,11 +240,19 @@ fn cone_until(
         }
     }
     for &n in order.iter().rev() {
-        if ix.get(n).is_some_and(|k| mark[k]) && is_gate(ir, n) && !stop(n) {
-            for f in ir.fanins(n) {
-                if let Some(k) = ix.get(f.node()) {
-                    mark[k] = true;
-                }
+        if !ix.get(n).is_some_and(|k| mark[k]) || !is_gate(ir, n) || enc.replaced(n) {
+            continue;
+        }
+        let to = enc.canon_of(Side::B, Lit::new(n, false)).lit.node();
+        if to != n {
+            if let Some(k) = ix.get(to) {
+                mark[k] = true;
+            }
+            continue;
+        }
+        for f in ir.fanins(n) {
+            if let Some(k) = ix.get(f.node()) {
+                mark[k] = true;
             }
         }
     }
@@ -1025,9 +1050,7 @@ fn check_once(
             }
         }
         let enc = &miter.enc;
-        let reach = cone_until(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1), &|v| {
-            enc.replaced(v)
-        });
+        let reach = open_cone(irb, &ix_b, &tb, cut_b.outputs.iter().map(|o| o.1), enc);
         for &n in &tb {
             if let Some(i) = ix_b.get(n) {
                 swept[i] = swept[i] && reach[i] && !enc.replaced(n);
@@ -1042,7 +1065,8 @@ fn check_once(
     );
     // The first circuit is reduced (with `local`, hashed again after each merge) in the
     // classes that the second circuit still meets: those of its gates that are still open and
-    // of their fanins, which the open gates read.
+    // of their fanins, which the open gates read (with hints, a fanin merged into the first
+    // circuit is not swept and has no class).
     let mut meets = vec![false; ix_b.len()];
     for &n in &tb {
         let Some(i) = ix_b.get(n).filter(|&i| swept[i]) else {
@@ -1815,6 +1839,39 @@ mod tests {
         assert_eq!(p.words(), 1);
         assert_eq!(p.row(0), [0x5555_5555_5555_5555]);
         assert_eq!(p.row(1), [u64::MAX]);
+    }
+
+    #[test]
+    fn the_open_cone_follows_a_gate_hashed_onto_another_gate_of_the_second_circuit() {
+        // `t` and `d` are the same AND; `d` is hashed onto `t`. `t` is read only by `u`, which
+        // is merged into the first circuit, so the only open path to `t` goes through `d`.
+        let mut ira = BitIr::new();
+        let ma = ira.add_module("a");
+        let pa = ira.add_input(ma, "x", 0).unwrap();
+        let mut irb = BitIr::new();
+        let mb = irb.add_module("b");
+        let x: Vec<Lit> = (0..3).map(|i| irb.add_input(mb, "x", i).unwrap()).collect();
+        let t = irb.and(mb, x[0], x[1], None).unwrap();
+        let u = irb.and(mb, t, x[2], None).unwrap();
+        let d = irb.and(mb, x[0], x[1], None).unwrap();
+        irb.add_output(mb, "u", 0, u).unwrap();
+        irb.add_output(mb, "d", 0, d).unwrap();
+        let (ix_a, ix_b) = (
+            Arc::new(LocalIndex::new(&ira, ma)),
+            Arc::new(LocalIndex::new(&irb, mb)),
+        );
+        let mut enc = Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b));
+        enc.replace(u.node(), pa);
+        enc.replace_b(d.node(), t);
+        assert_ne!(d.node(), t.node());
+        let order = crate::sim::topo_in(&irb, &ix_b).unwrap();
+        let open = open_cone(&irb, &ix_b, &order, [u, d].into_iter(), &enc);
+        let at = |l: Lit| open[ix_b.get(l.node()).unwrap()];
+        assert!(at(u), "a merged output is marked");
+        assert!(at(d), "the hashed gate is marked");
+        assert!(at(t), "the target of the hashed gate is open through it");
+        assert!(at(x[0]) && at(x[1]), "the fanins of the target");
+        assert!(!at(x[2]), "only the merged gate reads `x[2]`");
     }
 
     /// The parity of 10 inputs: chained XOR nodes up, or (`ands`) XORs of three ANDs chained
