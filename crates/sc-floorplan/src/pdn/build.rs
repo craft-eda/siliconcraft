@@ -568,6 +568,24 @@ pub(crate) fn seg_owners(d: &Design, data: &PdnData) -> HashMap<SegKey, u32> {
     owners
 }
 
+/// The vias the built strategies record, by net, origin and definition name.
+fn recorded_vias(d: &Design, data: &PdnData) -> BTreeSet<(u32, Point, String)> {
+    let mut out = BTreeSet::new();
+    let Some(top) = d.top else { return out };
+    for (s, b) in data.strategies.iter().zip(&data.built) {
+        let Some(b) = b else { continue };
+        let nets: Vec<Option<NetId>> = s.nets.iter().map(|n| top_net(d, top, n)).collect();
+        for r in &b.vias {
+            if let (Some(Some(n)), Some(name)) =
+                (nets.get(r.net as usize), b.via_defs.get(r.def as usize))
+            {
+                out.insert((n.raw(), r.at, name.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// The special shapes of the design, live and with a live net. A shape that a built strategy
 /// recorded has that strategy as its owner.
 fn design_shapes(d: &Design, data: &PdnData) -> Vec<Shape> {
@@ -668,14 +686,24 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
     let base_blockers = layer_blockers(d, libs);
 
     let mut store = design_shapes(d, &data);
-    let mut have_via: BTreeSet<(u32, Point, u32, u32)> = BTreeSet::new();
+    // The vias of the design by net, origin and layer pair, with the definition name when a
+    // built strategy records the via: a later stack that needs it records it too, so it stays
+    // until the last strategy that needs it is removed. A via no strategy records (read from a
+    // file, say) is used but not recorded, so removing a strategy never deletes it.
+    let recorded = recorded_vias(d, &data);
+    let mut have_via: BTreeMap<(u32, Point, u32, u32), Option<String>> = BTreeMap::new();
     for i in 0..d.vias.len() {
         if !*d.vias.alive.get(i) {
             continue;
         }
         let v = d.vias.row(sc_core::id::ViaId::new(i));
         if let Some((b, t)) = via_layers(d, libs, v.via) {
-            have_via.insert((v.net.raw(), v.at, b, t));
+            let name = match v.via {
+                ViaRef::Design(id) => Some(d.name(*d.via_defs.name.get(id.raw())).to_owned()),
+                ViaRef::Lib(_) => None,
+            }
+            .filter(|n| recorded.contains(&(v.net.raw(), v.at, n.clone())));
+            have_via.entry((v.net.raw(), v.at, b, t)).or_insert(name);
         }
     }
     let mut defs_by_name: HashMap<String, DefRef> = HashMap::new();
@@ -789,6 +817,8 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
         };
         let mut built = Built::default();
         let mut def_index: HashMap<String, u32> = HashMap::new();
+        // The vias this strategy recorded, so a via is recorded once per strategy.
+        let mut mine: BTreeSet<(u32, Point, u32, u32)> = BTreeSet::new();
 
         // The shapes of the strategy's nets on other layers, by net and layer.
         let mut by: BTreeMap<(u32, u32), Vec<(Rect, usize)>> = BTreeMap::new();
@@ -891,39 +921,54 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
                         continue;
                     }
                     for (cur, nxt, (params, bl, cl, tl)) in stack {
-                        if have_via.insert((seg.net.raw(), at, cur, nxt)) {
-                            let def = resolve_def(
-                                d,
-                                &mut defs_by_name,
-                                &mut plan.new_defs,
-                                &params,
-                                bl,
-                                cl,
-                                tl,
-                            );
-                            let name = match def {
-                                DefRef::Existing(id) => {
-                                    d.name(*d.via_defs.name.get(id.raw())).to_owned()
-                                }
-                                DefRef::New(i) => plan.new_defs[i].name.clone(),
-                            };
+                        let vk = (seg.net.raw(), at, cur, nxt);
+                        if !mine.insert(vk) {
+                            continue;
+                        }
+                        let other = other.owner.filter(|&o| o as usize != si);
+                        let mut record = |name: String, built: &mut Built| {
                             let fresh = u32::try_from(built.via_defs.len()).unwrap_or(u32::MAX);
                             let di = *def_index.entry(name.clone()).or_insert_with(|| {
                                 built.via_defs.push(name);
                                 fresh
                             });
-                            plan.vias.push(NewVia {
-                                net: seg.net,
-                                def,
-                                at,
-                                shape: use_,
-                            });
                             built.vias.push(ViaRec {
                                 net: u32::try_from(*net_ix).unwrap_or(u32::MAX),
                                 at,
                                 def: di,
-                                other: other.owner.filter(|&o| o as usize != si),
+                                other,
                             });
+                        };
+                        match have_via.get(&vk) {
+                            // Made by a strategy: shared, recorded here too.
+                            Some(Some(name)) => record(name.clone(), &mut built),
+                            // Not made by a strategy: used, not recorded.
+                            Some(None) => {}
+                            None => {
+                                let def = resolve_def(
+                                    d,
+                                    &mut defs_by_name,
+                                    &mut plan.new_defs,
+                                    &params,
+                                    bl,
+                                    cl,
+                                    tl,
+                                );
+                                let name = match def {
+                                    DefRef::Existing(id) => {
+                                        d.name(*d.via_defs.name.get(id.raw())).to_owned()
+                                    }
+                                    DefRef::New(i) => plan.new_defs[i].name.clone(),
+                                };
+                                plan.vias.push(NewVia {
+                                    net: seg.net,
+                                    def,
+                                    at,
+                                    shape: use_,
+                                });
+                                have_via.insert(vk, Some(name.clone()));
+                                record(name, &mut built);
+                            }
                         }
                     }
                 }

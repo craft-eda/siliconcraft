@@ -737,6 +737,76 @@ fn remove_by_tag_and_by_use() {
     assert!(data.built[1].as_ref().unwrap().vias.is_empty());
 }
 
+/// Rails, straps on `m2` and straps on `m3` at the same positions, built: the stacks of the
+/// `m3` straps share the `m1`-`m2` via with the `m2` straps.
+fn shared_stacks() -> Db {
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    apply_plan(
+        &mut db,
+        &[
+            rails_pattern(),
+            straps_pattern("v2", "m2", Axis::Vertical),
+            straps_pattern("v3", "m3", Axis::Vertical),
+        ],
+        &[
+            strategy("rails", "rails"),
+            strategy("s2", "v2"),
+            strategy("s3", "v3"),
+        ],
+    );
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    db
+}
+
+fn vias_at(db: &Db, at: Point) -> Vec<(u32, u32)> {
+    let mut v: Vec<_> = vias(db)
+        .into_iter()
+        .filter(|x| x.1 == at)
+        .map(|x| (x.2, x.3))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn a_via_shared_by_two_strategies_stays_until_both_are_removed() {
+    let at = p(500, 1000);
+    // Removing the `m2` straps keeps the `m1`-`m2` via that the `m3` stack needs.
+    let mut db = shared_stacks();
+    assert_eq!(vias_at(&db, at), [(0, 2), (2, 4)]);
+    assert_eq!(vias(&db).len(), 24);
+    let plan = remove(&db.snapshot(), &["s2".into()], None).unwrap();
+    assert!(plan.note.is_none());
+    apply_remove(&mut db, &plan);
+    assert_eq!(vias_at(&db, at), [(0, 2), (2, 4)]);
+    assert_eq!(vias(&db).len(), 24);
+    let rep = check(&db.snapshot()).unwrap();
+    assert!(rep.clean(), "{rep:?}");
+    // Then the `m3` straps: nothing is left, and no record is stale.
+    let plan = remove(&db.snapshot(), &["s3".into()], None).unwrap();
+    assert!(plan.note.is_none());
+    apply_remove(&mut db, &plan);
+    assert!(vias(&db).is_empty());
+    // The other order: removing the `m3` straps first keeps the vias of the `m2` straps.
+    let mut db = shared_stacks();
+    let plan = remove(&db.snapshot(), &["s3".into()], None).unwrap();
+    apply_remove(&mut db, &plan);
+    assert_eq!(vias_at(&db, at), [(0, 2)]);
+    assert_eq!(vias(&db).len(), 12);
+    assert!(check(&db.snapshot()).unwrap().clean());
+    // Removing the rails removes every via that lands on them, shared or not.
+    let mut db = shared_stacks();
+    let plan = remove(&db.snapshot(), &["rails".into()], None).unwrap();
+    assert!(plan.note.is_none());
+    apply_remove(&mut db, &plan);
+    assert!(vias(&db).is_empty());
+    let data = super::data_of(&db.snapshot().design).unwrap().clone();
+    assert!(data.built[1].as_ref().unwrap().vias.is_empty());
+    assert!(data.built[2].as_ref().unwrap().vias.is_empty());
+}
+
 #[test]
 fn removing_shapes_deleted_elsewhere_is_a_note() {
     let mut db = built(1);

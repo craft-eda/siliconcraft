@@ -2,8 +2,10 @@
 //!
 //! A recorded segment matches a live special segment of the same net, layer, ends and width;
 //! a recorded via a live special via of the same net, origin and definition name. Vias of other
-//! strategies that land on a removed strategy's shapes go too. Via definitions that no via uses
-//! afterwards are deleted when a removed via used them.
+//! strategies that land on a removed strategy's shapes go too. A via that several strategies
+//! record (a stack that shares a via with another) stays while a kept strategy records it and
+//! does not land on a removed shape. Via definitions that no via uses afterwards are deleted
+//! when a removed via used them.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -13,7 +15,7 @@ use sc_core::id::{NetId, SegId, ViaDefId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::{RouteKind, Snapshot, ViaRef};
 
-use super::data::{PatternKind, PdnData};
+use super::data::{PatternKind, PdnData, ViaRec};
 use super::supply::top_net;
 use crate::codes;
 
@@ -42,6 +44,9 @@ pub struct RemovePlan {
     /// The note `FLP0031` when some recorded shapes were not in the design.
     pub note: Option<Diagnostic>,
 }
+
+/// A via by net, origin and definition name.
+type ViaKey = (u32, Point, String);
 
 fn err(msg: String) -> Diagnostic {
     Diagnostic::new(codes::STRATEGY, msg)
@@ -127,27 +132,38 @@ pub fn remove(
     let net_of =
         |si: usize, k: u32| -> Option<NetId> { net_ids[si].get(k as usize).copied().flatten() };
 
+    // A via record names a via by net, origin and definition name. Several strategies record
+    // the same via when their stacks share it, so a via goes only when no kept record needs
+    // it: a record of a removed strategy, or one that lands on a removed strategy's shape, asks
+    // for its removal; any other record keeps it.
+    let key = |si: usize, rec: &ViaRec, defs: &[String]| -> Option<ViaKey> {
+        let n = net_of(si, rec.net)?;
+        Some((n.raw(), rec.at, defs.get(rec.def as usize)?.clone()))
+    };
     let mut plan_segs = Vec::new();
     let mut plan_vias = Vec::new();
     let mut stale = 0u64;
-    let mut take_via = |si: usize,
-                        rec: &super::data::ViaRec,
-                        defs: &[String],
-                        stale: &mut u64,
-                        out: &mut Vec<ViaId>| {
-        let found = net_of(si, rec.net).and_then(|n| {
-            vias.get_mut(&(n.raw(), rec.at, defs[rec.def as usize].clone()))
-                .and_then(VecDeque::pop_front)
-        });
-        match found {
-            Some(v) => out.push(v),
-            None => *stale += 1,
+    let mut gone: BTreeSet<ViaKey> = BTreeSet::new();
+    let mut keep: BTreeSet<ViaKey> = BTreeSet::new();
+    for (si, b) in data.built.iter().enumerate() {
+        let Some(b) = b else { continue };
+        let removed = sel.contains(&si);
+        for r in &b.vias {
+            let lands = r.other.is_some_and(|o| sel.contains(&(o as usize)));
+            match key(si, r, &b.via_defs) {
+                Some(k) if removed || lands => {
+                    gone.insert(k);
+                }
+                Some(k) => {
+                    keep.insert(k);
+                }
+                None if removed || lands => stale += 1,
+                None => {}
+            }
         }
-    };
-    for &si in &sel {
-        let Some(b) = data.built[si].clone() else {
+        if !removed {
             continue;
-        };
+        }
         for r in &b.segs {
             let found = net_of(si, r.net).and_then(|n| {
                 segs.get_mut(&(n.raw(), r.layer, r.a, r.b, r.width))
@@ -158,26 +174,23 @@ pub fn remove(
                 None => stale += 1,
             }
         }
-        for r in &b.vias {
-            take_via(si, r, &b.via_defs, &mut stale, &mut plan_vias);
+    }
+    let delete: BTreeSet<ViaKey> = gone.difference(&keep).cloned().collect();
+    for k in &delete {
+        match vias.get_mut(k).and_then(VecDeque::pop_front) {
+            Some(v) => plan_vias.push(v),
+            None => stale += 1,
         }
     }
-    // Vias of the other strategies that land on a removed strategy's shapes.
-    for oi in 0..data.strategies.len() {
+    // The kept strategies forget the vias that go.
+    for (oi, b) in data.built.iter_mut().enumerate() {
         if sel.contains(&oi) {
             continue;
         }
-        let Some(b) = data.built[oi].as_mut() else {
-            continue;
-        };
-        let (gone, keep): (Vec<_>, Vec<_>) = b
-            .vias
-            .iter()
-            .partition(|r| r.other.is_some_and(|o| sel.contains(&(o as usize))));
-        for r in &gone {
-            take_via(oi, r, &b.via_defs, &mut stale, &mut plan_vias);
-        }
-        b.vias = keep;
+        let Some(b) = b.as_mut() else { continue };
+        let defs = b.via_defs.clone();
+        b.vias
+            .retain(|r| key(oi, r, &defs).is_none_or(|k| !delete.contains(&k)));
     }
     plan_segs.sort_unstable();
     plan_vias.sort_unstable();

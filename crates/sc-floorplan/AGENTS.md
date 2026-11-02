@@ -20,7 +20,7 @@ Layer 3, see `xtask/layers.toml`. Owns the floorplan: `init` (`init.rs`) turns a
 - Pin spacing, margin rounding and the pin shape are proposed conventions, not published; keep them labelled so on the design page and in the module docs.
 - The `pdn` record names nets by name and shapes by geometry, never by row, so compaction keeps it valid. A change of the layout of an existing field bumps `pdn::data::FORMAT`.
 - Supply connections are a rule in the record, never pin table rows: placement and timing must not see supply nets.
-- The plan and the supply nets cannot change while a strategy is built (`FLP0024`). A via records the strategy of the shape it lands on, so removing that strategy removes the via.
+- The plan and the supply nets cannot change while a strategy is built (`FLP0024`). A via records the strategy of the shape it lands on, so removing that strategy removes the via. Every strategy whose stack uses a via made by a strategy records it, so it stays until no kept record needs it; a via no strategy made is never recorded.
 - Tap positions follow the reference source cited on the power grid page; keep the edge-row and orientation rules with it.
 
 ## Recurring mistakes
