@@ -49,8 +49,8 @@ pub struct Bin {
     pub path: PathBuf,
 }
 
-/// The binaries and the target directory of `cargo nextest list --message-format json`.
-pub fn parse_list(json: &str) -> Result<(Vec<Bin>, PathBuf)> {
+/// The binaries, the target directory and the folder of the built executables of `cargo nextest list --message-format json`.
+pub fn parse_list(json: &str) -> Result<(Vec<Bin>, PathBuf, PathBuf)> {
     let v: serde_json::Value = serde_json::from_str(json).context("invalid nextest list")?;
     let target = v["rust-build-meta"]["target-directory"]
         .as_str()
@@ -68,7 +68,12 @@ pub fn parse_list(json: &str) -> Result<(Vec<Bin>, PathBuf)> {
         });
     }
     bins.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok((bins, PathBuf::from(target)))
+    let out = v["rust-build-meta"]["base-output-directories"][0]
+        .as_str()
+        .unwrap_or("debug");
+    let target = PathBuf::from(target);
+    let bin_dir = target.join(out);
+    Ok((bins, target, bin_dir))
 }
 
 /// The nextest filter that leaves out the binaries with these ids.
@@ -77,12 +82,15 @@ pub fn exclude_filter(ids: &[&str]) -> String {
     format!("not ({})", parts.join(" | "))
 }
 
-/// The variables of the environment that tests read, sorted. The build id changes with every
+/// The variables of the environment that tests read (`PATH` for the tools they start), sorted. The build id changes with every
 /// commit and no test result depends on it.
 pub fn env_fingerprint(vars: impl Iterator<Item = (String, String)>) -> String {
     let mut v: Vec<String> = vars
         .filter(|(k, _)| {
-            (k.starts_with("SC_") && !k.starts_with("SC_GIT_")) || k.starts_with("PROPTEST_")
+            (k.starts_with("SC_") && !k.starts_with("SC_GIT_"))
+                || k.starts_with("PROPTEST_")
+                || k.starts_with("NEXTEST_")
+                || k == "PATH"
         })
         .map(|(k, val)| format!("{k}={val}"))
         .collect();
@@ -139,7 +147,7 @@ pub struct Fixtures<'a> {
     root: &'a Path,
     ws: &'a Workspace,
     memo: BTreeMap<(String, bool), String>,
-    refs: BTreeMap<String, (BTreeSet<String>, bool)>,
+    refs: BTreeMap<String, Refs>,
 }
 
 impl<'a> Fixtures<'a> {
@@ -201,14 +209,12 @@ impl<'a> Fixtures<'a> {
         d
     }
 
-    /// The crates (by package name) and whether the root folders that the sources of `pkg`
-    /// name by a relative path.
-    fn references(&mut self, pkg: &str) -> (BTreeSet<String>, bool) {
+    /// What the Rust sources of `pkg` name by a path.
+    fn references(&mut self, pkg: &str) -> Refs {
         if let Some(r) = self.refs.get(pkg) {
             return r.clone();
         }
-        let mut found = BTreeSet::new();
-        let mut root = false;
+        let mut r = Refs::default();
         if let Some(dir) = self.dir_of(pkg) {
             let mut all = Vec::new();
             walk(&dir, &mut all);
@@ -220,17 +226,32 @@ impl<'a> Fixtures<'a> {
             for p in &self.ws.packages {
                 let base = p.dir.rsplit('/').next().unwrap_or(&p.dir);
                 if p.name != pkg && texts.iter().any(|t| refers_to(t, base)) {
-                    found.insert(p.name.clone());
+                    r.crates.insert(p.name.clone());
                 }
             }
-            root = texts.iter().any(|t| t.contains("../.."));
+            for t in &texts {
+                r.root |= t.contains("../..");
+                r.files.extend(
+                    tokens_after(t, "docs/")
+                        .into_iter()
+                        .map(|x| format!("docs/{x}"))
+                        .filter(|f| self.root.join(f).is_file()),
+                );
+                r.bins.extend(tokens_after(t, "CARGO_BIN_EXE_"));
+            }
+            for (file, owner) in &self.ws.external_inputs {
+                if owner == pkg {
+                    r.files.insert(file.clone());
+                }
+            }
         }
-        self.refs.insert(pkg.to_owned(), (found.clone(), root));
-        (found, root)
+        self.refs.insert(pkg.to_owned(), r.clone());
+        r
     }
 
-    /// The digest of everything the tests of `pkg` may read besides the binary.
-    pub fn digest(&mut self, pkg: &str) -> String {
+    /// The digest of everything the tests of `pkg` may read besides the binary: fixtures, the
+    /// documents and the executables (in `bin_dir`) that its sources name.
+    pub fn digest(&mut self, pkg: &str, bin_dir: &Path) -> String {
         // The dependency closure: the code of a dependency is in the binary, and so is the
         // path it reads at run time.
         let mut seen = BTreeSet::new();
@@ -246,11 +267,13 @@ impl<'a> Fixtures<'a> {
         let mut h = Sha256::new();
         h.update(self.data(pkg, false));
         let mut extra = BTreeSet::new();
+        let mut files = BTreeSet::new();
         let mut root = false;
         for p in &seen {
-            let (r, rt) = self.references(p);
-            extra.extend(r);
-            root |= rt;
+            let r = self.references(p);
+            extra.extend(r.crates);
+            files.extend(r.files);
+            root |= r.root;
         }
         for e in extra {
             h.update(e.as_bytes());
@@ -259,8 +282,44 @@ impl<'a> Fixtures<'a> {
         if root {
             h.update(self.root_data());
         }
+        let files: Vec<PathBuf> = files.iter().map(|f| self.root.join(f)).collect();
+        h.update(hash_files(self.root, &files));
+        // The executables that the tests of the package start (`CARGO_BIN_EXE_<name>`).
+        for name in self.references(pkg).bins {
+            h.update(name.as_bytes());
+            h.update(
+                fs::read(bin_dir.join(&name))
+                    .map_or_else(|_| "missing".to_owned(), |b| hex(Sha256::digest(b))),
+            );
+        }
         hex(h.finalize())
     }
+}
+
+/// What the sources of a crate name by a path.
+#[derive(Debug, Default, Clone)]
+struct Refs {
+    /// Other workspace crates by a `../<crate>` path.
+    crates: BTreeSet<String>,
+    /// A `../..` path: the root folders `bench/`, `workers/` and `fuzz/`.
+    root: bool,
+    /// Files under `docs/` named by a string, and the files the crate includes from outside.
+    files: BTreeSet<String>,
+    /// Executables named by `CARGO_BIN_EXE_<name>`.
+    bins: BTreeSet<String>,
+}
+
+/// The names that follow each occurrence of `prefix` in `text` (path characters and `-_.`).
+fn tokens_after(text: &str, prefix: &str) -> Vec<String> {
+    text.match_indices(prefix)
+        .map(|(i, _)| {
+            text[i + prefix.len()..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+                .collect::<String>()
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 /// Whether `text` names the folder `../<base>` (and not just a longer name starting so).
@@ -315,7 +374,7 @@ impl Store {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let tmp = path.with_extension("tmp");
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         fs::write(&tmp, serde_json::to_string(self)?)?;
         fs::rename(&tmp, path)?;
         Ok(())
@@ -362,33 +421,33 @@ pub fn nextest(
     let refs: Vec<&str> = list.iter().map(String::as_str).collect();
     eprintln!("$ cargo {}", refs.join(" "));
     let json = cmd::output("cargo", &refs)?;
-    let (bins, target) = parse_list(&json)?;
+    let (bins, target, bin_dir) = parse_list(&json)?;
     let store_path = target.join(STORE_FILE);
     let mut store = Store::load(&store_path);
     let ws = affected::load(root)?;
-    let mut fx = Fixtures::new(root, &ws);
     let config = fs::read(root.join(".config/nextest.toml")).unwrap_or_default();
     let envs = env_fingerprint(
         std::env::vars().chain(env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))),
     );
     let run = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}",
         run_args.join(" "),
         hex(Sha256::digest(&config)),
-        envs,
-        std::env::consts::ARCH
+        envs
     );
+    let rekey = |b: &Bin| -> Result<String> {
+        let d = Fixtures::new(root, &ws).digest(&b.package, &bin_dir);
+        key(&b.path, &d, &run)
+    };
     let mut cached = Vec::new();
-    let mut todo = Vec::new();
-    let mut todo_ids: Vec<String> = Vec::new();
+    let mut todo: Vec<(&Bin, String)> = Vec::new();
     for b in &bins {
-        let k = key(&b.path, &fx.digest(&b.package), &run)?;
+        let k = rekey(b)?;
         if store.contains(&k) {
             cached.push(b);
             store.insert(&k, MAX_ENTRIES);
         } else {
-            todo.push(k);
-            todo_ids.push(b.id.clone());
+            todo.push((b, k));
         }
     }
     eprintln!(
@@ -396,17 +455,35 @@ pub fn nextest(
         cached.len(),
         todo.len()
     );
-    let names: Vec<&str> = todo_ids.iter().map(String::as_str).collect();
-    eprintln!("ci: test cache: running {}", names.join(" "));
     if todo.is_empty() {
         return store.save(&store_path);
     }
+    let names: Vec<&str> = todo.iter().map(|(b, _)| b.id.as_str()).collect();
+    eprintln!("ci: test cache: running {}", names.join(" "));
     let ids: Vec<&str> = cached.iter().map(|b| b.id.as_str()).collect();
-    go((!ids.is_empty()).then(|| exclude_filter(&ids)))?;
-    for k in &todo {
-        store.insert(k, MAX_ENTRIES);
+    let outcome = go((!ids.is_empty()).then(|| exclude_filter(&ids)));
+    record(outcome, &todo, |b| rekey(b), &mut store, &store_path)
+}
+
+/// Stores the keys of the binaries that ran, after the run `outcome`. A failed run records
+/// nothing, and a binary whose key changed during the run (it was rebuilt, or a fixture
+/// changed) is not recorded. The hits already in `store` are saved either way.
+fn record(
+    outcome: Result<()>,
+    todo: &[(&Bin, String)],
+    rekey: impl Fn(&Bin) -> Result<String>,
+    store: &mut Store,
+    path: &Path,
+) -> Result<()> {
+    if outcome.is_ok() {
+        for (b, k) in todo {
+            if rekey(b).is_ok_and(|now| now == *k) {
+                store.insert(k, MAX_ENTRIES);
+            }
+        }
     }
-    store.save(&store_path)
+    store.save(path)?;
+    outcome
 }
 
 #[cfg(test)]
@@ -456,7 +533,7 @@ mod tests {
     }
 
     fn digest(d: &Path, ws: &Workspace, p: &str) -> String {
-        Fixtures::new(d, ws).digest(p)
+        Fixtures::new(d, ws).digest(p, d)
     }
 
     #[test]
@@ -524,12 +601,14 @@ mod tests {
             ("SC_SKY130_HD", "/p"),
             ("SC_GIT_COMMIT", "abc"),
             ("PROPTEST_RNG_SEED", "1"),
+            ("NEXTEST_PROFILE", "ci"),
+            ("PATH", "/bin"),
             ("HOME", "/h"),
         ]
         .map(|(k, v)| (k.to_owned(), v.to_owned()));
         assert_eq!(
             env_fingerprint(vars.into_iter()),
-            "PROPTEST_RNG_SEED=1\nSC_SKY130_HD=/p"
+            "NEXTEST_PROFILE=ci\nPATH=/bin\nPROPTEST_RNG_SEED=1\nSC_SKY130_HD=/p"
         );
     }
 
@@ -552,15 +631,79 @@ mod tests {
 
     #[test]
     fn list_and_filter() {
-        let json = r#"{"rust-build-meta":{"target-directory":"/t"},"rust-binaries":{
+        let json = r#"{"rust-build-meta":{"target-directory":"/t","base-output-directories":["debug"]},"rust-binaries":{
             "p::it":{"binary-path":"/t/debug/deps/it-1"},"p":{"binary-path":"/t/debug/deps/p-2"}}}"#;
-        let (bins, t) = parse_list(json).unwrap();
+        let (bins, t, out) = parse_list(json).unwrap();
         assert_eq!(t, PathBuf::from("/t"));
+        assert_eq!(out, PathBuf::from("/t/debug"));
         assert_eq!(bins[0].id, "p");
         assert_eq!(bins[1].package, "p");
         assert_eq!(
             exclude_filter(&["p::it", "q"]),
             "not (binary_id(=p::it) | binary_id(=q))"
         );
+    }
+
+    #[test]
+    fn docs_executables_and_included_files_are_inputs() {
+        let (d, mut ws) = setup();
+        let w = |f: &str, t: &str| {
+            let p = d.path().join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, t).unwrap();
+        };
+        w("docs/site/page.md", "one");
+        w(
+            "crates/c/tests/p.rs",
+            "const P: &str = \"../../docs/site/page.md\";\n",
+        );
+        w("crates/cc/tests/q.rs", "env!(\"CARGO_BIN_EXE_tool-x\");\n");
+        w("out/tool-x", "v1");
+        ws.external_inputs
+            .push(("shared/inc.txt".into(), "a".into()));
+        w("shared/inc.txt", "x");
+        let out = d.path().join("out");
+        let dg = |ws: &Workspace, p: &str| Fixtures::new(d.path(), ws).digest(p, &out);
+        let (a, c, cc) = (dg(&ws, "a"), dg(&ws, "c"), dg(&ws, "cc"));
+        w("docs/site/page.md", "two");
+        assert_ne!(c, dg(&ws, "c"));
+        assert_eq!(cc, dg(&ws, "cc"));
+        w("out/tool-x", "v2");
+        assert_ne!(cc, dg(&ws, "cc"));
+        assert_eq!(a, dg(&ws, "a"));
+        w("shared/inc.txt", "y");
+        assert_ne!(a, dg(&ws, "a"));
+    }
+
+    fn bin(id: &str) -> Bin {
+        Bin {
+            id: id.into(),
+            package: "p".into(),
+            path: PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn record_step() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.json");
+        let (b1, b2) = (bin("p"), bin("p::it"));
+        let todo = vec![(&b1, "k1".to_owned()), (&b2, "k2".to_owned())];
+        // A failure records nothing and is returned.
+        let mut s = Store::default();
+        let r = record(
+            Err(anyhow::anyhow!("fail")),
+            &todo,
+            |_| Ok("k1".into()),
+            &mut s,
+            &path,
+        );
+        assert!(r.is_err());
+        assert!(!s.contains("k1") && !Store::load(&path).contains("k1"));
+        // A pass records the binaries whose key is unchanged, not a rebuilt one.
+        let rekey = |b: &Bin| Ok(if b.id == "p" { "k1" } else { "changed" }.to_owned());
+        record(Ok(()), &todo, rekey, &mut s, &path).unwrap();
+        let saved = Store::load(&path);
+        assert!(saved.contains("k1") && !saved.contains("k2") && !saved.contains("changed"));
     }
 }
