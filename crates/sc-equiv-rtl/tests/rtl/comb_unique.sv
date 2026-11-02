@@ -1,7 +1,8 @@
-// unique, unique0, priority (IEEE 1800-2023 12.4.2, 12.5.3); the violation is x in gold.
+// unique, unique0, priority (IEEE 1800-2023 12.4.2, 12.5.3); the violation is x in gold (0 in a
+// two-state variable).
 module comb_unique (
   input logic [1:0] s, input logic c, e, input logic [3:0] a, b,
-  output logic [3:0] yu, yu0, yp, yd, yi, ym, yic
+  output logic [3:0] yu, yu0, yp, yd, yi, ym, yic, y0d, ypd, output bit [3:0] yb
 );
   always_comb begin
     yu = 4'd9;
@@ -47,5 +48,31 @@ module comb_unique (
   always_comb begin
     yic = 4'd9;
     unique if (c) yic = a; else if (e) yic = b; else yic = 4'd5;
+  end
+  // overlap on 2'b01 with a default: unique0 and priority
+  always_comb begin
+    y0d = 4'd9;
+    unique0 casez (s)
+      2'b0?: y0d = a;
+      2'b?1: y0d = b;
+      default: y0d = 4'd5;
+    endcase
+  end
+  always_comb begin
+    ypd = 4'd9;
+    priority casez (s)
+      2'b0?: ypd = a;
+      2'b?1: ypd = b;
+      default: ypd = 4'd5;
+    endcase
+  end
+  // the same overlap into a two-state variable
+  always_comb begin
+    yb = 4'd9;
+    unique casez (s)
+      2'b0?: yb = a;
+      2'b?1: yb = b;
+      default: yb = 4'd5;
+    endcase
   end
 endmodule
