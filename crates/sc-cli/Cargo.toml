@@ -24,13 +24,7 @@ tracy = ["sc-app/tracy"]
 tracy-alloc = ["tracy"]
 # The terminal UI (`src/tui/`): `sc watch` and the interactive and drawn `sc run`, on ratatui
 # and crossterm. Without it `sc run FLOW` prints plain lines.
-tui = [
-  "dep:crossterm",
-  "dep:ratatui",
-  "dep:ratatui-textarea",
-  "dep:rustix",
-  "dep:tempfile",
-]
+tui = ["dep:crossterm", "dep:ratatui", "dep:ratatui-textarea", "dep:rustix", "dep:tempfile"]
 
 [dependencies]
 ariadne = "0.6.0"
