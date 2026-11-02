@@ -11,19 +11,19 @@ CTS builds the clock network of a placed, legal design: buffers and wires from e
 
 | Stage | Delivers |
 |---|---|
-| C0 Timer readiness | Propagated clocks with clock slew, latency rules, the latency annotation table, clock-net wires from a stored topology, clock design-rule checks, incremental clock edits (the [timer requirements](/design/cts/timer-requirements/)) |
+| C0 Timer readiness and schedule | Propagated clocks in a clock pre-pass with clock slew, latency rules, the latency annotation table with zero-offset and offset kinds, a per-net wire source with Steiner trees on clock nets, clock design-rule checks, incremental clock edits, latency, skew and register-pair queries (the [timer requirements](/design/cts/timer-requirements/)); `cts.schedule` on ideal clocks |
 | C1 Estimate | The clock graph, clock cell characterisation, clustering and DME in memory; `cts.estimate`, `cts.annotate` |
 | C2 Build | `cts.check`, `cts.build`, the `ctree` extension with its transaction hooks, `cts.adopt`, `cts.report`, `cts.remove` |
 | C3 Refine | `cts.refine`: buffer sizing, relocation, wire detour and delay buffers, accepted by the cost model, on built and adopted trees |
-| C4 Useful skew and hold | `cts.schedule` before the build, building and refining to its targets; hold repair and concurrent clock and data optimisation as `opt.*` steps |
+| C4 Useful skew and hold | Building and refining to the schedule's targets; hold repair and concurrent clock and data optimisation as `opt.*` steps |
 | C5 Gates and power | Clock gate cloning, merging and moving; activity-aware cost |
 | Later | Meshes and multisource trees, routing rules and shielding, multi-corner tree resynthesis |
 
-C0 is useful alone: a netlist whose tree another tool built can be read, adopted and timed in propagated mode. That run is also the first correlation of propagated timing with an external timer.
+C0 is useful alone: a netlist whose tree another tool built can be read and timed in propagated mode, and pre-CTS optimisation sees the scheduled latencies. That run is also the first correlation of propagated timing with an external timer. Its decisions are C0-D1 to C0-D13 on [Timer requirements](/design/cts/timer-requirements/).
 
 ```mermaid
 flowchart TD
-  sdc["Constraints and placement"] --> sch["cts.schedule: target latencies on ideal clocks"]
+  sdc["Constraints and placement"] --> sch["cts.schedule: target offsets on ideal clocks"]
   sch -->|"latency annotations"| chk["cts.check"]
   sdc --> chk
   chk --> bld["cts.build: cluster, merge, buffer, embed, legalise"]
@@ -50,7 +50,7 @@ flowchart TD
 | `cts.check` | query | library, netlist, constraints, placed | | |
 | `cts.estimate` | query, cancellable | library, netlist, constraints, floorplan, placed | | |
 | `cts.annotate` | mutation | library, netlist, constraints, placed | latency annotations | |
-| `cts.schedule` | mutation, cancellable | library, netlist, constraints, placed | latency annotations (targets) | |
+| `cts.schedule` | mutation, cancellable | library, netlist, constraints, placed | latency annotations (offsets) | |
 | `cts.build` | mutation, cancellable | library, netlist, constraints, floorplan, legal | clock_tree | parasitics, global_routed, routed |
 | `cts.adopt` | mutation | library, netlist, constraints, placed | clock_tree | |
 | `cts.refine` | mutation, cancellable | clock_tree, legal | clock_tree kept | parasitics, global_routed, routed |
@@ -62,7 +62,7 @@ flowchart TD
 
 - `cts.check` runs before the build and reports each finding as a coded diagnostic: the clock cell list is set and its cells exist and are usable; sinks that no clock reaches and sinks that conflicting clocks reach; slew, capacitance and fan-out limits present and reachable by the listed cells; the paths of generated clocks to their masters; timer errors on the clock network. `cts.build` runs the same checks and refuses on an error.
 - `cts.estimate` is a query: it builds the tree in memory and commits nothing. `cts.annotate` stores its per-sink latencies in the timer's latency annotation table, so pre-CTS timing sees them.
-- `cts.schedule` needs only constraints and a placement. It times with ideal clocks, computes target latencies and writes them into the same table. `cts.build` builds to them and `cts.refine` tunes to them.
+- `cts.schedule` needs only constraints and a placement. It times with ideal clocks, computes target offsets from the setup and hold slacks of register pairs and writes them into the same table as `Offset` entries, next to the zero-offset `Absolute` entries of `cts.annotate`. `cts.build` builds to them and `cts.refine` tunes to them.
 - `cts.adopt` derives the `ctree` record from a tree already in the netlist, for example one built by OpenROAD or read with the netlist. `cts.refine` and `cts.report` run on adopted trees.
 - Skew groups, balance points and exceptions are user data, set by the commands above or read from a constraints file. They are recorded in `ctree.meta` and enter the step hash.
 - Hold repair and concurrent clock and data optimisation are `opt.*` steps of optimisation that use CTS moves through the `ctree` hooks. They are not `cts.*` commands.

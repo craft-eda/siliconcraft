@@ -1643,6 +1643,15 @@ pages = "232-238"
 year = 1999
 doi = "10.1109/ICCAD.1999.810654"
 
+[dasdan04]
+authors = ["Ali Dasdan"]
+title = "Experimental analysis of the fastest optimum cycle ratio and mean algorithms"
+venue = "ACM TODAES"
+volume = "9(4)"
+pages = "385-418"
+year = 2004
+doi = "10.1145/1027084.1027085"
+
 [kourtev99]
 authors = ["Ivan S. Kourtev", "Eby G. Friedman"]
 title = "Clock Skew Scheduling for Improved Reliability via Quadratic Programming"
