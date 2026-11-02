@@ -390,23 +390,7 @@ fn every_used_node_meets_its_required_time_on_random_circuits() {
     // Required times at the pass-D arrival: the recovery passes must keep every output at or
     // before its time (a forward check raises SYN0411 otherwise). A mixed library with
     // inverting cells of other lines and areas, so that inverter phases change in the passes.
-    let libs = libset(vec![
-        comb("INV", 0.7, 1, INV, 1.0, &[(6.0, 4.0)]),
-        comb("BUF", 1.2, 1, BUF, 1.0, &[(9.0, 4.0)]),
-        comb("AND2", 2.0, 2, AND2, 1.0, &[(12.0, 6.0), (16.0, 6.0)]),
-        comb("NAND2", 1.4, 2, 0b0111, 1.0, &[(7.0, 5.0), (9.0, 5.0)]),
-        comb("NOR2", 1.6, 2, 0b0001, 1.2, &[(9.0, 7.0), (11.0, 7.0)]),
-        comb("OR2", 2.1, 2, 0b1110, 1.0, &[(14.0, 6.0); 2]),
-        comb("AND4", 3.0, 4, AND4, 1.0, &[(10.0, 20.0); 4]),
-        comb(
-            "NAND3",
-            2.2,
-            3,
-            0x7F,
-            1.0,
-            &[(9.0, 8.0), (10.0, 8.0), (12.0, 8.0)],
-        ),
-    ]);
+    let libs = mixed_lib();
     for seed in 0..40u64 {
         let (ir, m) = random_ands(seed, 40);
         let free = timed(&ir, m, &libs, &ModuleTimes::default(), true).unwrap();
@@ -458,6 +442,116 @@ fn random_ands(seed: u64, gates: usize) -> (BitIr, BModuleId) {
     let n = pool.len();
     for (bit, l) in pool[n - 4..].iter().enumerate() {
         ir.add_output(m, "o", bit as u32, *l).unwrap();
+    }
+    (ir, m)
+}
+
+/// Inverting and non-inverting cells of other lines and areas, so that inverter phases change
+/// in the recovery passes.
+fn mixed_lib() -> LibSet {
+    libset(vec![
+        comb("INV", 0.7, 1, INV, 1.0, &[(6.0, 4.0)]),
+        comb("BUF", 1.2, 1, BUF, 1.0, &[(9.0, 4.0)]),
+        comb("AND2", 2.0, 2, AND2, 1.0, &[(12.0, 6.0), (16.0, 6.0)]),
+        comb("NAND2", 1.4, 2, 0b0111, 1.0, &[(7.0, 5.0), (9.0, 5.0)]),
+        comb("NOR2", 1.6, 2, 0b0001, 1.2, &[(9.0, 7.0), (11.0, 7.0)]),
+        comb("OR2", 2.1, 2, 0b1110, 1.0, &[(14.0, 6.0); 2]),
+        comb("AND4", 3.0, 4, AND4, 1.0, &[(10.0, 20.0); 4]),
+        comb(
+            "NAND3",
+            2.2,
+            3,
+            0x7F,
+            1.0,
+            &[(9.0, 8.0), (10.0, 8.0), (12.0, 8.0)],
+        ),
+    ])
+}
+
+#[test]
+fn an_inverter_option_is_judged_on_the_arrival_the_other_phase_has_now() {
+    // Outputs in both phases of a node, each with its own required time (its unconstrained
+    // arrival plus a slack). The exact pass may slow a leaf of node `n` within the required
+    // time the leaf has from the direct implementation of phase `q` of `n`; when it then
+    // offers phase `1 - q` as an inverter on `q`, that option must read the arrival of `q` from
+    // the leaves as they are now, not the arrival of the forward pass before the exact pass.
+    // On the stale arrival the inverter looks in time and the forward check fails (SYN0411):
+    // without the refresh at the start of each visit in `exact_timed`, the first cover to fail
+    // is seed 1, 10 gates, slack 15 ps.
+    let libs = mixed_lib();
+    for seed in 0..200u64 {
+        for gates in [6usize, 10, 16] {
+            let (ir, m) = random_two_phase(seed, gates);
+            let free = timed(&ir, m, &libs, &ModuleTimes::default(), true).unwrap();
+            let ft = free.timing.as_ref().unwrap();
+            for slack in [5i64, 15, 30] {
+                let mut outputs: Vec<(Lit, Fs)> = ft
+                    .arrival
+                    .iter()
+                    .zip(0i64..)
+                    .map(|((l, a), k)| (*l, a + ps(slack * ((i64::try_from(seed).unwrap() + k) % 3))))
+                    .collect();
+                outputs.sort_by_key(|e| e.0.raw());
+                outputs.dedup_by_key(|e| e.0.raw());
+                let times = ModuleTimes {
+                    inputs: Vec::new(),
+                    outputs,
+                    missing: 0,
+                };
+                let run = timed(&ir, m, &libs, &times, true).unwrap_or_else(|d| {
+                    panic!(
+                        "seed {seed}, {gates} gates, slack {slack} ps: {:?} {}",
+                        d.code(),
+                        d.message
+                    )
+                });
+                let t = run.timing.as_ref().unwrap();
+                assert_eq!(t.relaxed, 0, "seed {seed}");
+                for ((l, a), (_, r)) in t.arrival.iter().zip(&t.required) {
+                    assert!(a <= r, "seed {seed}: literal {} at {a} > {r}", l.raw());
+                }
+            }
+        }
+    }
+}
+
+/// Four inputs and `gates` ANDs over everything so far, either input inverted; two to five of
+/// the last nodes are outputs, in one phase or in both.
+fn random_two_phase(seed: u64, gates: usize) -> (BitIr, BModuleId) {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut pool: Vec<Lit> = (0..4).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    for _ in 0..gates {
+        let a = pool[(next() % pool.len() as u64) as usize];
+        let mut b = pool[(next() % pool.len() as u64) as usize];
+        while b.node() == a.node() {
+            b = pool[(next() % pool.len() as u64) as usize];
+        }
+        let a = if next() & 1 == 1 { a.not() } else { a };
+        let b = if next() & 1 == 1 { b.not() } else { b };
+        let g = ir.and(m, a, b, None).unwrap();
+        pool.push(g);
+    }
+    let n = pool.len();
+    let k = 2 + (next() % 4) as usize;
+    let mut bit = 0u32;
+    for l in &pool[n - k..] {
+        let r = next() % 3;
+        if r != 1 {
+            ir.add_output(m, "o", bit, *l).unwrap();
+            bit += 1;
+        }
+        if r != 0 {
+            ir.add_output(m, "o", bit, l.not()).unwrap();
+            bit += 1;
+        }
     }
     (ir, m)
 }
