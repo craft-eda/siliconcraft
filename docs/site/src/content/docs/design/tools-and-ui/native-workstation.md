@@ -831,9 +831,14 @@ supplied source and metadata unchanged; its README records its SHA-256.
 The asset layout follows the published application asset example: a canonical
 SVG and committed PNG and ICNS exports. The application decodes only its PNG,
 through the existing eframe PNG helper; a decode failure fails startup.
-The non-macOS viewport uses the 256-pixel full artwork. The macOS viewport uses
-512 pixels with the artwork centered at 824/1024 of the transparent canvas.
-No corner mask or colour conversion changes the supplied drawing.
+Generated tiles bake in antialiased rounded corners with radius 112/512 of the
+content tile width. The existing SVG renderer renders the rounded-rectangle
+alpha mask; the canonical source, colours and artwork placement stay unchanged.
+The title bar uses the 256-pixel rounded full tile through one cached texture
+painted at 18 points. The non-macOS viewport uses that same PNG. The macOS
+viewport uses 512 pixels with the rounded content tile centered at 824/1024 of
+the transparent canvas. Its radius follows the content width inside the margin.
+No runtime corner mask or per-frame image decoding is needed.
 [@vectorcraft-app-icon]
 
 The pinned eframe native integration passes the viewport icon to its application

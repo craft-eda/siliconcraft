@@ -51,6 +51,9 @@ fn render(data: &[u8], size: u32) -> Result<tiny_skia::Pixmap> {
     render_scaled(data, size, 1.0)
 }
 
+// The published application asset reference uses rx=112 on a 512-wide tile.
+const TILE_MASK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="112" fill="white"/></svg>"#;
+
 fn render_scaled(data: &[u8], size: u32, content_scale: f32) -> Result<tiny_skia::Pixmap> {
     ensure!(
         (16..=1024).contains(&size),
@@ -67,6 +70,22 @@ fn render_scaled(data: &[u8], size: u32, content_scale: f32) -> Result<tiny_skia
         tiny_skia::Transform::from_scale(scale, scale).post_translate(x, y),
         &mut pixmap.as_mut(),
     );
+    // Bake its antialiased corners into every export, inside any platform margin.
+    let mask_tree = usvg::Tree::from_str(TILE_MASK, &usvg::Options::default())?;
+    let mut mask = tiny_skia::Pixmap::new(pixmap.width(), pixmap.height())
+        .context("allocate bounded icon mask")?;
+    let tile_size = size * content_scale;
+    let inset = (size - tile_size) / 2.0;
+    resvg::render(
+        &mask_tree,
+        tiny_skia::Transform::from_scale(tile_size / 512.0, tile_size / 512.0)
+            .post_translate(inset, inset),
+        &mut mask.as_mut(),
+    );
+    pixmap.apply_mask(&tiny_skia::Mask::from_pixmap(
+        mask.as_ref(),
+        tiny_skia::MaskType::Alpha,
+    ));
     Ok(pixmap)
 }
 
@@ -138,6 +157,76 @@ fn generate(data: &[u8], output: &std::path::Path) -> Result<()> {
 mod tests {
     use super::*;
     const SOURCE: &[u8] = include_bytes!("../../assets/app-icon/siliconcraft.svg");
+
+    // Removing the generation mask must fail both tests, even with Dock margins.
+    // Render the unchanged source independently to check pixels outside the corners.
+    fn original_pixels(size: u32, scale: f32, inset: f32) -> tiny_skia::Pixmap {
+        let tree = usvg::Tree::from_data(SOURCE, &usvg::Options::default()).unwrap();
+        let mut pixmap = tiny_skia::Pixmap::new(size, size).unwrap();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale).post_translate(inset, inset),
+            &mut pixmap.as_mut(),
+        );
+        pixmap
+    }
+
+    #[test]
+    fn full_tile_has_rounded_corners_and_unchanged_artwork() {
+        let full = render(SOURCE, 256).unwrap();
+        for (x, y) in [(0, 0), (12, 12), (243, 12), (12, 243), (243, 243)] {
+            assert_eq!(full.pixel(x, y).unwrap().alpha(), 0, "corner {x},{y}");
+        }
+        for (x, y) in [
+            (128, 128),
+            (128, 0),
+            (0, 128),
+            (255, 128),
+            (128, 255),
+            (32, 16),
+        ] {
+            assert_eq!(full.pixel(x, y).unwrap().alpha(), 255, "interior {x},{y}");
+        }
+        // 256-wide tile: radius 56. The central cross is outside every corner.
+        let original = original_pixels(256, 0.25, 0.0);
+        for y in 0..256 {
+            for x in 0..256 {
+                if (56..200).contains(&x) || (56..200).contains(&y) {
+                    assert_eq!(full.pixel(x, y), original.pixel(x, y), "artwork {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn macos_tile_rounds_inside_margin_and_preserves_artwork() {
+        let tile = render_scaled(SOURCE, 512, 824.0 / 1024.0).unwrap();
+        // 412-wide content starts at 50; these are inside the former square tile.
+        for (x, y) in [(0, 0), (50, 50), (64, 64), (447, 64), (64, 447), (447, 447)] {
+            assert_eq!(tile.pixel(x, y).unwrap().alpha(), 0, "corner {x},{y}");
+        }
+        for (x, y) in [
+            (256, 256),
+            (256, 50),
+            (50, 256),
+            (461, 256),
+            (256, 461),
+            (100, 80),
+        ] {
+            assert_eq!(tile.pixel(x, y).unwrap().alpha(), 255, "interior {x},{y}");
+        }
+        assert_eq!(tile.pixel(256, 49).unwrap().alpha(), 0);
+        assert_eq!(tile.pixel(256, 462).unwrap().alpha(), 0);
+        // The content radius is 90.125, rather than 112 on the 512-wide canvas.
+        let original = original_pixels(512, 412.0 / 1024.0, 50.0);
+        for y in 0..512 {
+            for x in 0..512 {
+                if (141..371).contains(&x) || (141..371).contains(&y) {
+                    assert_eq!(tile.pixel(x, y), original.pixel(x, y), "artwork {x},{y}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn artwork_dimensions_pixels_and_margin() {
