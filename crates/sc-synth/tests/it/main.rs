@@ -16,6 +16,7 @@ mod matchlib;
 mod narrow;
 mod runner;
 mod seq;
+mod stored;
 mod sweep;
 mod word;
 
