@@ -51,6 +51,8 @@ struct Branch {
     name: String,
     /// Commits not yet upstream, oldest first.
     commits: Vec<String>,
+    /// Whether the commits include merge commits (cherry-picking would lose their content).
+    merges: bool,
 }
 
 struct Conflict {
@@ -221,9 +223,14 @@ impl Merger<'_> {
             .filter_map(|l| l.strip_prefix("+ "))
             .map(str::to_owned)
             .collect();
+        let merges = !self
+            .wt
+            .out(&["rev-list", "--merges", &format!("{base}..{tip}")])?
+            .is_empty();
         Ok(Some(Branch {
             name: name.to_owned(),
             commits,
+            merges,
         }))
     }
 }
@@ -258,6 +265,7 @@ pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
         let p = wt_path.to_string_lossy();
         repo.out(&["worktree", "add", "-q", "--detach", &p, "origin/main"])?;
     }
+    check_merge_worktree(&repo, &wt_path)?;
     let wt = Git { dir: wt_path };
     let mut m = Merger {
         wt: wt.clone(),
@@ -283,6 +291,9 @@ pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
                 Some(b) if b.commits.is_empty() => m
                     .dropped
                     .push((name, "nothing to land (already upstream)".to_owned())),
+                Some(b) if b.merges => m
+                    .dropped
+                    .push((name, "contains merge commits; rebase it".to_owned())),
                 Some(b) => batch.push(b),
             }
         }
@@ -311,21 +322,7 @@ pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
         if opts.dry_run {
             break;
         }
-        wt.out(&["fetch", "-q", "origin"])?;
-        if wt.rev("origin/main")? != base {
-            continue;
-        }
-        // CI passed on exactly this tree and the push fast-forwards an unchanged main, so the
-        // message may say `[skip ci]`. The amend keeps the tree.
-        let msg = wt.out(&["log", "-1", "--format=%B"])?;
-        let file = tempfile::NamedTempFile::new()?;
-        std::fs::write(file.path(), skip_ci_message(&msg))?;
-        let f = file.path().to_string_lossy();
-        wt.out(&["commit", "-q", "--amend", "--allow-empty", "-F", &f])?;
-        if wt.rev("HEAD^{tree}")? != head_tree {
-            bail!("the tree changed while amending the head commit");
-        }
-        if !wt.ok(&["push", "-q", "origin", "HEAD:main"]) {
+        if !publish(&wt, &base, &head_tree)? {
             continue;
         }
         report.skip_ci = true;
@@ -343,6 +340,63 @@ pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
         fast_forward_main(&repo);
     }
     Ok(report)
+}
+
+/// Amends the head commit with `[skip ci]` and pushes it. CI passed on exactly this tree and the
+/// push fast-forwards an unchanged main, so the message may say so; the amend keeps the tree.
+/// Returns `false` when `origin/main` moved (the caller rebuilds the stack).
+fn publish(wt: &Git, base: &str, head_tree: &str) -> Result<bool> {
+    wt.out(&["fetch", "-q", "origin"])?;
+    if wt.rev("origin/main")? != base {
+        return Ok(false);
+    }
+    let msg = wt.out(&["log", "-1", "--format=%B"])?;
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(file.path(), skip_ci_message(&msg))?;
+    let f = file.path().to_string_lossy();
+    wt.out(&["commit", "-q", "--amend", "--allow-empty", "-F", &f])?;
+    if wt.rev("HEAD^{tree}")? != head_tree {
+        bail!("the tree changed while amending the head commit");
+    }
+    if let Err(e) = wt.out(&["push", "-q", "origin", "HEAD:main"]) {
+        eprintln!("merge: {e}");
+        wt.out(&["fetch", "-q", "origin"])?;
+        if wt.rev("origin/main")? != base {
+            return Ok(false);
+        }
+        bail!("push failed and origin/main did not move; nothing was pushed");
+    }
+    Ok(true)
+}
+
+/// Refuses a merge worktree that is not a detached worktree of this repository: the merge
+/// resets it hard, so it must never be the main checkout or a worktree with a branch.
+fn check_merge_worktree(repo: &Git, path: &Path) -> Result<()> {
+    let want = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let list = repo.out(&["worktree", "list", "--porcelain"])?;
+    for (i, block) in list.split("\n\n").enumerate() {
+        let Some(dir) = block.lines().find_map(|l| l.strip_prefix("worktree ")) else {
+            continue;
+        };
+        let dir = PathBuf::from(dir);
+        if dir.canonicalize().unwrap_or(dir) != want {
+            continue;
+        }
+        if i == 0 {
+            bail!(
+                "{} is the main checkout, not a merge worktree",
+                want.display()
+            );
+        }
+        if let Some(b) = block.lines().find_map(|l| l.strip_prefix("branch ")) {
+            bail!(
+                "{} has {b} checked out, not a merge worktree",
+                want.display()
+            );
+        }
+        return Ok(());
+    }
+    bail!("{} is not a worktree of this repository", want.display())
 }
 
 /// Fast-forwards the main checkout's `main` if it is on `main` and has no changes to tracked
@@ -576,6 +630,42 @@ mod tests {
             log.starts_with("feat: one [skip ci]\nchore: someone else\nbase"),
             "{log}"
         );
+    }
+
+    #[test]
+    fn branch_with_merge_commits_is_dropped() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        f.branch("side", "b.txt", "2\n");
+        git(&f.work, &["checkout", "-q", "one"]);
+        git(
+            &f.work,
+            &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+        );
+        git(&f.work, &["checkout", "-q", "main"]);
+        let r = merge(&f.opts(&["one"], false), &mut |_| Ok(true)).unwrap();
+        assert_eq!(r.landed.len(), 0);
+        assert_eq!(
+            r.dropped,
+            [(
+                "one".to_owned(),
+                "contains merge commits; rebase it".to_owned()
+            )]
+        );
+        assert_eq!(r.ci_runs, 0);
+    }
+
+    #[test]
+    fn main_checkout_is_refused_as_merge_worktree() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        git(
+            &f.work,
+            &["config", "sc.mergeWorktree", f.work.to_str().unwrap()],
+        );
+        let e = merge(&f.opts(&["one"], false), &mut |_| Ok(true)).unwrap_err();
+        assert!(e.to_string().contains("main checkout"), "{e}");
+        assert_eq!(git(&f.work, &["branch", "--show-current"]), "main");
     }
 
     #[test]
