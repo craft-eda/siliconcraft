@@ -987,45 +987,32 @@ struct Through {
 
 /// The cycles of the word graph of a module, found once and used twice.
 struct LoopPlan {
-    /// The cycles without instances, as sorted signal lists.
-    word: Vec<Vec<u32>>,
-    /// The cycles that pass an instance and hold no cycle without one.
+    /// The cycles of the word graph, instances included, by their signals.
     through: Vec<Through>,
 }
 
 fn plan_loops(module: &Module) -> LoopPlan {
     let ns = module.sigs.len();
-    let mut word = cyclic(&word_graph(module, false));
-    word.sort();
-    let mut through = Vec::new();
-    if !module.insts.is_empty() {
-        let mut in_word = vec![false; ns];
-        for s in word.iter().flatten() {
-            in_word[*s as usize] = true;
-        }
-        for comp in cyclic(&word_graph(module, true)) {
-            if comp
+    // Every cycle of words is decided at bit level: a word that is built from parts of itself
+    // (a struct whose field reads another field, a tree of bits in one vector) is a cycle of
+    // words but not of bits.
+    let mut through: Vec<Through> = cyclic(&word_graph(module, true))
+        .into_iter()
+        .map(|comp| Through {
+            sigs: comp
                 .iter()
-                .any(|&s| (s as usize) < ns && in_word[s as usize])
-            {
-                continue;
-            }
-            through.push(Through {
-                sigs: comp
-                    .iter()
-                    .copied()
-                    .filter(|&s| (s as usize) < ns)
-                    .collect(),
-                insts: comp
-                    .iter()
-                    .filter(|&&s| (s as usize) >= ns)
-                    .map(|&s| s - index_u32(ns))
-                    .collect(),
-            });
-        }
-        through.sort_by(|a, b| a.sigs.cmp(&b.sigs));
-    }
-    LoopPlan { word, through }
+                .copied()
+                .filter(|&s| (s as usize) < ns)
+                .collect(),
+            insts: comp
+                .iter()
+                .filter(|&&s| (s as usize) >= ns)
+                .map(|&s| s - index_u32(ns))
+                .collect(),
+        })
+        .collect();
+    through.sort_by(|a, b| a.sigs.cmp(&b.sigs));
+    LoopPlan { through }
 }
 
 /// What a module passes from its inputs to its outputs bit by bit: classes of input bits that
@@ -2017,15 +2004,6 @@ fn bit_label(module: &Module, s: u32, j: u32) -> String {
         .unwrap_or_else(|| format!("sig {s}[{j}]"))
 }
 
-fn word_loop(module: &Module, comp: &[u32], note: &str, diags: &mut Vec<Diagnostic>) {
-    let sigs: Vec<String> = comp.iter().map(|s| sig_label(module, SigId(*s))).collect();
-    diags.push(diag(
-        EQV0303,
-        module,
-        format!("combinational loop through {}{note}", sigs.join(", ")),
-    ));
-}
-
 /// The most bits that a loop message names.
 const NAMED_BITS: usize = 8;
 
@@ -2041,9 +2019,6 @@ fn check_loops(
     work: &mut Work,
     diags: &mut Vec<Diagnostic>,
 ) {
-    for comp in &plan.word {
-        word_loop(module, comp, "", diags);
-    }
     if plan.through.is_empty() {
         return;
     }

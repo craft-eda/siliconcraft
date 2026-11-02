@@ -14,7 +14,7 @@ Layer 3, see `xtask/layers.toml`. Maps a gate-level Verilog netlist (the parse m
 ## Mapping
 
 - `map_netlist` returns a model that the verifier of the model has accepted. The rules (ports and bit order, nets joined by name, `assign`, constants, undriven nets, drivers, instances, clock gates) are in the header of `src/map.rs` and on the design page `design/equivalence-check/netlist.md`; change them there and here together.
-- A bit of a net has one driver. An `assign` copy is an alias that `finish` follows to a source, so a bus whose bits copy other bits of itself does not make a word-level cycle (the verifier refuses every word cycle without an instance).
+- A bit of a net has one driver. An `assign` copy is an alias that `finish` follows to a source, so a bus whose bits copy other bits of itself does not make a word-level cycle.
 - A library cell with a function is an instance of its functional module (`sc_equiv_model::cells::functional_module`, called once for each distinct cell by the mapping cache; an `Err` is reported once for the cell and stops the run). A cell without a function is a black box (`InstTarget::Cell`) with the pin directions of the Liberty library. A clock gate goes through `CellLib::split_gate`.
 - `CellDeps` (from the Liberty `function` attributes) gives the dependencies of the cells that stay black boxes (clock gate cell instances, cells without a function). Cells with a function are modules and need no table.
 - Cost is linear in the netlist; the Liberty library is looked up once per distinct master, never once per instance.

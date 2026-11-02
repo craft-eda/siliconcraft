@@ -495,7 +495,7 @@ fn verify_loop_is_eqv0303() {
     assert_eq!(d.code(), &EQV0303);
     assert_eq!(
         d.message,
-        "module `top`: combinational loop through sig 0, sig 1"
+        "module `top`: combinational loop through bits sig 0[0], sig 1[0]"
     );
     // A node that reads its own result is a loop too.
     let mut b = B::new("top");
@@ -505,7 +505,7 @@ fn verify_loop_is_eqv0303() {
     let d = err(&model(vec![b.0]));
     let d = single(&d);
     assert_eq!(d.code(), &EQV0303);
-    assert_eq!(d.message, "module `top`: combinational loop through sig 0");
+    assert_eq!(d.message, "module `top`: combinational loop through bits sig 0[0]");
 }
 
 #[test]
@@ -1030,7 +1030,7 @@ fn verify_loop_through_a_gated_clock() {
     assert_eq!(d.code(), &EQV0303);
     assert_eq!(
         d.message,
-        "module `top`: combinational loop through sig 0, sig 1"
+        "module `top`: combinational loop through bits sig 0[0], sig 1[0]"
     );
 }
 
@@ -1086,7 +1086,7 @@ fn verify_loop_through_a_tristate() {
     assert_eq!(d.code(), &EQV0303);
     assert_eq!(
         d.message,
-        "module `top`: combinational loop through sig 1, sig 2"
+        "module `top`: combinational loop through bits sig 1[0], sig 2[0]"
     );
     // Through the enable.
     let mut b = B::new("top");
@@ -1101,7 +1101,7 @@ fn verify_loop_through_a_tristate() {
     assert_eq!(d.code(), &EQV0303);
     assert_eq!(
         d.message,
-        "module `top`: combinational loop through sig 1, sig 2"
+        "module `top`: combinational loop through bits sig 1[0], sig 2[0]"
     );
 }
 
@@ -1156,7 +1156,7 @@ fn verify_loop_of_three_signals_is_found_whole() {
     assert_eq!(d.code(), &EQV0303);
     assert_eq!(
         d.message,
-        "module `top`: combinational loop through sig 0, sig 1, sig 2"
+        "module `top`: combinational loop through bits sig 0[0], sig 1[0], sig 2[0]"
     );
 }
 

@@ -144,14 +144,16 @@ fn a_bit_cycle_through_an_instance_is_eqv0303_and_names_the_bits() {
 }
 
 #[test]
-fn a_cycle_without_instances_stays_a_word_loop_even_when_no_bit_depends_on_itself() {
-    // low = slice word, 0 : i1 and word = concat low, zero : i2 is a cycle of the word graph.
+fn a_cycle_without_instances_is_decided_at_bit_level() {
+    // low = slice word, 0 : i1 and word = concat low, zero : i2 is a cycle of the word graph,
+    // and of bits: the low bit of `word` is `low` (the last operand of a concatenation is its
+    // low part).
     let mut b = B::new("top");
     let zero = b.sig(1);
     let low = b.sig(1);
     let word = b.sig(2);
     b.node(Op::Slice { lo: 0, width: 1 }, &[word], low);
-    b.node(Op::Concat, &[low, zero], word);
+    b.node(Op::Concat, &[zero, low], word);
     b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], zero);
     b.port("word", Dir::Out, word);
     let d = err(&model(vec![b.0]));
@@ -159,8 +161,61 @@ fn a_cycle_without_instances_stays_a_word_loop_even_when_no_bit_depends_on_itsel
     assert_eq!(d[0].code(), &EQV0303);
     assert_eq!(
         d[0].message,
-        "module `top`: combinational loop through sig 1, sig 2"
+        "module `top`: combinational loop through bits sig 1[0], sig 2[0]"
     );
+    // The same cycle of words where the slice reads the other bit: `low` is the constant.
+    let mut b = B::new("top");
+    let zero = b.sig(1);
+    let low = b.sig(1);
+    let word = b.sig(2);
+    b.node(Op::Slice { lo: 1, width: 1 }, &[word], low);
+    b.node(Op::Concat, &[zero, low], word);
+    b.node(Op::Const(Bits4::repeat(Bit4::Zero, 1)), &[], zero);
+    b.port("word", Dir::Out, word);
+    verify(&model(vec![b.0])).unwrap();
+}
+
+/// A struct whose field reads another field (`s.uf = u & s.nx; s.nx = n`) is a cycle of
+/// words and not of bits: it verifies and blasts to the function of its inputs.
+#[test]
+#[allow(clippy::many_single_char_names, reason = "the signals of the struct")]
+fn a_field_that_reads_another_field_blasts() {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let mut b = B::new("top");
+    let u = b.input("u", 1);
+    let n = b.input("n", 1);
+    let s = b.sig(2);
+    let nx = b.sig(1);
+    let uf = b.sig(1);
+    b.node(Op::Slice { lo: 0, width: 1 }, &[s], nx);
+    b.node(Op::And, &[u, nx], uf);
+    b.node(Op::Concat, &[uf, n], s);
+    b.port("s", Dir::Out, s);
+    let m = model(vec![b.0]);
+    verify(&m).unwrap();
+    let rules = Rules::exact();
+    let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+    let mut ab = AigBuilder::new();
+    let blasted = one_clock(&m, &nets, Encoding::Dual, &rules, &mut ab).unwrap();
+    let bits = blasted.sigs[&s].clone();
+    let aig = ab.finish().unwrap();
+    for (uv, nv) in [(false, false), (false, true), (true, false), (true, true)] {
+        let ev = eval(
+            &aig,
+            &Trace {
+                init: vec![false; aig.latches().len()],
+                steps: vec![vec![uv, nv]],
+            },
+        );
+        let got: Vec<Option<bool>> = bits
+            .iter()
+            .map(|x| (!ev.value(0, x.x)).then(|| ev.value(0, x.v)))
+            .collect();
+        assert_eq!(got, [Some(nv), Some(uv && nv)], "u {uv} n {nv}");
+    }
 }
 
 #[test]
