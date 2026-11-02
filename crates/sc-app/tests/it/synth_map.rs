@@ -190,8 +190,25 @@ fn maps_commits_and_undoes() {
     // The Bit IR is as it was.
     let bit = c.db.snapshot().design.ext::<BitIr>(&BIT).cloned().unwrap();
     assert!(bit.content_eq(&ir));
+    // The literal table of the mapping is stored: one module, a net for each port bit and
+    // gate root.
+    let snap = c.db.snapshot();
+    let table = snap
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .expect("the literal table is stored")
+        .lit_nets();
+    assert_eq!(table.modules.len(), 1);
+    assert_eq!(table.modules[0].gates.len(), 2);
+    assert!(table.modules[0].nets.len() >= 5, "{table:?}");
     c.db.undo().unwrap();
     assert_eq!(live_modules(&c), 0);
+    assert!(
+        c.db.snapshot()
+            .design
+            .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+            .is_none()
+    );
 }
 
 #[test]

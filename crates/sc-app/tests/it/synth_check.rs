@@ -309,6 +309,14 @@ fn a_design_without_libraries_is_syn0110() {
     assert_eq!(e.code().as_str(), "SYN0110", "{e:?}");
 }
 
+/// Removes the literal table that `synth.map` stored, as for a netlist that was read: the
+/// check then has no hints.
+fn without_table(c: &mut Ctx) {
+    let mut t = c.db.begin();
+    t.remove_extension(&sc_synth::LIT_NETS);
+    let _ = t.commit("drop the table");
+}
+
 #[test]
 fn an_undecided_output_fails_the_query() {
     // Multiplexers mapped to cells: structural hashing does not reach every output, and a
@@ -325,6 +333,7 @@ fn an_undecided_output_fails_the_query() {
     c.env
         .knobs
         .insert("check.local_match".into(), KnobValue::Bool(false));
+    without_table(&mut c);
     let epoch = c.db.snapshot().epoch;
     let e = call(&reg, &mut c, "synth.check", json!({})).unwrap_err();
     assert_eq!(e.code().as_str(), "SYN0531", "{e:?}");
@@ -340,12 +349,37 @@ fn an_undecided_output_fails_the_query() {
 }
 
 #[test]
-fn the_escalation_decides_what_the_first_budget_leaves_open() {
-    // The same budget as above decides nothing, and the rounds of doubled budgets decide
-    // every output, so the query passes (local matching off, so only SAT decides).
+fn the_stored_table_decides_what_the_budget_leaves_open() {
+    // The budget of `an_undecided_output_fails_the_query`, with the literal table that
+    // `synth.map` stored: each cell output is asked first against the node it was written for
+    // and proved by its truth table, so the query passes without escalation.
     let reg = registry();
     let r = rig();
     let mut c = flow(&reg, &r);
+    for (k, v) in [
+        ("sat.inproc_conflicts", KnobValue::Int(0)),
+        ("check.escalation_conflicts", KnobValue::Int(0)),
+        ("check.local_match", KnobValue::Bool(false)),
+    ] {
+        c.env.knobs.insert(k.into(), v);
+    }
+    call(&reg, &mut c, "synth.check", json!({})).unwrap();
+    assert!(
+        emitted(&mut c)
+            .iter()
+            .all(|d| d.code().as_str() != "CHK0002")
+    );
+}
+
+#[test]
+fn the_escalation_decides_what_the_first_budget_leaves_open() {
+    // The same budget as above decides nothing, and the rounds of doubled budgets decide
+    // every output, so the query passes (local matching off and no hints, so only SAT
+    // decides).
+    let reg = registry();
+    let r = rig();
+    let mut c = flow(&reg, &r);
+    without_table(&mut c);
     c.env
         .knobs
         .insert("sat.inproc_conflicts".into(), KnobValue::Int(0));

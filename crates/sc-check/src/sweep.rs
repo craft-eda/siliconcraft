@@ -1051,6 +1051,7 @@ fn check_once(
                 sat_calls += h.calls;
                 exhausted |= h.exhausted;
                 cex.extend(h.cex);
+                open.extend(h.open);
                 if h.merged {
                     merged += 1;
                     hinted += 1;
@@ -1627,13 +1628,16 @@ struct Asked {
     exhausted: bool,
     /// The counterexamples of the refuted hints.
     cex: Vec<Vec<bool>>,
+    /// The hints that the budget left open, for the escalation.
+    open: Vec<Open>,
 }
 
 /// Asks the hinted literals of node `n` of the second circuit in turn until one is proved
 /// equal and merged: simulation first (a difference refutes the hint), then the truth tables
 /// over the inputs of the cell ([`table_equal`], with the hinted nodes as the cell
-/// boundaries; equal tables prove the pair, different ones leave it to the class search), then the solver within the budget of a call when no table
-/// is at hand.
+/// boundaries; equal tables prove the pair), then the solver within the budget of a call when
+/// there is no table or the tables differ (over points that depend on each other, equal
+/// functions can have different tables).
 fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Asked, Diagnostic> {
     let hints = table.of(n);
     let mut out = Asked::default();
@@ -1645,14 +1649,12 @@ fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Aske
         if first_difference(va, vb, l, Lit::new(n, false), pats.words()).is_some() {
             continue;
         }
-        match table_equal(ask.miter.irs, &ask.miter.enc, n, target, &|v| table.has(v)) {
-            Some(true) => {
-                merge_proved(ask.miter, ask.solver, n, target);
-                out.merged = true;
-                return Ok(out);
-            }
-            Some(false) => continue,
-            None => {}
+        // Different tables prove nothing (the points can depend on each other), so they go to
+        // the solver like a cone without a table.
+        if table_equal(ask.miter.irs, &ask.miter.enc, n, target, &|v| table.has(v)) == Some(true) {
+            merge_proved(ask.miter, ask.solver, n, target);
+            out.merged = true;
+            return Ok(out);
         }
         ask.miter.restart_if_due(ask.solver);
         let x = ask.miter.lit(ask.solver, Side::A, target);
@@ -1668,6 +1670,11 @@ fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Aske
                 }
                 SatResult::Exhausted => {
                     out.exhausted = true;
+                    out.open.push(Open {
+                        n,
+                        flip: false,
+                        ra: target,
+                    });
                     continue;
                 }
             }
@@ -1720,6 +1727,7 @@ mod tests {
 
     use super::*;
     use crate::cut::{comb_cut, id_key, pair};
+    use crate::sim::simulate;
 
     /// `y` is the AND (or the OR) of `x[0]` and `x[1]`.
     fn gate(or: bool) -> (BitIr, BModuleId) {
@@ -1747,6 +1755,175 @@ mod tests {
         assert_eq!(p.words(), 1);
         assert_eq!(p.row(0), [0x5555_5555_5555_5555]);
         assert_eq!(p.row(1), [u64::MAX]);
+    }
+
+    /// The parity of 10 inputs: chained XOR nodes up, or (`ands`) XORs of three ANDs chained
+    /// down. The two forms are a pair the solver needs conflicts for.
+    fn parity(ands: bool) -> (BitIr, BModuleId, Lit) {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("par");
+        let x: Vec<Lit> = (0..10).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
+        let p = if ands {
+            x.iter().rev().skip(1).fold(x[9], |acc, &l| {
+                let a = ir.and(m, acc, l.not(), None).unwrap();
+                let b = ir.and(m, acc.not(), l, None).unwrap();
+                ir.and(m, a.not(), b.not(), None).unwrap().not()
+            })
+        } else {
+            x[1..]
+                .iter()
+                .fold(x[0], |acc, &l| ir.xor(m, acc, l, None).unwrap())
+        };
+        ir.add_output(m, "p", 0, p).unwrap();
+        (ir, m, p)
+    }
+
+    #[test]
+    fn a_hint_the_budget_leaves_open_is_kept_for_the_escalation() {
+        let (a, b) = (parity(false), parity(true));
+        let pairs = pair(
+            &comb_cut(&a.0, a.1),
+            &comb_cut(&b.0, b.1),
+            &id_key(&a.0),
+            &id_key(&b.0),
+        )
+        .unwrap();
+        let pats = patterns(1, 10, 1);
+        let cut = |side: usize| Cut {
+            inputs: pairs
+                .inputs
+                .iter()
+                .map(|p| if side == 0 { p.a } else { p.b })
+                .collect(),
+            outputs: Vec::new(),
+        };
+        let va = simulate(&a.0, a.1, &cut(0), &pats).unwrap();
+        let vb = simulate(&b.0, b.1, &cut(1), &pats).unwrap();
+        let (ix_a, ix_b) = (
+            Arc::new(LocalIndex::new(&a.0, a.1)),
+            Arc::new(LocalIndex::new(&b.0, b.1)),
+        );
+        let table = HintTable::new(&[Hint { a: a.2, b: b.2 }], &ix_a, &ix_b, &b.0);
+        let want = if b.2.is_compl() { a.2.not() } else { a.2 };
+        let ask_with = |conflicts: u64| {
+            let mut miter = Miter {
+                irs: (&a.0, &b.0),
+                enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
+                calls: 0,
+            };
+            for p in &pairs.inputs {
+                let (la, lb) = (p.a.1, p.b.1);
+                miter.enc.replace(
+                    lb.node(),
+                    Lit::new(la.node(), la.is_compl() != lb.is_compl()),
+                );
+            }
+            let mut solver = sc_sat::BatSolver::new();
+            let job = Job::default();
+            let mut ask = Ask {
+                miter: &mut miter,
+                solver: &mut solver,
+                sim: (&va, &vb, &pats),
+                pairs: &pairs,
+                budget: Budget::conflicts(conflicts),
+                job: &job,
+            };
+            ask_hints(&mut ask, &table, b.2.node()).unwrap()
+        };
+        // No conflict allowed: the hint stays open and is handed to the escalation.
+        let open = ask_with(0);
+        assert!(!open.merged && open.exhausted);
+        assert_eq!(open.open.len(), 1);
+        assert_eq!(
+            (open.open[0].n, open.open[0].flip, open.open[0].ra),
+            (b.2.node(), false, want)
+        );
+        // With a budget it is proved and merged, and nothing is left open.
+        let proved = ask_with(100_000);
+        assert!(proved.merged && proved.open.is_empty());
+    }
+
+    #[test]
+    fn a_hint_whose_tables_differ_is_asked_of_the_solver() {
+        // a: u = x0 & x1. b: u = x0 & x1 and n = u & x0, a cell over the output `u` of another
+        // cell and `x0`. `n` is hinted with `u`: over the points `u` and `x0` the tables differ
+        // (`u & x0` against `u`), because `u` depends on `x0`; the solver proves the pair.
+        let mut ia = BitIr::new();
+        let ma = ia.add_module("t");
+        let (a0, a1) = (
+            ia.add_input(ma, "x", 0).unwrap(),
+            ia.add_input(ma, "x", 1).unwrap(),
+        );
+        let ua = ia.and(ma, a0, a1, None).unwrap();
+        ia.add_output(ma, "y", 0, ua).unwrap();
+        let mut ib = BitIr::new();
+        let mb = ib.add_module("t");
+        let (b0, b1) = (
+            ib.add_input(mb, "x", 0).unwrap(),
+            ib.add_input(mb, "x", 1).unwrap(),
+        );
+        let ub = ib.and(mb, b0, b1, None).unwrap();
+        let nb = ib.and(mb, ub, b0, None).unwrap();
+        ib.add_output(mb, "y", 0, nb).unwrap();
+        let pairs = pair(
+            &comb_cut(&ia, ma),
+            &comb_cut(&ib, mb),
+            &id_key(&ia),
+            &id_key(&ib),
+        )
+        .unwrap();
+        let pats = patterns(1, 2, 1);
+        let cut = |side: usize| Cut {
+            inputs: pairs
+                .inputs
+                .iter()
+                .map(|p| if side == 0 { p.a } else { p.b })
+                .collect(),
+            outputs: Vec::new(),
+        };
+        let va = simulate(&ia, ma, &cut(0), &pats).unwrap();
+        let vb = simulate(&ib, mb, &cut(1), &pats).unwrap();
+        let (ix_a, ix_b) = (
+            Arc::new(LocalIndex::new(&ia, ma)),
+            Arc::new(LocalIndex::new(&ib, mb)),
+        );
+        let table = HintTable::new(
+            &[Hint { a: ua, b: ub }, Hint { a: ua, b: nb }],
+            &ix_a,
+            &ix_b,
+            &ib,
+        );
+        let mut miter = Miter {
+            irs: (&ia, &ib),
+            enc: Encoder::new(Arc::clone(&ix_a), Arc::clone(&ix_b)),
+            calls: 0,
+        };
+        for p in &pairs.inputs {
+            miter.enc.replace(p.b.1.node(), p.a.1);
+        }
+        // `u` of b is merged, as its own hint would have done.
+        miter.enc.replace(ub.node(), ua);
+        assert_eq!(
+            crate::local::table_equal((&ia, &ib), &miter.enc, nb.node(), ua, &|v| table.has(v)),
+            Some(false)
+        );
+        let mut solver = sc_sat::BatSolver::new();
+        let job = Job::default();
+        let mut ask = Ask {
+            miter: &mut miter,
+            solver: &mut solver,
+            sim: (&va, &vb, &pats),
+            pairs: &pairs,
+            budget: Budget::conflicts(1000),
+            job: &job,
+        };
+        let out = ask_hints(&mut ask, &table, nb.node()).unwrap();
+        assert!(
+            out.merged && out.calls == 1,
+            "{:?}",
+            (out.merged, out.calls)
+        );
+        assert_eq!(miter.enc.replacement(nb.node()), Some(ua));
     }
 
     #[test]

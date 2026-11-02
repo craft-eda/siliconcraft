@@ -1203,7 +1203,15 @@ fn section_registry_has_rtl() {
     let names: Vec<_> = reg.extensions().iter().map(|d| d.name).collect();
     assert_eq!(
         names,
-        ["bit", "hier", "rtl", "slang.bundle", "word", "word.golden"]
+        [
+            "bit",
+            "hier",
+            "lit_nets",
+            "rtl",
+            "slang.bundle",
+            "word",
+            "word.golden"
+        ]
     );
 }
 
