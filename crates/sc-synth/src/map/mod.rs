@@ -80,10 +80,11 @@ pub struct Mapped {
 ///
 /// Memory: besides the working copy and the results (a cover and a list of notes and bindings
 /// per module), a task holds the cut sets and the tables of the cover of its own module, sized
-/// by the nodes that the module knows (`Cuts::known`, up to about 500 bytes each: a logic node keeps up to
-/// `priority_cuts` + 1 cuts of about 48 bytes), never by the design.
-/// At most one task per pool thread runs, so the peak is the results plus the threads times the
-/// largest module times about 500 bytes.
+/// by the nodes that the module knows (`Cuts::known`), never by the design: the cuts of all
+/// nodes in one list (48 bytes a cut, up to `priority_cuts` + 1 per logic node) and the
+/// candidates of the cover in one list of 12 bytes each (tens per node), with a few tables of
+/// about 80 bytes per node. At most one task per pool thread runs, so the peak is the
+/// results plus the threads times the largest module times about 1.3 KB per node.
 ///
 /// # Errors
 /// The errors of [`map_seq_build`], [`cover_demands`], [`netlist::demands`] and [`write()`].

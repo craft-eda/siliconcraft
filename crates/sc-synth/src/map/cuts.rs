@@ -95,7 +95,9 @@ fn row_mask(k: usize) -> u64 {
 ///
 /// The tables are indexed by a dense local index: the position of a node in `ids`, the
 /// ascending IDs of the nodes that the module and its cuts know. A module costs memory in
-/// proportion to its own size, not to the size of the design.
+/// proportion to its own size, not to the size of the design. The cut sets are stored one
+/// after the other in one list, so a node costs its cuts and a few table entries, and no
+/// list of its own.
 #[derive(Clone, Debug)]
 pub struct Cuts {
     /// The IDs of the known nodes, ascending: the nodes of the module, the constant and every
@@ -103,7 +105,11 @@ pub struct Cuts {
     ids: Vec<u32>,
     /// Slot of a node (by local index), or `NO_SLOT`.
     slot: Vec<u32>,
-    sets: Vec<Vec<Cut>>,
+    /// The cut sets of the slots, one after the other: the set of slot `s` is
+    /// `all[start[s]..start[s + 1]]`.
+    all: Vec<Cut>,
+    /// Where the set of each slot starts in `all`, and the end of the last one.
+    start: Vec<usize>,
     /// The area flow of the best cut of a node; zero for a cut point.
     flow: Vec<f64>,
     /// The uses of each node that divide its area flow, at least 1.
@@ -131,9 +137,28 @@ impl Cuts {
     #[must_use]
     pub fn of(&self, n: NodeId) -> &[Cut] {
         match self.index(n).map(|i| self.slot[i]) {
-            Some(s) if s != NO_SLOT => &self.sets[s as usize],
+            Some(s) if s != NO_SLOT => {
+                let s = s as usize;
+                &self.all[self.start[s]..self.start[s + 1]]
+            }
             _ => &[],
         }
+    }
+
+    /// Where the cuts of node `n` start in the list of all cuts ([`Cuts::at`]), or `None` when
+    /// it has none: the cut `i` of [`Cuts::of`] is `at(first + i)`.
+    #[must_use]
+    pub(crate) fn first(&self, n: NodeId) -> Option<usize> {
+        match self.index(n).map(|i| self.slot[i]) {
+            Some(s) if s != NO_SLOT => Some(self.start[s as usize]),
+            _ => None,
+        }
+    }
+
+    /// The cut at position `i` of the list of all cuts (see [`Cuts::first`]).
+    #[must_use]
+    pub(crate) fn at(&self, i: usize) -> &Cut {
+        &self.all[i]
     }
 
     /// The cuts of node `n` that can be mapped: all but the trivial cut. Empty for a cut point.
@@ -168,15 +193,15 @@ impl Cuts {
     /// The number of cuts over all nodes, trivial cuts included.
     #[must_use]
     pub fn total(&self) -> usize {
-        self.sets.iter().map(Vec::len).sum()
+        self.all.len()
     }
 
-    /// The cuts of a fanin, as an owned list (the trivial cut when the node has none).
-    fn sets_of(&self, n: NodeId) -> Vec<Cut> {
-        match self.of(n) {
-            [] => vec![Cut::new(&[n], 0b10)],
-            s => s.to_vec(),
-        }
+    /// Adds the set of the next slot to the end of the list and gives the local node `i` that
+    /// slot.
+    fn push_set(&mut self, i: usize, set: &[Cut]) {
+        self.slot[i] = (self.start.len() - 1) as u32;
+        self.all.extend_from_slice(set);
+        self.start.push(self.all.len());
     }
 }
 
@@ -317,12 +342,15 @@ fn run(
     let mut cuts = Cuts {
         ids: ids.clone(),
         slot: vec![NO_SLOT; n_ids],
-        sets: Vec::new(),
+        all: Vec::new(),
+        start: vec![0],
         flow: vec![0.0; n_ids],
         fanout,
     };
     // 0 = new, 1 = on the stack, 2 = done; by local index.
     let mut state = vec![0u8; n_ids];
+    // The candidates of one node, reused from node to node.
+    let mut cand: Vec<Cut> = Vec::new();
     for &root in nodes {
         if is_cut_point(ir, root) {
             give_trivial(&mut cuts, at(root), root);
@@ -357,10 +385,12 @@ fn run(
                 continue;
             }
             stack.pop();
-            node_cuts(ir, n, at(n), k, keep, price, &mut cuts);
+            node_cuts(ir, n, at(n), k, keep, price, &mut cuts, &mut cand);
             state[at(n)] = 2;
         }
     }
+    // The list grew by doubling; give back what it does not use.
+    cuts.all.shrink_to_fit();
     cuts
 }
 
@@ -368,13 +398,13 @@ fn give_trivial(cuts: &mut Cuts, i: usize, n: NodeId) {
     if cuts.slot[i] != NO_SLOT {
         return;
     }
-    cuts.slot[i] = cuts.sets.len() as u32;
     // Node 0 is the constant 0: its only cut has no leaf.
-    cuts.sets.push(vec![if n.raw() == 0 {
+    let trivial = if n.raw() == 0 {
         Cut::new(&[], 0)
     } else {
         Cut::new(&[n], 0b10)
-    }]);
+    };
+    cuts.push_set(i, &[trivial]);
 }
 
 /// The known nodes of a module, ascending (its own nodes, the constant and every node that a
@@ -443,6 +473,10 @@ fn rank(a: &Cut, b: &Cut) -> std::cmp::Ordering {
         })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the node, its local index, the two limits, the price, the cuts and the scratch list"
+)]
 fn node_cuts(
     ir: &BitIr,
     n: NodeId,
@@ -451,13 +485,26 @@ fn node_cuts(
     keep: usize,
     price: &mut dyn Price,
     cuts: &mut Cuts,
+    cand: &mut Vec<Cut>,
 ) {
     let [fa, fb] = ir.fanins(n);
     let is_and = ir.node_kind(n) == NodeKind::And;
-    let (sa, sb) = (cuts.sets_of(fa.node()), cuts.sets_of(fb.node()));
-    let mut cand: Vec<Cut> = Vec::new();
-    for ca in &sa {
-        for cb in &sb {
+    // The cuts of a fanin, or its trivial cut when it has none.
+    let (ta, tb) = (
+        [Cut::new(&[fa.node()], 0b10)],
+        [Cut::new(&[fb.node()], 0b10)],
+    );
+    let sa = match cuts.of(fa.node()) {
+        [] => &ta[..],
+        s => s,
+    };
+    let sb = match cuts.of(fb.node()) {
+        [] => &tb[..],
+        s => s,
+    };
+    cand.clear();
+    for ca in sa {
+        for cb in sb {
             if let Some(c) = merge(ca, fa, cb, fb, is_and, k) {
                 cand.push(c);
             }
@@ -483,12 +530,12 @@ fn node_cuts(
             })
         })
         .collect();
-    let mut cand: Vec<Cut> = cand
-        .into_iter()
-        .zip(alive)
-        .filter_map(|(c, a)| a.then_some(c))
-        .collect();
-    for c in &mut cand {
+    let mut i = 0;
+    cand.retain(|_| {
+        i += 1;
+        alive[i - 1]
+    });
+    for c in cand.iter_mut() {
         let spread: f64 = c
             .leaves()
             .iter()
@@ -515,8 +562,7 @@ fn node_cuts(
     cand.truncate(keep);
     cuts.flow[ni] = cand.first().map_or(0.0, |c| c.flow);
     cand.push(Cut::new(&[n], 0b10));
-    cuts.slot[ni] = cuts.sets.len() as u32;
-    cuts.sets.push(cand);
+    cuts.push_set(ni, cand);
 }
 
 /// The cut of `AND` or `XOR` of two fanin edges from a cut of each, or `None` when the union

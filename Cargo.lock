@@ -4097,6 +4097,7 @@ name = "sc-synth"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "sc-alloc-probe",
  "sc-api",
  "sc-bit",
  "sc-check",
