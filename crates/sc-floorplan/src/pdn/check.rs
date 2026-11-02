@@ -185,12 +185,10 @@ pub fn check(snap: &Snapshot) -> Result<CheckReport, Diagnostic> {
             .map_or(String::new(), |(s, _)| s.clone())
     };
     let is_supply = |n: NetId| nets.iter().any(|(_, x)| *x == n);
-    let mut blockers = layer_blockers(d, libs);
-    for s in &data.strategies {
-        for v in &mut blockers {
-            v.extend(s.blockages.iter().copied());
-        }
-    }
+    // The blockers of the design per layer. The blockages of a strategy are not among them:
+    // they cut the strategy's own shapes when it is built, so no crossing of its shapes lies
+    // in them, and they say nothing about the shapes of other strategies.
+    let blockers = layer_blockers(d, libs);
 
     // The special segments of the supply nets.
     let mut shapes: Vec<(SegId, NetId, u32, Rect)> = Vec::new();

@@ -545,24 +545,33 @@ fn straps(
     Ok(out)
 }
 
-/// The special shapes of the design, live and with a live net. A shape that a built strategy
-/// recorded has that strategy as its owner.
-fn design_shapes(d: &Design, data: &PdnData) -> Vec<Shape> {
-    let mut owners: HashMap<(u32, u32, Point, Point, Dbu), u32> = HashMap::new();
-    if let Some(top) = d.top {
-        for (si, (s, b)) in data.strategies.iter().zip(&data.built).enumerate() {
-            let Some(b) = b else { continue };
-            let nets: Vec<Option<NetId>> = s.nets.iter().map(|n| top_net(d, top, n)).collect();
-            for r in &b.segs {
-                if let Some(Some(n)) = nets.get(r.net as usize) {
-                    owners.insert(
-                        (n.raw(), r.layer, r.a, r.b, r.width),
-                        u32::try_from(si).unwrap_or(u32::MAX),
-                    );
-                }
+/// The key of a segment record: net, layer, ends and width.
+pub(crate) type SegKey = (u32, u32, Point, Point, Dbu);
+
+/// The strategy that built each recorded segment, by key: one entry per record of a built
+/// strategy, looked up per segment of the design.
+pub(crate) fn seg_owners(d: &Design, data: &PdnData) -> HashMap<SegKey, u32> {
+    let mut owners: HashMap<SegKey, u32> = HashMap::new();
+    let Some(top) = d.top else { return owners };
+    for (si, (s, b)) in data.strategies.iter().zip(&data.built).enumerate() {
+        let Some(b) = b else { continue };
+        let nets: Vec<Option<NetId>> = s.nets.iter().map(|n| top_net(d, top, n)).collect();
+        for r in &b.segs {
+            if let Some(Some(n)) = nets.get(r.net as usize) {
+                owners.insert(
+                    (n.raw(), r.layer, r.a, r.b, r.width),
+                    u32::try_from(si).unwrap_or(u32::MAX),
+                );
             }
         }
     }
+    owners
+}
+
+/// The special shapes of the design, live and with a live net. A shape that a built strategy
+/// recorded has that strategy as its owner.
+fn design_shapes(d: &Design, data: &PdnData) -> Vec<Shape> {
+    let owners = seg_owners(d, data);
     let t = &d.segs;
     let mut out = Vec::new();
     for i in 0..t.len() {

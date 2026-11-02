@@ -814,6 +814,37 @@ fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
 }
 
 #[test]
+fn the_check_applies_the_blockages_of_the_crossing_strategies_only() {
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    // `other` keeps out of the crossing of the VDD strap at x 500 and the rail at y 1000; it
+    // has no shape there and is not built.
+    let mut other = strategy("other", "v");
+    other.region_um = Some([0.0, 0.0, 5.0, 4.0]);
+    other.blockages_um = vec![[0.4, 0.9, 0.6, 1.1]];
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), straps_pattern("v", "m2", Axis::Vertical)],
+        &[strategy("rails", "rails"), strategy("straps", "v"), other],
+    );
+    let b = build(&db.snapshot(), &["rails".into(), "straps".into()]).unwrap();
+    apply_build(&mut db, &b);
+    let rep = check(&db.snapshot()).unwrap();
+    assert!(rep.clean() && rep.blocked == 0, "{rep:?}");
+    // Without its via the crossing is missing, not blocked by `other`.
+    let snap = db.snapshot();
+    let k = (0..snap.design.vias.len())
+        .find(|&i| *snap.design.vias.at.get(i) == p(500, 1000))
+        .unwrap();
+    let mut t = db.begin();
+    t.delete_via(sc_core::id::ViaId::new(k)).unwrap();
+    let _ = t.commit("break");
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!((rep.missing, rep.blocked), (1, 0), "{rep:?}");
+    assert_eq!(rep.missing_list, ["VDD (450, 900) m1-m2"]);
+}
+
+#[test]
 fn a_rails_only_grid_floats_each_rail_but_one() {
     let mut db = planned(1);
     let b = build(&db.snapshot(), &["rails".into()]).unwrap();
