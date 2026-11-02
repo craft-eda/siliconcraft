@@ -7,7 +7,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Private repo. Never make it public.
 - Conventional Commits: `type(scope): summary`, scope = area (`db`, `place`, ...).
 - No AI attribution in commits or files. No em dashes.
-- Algorithms and defaults from published sources only. Nothing derived from reverse engineering of commercial tools. No vendor product names or proprietary terms; use `GLOSSARY.md`.
+- Algorithms and defaults from published sources only. No vendor product names or proprietary terms; use `GLOSSARY.md`.
 - Before adding a new concept (solver, optimiser, data structure, format), check for a good maintained Rust crate first: licence (must pass cargo-deny), last release, maintenance, fit. Record the choice and why on the design page.
 - Docs describe the current state only: no history, no plans. Git is the history. Outstanding work and roadmap live in GitHub issues and milestones. Working specs and plans stay in `.scratch/` (ignored).
 - Generate docs from schemas and code where possible; write prose for the rest.
@@ -29,7 +29,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Writers (`io.write_*`) do not re-read their output at run time. Round-trip tests and the equivalence check cover them.
 - Fix readers, never inputs: real-world files (Liberty, LEF, generated or third-party) are read unmodified, and a reader gap becomes reader work in the same change. Do not shape generated files around a gap.
 - Reference and fit data stays in the repo when it makes checks reproducible; its source is recorded per row and its licence does not decide. Code dependencies still pass cargo-deny.
-- Format and text-form versions (`sc.word`, checkpoint, library) stay as they are until a format is declared stable; a change of meaning changes the page in place. Ask before any bump. The slang worker stamp `worker-<n>` is not a format and may be bumped.
+- Format and text-form versions (`sc.word`, checkpoint, library) stay as they are until the first release candidate; until then a change of meaning changes the page in place. From the first release candidate on, a change of meaning bumps the version. The slang worker stamp `worker-<n>` is not a format and may be bumped.
 - Short, simple technical language everywhere.
 - Each crate (and `xtask/`) carries its own `AGENTS.md` with crate rules and a one-line `CLAUDE.md` that imports it. A new crate gets both. Run a crate's tests with `nix develop -c cargo nextest run -p <crate>`.
 - Tests must be able to fail. Write them first and see them fail, or prove them with a mutation. Assert codes and message details; a test that only counts diagnostics is not a test.
