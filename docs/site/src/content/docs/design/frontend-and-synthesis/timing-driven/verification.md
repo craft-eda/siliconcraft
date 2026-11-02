@@ -57,7 +57,7 @@ Thresholds marked `proposed` are set at each gate review.
 | B | The area-only flow finishes every corpus variant within the corpus limits, or the variant is excused at review; every finished netlist proved; worst and total negative slack, violators, maximum fanout, maximum slew and `TIM0303` counts recorded in both delay modes and by OpenSTA |
 | S0 | Boundary times equal the netlist timer's values at the same pins, bit for bit, in each delay mode; `timing.drc` counts equal OpenSTA's on ibex-small and two corpus designs; the same result at 1, 8 and 16 threads |
 | W | Rank correlation of endpoint slack against OpenROAD placed and routed slack by OpenSTA recorded per wire model, delay mode and kit; a default per kit set from it; the trial placement within 20 % of the `synth.map` time (`proposed`); nothing committed |
-| S1 | At a period of 10 times `D_ref`, area within +1 % of the area-only cover (`proposed`); after sizing, our best delay at most `D_ref` on every EPFL and pinned design (`proposed`); rank correlation of each delay mode recorded against slack after sizing and after place and route; scope `critical` with nothing below the threshold leaves the netlist unchanged; equivalence proved; deterministic |
+| S1 | At a period of 10 times `D_ref`, area within +1 % of the area-only cover on each design (`proposed`); after sizing, our best delay at most `D_ref` on every EPFL and pinned design (`proposed`); rank correlation of endpoint slack per provider delay mode and of pass-D arrival per `MatchDelay` model recorded against slack after sizing and after place and route; frontier per objective and per K at the named points, our timer and OpenSTA agreeing on the winner; scope `critical` with nothing selected leaves the netlist unchanged (same database epoch, a note); equivalence proved; the same result at 1, 8 and 16 threads. Without S2, "after sizing" is OpenROAD design repair and timing repair after placement, on our netlist and on the reference's (row R2). `objective = delay` at most 2 times `objective = area` on the same module, read-back excluded, is a target |
 | S2 | On the area-only netlists: no design-rule violations by OpenSTA except reported drivers; `TIM0303` count down by at least 90 % (`proposed`); ibex-small worst slack at 17.5 ns no worse than the reference's minus 5 % of the period (`proposed`); equivalence proved |
 | S3 | At equal area (±1 %, `proposed`), worst or total negative slack better than S1 alone on designs with critical jobs; logic optimisation CPU time at most 1.5 times recipe A alone (`proposed`) |
 | S4 | On arithmetic designs, best delay better than the default candidates; area at 1.5 `D_ref` no worse than +2 %; boundary area loss recorded |
@@ -66,7 +66,7 @@ Timing in S1 to S4 is placed and routed timing, on sky130, ASAP7 and ASAP5.
 
 ### Determinism and tests
 
-- Arrivals and required times are sums in a fixed order; ties break by area flow, cut rank, cell ID and candidate order.
+- Arrivals and required times in the mapper are integer femtoseconds summed in a fixed order; ties break by area flow, cut rank, cell ID and candidate order.
 - Buffer trees are built per net in parallel and committed in net-ID order; sizing rounds evaluate against the timer state at the start of the round and commit in instance-ID order; new instances and nets are named in commit order.
 - The trial placement is deterministic at any thread count, as global placement is.
 - Every step gives the same result at 1, 8 and 16 threads, run to run and on resume.

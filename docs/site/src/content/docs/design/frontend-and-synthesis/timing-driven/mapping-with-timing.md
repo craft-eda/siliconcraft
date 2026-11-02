@@ -1,66 +1,149 @@
 ---
 title: Mapping with timing
-description: The delay of a match, the delay-ranked cuts and passes, area recovery under required times, scope and splice, K covers per node and the cover objectives.
+description: The delay of a match, the structural load model, the delay-ranked cuts and passes, area recovery under required times, the critical-set selector, scope and splice, shared modules, register builds, K covers per node and the cover objectives.
 ---
 
 Not built yet. This page states the design the code follows. The mapper of today is on [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): priority cuts ranked by area flow, an area-flow pass and two exact-area passes, with the smallest cell of each class.
 
 ## Decision
 
+### Time unit
+
+Every arrival, required time and delay inside the mapper is an `i64` in femtoseconds. Library delays (`f64` picoseconds) are rounded once per table entry and provider times once at the entry, both round-half-even. An infinite required time is `i64::MAX`; additions and subtractions saturate. `arr + d <= req` and `req - d` are then exact, so the incumbent of a node always meets the required time computed from it and no pass makes an output late by rounding.
+
+### Library view
+
+The mapper reads an explicit library view: the set of usable cells, given by the threshold-voltage classes allowed and by `dont_use`. The view is an input of the pin-delay table and of matching, and it is recorded per run in the step record (class list and hash). By default it holds every usable cell of the loaded libraries. Kits with several threshold-voltage flavours of each cell need it so that a run states which flavours it priced and placed (knob `map.library_view`).
+
 ### Delay of a match
 
-For each library cell and input pin the delay of an arc is `d = p + g*h_t`: the logical-effort line of the cell's fitted plane at the reference slew (see [Delay model](/design/library-and-delay/delay-model/)), at a target stage gain `h_t` (`map.gain`, default 4, the fanout-of-4 point [@sutherland99]). Rise and fall: the larger. Per NPN class the mapper uses the smallest usable cell, the one it would place. Inverters of a phase cost their own `d`.
+The trait `MatchDelay` gives the delay of a match per pin and the cost of its fanout, both for a given load:
 
-The model does not depend on load, because loads are unknown while covering. It assumes that buffering and sizing hold each stage near `h_t`; that step is required after delay mapping (see [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/)). The verdict is always the timer on the netlist.
+- `pin_delay(cell, pin, load)`: the delay of the arc from `pin` to the output of `cell`;
+- `fanout_delay(load, cell)`: the delay of the fanout of a candidate whose root cell is `cell`.
 
-**Fanout term.** A node whose structural load `C` (the smallest input capacitance of each fanout, plus `set_load` at outputs) exceeds `h_t` times the driver's input capacitance `C_in` gets the delay of an ideal buffer tree: `ceil(log_h_t(C / C_in))` stages of the reference buffer at gain `h_t` [@sutherland99; @rezvani03]. A select that drives thousands of loads is then not costed as one stage.
+The default implementation is the gain-based line of the cell that the cover places. For each usable cell and input pin, `d = p + g*h_t`: the logical-effort line of the cell's fitted plane at the reference slew (see [Delay model](/design/library-and-delay/delay-model/)), at the target stage gain `h_t` (`map.gain`, default 4, the fanout-of-4 point [@sutherland99]), the larger of rise and fall. It ignores `load` in `pin_delay`. Per NPN class the mapper uses the smallest usable cell of the view, the one it places. A table per module holds `d` per cell and pin, and the NPN wiring of a match gives the pin of each leaf, so arrivals are exact per pin. Inverters of a phase cost their own `d`.
 
-**Arrival of a candidate.** The maximum over its leaves of the leaf arrival plus `d` of that pin, through the NPN wiring, plus the fanout term of the root. Arrivals at cut points come from the [provider](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/).
+The default model assumes that buffering and sizing hold each stage near `h_t`; that step is required after delay mapping (see [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/)). The verdict is always the timer on the netlist.
+
+### Load and fanout term
+
+One structural load model serves every pass and the cut enumeration, so arrivals and required times of all passes agree:
+
+- The load of a node is `C = s * C_ref + C_pts + C_wire`. `s` is the number of logic sinks of the node in the Bit IR. `C_ref` is the reference input capacitance, a parameter of the `MatchDelay` model (default: the smallest input pin capacitance of the smallest usable 2-input AND cell). `C_pts` is the pin capacitance of the node's cut-point sinks (register and latch data pins, instance and cell inputs, `set_load` on ports). `C_wire` is the capacitance that the wire model returns for the net's shape (sink count, pin capacitance and, when known, sink positions). Both phases of a node take the same load.
+- The fanout is costed per candidate: `fanout_delay(C, cell)` takes the candidate's own root cell. In the default model, when `C > h_t * C_in` with `C_in` the largest input pin capacitance of that cell, the root gets the delay of an ideal buffer tree: `n` stages of the reference buffer at `h_t`, `n` the smallest integer with `C_in * h_t^(n+1) >= C` [@sutherland99; @rezvani03]. The count uses repeated multiplication, so it is the same on every platform. One function computes the stage count for the mapper and for the provider's `gain` mode.
+- A wire with resistance adds the lumped delay `R_wire * (C_wire / 2 + C_pts + s * C_ref)`.
+- Cover reference counts are not used for the load. The real loads are the job of buffering and sizing; the term tells the cover what they build.
+
+A select that drives thousands of loads is then not costed as one stage.
+
+### Arrival of a candidate
+
+The maximum over its leaves of the leaf arrival plus `pin_delay` of that pin, through the NPN wiring, plus `fanout_delay` of the root. Arrivals at cut points come from the [provider](/design/frontend-and-synthesis/timing-driven/slack-and-wire-models/).
+
+### Cuts
+
+In delay mode cuts are ranked by arrival, then area flow, leaf count and leaf IDs [@mishchenko07]. Area mode keeps today's ranking.
+
+- The cut arrival uses the cell the cover places, pin-blind: the latest leaf arrival plus the slowest pin of that cell, plus one inverter when the match needs a negated input or output. It is an upper bound of the pin-exact arrival that the cover computes, and it is priced once per truth table.
+- The node arrival during enumeration is the arrival of its best-ranked cut plus the node's fanout and wire term, as in the cover.
+- The best area-flow cut of each node is always kept. Like the fanin cut, it replaces the worst kept cut, so a node keeps at most `priority_cuts` + 1 cuts. With `priority_cuts = 1` the fanin cut wins.
+- The cut arrival is an `i32` in femtoseconds in the padding of the cut record, which keeps its size.
 
 ### Passes
 
-1. **Cuts by arrival.** In delay mode cuts are ranked by arrival, then area flow, then leaf count, then leaf IDs [@mishchenko07]. Area mode keeps today's ranking.
-2. **Pass D, delay-optimal.** Per node and phase, the candidate of least arrival; ties by area flow, then the current order. Pass D alone is the delay-optimal cover under the model [@kukimoto98].
-3. **Required times.** At cut-point outputs, from the provider. An output whose pass-D arrival exceeds its required time is relaxed to that arrival (the best the model can do) and counted in a note per module. Required times propagate backwards over the chosen cover.
-4. **Area recovery under required times.** Today's area-flow pass, then the two exact-area passes, each choosing per node among candidates that meet the node's required time; required times are recomputed after each pass [@mishchenko07b; @chen04; @manohararajah06]. With infinite required times these are today's passes on the delay-ranked cuts.
+1. **Pass D, delay-optimal.** Per node and phase, the candidate of least arrival; ties by area flow, then cut rank, cell ID and candidate order. Pass D alone is the delay-optimal cover under the model [@kukimoto98].
+2. **Required times.** At cut-point outputs, from the provider. An output whose pass-D arrival exceeds its required time is relaxed to that arrival (the best the model can do) and counted in a note per module (`map.relax = per_output`). Required times propagate backwards over the chosen cover in reverse topological order, per phase: `req(leaf) = min over users of (req(user) - d(pin))`.
+3. **Area recovery under required times.** The area-flow pass, then the two exact-area passes, each choosing per node among candidates whose arrival meets the node's required time. The incumbent always qualifies. A node newly used in a pass has an infinite required time until the next backward pass; its users check it on its actual arrival. Arrivals and required times are recomputed after each pass [@mishchenko07b; @chen04; @manohararajah06]. With infinite required times these are today's passes on the delay-ranked cuts.
+4. **Forward check.** After each pass every output meets its required or relaxed time. A miss is an error code, not a fallback.
+
+Ranking compares integers for times and `f64::total_cmp` for area. A cell without a usable line or area is not a candidate, so no NaN reaches a ranking.
 
 ```mermaid
 flowchart TD
-  prov["Provider: arrivals and required times"] --> cuts["Cuts ranked by arrival"]
+  view["Library view: usable cells"] --> md["MatchDelay: pin delay, fanout delay"]
+  prov["Provider: arrivals, required times, slack, WNS"] --> cuts["Cuts ranked by arrival, area slot"]
+  md --> cuts
   cuts --> d["Pass D: least arrival"]
   d --> req["Required times, relax missed outputs"]
   req --> af["Area flow under required times"]
   af --> ex1["Exact area under required times"]
   ex1 --> ex2["Exact area under required times"]
-  ex2 --> splice["Splice into the netlist"]
+  ex2 --> chk["Forward check"]
+  chk --> splice["Splice into the netlist, write the map record"]
 ```
 
 ### Objectives
 
-`map.objective = area | delay | area_delay`. `area` is today's mapper, bit for bit. `delay` runs the passes above. `area_delay` ranks candidates by a weighted sum, `w_a * area_flow / A_ref + w_d * arrival / D_ref` (`map.weights`), next to the lexicographic rankings. Each is a `CoverObjective`: the ranking and acceptance rule of a pass.
+`map.objective = area | delay | area_delay`. `area` is today's mapper, bit for bit. `delay` runs the passes above with lexicographic ranking. Each objective is a `CoverObjective`: the ranking and the acceptance rule of a pass.
 
-### K covers per node
+- `rank(a, b)` compares two candidate views. A view holds the arrival, the node's required time and slack, area flow or exact area, cut rank, cell, input pin capacitance and level; power and wire length are optional fields.
+- `accept(candidate, required)` is the feasibility rule.
+- `area_delay` ranks by `w_a * area / A_norm + w_d * arrival / D_norm` (`map.weights`). `A_norm` and `D_norm` are library constants (area and `d` at `h_t` of the smallest 2-input AND cell), so weights carry across designs. Weights can differ per slack class, the classes given by the critical-set selector; a normalised multi-term form [@kudva02] uses the same view.
+- `map.tie_tolerance` is a tolerance in integer femtoseconds (default 0): two arrivals within it tie and fall to the next key. At 0 the ranking is exact.
 
-Each node and phase keeps up to K non-dominated (arrival, area flow) candidates (`map.covers`, default 1, the current behaviour). The list is truncated by arrival spacing, as the area-delay curves of [@chaudhary95] are. The required-time passes choose among the K. Memory is budgeted for K from the start: about 64 bytes per extra cover per node and phase.
+### Times per module
+
+The command asks the provider serially, before the parallel module tasks, and hands each task a plain `ModuleTimes`: arrival per input literal and required time per output literal in femtoseconds; on every delay run also the WNS and, optionally, the slack per node; optionally the position of each cut point. Tasks never hold the provider and stay pure functions of their inputs.
+
+- **Scenarios.** Per cut point the maximum arrival and the minimum required time over scenarios. With one scenario this is exact; with several it is pessimistic.
+- **Delay mode.** Mapping runs ask the provider in `gain` mode: on a flat design the boundaries are registers and ports, whose times hardly depend on the mode, and on a hierarchical one the `nldm` budgets of an unbuffered first netlist are dominated by fanout slew. The S1 gate sets the default from the correlation.
+- **Missing values.** A missing arrival is 0 and counted in the relax note; an infinite required time is unconstrained.
+- **Positions.** Cut-point positions in `ModuleTimes` and sink positions or a bounding box in the wire model's net shape are empty before placement. A wire-length term of the candidate view reads them when the mapper runs after a trial placement.
+
+### Critical-set selector
+
+One selector picks the critical gates for the scope and for the slack classes of the objective (`map.critical`):
+
+| Mode | Picks |
+|---|---|
+| `slack:<fs>` (default) | Gates whose output slack is below `<fs>`; without a value, below `map.critical_slack` |
+| `wns_range:<r>` | Gates whose slack is within `r` times the WNS |
+| `percent_cells:<p>` | The `p` percent of gates with the worst slack, ties by gate ID |
+
+The slack of a gate is the provider's slack at its cover root.
 
 ### Scope and splice
 
 `map.scope = all | critical | noncritical`.
 
-- `critical` maps only the fan-in cones of endpoints whose provider slack is below `map.critical_slack`.
-- `noncritical` maps the rest for area, under the required times of the critical part.
-- The result is spliced into the netlist. Instances outside the scope keep their IDs, names and positions. The cut points between the scope and the rest are fixed boundaries with times from the provider.
-- With `map.objective = delay` and no endpoint below the threshold, the command changes nothing and says so in a note.
+- **`critical`.** The region is the gates the selector picks plus `map.scope_halo` levels of their fan-in gates (default 1), so the cover can restructure: the epsilon-critical network of [@singh88]. The region is the Bit IR nodes those gates cover. Its leaves are cut points or roots of gates outside it (fixed, arrival from the provider); its roots read from outside are demanded (required time from the provider). The provider gives arrival and required time per literal at its driver pin.
+- **`noncritical`.** The rest, mapped for area under the required times of the critical part. Gates that buffering or sizing touched are excluded: a gate whose master differs from its map record, a gate without a map record, every buffer, and every gate that drives or reads a buffer net. The region's boundary then sits at those gates, so the remap does not undo sizing or buffering. After the splice the provider is refreshed and the worst slack before and after is reported.
+- **Splice.** One transaction: the region's instances are deleted, the new gates and internal nets written by the same writer, boundary nets keep their IDs, new gates continue the module's names, and the literal table is updated. Instances outside the scope keep their IDs, names and positions.
+- **Map record.** The splice records for each instance it creates "placed by map as cell X" in a netlist side table. The noncritical exclusions read it, and candidates can be (class, size) pairs on the same table.
+- **No-op.** With `objective = delay` and an empty critical set the command changes nothing, keeps the database epoch and says so in a note.
 
 The flow maps critical logic for delay, then buffers and sizes, then remaps the non-critical logic for area. Remapping under required times of only the logic that needs it follows [@mishchenko07b].
 
+### Shared modules
+
+The netlist keeps the modules of the Bit IR, and a module instantiated several times stays shared until `design.uniquify` makes one netlist copy per instance before the provider runs. Each Bit IR module gets one cover for all its copies:
+
+- times: the literal table holds a copy list per Bit IR module (the netlist module of each copy and its literal-to-net map), so the provider gives times for every copy; per cut point the maximum arrival and the minimum required time over copies;
+- critical set: the union over copies;
+- splice: the same cover into every copy;
+- self-check: one copy is read back against the Bit IR module, every other copy is compared with that copy by structural identity of the spliced region (same masters and connections in the same order);
+- noncritical exclusions are taken per copy and applied to all.
+
 ### Boundaries
 
-The netlist keeps its modules and the timer reads the hierarchy flat. A port of a non-top module gets the arrival or required time of its pin in the flat view, so module boundaries are fixed budgets. Datapath regions are cut points too (see [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/)).
+The timer reads the hierarchy flat. A port of a non-top module gets the arrival or required time of its pin in the flat view, so module boundaries are fixed budgets. Datapath regions are cut points too (see [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/)).
 
 ### Register builds
 
-Register mapping already chooses a build by area and timing, with "cut depth times one level" as its data-path delay. It uses arrivals from the same model and the required time of the register's data pin from the provider instead.
+Register mapping chooses a build by area and timing. With `objective = delay` or `area_delay` it uses the arrival of each build's data cone from the same model and the provider's required time at the register's data pin (the period minus setup when no entry exists); the rule "smallest area within one level of the fastest" stays, with one level = `D_norm`. With `objective = area` the build choice uses "cut depth times one level", so area mode is unchanged bit for bit.
+
+### K covers per node
+
+Each node and phase keeps up to K non-dominated (arrival, area flow) candidates (`map.covers`, default 1). The list is truncated by arrival spacing, as the area-delay curves of [@chaudhary95] are. A candidate's point for a target arrival takes per leaf the cheapest point that arrives in time. The required-time passes choose among the K. About 64 bytes per extra cover per node and phase.
+
+### Self-check
+
+The read-back runs on every module whose netlist or Bit IR changed since its last passing read-back. A stamp per netlist module (a hash of its instances, masters and connections, and a hash of its Bit IR module) is stored when the read-back passes; a module whose hashes equal the stamp is not checked again. The verdict stays external: the equivalence oracle and OpenSTA.
+
+### Scale
+
+One task per module, results in module order. Pass D, the backward pass and recovery are serial inside a module. Per node the mapper adds about 52 bytes at K = 1: node arrival and load in the cuts (16), arrival and required time per phase in the cover (32), the root `C_in` (4).
 
 ### Knobs
 
@@ -69,23 +152,37 @@ Register mapping already chooses a build by area and timing, with "cut depth tim
 | `map.objective` | `area` until the S1 gate | |
 | `map.gain` | 4 | fanout-of-4 [@sutherland99]; measured |
 | `map.fanout_term` | on | [@sutherland99; @rezvani03] |
+| `map.library_view` | every usable cell | |
 | `map.scope` | `all` | |
+| `map.critical` | `slack` | [@singh88]; measured |
 | `map.critical_slack` | as `logic_opt.critical_slack` | measured |
+| `map.scope_halo` | 1 | [@singh88]; measured |
 | `map.covers` | 1 | [@chaudhary95]; measured |
-| `map.weights` | measured | |
+| `map.weights` | measured | [@kudva02] |
+| `map.tie_tolerance` | 0 fs | |
 | `map.relax` | `per_output` | |
 
 ## Evidence
 
 - The pass order (delay-optimal cover, required times, area recovery under them) is published for cut-based mapping [@mishchenko07; @mishchenko07b; @chen04] and is the structure the mapper already has: one switch of the ranking and a feasibility filter.
 - Delay-optimal covering of a DAG under a load-independent model is optimal under that model [@kukimoto98].
-- Gain-based mapping with discrete cell sizes [@hu03] shows the load-independent model holds when sizing follows.
+- Gain-based mapping with discrete cell sizes [@hu03] shows the load-independent model holds when sizing follows. On sky130 hd (tt corner), at the fanout-of-4 slew and gains 0.5 to 4.25, the median absolute delay error against NLDM is 2.1 ps for the own-cell plane, 7.9 ps for a family line by least squares and 8.7 ps for the family mean (families grouped by function, pins and cell family stem).
+- Integer femtoseconds: `f64` subtraction does not invert addition, so a required time computed from an arrival may reject its own incumbent. 1 fs is far below any library resolution, and `i64` femtoseconds cover 9200 s.
+- One load model: corpus FIFOs have one select driving 260 to 2488 loads, and ibex-small's unbuffered area netlist has slews up to 8.8 ns. A single model keeps "outputs stay met" an invariant instead of a recheck.
+- Area slot: cut enumeration takes 86 % of map CPU on ibex-small (sky130 hd), so a second enumeration per ranking is too costly; with arrival ranking alone the recovery passes at loose constraints have no area-best cut to choose, and the loose-constraint area gate is at risk.
+- Gate-slack selection: an endpoint's fan-in cone takes every side input of its logic, often most of a module; the epsilon network [@singh88] takes only the gates near the worst slack.
+- Read-back: 384 of 442 CPU s of `synth.map` on `snitch_cluster.minimal` (sky130 hd) is the read-back, 300 s of it in one 459 k-node module, and the timing flow maps two or three times.
 - Area-delay curves per node [@chaudhary95] keep choices that a single cover per node loses; K = 1 is the special case.
-- Tests: hand-made circuits where pass D must differ from the area cover (a chain against a balanced tree; a high-fanout node with and without the fanout term), with arrivals computed by hand from the lines; after recovery no node's arrival exceeds its required time except relaxed outputs, and dropping the feasibility filter makes a test fail; at infinite required time the delay-ranked recovery equals the area-ranked recovery where the rankings agree; scope `critical` with nothing below the threshold leaves the netlist unchanged.
+- Tests: hand-made circuits where pass D must differ from the area cover (a chain against a balanced tree; a high-fanout node with and without the fanout term), with arrivals computed by hand from the lines; an independent forward walk over the emitted gates gives the same arrivals in femtoseconds; after recovery no node's arrival exceeds its required time except relaxed outputs, and dropping the feasibility filter makes a test fail; at infinite required time the delay-ranked recovery equals the area-ranked recovery where the rankings agree; scope `critical` with nothing selected leaves the netlist unchanged; copies of a shared module stay structurally identical after a splice.
 
 ## Revisit when
 
-- A load-dependent model (binned loads, logical-effort load distribution) correlates better with slack after sizing.
+- Another `MatchDelay` (the family line, the sizeless gain from the structural load over the family's input capacitance, load bins) correlates better with slack after sizing on every kit.
+- Cover reference counts with a recheck correlate better than the structural load, or the fanout term moves no gate result.
+- Arrival ranking alone meets the loose-constraint area gate: the area slot goes.
+- Per-slack-class weights, a WNS-relative or percent-of-cells selection, level or pin-capacitance terms, or a tie tolerance above 0 win the frontier: they become the defaults.
 - K above 1 does not move the frontier at the named points: K stays 1 and the memory goes.
-- The splice boundaries cost more area than a full remap gains.
+- Endpoint cones or a full remap win the loose-constraint area at equal delay, or the splice boundaries cost more area than a full remap gains.
+- A region-only read-back finds every injected bug that the module read-back finds.
+- A corpus design where mapping each copy for its own times wins delay by more than the area it costs.
 - Structural choices in the mapper land: cut sources change, the passes do not.
