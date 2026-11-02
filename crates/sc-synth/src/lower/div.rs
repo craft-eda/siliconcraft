@@ -13,6 +13,10 @@
 //!   dividend enters, the divisor is subtracted, and the quotient bit is 1 when the difference
 //!   is not negative; then the remainder is the difference or the shifted value. Each step is
 //!   one adder of `width + 2` bits, whose top sum bit is the sign.
+//! - `divu` and `modu` of a dividend whose top bits are constant zeros (a zero extension, as
+//!   `crate::narrow` makes for a guarded dividend) use an array of the low `k` bits only: a
+//!   divisor with a 1 above bit `k - 1` gives the quotient 0 and the remainder `a`, any other
+//!   divisor is divided on its low `k` bits.
 //! - Signed division works on the absolute values: `divs` negates the quotient when the signs
 //!   of the operands differ, `mods` gives the remainder the sign of the dividend. The most
 //!   negative value divided by -1 has the absolute value `2^(w-1)`, which is the most negative
@@ -27,6 +31,7 @@ use sc_bit::{BModuleId, Lit};
 use sc_core::id::DpRegionId;
 use sc_word::{OpId, OpKind};
 
+use super::logic::Gate;
 use super::mul::const_bits;
 use super::{Lowerer, ModState, R};
 
@@ -119,8 +124,7 @@ impl Lowerer<'_> {
             }
         }
         if !signed {
-            let (q, r) = self.restoring(m, &a, &b, !quotient, dp)?;
-            return Ok(if quotient { q } else { r });
+            return self.unsigned(m, &a, &b, quotient, dp);
         }
         let (sa, sb) = (a[w - 1], b[w - 1]);
         let abs_a = self.cond_neg(m, &a, sa, dp)?;
@@ -132,6 +136,43 @@ impl Lowerer<'_> {
         } else {
             self.cond_neg(m, &r, sa, dp)
         }
+    }
+
+    /// `divu` or `modu` of `a` by `b`. When the top bits of `a` are constant zeros, only its
+    /// low `k` bits can be 1: a divisor with a 1 above bit `k - 1` is larger than `a`, so the
+    /// quotient is 0 and the remainder `a`; any other divisor fits in `k` bits, and a `k`-bit
+    /// array gives the quotient and remainder. A divisor of 0 is don't-care either way.
+    fn unsigned(
+        &mut self,
+        m: BModuleId,
+        a: &[Lit],
+        b: &[Lit],
+        quotient: bool,
+        dp: Option<DpRegionId>,
+    ) -> R<Vec<Lit>> {
+        let w = a.len();
+        let k = a
+            .iter()
+            .rposition(|l| *l != Lit::FALSE)
+            .map_or(0, |i| i + 1);
+        if k == w {
+            let (q, r) = self.restoring(m, a, b, !quotient, dp)?;
+            return Ok(if quotient { q } else { r });
+        }
+        let mut out = vec![Lit::FALSE; w];
+        if k == 0 {
+            return Ok(out);
+        }
+        let big = self.tree(Gate::Or, m, &b[k..], dp)?;
+        let (q, r) = self.restoring(m, &a[..k], &b[..k], !quotient, dp)?;
+        for i in 0..k {
+            out[i] = if quotient {
+                self.and(m, q[i], big.not(), dp)?
+            } else {
+                self.mux(m, big, a[i], r[i], dp)?
+            };
+        }
+        Ok(out)
     }
 
     /// `divs` or `mods` of `a` by the positive power of two `2^k`, `k + 1 < width`.

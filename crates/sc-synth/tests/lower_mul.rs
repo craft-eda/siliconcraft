@@ -909,6 +909,38 @@ fn exhaustive_8_bit_division() {
     assert_eq!(compared, 4 * 8 * (65536 - 256));
 }
 
+#[test]
+fn zero_extended_dividend_divides_on_its_own_bits() {
+    // Every dividend of 1 to 7 bits zero-extended to 8 against every 8-bit divisor, so the
+    // divisors above the dividend (quotient 0, remainder the dividend) are all there.
+    for k in 1..8u32 {
+        let (ir, ins, outs) = shaped(8, Pat::Zext(k), Pat::Plain, &ARITH[1..]);
+        let l = lowered(&ir);
+        let what = format!("{k}-bit dividend");
+        let (compared, skipped) = compare(&ir, &l, &ins, &outs, &all_cases(&[k, 8]), &what);
+        assert_eq!(skipped, 4 * 8 * (1 << k), "{what}");
+        assert_eq!(compared, 4 * 8 * ((256 << k) - (1 << k)), "{what}");
+    }
+    // The array has the bits of the dividend: a 32-bit remainder of an 8-bit dividend is about
+    // the size of an 8-bit remainder plus the OR of the 24 top divisor bits and 8 multiplexers.
+    let size = |pa| {
+        let (ir, _, _) = shaped(32, pa, Pat::Plain, &[OpKind::ModU]);
+        gates(&lowered_plain(&ir).bit)
+    };
+    let (narrow, nx) = size(Pat::Zext(8));
+    let (full, fx) = size(Pat::Plain);
+    let (ir, _, _) = shaped(8, Pat::Plain, Pat::Plain, &[OpKind::ModU]);
+    let (eight, ex) = gates(&lowered_plain(&ir).bit);
+    assert!(
+        narrow + nx <= eight + ex + 24 + 3 * 8,
+        "{narrow} + {nx} against {eight} + {ex}"
+    );
+    assert!(
+        10 * (narrow + nx) < full + fx,
+        "{narrow} + {nx} against {full} + {fx}"
+    );
+}
+
 // ---- sizes and depth --------------------------------------------------------------------------
 
 /// The AND and XOR counts and the depth of the product at the given shape.

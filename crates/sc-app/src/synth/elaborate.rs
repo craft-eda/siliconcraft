@@ -11,7 +11,7 @@ use sc_frontend::lower::{LowerOptions, lower_checked};
 use sc_frontend::rtl::{RTL, Rtl};
 use sc_frontend::slang;
 use sc_kernel::Ctx;
-use sc_synth::{TakeControls, WordRefinement, WordSubject, run_pass};
+use sc_synth::{NarrowDivisions, TakeControls, WordRefinement, WordSubject, run_pass};
 use sc_word::{VerifyOptions, WordKnobs, verify};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
@@ -211,6 +211,18 @@ fn finish(
         );
     }
     diags.append(&mut pass.notes);
+    // Divisions whose result only a guard lets through get a dividend of the width the guard
+    // allows, checked by the runner like the controls.
+    let mut narrow = NarrowDivisions::default();
+    if let Err(e) = run_pass(&mut ctx.env, &mut narrow, &mut subject, &WordRefinement) {
+        diags.push(e);
+        return Err(fail(ctx, diags, "narrowing the divisions"));
+    }
+    ctx.env.events.metric(
+        None,
+        "synth.elaborate.narrow.divisions",
+        f64::from(narrow.counts.divisions),
+    );
     let ir = subject.ir;
     let modules = ir.modules();
     let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();

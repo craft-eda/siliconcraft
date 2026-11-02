@@ -1610,10 +1610,9 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Word-level range analysis and width trimming"
 need = "Propagate value ranges to narrow operators and selectors."
 reference = "none"
-status = "planned"
-issues = [246]
-own = true
-note = "Expected impact: medium. Own design."
+status = "in-progress"
+issues = [246, 753]
+note = "Unsigned divide and remainder only: a dividend bounded by the unsigned compares that guard the result (bitwidth analysis at branch conditions) becomes as narrow as its interval, and the lowering divides on those bits"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

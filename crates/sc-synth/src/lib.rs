@@ -24,6 +24,7 @@ pub mod logic_opt;
 pub mod lower;
 pub mod map;
 pub mod matchlib;
+pub mod narrow;
 pub mod runner;
 pub mod sweep;
 pub mod timing;
@@ -51,6 +52,7 @@ pub use matchlib::{
     AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell,
     tie_output, usable,
 };
+pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
 pub use timing::{

@@ -443,6 +443,14 @@ year = 2019
 authors = ["Parhami"]
 title = "Computer Arithmetic: Algorithms and Hardware Designs"
 
+[stephenson-bitwise-2000]
+authors = ["Mark Stephenson", "Jonathan Babb", "Saman Amarasinghe"]
+title = "Bitwidth Analysis with Application to Silicon Compilation"
+venue = "Proceedings of the ACM SIGPLAN 2000 Conference on Programming Language Design and Implementation (PLDI)"
+pages = "108-120"
+year = 2000
+doi = "10.1145/349299.349317"
+
 [brentkung82]
 authors = ["Richard P. Brent", "H. T. Kung"]
 title = "A Regular Layout for Parallel Adders"
