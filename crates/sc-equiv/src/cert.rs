@@ -106,6 +106,7 @@ fn stop_text(why: StopReason, limits: &Limits) -> (String, sc_api::diag::Code) {
 /// - `EQV0015` when the tool was stopped because the run was cancelled.
 /// - `EQV0013` when the log or the temporary directory cannot be written.
 /// - `EQV0008` from the runner when the tool is unavailable.
+/// - `EQV0018` from the runner when the memory limit is unsupported.
 pub fn check(
     runner: &dyn Runner,
     model: &Path,

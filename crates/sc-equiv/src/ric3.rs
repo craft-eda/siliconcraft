@@ -210,6 +210,7 @@ fn stop_text(why: StopReason, limits: &Limits) -> (String, sc_api::diag::Code) {
 /// # Errors
 ///
 /// `EQV0008` from the runner when the tool is unavailable.
+/// `EQV0018` from the runner when the memory limit is unsupported.
 pub fn run(
     runner: &dyn Runner,
     model: &Path,

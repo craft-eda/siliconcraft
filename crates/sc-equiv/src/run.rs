@@ -66,6 +66,7 @@ use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
+    EQV0018,
 };
 use crate::cone;
 use crate::outputs::{Layout, write_file};
@@ -1012,7 +1013,7 @@ fn spend(cx: &Ctx<'_>, st: &mut State, units: u64) -> bool {
 /// tool or a stop.
 fn is_defect(d: &Diagnostic) -> bool {
     let c = d.code();
-    !(*c == EQV0008 || *c == EQV0010 || *c == EQV0015)
+    !(*c == EQV0008 || *c == EQV0010 || *c == EQV0015 || *c == EQV0018)
 }
 
 fn execute(cx: &Ctx<'_>, st: &mut State) {
@@ -2082,6 +2083,15 @@ fn bits(
 #[cfg(test)]
 mod tests {
     use super::{OutputBitRef, cell_inputs_held, owned_together};
+
+    #[test]
+    fn unsupported_memory_limit_is_not_an_internal_defect() {
+        let diagnostic = sc_api::diag::Diagnostic::new(
+            crate::codes::EQV0018,
+            "process tree memory limits require Linux",
+        );
+        assert!(!super::is_defect(&diagnostic));
+    }
 
     fn out(port: &str, bit: &str) -> OutputBitRef {
         OutputBitRef {

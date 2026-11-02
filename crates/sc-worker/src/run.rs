@@ -186,7 +186,12 @@ fn read_tail(path: &Path, n: usize) -> (Vec<u8>, bool) {
 fn scrub(text: &str, scratch: &Path) -> String {
     let mut out = text.to_owned();
     let canon = std::fs::canonicalize(scratch).ok();
-    for root in std::iter::once(scratch.to_path_buf()).chain(canon) {
+    let mut roots = [
+        scratch.to_path_buf(),
+        canon.unwrap_or_else(|| scratch.to_path_buf()),
+    ];
+    roots.sort_by_key(|path| std::cmp::Reverse(path.as_os_str().len()));
+    for root in roots {
         out = out.replace(&format!("{}/", root.display()), "");
     }
     out
@@ -399,6 +404,22 @@ fn run_in<E: Exchange>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn scrub_handles_original_path_longer_than_canonical_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(".", real.join("link")).unwrap();
+        let alias = real.join("link");
+        let text = format!(
+            "{}/one\n{}/two",
+            alias.display(),
+            std::fs::canonicalize(&real).unwrap().display()
+        );
+        assert_eq!(scrub(&text, &alias), "one\ntwo");
+    }
 
     #[test]
     fn scratch_path_at_the_cut_is_scrubbed() {

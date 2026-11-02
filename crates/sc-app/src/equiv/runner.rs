@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sc_api::diag::Diagnostic;
-use sc_equiv::codes::EQV0008;
+use sc_equiv::codes::{EQV0008, EQV0018};
 use sc_equiv::runner::{
     Capture, Invocation, Limits, ProcessResult, Runner, StopReason, Tool, ToolIdentity,
 };
@@ -179,6 +179,15 @@ impl Runner for ProcessRunner {
     )]
     fn run(&self, inv: &Invocation, limits: &Limits) -> Result<ProcessResult, Diagnostic> {
         let id = self.identify(inv.tool)?;
+        if !cfg!(target_os = "linux") {
+            return Err(Diagnostic::new(
+                EQV0018,
+                format!(
+                    "tool {:?} cannot run: process tree memory limits require Linux",
+                    inv.tool
+                ),
+            ));
+        }
         let (out, out_sink) = open_stream(&inv.stdout, &inv.cwd)?;
         let (err, err_sink) = open_stream(&inv.stderr, &inv.cwd)?;
         let start = std::time::Instant::now();
@@ -268,6 +277,22 @@ mod tests {
         Limits { time, memory_bytes }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unsupported_memory_cap_has_its_own_diagnostic() {
+        let d = tempfile::tempdir().unwrap();
+        let r = load(&setup(d.path(), "echo started > started; sleep 60")).unwrap();
+        let e = r
+            .run(&inv(d.path(), &[], 100), &limits(GENEROUS, 1))
+            .unwrap_err();
+        assert_eq!(e.code().as_str(), "EQV0018");
+        assert_eq!(
+            e.message,
+            "tool SlangDriver cannot run: process tree memory limits require Linux"
+        );
+        assert!(!d.path().join("started").exists());
+    }
+
     #[test]
     fn missing_manifest_is_eqv0008() {
         let d = tempfile::tempdir().unwrap();
@@ -336,6 +361,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn exit_code_reported() {
         let d = tempfile::tempdir().unwrap();
         let r = load(&setup(d.path(), "echo \"out $1\"; echo oops >&2; exit 7")).unwrap();
@@ -350,6 +376,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_environment_is_the_given_variables_only() {
         let d = tempfile::tempdir().unwrap();
         let r = load(&setup(d.path(), "echo \"$TMPDIR|$LC_ALL|$HOME\"")).unwrap();
@@ -360,6 +387,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn stdout_cap_truncates() {
         let d = tempfile::tempdir().unwrap();
         let r = load(&setup(d.path(), "echo 0123456789")).unwrap();
@@ -372,6 +400,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn stdout_to_a_file() {
         let d = tempfile::tempdir().unwrap();
         let r = load(&setup(d.path(), "echo hello")).unwrap();
@@ -384,11 +413,13 @@ mod tests {
     }
 
     /// True when a process with this pid exists (a zombie counts as gone).
+    #[cfg(target_os = "linux")]
     fn alive(pid: i32) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
     }
 
     /// Waits for the file to hold a pid.
+    #[cfg(target_os = "linux")]
     fn read_pid(path: &Path) -> i32 {
         for _ in 0..1000 {
             if let Ok(t) = std::fs::read_to_string(path)
@@ -402,6 +433,7 @@ mod tests {
     }
 
     /// The kill has been sent and init reaps the process; allow it a moment.
+    #[cfg(target_os = "linux")]
     fn gone(pid: i32) -> bool {
         for _ in 0..400 {
             if !alive(pid) {
@@ -415,6 +447,7 @@ mod tests {
     /// The body of a tool that starts the shell commands `helper` in a group of its own
     /// (bash with job control gives a background job a group, as a limiter that calls
     /// `setpgrp` does; the real `check` runs its tools this way) and records its pid.
+    #[cfg(target_os = "linux")]
     fn escaping(dir: &Path, helper: &str) -> String {
         let path = std::env::var("PATH").unwrap_or_default();
         let script = dir.join("helper.sh");
@@ -432,6 +465,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn time_limit_kills_the_group() {
         let d = tempfile::tempdir().unwrap();
         let pidfile = d.path().join("child.pid");
@@ -456,6 +490,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn time_limit_kills_a_helper_in_another_group() {
         let d = tempfile::tempdir().unwrap();
         let r = load(&setup(d.path(), &escaping(d.path(), "sleep 120"))).unwrap();
@@ -470,6 +505,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn memory_cap_stops_the_tool_and_its_children() {
         let d = tempfile::tempdir().unwrap();
         let pidfile = d.path().join("child.pid");
@@ -495,6 +531,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn memory_cap_counts_a_helper_in_another_group() {
         let d = tempfile::tempdir().unwrap();
         // The tool itself holds little; its helper, in a group of its own, holds 80 MB.
@@ -508,6 +545,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn cancel_stops_the_tool() {
         let d = tempfile::tempdir().unwrap();
         let job = Job::default();
@@ -524,6 +562,7 @@ mod tests {
         clippy::disallowed_methods,
         reason = "a test thread that cancels the job once the helper has started"
     )]
+    #[cfg(target_os = "linux")]
     fn cancel_kills_a_helper_in_another_group() {
         let d = tempfile::tempdir().unwrap();
         let job = Job::default();
@@ -549,6 +588,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_tool_that_never_stops_printing_keeps_the_cap() {
         let d = tempfile::tempdir().unwrap();
         let r = load(&setup(d.path(), "yes")).unwrap();
@@ -564,6 +604,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_tool_that_cannot_start_is_eqv0008() {
         let d = tempfile::tempdir().unwrap();
         let r = load(&setup(d.path(), "exit 0")).unwrap();

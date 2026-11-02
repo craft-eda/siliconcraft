@@ -121,7 +121,7 @@ params = { top = "sel_reg", out_dir = "out/help/equiv" }
             "APP1001", "APP1002", "APP1003", "APP1004", "APP1005", "APP1006", "RTL0008",
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
-            "EQV0014", "EQV0015", "EQV0017",
+            "EQV0014", "EQV0015", "EQV0017", "EQV0018",
         ])
         .with_outputs(&["out_dir"])
         .with_plain_strings(&["top"])

@@ -5,7 +5,7 @@
 //! use it for their own pinned binaries. The wall-clock limit and the memory cap stop a
 //! process and never reach a result; the caller decides what a stop means.
 //!
-//! A tool may start helpers that leave its process group (a limiter that calls `setpgrp`
+//! On Linux, a tool may start helpers that leave its process group (a limiter that calls `setpgrp`
 //! before it runs the real tool). The tree of a process is therefore found through the
 //! parent links, not through the group: the children of a process are read from
 //! `/proc/<pid>/task/<tid>/children`, and from a scan of `/proc` where the kernel does not
@@ -18,6 +18,8 @@
 //! forbids `unsafe`, so the child cannot be put in a session of its own (that needs a call
 //! between `fork` and `exec`), and a subreaper would take the statuses of other children
 //! of the program.
+//! On other platforms only the process group is killed; helpers that leave it can survive.
+//! Tree memory limits are unsupported there and produce an error.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -43,17 +45,19 @@ const POLL: Duration = Duration::from_millis(10);
 /// it allocates in this time (plus the time of the scan) before the cap stops it.
 pub const MEMORY_POLL: Duration = Duration::from_millis(150);
 
+#[cfg(target_os = "linux")]
 /// How many rounds of freezing [`Process::kill`] makes to find the processes that were
 /// started while it froze the others.
 const FREEZE_ROUNDS: usize = 8;
 
-/// Owns a child process. Dropping it kills the child's whole tree and process group and reaps
-/// the child, unless it already ended. This covers early returns and panics.
+/// Owns a child process. Dropping it kills its process group and reaps the child, unless it
+/// already ended. On Linux it also kills the sampled tree. This covers early returns and panics.
 #[derive(Debug)]
 pub struct Process {
     child: Child,
     ended: bool,
     /// The processes of the tree seen so far, by pid and pidfd.
+    #[cfg(target_os = "linux")]
     held: Vec<(i32, OwnedFd)>,
 }
 
@@ -111,11 +115,12 @@ impl Process {
         Ok(Process {
             child,
             ended: false,
+            #[cfg(target_os = "linux")]
             held: Vec::new(),
         })
     }
 
-    /// Kills the tree below the child and the child's process group, and reaps the child.
+    /// Kills the child's process group and, on Linux, its sampled tree, and reaps the child.
     /// Does nothing once the child has been reaped.
     pub fn kill(&mut self) {
         if self.ended {
@@ -129,6 +134,7 @@ impl Process {
 
     /// Reads the tree of the child and holds a pidfd for each process not held yet. Returns
     /// the pids of the tree as read now.
+    #[cfg(target_os = "linux")]
     fn track(&mut self) -> Vec<i32> {
         let Some(pid) = self.pid() else {
             return Vec::new();
@@ -149,6 +155,7 @@ impl Process {
     }
 
     /// Sends `sig` through the pidfd of every held process and forgets those that are gone.
+    #[cfg(target_os = "linux")]
     fn signal_held(&mut self, sig: Signal) {
         self.held.retain(|(_, fd)| {
             !matches!(
@@ -160,6 +167,7 @@ impl Process {
 
     /// Freezes the held processes until no new one shows up, then kills them and the group.
     /// The child must not be reaped yet, so the group id cannot belong to anyone else.
+    #[cfg(target_os = "linux")]
     fn kill_tree(&mut self) {
         let Some(pid) = self.pid() else { return };
         let mut frozen: Vec<i32> = Vec::new();
@@ -179,6 +187,14 @@ impl Process {
         }
         self.signal_held(Signal::KILL);
         let _ = rustix::process::kill_process_group(pid, Signal::KILL);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn kill_tree(&mut self) {
+        // The child has not been reaped, so its process group ID cannot be reused.
+        if let Some(pid) = self.pid() {
+            let _ = rustix::process::kill_process_group(pid, Signal::KILL);
+        }
     }
 
     fn pid(&self) -> Option<Pid> {
@@ -211,10 +227,12 @@ pub struct Watch<'a> {
     /// The longest the process may run (wall-clock time).
     pub wall: Duration,
     /// The cap on the sum of the resident sets of the process tree, in bytes, or `None`.
+    /// A cap is supported only on Linux.
     pub memory_bytes: Option<u64>,
     /// Kill what the child left behind when it exits by itself: the processes of its tree
     /// that were seen at a sample (the tree is read every [`MEMORY_POLL`], with or without a
-    /// memory cap, while this is set), and its group. A helper that was born and lost its
+    /// memory cap, while this is set), and its group on Linux. Elsewhere only the group is
+    /// killed. A helper that was born and lost its
     /// parent between two samples is reached only through the group. The kill comes before
     /// the child is reaped, so the group id cannot have been reused.
     pub kill_leftovers: bool,
@@ -252,15 +270,28 @@ pub struct Watching {
 ///
 /// # Errors
 ///
-/// The error of the operating system when waiting fails.
+/// The error of the operating system when waiting fails, or `Unsupported` if a tree memory
+/// cap is requested outside Linux. The process is killed before returning the latter error.
 #[allow(
     clippy::disallowed_methods,
     reason = "wall-clock limit: it stops a process and never reaches results"
 )]
 pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
+    #[cfg(not(target_os = "linux"))]
+    if w.memory_bytes.is_some() {
+        p.kill();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "process tree memory limits require Linux",
+        ));
+    }
     let start = std::time::Instant::now();
+    #[cfg(target_os = "linux")]
     let mut last_sample: Option<std::time::Instant> = None;
+    #[cfg(target_os = "linux")]
     let mut peak = None::<u64>;
+    #[cfg(not(target_os = "linux"))]
+    let peak = None;
     let ended = loop {
         if p.exited() {
             if w.kill_leftovers {
@@ -278,6 +309,7 @@ pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
             p.kill();
             break Watched::TimedOut;
         }
+        #[cfg(target_os = "linux")]
         if (w.memory_bytes.is_some() || w.kill_leftovers)
             && last_sample.is_none_or(|t| t.elapsed() >= MEMORY_POLL)
         {
@@ -301,6 +333,7 @@ pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
 }
 
 /// The sum of the resident sets, in bytes, of the processes `pids`.
+#[cfg(target_os = "linux")]
 fn rss_of(pids: &[i32]) -> u64 {
     let page = rustix::param::page_size() as u64;
     pids.iter()
@@ -312,6 +345,7 @@ fn rss_of(pids: &[i32]) -> u64 {
 }
 
 /// `root` (while it exists) and every process below it, found through the parent links.
+#[cfg(target_os = "linux")]
 fn process_tree(root: i32) -> Vec<i32> {
     if children_file_exists() {
         let mut out = Vec::new();
@@ -333,6 +367,7 @@ fn process_tree(root: i32) -> Vec<i32> {
 }
 
 /// True when the kernel offers `/proc/<pid>/task/<tid>/children`.
+#[cfg(target_os = "linux")]
 fn children_file_exists() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SUPPORTED.get_or_init(|| {
@@ -342,6 +377,7 @@ fn children_file_exists() -> bool {
 }
 
 /// The children of `pid`, or `None` when it does not exist (any more).
+#[cfg(target_os = "linux")]
 fn children_of(pid: i32) -> Option<Vec<i32>> {
     let mut kids = Vec::new();
     for task in std::fs::read_dir(format!("/proc/{pid}/task"))
@@ -360,6 +396,7 @@ fn children_of(pid: i32) -> Option<Vec<i32>> {
 }
 
 /// The tree of `root` from a scan of every process, for kernels without the children file.
+#[cfg(target_os = "linux")]
 fn tree_by_scan(root: i32) -> Vec<i32> {
     let mut parent_of = Vec::new();
     if let Ok(dir) = std::fs::read_dir("/proc") {
@@ -395,6 +432,7 @@ fn tree_by_scan(root: i32) -> Vec<i32> {
 
 /// The fields of a `/proc/<pid>/stat` line that this module reads.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
 struct Stat {
     ppid: i32,
     pgrp: i32,
@@ -403,6 +441,7 @@ struct Stat {
 
 /// Parses a `/proc/<pid>/stat` line. The command name (field 2) may hold spaces and
 /// parentheses, so the fields are counted after its last `)`.
+#[cfg(target_os = "linux")]
 fn parse_stat(stat: &str) -> Option<Stat> {
     let rest = &stat[stat.rfind(')')? + 1..];
     let f: Vec<&str> = rest.split_whitespace().collect();
@@ -497,11 +536,76 @@ impl Drop for Collector {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn memory_cap_is_rejected_and_child_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = File::create(dir.path().join("out")).unwrap();
+        let err = File::create(dir.path().join("err")).unwrap();
+        let mut process =
+            Process::spawn(Path::new("/bin/sleep"), ["60"], dir.path(), None, out, err).unwrap();
+        let job = Job::default();
+        let error = watch(
+            &mut process,
+            &Watch {
+                job: &job,
+                wall: Duration::from_secs(60),
+                memory_bytes: Some(1),
+                kill_leftovers: false,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(
+            error.to_string(),
+            "process tree memory limits require Linux"
+        );
+        assert!(process.child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn kill_stops_the_owned_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = File::create(dir.path().join("out")).unwrap();
+        let err = File::create(dir.path().join("err")).unwrap();
+        let mut process = Process::spawn(
+            Path::new("/bin/sh"),
+            ["-c", "sleep 60 & echo ready > ready; wait"],
+            dir.path(),
+            None,
+            out,
+            err,
+        )
+        .unwrap();
+        let group = process.pid().unwrap();
+        for _ in 0..400 {
+            if dir.path().join("ready").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(dir.path().join("ready").exists());
+        assert!(rustix::process::test_kill_process_group(group).is_ok());
+        process.kill();
+        for _ in 0..400 {
+            if rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the owned process group survived the kill");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn stat_with_awkward_name() {
         // Field 2 is `a) S 1 (b`; ppid 41 is field 4; pgrp 77 is field 5; rss 1234 is field 24.
         let line = "42 (a) S 1 (b) S 41 77 77 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 100 1234 0";
@@ -516,11 +620,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn short_stat_is_none() {
         assert_eq!(parse_stat("42 (a) S 1"), None);
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn own_tree_has_resident_memory() {
         let me = rustix::process::getpid().as_raw_nonzero().get();
         assert!(rss_of(&process_tree(me)) > 0);
@@ -529,6 +635,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn tree_by_scan_and_by_children_agree_on_a_child() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = start(dir.path(), "sleep 60 & sleep 60");
@@ -571,6 +678,7 @@ mod tests {
         )
         .unwrap();
         assert!(p.child.wait().unwrap().success());
+        p.ended = true;
         assert_eq!(
             std::fs::read_to_string(dir.path().join("o")).unwrap(),
             "UTC C 1\n"
@@ -605,11 +713,13 @@ mod tests {
     }
 
     /// True when the process exists and is not a zombie.
+    #[cfg(target_os = "linux")]
     fn alive(pid: i32) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
     }
 
     /// Waits for the file to hold a pid.
+    #[cfg(target_os = "linux")]
     fn read_pid(path: &Path) -> i32 {
         for _ in 0..1000 {
             if let Ok(t) = std::fs::read_to_string(path)
@@ -622,6 +732,7 @@ mod tests {
         panic!("no pid in {}", path.display());
     }
 
+    #[cfg(target_os = "linux")]
     fn gone(pid: i32) -> bool {
         for _ in 0..400 {
             if !alive(pid) {
@@ -635,6 +746,7 @@ mod tests {
     /// The body of a tool that starts the shell commands `helper` in a group of its own
     /// (bash with job control gives a background job a group, as a limiter that calls
     /// `setpgrp` does; the real `check` runs its tools this way) and records its pid.
+    #[cfg(target_os = "linux")]
     fn escaping(dir: &Path, helper: &str) -> String {
         let path = std::env::var("PATH").unwrap_or_default();
         let script = dir.join("helper.sh");
@@ -651,12 +763,14 @@ mod tests {
         )
     }
 
+    #[cfg(target_os = "linux")]
     fn pgrp_of(pid: i32) -> i32 {
         let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
         parse_stat(&s).unwrap().pgrp
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn memory_cap_counts_a_helper_in_another_group_and_kills_it() {
         let dir = tempfile::tempdir().unwrap();
         let job = Job::default();
@@ -674,6 +788,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn helper_is_in_another_group() {
         let dir = tempfile::tempdir().unwrap();
         let script = escaping(dir.path(), "sleep 120");
@@ -693,6 +808,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn wall_limit_kills_a_helper_in_another_group() {
         let dir = tempfile::tempdir().unwrap();
         let job = Job::default();
@@ -708,6 +824,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn cancel_kills_a_helper_in_another_group() {
         let dir = tempfile::tempdir().unwrap();
         let job = Job::default();
@@ -725,6 +842,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn under_the_cap_the_exit_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let job = Job::default();
@@ -737,6 +855,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn leftovers_are_killed_only_when_asked() {
         for kill_leftovers in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -819,6 +938,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_helper_in_another_group_dies_when_the_leader_has_exited() {
         let dir = tempfile::tempdir().unwrap();
         let job = Job::default();

@@ -109,6 +109,7 @@ pub trait Runner: Sync {
     ///
     /// # Errors
     ///
-    /// `EQV0008` when the tool cannot be started.
+    /// `EQV0008` when the tool cannot be started, or `EQV0018` when the requested tree
+    /// memory limit is unsupported on the platform.
     fn run(&self, inv: &Invocation, limits: &Limits) -> Result<ProcessResult, Diagnostic>;
 }
