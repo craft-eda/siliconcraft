@@ -43,10 +43,10 @@ use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
 use super::cuts::{Cut, Cuts};
-use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, fs_of_ps, sub};
+use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sub};
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::matchlib::{Excluded, Match, MatchLib, Reason};
-use crate::timing::{NetShape, WireModel};
+use crate::timing::WireModel;
 
 /// One cell of the cover.
 #[derive(Clone, Debug, PartialEq)]
@@ -1001,25 +1001,9 @@ impl<'a> Clock<'a> {
         let mut load = Vec::with_capacity(n);
         let mut wire_d = Vec::with_capacity(n);
         for &uses in est {
-            let pin_cap = uses * c_ref;
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "a use count is a small positive whole number"
-            )]
-            let shape = NetShape {
-                sinks: uses as u32,
-                pin_cap_ff: pin_cap,
-            };
-            if let Some(w) = timed.wire.net(&shape) {
-                load.push(pin_cap + w.cap_ff);
-                // kOhm times fF is ps.
-                let d = w.res_kohm * (w.cap_ff / 2.0 + pin_cap);
-                wire_d.push(fs_of_ps(d).unwrap_or(0).max(0));
-            } else {
-                load.push(pin_cap);
-                wire_d.push(0);
-            }
+            let (l, d) = node_load(uses, c_ref, timed.wire);
+            load.push(l);
+            wire_d.push(d);
         }
         let src = (0..n)
             .map(|x| {

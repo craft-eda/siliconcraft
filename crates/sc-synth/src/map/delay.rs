@@ -24,6 +24,7 @@ use sc_db::LibSet;
 use sc_db::library::{PinDirection, PinUse, ideal_tree_stages};
 
 use crate::matchlib::{MatchLib, delay::pin_delays_ps};
+use crate::timing::{NetShape, WireModel};
 
 /// A time or delay in femtoseconds.
 pub type Fs = i64;
@@ -194,6 +195,32 @@ impl MatchDelay for CellLine {
 
     fn c_ref_ff(&self) -> f64 {
         self.c_ref
+    }
+}
+
+/// The structural load of a node with `uses` sinks in fF and the delay its wire adds: `uses`
+/// times `c_ref`, plus the capacitance of the wire model for that shape; the wire adds the
+/// lumped delay `R * (C_wire / 2 + C_pins)`, rounded to fs. One function for the cut ranking
+/// and the cover, so their arrivals agree.
+#[must_use]
+pub(crate) fn node_load(uses: f64, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs) {
+    let pin_cap = uses * c_ref;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a use count is a small positive whole number"
+    )]
+    let shape = NetShape {
+        sinks: uses as u32,
+        pin_cap_ff: pin_cap,
+    };
+    match wire.net(&shape) {
+        Some(w) => {
+            // kOhm times fF is ps.
+            let d = w.res_kohm * (w.cap_ff / 2.0 + pin_cap);
+            (pin_cap + w.cap_ff, fs_of_ps(d).unwrap_or(0).max(0))
+        }
+        None => (pin_cap, 0),
     }
 }
 

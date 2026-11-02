@@ -22,8 +22,8 @@ use sc_db::{LibSet, LoadedLib};
 use sc_synth::codes::{SYN0411, SYN0413};
 use sc_synth::timing::NoWire;
 use sc_synth::{
-    CellLine, Cover, DontUse, FS_INF, Fs, MatchDelay, MatchLib, ModuleTimes, Timed, cover,
-    cover_timed, enumerate_priced,
+    CellLine, Cover, CutRank, CutTimes, DontUse, FS_INF, Fs, MatchDelay, MatchLib, ModuleTimes,
+    Timed, cover, cover_timed, enumerate_priced, enumerate_timed,
 };
 
 // ---- a library of cells with lines ------------------------------------------------------------
@@ -556,4 +556,240 @@ fn random_two_phase(seed: u64, gates: usize) -> (BitIr, BModuleId) {
         }
     }
     (ir, m)
+}
+
+// ---- cuts ranked by arrival -------------------------------------------------------------------
+
+/// The cuts of `m` (keep `keep`) ranked as `rank` says, for the demands of `comb_cut`.
+fn timed_cuts(ir: &BitIr, m: BModuleId, libs: &LibSet, keep: u16, rank: CutRank) -> sc_synth::Cuts {
+    let lib = MatchLib::new(libs, &DontUse::none()).unwrap();
+    let model = CellLine::new(libs, &lib, 4.0, true);
+    let demands: Vec<Lit> = sc_check::comb_cut(ir, m)
+        .outputs
+        .iter()
+        .map(|o| o.1)
+        .collect();
+    let none = ModuleTimes::default();
+    let t = CutTimes {
+        model: &model,
+        wire: &NoWire,
+        times: &none,
+        demands: &demands,
+        rank,
+    };
+    enumerate_timed(ir, m, &ir.nodes_of(m), 6, keep, &lib, &t)
+}
+
+/// [`timed`] on the given cuts.
+fn timed_on(
+    ir: &BitIr,
+    m: BModuleId,
+    libs: &LibSet,
+    cuts: &sc_synth::Cuts,
+    times: &ModuleTimes,
+) -> Cover {
+    let lib = MatchLib::new(libs, &DontUse::none()).unwrap();
+    let model = CellLine::new(libs, &lib, 4.0, true);
+    let demands: Vec<Lit> = sc_check::comb_cut(ir, m)
+        .outputs
+        .iter()
+        .map(|o| o.1)
+        .collect();
+    let t = Timed {
+        model: &model,
+        wire: &NoWire,
+        times,
+    };
+    cover_timed(ir, m, cuts, &lib, 2, &demands, &t).unwrap()
+}
+
+const AND3: u64 = 0x80;
+const SLOT: CutRank = CutRank::Arrival { area_slot: true };
+
+#[test]
+fn ranking_by_arrival_keeps_the_fast_cut_that_ranking_by_area_drops() {
+    // The chain `o = ((a & b) & c) & d`, two cuts kept per node. AND2 30 ps (area 2), AND3
+    // 50 ps (2.5), AND4 40 ps (6). `abc`: {a, b, c} by AND3 at 50 ps, area flow 2.5. `o`:
+    // {abc, d} at 50 + 30 = 80 ps and {ab, c, d} at 30 + 50 = 80 ps, both of area flow 4.5;
+    // {a, b, c, d} at 40 ps, area flow 6. By area the AND4 is the third cut and dropped: pass
+    // D reaches 80 ps. By arrival it is first: 40 ps.
+    let libs = libset(vec![
+        comb("INV", 1.0, 1, INV, 0.0, &[(5.0, 5.0)]),
+        comb("BUF", 1.0, 1, BUF, 0.0, &[(5.0, 5.0)]),
+        comb("AND2", 2.0, 2, AND2, 0.0, &[(10.0, 5.0); 2]),
+        comb("AND3", 2.5, 3, AND3, 0.0, &[(10.0, 10.0); 3]),
+        comb("AND4", 6.0, 4, AND4, 0.0, &[(8.0, 8.0); 4]),
+    ]);
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let i = [0, 1, 2, 3].map(|k| ir.add_input(m, "i", k).unwrap());
+    let ab = ir.and(m, i[0], i[1], None).unwrap();
+    let abc = ir.and(m, ab, i[2], None).unwrap();
+    let o = ir.and(m, abc, i[3], None).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let free = ModuleTimes::default();
+
+    let area = enumerate_priced(&ir, m, 6, 2, &lib);
+    let run = timed_on(&ir, m, &libs, &area, &free);
+    assert_eq!(run.timing.as_ref().unwrap().worst[0], ps(80));
+
+    let ids = |ls: &[Lit]| ls.iter().map(|l| l.node().raw()).collect::<Vec<u32>>();
+    for rank in [SLOT, CutRank::Arrival { area_slot: false }] {
+        let cuts = timed_cuts(&ir, m, &libs, 2, rank);
+        let kept: Vec<(Vec<u32>, Fs)> = cuts
+            .mappable(o.node())
+            .iter()
+            .map(|c| (c.leaves().iter().map(|l| l.raw()).collect(), c.arrival()))
+            .collect();
+        assert_eq!(
+            kept,
+            [(ids(&i), ps(40)), (ids(&[i[3], abc]), ps(80))],
+            "{rank:?}"
+        );
+        assert_eq!(cuts.mappable(abc.node())[0].arrival(), ps(50));
+        let run = timed_on(&ir, m, &libs, &cuts, &free);
+        assert_eq!(run.timing.as_ref().unwrap().worst[0], ps(40), "{rank:?}");
+    }
+}
+
+#[test]
+fn the_area_slot_keeps_the_area_cover_that_ranking_by_arrival_drops() {
+    // `o = (a & b) & (c & d)`, two cuts kept per node. AND2 30 ps (area 2), AND3 35 ps (2.5),
+    // AND4 90 ps (3). By arrival `o` ranks {ab, cd} (60 ps) and {a, b, cd} (65 ps) before the
+    // AND4 (90 ps): without the slot the unconstrained recovery ends at AND3 + AND2 (4.5); with
+    // the slot the AND4 takes the place of the second cut and the recovery gives the area
+    // cover.
+    let libs = libset(vec![
+        comb("INV", 1.0, 1, INV, 0.0, &[(5.0, 5.0)]),
+        comb("BUF", 1.0, 1, BUF, 0.0, &[(5.0, 5.0)]),
+        comb("AND2", 2.0, 2, AND2, 0.0, &[(10.0, 5.0); 2]),
+        comb("AND3", 2.5, 3, AND3, 0.0, &[(15.0, 5.0); 3]),
+        comb("AND4", 3.0, 4, AND4, 0.0, &[(10.0, 20.0); 4]),
+    ]);
+    let (ir, m, i, o) = and4_tree();
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let free = ModuleTimes::default();
+    let area = cover(&ir, m, &enumerate_priced(&ir, m, 6, 2, &lib), &lib).unwrap();
+    assert_eq!(names(&libs, &area), ["AND4"]);
+
+    let only = timed_cuts(&ir, m, &libs, 2, CutRank::Arrival { area_slot: false });
+    let arr: Vec<Fs> = only
+        .mappable(o.node())
+        .iter()
+        .map(sc_synth::Cut::arrival)
+        .collect();
+    assert_eq!(arr, [ps(60), ps(65)]);
+    assert_eq!(
+        only.mappable(o.node())[1].leaves()[..2],
+        [i[0].node(), i[1].node()]
+    );
+    let run = timed_on(&ir, m, &libs, &only, &free);
+    assert_eq!(names(&libs, &run), ["AND2", "AND3"]);
+    assert_eq!(run.area, 4.5);
+
+    let slot = timed_cuts(&ir, m, &libs, 2, SLOT);
+    let arr: Vec<Fs> = slot
+        .mappable(o.node())
+        .iter()
+        .map(sc_synth::Cut::arrival)
+        .collect();
+    assert_eq!(arr, [ps(60), ps(90)]);
+    // The area flow of a node is the least of its kept cuts, not that of the first.
+    assert_eq!(slot.flow(o.node()), 3.0);
+    assert_eq!(only.flow(o.node()), 4.5);
+    let run = timed_on(&ir, m, &libs, &slot, &free);
+    assert_eq!(run.gates, area.gates);
+    assert_eq!(run.timing.as_ref().unwrap().worst[0], ps(60));
+    // One cut kept: the cut of the fanins wins over the area slot.
+    let one = timed_cuts(&ir, m, &libs, 1, SLOT);
+    assert_eq!(one.mappable(o.node()).len(), 1);
+    assert_eq!(one.mappable(o.node())[0].arrival(), ps(60));
+}
+
+#[test]
+fn a_cut_whose_cell_needs_an_inverter_arrives_one_inverter_later() {
+    // No AND2: `a & b` is NAND2 (30 ps) and the inverter (25 ps). Sources at 7 ps and 100 ps:
+    // the cut arrives at 100 + 30 + 25 ps.
+    let libs = libset(vec![
+        comb("INV", 1.0, 1, INV, 0.0, &[(5.0, 5.0)]),
+        comb("NAND2", 2.0, 2, 0b0111, 0.0, &[(10.0, 5.0); 2]),
+    ]);
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, x).unwrap();
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let model = CellLine::new(&libs, &lib, 4.0, true);
+    let times = ModuleTimes {
+        inputs: vec![(a, ps(7)), (b, ps(100))],
+        outputs: Vec::new(),
+        missing: 0,
+    };
+    let t = CutTimes {
+        model: &model,
+        wire: &NoWire,
+        times: &times,
+        demands: &[x],
+        rank: SLOT,
+    };
+    let cuts = enumerate_timed(&ir, m, &ir.nodes_of(m), 6, 8, &lib, &t);
+    assert_eq!(cuts.mappable(x.node())[0].arrival(), ps(155));
+}
+
+#[test]
+fn ranking_by_arrival_always_keeps_the_cut_of_the_fanins() {
+    let libs = mixed_lib();
+    for seed in 0..40u64 {
+        let (ir, m) = random_two_phase(seed, 30);
+        for keep in [1u16, 2, 3] {
+            for rank in [SLOT, CutRank::Arrival { area_slot: false }] {
+                let cuts = timed_cuts(&ir, m, &libs, keep, rank);
+                for n in cuts.nodes() {
+                    let kept = cuts.mappable(n);
+                    if kept.is_empty() {
+                        continue;
+                    }
+                    assert!(kept.len() <= usize::from(keep));
+                    let fanins: Vec<_> = ir.fanins(n).iter().map(|f| f.node()).collect();
+                    assert!(
+                        kept.iter()
+                            .any(|c| c.leaves().iter().all(|l| fanins.contains(l))),
+                        "seed {seed}, keep {keep}, {rank:?}, node {}",
+                        n.raw()
+                    );
+                }
+                // The cover finds an implementation of every demand on them.
+                let _ = timed_on(&ir, m, &libs, &cuts, &ModuleTimes::default());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_leaf_arrival_in_the_ranking_includes_its_buffer_tree() {
+    // As in `a_high_fanout_node_pays_for_its_buffer_tree`: `x = a & b` has 20 outputs and
+    // `y = x & c` reads it, 21 sinks of 1 fF on an AND2 of 1 fF, two stages of the 25 ps
+    // buffer. The cut {c, x} of `y` arrives at 30 + 2 * 25 + 30 ps.
+    let libs = lib_and4(1.0);
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    for k in 0..20 {
+        ir.add_output(m, "o", k, x).unwrap();
+    }
+    let y = ir.and(m, x, c, None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let cuts = timed_cuts(&ir, m, &libs, 8, SLOT);
+    let fanin = cuts
+        .mappable(y.node())
+        .iter()
+        .find(|k| k.leaves() == [c.node(), x.node()])
+        .unwrap();
+    assert_eq!(fanin.arrival(), ps(110));
 }

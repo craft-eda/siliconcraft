@@ -1376,3 +1376,60 @@ fn the_cuts_of_a_module_are_sized_by_the_module() {
     assert_eq!(cuts.of(acc.node()), &[]);
     assert_eq!(cuts.fanout(acc.node()), 1);
 }
+
+/// The delay map (cuts ranked by arrival with and without the area slot, `cover_timed`) gives
+/// the same Verilog, statistics, notes and times in pools of 1, 8 and 16 threads.
+#[test]
+fn delay_map_is_deterministic() {
+    use sc_synth::timing::NoWire;
+    use sc_synth::{CellLine, CutRank, DelayRun, ModuleTimes, map_design_timed};
+    let model = CellLine::new(libs(), match_lib(), 4.0, true);
+    for ir in [design(), two_ports_one_flop(), vector_instance_design()] {
+        // Every module: inputs at 0 and outputs unconstrained.
+        let times: Vec<(BModuleId, ModuleTimes)> = ir
+            .modules()
+            .into_iter()
+            .map(|m| (m, ModuleTimes::default()))
+            .collect();
+        for rank in [
+            CutRank::Arrival { area_slot: true },
+            CutRank::Arrival { area_slot: false },
+        ] {
+            let run = || {
+                let mut db = new_db();
+                let mut t = db.begin();
+                let delay = DelayRun {
+                    model: &model,
+                    wire: &NoWire,
+                    times: &times,
+                    rank,
+                };
+                let out = map_design_timed(
+                    &ir,
+                    match_lib(),
+                    libs(),
+                    &MapOpts::default(),
+                    &mut t,
+                    Some(&delay),
+                    &|_, _| {},
+                )
+                .unwrap();
+                let _ = t.commit("map");
+                (
+                    verilog_of(&db.snapshot().design),
+                    out.stats.clone(),
+                    out.notes
+                        .iter()
+                        .map(|n| n.message.clone())
+                        .collect::<Vec<_>>(),
+                    format!("{:?}", out.timing),
+                )
+            };
+            let first = sc_kernel::determinism_check(run);
+            for threads in [1, 8, 16] {
+                let again = sc_kernel::pool(threads).unwrap().install(run);
+                assert_eq!(again, first, "{threads} threads, {rank:?}");
+            }
+        }
+    }
+}

@@ -20,8 +20,8 @@ use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0005, SYN0412, SYN0506, SYN0507};
 use sc_synth::timing::wire_model;
 use sc_synth::{
-    CellLine, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts, MatchLib,
-    ModuleTimes, ProviderKnobs, StoredLitNets, SynthKnobs, TimingProvider, WireModel,
+    CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts,
+    MatchLib, ModuleTimes, ProviderKnobs, StoredLitNets, SynthKnobs, TimingProvider, WireModel,
     check_netlist_with, map_design_timed,
 };
 use sc_timing::{TimingKnobs, WireKnobs};
@@ -319,6 +319,7 @@ command = "synth.map"
             model: &i.model,
             wire: &*i.wire,
             times: &i.times,
+            rank: CutRank::Arrival { area_slot: true },
         });
         let mut t = ctx.db.begin();
         if run.is_some()

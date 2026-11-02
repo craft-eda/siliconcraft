@@ -18,7 +18,8 @@ pub mod seq;
 
 pub use cover::{Cover, CoverTiming, Gate, Timed, cover, cover_demands, cover_passes, cover_timed};
 pub use cuts::{
-    Cut, CutMatcher, Cuts, cut_matches, enumerate, enumerate_priced, enumerate_priced_nodes,
+    Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
+    enumerate_priced_nodes, enumerate_timed,
 };
 pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
 pub use import::{check_netlist, check_netlist_with, import};
@@ -43,6 +44,8 @@ pub struct DelayRun<'a> {
     /// The times of the modules, ascending by module; a module without an entry has inputs at
     /// 0 and unconstrained outputs.
     pub times: &'a [(BModuleId, ModuleTimes)],
+    /// The ranking of the cuts.
+    pub rank: CutRank,
 }
 
 impl DelayRun<'_> {
@@ -173,16 +176,34 @@ pub fn map_design_timed(
     let work_ref = &work;
     let items: Vec<(BModuleId, &SeqMap)> = modules.iter().copied().zip(&maps).collect();
     let covers: Vec<(BModuleId, Cover)> = try_map(&items, |_, &(m, map)| {
-        let cuts = enumerate_priced(work_ref, m, opts.cut_size, opts.priority_cuts, lib);
         let demands = netlist::demands(work_ref, m, map, libs)?;
         let cover = match delay {
-            None => cover_demands(work_ref, m, &cuts, lib, 2, &demands)?,
+            None => {
+                let cuts = enumerate_priced(work_ref, m, opts.cut_size, opts.priority_cuts, lib);
+                cover_demands(work_ref, m, &cuts, lib, 2, &demands)?
+            }
             Some(run) => {
                 let none = ModuleTimes::default();
+                let bounds = run.of(m).unwrap_or(&none);
+                let cuts = enumerate_timed(
+                    work_ref,
+                    m,
+                    &work_ref.nodes_of(m),
+                    opts.cut_size,
+                    opts.priority_cuts,
+                    lib,
+                    &CutTimes {
+                        model: run.model,
+                        wire: run.wire,
+                        times: bounds,
+                        demands: &demands,
+                        rank: run.rank,
+                    },
+                );
                 let timed = Timed {
                     model: run.model,
                     wire: run.wire,
-                    times: run.of(m).unwrap_or(&none),
+                    times: bounds,
                 };
                 cover_timed(work_ref, m, &cuts, lib, 2, &demands, &timed)?
             }

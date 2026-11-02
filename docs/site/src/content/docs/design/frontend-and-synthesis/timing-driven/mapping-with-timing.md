@@ -5,9 +5,9 @@ description: The delay of a match, the structural load model, the delay-ranked c
 
 This page states the design the code follows; part of it is built. The area mapper is on [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): priority cuts ranked by area flow, an area-flow pass and two exact-area passes, with the smallest cell of each class.
 
-**Built.** `synth.map` with `map.objective = delay` maps again over the netlist of an earlier area map (`SYN0412` without one) and replaces it in one transaction. It reads the boundary times of each module from the provider and runs, per module, pass D, the required times with relaxed outputs (`SYN0410`), the area-flow pass and both exact-area passes under the required times, and the forward check after each pass (`SYN0411`). Times are integer femtoseconds. The delay of a match is `CellLine`, the default `MatchDelay`, with the structural load and the fanout term; the wire term reads the wire model, which is `none` today. Knobs: `map.objective` (`area`, `delay`), `map.gain`, `map.fanout_term`. A netlist with a module instantiated more than once needs `design.uniquify` before the delay map, as the timer does (`TIM0101`); the times of the first copy are used.
+**Built.** `synth.map` with `map.objective = delay` maps again over the netlist of an earlier area map (`SYN0412` without one) and replaces it in one transaction. It reads the boundary times of each module from the provider and runs, per module, the cuts ranked by arrival with the area slot, pass D, the required times with relaxed outputs (`SYN0410`), the area-flow pass and both exact-area passes under the required times, and the forward check after each pass (`SYN0411`). Times are integer femtoseconds. The delay of a match is `CellLine`, the default `MatchDelay`, with the structural load and the fanout term; the wire term reads the wire model, which is `none` today. Knobs: `map.objective` (`area`, `delay`), `map.gain`, `map.fanout_term`. A netlist with a module instantiated more than once needs `design.uniquify` before the delay map, as the timer does (`TIM0101`); the times of the first copy are used.
 
-**Not built yet.** The library view, delay-ranked cuts with the area slot, `ModuleTimes` slack and WNS, scope and splice, the critical-set selector, shared-module copies, register builds on the model, K covers, `area_delay`, `map.tie_tolerance` and the read-back stamps. Two simplifications of the built part: a cut-point sink counts as one `C_ref` in the load, not as its own pin capacitance, and the leaves of a symmetric cell keep the wiring of the area mapper (the lower node on the lower pin), so a late leaf is not moved to a faster pin; arrivals are exact for that wiring.
+**Not built yet.** The library view, `ModuleTimes` slack and WNS, scope and splice, the critical-set selector, shared-module copies, register builds on the model, K covers, `area_delay`, `map.tie_tolerance` and the read-back stamps. Two simplifications of the built part: a cut-point sink counts as one `C_ref` in the load, not as its own pin capacitance, and the leaves of a symmetric cell keep the wiring of the area mapper (the lower node on the lower pin), so a late leaf is not moved to a faster pin; arrivals are exact for that wiring.
 
 ## Decision
 
@@ -49,9 +49,10 @@ The maximum over its leaves of the leaf arrival plus `pin_delay` of that pin, th
 
 In delay mode cuts are ranked by arrival, then area flow, leaf count and leaf IDs [@mishchenko07]. Area mode keeps today's ranking.
 
-- The cut arrival uses the cell the cover places, pin-blind: the latest leaf arrival plus the slowest pin of that cell, plus one inverter when the match needs a negated input or output. It is an upper bound of the pin-exact arrival that the cover computes, and it is priced once per truth table.
+- The cut arrival uses the cell the cover places, pin-blind: the latest leaf arrival plus the slowest pin of that cell, plus one inverter when no match of that cell gives the node without a negated input or output. It is an estimate for the ranking, not a bound of the arrival the cover computes: the inverter is priced at the load of the node without its own fanout term, and an input inverter at the load of the node instead of its leaf. A cut whose function is a wire or a constant has no cell and ranks last. Cell, slowest pin and inverter are found once per truth table.
 - The node arrival during enumeration is the arrival of its best-ranked cut plus the node's fanout and wire term, as in the cover.
-- The best area-flow cut of each node is always kept. Like the fanin cut, it replaces the worst kept cut, so a node keeps at most `priority_cuts` + 1 cuts. With `priority_cuts = 1` the fanin cut wins.
+- The best area-flow cut of each node is always kept (the area slot). Like the fanin cut, it replaces the worst kept cut, so a node keeps at most `priority_cuts` + 1 cuts, the trivial cut included. When both are missing they take the last two places; with `priority_cuts = 1` the fanin cut wins. The area flow of a node is the least of its kept cuts.
+- `CutRank` selects the ranking: `Area`, or `Arrival` with or without the area slot. `synth.map` with `map.objective = delay` uses `Arrival` with the slot.
 - The cut arrival is an `i32` in femtoseconds in the padding of the cut record, which keeps its size.
 
 ### Passes
@@ -155,7 +156,7 @@ The read-back runs on every module whose netlist or Bit IR changed since its las
 
 ### Scale
 
-One task per module, results in module order. Pass D, the backward pass and recovery are serial inside a module. Per node the mapper adds about 52 bytes at K = 1: node arrival and load in the cuts (16), arrival and required time per phase in the cover (32), the root `C_in` (4).
+One task per module, results in module order. Pass D, the backward pass and recovery are serial inside a module. Per node the mapper adds about 60 bytes at K = 1: node arrival, load and wire delay while the cuts are enumerated (24), arrival and required time per phase in the cover (32), the root `C_in` (4). The cut arrival sits in the padding of the 48-byte cut.
 
 ### Knobs
 
