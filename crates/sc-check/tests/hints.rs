@@ -252,6 +252,52 @@ fn different_truth_tables_never_merge() {
     assert!(r.all_equal(), "{r:?}");
 }
 
+/// `y = c ? a & b : a | b` and `z = a & b`. The subject builds `y` as
+/// `a (b + !c) + b !c`, with no node `a & b`; the netlist builds it from the cofactors,
+/// `c f1 + !c f0` with `f1 = a & b`, the node that drives `z` too.
+fn cofactors(netlist: bool) -> (BitIr, BModuleId, Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("cof");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let (y, z) = if netlist {
+        let f1 = ir.and(m, a, b, None).unwrap();
+        let f0 = or(&mut ir, m, a, b);
+        let hi = ir.and(m, c, f1, None).unwrap();
+        let lo = ir.and(m, c.not(), f0, None).unwrap();
+        (or(&mut ir, m, hi, lo), f1)
+    } else {
+        let bc = or(&mut ir, m, b, c.not());
+        let l = ir.and(m, a, bc, None).unwrap();
+        let r = ir.and(m, b, c.not(), None).unwrap();
+        let z = ir.and(m, a, b, None).unwrap();
+        (or(&mut ir, m, l, r), z)
+    };
+    ir.add_output(m, "y", 0, y).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    (ir, m, y)
+}
+
+#[test]
+fn a_node_merged_inside_a_cell_is_not_a_point_of_its_hint() {
+    // Local matching merges `f1` of the netlist with `z` of the subject. The cone of `y` of the
+    // subject does not read `z`, so with `f1` as a point the tables of the hint (or of local
+    // matching) are not comparable and, with no conflict allowed, `y` stays open. `f1` has no
+    // hint, so it is inside the cell of `y`: the hint is asked over `a`, `b`, `c` and proved.
+    let (ira, ma, ya) = cofactors(false);
+    let (irb, mb, yb) = cofactors(true);
+    let o = CheckOpts {
+        local: true,
+        members: sc_check::MEMBER_TRIES,
+        ..opts(0)
+    };
+    let plain = hinted((&ira, ma), (&irb, mb), &o, &[]);
+    assert!(undecided(&plain) > 0, "{plain:?}");
+    let r = hinted((&ira, ma), (&irb, mb), &o, &[Hint { a: ya, b: yb }]);
+    assert!(r.all_equal(), "{r:?}");
+}
+
 #[test]
 fn a_difference_is_found_and_replayed_despite_a_hint() {
     // The netlist swaps `y` and `z`; the hints claim each output equals its partner.
@@ -309,10 +355,16 @@ fn a_truth_table_proves_only_an_equal_function() {
     enc.replace(u0.node(), x0);
     enc.replace(u1.node(), x1);
     let irs = (&a, &b);
-    assert_eq!(table_equal(irs, &enc, w.node(), y), Some(true));
-    assert_eq!(table_equal(irs, &enc, w.node(), y.not()), Some(false));
-    assert_eq!(table_equal(irs, &enc, w.node(), z), Some(false));
-    assert_eq!(table_equal(irs, &enc, w.node(), x0), Some(false));
+    assert_eq!(table_equal(irs, &enc, w.node(), y, &|_| false), Some(true));
+    assert_eq!(
+        table_equal(irs, &enc, w.node(), y.not(), &|_| false),
+        Some(false)
+    );
+    assert_eq!(table_equal(irs, &enc, w.node(), z, &|_| false), Some(false));
+    assert_eq!(
+        table_equal(irs, &enc, w.node(), x0, &|_| false),
+        Some(false)
+    );
     // A cone that reads a point outside the cut gives no table.
     let x2 = a.add_input(ma, "x", 2).unwrap();
     let v = a.and(ma, y, x2, None).unwrap();
@@ -325,5 +377,5 @@ fn a_truth_table_proves_only_an_equal_function() {
         e.replace(u1.node(), x1);
         e
     };
-    assert_eq!(table_equal((&a, &b), &enc2, w.node(), v), None);
+    assert_eq!(table_equal((&a, &b), &enc2, w.node(), v, &|_| false), None);
 }

@@ -110,7 +110,7 @@ pub fn local_match(
     fanouts: &Fanouts,
     n: NodeId,
 ) -> Option<Lit> {
-    let (leaves, want) = cut_table(irb, enc, n)?;
+    let (leaves, want) = cut_table(irb, enc, n, &|v| enc.replaced(v))?;
     find_in_first(ira, enc, fanouts, &leaves, want)
 }
 
@@ -124,8 +124,14 @@ fn leaf_table(leaves: &[NodeId], a: NodeId) -> u64 {
 }
 
 /// The cut of node `n` of the second circuit (the nodes of the first circuit that the
-/// replaced points of its cone stand for, sorted) and the truth table of `n` over it.
-fn cut_table(irb: &BitIr, enc: &Encoder, n: NodeId) -> Option<(Vec<NodeId>, u64)> {
+/// points of its cone stand for, sorted) and the truth table of `n` over it. A point is a
+/// node other than `n` for which `point` holds; it must be replaced.
+fn cut_table(
+    irb: &BitIr,
+    enc: &Encoder,
+    n: NodeId,
+    point: &dyn Fn(NodeId) -> bool,
+) -> Option<(Vec<NodeId>, u64)> {
     // The cone of `n` down to the cut, fanins first.
     let mut leaves: Vec<NodeId> = Vec::new();
     let mut inner: Vec<NodeId> = Vec::new();
@@ -139,7 +145,7 @@ fn cut_table(irb: &BitIr, enc: &Encoder, n: NodeId) -> Option<(Vec<NodeId>, u64)
         if !seen.insert(v) {
             continue;
         }
-        if v != n && (enc.replaced(v) || v.raw() == 0) {
+        if v != n && (point(v) || v.raw() == 0) {
             let a = if v.raw() == 0 {
                 NodeId::new(0)
             } else {
@@ -270,15 +276,26 @@ fn find_in_first(
 pub const MAX_HINT_NODES: usize = 256;
 
 /// Whether node `n` of the second circuit equals literal `l` of the first, by their truth
-/// tables over the replaced points of the cone of `n` (the cut of [`local_match`]): `Some(true)`
-/// when the tables are equal, which proves `n` equal to `l` for every input because each cut
-/// point of the second circuit is proved equal to its point of the first; `Some(false)` when
-/// they differ, which proves nothing (the cut points can depend on each other); `None` when
-/// either cone does not close on at most [`MAX_LEAVES`] cut points within the bounds. `l`
-/// must not be replaced ([`Encoder::canon`] of its node is itself).
+/// tables over the points of the cone of `n`: `Some(true)` when the tables are equal, which
+/// proves `n` equal to `l` for every input because each point of the second circuit is proved
+/// equal to its node of the first; `Some(false)` when they differ, which proves nothing (the
+/// points can depend on each other); `None` when either cone does not close on at most
+/// [`MAX_LEAVES`] points within the bounds. `l` must not be replaced ([`Encoder::canon`] of
+/// its node is itself). The points are the replaced nodes that are not
+/// gates (paired inputs) and the replaced gates for which `boundary` holds (for a hint: the
+/// outputs of other cells). A replaced gate inside the cell is followed through, so the
+/// points are the inputs of the cell and not a node that the sweep merged inside it, which
+/// can be a function of the others.
 #[must_use]
-pub fn table_equal((ira, irb): (&BitIr, &BitIr), enc: &Encoder, n: NodeId, l: Lit) -> Option<bool> {
-    let (leaves, want) = cut_table(irb, enc, n)?;
+pub fn table_equal(
+    (ira, irb): (&BitIr, &BitIr),
+    enc: &Encoder,
+    n: NodeId,
+    l: Lit,
+    boundary: &dyn Fn(NodeId) -> bool,
+) -> Option<bool> {
+    let point = |v: NodeId| enc.replaced(v) && (!is_gate(irb, v) || boundary(v));
+    let (leaves, want) = cut_table(irb, enc, n, &point)?;
     let have = first_table(ira, enc, &leaves, l)?;
     Some(have == want)
 }

@@ -781,7 +781,7 @@ fn check_once(
                 budget: opts.budget,
                 job,
             };
-            let h = ask_hints(&mut ask, hint_table.of(n), n)?;
+            let h = ask_hints(&mut ask, &hint_table, n)?;
             sat_calls += h.calls;
             exhausted |= h.exhausted;
             cex.extend(h.cex);
@@ -1263,6 +1263,11 @@ impl HintTable {
         }
     }
 
+    /// Whether node `n` of the second circuit has a hint: the output of a cell.
+    fn has(&self, n: NodeId) -> bool {
+        !self.of(n).is_empty()
+    }
+
     /// The hinted literals of node `n` of the second circuit.
     fn of(&self, n: NodeId) -> &[(usize, Lit)] {
         let Some(k) = self.ix_b.get(n) else {
@@ -1299,14 +1304,11 @@ struct Asked {
 
 /// Asks the hinted literals of node `n` of the second circuit in turn until one is proved
 /// equal and merged: simulation first (a difference refutes the hint), then the truth tables
-/// over the merged points ([`table_equal`]; equal tables prove the pair, different ones
-/// leave it to the class search), then the solver within the budget of a call when no table
+/// over the inputs of the cell ([`table_equal`], with the hinted nodes as the cell
+/// boundaries; equal tables prove the pair, different ones leave it to the class search), then the solver within the budget of a call when no table
 /// is at hand.
-fn ask_hints(
-    ask: &mut Ask<'_, '_>,
-    hints: &[(usize, Lit)],
-    n: NodeId,
-) -> Result<Asked, Diagnostic> {
+fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Asked, Diagnostic> {
+    let hints = table.of(n);
     let mut out = Asked::default();
     let (va, vb, pats) = ask.sim;
     for &(_, l) in hints {
@@ -1316,7 +1318,7 @@ fn ask_hints(
         if first_difference(va, vb, l, Lit::new(n, false), pats.words()).is_some() {
             continue;
         }
-        match table_equal(ask.miter.irs, &ask.miter.enc, n, target) {
+        match table_equal(ask.miter.irs, &ask.miter.enc, n, target, &|v| table.has(v)) {
             Some(true) => {
                 merge_proved(ask.miter, ask.solver, n, target);
                 out.merged = true;
