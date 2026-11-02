@@ -1120,13 +1120,13 @@ fn check_once(
                 pend.push(n);
             }
         }
-        let any = !pend.is_empty();
+        // A round that refuted nothing ends the sweep; nothing reads the classes after it.
+        if pend.is_empty() {
+            break;
+        }
         // The counterexamples of the round split the classes of the nodes asked next.
         split(&mut classes, &resim, (&ta, &pend), &cex, pairs.inputs.len())?;
         cex.clear();
-        if !any {
-            break;
-        }
         ask = again;
     }
 
