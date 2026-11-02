@@ -40,6 +40,56 @@ pub const ESTIMATED_MACROS: Code = Code::note("FLP0017");
 /// The top module has an instance of a module whose definition is kept.
 pub const KEPT: Code = Code::error("FLP0018");
 
+/// A supply net declaration is not valid.
+pub const SUPPLY_DECL: Code = Code::error("FLP0019");
+/// Instances have PG pins that no supply net connects.
+pub const UNCONNECTED_PG: Code = Code::warning("FLP0020");
+/// A power net pattern matches a ground pin, or the reverse.
+pub const PG_USE: Code = Code::error("FLP0021");
+/// The power grid plan is not valid.
+pub const PLAN: Code = Code::error("FLP0022");
+/// The design has no supply nets.
+pub const NO_SUPPLY: Code = Code::error("FLP0023");
+/// The grid has built strategies.
+pub const BUILT: Code = Code::error("FLP0024");
+/// A strategy cannot be built or removed.
+pub const STRATEGY: Code = Code::error("FLP0025");
+/// The rails cannot be taken from the cells.
+pub const RAIL_PINS: Code = Code::error("FLP0026");
+/// No via can be made at a crossing.
+pub const VIA: Code = Code::error("FLP0027");
+/// PG pins do not reach the power grid.
+pub const PIN_OFF_GRID: Code = Code::error("FLP0028");
+/// Crossings of the power grid have no via.
+pub const MISSING_VIA: Code = Code::error("FLP0029");
+/// Shapes of the power grid are floating.
+pub const FLOATING: Code = Code::error("FLP0030");
+/// Recorded shapes of a strategy are no longer in the design.
+pub const STALE: Code = Code::note("FLP0031");
+/// The tap or end cap parameters are not valid.
+pub const TAP_PARAM: Code = Code::error("FLP0032");
+/// An instance name of a tap or end cap is taken.
+pub const NAME_TAKEN: Code = Code::error("FLP0033");
+/// Some tap positions have no free site.
+pub const TAP_SKIPPED: Code = Code::note("FLP0034");
+/// The power grid plan is the default plan from the knobs.
+pub const DEFAULT_PLAN: Code = Code::note("FLP0035");
+/// The design has no rows.
+pub const NO_ROWS: Code = Code::error("FLP0036");
+/// Crossings without a via because a blockage covers them.
+pub const BLOCKED: Code = Code::note("FLP0037");
+/// The counts of the power grid check.
+pub const CHECK_REPORT: Code = Code::note("FLP0038");
+
+/// The design has no power grid plan.
+pub const NO_PLAN: Code = Code::error("FLP0039");
+/// A supply net of the plan is not a net of the top module.
+pub const SUPPLY_NET_MISSING: Code = Code::error("FLP0040");
+/// `floorplan.pdn_remove` was given both strategies and a use.
+pub const REMOVE_PARAMS: Code = Code::error("FLP0041");
+/// Crossings where no cut of the via rule fits the overlap get no via (note).
+pub const VIA_SKIPPED: Code = Code::note("FLP0042");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -131,5 +181,125 @@ pub const CODES: &[CodeInfo] = &[
         code: KEPT,
         summary: "the top module has an instance of a kept definition",
         explanation: "An instance in the top module is of a module whose definition is marked as kept (a block, partition or multiply instantiated block). Flatten leaves such an instance as one unit, and a floorplan needs a block master with a size for it, which a module does not have. The message names the instance and the marker. Clear the marker with `design.keep` and flatten again, or give the module a library block master. Severity: error.",
+    },
+    CodeInfo {
+        code: SUPPLY_DECL,
+        summary: "a supply net declaration is not valid",
+        explanation: "The `nets` of `floorplan.supply_nets` must be a non-empty list. Each entry needs a name that no other entry has and at least one pin name pattern, and no pattern may be empty. The message names the entry. Severity: error.",
+    },
+    CodeInfo {
+        code: UNCONNECTED_PG,
+        summary: "instances have PG pins that no supply net connects",
+        explanation: "A power or ground pin of the master of an instance matches the pin patterns of no supply net. The pin is left without a supply, and `floorplan.pdn_check` reports it. The message gives the number of such pins and the first ones as `instance/pin`. Add a pattern for the pin. Severity: warning.",
+    },
+    CodeInfo {
+        code: PG_USE,
+        summary: "a power net pattern matches a ground pin, or the reverse",
+        explanation: "The first supply net whose patterns match a PG pin name connects it, and its use (power or ground) must be the use of the pin in the library. The message names the net, the pin and the master. Severity: error.",
+    },
+    CodeInfo {
+        code: PLAN,
+        summary: "the power grid plan is not valid",
+        explanation: "A pattern or strategy of `floorplan.pdn_plan` breaks a rule: the plan has no strategy, a name is empty or repeated, a layer is not a routing layer of the library, a straps pattern lacks a field (layer, direction, width, spacing, pitch, offset), a width or pitch is not above 0 or a spacing or offset is below 0, a strap width is odd (the centre line must be on the DBU grid), a group of straps is wider than the pitch, a strategy names an unknown pattern, a net that is not a supply net or a net twice, a region is empty, a via rule is not a generate rule of the two adjacent layers it is given for, or the knob `pdn.layers` does not name three layers for the default plan. The message names the pattern, strategy or knob and the rule. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_SUPPLY,
+        summary: "the design has no supply nets",
+        explanation: "The power grid commands need the supply nets that `floorplan.supply_nets` declares. Run it first. Severity: error.",
+    },
+    CodeInfo {
+        code: BUILT,
+        summary: "the grid has built strategies",
+        explanation: "The command would change the supply nets or the plan of strategies that have shapes in the design. Remove the shapes with `floorplan.pdn_remove` first. Severity: error.",
+    },
+    CodeInfo {
+        code: STRATEGY,
+        summary: "a strategy cannot be built or removed",
+        explanation: "`floorplan.pdn` builds strategies that are in the plan and not built yet; `floorplan.pdn_remove` removes strategies that are built. The message names the strategy and why. Severity: error.",
+    },
+    CodeInfo {
+        code: RAIL_PINS,
+        summary: "the rails cannot be taken from the cells",
+        explanation: "A rails pattern takes the position and width of each rail from the power and ground pins of the cells in the rows: a pin shape on the rail layer that spans the whole cell width. No cell of the row site has such a pin for a net of the strategy, two masters place the rail of one net differently, or the centre of the rail is half a DBU off the grid. The message names the site, the net and the masters. Severity: error.",
+    },
+    CodeInfo {
+        code: VIA,
+        summary: "no via can be made at a crossing",
+        explanation: "A crossing of two shapes of one net on different layers needs a via between each pair of adjacent routing layers between them, from a generate via rule of the library, and the library has no generate rule for one of the pairs (or none whose width ranges admit the wires), or a layer index of the stored plan is not a layer of the library. The message names the layers. Severity: error.",
+    },
+    CodeInfo {
+        code: PIN_OFF_GRID,
+        summary: "PG pins do not reach the power grid",
+        explanation: "A power or ground pin of a placed instance, with a shape on a routing layer, touches no special wiring of its supply net on that layer, or matches no supply net. The message gives the number of such pins and the first ones as `instance/pin`. Pins without a shape on a routing layer (well and substrate pins) are not checked. Severity: error.",
+    },
+    CodeInfo {
+        code: MISSING_VIA,
+        summary: "crossings of the power grid have no via",
+        explanation: "A horizontal and a vertical shape of special wiring of one supply net on different layers overlap, no blockage covers the stack, and some pair of adjacent routing layers between them has no via of the net inside the overlap. The message gives the number of such crossings and the first ones. Severity: error.",
+    },
+    CodeInfo {
+        code: FLOATING,
+        summary: "shapes of the power grid are floating",
+        explanation: "The special wiring of a supply net is not one connected piece: shapes that touch on a layer and vias that land on them join; every piece but the largest is floating. The message gives the number of floating shapes per net and the first ones. Severity: error.",
+    },
+    CodeInfo {
+        code: STALE,
+        summary: "recorded shapes of a strategy are no longer in the design",
+        explanation: "`floorplan.pdn_remove` removes the shapes recorded for a strategy. Some of them were deleted by other means, so there was nothing to remove for them. The message gives the counts. Severity: note.",
+    },
+    CodeInfo {
+        code: TAP_PARAM,
+        summary: "the tap or end cap parameters are not valid",
+        explanation: "The tap master must be a well tap cell (class `CORE WELLTAP`) of the row site, the end cap master a cell of the row site, both must allow the orientation of every row, and `distance_um` must be above 0 and at least the tap width. The message names the master or the parameter. Severity: error.",
+    },
+    CodeInfo {
+        code: NAME_TAKEN,
+        summary: "an instance name of a tap or end cap is taken",
+        explanation: "Tap cells are named `TAP_<row>_<k>` and end caps `ENDCAP_<row>_L` and `ENDCAP_<row>_R`. An instance of the top module has one of these names, for example from an earlier run. Severity: error.",
+    },
+    CodeInfo {
+        code: TAP_SKIPPED,
+        summary: "some tap positions have no free site",
+        explanation: "A tap position is covered by a placed instance, a placement blockage or an end cap, and no free site was found before the next position. The message gives the number of skipped positions. Severity: note.",
+    },
+    CodeInfo {
+        code: DEFAULT_PLAN,
+        summary: "the power grid plan is the default plan from the knobs",
+        explanation: "`floorplan.pdn_plan` was given no patterns and no strategies, so it stores the default plan that the `pdn` knobs describe: rails and two strap layers over all supply nets. The message lists the values. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_ROWS,
+        summary: "the design has no rows",
+        explanation: "Rails, the default region and tap cells need placement rows. Run `floorplan.init` first. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCKED,
+        summary: "crossings without a via because a blockage covers them",
+        explanation: "A crossing of two shapes of one net has a blockage or a macro shape on a layer of its via stack, so no via was made. `floorplan.pdn_check` does not count it as missing. The message gives the number. Severity: note.",
+    },
+    CodeInfo {
+        code: CHECK_REPORT,
+        summary: "the counts of the power grid check",
+        explanation: "With `require` set to `report`, `floorplan.pdn_check` reports the pins that do not reach the grid, the crossings without a via and the floating shapes in one note instead of errors. Severity: note.",
+    },
+    CodeInfo {
+        code: NO_PLAN,
+        summary: "the design has no power grid plan",
+        explanation: "`floorplan.pdn` and `floorplan.pdn_remove` work on the plan that `floorplan.pdn_plan` stores. Run it first. Severity: error.",
+    },
+    CodeInfo {
+        code: SUPPLY_NET_MISSING,
+        summary: "a supply net of the plan is not a net of the top module",
+        explanation: "The plan names a supply net that the top module no longer has, for example because it was deleted after `floorplan.supply_nets` made it. Declare the supply nets again. Severity: error.",
+    },
+    CodeInfo {
+        code: REMOVE_PARAMS,
+        summary: "`floorplan.pdn_remove` was given both strategies and a use",
+        explanation: "The shapes to remove are chosen by tag (`strategies`) or by use (`use`), not both. Severity: error.",
+    },
+    CodeInfo {
+        code: VIA_SKIPPED,
+        summary: "crossings where no via fits get none",
+        explanation: "A crossing of two shapes of one net on different layers overlaps too little for one cut of the via rule with its enclosures (for example a strap that ends inside a rail), or the cut array cannot be centred on the DBU grid, so no via was made. `floorplan.pdn_check` counts such a crossing as missing. The message gives the number and the first one. Severity: note.",
     },
 ];

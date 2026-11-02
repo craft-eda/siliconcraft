@@ -1288,6 +1288,30 @@ title = "Yosys: command help of dfflibmap, opt_dff and dfflegalize, and the inte
 url = "https://github.com/YosysHQ/yosys"
 note = "Tag v0.70, commit 28ba3cb926fe376fa05ebfc1b921747d011d4557: passes/techmap/dfflibmap.cc (enable flops found from the next_state function), passes/opt/opt_dff.cc (merging and removing enables and synchronous resets), passes/techmap/dfflegalize.cc (-mince, -minsrst) and the cell library reference ($sdffe: reset over enable, $sdffce: enable over reset)."
 
+[orfs-sky130hd-pdn]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: power grid script of the sky130hd platform"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/96bcefa29f30a33923fe4ab1555af2d13ddc7810/flow/platforms/sky130hd/pdn.tcl"
+note = "flow/platforms/sky130hd/pdn.tcl at commit 96bcefa29f30a33923fe4ab1555af2d13ddc7810: met1 follow pins 0.48 um, met4 straps 1.6 um at pitch 27.14 um and offset 13.57 um, met5 straps 1.6 um at pitch 27.2 um and offset 13.6 um, connections met1 to met4 and met4 to met5."
+
+[orfs-sky130hd-tap]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: tap cell script of the sky130hd platform"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/daaaa7eb07c2d9d4941b5e9e25150f7b9cbe4e4b/flow/platforms/sky130hd/tapcell.tcl"
+note = "flow/platforms/sky130hd/tapcell.tcl at commit daaaa7eb07c2d9d4941b5e9e25150f7b9cbe4e4b: distance 14 um, the tap master TAP_CELL_NAME = sky130_fd_sc_hd__tapvpwrvgnd_1 of the platform config.mk; no end cap master."
+
+[openroad-pdn]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: power distribution network generator, user guide"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/856f07ceefd0bf7a638f4de91df6c3abf064610f/src/pdn/README.md"
+note = "src/pdn/README.md at commit 856f07ceefd0bf7a638f4de91df6c3abf064610f, add_pdn_stripe: the offset places the centre of the first stripe from the lower left corner of the core; spacing defaults to pitch / 2."
+
+[openroad-tap]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: tap cell insertion, source"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/597711be3c4ae1eebd2a0fd4cd0ad52935af1cba/src/tap/src/tapcell.cpp"
+note = "src/tap/src/tapcell.cpp at commit 597711be3c4ae1eebd2a0fd4cd0ad52935af1cba, Tapcell::placeTapcells: pitch is the tap width times the floor of 2 times the distance over the tap width (1 times on the edge rows); an R0 row starts at half its pitch, an edge row at its pitch, other rows at their pitch; end caps at the left and right row ends."
+
 [legl97]
 authors = ["Christian Legl", "Peter Vanbekbergen", "Albert Wang"]
 title = "Retiming of Edge-Triggered Circuits with Multiple Clocks and Load Enables"

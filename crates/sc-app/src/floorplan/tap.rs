@@ -1,0 +1,140 @@
+//! `floorplan.tapcells`: well tap cells and end caps along the rows.
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_db::{MasterRef, PlaceStatus};
+use sc_floorplan::tap::{TapParams, tapcells};
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+
+pub(crate) fn add(reg: &mut Registry) {
+    reg.add(Box::new(TapCellsCmd));
+}
+
+/// The parameters of `floorplan.tapcells`. None has a default.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TapCellsParams {
+    /// The well tap master, a cell of class `CORE WELLTAP` on the row site.
+    pub tap_master: String,
+    /// The tap distance in microns: taps of a row are twice this apart (once on the bottom
+    /// and top rows), rounded down to whole tap widths, and adjacent rows are offset.
+    pub distance_um: f64,
+    /// The end cap master, placed at both ends of every row. Not given: no end caps.
+    #[serde(default)]
+    pub endcap_master: Option<String>,
+}
+
+/// The output of `floorplan.tapcells`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TapCellsOut {
+    /// The tap cells added.
+    pub taps: u32,
+    /// The end caps added.
+    pub endcaps: u32,
+    /// End cap positions that were covered.
+    pub endcaps_skipped: u32,
+}
+
+struct TapCellsCmd;
+
+impl Command<Ctx> for TapCellsCmd {
+    type Params = TapCellsParams;
+    type Output = TapCellsOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "floorplan.tapcells",
+            "Insert well tap cells and end caps",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Adds fixed well tap cells along every row in a checkerboard, and end caps at both ends of every row when `endcap_master` is given.\n\n\
+            The pitch of a row is the tap width times the whole number of tap widths in twice `distance_um` (once `distance_um` on the bottom and top rows). A row in orientation `N` starts at half its pitch from the left end, the bottom and top rows and the other rows at their whole pitch, so the taps of adjacent rows alternate. A position is snapped up to the site grid; when a placed instance, a placement blockage or an end cap covers it, the first free site within one pitch is taken, and a position without one is counted in the note `FLP0034`. The cells take the orientation of their row and are named `TAP_<row>_<k>`, `ENDCAP_<row>_L` and `ENDCAP_<row>_R`.\n\n\
+            A master that is not a well tap cell, not of the row site or not allowed in the orientation of a row, or a distance below the tap width, is `FLP0032`; a name that is taken is `FLP0033`.",
+        )
+        .with_examples(const { &[Example::flow(
+            "Insert sky130 tap cells every 14 um",
+            r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "taps"
+command = "floorplan.tapcells"
+params = { tap_master = "sky130_fd_sc_hd__tapvpwrvgnd_1", distance_um = 14.0 }
+"#,
+        )]})
+        .with_see_also(&["floorplan.init", "floorplan.pdn"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0032", "FLP0033", "FLP0034", "FLP0036"])
+        .with_undoable(true)
+        .with_plain_strings(&["tap_master", "endcap_master"])
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Floorplan],
+            &[],
+            &[Fact::Legal, Fact::Parasitics],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: TapCellsParams) -> Result<TapCellsOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let plan = tapcells(
+            &snap,
+            &TapParams {
+                tap_master: p.tap_master,
+                distance_um: p.distance_um,
+                endcap_master: p.endcap_master,
+            },
+        )?;
+        let top = snap.design.top.ok_or_else(|| {
+            Diagnostic::new(sc_floorplan::codes::NO_TOP, "the design has no top module")
+        })?;
+        let mut t = ctx.db.begin();
+        let applied = (|| {
+            for i in &plan.insts {
+                let id = t.add_inst(&i.name, top, MasterRef::LibCell(i.cell))?;
+                t.place(id, i.at, i.orient, PlaceStatus::Fixed)?;
+            }
+            Ok::<(), sc_db::DbError>(())
+        })();
+        if let Err(e) = applied {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        if !plan.insts.is_empty() {
+            let _ = t.commit("floorplan.tapcells");
+        }
+        for n in plan.notes {
+            ctx.env.emit(n);
+        }
+        ctx.env
+            .events
+            .metric(None, "floorplan.tapcells.taps", f64::from(plan.taps));
+        ctx.env
+            .events
+            .metric(None, "floorplan.tapcells.endcaps", f64::from(plan.endcaps));
+        Ok(TapCellsOut {
+            taps: plan.taps,
+            endcaps: plan.endcaps,
+            endcaps_skipped: plan.endcaps_skipped,
+        })
+    }
+}

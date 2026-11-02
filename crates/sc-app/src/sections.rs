@@ -3,7 +3,7 @@
 use sc_db::SectionRegistry;
 
 /// The registry of every checkpoint section this build reads: the core sections and the
-/// extensions `rtl`, `bit`, `hier`, `word`, `word.golden` and `lit_nets`.
+/// extensions `rtl`, `bit`, `hier`, `pdn`, `word`, `word.golden` and `lit_nets`.
 ///
 /// Every checkpoint read and `db.migrate` use it, so a checkpoint with Word or Bit IR
 /// sections loads, and one with a section no build here knows is `DB0108`.
@@ -20,6 +20,7 @@ pub fn section_registry() -> SectionRegistry {
     for def in [
         &sc_bit::BIT,
         &sc_db::HIER,
+        &sc_floorplan::PDN,
         &sc_frontend::elab_bundle::ELAB_BUNDLE,
         &sc_frontend::rtl::RTL,
         &sc_word::WORD,
@@ -53,6 +54,7 @@ mod tests {
                 "bit",
                 "hier",
                 "lit_nets",
+                "pdn",
                 "rtl",
                 "slang.bundle",
                 "word",

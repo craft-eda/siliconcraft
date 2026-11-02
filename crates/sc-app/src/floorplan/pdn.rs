@@ -1,0 +1,979 @@
+//! The power grid commands: `floorplan.supply_nets`, `floorplan.pdn_plan`, `floorplan.pdn`,
+//! `floorplan.pdn_check` and `floorplan.pdn_remove`.
+//!
+//! The steps are in `sc_floorplan::pdn`; each command applies what its step returns in one
+//! transaction, after the whole result exists, so a failed run opens none.
+
+use std::sync::Arc;
+
+use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
+use sc_db::{RouteKind, RouteStatus, Via, ViaRef};
+use sc_floorplan::codes::{CHECK_REPORT, DEFAULT_PLAN};
+use sc_floorplan::pdn::build::{DefRef, build};
+use sc_floorplan::pdn::check::check;
+use sc_floorplan::pdn::data::{Axis, Supply, SupplyUse};
+use sc_floorplan::pdn::plan::{PatternParams, PatternSpec, StrategyParams, ViaRuleParams, plan};
+use sc_floorplan::pdn::remove::{ShapeUse, remove};
+use sc_floorplan::pdn::supply::supply_nets;
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::registry::Registry;
+
+sc_api::knobs! {
+    /// The default power grid plan: rails along the rows and two layers of straps over every
+    /// supply net. The defaults are the sky130 high-density plan of the open reference flow.
+    pub struct PdnKnobs in "pdn" {
+        /// The layers of the rails, the vertical straps and the horizontal straps, in this
+        /// order. An empty rail layer takes the lowest routing layer of the cells' rail pins.
+        layers: Vec<String> = vec!["met1".to_owned(), "met4".to_owned(), "met5".to_owned()], any, literature("orfs-sky130hd-pdn"), experimental, semantic;
+        /// The width of the vertical straps in microns.
+        v_width_um: f64 = 1.6, range(0.0, 1000.0), literature("orfs-sky130hd-pdn"), experimental, semantic;
+        /// The gap between the edges of the vertical straps of one group in microns: half the
+        /// pitch less the width, so the nets of a group are half a pitch apart.
+        v_spacing_um: f64 = 11.97, range(0.0, 10_000.0), literature("openroad-pdn, pitch / 2"), experimental, semantic;
+        /// The pitch of the vertical straps in microns.
+        v_pitch_um: f64 = 27.14, range(0.0, 100_000.0), literature("orfs-sky130hd-pdn"), experimental, semantic;
+        /// From the left edge of the core to the centre of the first vertical strap in microns.
+        v_offset_um: f64 = 13.57, range(0.0, 100_000.0), literature("orfs-sky130hd-pdn"), experimental, semantic;
+        /// The width of the horizontal straps in microns.
+        h_width_um: f64 = 1.6, range(0.0, 1000.0), literature("orfs-sky130hd-pdn"), experimental, semantic;
+        /// The gap between the edges of the horizontal straps of one group in microns: half the
+        /// pitch less the width.
+        h_spacing_um: f64 = 12.0, range(0.0, 10_000.0), literature("openroad-pdn, pitch / 2"), experimental, semantic;
+        /// The pitch of the horizontal straps in microns.
+        h_pitch_um: f64 = 27.2, range(0.0, 100_000.0), literature("orfs-sky130hd-pdn"), experimental, semantic;
+        /// From the bottom edge of the core to the centre of the first horizontal strap in
+        /// microns.
+        h_offset_um: f64 = 13.6, range(0.0, 100_000.0), literature("orfs-sky130hd-pdn"), experimental, semantic;
+    }
+}
+
+pub(crate) fn add(reg: &mut Registry) {
+    sc_api::command::Registry::add_knobs(reg, PdnKnobs::defs());
+    reg.add(Box::new(SupplyNetsCmd));
+    reg.add(Box::new(PdnPlanCmd));
+    reg.add(Box::new(PdnCmd));
+    reg.add(Box::new(PdnCheckCmd));
+    reg.add(Box::new(PdnRemoveCmd));
+}
+
+const LOAD: &str = r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "supply"
+command = "floorplan.supply_nets"
+params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
+"#;
+
+/// The use of a supply net.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum UseParam {
+    /// A power net.
+    Power,
+    /// A ground net.
+    Ground,
+}
+
+/// One supply net.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyNetParam {
+    /// The net name in the top module; the net is made when the module has none of the name.
+    pub name: String,
+    /// `power` or `ground`.
+    #[serde(rename = "use")]
+    pub use_: UseParam,
+    /// Pin name patterns: `*` matches any run of characters, `?` one character. A PG pin of a
+    /// cell belongs to the first net, in list order, with a matching pattern.
+    pub pins: Vec<String>,
+}
+
+/// The parameters of `floorplan.supply_nets`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyNetsParams {
+    /// The supply nets, in order.
+    pub nets: Vec<SupplyNetParam>,
+}
+
+/// The output of `floorplan.supply_nets`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SupplyNetsOut {
+    /// The supply nets, in order.
+    pub nets: Vec<String>,
+    /// The nets this run added to the top module.
+    pub added: Vec<String>,
+    /// The PG pins of instances a supply net connects.
+    pub connected_pins: u64,
+    /// The PG pins of instances that no supply net connects.
+    pub unconnected_pins: u64,
+}
+
+struct SupplyNetsCmd;
+
+impl Command<Ctx> for SupplyNetsCmd {
+    type Params = SupplyNetsParams;
+    type Output = SupplyNetsOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "floorplan.supply_nets",
+            "Declare the supply nets and connect the PG pins",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Declares the power and ground nets of the design and connects the power and ground pins of the cells to them by pin name pattern.\n\n\
+            A PG pin is a pin of use power or ground in the library. It belongs to the first net, in list order, with a pattern that matches its name. The connection is a rule kept with the power grid plan; the netlist itself is not changed, so placement and timing see only the signal nets. Each net is made in the top module unless it has one of the name.\n\n\
+            A PG pin that no pattern matches is a warning (`FLP0020`) with the count and the first ones. A pattern of a power net that matches a ground pin, or the reverse, is an error (`FLP0021`). Declaring the nets again replaces the list; it is refused while strategies are built (`FLP0024`).",
+        )
+        .with_examples(const { &[Example::flow("Declare the sky130 supply nets", LOAD)] })
+        .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn"])
+        .with_diagnostics(&["FLP0009", "FLP0010", "FLP0019", "FLP0020", "FLP0021", "FLP0024"])
+        .with_undoable(true)
+        .with_plain_strings(&["nets[].name", "nets[].pins"])
+        .with_facts(&[Fact::Library, Fact::Netlist], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: SupplyNetsParams) -> Result<SupplyNetsOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let decl: Vec<Supply> = p
+            .nets
+            .into_iter()
+            .map(|n| Supply {
+                net: n.name,
+                use_: match n.use_ {
+                    UseParam::Power => SupplyUse::Power,
+                    UseParam::Ground => SupplyUse::Ground,
+                },
+                pins: n.pins,
+            })
+            .collect();
+        let plan = supply_nets(&snap, &decl)?;
+        let top = snap.design.top.ok_or_else(|| {
+            Diagnostic::new(sc_floorplan::codes::NO_TOP, "the design has no top module")
+        })?;
+        let mut t = ctx.db.begin();
+        let applied = (|| {
+            for n in &plan.add_nets {
+                t.add_net(n, top)?;
+            }
+            t.set_extension(Arc::new(plan.data.clone()))?;
+            Ok::<(), sc_db::DbError>(())
+        })();
+        if let Err(e) = applied {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("floorplan.supply_nets");
+        if let Some(w) = plan.warning {
+            ctx.env.emit(w);
+        }
+        Ok(SupplyNetsOut {
+            nets: decl.into_iter().map(|s| s.net).collect(),
+            added: plan.add_nets,
+            connected_pins: plan.connected,
+            unconnected_pins: plan.unconnected,
+        })
+    }
+}
+
+/// The kind of a pattern.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PatternKindParam {
+    /// Rails along the rows.
+    Rails,
+    /// Straps.
+    Straps,
+}
+
+/// The direction of straps.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DirectionParam {
+    /// Along x.
+    Horizontal,
+    /// Along y.
+    Vertical,
+}
+
+/// One pattern.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PatternParam {
+    /// The name.
+    pub name: String,
+    /// `rails` or `straps`.
+    pub kind: PatternKindParam,
+    /// The routing layer. Required for straps; for rails, not given takes the lowest routing
+    /// layer of the cells' rail pins.
+    #[serde(default)]
+    pub layer: Option<String>,
+    /// Straps: the direction.
+    #[serde(default)]
+    pub direction: Option<DirectionParam>,
+    /// Straps: the width in microns.
+    #[serde(default)]
+    pub width_um: Option<f64>,
+    /// Straps: the gap between the edges of two straps of one group, in microns.
+    #[serde(default)]
+    pub spacing_um: Option<f64>,
+    /// Straps: the distance between groups in microns.
+    #[serde(default)]
+    pub pitch_um: Option<f64>,
+    /// Straps: from the lower or left edge of the region to the centre of the first strap,
+    /// in microns.
+    #[serde(default)]
+    pub offset_um: Option<f64>,
+}
+
+/// The via rule of one pair of adjacent routing layers.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViaRuleParam {
+    /// The lower layer.
+    pub bottom: String,
+    /// The upper layer, the routing layer right above `bottom`.
+    pub top: String,
+    /// A generate via rule of the library between the two.
+    pub rule: String,
+}
+
+/// One strategy.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StrategyParam {
+    /// The name: the tag of the shapes it builds.
+    pub name: String,
+    /// The pattern.
+    pub pattern: String,
+    /// The supply nets; not given is every supply net in declaration order.
+    #[serde(default)]
+    pub nets: Option<Vec<String>>,
+    /// The region `[x0, y0, x1, y1]` in microns; not given is the core.
+    #[serde(default)]
+    pub region_um: Option<[f64; 4]>,
+    /// Via rules per layer pair; a pair not given takes the first generate rule of the
+    /// library for the two layers.
+    #[serde(default)]
+    pub via_rules: Vec<ViaRuleParam>,
+    /// Rectangles `[x0, y0, x1, y1]` in microns that the strategy keeps out of, on every layer.
+    #[serde(default)]
+    pub blockages_um: Vec<[f64; 4]>,
+}
+
+/// The parameters of `floorplan.pdn_plan`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PdnPlanParams {
+    /// The patterns. With no patterns and no strategies, the plan is the default plan of the
+    /// `pdn` knobs.
+    #[serde(default)]
+    pub patterns: Vec<PatternParam>,
+    /// The strategies, in build order.
+    #[serde(default)]
+    pub strategies: Vec<StrategyParam>,
+}
+
+/// The output of `floorplan.pdn_plan`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PdnPlanOut {
+    /// The pattern names.
+    pub patterns: Vec<String>,
+    /// The strategy names, in build order.
+    pub strategies: Vec<String>,
+    /// True when the plan is the default plan of the knobs.
+    pub default_plan: bool,
+}
+
+fn missing(pattern: &str, field: &str) -> Diagnostic {
+    Diagnostic::new(
+        sc_floorplan::codes::PLAN,
+        format!("pattern `{pattern}`: straps need `{field}`"),
+    )
+}
+
+fn pattern_params(p: PatternParam) -> Result<PatternParams, Diagnostic> {
+    let spec = match p.kind {
+        PatternKindParam::Rails => PatternSpec::Rails { layer: p.layer },
+        PatternKindParam::Straps => PatternSpec::Straps {
+            layer: p.layer.ok_or_else(|| missing(&p.name, "layer"))?,
+            axis: match p.direction.ok_or_else(|| missing(&p.name, "direction"))? {
+                DirectionParam::Horizontal => Axis::Horizontal,
+                DirectionParam::Vertical => Axis::Vertical,
+            },
+            width_um: p.width_um.ok_or_else(|| missing(&p.name, "width_um"))?,
+            spacing_um: p.spacing_um.ok_or_else(|| missing(&p.name, "spacing_um"))?,
+            pitch_um: p.pitch_um.ok_or_else(|| missing(&p.name, "pitch_um"))?,
+            offset_um: p.offset_um.ok_or_else(|| missing(&p.name, "offset_um"))?,
+        },
+    };
+    Ok(PatternParams { name: p.name, spec })
+}
+
+/// The default plan of the knobs: patterns `rails`, `straps_v` and `straps_h`, one strategy of
+/// each name over all supply nets.
+fn default_plan(k: &PdnKnobs) -> Result<(Vec<PatternParams>, Vec<StrategyParams>), Diagnostic> {
+    let [rail, v_layer, h_layer] = k.layers.as_slice() else {
+        return Err(Diagnostic::new(
+            sc_floorplan::codes::PLAN,
+            format!(
+                "the knob `pdn.layers` names {} layers; it takes three: rails, vertical straps, horizontal straps",
+                k.layers.len()
+            ),
+        ));
+    };
+    let patterns = vec![
+        PatternParams {
+            name: "rails".into(),
+            spec: PatternSpec::Rails {
+                layer: (!rail.is_empty()).then(|| rail.clone()),
+            },
+        },
+        PatternParams {
+            name: "straps_v".into(),
+            spec: PatternSpec::Straps {
+                layer: v_layer.clone(),
+                axis: Axis::Vertical,
+                width_um: k.v_width_um,
+                spacing_um: k.v_spacing_um,
+                pitch_um: k.v_pitch_um,
+                offset_um: k.v_offset_um,
+            },
+        },
+        PatternParams {
+            name: "straps_h".into(),
+            spec: PatternSpec::Straps {
+                layer: h_layer.clone(),
+                axis: Axis::Horizontal,
+                width_um: k.h_width_um,
+                spacing_um: k.h_spacing_um,
+                pitch_um: k.h_pitch_um,
+                offset_um: k.h_offset_um,
+            },
+        },
+    ];
+    let strategies = patterns
+        .iter()
+        .map(|p| StrategyParams {
+            name: p.name.clone(),
+            pattern: p.name.clone(),
+            nets: None,
+            region_um: None,
+            via_rules: Vec::new(),
+            blockages_um: Vec::new(),
+        })
+        .collect();
+    Ok((patterns, strategies))
+}
+
+struct PdnPlanCmd;
+
+impl Command<Ctx> for PdnPlanCmd {
+    type Params = PdnPlanParams;
+    type Output = PdnPlanOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "floorplan.pdn_plan",
+            "Store the patterns and strategies of the power grid",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &["pdn"],
+            &[],
+        )
+        .with_description(
+            "Stores the plan of the power grid: patterns (geometry only) and strategies (a pattern bound to supply nets, a region, via rules and blockages). `floorplan.pdn` builds it.\n\n\
+            A `rails` pattern runs one rail per row and supply pin along the rows, as wide as the cells' rail pins, on `layer` (not given: the lowest routing layer of the cells' rail pins). A `straps` pattern has a layer, a direction, a width, the gap between the straps of one group, a pitch between groups and the offset from the region edge to the centre of the first strap. A strategy names its nets (not given: every supply net), a region (not given: the core), the via rule of a layer pair (not given: the first generate rule of the library for the pair) and blockages.\n\n\
+            With no patterns and no strategies, the plan is the default plan of the `pdn` knobs: rails, vertical and horizontal straps on the layers of `pdn.layers` (note `FLP0035`). The knob defaults are the sky130 high-density plan of the open reference flow. A plan that breaks a rule is `FLP0022`; changing the plan while strategies are built is `FLP0024`.",
+        )
+        .with_examples(const { &[
+            Example::flow("Store the default plan", 
+                r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "supply"
+command = "floorplan.supply_nets"
+params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
+
+[[step]]
+path = "plan"
+command = "floorplan.pdn_plan"
+params = {}
+"#),
+        ]})
+        .with_see_also(&["floorplan.supply_nets", "floorplan.pdn"])
+        .with_diagnostics(&["FLP0022", "FLP0023", "FLP0024", "FLP0035"])
+        .with_undoable(true)
+        .with_plain_strings(&[
+            "patterns[].name",
+            "patterns[].layer",
+            "strategies[].name",
+            "strategies[].pattern",
+            "strategies[].nets",
+            "strategies[].via_rules[].bottom",
+            "strategies[].via_rules[].top",
+            "strategies[].via_rules[].rule",
+        ])
+        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: PdnPlanParams) -> Result<PdnPlanOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let default_plan_used = p.patterns.is_empty() && p.strategies.is_empty();
+        let (patterns, strategies) = if default_plan_used {
+            let k = PdnKnobs::from_values(&ctx.env.knobs)?;
+            default_plan(&k)?
+        } else {
+            let patterns = p
+                .patterns
+                .into_iter()
+                .map(pattern_params)
+                .collect::<Result<Vec<_>, _>>()?;
+            let strategies = p
+                .strategies
+                .into_iter()
+                .map(|s| StrategyParams {
+                    name: s.name,
+                    pattern: s.pattern,
+                    nets: s.nets,
+                    region_um: s.region_um,
+                    via_rules: s
+                        .via_rules
+                        .into_iter()
+                        .map(|v| ViaRuleParams {
+                            bottom: v.bottom,
+                            top: v.top,
+                            rule: v.rule,
+                        })
+                        .collect(),
+                    blockages_um: s.blockages_um,
+                })
+                .collect();
+            (patterns, strategies)
+        };
+        let data = plan(&snap, &patterns, &strategies)?;
+        let mut t = ctx.db.begin();
+        if let Err(e) = t.set_extension(Arc::new(data.clone())) {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("floorplan.pdn_plan");
+        if default_plan_used {
+            let text: Vec<String> = patterns
+                .iter()
+                .map(|p| match &p.spec {
+                    PatternSpec::Rails { layer } => format!(
+                        "{}: rails on {}",
+                        p.name,
+                        layer.as_deref().unwrap_or("the rail layer of the cells")
+                    ),
+                    PatternSpec::Straps {
+                        layer,
+                        axis,
+                        width_um,
+                        spacing_um,
+                        pitch_um,
+                        offset_um,
+                    } => format!(
+                        "{}: {} straps on {layer}, width {width_um} um, spacing {spacing_um} um, pitch {pitch_um} um, offset {offset_um} um",
+                        p.name,
+                        match axis {
+                            Axis::Horizontal => "horizontal",
+                            Axis::Vertical => "vertical",
+                        }
+                    ),
+                })
+                .collect();
+            ctx.env.emit(Diagnostic::new(
+                DEFAULT_PLAN,
+                format!(
+                    "the plan is the default plan of the `pdn` knobs: {}",
+                    text.join("; ")
+                ),
+            ));
+        }
+        Ok(PdnPlanOut {
+            patterns: data.patterns.iter().map(|p| p.name.clone()).collect(),
+            strategies: data.strategies.iter().map(|s| s.name.clone()).collect(),
+            default_plan: default_plan_used,
+        })
+    }
+}
+
+/// The parameters of `floorplan.pdn`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PdnParams {
+    /// The strategies to build; not given or empty is every strategy that is not built.
+    #[serde(default)]
+    pub strategies: Vec<String>,
+}
+
+/// What one strategy built.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct StrategyOut {
+    /// The strategy.
+    pub name: String,
+    /// The special segments it added.
+    pub segments: u32,
+    /// The vias it added.
+    pub vias: u32,
+}
+
+/// The output of `floorplan.pdn`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PdnOut {
+    /// Per strategy built, in plan order.
+    pub built: Vec<StrategyOut>,
+    /// The via definitions added.
+    pub via_defs: u32,
+}
+
+struct PdnCmd;
+
+impl Command<Ctx> for PdnCmd {
+    type Params = PdnParams;
+    type Output = PdnOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "floorplan.pdn",
+            "Build the power grid",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Builds the strategies of the power grid plan as special wiring and commits once.\n\n\
+            Rails run along every row at the position and width of the cells' rail pins (shape `FOLLOWPIN`); straps repeat every pitch inside the region in net order (shape `STRIPE`). Where a horizontal and a vertical shape of one net on different layers cross, a via is made between each pair of adjacent routing layers between them from a generate via rule of the library, centred in the overlap, with as many cuts as fit: a stacked via. Shapes stop at routing blockages, at the blockages of the strategy and at the shapes of placed macros; a crossing with a blockage on a layer of its stack gets no via (note `FLP0037`), and so does a crossing that overlaps too little for one cut (note `FLP0042`). Straps run over the rails of their nets that cross the region edge. The segments and vias are `FIXED`. What each strategy built is recorded under its name, so `floorplan.pdn_remove` can remove it.\n\n\
+            `strategies` names the strategies to build; empty builds every strategy that is not built. A strategy that is unknown or built is `FLP0025`.",
+        )
+        .with_examples(const { &[Example::flow("Build the default sky130 grid", 
+            r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "supply"
+command = "floorplan.supply_nets"
+params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
+
+[[step]]
+path = "plan"
+command = "floorplan.pdn_plan"
+params = {}
+
+[[step]]
+path = "pdn"
+command = "floorplan.pdn"
+params = {}
+"#)]})
+        .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
+        .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042"])
+        .with_undoable(true)
+        .with_plain_strings(&["strategies"])
+        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[Fact::Parasitics])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: PdnParams) -> Result<PdnOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let plan = build(&snap, &p.strategies)?;
+        let mut t = ctx.db.begin();
+        let applied = (|| {
+            let mut ids = Vec::with_capacity(plan.new_defs.len());
+            for d in &plan.new_defs {
+                ids.push(t.add_via_def(
+                    &d.name,
+                    d.bottom,
+                    d.cut,
+                    d.top,
+                    Vec::new(),
+                    Some(&d.params),
+                )?);
+            }
+            for s in &plan.segs {
+                t.add_seg(*s)?;
+            }
+            for v in &plan.vias {
+                let def = match v.def {
+                    DefRef::Existing(id) => id,
+                    DefRef::New(i) => ids[i],
+                };
+                t.add_via(Via {
+                    net: v.net,
+                    via: ViaRef::Design(def),
+                    at: v.at,
+                    orient: sc_core::geom::Orient::N,
+                    kind: RouteKind::Special,
+                    status: RouteStatus::Fixed,
+                    shape: v.shape,
+                })?;
+            }
+            t.set_extension(Arc::new(plan.data.clone()))?;
+            Ok::<(), sc_db::DbError>(())
+        })();
+        if let Err(e) = applied {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("floorplan.pdn");
+        for n in plan.notes {
+            ctx.env.emit(n);
+        }
+        let mut segs = 0u32;
+        let mut vias = 0u32;
+        for (_, s, v) in &plan.counts {
+            segs += s;
+            vias += v;
+        }
+        ctx.env
+            .events
+            .metric(None, "floorplan.pdn.segments", f64::from(segs));
+        ctx.env
+            .events
+            .metric(None, "floorplan.pdn.vias", f64::from(vias));
+        Ok(PdnOut {
+            built: plan
+                .counts
+                .into_iter()
+                .map(|(name, segments, vias)| StrategyOut {
+                    name,
+                    segments,
+                    vias,
+                })
+                .collect(),
+            via_defs: u32::try_from(plan.new_defs.len()).unwrap_or(u32::MAX),
+        })
+    }
+}
+
+/// What `floorplan.pdn_check` requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RequireParam {
+    /// Every finding is an error.
+    Clean,
+    /// One note with the counts; the step succeeds.
+    Report,
+}
+
+/// The parameters of `floorplan.pdn_check`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PdnCheckParams {
+    /// Whether findings fail the step (`clean`) or are only reported (`report`). There is no
+    /// default.
+    pub require: RequireParam,
+}
+
+/// The output of `floorplan.pdn_check`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PdnCheckOut {
+    /// PG pins with a shape on a routing layer, checked.
+    pub pins: u64,
+    /// Of them, those that do not reach the grid.
+    pub unreached_pins: u64,
+    /// PG pins of placed macros, not checked: the grid has no macro connection pattern.
+    pub macro_pins: u64,
+    /// Crossings checked.
+    pub crossings: u64,
+    /// Of them, those without a via.
+    pub missing_vias: u64,
+    /// Crossings a blockage covers, not checked.
+    pub blocked_crossings: u64,
+    /// Floating shapes, all nets.
+    pub floating_shapes: u64,
+}
+
+struct PdnCheckCmd;
+
+#[allow(clippy::cast_precision_loss, reason = "counts as metrics")]
+fn f(n: u64) -> f64 {
+    n as f64
+}
+
+impl Command<Ctx> for PdnCheckCmd {
+    type Params = PdnCheckParams;
+    type Output = PdnCheckOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "floorplan.pdn_check",
+            "Check the connectivity of the power grid",
+            CommandKind::Query,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Checks the special wiring of the supply nets.\n\n\
+            A PG pin of a placed instance with a shape on a routing layer must touch a shape of its supply net on that layer (`FLP0028`); pins without such a shape (well and substrate pins) and the PG pins of placed macros (there is no macro connection pattern) are not checked. A horizontal and a vertical shape of one net on different layers that overlap must have a via of the net inside the overlap between each pair of adjacent routing layers between them, unless a blockage or a macro shape covers a layer of the stack (`FLP0029`). The wiring of each net must be one piece: every piece but the largest is floating (`FLP0030`). The design rules of the shapes are not checked.\n\n\
+            `require` is `clean` or `report`. With `clean`, each kind of finding is one error with its count and the first ones. With `report`, one note `FLP0038` gives the counts and the step succeeds. It changes nothing.",
+        )
+        .with_examples(const { &[Example::flow("Check the default sky130 grid", 
+            r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "supply"
+command = "floorplan.supply_nets"
+params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
+
+[[step]]
+path = "plan"
+command = "floorplan.pdn_plan"
+params = {}
+
+[[step]]
+path = "pdn"
+command = "floorplan.pdn"
+params = {}
+
+[[step]]
+path = "check"
+command = "floorplan.pdn_check"
+params = { require = "report" }
+"#)]})
+        .with_see_also(&["floorplan.pdn"])
+        .with_diagnostics(&["FLP0023", "FLP0028", "FLP0029", "FLP0030", "FLP0038"])
+        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: PdnCheckParams) -> Result<PdnCheckOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let rep = check(&snap)?;
+        let floating: u64 = rep.floating.values().sum();
+        let mut metric = |name: &str, v: f64| ctx.env.events.metric(None, name, v);
+        metric("floorplan.pdn_check.unreached_pins", f(rep.unreached));
+        metric("floorplan.pdn_check.missing_vias", f(rep.missing));
+        metric("floorplan.pdn_check.floating_shapes", f(floating));
+        match p.require {
+            RequireParam::Clean => {
+                for e in rep.errors() {
+                    ctx.env.emit(e);
+                }
+            }
+            RequireParam::Report => {
+                if !rep.clean() {
+                    ctx.env.emit(Diagnostic::new(
+                        CHECK_REPORT,
+                        format!(
+                            "power grid: {} of {} pins do not reach it, {} of {} crossings have no via, {floating} shapes are floating",
+                            rep.unreached, rep.pins, rep.missing, rep.crossings
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(PdnCheckOut {
+            pins: rep.pins,
+            unreached_pins: rep.unreached,
+            macro_pins: rep.macro_pins,
+            crossings: rep.crossings,
+            missing_vias: rep.missing,
+            blocked_crossings: rep.blocked,
+            floating_shapes: floating,
+        })
+    }
+}
+
+/// The use of shapes to remove.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeUseParam {
+    /// The rails.
+    Followpin,
+    /// The straps.
+    Stripe,
+}
+
+/// The parameters of `floorplan.pdn_remove`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PdnRemoveParams {
+    /// The strategies (tags) to remove.
+    #[serde(default)]
+    pub strategies: Vec<String>,
+    /// Remove the built strategies of this use instead.
+    #[serde(default, rename = "use")]
+    pub use_: Option<ShapeUseParam>,
+}
+
+/// The output of `floorplan.pdn_remove`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PdnRemoveOut {
+    /// The strategies removed, in plan order.
+    pub removed: Vec<String>,
+    /// The segments deleted.
+    pub segments: u64,
+    /// The vias deleted.
+    pub vias: u64,
+    /// The via definitions deleted.
+    pub via_defs: u64,
+}
+
+struct PdnRemoveCmd;
+
+impl Command<Ctx> for PdnRemoveCmd {
+    type Params = PdnRemoveParams;
+    type Output = PdnRemoveOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "floorplan.pdn_remove",
+            "Remove the shapes of power grid strategies",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[],
+            &[],
+        )
+        .with_description(
+            "Removes the special wiring that strategies of the power grid built, by tag (`strategies`) or by use (`use`: `followpin` or `stripe`); with neither, every built strategy. The vias of other strategies that land on the removed shapes go too, and via definitions that no via uses afterwards. The strategies stay in the plan, so `floorplan.pdn` can build them again.\n\n\
+            A strategy that is unknown or not built, or a selection that matches no built strategy, is `FLP0025`. Recorded shapes that are no longer in the design give the note `FLP0031`. Giving both `strategies` and `use` is `FLP0041`.",
+        )
+        .with_examples(const { &[Example::flow("Remove the straps", 
+            r#"[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layer = "met2" }
+
+[[step]]
+path = "supply"
+command = "floorplan.supply_nets"
+params = { nets = [{ name = "VPWR", use = "power", pins = ["VPWR", "VPB"] }, { name = "VGND", use = "ground", pins = ["VGND", "VNB"] }] }
+
+[[step]]
+path = "plan"
+command = "floorplan.pdn_plan"
+params = {}
+
+[[step]]
+path = "pdn"
+command = "floorplan.pdn"
+params = {}
+
+[[step]]
+path = "remove"
+command = "floorplan.pdn_remove"
+params = { use = "stripe" }
+"#)]})
+        .with_see_also(&["floorplan.pdn"])
+        .with_diagnostics(&["FLP0025", "FLP0031", "FLP0039", "FLP0041"])
+        .with_undoable(true)
+        .with_plain_strings(&["strategies"])
+        .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[Fact::Parasitics])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: PdnRemoveParams) -> Result<PdnRemoveOut, Diagnostic> {
+        if !p.strategies.is_empty() && p.use_.is_some() {
+            return Err(Diagnostic::new(
+                sc_floorplan::codes::REMOVE_PARAMS,
+                "give `strategies` or `use`, not both",
+            ));
+        }
+        let snap = ctx.db.snapshot();
+        let by_use = p.use_.map(|u| match u {
+            ShapeUseParam::Followpin => ShapeUse::FollowPin,
+            ShapeUseParam::Stripe => ShapeUse::Stripe,
+        });
+        let plan = remove(&snap, &p.strategies, by_use)?;
+        let mut t = ctx.db.begin();
+        let applied = (|| {
+            for &v in &plan.vias {
+                t.delete_via(v)?;
+            }
+            for &s in &plan.segs {
+                t.delete_seg(s)?;
+            }
+            for &d in &plan.defs {
+                t.delete_via_def(d)?;
+            }
+            t.set_extension(Arc::new(plan.data.clone()))?;
+            Ok::<(), sc_db::DbError>(())
+        })();
+        if let Err(e) = applied {
+            drop(t);
+            return Err(Diagnostic::from(e));
+        }
+        let _ = t.commit("floorplan.pdn_remove");
+        if let Some(n) = plan.note {
+            ctx.env.emit(n);
+        }
+        Ok(PdnRemoveOut {
+            removed: plan.removed,
+            segments: plan.segs.len() as u64,
+            vias: plan.vias.len() as u64,
+            via_defs: plan.defs.len() as u64,
+        })
+    }
+}

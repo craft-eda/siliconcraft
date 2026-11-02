@@ -1,0 +1,1176 @@
+//! Tests of the power grid steps and the tap cells, on a small hand-made technology.
+//!
+//! Layers `m1` (routing), `v1` (cut), `m2` (routing), `v2` (cut), `m3` (routing); generate via
+//! rules `V12` and `V23`. Site `core` is 100 by 1000 DBU. The cell `c` (200 wide) has the rail
+//! pins `VDD` (y 900 to 1100) and `VSS` (y -100 to 100) on `m1` across its width and a bulk pin
+//! `VB` without shapes. Four rows of 50 sites, `N` and `FS` from y = 0, give a core of 5000 by
+//! 4000: rails `VSS` at y 0, 2000, 4000 and `VDD` at 1000, 3000.
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty,
+    reason = "test code"
+)]
+
+use std::sync::Arc;
+
+use sc_core::geom::{Orient, Point, Rect};
+use sc_core::id::{FootprintId, LayerId, LibCellId, SegId, SiteId};
+use sc_db::library::{
+    DelayKind, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass, MasterPin,
+    PinDirection, PinThresholds, PinUse, RouteRules, Shape, Site, SiteClass, Symmetry, ViaRule,
+    ViaRuleLayer,
+};
+use sc_db::{
+    BlockageKind, Db, LibSet, LoadedLib, MasterRef, PlaceStatus, RouteKind, RouteShape,
+    RouteStatus, Via, ViaRef,
+};
+
+use super::build::{BuildPlan, DefRef, build};
+use super::check::check;
+use super::data::{Axis, PdnData, Supply, SupplyUse};
+use super::plan::{PatternParams, PatternSpec, StrategyParams, ViaRuleParams, plan};
+use super::remove::{ShapeUse, remove};
+use super::supply::supply_nets;
+use crate::tap::{TapParams, tapcells};
+
+fn p(x: i32, y: i32) -> Point {
+    Point { x, y }
+}
+
+fn r(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+    Rect::new(p(x0, y0), p(x1, y1))
+}
+
+fn layer(name: &str, kind: LayerKind) -> Layer {
+    Layer {
+        name: name.into(),
+        kind,
+        direction: Some(Direction::Horizontal),
+        pitch: p(0, 0),
+        offset: p(0, 0),
+        width: 100,
+        r_kohm_per_um: None,
+        c_ff_per_um: None,
+        via_r_kohm: None,
+    }
+}
+
+fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
+    MasterPin {
+        name: name.into(),
+        direction: PinDirection::Inout,
+        use_,
+        cap_ff: 0.0,
+        rise_cap_ff: None,
+        fall_cap_ff: None,
+        max_transition_ps: None,
+        max_cap_ff: None,
+        function: None,
+        three_state: None,
+        shapes,
+        thresholds: PinThresholds::default(),
+    }
+}
+
+fn m1(rect: Rect) -> Shape {
+    Shape {
+        layer: LayerId::new(0),
+        rect,
+    }
+}
+
+fn master(name: &str, class: MasterClass, width: i32) -> Master {
+    let mut pins = vec![
+        pin("VB", PinUse::Power, Vec::new()),
+        pin("VDD", PinUse::Power, vec![m1(r(0, 900, width, 1100))]),
+        pin("VSS", PinUse::Ground, vec![m1(r(0, -100, width, 100))]),
+    ];
+    pins.sort_by(|a, b| a.name.cmp(&b.name));
+    Master {
+        name: name.into(),
+        class,
+        size: p(width, 1000),
+        site: Some(SiteId::new(0)),
+        symmetry: Symmetry {
+            x: true,
+            y: true,
+            r90: false,
+        },
+        area_um2: None,
+        dont_use: false,
+        special: Vec::new(),
+        has_liberty: false,
+        liberty_footprint: None,
+        estimated: false,
+        buses: Vec::new(),
+        pins,
+        obstructions: Vec::new(),
+        seq: None,
+        arcs: Vec::new(),
+        family: None,
+        footprint: FootprintId::new(0),
+    }
+}
+
+fn rule(name: &str, bottom: u32, cut: u32, top: u32) -> ViaRule {
+    let routing = |l: u32, enc: (i32, i32)| ViaRuleLayer {
+        layer: LayerId::new(l),
+        direction: None,
+        width: None,
+        enclosure: Some(enc),
+        rect: None,
+        spacing: None,
+        r_kohm: None,
+    };
+    ViaRule {
+        name: name.into(),
+        generate: true,
+        default: false,
+        layers: vec![
+            routing(bottom, (20, 10)),
+            routing(top, (10, 20)),
+            ViaRuleLayer {
+                layer: LayerId::new(cut),
+                direction: None,
+                width: None,
+                enclosure: None,
+                rect: Some(r(-25, -25, 25, 25)),
+                spacing: Some(p(100, 100)),
+                r_kohm: None,
+            },
+        ],
+        vias: Vec::new(),
+    }
+}
+
+fn libset(extra: Vec<Master>) -> LibSet {
+    libset_rules(extra, vec![rule("V12", 0, 1, 2), rule("V23", 2, 3, 4)])
+}
+
+fn libset_rules(extra: Vec<Master>, via_rules: Vec<ViaRule>) -> LibSet {
+    let mut masters = vec![
+        master("c", MasterClass::Core, 200),
+        master("tap", MasterClass::CoreWelltap, 100),
+        master("cap", MasterClass::CoreSpacer, 200),
+        master("blk", MasterClass::Block, 1000),
+    ];
+    masters.extend(extra);
+    masters.sort_by(|a, b| a.name.cmp(&b.name));
+    let members = (0..masters.len())
+        .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
+        .collect();
+    let lib = Library {
+        route: RouteRules {
+            vias: Vec::new(),
+            via_rules,
+            layers: Vec::new(),
+        },
+        name: "t".into(),
+        dbu_per_micron: 1000,
+        manufacturing_grid: 1,
+        delay: DelayKind::Liberty,
+        ref_slew: None,
+        thresholds: sc_db::library::Thresholds::default(),
+        source_units: None,
+        inputs: Vec::new(),
+        layers: vec![
+            layer("m1", LayerKind::Routing),
+            layer("v1", LayerKind::Cut),
+            layer("m2", LayerKind::Routing),
+            layer("v2", LayerKind::Cut),
+            layer("m3", LayerKind::Routing),
+        ],
+        sites: vec![Site {
+            name: "core".into(),
+            class: SiteClass::Core,
+            size: p(100, 1000),
+            symmetry: Symmetry::default(),
+        }],
+        masters,
+        families: Vec::new(),
+        footprints: vec![Footprint { members }],
+    };
+    LibSet::from_libraries(
+        "tt",
+        vec![LoadedLib {
+            path: "t.sclib".into(),
+            digest: [0; 32],
+            library: Arc::new(lib),
+        }],
+    )
+    .unwrap()
+}
+
+/// The library, a top module with `cells` instances of `c` placed in row 0 from x = 0 every
+/// 400, and four rows.
+fn design(cells: usize) -> Db {
+    design_on(cells, libset(Vec::new()))
+}
+
+fn design_on(cells: usize, libs: LibSet) -> Db {
+    let mut db = Db::new();
+    let c = libs.cell("c").unwrap();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    for i in 0..cells {
+        let u = t
+            .add_inst(&format!("u{i}"), top, MasterRef::LibCell(c))
+            .unwrap();
+        let x = i32::try_from(i).unwrap() * 400;
+        t.place(u, p(x, 0), Orient::N, PlaceStatus::Placed).unwrap();
+    }
+    for k in 0..4 {
+        let o = if k % 2 == 0 { Orient::N } else { Orient::FS };
+        t.add_row(
+            &format!("ROW_{k}"),
+            "core",
+            p(0, k * 1000),
+            o,
+            50,
+            p(100, 0),
+        );
+    }
+    let _ = t.commit("design");
+    db
+}
+
+fn supplies() -> Vec<Supply> {
+    vec![
+        Supply {
+            net: "VDD".into(),
+            use_: SupplyUse::Power,
+            pins: vec!["VDD".into(), "VB".into()],
+        },
+        Supply {
+            net: "VSS".into(),
+            use_: SupplyUse::Ground,
+            pins: vec!["VSS".into()],
+        },
+    ]
+}
+
+fn apply_supply(db: &mut Db, nets: &[Supply]) {
+    let plan = supply_nets(&db.snapshot(), nets).unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    for n in &plan.add_nets {
+        t.add_net(n, top).unwrap();
+    }
+    t.set_extension(Arc::new(plan.data)).unwrap();
+    let _ = t.commit("supply");
+}
+
+fn rails_pattern() -> PatternParams {
+    PatternParams {
+        name: "rails".into(),
+        spec: PatternSpec::Rails { layer: None },
+    }
+}
+
+fn straps_pattern(name: &str, layer: &str, axis: Axis) -> PatternParams {
+    PatternParams {
+        name: name.into(),
+        spec: PatternSpec::Straps {
+            layer: layer.into(),
+            axis,
+            width_um: 0.1,
+            spacing_um: 0.4,
+            pitch_um: 2.0,
+            offset_um: 0.5,
+        },
+    }
+}
+
+fn strategy(name: &str, pattern: &str) -> StrategyParams {
+    StrategyParams {
+        name: name.into(),
+        pattern: pattern.into(),
+        nets: None,
+        region_um: None,
+        via_rules: Vec::new(),
+        blockages_um: Vec::new(),
+    }
+}
+
+fn apply_plan(db: &mut Db, pats: &[PatternParams], strats: &[StrategyParams]) {
+    let data = plan(&db.snapshot(), pats, strats).unwrap();
+    let mut t = db.begin();
+    t.set_extension(Arc::new(data)).unwrap();
+    let _ = t.commit("plan");
+}
+
+fn apply_build(db: &mut Db, plan: &BuildPlan) {
+    let mut t = db.begin();
+    let mut ids = Vec::new();
+    for d in &plan.new_defs {
+        ids.push(
+            t.add_via_def(&d.name, d.bottom, d.cut, d.top, Vec::new(), Some(&d.params))
+                .unwrap(),
+        );
+    }
+    for s in &plan.segs {
+        t.add_seg(*s).unwrap();
+    }
+    for v in &plan.vias {
+        let def = match v.def {
+            DefRef::Existing(id) => id,
+            DefRef::New(i) => ids[i],
+        };
+        t.add_via(Via {
+            net: v.net,
+            via: ViaRef::Design(def),
+            at: v.at,
+            orient: Orient::N,
+            kind: RouteKind::Special,
+            status: RouteStatus::Fixed,
+            shape: v.shape,
+        })
+        .unwrap();
+    }
+    t.set_extension(Arc::new(plan.data.clone())).unwrap();
+    let _ = t.commit("pdn");
+}
+
+/// A design with the supply nets and the plan: rails, and vertical straps on `m2`.
+fn planned(cells: usize) -> Db {
+    let mut db = design(cells);
+    apply_supply(&mut db, &supplies());
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), straps_pattern("v", "m2", Axis::Vertical)],
+        &[strategy("rails", "rails"), strategy("straps", "v")],
+    );
+    db
+}
+
+fn built(cells: usize) -> Db {
+    let mut db = planned(cells);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    db
+}
+
+fn code(d: &sc_api::diag::Diagnostic) -> &str {
+    d.code().as_str()
+}
+
+/// The live special segments: (net name, layer, a, b, width, shape).
+fn segs(db: &Db) -> Vec<(String, u32, Point, Point, i32, RouteShape)> {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.segs.len())
+        .filter(|&i| *d.segs.alive.get(i))
+        .map(|i| {
+            let s = d.segs.row(SegId::new(i));
+            (
+                db.name(*d.nets.name.get(s.net.raw())).to_owned(),
+                s.layer.raw(),
+                s.a,
+                s.b,
+                s.width,
+                s.shape,
+            )
+        })
+        .collect()
+}
+
+/// The live vias: (net name, at, bottom, top).
+fn vias(db: &Db) -> Vec<(String, Point, u32, u32)> {
+    let snap = db.snapshot();
+    let d = &snap.design;
+    (0..d.vias.len())
+        .filter(|&i| *d.vias.alive.get(i))
+        .map(|i| {
+            let v = d.vias.row(sc_core::id::ViaId::new(i));
+            let ViaRef::Design(def) = v.via else { panic!() };
+            (
+                db.name(*d.nets.name.get(v.net.raw())).to_owned(),
+                v.at,
+                d.via_defs.bottom.get(def.raw()).raw(),
+                d.via_defs.top.get(def.raw()).raw(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn supply_nets_adds_the_nets_and_warns_of_unmatched_pins() {
+    let mut db = design(2);
+    let only_vdd = vec![supplies()[0].clone()];
+    let plan = supply_nets(&db.snapshot(), &only_vdd).unwrap();
+    assert_eq!(plan.add_nets, ["VDD"]);
+    // Two cells: VB and VDD match, VSS does not.
+    assert_eq!((plan.connected, plan.unconnected), (4, 2));
+    let w = plan.warning.unwrap();
+    assert_eq!(code(&w), "FLP0020");
+    assert!(w.message.contains("u0/VSS, u1/VSS"), "{}", w.message);
+    apply_supply(&mut db, &supplies());
+    let again = supply_nets(&db.snapshot(), &supplies()).unwrap();
+    assert!(again.add_nets.is_empty());
+    assert_eq!((again.connected, again.unconnected), (6, 0));
+    assert!(again.warning.is_none());
+}
+
+#[test]
+fn supply_nets_refuses_bad_declarations() {
+    let db = design(1);
+    let snap = db.snapshot();
+    let e = supply_nets(&snap, &[]).unwrap_err();
+    assert_eq!(
+        (code(&e), e.message.as_str()),
+        ("FLP0019", "the list of supply nets is empty")
+    );
+    let mut twice = supplies();
+    twice[1].net = "VDD".into();
+    let e = supply_nets(&snap, &twice).unwrap_err();
+    assert!(
+        code(&e) == "FLP0019" && e.message.contains("declared twice"),
+        "{}",
+        e.message
+    );
+    let mut no_pins = supplies();
+    no_pins[0].pins.clear();
+    let e = supply_nets(&snap, &no_pins).unwrap_err();
+    assert!(code(&e) == "FLP0019" && e.message.contains("no pin pattern"));
+    // A ground net that takes the power pins.
+    let mut wrong = supplies();
+    wrong[0].use_ = SupplyUse::Ground;
+    let e = supply_nets(&snap, &wrong).unwrap_err();
+    assert_eq!(code(&e), "FLP0021");
+    assert!(
+        e.message
+            .contains("matches pin `VB` of master `c`, which is a power pin"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn plan_checks_its_rules() {
+    let db = design(1);
+    let e = plan(
+        &db.snapshot(),
+        &[rails_pattern()],
+        &[strategy("r", "rails")],
+    )
+    .unwrap_err();
+    assert_eq!(code(&e), "FLP0023");
+    let db = planned(1);
+    let snap = db.snapshot();
+    let bad = |pats: &[PatternParams], strats: &[StrategyParams], what: &str| {
+        let e = plan(&snap, pats, strats).unwrap_err();
+        assert_eq!(code(&e), "FLP0022", "{}", e.message);
+        assert!(
+            e.message.contains(what),
+            "{} does not contain {what}",
+            e.message
+        );
+    };
+    let mut odd = straps_pattern("v", "m2", Axis::Vertical);
+    if let PatternSpec::Straps { width_um, .. } = &mut odd.spec {
+        *width_um = 0.101;
+    }
+    bad(&[odd], &[strategy("s", "v")], "is odd");
+    bad(
+        &[straps_pattern("v", "v1", Axis::Vertical)],
+        &[strategy("s", "v")],
+        "not a routing layer",
+    );
+    bad(
+        &[rails_pattern()],
+        &[strategy("s", "nope")],
+        "unknown pattern",
+    );
+    let mut wide = straps_pattern("v", "m2", Axis::Vertical);
+    if let PatternSpec::Straps { pitch_um, .. } = &mut wide.spec {
+        *pitch_um = 0.5;
+    }
+    bad(&[wide], &[strategy("s", "v")], "more than the pitch");
+    let mut s = strategy("s", "rails");
+    s.nets = Some(vec!["VIO".into()]);
+    bad(&[rails_pattern()], &[s], "not a supply net");
+    let mut s = strategy("s", "rails");
+    s.via_rules = vec![ViaRuleParams {
+        bottom: "m1".into(),
+        top: "m2".into(),
+        rule: "V23".into(),
+    }];
+    bad(&[rails_pattern()], &[s], "not a generate via rule");
+    let mut s = strategy("s", "rails");
+    s.region_um = Some([1.0, 1.0, 1.0, 2.0]);
+    bad(&[rails_pattern()], &[s], "region is empty");
+}
+
+#[test]
+fn a_rail_per_row_at_the_cell_pins() {
+    let mut db = planned(1);
+    let b = build(&db.snapshot(), &["rails".into()]).unwrap();
+    apply_build(&mut db, &b);
+    let mut rails: Vec<_> = segs(&db)
+        .into_iter()
+        .map(|(n, l, a, b, w, s)| (a.y, n, l, a.x, b.x, w, s))
+        .collect();
+    rails.sort_by_key(|t| (t.0, t.1.clone(), t.3));
+    let want: Vec<_> = [
+        (0, "VSS"),
+        (1000, "VDD"),
+        (2000, "VSS"),
+        (3000, "VDD"),
+        (4000, "VSS"),
+    ]
+    .into_iter()
+    .map(|(y, n)| (y, n.to_owned(), 0, 0, 5000, 200, RouteShape::FollowPin))
+    .collect();
+    assert_eq!(rails, want);
+    assert!(vias(&db).is_empty());
+}
+
+#[test]
+fn straps_follow_pitch_offset_and_net_order() {
+    let db = built(1);
+    let mut straps: Vec<_> = segs(&db)
+        .into_iter()
+        .filter(|s| s.1 == 2)
+        .map(|(n, _, a, b, w, s)| (a.x, n, a.y, b.y, w, s))
+        .collect();
+    straps.sort_by_key(|t| (t.0, t.1.clone(), t.2));
+    // Offset 500 and pitch 2000: VDD at 500, 2500, 4500; VSS 500 further (width 100 plus
+    // spacing 400) at 1000, 3000; the VSS strap at 5000 would leave the core. The straps run
+    // over the rails on the core edges, from y -100 to 4100.
+    let want: Vec<_> = [
+        (500, "VDD"),
+        (1000, "VSS"),
+        (2500, "VDD"),
+        (3000, "VSS"),
+        (4500, "VDD"),
+    ]
+    .into_iter()
+    .map(|(x, n)| (x, n.to_owned(), -100, 4100, 100, RouteShape::Stripe))
+    .collect();
+    assert_eq!(straps, want);
+    // Building again is refused.
+    let e = build(&db.snapshot(), &["straps".into()]).unwrap_err();
+    assert_eq!(
+        (code(&e), e.message.as_str()),
+        ("FLP0025", "strategy `straps` is built already")
+    );
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0025");
+}
+
+#[test]
+fn vias_at_crossings_of_one_net_only() {
+    let db = built(1);
+    let v = vias(&db);
+    // VDD: 3 straps by 2 rails; VSS: 2 straps by 3 rails.
+    assert_eq!(v.len(), 12);
+    for (net, at, b, t) in &v {
+        assert_eq!((*b, *t), (0, 2));
+        let x_vdd = [500, 2500, 4500].contains(&at.x);
+        let y_vdd = [1000, 3000].contains(&at.y);
+        assert_eq!(x_vdd, net == "VDD", "{net} at {at:?}");
+        assert_eq!(y_vdd, net == "VDD", "{net} at {at:?}");
+    }
+    // The straps cover the whole rail on the core edge: the via is centred on it.
+    assert!(
+        v.iter()
+            .any(|(n, at, _, _)| n == "VSS" && *at == p(1000, 0))
+    );
+    // No via where a VDD strap crosses a VSS rail.
+    assert!(
+        !v.iter()
+            .any(|(_, at, _, _)| *at == p(500, 2000) || *at == p(500, 0))
+    );
+    // The via definition: one cut column, two rows in each 100 by 200 overlap.
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let names: Vec<_> = (0..d.via_defs.len())
+        .map(|i| db.name(*d.via_defs.name.get(i)).to_owned())
+        .collect();
+    assert_eq!(names, ["V12_1x2_20_10_10_20"]);
+    assert!(check(&snap).unwrap().clean(), "{:?}", check(&snap).unwrap());
+}
+
+#[test]
+fn a_crossing_over_two_layers_gets_a_stacked_via() {
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), straps_pattern("v3", "m3", Axis::Vertical)],
+        &[strategy("rails", "rails"), strategy("straps", "v3")],
+    );
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    let v = vias(&db);
+    assert_eq!(v.len(), 24);
+    let at = p(500, 1000);
+    let mut here: Vec<_> = v.iter().filter(|x| x.1 == at).map(|x| (x.2, x.3)).collect();
+    here.sort_unstable();
+    assert_eq!(here, [(0, 2), (2, 4)]);
+    assert!(check(&db.snapshot()).unwrap().clean());
+}
+
+#[test]
+fn blockages_cut_shapes_and_skip_vias() {
+    let mut db = planned(1);
+    let mut t = db.begin();
+    // A routing blockage on m2 across the strap at x = 500 from y 1500 to 2500.
+    t.add_blockage(
+        BlockageKind::Routing,
+        r(400, 1500, 600, 2500),
+        0.0,
+        Some(LayerId::new(2)),
+    )
+    .unwrap();
+    // A routing blockage on v1 over the crossing at (1000, 2000).
+    t.add_blockage(
+        BlockageKind::Routing,
+        r(900, 1900, 1100, 2100),
+        0.0,
+        Some(LayerId::new(1)),
+    )
+    .unwrap();
+    let _ = t.commit("blockages");
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert_eq!(code(&b.notes[0]), "FLP0037");
+    assert!(
+        b.notes[0].message.starts_with("1 crossings"),
+        "{}",
+        b.notes[0].message
+    );
+    apply_build(&mut db, &b);
+    let mut at500: Vec<_> = segs(&db)
+        .into_iter()
+        .filter(|s| s.1 == 2 && s.2.x == 500)
+        .map(|s| (s.2.y, s.3.y))
+        .collect();
+    at500.sort_unstable();
+    assert_eq!(at500, [(-100, 1500), (2500, 4100)]);
+    let v = vias(&db);
+    assert!(!v.iter().any(|x| x.1 == p(1000, 2000)));
+    assert_eq!(v.len(), 11);
+    // The check does not count the blocked crossing as missing.
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!((rep.missing, rep.blocked), (0, 1));
+}
+
+#[test]
+fn a_strategy_blockage_and_a_macro_cut_the_rails() {
+    let mut db = design(0);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let blk = libs.cell("blk").unwrap();
+    let c = libs.cell("c").unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let u = t.add_inst("u0", top, MasterRef::LibCell(c)).unwrap();
+    t.place(u, p(0, 0), Orient::N, PlaceStatus::Placed).unwrap();
+    // The block's VDD pin spans y 900 to 1100 across its 1000 DBU at x 3000.
+    let m = t.add_inst("m0", top, MasterRef::LibCell(blk)).unwrap();
+    t.place(m, p(3000, 0), Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("macro");
+    apply_supply(&mut db, &supplies());
+    let mut s = strategy("rails", "rails");
+    s.blockages_um = vec![[1.0, 3.9, 2.0, 4.1]];
+    apply_plan(&mut db, &[rails_pattern()], &[s]);
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    let pieces = |y: i32| {
+        let mut v: Vec<_> = segs(&db)
+            .into_iter()
+            .filter(|s| s.2.y == y)
+            .map(|s| (s.2.x, s.3.x))
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(pieces(4000), [(0, 1000), (2000, 5000)]);
+    // The macro's pins on m1 block the rails at y 0 and 1000 from x 3000 to 4000.
+    assert_eq!(pieces(1000), [(0, 3000), (4000, 5000)]);
+    assert_eq!(pieces(0), [(0, 3000), (4000, 5000)]);
+    assert_eq!(pieces(2000), [(0, 5000)]);
+}
+
+#[test]
+fn remove_by_tag_and_by_use() {
+    let mut db = built(1);
+    let before = db.snapshot();
+    let defs_before = before.design.via_defs.len();
+    let plan = remove(&db.snapshot(), &["straps".into()], None).unwrap();
+    assert_eq!(plan.removed, ["straps"]);
+    assert_eq!(
+        (plan.segs.len(), plan.vias.len(), plan.defs.len()),
+        (5, 12, 1)
+    );
+    assert!(plan.note.is_none());
+    apply_remove(&mut db, &plan);
+    assert!(segs(&db).iter().all(|s| s.5 == RouteShape::FollowPin));
+    assert_eq!(segs(&db).len(), 5);
+    assert!(vias(&db).is_empty());
+    let snap = db.snapshot();
+    let live_defs = (0..defs_before)
+        .filter(|&i| *snap.design.via_defs.alive.get(i))
+        .count();
+    assert_eq!(live_defs, 0);
+    let data = super::data_of(&snap.design).unwrap();
+    assert!(data.built[0].is_some() && data.built[1].is_none());
+    let e = remove(&snap, &["straps".into()], None).unwrap_err();
+    assert_eq!(
+        (code(&e), e.message.as_str()),
+        ("FLP0025", "strategy `straps` is not built")
+    );
+    // Build the straps again, then remove the rails: the straps' vias on the rails go too.
+    let b = build(&snap, &[]).unwrap();
+    apply_build(&mut db, &b);
+    let plan = remove(&db.snapshot(), &[], Some(ShapeUse::FollowPin)).unwrap();
+    assert_eq!(plan.removed, ["rails"]);
+    assert_eq!((plan.segs.len(), plan.vias.len()), (5, 12));
+    apply_remove(&mut db, &plan);
+    assert!(segs(&db).iter().all(|s| s.5 == RouteShape::Stripe));
+    assert!(vias(&db).is_empty());
+    let data = super::data_of(&db.snapshot().design).unwrap().clone();
+    assert!(data.built[1].as_ref().unwrap().vias.is_empty());
+}
+
+#[test]
+fn removing_shapes_deleted_elsewhere_is_a_note() {
+    let mut db = built(1);
+    let mut t = db.begin();
+    t.delete_seg(SegId::new(0)).unwrap();
+    let _ = t.commit("edit");
+    let plan = remove(&db.snapshot(), &["rails".into()], None).unwrap();
+    let n = plan.note.unwrap();
+    assert_eq!(code(&n), "FLP0031");
+    assert!(n.message.starts_with("1 recorded shapes"), "{}", n.message);
+}
+
+fn apply_remove(db: &mut Db, plan: &super::remove::RemovePlan) {
+    let mut t = db.begin();
+    for &v in &plan.vias {
+        t.delete_via(v).unwrap();
+    }
+    for &s in &plan.segs {
+        t.delete_seg(s).unwrap();
+    }
+    for &d in &plan.defs {
+        t.delete_via_def(d).unwrap();
+    }
+    t.set_extension(Arc::new(plan.data.clone())).unwrap();
+    let _ = t.commit("remove");
+}
+
+#[test]
+fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
+    let mut db = built(2);
+    assert!(check(&db.snapshot()).unwrap().clean());
+    let snap = db.snapshot();
+    let libs = snap.design.libs.clone().unwrap();
+    let top = snap.design.top.unwrap();
+    let mut t = db.begin();
+    // A cell half a row up: its rail pins sit between the rails.
+    let u = t
+        .add_inst("off", top, MasterRef::LibCell(libs.cell("c").unwrap()))
+        .unwrap();
+    t.place(u, p(1200, 500), Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    // A via less at the crossing of the VDD strap at x 500 and the rail at y 1000.
+    let k = (0..snap.design.vias.len())
+        .find(|&i| *snap.design.vias.at.get(i) == p(500, 1000))
+        .unwrap();
+    t.delete_via(sc_core::id::ViaId::new(k)).unwrap();
+    // A piece of VSS wiring on m3 that touches nothing.
+    let vss = super::supply::top_net(&snap.design, top, "VSS").unwrap();
+    t.add_seg(sc_db::Seg {
+        net: vss,
+        layer: LayerId::new(4),
+        a: p(100, 100),
+        b: p(300, 100),
+        width: 100,
+        ext_a: None,
+        ext_b: None,
+        kind: RouteKind::Special,
+        status: RouteStatus::Fixed,
+        shape: RouteShape::Stripe,
+        form: sc_db::SegForm::Path,
+    })
+    .unwrap();
+    let _ = t.commit("break");
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.unreached, 2);
+    assert_eq!(rep.unreached_list, ["off/VDD", "off/VSS"]);
+    assert_eq!(rep.missing, 1);
+    assert_eq!(rep.missing_list, ["VDD (450, 900) m1-m2"]);
+    // The VDD strap at 500 lost its only via to the rail at 1000 but keeps the one at 3000;
+    // the m3 piece floats.
+    assert_eq!(rep.floating.get("VSS"), Some(&1));
+    assert_eq!(rep.floating.get("VDD"), Some(&0));
+    let codes: Vec<_> = rep.errors().iter().map(|e| code(e).to_owned()).collect();
+    assert_eq!(codes, ["FLP0028", "FLP0029", "FLP0030"]);
+}
+
+#[test]
+fn a_rails_only_grid_floats_each_rail_but_one() {
+    let mut db = planned(1);
+    let b = build(&db.snapshot(), &["rails".into()]).unwrap();
+    apply_build(&mut db, &b);
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.floating.get("VDD"), Some(&1));
+    assert_eq!(rep.floating.get("VSS"), Some(&2));
+}
+
+#[test]
+fn the_build_is_deterministic() {
+    let a = planned(3);
+    let b = planned(3);
+    let pa = build(&a.snapshot(), &[]).unwrap();
+    let pb = build(&b.snapshot(), &[]).unwrap();
+    assert_eq!(pa.segs, pb.segs);
+    assert_eq!(pa.vias, pb.vias);
+    assert_eq!(pa.new_defs, pb.new_defs);
+    assert_eq!(pa.data, pb.data);
+    assert_eq!(pa.data.to_bytes().unwrap(), pb.data.to_bytes().unwrap());
+}
+
+#[test]
+fn rails_need_cells_with_rail_pins() {
+    let mut db = design(0);
+    apply_supply(&mut db, &supplies());
+    let mut pat = rails_pattern();
+    pat.spec = PatternSpec::Rails {
+        layer: Some("m2".into()),
+    };
+    apply_plan(&mut db, &[pat], &[strategy("rails", "rails")]);
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0026");
+    assert!(
+        e.message
+            .contains("no cell of the design has a pin of nets VDD, VSS on layer `m2`"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn masters_that_disagree_on_a_rail_are_flp0026() {
+    let mut odd = master("c2", MasterClass::Core, 200);
+    odd.pins[1].shapes = vec![m1(r(0, 880, 200, 1100))];
+    let mut db = Db::new();
+    let libs = libset(vec![odd]);
+    let (c, c2) = (libs.cell("c").unwrap(), libs.cell("c2").unwrap());
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    t.add_inst("a", top, MasterRef::LibCell(c)).unwrap();
+    t.add_inst("b", top, MasterRef::LibCell(c2)).unwrap();
+    t.add_row("ROW_0", "core", p(0, 0), Orient::N, 10, p(100, 0));
+    let _ = t.commit("d");
+    apply_supply(&mut db, &supplies());
+    apply_plan(&mut db, &[rails_pattern()], &[strategy("rails", "rails")]);
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0026");
+    assert!(e.message.contains("masters `c` and `c2`"), "{}", e.message);
+}
+
+#[test]
+fn a_crossing_too_small_for_a_cut_is_skipped_with_a_note() {
+    let mut db = design(1);
+    apply_supply(&mut db, &supplies());
+    let mut thin = straps_pattern("v", "m2", Axis::Vertical);
+    if let PatternSpec::Straps { width_um, .. } = &mut thin.spec {
+        *width_um = 0.06;
+    }
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), thin],
+        &[strategy("rails", "rails"), strategy("straps", "v")],
+    );
+    let b = build(&db.snapshot(), &[]).unwrap();
+    assert!(b.vias.is_empty());
+    let n = &b.notes[0];
+    assert_eq!(code(n), "FLP0042");
+    assert!(
+        n.message.starts_with("15 crossings overlap too little for a via and get none, the first: net `VDD` at (500, 1000), via rule `V12` between `m1` and `m2`: no cut of 50 by 50 DBU fits an overlap of 60 by 200 DBU"),
+        "{}",
+        n.message
+    );
+    apply_build(&mut db, &b);
+    // VSS straps at 960, 2960 and 4960 (60 wide), VDD at 500, 2500, 4500.
+    assert_eq!(check(&db.snapshot()).unwrap().missing, 15);
+}
+
+#[test]
+fn a_layer_pair_without_a_generate_rule_is_flp0027() {
+    let mut db = design_on(1, libset_rules(Vec::new(), vec![rule("V12", 0, 1, 2)]));
+    apply_supply(&mut db, &supplies());
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), straps_pattern("v3", "m3", Axis::Vertical)],
+        &[strategy("rails", "rails"), strategy("straps", "v3")],
+    );
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0027");
+    assert!(
+        e.message
+            .contains("no generate via rule between `m2` and `m3`"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_supply_net_missing_from_the_netlist_is_flp0040() {
+    // A stored plan whose supply net the top module does not have (as a checkpoint could hold).
+    let mut db = planned(1);
+    let mut data: PdnData = super::data_of(&db.snapshot().design).unwrap().clone();
+    data.supplies[0].net = "VDDX".into();
+    for s in &mut data.strategies {
+        s.nets[0] = "VDDX".into();
+    }
+    let mut t = db.begin();
+    t.set_extension(Arc::new(data)).unwrap();
+    let _ = t.commit("x");
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(
+        (code(&e), e.message.as_str()),
+        (
+            "FLP0040",
+            "supply net `VDDX` is not a net of the top module; run `floorplan.supply_nets`"
+        )
+    );
+}
+
+#[test]
+fn the_check_skips_macro_pins() {
+    let mut db = built(1);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let m = t
+        .add_inst("m0", top, MasterRef::LibCell(libs.cell("blk").unwrap()))
+        .unwrap();
+    t.place(m, p(3000, 1500), Orient::N, PlaceStatus::Fixed)
+        .unwrap();
+    let _ = t.commit("macro");
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!((rep.macro_pins, rep.unreached), (3, 0));
+}
+
+#[test]
+fn build_needs_rows_and_a_plan() {
+    let db = design(1);
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0039");
+    let e = remove(&db.snapshot(), &[], None).unwrap_err();
+    assert_eq!(code(&e), "FLP0039");
+    let mut db = Db::new();
+    let libs = libset(Vec::new());
+    let c = libs.cell("c").unwrap();
+    let mut t = db.begin();
+    t.set_libs(libs).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    t.add_inst("a", top, MasterRef::LibCell(c)).unwrap();
+    let _ = t.commit("d");
+    apply_supply(&mut db, &supplies());
+    apply_plan(&mut db, &[rails_pattern()], &[strategy("rails", "rails")]);
+    let e = build(&db.snapshot(), &[]).unwrap_err();
+    assert_eq!(code(&e), "FLP0036");
+}
+
+#[test]
+fn a_built_grid_refuses_a_new_plan_or_supply() {
+    let db = built(1);
+    let snap = db.snapshot();
+    let e = plan(&snap, &[rails_pattern()], &[strategy("r", "rails")]).unwrap_err();
+    assert_eq!(code(&e), "FLP0024");
+    let e = supply_nets(&snap, &supplies()).unwrap_err();
+    assert_eq!(code(&e), "FLP0024");
+}
+
+#[test]
+fn a_record_with_bad_numbers_is_refused() {
+    let db = built(1);
+    let mut data: PdnData = super::data_of(&db.snapshot().design).unwrap().clone();
+    if let super::data::PatternKind::Straps { pitch, .. } = &mut data.patterns[1].kind {
+        *pitch = 0;
+    }
+    let e = PdnData::from_bytes(&data.to_bytes().unwrap()).unwrap_err();
+    assert_eq!(e, "pattern `v` has a bad width, spacing, pitch or offset");
+}
+
+#[test]
+fn the_record_survives_a_checkpoint() {
+    let db = built(1);
+    let data: PdnData = super::data_of(&db.snapshot().design).unwrap().clone();
+    let bytes = data.to_bytes().unwrap();
+    assert_eq!(PdnData::from_bytes(&bytes).unwrap(), data);
+}
+
+fn taps(db: &Db, p: &TapParams) -> crate::tap::TapPlan {
+    tapcells(&db.snapshot(), p).unwrap()
+}
+
+fn tap_params(distance_um: f64, endcap: bool) -> TapParams {
+    TapParams {
+        tap_master: "tap".into(),
+        distance_um,
+        endcap_master: endcap.then(|| "cap".into()),
+    }
+}
+
+#[test]
+fn taps_form_a_checkerboard() {
+    let db = design(0);
+    let plan = taps(&db, &tap_params(1.0, false));
+    let mut by_row: Vec<Vec<i32>> = vec![Vec::new(); 4];
+    for i in &plan.insts {
+        let row = usize::try_from(i.at.y / 1000).unwrap();
+        by_row[row].push(i.at.x);
+        assert_eq!(i.orient, if row % 2 == 0 { Orient::N } else { Orient::FS });
+    }
+    // Rows 0 and 3 are edge rows: pitch 1000 (the distance), start at 1000. Rows 1 and 2:
+    // pitch 2000; row 2 (N) starts at half a pitch, row 1 (FS) at a whole one.
+    assert_eq!(by_row[0], [1000, 2000, 3000, 4000]);
+    assert_eq!(by_row[3], [1000, 2000, 3000, 4000]);
+    assert_eq!(by_row[1], [2000, 4000]);
+    assert_eq!(by_row[2], [1000, 3000]);
+    assert_eq!(plan.taps, 12);
+    assert_eq!(plan.insts[0].name, "TAP_ROW_0_0");
+    assert!(plan.notes.is_empty());
+}
+
+#[test]
+fn taps_move_past_cells_and_end_caps_go_to_row_ends() {
+    // A cell of 200 at x = 0 and x = 400 in row 0, and one at 1000 to 1200.
+    let mut db = design(2);
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    let u = t
+        .add_inst("x", top, MasterRef::LibCell(libs.cell("c").unwrap()))
+        .unwrap();
+    t.place(u, p(1000, 0), Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = t.commit("x");
+    let plan = taps(&db, &tap_params(1.0, true));
+    let row0: Vec<_> = plan
+        .insts
+        .iter()
+        .filter(|i| i.at.y == 0)
+        .map(|i| (i.name.clone(), i.at.x))
+        .collect();
+    // The left end of row 0 holds u0, so its left end cap is skipped; the first tap position
+    // (1000) holds the cell `x`, so the tap moves to the next free site.
+    assert_eq!(
+        row0,
+        [
+            ("ENDCAP_ROW_0_R".to_owned(), 4800),
+            ("TAP_ROW_0_0".to_owned(), 1200),
+            ("TAP_ROW_0_1".to_owned(), 2200),
+            ("TAP_ROW_0_2".to_owned(), 3200),
+            ("TAP_ROW_0_3".to_owned(), 4200),
+        ]
+    );
+    assert_eq!((plan.endcaps, plan.endcaps_skipped), (7, 1));
+}
+
+#[test]
+fn tap_parameters_and_names_are_checked() {
+    let db = design(0);
+    let snap = db.snapshot();
+    let e = tapcells(
+        &snap,
+        &TapParams {
+            tap_master: "c".into(),
+            ..tap_params(1.0, false)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(code(&e), "FLP0032");
+    assert!(e.message.contains("not a well tap cell"), "{}", e.message);
+    let e = tapcells(&snap, &tap_params(0.05, false)).unwrap_err();
+    assert!(
+        code(&e) == "FLP0032" && e.message.contains("below the tap width"),
+        "{}",
+        e.message
+    );
+    let e = tapcells(
+        &snap,
+        &TapParams {
+            endcap_master: Some("blk2".into()),
+            ..tap_params(1.0, false)
+        },
+    )
+    .unwrap_err();
+    assert!(code(&e) == "FLP0032" && e.message.contains("`blk2` is not a cell"));
+    let mut db = design(0);
+    let top = db.snapshot().design.top.unwrap();
+    let libs = db.snapshot().design.libs.clone().unwrap();
+    let mut t = db.begin();
+    t.add_inst(
+        "TAP_ROW_2_1",
+        top,
+        MasterRef::LibCell(libs.cell("c").unwrap()),
+    )
+    .unwrap();
+    let _ = t.commit("x");
+    let e = tapcells(&db.snapshot(), &tap_params(1.0, false)).unwrap_err();
+    assert_eq!(
+        (code(&e), e.message.as_str()),
+        (
+            "FLP0033",
+            "the top module has an instance named `TAP_ROW_2_1` already, or two rows give it"
+        )
+    );
+}
+
+#[test]
+fn a_covered_row_skips_tap_positions() {
+    let mut db = design(0);
+    let mut t = db.begin();
+    t.add_blockage(BlockageKind::Placement, r(0, 0, 5000, 1000), 0.0, None)
+        .unwrap();
+    let _ = t.commit("b");
+    let plan = taps(&db, &tap_params(1.0, false));
+    assert!(plan.insts.iter().all(|i| i.at.y != 0));
+    let n = &plan.notes[0];
+    assert_eq!(
+        (code(n), n.message.as_str()),
+        (
+            "FLP0034",
+            "4 tap positions are covered and have no free site within one pitch"
+        )
+    );
+}
+
+#[test]
+fn taps_and_rails_check_clean() {
+    let mut db = design(0);
+    let plan = taps(&db, &tap_params(1.0, true));
+    let top = db.snapshot().design.top.unwrap();
+    let mut t = db.begin();
+    for i in &plan.insts {
+        let u = t
+            .add_inst(&i.name, top, MasterRef::LibCell(i.cell))
+            .unwrap();
+        t.place(u, i.at, i.orient, PlaceStatus::Fixed).unwrap();
+    }
+    let _ = t.commit("taps");
+    apply_supply(&mut db, &supplies());
+    apply_plan(
+        &mut db,
+        &[rails_pattern(), straps_pattern("v", "m2", Axis::Vertical)],
+        &[strategy("rails", "rails"), strategy("straps", "v")],
+    );
+    let b = build(&db.snapshot(), &[]).unwrap();
+    apply_build(&mut db, &b);
+    let rep = check(&db.snapshot()).unwrap();
+    assert_eq!(rep.pins, 2 * u64::from(plan.taps + plan.endcaps));
+    assert!(rep.clean(), "{rep:?}");
+}

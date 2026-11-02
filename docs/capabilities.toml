@@ -588,17 +588,18 @@ area = "Floorplanning"
 name = "Power grid synthesis (rings, stripes, rails, via arrays)"
 need = "Generate the power grid"
 reference = "pdn"
-status = "planned"
-issues = [75]
-note = "No power grid commands"
+status = "done"
+issues = [75, 215]
+note = "`floorplan.supply_nets`, `floorplan.pdn_plan`, `floorplan.pdn`, `floorplan.pdn_check` and `floorplan.pdn_remove`, sc-floorplan: rails and straps with generated stacked vias; no rings, macro connections or design rule check of the shapes"
 
 [[capability]]
 area = "Floorplanning"
 name = "Well tap and end cap insertion"
 need = "Latch-up protection cells"
 reference = "tap"
-status = "planned"
+status = "done"
 issues = [215]
+note = "`floorplan.tapcells`, sc-floorplan: checkerboard taps and end caps at row ends; rows cut by macros get no end caps at the cut"
 
 [[capability]]
 area = "Floorplanning"

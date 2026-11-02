@@ -1,11 +1,15 @@
-//! The floorplan: die, rows and I/O pins from the cell area.
+//! The floorplan: die, rows and I/O pins from the cell area, the power grid, and tap cells.
 //!
 //! [`init()`] reads a snapshot and returns a [`Plan`]; it never changes a design. The command
-//! `floorplan.init` in `sc-app` applies the plan in one transaction.
+//! `floorplan.init` in `sc-app` applies the plan in one transaction. The power grid steps
+//! ([`pdn`]) and [`tap::tapcells`] work the same way.
 
 pub mod codes;
 pub mod init;
 pub mod io_pins;
+pub mod pdn;
+pub mod tap;
 
 pub use codes::CODES;
 pub use init::{InitParams, IoPlacement, MacroMode, MacroPlacement, Plan, RowSpec, init};
+pub use pdn::PDN;

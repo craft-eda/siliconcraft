@@ -235,3 +235,115 @@ fn two_core_sites_need_a_named_site() {
     );
     assert_eq!(before.epoch, ctx.db.snapshot().epoch);
 }
+
+fn diags(ctx: &mut Ctx) -> Vec<Diagnostic> {
+    let (events, _) = ctx.env.events.take_sorted();
+    events.into_iter().map(|(_, _, d)| d).collect()
+}
+
+/// The flat netlist with a floorplan, the sky130 supply nets and the `pdn` knob defaults.
+fn supplied(reg: &Registry, dir: &std::path::Path) -> Ctx {
+    let mut ctx = netlist(reg, dir);
+    for d in super::pdn::PdnKnobs::defs() {
+        ctx.env.knobs.insert(d.name, d.default);
+    }
+    run(reg, "floorplan.init", &mut ctx, args()).unwrap();
+    let out = run(
+        reg,
+        "floorplan.supply_nets",
+        &mut ctx,
+        json!({"nets": [
+            {"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]},
+            {"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(out["added"], json!(["VPWR", "VGND"]));
+    assert_eq!(out["unconnected_pins"], json!(0));
+    let _ = diags(&mut ctx);
+    ctx
+}
+
+#[test]
+fn the_default_plan_is_a_note_and_the_grid_undoes() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = supplied(&reg, dir.path());
+    let out = run(&reg, "floorplan.pdn_plan", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["strategies"], json!(["rails", "straps_v", "straps_h"]));
+    let d = diags(&mut ctx);
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].code().as_str(), "FLP0035");
+    assert!(
+        d[0].message.contains(
+            "straps_v: vertical straps on met4, width 1.6 um, spacing 11.97 um, pitch 27.14 um, offset 13.57 um"
+        ),
+        "{}",
+        d[0].message
+    );
+    let before = ctx.db.snapshot();
+    let out = run(&reg, "floorplan.pdn", &mut ctx, json!({})).unwrap();
+    assert_eq!(out["built"][0]["name"], json!("rails"));
+    assert_ne!(before.epoch, ctx.db.snapshot().epoch);
+    ctx.db.undo().unwrap();
+    assert!(before.design.content_eq(&ctx.db.snapshot().design));
+}
+
+#[test]
+fn pdn_check_reports_or_fails() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = supplied(&reg, dir.path());
+    run(&reg, "floorplan.pdn_plan", &mut ctx, json!({})).unwrap();
+    // Rails only: each rail but one floats.
+    run(
+        &reg,
+        "floorplan.pdn",
+        &mut ctx,
+        json!({"strategies": ["rails"]}),
+    )
+    .unwrap();
+    let _ = diags(&mut ctx);
+    let out = run(
+        &reg,
+        "floorplan.pdn_check",
+        &mut ctx,
+        json!({"require": "report"}),
+    )
+    .unwrap();
+    let d = diags(&mut ctx);
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].code().as_str(), "FLP0038");
+    assert!(out["floating_shapes"].as_u64().unwrap() > 0);
+    run(
+        &reg,
+        "floorplan.pdn_check",
+        &mut ctx,
+        json!({"require": "clean"}),
+    )
+    .unwrap();
+    let codes: Vec<_> = diags(&mut ctx)
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect();
+    assert_eq!(codes, ["FLP0030"]);
+    // Removing with both a tag and a use is refused and changes nothing.
+    let before = ctx.db.snapshot();
+    let e = run(
+        &reg,
+        "floorplan.pdn_remove",
+        &mut ctx,
+        json!({"strategies": ["rails"], "use": "followpin"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "FLP0041");
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+    let out = run(
+        &reg,
+        "floorplan.pdn_remove",
+        &mut ctx,
+        json!({"use": "followpin"}),
+    )
+    .unwrap();
+    assert_eq!(out["removed"], json!(["rails"]));
+}

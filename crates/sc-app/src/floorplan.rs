@@ -15,8 +15,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::Registry;
 
+pub mod pdn;
+pub mod tap;
+
 pub(crate) fn add(reg: &mut Registry) {
     reg.add(Box::new(InitCmd));
+    pdn::add(reg);
+    tap::add(reg);
 }
 
 /// The parameters of `floorplan.init`. The three numbers have no default: no published
