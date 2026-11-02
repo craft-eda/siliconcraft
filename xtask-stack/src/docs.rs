@@ -1370,6 +1370,7 @@ mod tests {
             ("bit", "The Bit IR"),
             ("hier", "The recorded hierarchy"),
             ("lit_nets", "The literal table of the mapping"),
+            ("pdn", "The power grid: supply nets, patterns"),
             ("rtl", "The RTL sources"),
             ("slang.bundle", "request bundle"),
             ("word", "The Word IR: word-level modules, ops and values."),
@@ -1381,7 +1382,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 7);
+        assert_eq!(page.matches("### Extension `").count(), 8);
     }
 
     #[test]
