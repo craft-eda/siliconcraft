@@ -6,6 +6,7 @@
 pub mod budget;
 pub mod cert;
 pub mod codes;
+mod cone;
 pub mod outputs;
 pub mod ric3;
 pub mod run;

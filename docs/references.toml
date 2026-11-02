@@ -1259,6 +1259,12 @@ venue = "ICCAD '06, November 5-9, 2006, San Jose, CA"
 year = 2006
 url = "https://people.eecs.berkeley.edu/~alanmi/publications/2006/iccad06_cec.pdf"
 
+[clarke99]
+authors = ["Edmund M. Clarke", "Orna Grumberg", "Doron A. Peled"]
+title = "Model Checking"
+venue = "MIT Press"
+year = 1999
+
 [mishchenko08]
 authors = ["Alan Mishchenko", "Michael Case", "Robert Brayton", "Stephen Jang"]
 title = "Scalable and Scalably-Verifiable Sequential Synthesis"

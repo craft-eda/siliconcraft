@@ -805,7 +805,7 @@ fn header(bytes: &[u8]) -> Vec<u64> {
 }
 
 /// A proof of some bads only: the bads the induction proves (`b_o`, through the pair of `r`)
-/// are checked against `model.aig` restricted to them, and only an accepted partial
+/// are checked against their cone of influence in `model.aig`, and only an accepted partial
 /// certificate makes their bits `proved`.
 #[test]
 fn accepted_partial_certificate_proves_exactly_its_bits() {
@@ -838,9 +838,11 @@ fn accepted_partial_certificate_proves_exactly_its_bits() {
     let eq = d.path().join("equiv/cert");
     let full = header(&std::fs::read(eq.join("model.aig")).unwrap());
     let part = header(&std::fs::read(eq.join("model-partial.aig")).unwrap());
-    // The same inputs, latches, outputs and gates; one bad of the two.
+    // The cone of influence of `b_o`: the same inputs and latches, the gates of `a_o` left
+    // out; one bad of the two.
     assert_eq!(full.len(), 6, "{full:?}");
-    assert_eq!(full[..5], part[..5]);
+    assert_eq!(full[1..4], part[1..4]);
+    assert_eq!((full[4], part[4]), (28, 21));
     assert_eq!((full[5], part[5]), (2, 1));
     assert!(eq.join("witness-partial.aig").exists());
     assert!(!eq.join("witness.aig").exists());

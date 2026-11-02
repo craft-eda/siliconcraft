@@ -9,9 +9,9 @@
 //! combinational dependencies of the Liberty files (which are required); its candidate lemmas
 //! add the register pairs by name (`seed_candidates`). Every other step is shared. When the
 //! lemmas prove every bad the run writes the witness and asks the pinned certifaiger about
-//! `model.aig`; when they prove some bads only, it writes `model-partial.aig` (`model.aig`
-//! without the other bads) and a witness for those, and asks about that file. A bit is
-//! proved only by an accepted certificate that covers its bad. Otherwise
+//! `model.aig`; when they prove some bads only, it writes `model-partial.aig` (the cone of
+//! influence of those bads in `model.aig`, `cone.rs`) and a witness for those, and asks about
+//! that file. A bit is proved only by an accepted certificate that covers its bad. Otherwise
 //! bounded model checking looks for a counterexample for the bads that are not proved, and every
 //! trace is replayed on the model before it counts. The covers get the same treatment: a bit
 //! needs a checked cover trace, and a target without one is vacuous only if induction proves it
@@ -67,6 +67,7 @@ use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
 };
+use crate::cone;
 use crate::outputs::{Layout, write_file};
 use crate::ric3::Answer;
 use crate::runner::{Limits, Runner, Tool, ToolIdentity};
@@ -1436,9 +1437,11 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     // The lemmas in model literals, after the facts the search assumed: each zero latch is 0.
     let mut lemmas = red.zero_lemmas();
     lemmas.extend(ind.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
-    // A proof of some bads only is checked against `model.aig` restricted to them
-    // (`restrict_bads`: the same file without the other bads), with a witness for exactly
-    // those; the inputs, latches and gates keep their variables, so the lemmas stay valid.
+    // A proof of some bads only is checked against the cone of influence of those bads in
+    // `model.aig` (`cone::cut`), with a witness for exactly those and the lemmas that lie in
+    // the cone, in its literals.
+    let mut rails = red.back_rails().clone();
+    let mut first_w = first;
     let (model, model_path, witness_path, log, all) = if full {
         (
             None,
@@ -1448,13 +1451,38 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
             proves.clone(),
         )
     } else {
-        let sub = restrict_bads(&m.model, &proves);
-        debug_assert_eq!(sub.bads().len(), proves.len());
-        if !put_model(st, "model-partial.aig", &cx.layout.model_partial(), &sub) {
+        let c = cone::cut(&m.model, &proves, first);
+        // Every proved index names a bad of `model.aig`, so the cut holds one bad per index;
+        // anything else would certify bads the cut does not hold.
+        if c.aig.bads().len() != proves.len() {
+            st.internal_errors += 1;
+            st.diags.push(Diagnostic::new(
+                EQV0006,
+                format!(
+                    "the cone of {} proved bads holds {} bads",
+                    proves.len(),
+                    c.aig.bads().len()
+                ),
+            ));
+            return none;
+        }
+        let (kept, kept_rails) = cone::lemmas(&c, &lemmas, &rails);
+        lemmas = kept;
+        rails = kept_rails;
+        first_w = c.lit(first).unwrap_or(first);
+        st.counts.push((
+            "cert-partial-latches".to_owned(),
+            c.aig.latches().len() as u64,
+        ));
+        st.counts
+            .push(("cert-partial-ands".to_owned(), c.aig.num_ands() as u64));
+        st.counts
+            .push(("cert-partial-lemmas".to_owned(), lemmas.len() as u64));
+        if !put_model(st, "model-partial.aig", &cx.layout.model_partial(), &c.aig) {
             return none;
         }
         (
-            Some(sub),
+            Some(c.aig),
             cx.layout.model_partial(),
             cx.layout.witness_partial(),
             cx.layout.checker_partial_log(),
@@ -1462,7 +1490,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         )
     };
     let target = model.as_ref().unwrap_or(&m.model);
-    let w = match witness(target, &lemmas, red.back_rails(), first, &all) {
+    let w = match witness(target, &lemmas, &rails, first_w, &all) {
         Ok(w) => w,
         Err(e) => {
             st.internal_errors += 1;
@@ -1527,8 +1555,8 @@ struct Proof {
 }
 
 /// Asks the pinned certifaiger whether `witness` is a certificate of `model` (`model.aig`, the
-/// exact model file with every bad, or `model-partial.aig`, that file restricted to the bads
-/// of a partial proof), with the checker log in `log`. `true` only for
+/// exact model file with every bad, or `model-partial.aig`, the cone of influence of the bads
+/// of a partial proof in that file), with the checker log in `log`. `true` only for
 /// `CertOutcome::Accepted`.
 fn certify(cx: &Ctx<'_>, st: &mut State, model: &Path, witness: &Path, log: &Path) -> bool {
     let tool = match cx.runner.identify(Tool::Certifaiger) {

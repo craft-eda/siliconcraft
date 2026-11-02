@@ -73,7 +73,8 @@ impl Layout {
         self.root.join("cert/witness.aig")
     }
 
-    /// `equiv/cert/model-partial.aig`: `model.aig` restricted to the bads of a partial proof.
+    /// `equiv/cert/model-partial.aig`: the cone of influence of the bads of a partial proof in
+    /// `model.aig`.
     #[must_use]
     pub fn model_partial(&self) -> PathBuf {
         self.root.join("cert/model-partial.aig")
