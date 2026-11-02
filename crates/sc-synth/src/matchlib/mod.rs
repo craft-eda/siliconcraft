@@ -499,7 +499,7 @@ impl MatchLib {
     }
 
     /// False when no usable class has the NPN signature of `tt`, so no cell implements it and
-    /// the canonical form (46080 transforms for six inputs) need not be searched.
+    /// the canonical form (92160 transforms for six inputs) need not be searched.
     fn may_match(&self, tt: u64, k: u8) -> bool {
         self.signatures
             .contains(&(k, npn::signature(tt & mask(k), k)))
