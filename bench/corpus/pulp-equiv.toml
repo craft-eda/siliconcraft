@@ -1,0 +1,35 @@
+# The clock and the resets of the netlist check of each PULP variant
+# (`cargo xtask bench corpus synth --equiv`), the knobs `equiv.clock` and `equiv.resets`.
+# Written by hand from the top module (`<variant>/*_synth.sv`) and the constraint file
+# (`<variant>/asap7/default.sdc`) of the pinned package. A variant with several clocks or
+# with latches is listed only when the checker can take it.
+
+[[variant]]
+id = "cvfpu.fp32_fma"
+# No register: `clk_i` and `rst_ni` are ports that nothing reads.
+clock = ["none"]
+
+[[variant]]
+id = "cvfpu.full"
+clock = ["clk_i", "posedge"]
+resets = { rst_ni = "low" }
+
+[[variant]]
+id = "spi_host.default"
+clock = ["clk_i", "posedge"]
+resets = { rst_ni = "low" }
+
+[[variant]]
+id = "opope.default"
+clock = ["clk_i", "posedge"]
+resets = { rst_ni = "low" }
+
+[[variant]]
+id = "ibex.minimal"
+clock = ["clk_i", "posedge"]
+resets = { rst_ni = "low" }
+
+[[variant]]
+id = "cv32e40p.default"
+clock = ["clk_i", "posedge"]
+resets = { rst_ni = "low" }

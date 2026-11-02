@@ -90,6 +90,19 @@ pub enum Action {
         /// Print the summary but write no result file.
         #[arg(long)]
         dry: bool,
+        /// Check each netlist against its RTL with `equiv.netlist` as a last step `equiv`,
+        /// with the clock and resets of `bench/corpus/pulp-equiv.toml` (a variant without an
+        /// entry fails at `setup`). The result goes to the target `sc-synth-equiv-sky130`, and
+        /// the verdict, statistics and report of each check stay in its log folder.
+        #[arg(long)]
+        equiv: bool,
+        /// `equiv.time_s` of each check, in seconds. Its CPU time counts against
+        /// `--cpu-limit` too.
+        #[arg(long, value_name = "SECONDS", default_value_t = 600)]
+        equiv_time: u64,
+        /// `equiv.engine` of each check: `induct`, `ric3` or `both`.
+        #[arg(long, value_name = "ENGINE", default_value = "both")]
+        equiv_engine: String,
     },
     /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `sc`
     /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
@@ -187,6 +200,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             mem_cap,
             jobs,
             dry,
+            equiv,
+            equiv_time,
+            equiv_engine,
         } => synth::run(
             root,
             &synth::Options {
@@ -199,6 +215,17 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 dry: *dry,
                 to: None,
                 profile: None,
+                equiv: if *equiv {
+                    Some(synth::EquivRun {
+                        time_s: *equiv_time,
+                        engine: equiv_engine.clone(),
+                        table: synth::equiv_table(&std::fs::read_to_string(
+                            root.join(synth::EQUIV_TABLE),
+                        )?)?,
+                    })
+                } else {
+                    None
+                },
             },
         )
         .map(|_| ()),

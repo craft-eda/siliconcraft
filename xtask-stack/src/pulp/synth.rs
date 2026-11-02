@@ -32,6 +32,94 @@ pub(crate) const SCHEMA_VERSION: u32 = 1;
 /// The target (the folder of the result files and the suffix of the sweep id).
 pub(crate) const TARGET_ID: &str = "sc-synth-sky130";
 
+/// The target of a sweep that also checks each netlist against its RTL (`--equiv`).
+pub(crate) const EQUIV_TARGET_ID: &str = "sc-synth-equiv-sky130";
+
+/// The clock and the resets of the netlist check of each variant, by hand from the top module
+/// and the constraint file of the variant.
+pub(crate) const EQUIV_TABLE: &str = "bench/corpus/pulp-equiv.toml";
+
+/// The step of the netlist check, after the steps of `STEPS`.
+pub(crate) const EQUIV_STEP: &str = "equiv";
+
+/// The files of the run of the netlist check that are kept in the log folder.
+const EQUIV_KEPT: [&str; 3] = ["verdict.json", "stats.json", "report.txt"];
+
+/// One variant of [`EQUIV_TABLE`]: the knobs `equiv.clock` and `equiv.resets`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EquivEntry {
+    pub id: String,
+    pub clock: Vec<String>,
+    #[serde(default)]
+    pub resets: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EquivTable {
+    variant: Vec<EquivEntry>,
+}
+
+/// Reads [`EQUIV_TABLE`]; a variant listed twice is an error.
+pub(crate) fn equiv_table(text: &str) -> Result<BTreeMap<String, EquivEntry>> {
+    let t: EquivTable = toml::from_str(text).with_context(|| format!("bad {EQUIV_TABLE}"))?;
+    let mut out = BTreeMap::new();
+    for e in t.variant {
+        if out.insert(e.id.clone(), e.clone()).is_some() {
+            bail!("{EQUIV_TABLE}: variant {} is listed twice", e.id);
+        }
+    }
+    Ok(out)
+}
+
+/// The netlist check of a sweep (`--equiv`).
+pub(crate) struct EquivRun {
+    /// `equiv.time_s` of each check.
+    pub time_s: u64,
+    /// `equiv.engine`.
+    pub engine: String,
+    /// The table of [`EQUIV_TABLE`].
+    pub table: BTreeMap<String, EquivEntry>,
+}
+
+/// The verdict of the netlist check of a variant, from its `verdict.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EquivRow {
+    pub status: String,
+    pub outputs: u64,
+    pub proved: u64,
+    pub different: u64,
+    pub vacuous: u64,
+    pub undecided: u64,
+    pub refusals: u64,
+    pub internal_errors: u64,
+}
+
+/// Reads the status and the counts of a `verdict.json`.
+pub(crate) fn equiv_row(text: &str) -> Result<EquivRow> {
+    let v: serde_json::Value = serde_json::from_str(text).context("verdict.json")?;
+    let c = &v["counts"];
+    let n = |k: &str| {
+        c[k].as_u64()
+            .with_context(|| format!("verdict.json: no count {k}"))
+    };
+    Ok(EquivRow {
+        status: v["status"]
+            .as_str()
+            .context("verdict.json: no status")?
+            .to_owned(),
+        outputs: n("outputs")?,
+        proved: n("proved")?,
+        different: n("different")?,
+        vacuous: n("vacuous")?,
+        undecided: n("undecided")?,
+        refusals: n("refusals")?,
+        internal_errors: n("internal_errors")?,
+    })
+}
+
 /// The steps after the front steps (`load`, `read`, `elaborate`): path, command.
 const BACK_STEPS: [(&str, &str); 7] = [
     ("lower", "synth.lower"),
@@ -92,6 +180,28 @@ pub(crate) struct Options {
     pub to: Option<String>,
     /// Capture a Tracy trace of each step (`bench corpus profile`).
     pub profile: Option<Profile>,
+    /// Check each netlist against its RTL (`equiv.netlist`) as a last step.
+    pub equiv: Option<EquivRun>,
+}
+
+impl Options {
+    /// The steps of a variant in order.
+    pub(crate) fn steps(&self) -> Vec<&'static str> {
+        let mut v = STEPS.to_vec();
+        if self.equiv.is_some() {
+            v.push(EQUIV_STEP);
+        }
+        v
+    }
+
+    /// The target of the result file.
+    pub(crate) fn target(&self) -> &'static str {
+        if self.equiv.is_some() {
+            EQUIV_TARGET_ID
+        } else {
+            TARGET_ID
+        }
+    }
 }
 
 /// A Tracy capture of each step.
@@ -229,6 +339,9 @@ pub(crate) struct Row {
     pub loadavg_end: String,
     /// The folder of the logs, relative to the workspace root (under the ignored `out/`).
     pub log_dir: String,
+    /// The verdict of the netlist check, when the sweep ran it and it wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equiv: Option<EquivRow>,
 }
 
 /// One sweep of the synthesis flow over the corpus.
@@ -410,7 +523,7 @@ fn step_status(m: &Measured, log: &str) -> Status {
 
 /// The `[[step]]` texts after the front steps; `sdc` is the constraint file of the variant
 /// (`synth.map` requires the fact `constraints`).
-fn back_steps(sdc: &Path) -> Result<String> {
+fn back_steps(sdc: &Path, equiv: Option<(&str, &Path)>) -> Result<String> {
     let mut text = String::new();
     for (path, command) in BACK_STEPS {
         let params = if command == "io.write_verilog" {
@@ -423,11 +536,21 @@ fn back_steps(sdc: &Path) -> Result<String> {
         text += &crate::corpus::step_text(path, command, &params)?;
         text.push('\n');
     }
+    if let Some((top, liberty)) = equiv {
+        let params = serde_json::json!({
+            "top": top,
+            "netlist": "out/netlist.v",
+            "liberty": [liberty.to_string_lossy()],
+            "out_dir": "out/equiv",
+        });
+        text += &crate::corpus::step_text(EQUIV_STEP, "equiv.netlist", &params)?;
+        text.push('\n');
+    }
     Ok(text)
 }
 
 /// The `--set` arguments of a variant: the Slang options as knobs and the `dont_use` list.
-fn set_args(v: &Variant, dont_use: &[String]) -> Result<Vec<String>> {
+fn set_args(v: &Variant, dont_use: &[String], equiv: Option<&EquivRun>) -> Result<Vec<String>> {
     let applied = slang_args::translate(&v.slang_args)?;
     let mut out = Vec::new();
     for (name, value) in &applied.knobs {
@@ -439,12 +562,27 @@ fn set_args(v: &Variant, dont_use: &[String]) -> Result<Vec<String>> {
         "synth.dont_use={}",
         serde_json::to_string(dont_use)?
     ));
+    if let Some(e) = equiv {
+        let entry = e
+            .table
+            .get(&v.id)
+            .with_context(|| format!("{EQUIV_TABLE} has no clock and resets for {}", v.id))?;
+        for (name, value) in [
+            ("equiv.clock", serde_json::to_string(&entry.clock)?),
+            ("equiv.resets", serde_json::to_string(&entry.resets)?),
+            ("equiv.time_s", e.time_s.to_string()),
+            ("equiv.engine", serde_json::to_string(&e.engine)?),
+        ] {
+            out.push("--set".to_owned());
+            out.push(format!("{name}={value}"));
+        }
+    }
     Ok(out)
 }
 
 /// The command of one step: `sc run flow.toml --from S --to S`, resuming from the run
 /// of the step before.
-fn step_argv(sc: &Path, i: usize, sets: &[String]) -> Vec<String> {
+fn step_argv(sc: &Path, steps: &[&str], i: usize, sets: &[String]) -> Vec<String> {
     let mut a = vec![
         sc.to_string_lossy().into_owned(),
         "run".into(),
@@ -452,15 +590,15 @@ fn step_argv(sc: &Path, i: usize, sets: &[String]) -> Vec<String> {
         "--color".into(),
         "never".into(),
         "--run-dir".into(),
-        format!("run-{}", STEPS[i]),
+        format!("run-{}", steps[i]),
         "--from".into(),
-        STEPS[i].into(),
+        steps[i].into(),
         "--to".into(),
-        STEPS[i].into(),
+        steps[i].into(),
     ];
     if i > 0 {
         a.push("--input-run".into());
-        a.push(format!("run-{}", STEPS[i - 1]));
+        a.push(format!("run-{}", steps[i - 1]));
     }
     a.extend(sets.iter().cloned());
     a
@@ -508,6 +646,8 @@ struct Env<'a> {
     exe: &'a Path,
     sc: &'a Path,
     sclib: &'a Path,
+    /// The Liberty file of the library, for the netlist check.
+    liberty: &'a Path,
     pkg: &'a Path,
     logs: &'a Path,
     dont_use: &'a [String],
@@ -563,7 +703,8 @@ fn run_steps(
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
     let mut steps: Vec<StepRow> = Vec::new();
     let (mut cpu_spent, mut wall_spent) = (0.0_f64, 0.0_f64);
-    for (i, step) in STEPS.iter().enumerate() {
+    let all = env.o.steps();
+    for (i, step) in all.iter().enumerate() {
         let Some(cpu_left) = seconds_left(env.o.cpu_limit_s, cpu_spent) else {
             let why = format!("CPU limit of {} s spent before the step", env.o.cpu_limit_s);
             let (row, fail) = failed_step(step, Status::Timeout, why);
@@ -576,7 +717,7 @@ fn run_steps(
             steps.push(row);
             return (steps, Some(fail));
         };
-        let argv = step_argv(env.sc, i, sets);
+        let argv = step_argv(env.sc, &all, i, sets);
         let capture = env.o.profile.as_ref().and_then(|p| {
             start_capture(
                 p,
@@ -661,7 +802,7 @@ fn run_steps(
 
 /// The folder of the variant with its flow file, and the `--set` arguments.
 fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
-    let sets = set_args(v, env.dont_use)?;
+    let sets = set_args(v, env.dont_use, env.o.equiv.as_ref())?;
     let (family, name) = v.id.split_once('.').context("id is not design.variant")?;
     let dir = env.pkg.join(family).join("variants").join(name);
     let list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
@@ -672,7 +813,8 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     if !sdc.is_file() {
         bail!("no {}", sdc.display());
     }
-    let flow = flow_text(&job, env.sclib, &back_steps(&sdc)?)?;
+    let equiv = env.o.equiv.as_ref().map(|_| (v.top.as_str(), env.liberty));
+    let flow = flow_text(&job, env.sclib, &back_steps(&sdc, equiv)?)?;
     std::fs::write(work.join("flow.toml"), flow)?;
     Ok((work, sets))
 }
@@ -698,20 +840,38 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
         Ok((_, sets)) => {
             let (mut steps, failed) = run_steps(env, v, &work, &sets);
-            if failed.is_some() || env.o.to.is_some() {
-                (steps, failed, None)
-            } else {
+            // The netlist exists when the flow got past its last synthesis step, also when the
+            // netlist check after it failed.
+            let written = env.o.to.is_none()
+                && steps
+                    .iter()
+                    .any(|s| s.step == "verilog" && s.status == Status::Ok);
+            if written {
                 match netlist_totals(env, &work) {
-                    Ok(t) => (steps, None, Some(t)),
+                    Ok(t) => (steps, failed, Some(t)),
                     Err(e) => {
                         let (row, fail) = failed_step("netlist", Status::Error, format!("{e:#}"));
                         steps.push(row);
-                        (steps, Some(fail), None)
+                        (steps, failed.or(Some(fail)), None)
                     }
                 }
+            } else {
+                (steps, failed, None)
             }
         }
     };
+    // The verdict, the statistics and the report of the netlist check stay with the logs.
+    let equiv = env.o.equiv.as_ref().and_then(|_| {
+        let from = work.join("out/equiv/equiv");
+        let to = work.join("equiv");
+        let _ = std::fs::create_dir_all(&to);
+        for f in EQUIV_KEPT {
+            let _ = std::fs::copy(from.join(f), to.join(f));
+        }
+        std::fs::read_to_string(to.join("verdict.json"))
+            .ok()
+            .and_then(|t| equiv_row(&t).ok())
+    });
     // The checkpoints and the netlist are large; the logs stay.
     for entry in std::fs::read_dir(&work).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with("run-") && entry.path().is_dir() {
@@ -748,6 +908,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             .unwrap_or(&work)
             .to_string_lossy()
             .into_owned(),
+        equiv,
     }
 }
 
@@ -829,14 +990,13 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let plain_sc = crate::ref_designs::sc_binary(root)?;
     let sclib = crate::ref_designs::build_sclib(root, &hd, &plain_sc)?;
     let sc = o.profile.as_ref().map_or(plain_sc, |p| p.sc.clone());
-    let areas = liberty_areas(&std::fs::read_to_string(
-        hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-    )?);
+    let liberty = hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+    let areas = liberty_areas(&std::fs::read_to_string(&liberty)?);
     let version = read(&pkg.join("VERSION"))?.trim().to_owned();
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let sweep_id = format!("{}-{TARGET_ID}", utc_stamp(secs));
+    let sweep_id = format!("{}-{}", utc_stamp(secs), o.target());
     let logs = root.join("out/corpus/pulp").join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
@@ -848,6 +1008,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         exe: &exe,
         sc: &sc,
         sclib: &sclib,
+        liberty: &liberty,
         pkg: &pkg,
         logs: &logs,
         dont_use: &dont_use,
@@ -876,7 +1037,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let sweep = Sweep {
         schema_version: SCHEMA_VERSION,
         id: sweep_id,
-        target_id: TARGET_ID.to_owned(),
+        target_id: o.target().to_owned(),
         corpus_version: version,
         corpus_commit: read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
         corpus_path: pkg.to_string_lossy().into_owned(),
@@ -945,6 +1106,7 @@ mod tests {
             loadavg_start: "1.00 2.00 3.00".into(),
             loadavg_end: "1.10 2.00 3.00".into(),
             log_dir: "out/corpus/pulp/x/a.x".into(),
+            equiv: None,
         }
     }
 
@@ -1120,7 +1282,12 @@ mod tests {
                     used.insert(class);
                     assert_eq!(r.steps.last().map(|x| x.step.as_str()), Some(step.as_str()));
                 } else {
-                    assert_eq!(r.steps.len(), STEPS.len(), "{}", r.design_id);
+                    let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
+                    let mut expected = STEPS.to_vec();
+                    if s.target_id == EQUIV_TARGET_ID {
+                        expected.push(EQUIV_STEP);
+                    }
+                    assert_eq!(steps, expected, "{}", r.design_id);
                     assert!(r.cells.is_some() && r.area_um2.is_some(), "{}", r.design_id);
                 }
             }
@@ -1191,6 +1358,7 @@ mod tests {
             dry: true,
             to: None,
             profile: None,
+            equiv: None,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -1198,6 +1366,7 @@ mod tests {
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/sc"),
             sclib: Path::new("/nonexistent/lib.sclib"),
+            liberty: Path::new("/nonexistent/lib.lib"),
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
@@ -1307,9 +1476,9 @@ mod tests {
     #[test]
     fn steps_resume_from_the_step_before() {
         let sc = Path::new("/bin/sc");
-        let first = step_argv(sc, 0, &[]);
+        let first = step_argv(sc, &STEPS, 0, &[]);
         assert!(!first.contains(&"--input-run".to_owned()));
-        let third = step_argv(sc, 3, &["--set".into(), "a=1".into()]);
+        let third = step_argv(sc, &STEPS, 3, &["--set".into(), "a=1".into()]);
         let at = |k: &str| third.iter().position(|a| a == k).unwrap();
         assert_eq!(third[at("--from") + 1], "lower");
         assert_eq!(third[at("--to") + 1], "lower");
@@ -1335,7 +1504,7 @@ mod tests {
         let text = flow_text(
             &job,
             Path::new("/l.sclib"),
-            &back_steps(Path::new("/c.sdc")).unwrap(),
+            &back_steps(Path::new("/c.sdc"), None).unwrap(),
         )
         .unwrap();
         let paths: Vec<&str> = text
@@ -1346,5 +1515,64 @@ mod tests {
         assert_eq!(paths, STEPS);
         assert!(text.contains("command = \"io.write_verilog\""), "{text}");
         assert!(text.contains("files = [\"/c.sdc\"]"), "{text}");
+        let with = back_steps(Path::new("/c.sdc"), Some(("t", Path::new("/hd.lib")))).unwrap();
+        let text = flow_text(&job, Path::new("/l.sclib"), &with).unwrap();
+        let last = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("path = \""))
+            .next_back()
+            .map(|l| l.trim_end_matches('"'));
+        assert_eq!(last, Some(EQUIV_STEP));
+        assert!(text.contains("command = \"equiv.netlist\""), "{text}");
+        assert!(text.contains("\"/hd.lib\""), "{text}");
+        assert!(text.contains("out/netlist.v"), "{text}");
+    }
+
+    const TABLE: &str = "[[variant]]\nid = \"a.b\"\nclock = [\"clk_i\", \"posedge\"]\n\
+        resets = { rst_ni = \"low\" }\n";
+
+    #[test]
+    fn the_equiv_table_parses_and_refuses_a_duplicate() {
+        let t = equiv_table(TABLE).unwrap();
+        assert_eq!(t["a.b"].clock, ["clk_i", "posedge"]);
+        assert_eq!(t["a.b"].resets["rst_ni"], "low");
+        let e = equiv_table(&format!("{TABLE}{TABLE}")).unwrap_err();
+        assert!(e.to_string().contains("listed twice"), "{e}");
+        let root = crate::xtask_dir().join("..");
+        let real = equiv_table(&std::fs::read_to_string(root.join(EQUIV_TABLE)).unwrap()).unwrap();
+        assert_eq!(real["cvfpu.fp32_fma"].clock, ["none"]);
+    }
+
+    #[test]
+    fn the_equiv_knobs_come_from_the_table() {
+        let run = EquivRun {
+            time_s: 60,
+            engine: "both".into(),
+            table: equiv_table(TABLE).unwrap(),
+        };
+        let sets = set_args(&broken_variant("a.b"), &[], Some(&run)).unwrap();
+        for want in [
+            "equiv.clock=[\"clk_i\",\"posedge\"]",
+            "equiv.resets={\"rst_ni\":\"low\"}",
+            "equiv.time_s=60",
+            "equiv.engine=\"both\"",
+        ] {
+            assert!(sets.iter().any(|s| s == want), "{want} in {sets:?}");
+        }
+        let e = set_args(&broken_variant("x.y"), &[], Some(&run)).unwrap_err();
+        assert!(e.to_string().contains("x.y"), "{e}");
+    }
+
+    #[test]
+    fn the_verdict_counts_are_read() {
+        let r = equiv_row(
+            r#"{"bits":[],"counts":{"different":1,"internal_errors":0,"outputs":5,"proved":3,"refusals":0,"undecided":1,"vacuous":0},"status":"different"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.outputs, r.proved, r.different, r.undecided),
+            ("different", 5, 3, 1, 1)
+        );
+        assert!(equiv_row(r#"{"status":"x"}"#).is_err());
     }
 }
