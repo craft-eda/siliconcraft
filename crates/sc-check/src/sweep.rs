@@ -237,8 +237,7 @@ fn signature(v: &Values, n: NodeId) -> Option<(Vec<u64>, bool)> {
 /// query leaves no assumption behind.
 fn can_differ(
     s: &mut dyn SatSolver,
-    x: sc_sat::Lit,
-    y: sc_sat::Lit,
+    (x, y): (sc_sat::Lit, sc_sat::Lit),
     budget: Budget,
     job: &Job,
 ) -> Result<SatResult, Diagnostic> {
@@ -254,8 +253,7 @@ fn can_differ(
 /// fixed false afterwards.
 fn can_fire(
     s: &mut dyn SatSolver,
-    x: sc_sat::Lit,
-    y: sc_sat::Lit,
+    (x, y): (sc_sat::Lit, sc_sat::Lit),
     budget: Budget,
     job: &Job,
 ) -> Result<SatResult, Diagnostic> {
@@ -517,7 +515,8 @@ impl Classes {
     }
 
     /// Splits the classes by one more word of values: the nodes of the first circuit, and
-    /// the nodes `rest` of the second (all of them, so that a later round finds its class).
+    /// the nodes `rest` of the second that may still be asked (the class of any other node of
+    /// the second is stale afterwards and is never read).
     fn refine(&mut self, wa: &Values, wb: &Values, ta: &[NodeId], rest: &[NodeId]) {
         let mut ids: std::collections::BTreeMap<(u32, u64), u32> =
             std::collections::BTreeMap::new();
@@ -618,19 +617,21 @@ const ROUNDS: u32 = 8;
 /// the inputs in the support of the pair; here the flipped input is a fixed spread of all
 /// inputs, which needs no cone walk.
 fn refine_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
-    let mut all: Vec<Vec<bool>> = cex.iter().take(CEX_BATCH).cloned().collect();
-    if inputs > 0 && !cex.is_empty() {
-        let mut j = 0usize;
-        while all.len() < CEX_BATCH {
-            let mut p = cex[j % cex.len()].clone();
-            // A fixed spread of the inputs, the same on every run.
-            let i = (j.wrapping_mul(0x9E37_79B9) >> 7) % inputs;
-            p[i] = !p[i];
-            all.push(p);
-            j += 1;
-        }
+    let cex = &cex[..cex.len().min(CEX_BATCH)];
+    if inputs == 0 || cex.is_empty() {
+        return cex_patterns(cex, inputs);
     }
-    cex_patterns(&all, inputs)
+    // Slot `k` below the counterexamples is counterexample `k`; slot `k` above is
+    // counterexample `k % len` with input `flip(k)` flipped.
+    let len = cex.len();
+    let flip = |j: usize| (j.wrapping_mul(0x9E37_79B9) >> 7) % inputs;
+    let mut rows: Vec<u64> = (0..inputs)
+        .map(|i| (0..CEX_BATCH).fold(0u64, |w, k| w | (u64::from(cex[k % len][i]) << k)))
+        .collect();
+    for k in len..CEX_BATCH {
+        rows[flip(k - len)] ^= 1u64 << k;
+    }
+    Patterns::from_rows(1, rows)
 }
 
 /// Splits the classes by the counterexamples `cex`, 64 a word ([`refine_patterns`]): the
@@ -651,6 +652,29 @@ fn split(
             let (wa, wb) = resim(&word)?;
             classes.refine(&wa, &wb, ta, rest);
         }
+    }
+    Ok(())
+}
+
+/// Splits the classes by the first 64 counterexamples of `cex`, one word for each 64, and
+/// keeps the rest for the next word: a member search can leave a few more than 64, and a
+/// word of them alone would cost a whole simulation for a few patterns.
+///
+/// # Errors
+/// The errors of the simulation.
+fn split_full(
+    classes: &mut Classes,
+    resim: &Resim<'_>,
+    (ta, rest): (&[NodeId], &[NodeId]),
+    cex: &mut Vec<Vec<bool>>,
+    inputs: usize,
+) -> Result<(), Diagnostic> {
+    while cex.len() >= CEX_BATCH {
+        if let Some(word) = cex_patterns(&cex[..CEX_BATCH], inputs) {
+            let (wa, wb) = resim(&word)?;
+            classes.refine(&wa, &wb, ta, rest);
+        }
+        cex.drain(..CEX_BATCH);
     }
     Ok(())
 }
@@ -938,11 +962,19 @@ fn check_once(
     while rounds < ROUNDS {
         rounds += 1;
         let mut again = vec![false; ix_b.len()];
-        let mut any = false;
-        for &n in &tb {
+        // The nodes of this round to ask again, in order: with the nodes still ahead, they are
+        // the nodes whose classes a split must keep.
+        let mut pend: Vec<NodeId> = Vec::new();
+        for (k, &n) in tb.iter().enumerate() {
             if cex.len() >= CEX_BATCH {
-                split(&mut classes, &resim, (&ta, &tb), &cex, pairs.inputs.len())?;
-                cex.clear();
+                let rest: Vec<NodeId> = pend.iter().chain(&tb[k..]).copied().collect();
+                split_full(
+                    &mut classes,
+                    &resim,
+                    (&ta, &rest),
+                    &mut cex,
+                    pairs.inputs.len(),
+                )?;
             }
             let Some(i) = ix_b.get(n).filter(|&i| mark_b[i]) else {
                 continue;
@@ -1010,7 +1042,7 @@ fn check_once(
                 }
                 sat_calls += 1;
                 miter.calls += 1;
-                match can_differ(solver, x, y, opts.budget, job)? {
+                match can_differ(solver, (x, y), opts.budget, job)? {
                     SatResult::Unsat(_) => {
                         merge(solver, x, y);
                         // Node `n` is `ra` complemented by `flip`: later cones read the first
@@ -1037,11 +1069,12 @@ fn check_once(
             }
             if refuted {
                 again[i] = true;
-                any = true;
+                pend.push(n);
             }
         }
-        // The counterexamples of the round split the classes before the next one.
-        split(&mut classes, &resim, (&ta, &tb), &cex, pairs.inputs.len())?;
+        let any = !pend.is_empty();
+        // The counterexamples of the round split the classes of the nodes asked next.
+        split(&mut classes, &resim, (&ta, &pend), &cex, pairs.inputs.len())?;
         cex.clear();
         if !any {
             break;
@@ -1168,7 +1201,7 @@ fn decide(
         let x = miter.lit(solver, Side::A, la);
         let y = miter.lit(solver, Side::B, lb);
         miter.calls += 1;
-        match can_fire(solver, x, y, budget, job)? {
+        match can_fire(solver, (x, y), budget, job)? {
             SatResult::Sat(model) => {
                 let w = miter.witness(pairs, &model);
                 return Ok(OutStatus::Differs(assignment(&|i| w[i])));
@@ -1188,7 +1221,7 @@ fn decide(
         return Ok(OutStatus::Equal);
     }
     miter.calls += 1;
-    Ok(match can_differ(solver, x, y, budget, job)? {
+    Ok(match can_differ(solver, (x, y), budget, job)? {
         SatResult::Unsat(_) => {
             merge(solver, x, y);
             OutStatus::Equal
@@ -1364,9 +1397,8 @@ fn reduce_first(
     let mut met = classes.met(tb);
     for &x in ta {
         if cex.len() >= CEX_BATCH {
-            split(classes, resim, (ta, tb), &cex, pairs.inputs.len())?;
+            split_full(classes, resim, (ta, tb), &mut cex, pairs.inputs.len())?;
             met = classes.met(tb);
-            cex.clear();
         }
         let Some(i) = classes.a(x).filter(|&i| mark_a[i]) else {
             continue;
@@ -1406,7 +1438,7 @@ fn reduce_first(
                 break;
             }
             miter.calls += 1;
-            match can_differ(solver, a, b, opts.budget, job)? {
+            match can_differ(solver, (a, b), opts.budget, job)? {
                 SatResult::Unsat(_) => {
                     merge(solver, a, b);
                     // `x` complemented by `fx` is `m`.
@@ -1580,7 +1612,7 @@ fn ask_hints(ask: &mut Ask<'_, '_>, table: &HintTable, n: NodeId) -> Result<Aske
         if x != y {
             out.calls += 1;
             ask.miter.calls += 1;
-            match can_differ(ask.solver, x, y, ask.budget, ask.job)? {
+            match can_differ(ask.solver, (x, y), ask.budget, ask.job)? {
                 SatResult::Unsat(_) => merge(ask.solver, x, y),
                 SatResult::Sat(model) => {
                     out.cex.push(ask.miter.witness(ask.pairs, &model));
@@ -1614,7 +1646,7 @@ fn prove_open(
         SatResult::Unsat(Vec::new())
     } else {
         miter.calls += 1;
-        can_differ(solver, x, y, budget, job)?
+        can_differ(solver, (x, y), budget, job)?
     };
     if let SatResult::Unsat(_) = r {
         merge(solver, x, y);

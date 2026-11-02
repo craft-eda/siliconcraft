@@ -193,18 +193,15 @@ The restart bound, on the four largest jobs (CPU s):
 | **2000 variables, 50 calls** | 1.3 to 1.4 | 2.6 to 2.7 | 0.65 to 0.68 | 3.3 to 3.5 |
 | 5000 variables, 200 calls, no counterexample refinement | 2.8 | 3.4 | 1.6 | 5.9 |
 
-Structural hashing and rounds, on jobs of `synth.logic_opt` (each job as exported from the lowered design against the answer of ABC recipe A; 16 words, 1000 conflicts a call, no escalation; release build, CPU seconds of the check thread, host load average 40 to 90 on 16 threads, so the times are within about 30 %). "Members 1" is one member, no reduction or local matching and the stop at the first open output; "complete" is 16 members with the reduction and local matching (the check of `synth.logic_opt`, here with every output asked). Before is the sweep without hashing and rounds.
+Structural hashing and rounds, summed over every self-check of a step (the work of the solver is deterministic; CPU s are the check threads, `nice` 10, host load average 15 to 60, within about 10 %). The steps run from one checkpoint with the sweep without hashing and rounds (before) and with them (after):
 
-| Job | AND nodes, job and answer | members 1, before | members 1, after | complete, before | complete, after | Gates hashed (complete) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `snitch_cluster.minimal` `snitch_icache_l0/rest` | 28432, 27854 | 143.8, refused (stopped at output 12, 4621 open) | 100.0, all equal | 4.9 | 7.4 | 19698 |
-| `snitch_cluster.minimal` `register_file_1r_1w__1/rest` | 196900, 196789 | 124.1 (208747 SAT calls) | 7.1 (7643) | 185.8 | 227.3 | 196643 |
-| `ara.default` `masku_operands/rest` | 128415, 42047 | 351.1 | 345.9 | 35.2 | 14.2 | 51602 |
-| `snitch_cluster.minimal` `fpnew_fma_multi__4/rest` | 47007, 35107 | 33.6 | 33.8 | 25.8 | 34.4 | 23415 |
-| `mempool.minpool` `ctrl_registers/rest` | 1653, 1171 | 0.05 | 0.06 | 0.03 | 0.03 | 106 |
-| `redmule.default` `redmule_w_buffer_scm/rest` | 6290647, 6290023 | 191.7 | 225.5 | 220.8 | 240.7 | 1976 |
+| Step | Checks | SAT calls | Conflicts | Propagations | CPU s | Gates hashed | Undecided outputs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `snitch_cluster.minimal`, `synth.logic_opt` | 399 | 518523 to 471722 | 1722913 to 1548665 | 1.411G to 1.340G | 392 to 416 | 514666 | 0 and 0 |
+| `cv32e40p.default`, `synth.map` read-back | 24 | 11828 to 9972 | 23469 to 16427 | 11.9M to 10.1M | 1.4 to 1.3 | 51861 | 0 and 0 |
+| `ita.default`, `synth.map` read-back | 5 | 46433 to 13942 | 11669768 to 10856639 | 3.03G to 2.78G | 456 to 433 | 85418 | 1 and 1 |
 
-Every verdict is the same or more decided: all outputs equal in every run except the icache with one member before, which the stop refused. Where most of the answer has the structure of the job (`register_file_1r_1w__1`, 0.2 % of the gates changed), hashing decides it with a few thousand calls. With the complete sweep its cost is the reduction of the first circuit (about 104000 refuted calls in a few large classes), which hashing does not reach. Where the answer is restructured (`masku_operands`), hashing removes the duplicates of the job and the gates above the merges. The FMA spends its time in refutations of deep candidates in large solvers, which hashing does not change (156468 conflicts against 140477); `redmule_w_buffer_scm` (ABC rebalances the read multiplexers) has 1.4 million candidates proved one SAT call each and almost no structure in common; there the table of 6.3 million gates of each side costs about 10 to 15 % more. `synth.map` of `cv32e40p.default` from the same `opt` checkpoint: 50.2 CPU s before and after, the same netlist and an equal read-back.
+Every verdict is the same. The calls the solver saves are the cheap ones (a merge of equal structure, a refutation of a node whose partner hashing gives), so the conflicts fall less than the calls. The two largest checks of `snitch_cluster.minimal` (`snitch_cluster_peripheral` and `register_file_1r_1w__1`, 646787 and 525801 nodes in the two modules) cost a few percent more CPU with the same propagations: the table of the hashed gates and the passes over both modules; the rest of the step costs less.
 
 Cost of a module check against the size of the design (the local index): a synthetic design of modules of 32 inputs and 1000 random AND nodes, every module checked against itself (`comb_cut`, `pair` by `id_key`, `check_comb` with 4 words and 1000 conflicts a call, no local matching); release build, one thread, wall time per module, host load average 60 to 95.
 
