@@ -226,6 +226,16 @@ fn two_stage() -> (BitIr, BModuleId) {
 fn multiplier(ir: &mut BitIr, m: BModuleId, n: u32) -> Vec<Lit> {
     let a: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "a", k).unwrap()).collect();
     let b: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "b", k).unwrap()).collect();
+    let product = product(ir, m, &a, &b);
+    for (k, &p) in product.iter().enumerate() {
+        ir.add_output(m, "p", u32::try_from(k).unwrap(), p).unwrap();
+    }
+    product
+}
+
+/// The product bits of the array multiplier of `a` and `b`, least significant first.
+fn product(ir: &mut BitIr, m: BModuleId, a: &[Lit], b: &[Lit]) -> Vec<Lit> {
+    let n = a.len();
     let row = |ir: &mut BitIr, i: usize| -> Vec<Lit> {
         a.iter()
             .map(|&x| ir.and(m, x, b[i], None).unwrap())
@@ -233,7 +243,7 @@ fn multiplier(ir: &mut BitIr, m: BModuleId, n: u32) -> Vec<Lit> {
     };
     let mut product = Vec::new();
     let mut cur = row(ir, 0);
-    for i in 1..n as usize {
+    for i in 1..n {
         product.push(cur[0]);
         let pp = row(ir, i);
         let rest = cur[1..].to_vec();
@@ -249,9 +259,6 @@ fn multiplier(ir: &mut BitIr, m: BModuleId, n: u32) -> Vec<Lit> {
         cur = next;
     }
     product.extend(cur);
-    for (k, &p) in product.iter().enumerate() {
-        ir.add_output(m, "p", u32::try_from(k).unwrap(), p).unwrap();
-    }
     product
 }
 
@@ -944,7 +951,7 @@ fn undecided_is_refused() {
     // The check stops at the first open output; the rest is not asked.
     assert!(
         d.message
-            .contains("the check stopped after 1 of 12 outputs, the first open is"),
+            .contains("the check stopped after 2 of 12 outputs, the first open is"),
         "{}",
         d.message
     );
@@ -964,6 +971,79 @@ fn the_hard_answer_is_the_same_function() {
     let r = run("hard", &mut ir, &o).unwrap();
     assert_eq!(r.jobs.len(), 1);
     assert_ne!(r.jobs[0].status, JobStatus::Refused, "{:?}", r.diags);
+    assert!(equal(&ir0, &ir, m));
+}
+
+/// Outputs the ANDs of the first 10 to 16 inputs, a chain. On one word of patterns every wide
+/// AND reads 0, so these nodes share the class of the constant, whose first member is the
+/// representative.
+fn wide_chain() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let xs: Vec<Lit> = (0..16).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
+    let mut acc = xs[0];
+    let mut outs = Vec::new();
+    for &x in &xs[1..] {
+        acc = ir.and(m, acc, x, None).unwrap();
+        outs.push(acc);
+    }
+    for (k, &o) in outs[8..].iter().enumerate() {
+        ir.add_output(m, "y", u32::try_from(k).unwrap(), o).unwrap();
+    }
+    (ir, m)
+}
+
+#[test]
+fn local_matching_closes_an_answer_that_is_the_job() {
+    // The answer is the job. Its wide ANDs are refuted against the representative of the
+    // class of the constant; each is matched locally to the job node over merged points, so
+    // no SAT call has to decide the rest at a budget of one conflict.
+    let (ir0, _) = wide_chain();
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        sim_words: 1,
+        conflicts: 1,
+        ..opts()
+    };
+    let r = run("copy", &mut ir, &o).unwrap();
+    assert_eq!(r.jobs[0].status, JobStatus::BelowGain, "{:?}", r.diags);
+    assert!(
+        r.diags.iter().all(|d| d.code().as_str() == "SYN0202"),
+        "{:?}",
+        r.diags
+    );
+}
+
+/// Two multipliers of the same operands, built apart, with the outputs `p` of the first and
+/// `q` of the second.
+fn twin_multipliers(n: u32) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "a", k).unwrap()).collect();
+    let b: Vec<Lit> = (0..n).map(|k| ir.add_input(m, "b", k).unwrap()).collect();
+    for name in ["p", "q"] {
+        let prod = product(&mut ir, m, &a, &b);
+        for (k, &x) in prod.iter().enumerate() {
+            ir.add_output(m, name, u32::try_from(k).unwrap(), x)
+                .unwrap();
+        }
+    }
+    (ir, m)
+}
+
+#[test]
+fn equal_nodes_of_the_job_are_merged_before_the_answer_is_asked() {
+    // The job holds two equal multipliers; the answer holds one. The second multiplier of
+    // the job closes on the answer only when its gates are merged with the first.
+    let (ir0, m) = twin_multipliers(5);
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        conflicts: 50,
+        ..opts()
+    };
+    let r = run("strash", &mut ir, &o).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(r.count(JobStatus::Accepted), 1);
     assert!(equal(&ir0, &ir, m));
 }
 

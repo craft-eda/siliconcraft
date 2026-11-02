@@ -518,12 +518,15 @@ fn replay(
     Ok(())
 }
 
-/// One word of patterns from up to 64 input assignments, assignment `k` in bit `k`. The bits
-/// after the last assignment are 0, which is an input assignment too.
+/// One word of patterns from the first 64 input assignments (the member search of one node can
+/// add up to `MEMBER_TRIES` counterexamples after the batch is full; the rest only refine
+/// later), assignment `k` in bit `k`. The bits after the last assignment are 0, which is an
+/// input assignment too.
 fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
     let rows = (0..inputs)
         .map(|i| {
             cex.iter()
+                .take(CEX_BATCH)
                 .enumerate()
                 .fold(0u64, |w, (k, a)| w | (u64::from(a[i]) << k))
         })
@@ -1402,6 +1405,19 @@ mod tests {
         };
         ir.add_output(m, "y", 0, y).unwrap();
         (ir, m)
+    }
+
+    #[test]
+    fn a_batch_of_more_than_64_counterexamples_makes_one_word() {
+        // A member search adds up to MEMBER_TRIES counterexamples after the batch is full.
+        // Assignment k sets input 0 when k is even: bit k of the row, for the first 64 only.
+        let cex: Vec<Vec<bool>> = (0..CEX_BATCH + MEMBER_TRIES as usize)
+            .map(|k| vec![k % 2 == 0, true])
+            .collect();
+        let p = cex_patterns(&cex, 2).unwrap();
+        assert_eq!(p.words(), 1);
+        assert_eq!(p.row(0), [0x5555_5555_5555_5555]);
+        assert_eq!(p.row(1), [u64::MAX]);
     }
 
     #[test]

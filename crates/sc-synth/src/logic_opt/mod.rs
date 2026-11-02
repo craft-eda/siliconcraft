@@ -24,7 +24,7 @@ use sc_bit::aiger::{
     Aig, Format, JobSpec, SpliceStats, aig_to_module, export_job, splice_job, write,
 };
 use sc_bit::{BModuleId, BitIr};
-use sc_check::{CheckOpts, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
+use sc_check::{CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
 use sc_kernel::{Job, Rng, TaskKey, try_map};
 use sc_sat::{BatSolver, Budget};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
@@ -536,8 +536,11 @@ fn compare(
         // A job with an undecided output is refused and keeps its logic, so the check of an
         // answer does not escalate.
         escalation: 0,
-        members: 1,
-        local: false,
+        // The complete sweep: an answer node is asked against the next members of its class and
+        // equal nodes of the job are merged first, so the cones above them close. A stop only
+        // leaves outputs open, so `check_comb_stop` runs no second check after it.
+        members: MEMBER_TRIES,
+        local: true,
         seed,
     };
     // A job with an open output is refused, so the check stops at the first one.
