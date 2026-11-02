@@ -27,7 +27,7 @@ use crate::codes::{GAIN_BUFFER, GAIN_BUFFER_CHOSEN};
 use crate::types::Rf;
 
 /// The most buffer stages of a tree; a gain above `h^MAX_STAGES` gets this many.
-pub const MAX_STAGES: u32 = 64;
+pub const MAX_STAGES: u32 = sc_db::library::MAX_TREE_STAGES;
 
 /// One stage of the reference buffer at the target gain, for one output edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,16 +57,7 @@ impl GainModel {
     /// gives the whole number.
     #[must_use]
     pub fn buffer_stages(&self, h_raw: f64) -> u32 {
-        if h_raw.is_nan() || h_raw <= self.target {
-            return 0;
-        }
-        let mut k = 1u32;
-        let mut reach = self.target;
-        while reach < h_raw && k < MAX_STAGES + 1 {
-            reach *= self.target;
-            k += 1;
-        }
-        k - 1
+        sc_db::library::ideal_tree_stages(h_raw, self.target)
     }
 }
 

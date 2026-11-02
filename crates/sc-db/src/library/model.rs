@@ -735,6 +735,32 @@ pub struct Line {
     pub g_ps: f64,
 }
 
+/// The most buffer stages of an ideal tree; a gain above `target^MAX_TREE_STAGES` gets this
+/// many.
+pub const MAX_TREE_STAGES: u32 = 64;
+
+/// The number of buffer stages of an ideal buffer tree at stage gain `target` (above 1) that a
+/// driver needs for gain `gain` (load over the input capacitance it drives): 0 at or below the
+/// target, else `k - 1` for the smallest `k` with `target^k >= gain`, at most
+/// [`MAX_TREE_STAGES`]. With `C_in` the input capacitance of the tree root, these are the
+/// `ceil(log_h(C / C_in))` stages of logical effort (Sutherland, Sproull and Harris, *Logical
+/// Effort*, 1999). The powers are exact products, never a logarithm, so the count is the same
+/// on every platform and a gain that is a power of the target gives the whole number. The
+/// timer's gain mode and the mapper's fanout term share this function.
+#[must_use]
+pub fn ideal_tree_stages(gain: f64, target: f64) -> u32 {
+    if gain.is_nan() || gain <= target {
+        return 0;
+    }
+    let mut k = 1u32;
+    let mut reach = target;
+    while reach < gain && k < MAX_TREE_STAGES + 1 {
+        reach *= target;
+        k += 1;
+    }
+    k - 1
+}
+
 impl Fit {
     /// The delay in ps at gain `h` and input slew `s_ps`.
     ///
