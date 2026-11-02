@@ -200,7 +200,7 @@ fn read_holder(info: &Path) -> Option<Holder> {
 }
 
 fn describe(h: Option<&Holder>) -> String {
-    h.map_or_else(|| "another merge".to_owned(), ToString::to_string)
+    h.map_or_else(|| "(holder not known yet)".to_owned(), ToString::to_string)
 }
 
 /// Takes the exclusive merge lock in `git_dir`. If another run holds it, `on_wait` is called with
