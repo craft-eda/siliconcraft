@@ -513,8 +513,9 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0341,
         summary: "loop check bound exceeded on a cycle without instances",
         explanation: "A signal of a module depends on itself at word level through nodes \
-                      only, and the check for a cycle of bits passed a bound before it could \
-                      decide: a bit graph of more than 2^27 nodes or 2^27 edges. The model may \
+                      and gated clocks, with no instance on the cycle, and the bit graph of the \
+                      cycles of the module passed a bound before the check could decide: more \
+                      than 2^27 nodes or 2^27 edges. The model may \
                       or may not have a loop. The message names the module, the bound that was \
                       passed and the signals of the cycle. Split the module or cut the cycle \
                       with a register. Severity: error.",

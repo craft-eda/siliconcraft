@@ -197,12 +197,10 @@ fn assertion<'a>(ast: &'a Ast, block: &Node) -> R<Option<&'a Node>> {
     }
     if body.kind == "Block"
         && matches!(body.get("blockKind"), Some(Value::Str(k)) if k == "Sequential")
+        && let Some(inner) = ast.child(body, "body").map_err(one)?
+        && is(inner)
     {
-        if let Some(inner) = ast.child(body, "body").map_err(one)? {
-            if is(inner) {
-                return Ok(Some(inner));
-            }
-        }
+        return Ok(Some(inner));
     }
     Ok(None)
 }

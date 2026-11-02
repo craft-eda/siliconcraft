@@ -560,10 +560,9 @@ impl Builder {
     /// member is the alias of that member; the alias address then names the member everywhere.
     /// The port connections of an instance whose body slang shares with another instance (the
     /// body is a link) carry an alias of their own; a link of that name met inside the
-    /// connections of an instance is the alias of the member of its body, unless the instance
-    /// is inside a body of the same name. An address that two
-    /// members would claim is left unresolved. One walk over the nodes the roots reach:
-    /// `O(nodes + links)`.
+    /// connections of an instance is the alias of the member of its body. An address that two
+    /// members would claim is left unresolved (an instance inside a body of its own name claims
+    /// both). One walk over the nodes the roots reach: `O(nodes + links)`.
     fn type_parameter_aliases(&mut self, roots: &[NodeId]) {
         let mut found: HashMap<u64, Option<NodeId>> = HashMap::new();
         // (node, index of the enclosing instance body in `scopes`).
@@ -620,8 +619,6 @@ impl Builder {
                 };
                 if let Some(b) = conn {
                     let body = &self.nodes[b.index()];
-                    // A body inside a body of its own name: the alias may be of either.
-                    let ambiguous = scope.is_some_and(|s| scopes[s].0 == body.name);
                     alias_links(v, &mut |l: &Link| {
                         if self.by_addr.contains_key(&l.addr) {
                             return;
@@ -633,9 +630,8 @@ impl Builder {
                             return;
                         }
                         if let Some(p) = self.type_parameter(b, name) {
-                            let p = (!ambiguous).then_some(p);
-                            let e = found.entry(l.addr).or_insert(p);
-                            if *e != p {
+                            let e = found.entry(l.addr).or_insert(Some(p));
+                            if *e != Some(p) {
                                 *e = None;
                             }
                         }
