@@ -783,7 +783,7 @@ impl Lower<'_, '_> {
         if inl.outs.is_empty() {
             return Ok(());
         }
-        let actuals = crate::map::expr::list_of(ast, e, "arguments")?;
+        let actuals = crate::map::expr::call_args(ast, e)?;
         for (i, value) in inl.outs {
             let a = actuals[i];
             let left = child(ast, a, "left")?;

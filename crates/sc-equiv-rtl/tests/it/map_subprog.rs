@@ -247,6 +247,13 @@ fn function_inlined() {
 }
 
 #[test]
+fn a_call_with_an_empty_argument_list_is_inlined() {
+    let m = ok("subprog_no_args");
+    assert_eq!(out(&m, &[("a", "0110")], "y"), "1001");
+    assert_eq!(out(&m, &[("a", "01x0")], "y"), "10x1");
+}
+
+#[test]
 fn nested_call_arguments_are_inlined_inside_out() {
     // z = add1(add1(b)) is b + 2: the inner call is an argument of the outer one.
     let m = ok("subprog_func");

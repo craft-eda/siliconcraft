@@ -1,0 +1,319 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "subprog_no_args",
+"kind": "Instance",
+"source_file": "subprog_no_args.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "subprog_no_args",
+"kind": "InstanceBody",
+"source_file": "subprog_no_args.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "subprog_no_args.sv",
+"source_line": 3,
+"source_column": 43,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "8 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "subprog_no_args.sv",
+"source_line": 3,
+"source_column": 43,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "subprog_no_args.sv",
+"source_line": 3,
+"source_column": 65,
+"addr": 10,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "11 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "subprog_no_args.sv",
+"source_line": 3,
+"source_column": 65,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "m",
+"kind": "Variable",
+"source_file": "subprog_no_args.sv",
+"source_line": 4,
+"source_column": 15,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "subprog_no_args.sv",
+"source_line": 5,
+"source_column": 10,
+"addr": 13,
+"assignment": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "12 m"
+},
+"right": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "inv_m",
+"kind": "Subroutine",
+"source_file": "subprog_no_args.sv",
+"source_line": 6,
+"source_column": 34,
+"addr": 14,
+"members": [
+{
+"name": "inv_m",
+"kind": "Variable",
+"source_file": "subprog_no_args.sv",
+"source_line": 6,
+"source_column": 34,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Automatic",
+"flags": "compiler_generated"
+}
+],
+"returnType": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"defaultLifetime": "Automatic",
+"subroutineKind": "Function",
+"body": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 5,
+"source_column_end": 15,
+"kind": "Return",
+"expr": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 12,
+"source_column_end": 14,
+"kind": "UnaryOp",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 13,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "12 m"
+}
+}
+},
+"visibility": "Public",
+"arguments": [
+]
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "subprog_no_args.sv",
+"source_line": 9,
+"source_column": 3,
+"addr": 16,
+"procedureKind": "AlwaysComb",
+"body": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 15,
+"source_column_end": 27,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 15,
+"source_column_end": 26,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "11 y"
+},
+"right": {
+"source_file_start": "subprog_no_args.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 19,
+"source_column_end": 26,
+"kind": "Call",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"subroutine": "14 inv_m"
+},
+"isNonBlocking": false
+}
+}
+}
+],
+"definition": "17 subprog_no_args"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "subprog_no_args",
+"kind": "Definition",
+"source_file": "subprog_no_args.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 17,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

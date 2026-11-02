@@ -788,6 +788,15 @@ pub(crate) fn list_of<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<Vec<&'a Node>>
         .collect()
 }
 
+/// The actual arguments of the call `call`. slang leaves out the member `arguments` of a call
+/// with an empty list (`f()`), which is a call without arguments.
+pub(crate) fn call_args<'a>(ast: &'a Ast, call: &Node) -> R<Vec<&'a Node>> {
+    if call.get("arguments").is_none() {
+        return Ok(Vec::new());
+    }
+    list_of(ast, call, "arguments")
+}
+
 pub(crate) fn child<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<&'a Node> {
     ast.child(n, key)
         .map_err(one)?
@@ -1609,7 +1618,7 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             _ => {
                 // `$clog2` of a function argument that is a constant at the call.
                 if name == "$clog2"
-                    && let [arg] = list_of(ast, e, "arguments")?.as_slice()
+                    && let [arg] = call_args(ast, e)?.as_slice()
                     && let Some(bits) = ctx.const_of(arg)?
                     && let Some(n) = clog2_of(&bits)
                 {
@@ -1625,7 +1634,7 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             }
         };
     }
-    let args = list_of(ast, e, "arguments")?;
+    let args = call_args(ast, e)?;
     let [arg] = args.as_slice() else {
         return Err(unsupported(e, "the call does not have one argument"));
     };

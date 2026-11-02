@@ -43,7 +43,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, SigId};
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{EQV0124, EQV0180, EQV0181, EQV0183};
-use crate::map::expr::{ExprCtx, list_of, map_expr};
+use crate::map::expr::{ExprCtx, map_expr};
 use crate::map::hier::BodyMap;
 use crate::map::proc_comb::{Lowered, child, invariant, lower_body, malformed, one, unsupported};
 
@@ -207,7 +207,7 @@ pub const MAX_INLINED: u32 = 65_536;
 /// argument, and the index expressions of the actual of an `output` argument. Used to bind the
 /// current values of the variables the caller's block has written.
 pub(crate) fn read_roots<'a>(ast: &'a Ast, call: &Node, c: &Callee<'a>) -> Vec<&'a Node> {
-    let Ok(actuals) = list_of(ast, call, "arguments") else {
+    let Ok(actuals) = crate::map::expr::call_args(ast, call) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -298,7 +298,7 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
             ),
         )));
     }
-    let actuals = list_of(ast, call, "arguments")?;
+    let actuals = crate::map::expr::call_args(ast, call)?;
     if actuals.len() != c.formals.len() {
         return Err(malformed(call, "arguments"));
     }
