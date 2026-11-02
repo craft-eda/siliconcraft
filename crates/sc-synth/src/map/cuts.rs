@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind, is_cut_point};
 use sc_core::id::LibCellId;
 
-use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load};
+use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of};
 use crate::matchlib::{Match, MatchLib};
 use crate::timing::WireModel;
 
@@ -131,6 +131,9 @@ pub struct CutTimes<'a> {
     /// The literals the cover will be asked for: with the fanins of the logic nodes they are
     /// the sinks of the structural load, as in the cover.
     pub demands: &'a [Lit],
+    /// The capacitance in fF of the sink of each demand, by position, as
+    /// [`Timed::sink_caps`](super::cover::Timed::sink_caps).
+    pub sink_caps: Option<&'a [f64]>,
     /// The ranking ([`CutRank::Area`] gives the cuts of [`enumerate_priced_nodes`]).
     pub rank: CutRank,
 }
@@ -430,14 +433,17 @@ impl<'a> Arrivals<'a> {
         }
     }
 
-    /// Sizes the tables for the known nodes `ids` with the sink counts `uses`, and gives every
-    /// node its source arrival.
-    fn start(&mut self, ids: &[u32], uses: &[u32]) {
+    /// Sizes the tables for the known nodes `ids` with the logic fanins `logic` of each and
+    /// the demands, and gives every node its source arrival.
+    fn start(&mut self, ids: &[u32], logic: &[u32]) {
         let c_ref = self.t.model.c_ref_ff();
         self.load.clear();
         self.wire_d.clear();
-        for &u in uses {
-            let (l, d) = node_load(f64::from(u.max(1)), c_ref, self.t.wire);
+        let sinks = sinks_of(logic, self.t.demands, self.t.sink_caps, c_ref, |raw| {
+            ids.binary_search(&raw).ok()
+        });
+        for s in sinks {
+            let (l, d) = node_load(s, c_ref, self.t.wire);
             self.load.push(l);
             self.wire_d.push(d);
         }
@@ -575,8 +581,8 @@ fn run(
     let n_ids = ids.len();
     let at = |n: NodeId| ids.binary_search(&n.raw()).expect("a known node");
     if let Some(c) = clock.as_deref_mut() {
-        let uses = sinks(ir, m, nodes, &ids, c.t.demands);
-        c.start(&ids, &uses);
+        let logic = logic_fanins(ir, m, nodes, &ids);
+        c.start(&ids, &logic);
     }
     let mut cuts = Cuts {
         ids: ids.clone(),
@@ -708,9 +714,9 @@ fn fanouts(ir: &BitIr, m: BModuleId, nodes: &[NodeId]) -> (Vec<u32>, Vec<u32>) {
     (ids, fo)
 }
 
-/// The structural sink count of each known node of `ids`: the fanins of the logic nodes of
-/// `m` and the demands, as the cover's estimate counts them.
-fn sinks(ir: &BitIr, m: BModuleId, nodes: &[NodeId], ids: &[u32], demands: &[Lit]) -> Vec<u32> {
+/// The number of fanins of the logic nodes of `m` that read each known node of `ids`, as the
+/// cover counts them.
+fn logic_fanins(ir: &BitIr, m: BModuleId, nodes: &[NodeId], ids: &[u32]) -> Vec<u32> {
     let mut uses = vec![0u32; ids.len()];
     let mut add_use = |l: Lit| {
         if let Ok(i) = ids.binary_search(&l.node().raw()) {
@@ -726,7 +732,6 @@ fn sinks(ir: &BitIr, m: BModuleId, nodes: &[NodeId], ids: &[u32], demands: &[Lit
             ir.fanins(x).into_iter().for_each(&mut add_use);
         }
     }
-    demands.iter().copied().for_each(add_use);
     uses
 }
 

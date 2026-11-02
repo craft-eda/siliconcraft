@@ -43,7 +43,7 @@ use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
 use super::cuts::{Cut, Cuts};
-use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sub};
+use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of, sub};
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::matchlib::{Excluded, Match, MatchLib, Reason};
 use crate::timing::WireModel;
@@ -107,6 +107,9 @@ pub struct Timed<'a> {
     pub wire: &'a dyn WireModel,
     /// The arrivals at the inputs and the required times of the outputs of the module.
     pub times: &'a ModuleTimes,
+    /// The capacitance in fF of the sink of each demand, by position (`netlist::demand_caps`);
+    /// `None` prices every demand at [`MatchDelay::c_ref_ff`].
+    pub sink_caps: Option<&'a [f64]>,
 }
 
 impl Cover {
@@ -197,10 +200,11 @@ pub fn cover_demands(
 ///
 /// The arrival of a candidate is the latest over its leaves of the leaf arrival plus the pin
 /// delay of the model ([`MatchDelay::pin_delay`]), plus the fanout delay of its root cell at
-/// the node load ([`MatchDelay::fanout_delay`]) and the wire delay. The load of a node is its
-/// structural sink count (fanins of logic nodes and demands, at least one) times
-/// [`MatchDelay::c_ref_ff`], plus the wire capacitance of the wire model for that shape. A cell
-/// with a pin the model gives no delay for is no candidate.
+/// the node load ([`MatchDelay::fanout_delay`]) and the wire delay. The load of a node is
+/// [`MatchDelay::c_ref_ff`] per fanin of a logic node plus the capacitance of the sink of each
+/// of its demands ([`Timed::sink_caps`]), one `C_ref` without sinks, plus the wire
+/// capacitance of the wire model for that shape. A cell with a pin the model gives no delay
+/// for is no candidate.
 ///
 /// # Errors
 /// As [`cover`]; `SYN0411` when a demand misses its required time after a pass.
@@ -215,7 +219,7 @@ pub fn cover_timed(
 ) -> Result<Cover, Diagnostic> {
     let mut st = State::new(ir, cuts, lib, demands);
     let est = st.estimate(ir, demands);
-    let mut t = Clock::new(&st, lib, &est, timed);
+    let mut t = Clock::new(&st, ir, lib, demands, timed);
     st.flow_timed(&est, &mut t, true);
     if let Some(d) = demands
         .iter()
@@ -982,7 +986,13 @@ struct Clock<'a> {
 }
 
 impl<'a> Clock<'a> {
-    fn new(st: &State<'_>, lib: &MatchLib, est: &[f64], timed: &Timed<'a>) -> Clock<'a> {
+    fn new(
+        st: &State<'_>,
+        ir: &BitIr,
+        lib: &MatchLib,
+        demands: &[Lit],
+        timed: &Timed<'a>,
+    ) -> Clock<'a> {
         let sorted = |cell: LibCellId| {
             let mut out = [0u16; 6];
             if let Some(p) = lib.var_pins(cell) {
@@ -998,10 +1008,19 @@ impl<'a> Clock<'a> {
         let inv_pin = sorted(st.inv_cell)[0];
         let c_ref = timed.model.c_ref_ff();
         let n = st.ids.len();
+        let mut logic = vec![0u32; n];
+        for &x in &st.order {
+            for f in ir.fanins(st.node(x as usize)) {
+                logic[st.loc(f.node().raw())] += 1;
+            }
+        }
+        let sinks = sinks_of(&logic, demands, timed.sink_caps, c_ref, |raw| {
+            Some(st.loc(raw))
+        });
         let mut load = Vec::with_capacity(n);
         let mut wire_d = Vec::with_capacity(n);
-        for &uses in est {
-            let (l, d) = node_load(uses, c_ref, timed.wire);
+        for s in sinks {
+            let (l, d) = node_load(s, c_ref, timed.wire);
             load.push(l);
             wire_d.push(d);
         }

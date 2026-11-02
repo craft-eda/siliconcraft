@@ -175,6 +175,10 @@ pub struct Bounds {
     pub outputs: Vec<Lit>,
     /// The required time at each output: the earliest over those sinks.
     pub required: Vec<f64>,
+    /// The load in fF at each output of its sinks outside the module: the output ports with
+    /// their `set_load` and the input pins behind instance inputs and output ports of the
+    /// module, as the timer sees them (the late load, the larger edge).
+    pub load: Vec<f64>,
 }
 
 /// The times of one datapath region.

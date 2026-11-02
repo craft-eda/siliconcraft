@@ -9,7 +9,7 @@ The provider, its interface, the delay modes `nldm` and `gain` and the wire mode
 
 Synthesis reads timing through a provider trait, `TimingProvider`, defined in `sc-synth` and implemented in `sc-app` on the netlist timer. The provider times a first netlist: the flow maps for area (the mapper of today), and the provider times that netlist. It takes two arguments, a delay mode and a wire model, and returns:
 
-- boundary times per module: the arrival at each cut point that feeds the module's logic (ports, register and latch outputs, instance outputs) and the required time at each cut point it drives;
+- boundary times per module: the arrival at each cut point that feeds the module's logic (ports, register and latch outputs, instance outputs) and the required time at each cut point it drives, with the load of that cut point's sinks outside the module (output ports with their `set_load`, the input pins behind instances and behind the module's output ports);
 - slack per cover root: each gate of the first netlist is rooted at a Bit IR literal, so its output pin slack is the slack of that literal; `synth.map` keeps the table from literal to pin;
 - slack per datapath region: arrival at the region's inputs and required time at its outputs, from the region tags on instances.
 

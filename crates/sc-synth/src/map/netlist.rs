@@ -30,7 +30,8 @@ use sc_db::library::{FnVar, Function, Master, PinDirection};
 use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
 use super::cover::Cover;
-use super::seq::SeqMap;
+use super::delay::ModuleTimes;
+use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
     SYN0513,
@@ -170,6 +171,64 @@ pub fn demands(
         } if low.contains(&tri.raw()) => l.not(),
         _ => l,
     }))
+}
+
+/// The capacitance in fF of the sink of each literal of [`demands`], in the same order: the
+/// input pin of a flop, latch or clock gate of `seq`, of a fixed cell or of a tri-state cell
+/// at its library capacitance; the output ports and instance inputs of a literal share the
+/// load `times` gives it outside the module (`set_load`, the pins behind an instance), else
+/// each is `c_ref`, as is any other sink.
+#[must_use]
+pub fn demand_caps(
+    ir: &BitIr,
+    m: BModuleId,
+    seq: &SeqMap,
+    libs: &LibSet,
+    times: &ModuleTimes,
+    c_ref: f64,
+) -> Vec<f64> {
+    let cap = |cell: LibCellId, pin: u16| {
+        libs.master(cell)
+            .pins
+            .get(usize::from(pin))
+            .map_or(c_ref, |p| p.cap_ff)
+    };
+    let sinks = seq.demand_sinks(ir, m);
+    let outside = |s: &DemandSink| {
+        matches!(
+            s,
+            DemandSink::Point(CutPoint::Port { .. } | CutPoint::Inst { .. })
+        )
+    };
+    // The port and instance sinks of each literal share its outside load.
+    let mut shared: BTreeMap<u32, u32> = BTreeMap::new();
+    for (s, l) in &sinks {
+        if outside(s) {
+            *shared.entry(l.raw()).or_insert(0) += 1;
+        }
+    }
+    sinks
+        .iter()
+        .map(|(s, l)| match s {
+            DemandSink::Pin { cell, pin } => cap(*cell, *pin),
+            DemandSink::Point(CutPoint::Cell { cell, pin })
+                if ir.cell_kind(*cell) == CellKind::Fixed =>
+            {
+                cap(ir.cell_libcell(*cell), *pin)
+            }
+            DemandSink::Point(CutPoint::Tri { tri, pin }) => {
+                let cell = ir.tri_cell(*tri);
+                tri_shape(libs.master(cell)).map_or(c_ref, |t| match pin {
+                    TriPin::En => cap(cell, t.en),
+                    TriPin::Data => cap(cell, t.data),
+                })
+            }
+            s if outside(s) => times.load(*l).map_or(c_ref, |c| {
+                c / f64::from(shared.get(&l.raw()).copied().unwrap_or(1))
+            }),
+            DemandSink::Point(_) => c_ref,
+        })
+        .collect()
 }
 
 fn tri_of(ir: &BitIr, m: BModuleId, t: TriId, libs: &LibSet) -> Result<TriShape, Diagnostic> {

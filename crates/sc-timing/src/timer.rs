@@ -1059,6 +1059,21 @@ impl Timer {
         &self.res
     }
 
+    /// The late load in fF that the sink vertices `sinks` put on a net: the input capacitances
+    /// of the sink pins for the larger edge plus the late load of the output ports among them,
+    /// as [`net_load`] sums them.
+    #[must_use]
+    pub fn sinks_load_ff(&self, sinks: &[u32]) -> f64 {
+        let l = sinks_load(
+            &self.lib,
+            &self.res,
+            &self.info,
+            sinks.iter().copied(),
+            None,
+        );
+        l.pin[0].max(l.pin[1]) + l.port[El::Late.idx()]
+    }
+
     /// The clock network.
     #[must_use]
     pub fn clock_net(&self) -> &ClockNet {

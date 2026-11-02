@@ -371,7 +371,7 @@ impl TimingProvider for NetlistTiming {
             .map(|(_, n)| n.raw())
             .collect();
         let (mut inputs, mut arrival) = (Vec::new(), Vec::new());
-        let (mut outputs, mut required) = (Vec::new(), Vec::new());
+        let (mut outputs, mut required, mut load) = (Vec::new(), Vec::new(), Vec::new());
         let mut partial = 0u64;
         for &(lit, net) in &e.nets {
             job.check()?;
@@ -386,7 +386,7 @@ impl TimingProvider for NetlistTiming {
                 });
                 continue;
             }
-            let sinks = self.cut_sinks(&e, &gates, net, f, driver);
+            let (sinks, outside) = self.cut_sinks(&e, &gates, net, f, driver);
             if sinks.is_empty() {
                 continue;
             }
@@ -400,6 +400,7 @@ impl TimingProvider for NetlistTiming {
             partial += u64::from(mixed);
             outputs.push(lit);
             required.push(req);
+            load.push(self.timer.sinks_load_ff(&outside));
         }
         if partial > 0 && self.noted.insert(e.module.raw()) {
             self.notes.push(Diagnostic::new(
@@ -419,6 +420,7 @@ impl TimingProvider for NetlistTiming {
             arrival,
             outputs,
             required,
+            load,
         })
     }
 
@@ -524,7 +526,8 @@ impl TimingProvider for NetlistTiming {
 
 impl NetlistTiming {
     /// The vertices of the cut-point sinks of design net `net` of module `e` (flat net `f`,
-    /// driver vertex `driver`), ascending: see the module comment.
+    /// driver vertex `driver`), ascending: see the module comment. Second, those of them
+    /// outside the module (output ports, the pins behind instances and output ports), ascending.
     fn cut_sinks(
         &self,
         e: &ModuleNets,
@@ -532,7 +535,7 @@ impl NetlistTiming {
         net: NetId,
         f: usize,
         driver: u32,
-    ) -> Vec<u32> {
+    ) -> (Vec<u32>, Vec<u32>) {
         let t = &self.tables;
         let module: ModuleId = e.module;
         let mut out: BTreeSet<u32> = BTreeSet::new();
@@ -557,6 +560,7 @@ impl NetlistTiming {
                 }
             }
         }
+        let mut outside: BTreeSet<u32> = BTreeSet::new();
         if boundary {
             let g = self.timer.graph();
             for &s in g.nets.sinks.row(f) {
@@ -566,10 +570,11 @@ impl NetlistTiming {
                     .is_some_and(|i| *t.d.insts.parent.get(i.raw()) == module);
                 if !local && !self.timer.clock_net().is_ideal(VertexId(s)) {
                     out.insert(s);
+                    outside.insert(s);
                 }
             }
         }
-        out.into_iter().collect()
+        (out.into_iter().collect(), outside.into_iter().collect())
     }
 }
 

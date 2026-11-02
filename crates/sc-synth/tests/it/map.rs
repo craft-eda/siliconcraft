@@ -809,6 +809,82 @@ fn only_modules_with_registers_are_priced_and_the_result_is_the_serial_one() {
     }
 }
 
+// ---- the capacitance of the cut-point sinks -----------------------------------------------------
+
+#[test]
+fn every_cut_point_sink_is_priced_at_its_own_capacitance() {
+    use sc_bit::{CutPoint, TriPin};
+    use sc_synth::ModuleTimes;
+    use sc_synth::map::DemandSink;
+    use sc_synth::map::netlist::demand_caps;
+    let ir = design();
+    let mut work = ir.clone();
+    let m = ir.modules()[1];
+    let map = map_seq(&mut work, m, match_lib()).unwrap();
+    let sinks = map.demand_sinks(&work, m);
+    let lit_of = |name: &str, bit: u32| {
+        sinks
+            .iter()
+            .find(|(s, _)| match s {
+                DemandSink::Point(CutPoint::Port { name: n, bit: b }) => {
+                    work.str(*n) == name && *b == bit
+                }
+                _ => false,
+            })
+            .unwrap()
+            .1
+    };
+    let and = lit_of("o", 0);
+    assert_eq!(lit_of("o", 1), and);
+    // `and` also feeds the flop `mem[3][5]` and is read by logic; `r` feeds the instance.
+    let r = sinks
+        .iter()
+        .find(|(s, _)| matches!(s, DemandSink::Point(CutPoint::Inst { .. })))
+        .unwrap()
+        .1;
+    let mut loads = vec![(and, 10.0), (r, 3.0)];
+    loads.sort_by_key(|e| e.0.raw());
+    let times = ModuleTimes {
+        loads,
+        ..ModuleTimes::default()
+    };
+    let c_ref = 7.0;
+    let caps = demand_caps(&work, m, &map, libs(), &times, c_ref);
+    assert_eq!(caps.len(), sinks.len());
+    assert_eq!(
+        caps.len(),
+        sc_synth::map::netlist::demands(&work, m, &map, libs())
+            .unwrap()
+            .len()
+    );
+    let pin_cap = |cell: LibCellId, pin: u16| libs().master(cell).pins[usize::from(pin)].cap_ff;
+    let icg = self::cell("dlclkp_1");
+    let ebufn = self::cell("ebufn_1");
+    let mut seen = BTreeSet::new();
+    for ((s, l), c) in sinks.iter().zip(&caps) {
+        let (kind, want) = match s {
+            DemandSink::Pin { cell, pin } => ("flop or latch pin", pin_cap(*cell, *pin)),
+            DemandSink::Point(CutPoint::Cell { pin, .. }) => ("fixed cell", pin_cap(icg, *pin)),
+            DemandSink::Point(CutPoint::Tri { pin, .. }) => {
+                let name = if *pin == TriPin::En { "TE_B" } else { "A" };
+                ("tri", pin_cap(ebufn, pin_index(ebufn, name)))
+            }
+            // Two ports share the 10 fF of `and`.
+            DemandSink::Point(CutPoint::Port { .. }) if *l == and => ("loaded port", 5.0),
+            DemandSink::Point(CutPoint::Port { .. }) => ("port", c_ref),
+            DemandSink::Point(CutPoint::Inst { .. }) => ("instance", 3.0),
+            DemandSink::Point(p) => panic!("unexpected sink {p:?}"),
+        };
+        assert!(
+            kind == "port" || (want > 0.0 && (want - c_ref).abs() > 1e-9),
+            "{kind}"
+        );
+        assert!((c - want).abs() < 1e-12, "{kind} {s:?}: {c} != {want}");
+        seen.insert(kind);
+    }
+    assert_eq!(seen.len(), 6, "{seen:?}");
+}
+
 // ---- the writer's own checks --------------------------------------------------------------------
 
 /// The pieces of a mapping of module `top` of `ir`, so a test can break one.

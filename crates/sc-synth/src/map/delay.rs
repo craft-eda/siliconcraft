@@ -198,20 +198,57 @@ impl MatchDelay for CellLine {
     }
 }
 
-/// The structural load of a node with `uses` sinks in fF and the delay its wire adds: `uses`
-/// times `c_ref`, plus the capacitance of the wire model for that shape; the wire adds the
-/// lumped delay `R * (C_wire / 2 + C_pins)`, rounded to fs. One function for the cut ranking
-/// and the cover, so their arrivals agree.
+/// The sinks of a node for its structural load: the fanins of logic nodes, each one `C_ref`,
+/// and the cut-point sinks of the demands with their own capacitance.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Sinks {
+    /// The fanins of logic nodes that read the node.
+    pub(crate) logic: u32,
+    /// The demands of the node.
+    pub(crate) points: u32,
+    /// The capacitance of the sinks of those demands in fF.
+    pub(crate) cap_ff: f64,
+}
+
+/// The sinks of each node by local index (`loc` of a node ID): `logic` gives the fanins of
+/// logic nodes, and each demand adds its sink with the capacitance of `caps` at its position
+/// (`None`: every demand is one `c_ref`).
+pub(crate) fn sinks_of(
+    logic: &[u32],
+    demands: &[Lit],
+    caps: Option<&[f64]>,
+    c_ref: f64,
+    loc: impl Fn(u32) -> Option<usize>,
+) -> Vec<Sinks> {
+    let mut out: Vec<Sinks> = logic
+        .iter()
+        .map(|&l| Sinks {
+            logic: l,
+            ..Sinks::default()
+        })
+        .collect();
+    for (i, d) in demands.iter().enumerate() {
+        if let Some(x) = loc(d.node().raw()).and_then(|x| out.get_mut(x)) {
+            x.points += 1;
+            x.cap_ff += caps.and_then(|c| c.get(i)).copied().unwrap_or(c_ref);
+        }
+    }
+    out
+}
+
+/// The structural load of a node with the sinks `s` in fF and the delay its wire adds: `C_ref`
+/// per logic fanin plus the capacitance of its cut-point sinks, plus the capacitance of the
+/// wire model for that shape; the wire adds the lumped delay `R * (C_wire / 2 + C_pins)`,
+/// rounded to fs. A node without sinks is one `C_ref`. One function for the cut ranking and
+/// the cover, so their arrivals agree.
 #[must_use]
-pub(crate) fn node_load(uses: f64, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs) {
-    let pin_cap = uses * c_ref;
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a use count is a small positive whole number"
-    )]
+pub(crate) fn node_load(s: Sinks, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs) {
+    let (sinks, pin_cap) = match s.logic.saturating_add(s.points) {
+        0 => (1, c_ref),
+        n => (n, f64::from(s.logic) * c_ref + s.cap_ff),
+    };
     let shape = NetShape {
-        sinks: uses as u32,
+        sinks,
         pin_cap_ff: pin_cap,
     };
     match wire.net(&shape) {
@@ -226,7 +263,7 @@ pub(crate) fn node_load(uses: f64, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs
 
 /// The times of the cut points of one module, in femtoseconds, as the provider gave them,
 /// collapsed over scenarios (the latest arrival and the earliest required time per cut point).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModuleTimes {
     /// The arrival at each input literal, ascending by literal. A source without an entry
     /// arrives at 0.
@@ -236,6 +273,11 @@ pub struct ModuleTimes {
     pub outputs: Vec<(Lit, Fs)>,
     /// The cut points whose arrival was missing (NaN) and taken as 0.
     pub missing: u32,
+    /// The load in fF of the sinks of each output literal outside the module (output ports
+    /// with their `set_load`, the pins behind instance inputs), ascending by literal: the
+    /// largest over the scenarios. An output without an entry has its port and instance sinks
+    /// priced at `C_ref` each.
+    pub loads: Vec<(Lit, f64)>,
 }
 
 impl ModuleTimes {
@@ -256,6 +298,7 @@ impl ModuleTimes {
             inputs.push((l, a.unwrap_or(0)));
         }
         let mut outputs = Vec::with_capacity(b.outputs.len());
+        let mut loads = Vec::with_capacity(b.outputs.len());
         for (i, &l) in b.outputs.iter().enumerate() {
             let vals = b.required.get(i * s..(i + 1) * s).unwrap_or(&[]);
             if let Some(r) = vals.iter().filter_map(|&v| fs_of_ps(v)).min()
@@ -263,14 +306,34 @@ impl ModuleTimes {
             {
                 outputs.push((l, r));
             }
+            let caps = b.load.get(i * s..(i + 1) * s).unwrap_or(&[]);
+            if let Some(c) = caps
+                .iter()
+                .copied()
+                .filter(|c| c.is_finite())
+                .reduce(f64::max)
+            {
+                loads.push((l, c));
+            }
         }
         inputs.sort_by_key(|e| e.0.raw());
         outputs.sort_by_key(|e| e.0.raw());
+        loads.sort_by_key(|e| e.0.raw());
         ModuleTimes {
             inputs,
             outputs,
             missing,
+            loads,
         }
+    }
+
+    /// The load of the sinks of output literal `l` outside the module, if given.
+    #[must_use]
+    pub fn load(&self, l: Lit) -> Option<f64> {
+        self.loads
+            .binary_search_by_key(&l.raw(), |e| e.0.raw())
+            .ok()
+            .map(|i| self.loads[i].1)
     }
 
     /// The arrival of input literal `l`, if given.
@@ -304,6 +367,23 @@ mod tests {
         assert_eq!(fs_of_ps(-0.0015), Some(-2));
         assert_eq!(fs_of_ps(f64::NAN), None);
         assert_eq!(fs_of_ps(f64::INFINITY), Some(FS_INF));
+    }
+
+    #[test]
+    fn the_load_of_an_output_is_its_largest_over_the_scenarios() {
+        let (a, b, c) = (Lit::from_raw(10), Lit::from_raw(4), Lit::from_raw(6));
+        let bounds = crate::timing::Bounds {
+            scenarios: 2,
+            inputs: Vec::new(),
+            arrival: Vec::new(),
+            outputs: vec![a, b, c],
+            required: vec![1.0; 6],
+            load: vec![3.0, 5.0, f64::NAN, 2.0, f64::NAN, f64::NAN],
+        };
+        let t = ModuleTimes::from_bounds(&bounds);
+        assert_eq!(t.loads, vec![(b, 2.0), (a, 5.0)]);
+        assert_eq!(t.load(a), Some(5.0));
+        assert_eq!(t.load(c), None);
     }
 
     #[test]

@@ -383,6 +383,8 @@ fn boundary_times_slack_and_regions_by_hand_in_each_delay_mode() {
         // `clk` only the clock pin.
         assert_eq!(b.outputs, vec![lit(5), lit(7)], "{mode:?}");
         assert_eq!(bits(&b.required), bits(&[995.0, 800.0]), "{mode:?}");
+        // The flop is a sink inside the module; `y` has the `set_load`.
+        assert_eq!(bits(&b.load), bits(&[0.0, 20.0]), "{mode:?}");
         let slack = p
             .slack(m, &[lit(4), lit(5), lit(7), lit(2), lit(9)], &job)
             .unwrap();
@@ -715,6 +717,9 @@ fn cut_points_cross_module_ports_and_instances() {
     assert_eq!(bits(&sub.arrival), bits(&[24.0]));
     assert_eq!(sub.outputs, vec![lit(2), lit(3)]);
     assert_eq!(bits(&sub.required), bits(&[800.0, 700.0]));
+    // Outside `sub`: `o` reaches `y` (`set_load 20`; `u4/A` is a gate of `sub`), `o2` the
+    // port `z` without a load.
+    assert_eq!(bits(&sub.load), bits(&[20.0, 0.0]));
     let s = p.slack(BModuleId::new(0), &[lit(2), lit(3)], &job).unwrap();
     assert_eq!(bits(&s), bits(&[614.0, 614.0]));
     // In `top` only `n0` is a gate root; `y` and `z` are instance outputs.
@@ -726,4 +731,6 @@ fn cut_points_cross_module_ports_and_instances() {
     );
     assert_eq!(top.outputs, vec![lit(6)]);
     assert_eq!(bits(&top.required), bits(&[638.0]));
+    // `n0` leaves through the instance to `u3/A` of 1 fF.
+    assert_eq!(bits(&top.load), bits(&[1.0]));
 }

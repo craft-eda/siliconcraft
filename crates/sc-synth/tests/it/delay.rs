@@ -183,6 +183,18 @@ fn timed(
     times: &ModuleTimes,
     fanout_term: bool,
 ) -> Result<Cover, sc_api::diag::Diagnostic> {
+    timed_caps(ir, m, libs, times, fanout_term, None)
+}
+
+/// [`timed`] with the capacitance of the sink of each demand of `comb_cut`.
+fn timed_caps(
+    ir: &BitIr,
+    m: BModuleId,
+    libs: &LibSet,
+    times: &ModuleTimes,
+    fanout_term: bool,
+    sink_caps: Option<&[f64]>,
+) -> Result<Cover, sc_api::diag::Diagnostic> {
     let lib = MatchLib::new(libs, &DontUse::none()).unwrap();
     let model = CellLine::new(libs, &lib, 4.0, fanout_term);
     let cuts = enumerate_priced(ir, m, 6, 8, &lib);
@@ -195,6 +207,7 @@ fn timed(
         model: &model,
         wire: &NoWire,
         times,
+        sink_caps,
     };
     cover_timed(ir, m, &cuts, &lib, 2, &demands, &t)
 }
@@ -226,6 +239,7 @@ fn required(o: Lit, r: Fs) -> ModuleTimes {
         inputs: Vec::new(),
         outputs: vec![(o, r)],
         missing: 0,
+        loads: Vec::new(),
     }
 }
 
@@ -354,6 +368,7 @@ fn arrivals_are_exact_per_pin_on_a_chain() {
         inputs: vec![(i[3], ps(100))],
         outputs: vec![(o, ps(180))],
         missing: 0,
+        loads: Vec::new(),
     };
     let run = timed(&ir, m, &libs, &times, true).unwrap();
     let t = run.timing.as_ref().unwrap();
@@ -405,6 +420,7 @@ fn every_used_node_meets_its_required_time_on_random_circuits() {
             inputs: Vec::new(),
             outputs,
             missing: 0,
+            loads: Vec::new(),
         };
         let run = timed(&ir, m, &libs, &times, true).unwrap_or_else(|d| {
             assert_ne!(d.code(), SYN0411, "seed {seed}: {}", d.message);
@@ -499,6 +515,7 @@ fn an_inverter_option_is_judged_on_the_arrival_the_other_phase_has_now() {
                     inputs: Vec::new(),
                     outputs,
                     missing: 0,
+                    loads: Vec::new(),
                 };
                 let run = timed(&ir, m, &libs, &times, true).unwrap_or_else(|d| {
                     panic!(
@@ -562,6 +579,18 @@ fn random_two_phase(seed: u64, gates: usize) -> (BitIr, BModuleId) {
 
 /// The cuts of `m` (keep `keep`) ranked as `rank` says, for the demands of `comb_cut`.
 fn timed_cuts(ir: &BitIr, m: BModuleId, libs: &LibSet, keep: u16, rank: CutRank) -> sc_synth::Cuts {
+    timed_cuts_caps(ir, m, libs, keep, rank, None)
+}
+
+/// [`timed_cuts`] with the capacitance of the sink of each demand of `comb_cut`.
+fn timed_cuts_caps(
+    ir: &BitIr,
+    m: BModuleId,
+    libs: &LibSet,
+    keep: u16,
+    rank: CutRank,
+    sink_caps: Option<&[f64]>,
+) -> sc_synth::Cuts {
     let lib = MatchLib::new(libs, &DontUse::none()).unwrap();
     let model = CellLine::new(libs, &lib, 4.0, true);
     let demands: Vec<Lit> = sc_check::comb_cut(ir, m)
@@ -575,6 +604,7 @@ fn timed_cuts(ir: &BitIr, m: BModuleId, libs: &LibSet, keep: u16, rank: CutRank)
         wire: &NoWire,
         times: &none,
         demands: &demands,
+        sink_caps,
         rank,
     };
     enumerate_timed(ir, m, &ir.nodes_of(m), 6, keep, &lib, &t)
@@ -599,6 +629,7 @@ fn timed_on(
         model: &model,
         wire: &NoWire,
         times,
+        sink_caps: None,
     };
     cover_timed(ir, m, cuts, &lib, 2, &demands, &t).unwrap()
 }
@@ -727,12 +758,14 @@ fn a_cut_whose_cell_needs_an_inverter_arrives_one_inverter_later() {
         inputs: vec![(a, ps(7)), (b, ps(100))],
         outputs: Vec::new(),
         missing: 0,
+        loads: Vec::new(),
     };
     let t = CutTimes {
         model: &model,
         wire: &NoWire,
         times: &times,
         demands: &[x],
+        sink_caps: None,
         rank: SLOT,
     };
     let cuts = enumerate_timed(&ir, m, &ir.nodes_of(m), 6, 8, &lib, &t);
@@ -792,4 +825,71 @@ fn a_leaf_arrival_in_the_ranking_includes_its_buffer_tree() {
         .find(|k| k.leaves() == [c.node(), x.node()])
         .unwrap();
     assert_eq!(fanin.arrival(), ps(110));
+}
+
+#[test]
+fn a_cut_point_sink_is_priced_at_its_own_capacitance() {
+    // `x = a & b` read by 20 outputs whose pins are 0.1 fF each: 2 fF on an AND2 of 1 fF is
+    // below the gain 4, so no buffer tree; at C_ref = 1 fF each it would need two stages.
+    let libs = lib_and4(1.0);
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    for k in 0..20 {
+        ir.add_output(m, "o", k, x).unwrap();
+    }
+    let caps = [0.1; 20];
+    let run = timed_caps(&ir, m, &libs, &ModuleTimes::default(), true, Some(&caps)).unwrap();
+    let t = run.timing.as_ref().unwrap();
+    assert!(
+        t.arrival.iter().all(|e| *e == (x, ps(30))),
+        "{:?}",
+        t.arrival
+    );
+    // Six sinks of 3 fF each (18 fF, gain 18) need two stages again.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    for k in 0..6 {
+        ir.add_output(m, "o", k, x).unwrap();
+    }
+    let caps = [3.0; 6];
+    let run = timed_caps(&ir, m, &libs, &ModuleTimes::default(), true, Some(&caps)).unwrap();
+    let t = run.timing.as_ref().unwrap();
+    assert!(
+        t.arrival.iter().all(|e| *e == (x, ps(30 + 2 * 25))),
+        "{:?}",
+        t.arrival
+    );
+}
+
+#[test]
+fn the_ranking_prices_a_cut_point_sink_as_the_cover_does() {
+    // As in `a_leaf_arrival_in_the_ranking_includes_its_buffer_tree`, with output pins of
+    // 0.1 fF: `x` drives 2 fF of outputs and one AND2 pin (1 fF), a gain of 3, no tree. The
+    // cut {c, x} of `y` arrives at 30 + 30 ps.
+    let libs = lib_and4(1.0);
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    for k in 0..20 {
+        ir.add_output(m, "o", k, x).unwrap();
+    }
+    let y = ir.and(m, x, c, None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let caps = [0.1; 21];
+    let cuts = timed_cuts_caps(&ir, m, &libs, 8, SLOT, Some(&caps));
+    let fanin = cuts
+        .mappable(y.node())
+        .iter()
+        .find(|k| k.leaves() == [c.node(), x.node()])
+        .unwrap();
+    assert_eq!(fanin.arrival(), ps(60));
 }

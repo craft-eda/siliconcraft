@@ -23,10 +23,10 @@ pub use cuts::{
 };
 pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
 pub use import::{check_netlist, check_netlist_with, import};
-pub use netlist::{NetlistStats, reg_name, scalar_ports, uninstantiated, write};
+pub use netlist::{NetlistStats, demand_caps, reg_name, scalar_ports, uninstantiated, write};
 pub use seq::{
-    BuildCounts, DFF_NODES, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap, SeqPending, carriers,
-    map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,
+    BuildCounts, DFF_NODES, DemandSink, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap,
+    SeqPending, carriers, map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,
 };
 
 use crate::codes::SYN0410;
@@ -185,6 +185,8 @@ pub fn map_design_timed(
             Some(run) => {
                 let none = ModuleTimes::default();
                 let bounds = run.of(m).unwrap_or(&none);
+                let caps =
+                    netlist::demand_caps(work_ref, m, map, libs, bounds, run.model.c_ref_ff());
                 let cuts = enumerate_timed(
                     work_ref,
                     m,
@@ -197,6 +199,7 @@ pub fn map_design_timed(
                         wire: run.wire,
                         times: bounds,
                         demands: &demands,
+                        sink_caps: Some(&caps),
                         rank: run.rank,
                     },
                 );
@@ -204,6 +207,7 @@ pub fn map_design_timed(
                     model: run.model,
                     wire: run.wire,
                     times: bounds,
+                    sink_caps: Some(&caps),
                 };
                 cover_timed(work_ref, m, &cuts, lib, 2, &demands, &timed)?
             }

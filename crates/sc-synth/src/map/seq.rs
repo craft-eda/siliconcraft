@@ -146,21 +146,53 @@ impl SeqMap {
         m: BModuleId,
         adjust: impl Fn(&CutPoint, Lit) -> Lit,
     ) -> Vec<Lit> {
-        let mut out: Vec<Lit> = comb_cut(ir, m)
+        self.demand_sinks(ir, m)
+            .into_iter()
+            .map(|(s, l)| match s {
+                DemandSink::Point(p) => adjust(&p, l),
+                DemandSink::Pin { .. } => l,
+            })
+            .collect()
+    }
+
+    /// The sink of each literal of [`SeqMap::demands`], in the same order, with the literal.
+    #[must_use]
+    pub fn demand_sinks(&self, ir: &BitIr, m: BModuleId) -> Vec<(DemandSink, Lit)> {
+        let mut out: Vec<(DemandSink, Lit)> = comb_cut(ir, m)
             .outputs
             .into_iter()
             .filter(
                 |(p, _)| !matches!(p, CutPoint::Seq { seq, .. } if self.binding(*seq).is_some()),
             )
-            .map(|(p, l)| adjust(&p, l))
+            .map(|(p, l)| (DemandSink::Point(p), l))
             .collect();
-        out.extend(
-            self.bindings
-                .iter()
-                .flat_map(|b| b.pins.iter().map(|p| p.lit)),
-        );
+        out.extend(self.bindings.iter().flat_map(|b| {
+            b.pins.iter().map(|p| {
+                (
+                    DemandSink::Pin {
+                        cell: b.cell,
+                        pin: p.pin,
+                    },
+                    p.lit,
+                )
+            })
+        }));
         out
     }
+}
+
+/// What reads a literal of [`SeqMap::demands`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemandSink {
+    /// An output of `comb_cut` that no binding replaces.
+    Point(CutPoint),
+    /// Input pin `pin` (index in `Master::pins`) of the cell of a binding.
+    Pin {
+        /// The cell.
+        cell: LibCellId,
+        /// The pin.
+        pin: u16,
+    },
 }
 
 // ---- what a cell is --------------------------------------------------------------------------
