@@ -390,8 +390,9 @@ impl Store {
     }
 }
 
-/// Runs `cargo nextest run <scope> <extra> --locked --no-tests=pass` for the binaries whose
-/// key has not passed yet.
+/// Runs `cargo nextest run <scope> <extra> --locked --no-tests=pass --no-fail-fast` for the
+/// binaries whose key has not passed yet, and records the binaries that the `JUnit` report shows
+/// as passed, also when the run failed.
 pub fn nextest(
     root: &Path,
     scope: &[String],
@@ -473,13 +474,19 @@ pub fn nextest(
     let names: Vec<&str> = todo.iter().map(|(b, _)| b.id.as_str()).collect();
     eprintln!("ci: test cache: running {}", names.join(" "));
     let ids: Vec<&str> = cached.iter().map(|b| b.id.as_str()).collect();
-    let report = target.join(JUNIT_FILE);
+    let report = root.join(JUNIT_FILE);
     // A report of an earlier run must not be taken for this one.
     let _ = fs::remove_file(&report);
     let outcome = go((!ids.is_empty()).then(|| exclude_filter(&ids)));
     let passed = fs::read_to_string(&report)
         .ok()
         .map(|xml| passed_binaries(&xml));
+    if outcome.is_err() && passed.is_none() {
+        eprintln!(
+            "ci: test cache: no report at {}; nothing recorded",
+            report.display()
+        );
+    }
     record(
         outcome,
         &todo,
@@ -490,9 +497,10 @@ pub fn nextest(
     )
 }
 
-/// Where nextest writes the `JUnit` report of the `default` profile, below the target directory
-/// (`[profile.default.junit]` in `.config/nextest.toml`).
-const JUNIT_FILE: &str = "nextest/default/junit.xml";
+/// Where nextest writes the `JUnit` report of the `default` profile (`[profile.default.junit]`
+/// in `.config/nextest.toml`), relative to the workspace root: nextest's `store.dir` is
+/// `target/nextest` under the workspace root, whatever `CARGO_TARGET_DIR` says.
+const JUNIT_FILE: &str = "target/nextest/default/junit.xml";
 
 /// The value of attribute `name` in the tag text `tag`.
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -799,6 +807,16 @@ mod tests {
     </testsuite>
 </testsuites>
 "#;
+
+    /// The report path of the code is the one the nextest configuration produces.
+    #[test]
+    fn report_path_matches_the_nextest_config() {
+        let cfg = fs::read_to_string(crate::workspace_root().join(".config/nextest.toml")).unwrap();
+        assert!(cfg.contains("[profile.default.junit]"), "{cfg}");
+        assert!(cfg.contains("path = \"junit.xml\""), "{cfg}");
+        assert!(!cfg.contains("[store]"), "{cfg}");
+        assert_eq!(JUNIT_FILE, "target/nextest/default/junit.xml");
+    }
 
     #[test]
     fn junit_names_only_clean_binaries() {
