@@ -1426,7 +1426,7 @@ impl<'a> Eval<'a> {
                     return Err(Fail::Abort);
                 };
                 self.steps = left;
-                Ok(list.iter().cloned().collect())
+                Ok(list.iter().map(|n| n.bit.clone()).collect())
             }
         }
     }

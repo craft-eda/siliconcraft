@@ -1081,7 +1081,7 @@ mod tests {
             assert_eq!(n.modules.len(), 1);
         }
         for s in SEEDS_SDC {
-            let bit = |name: &str| name.to_owned();
+            let bit = |name: &str| sdc::PortName::new(name, None);
             let ports = sdc::PortNames {
                 inputs: vec![bit("a"), bit("b"), bit("clk")],
                 outputs: vec![bit("q")],

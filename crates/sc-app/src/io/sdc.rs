@@ -53,11 +53,13 @@ fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
     for p in ir.ports_of(*top) {
         let info = ir.port_info(p);
         let name = ir.str(info.name);
-        let full = if scalar.contains(name) {
-            name.to_owned()
+        // `synth.map` writes a scalar port as a scalar and any other as a vector.
+        let bit = if scalar.contains(name) {
+            None
         } else {
-            format!("{name}[{}]", info.bit)
+            Some(i32::try_from(info.bit).unwrap_or(i32::MAX))
         };
+        let full = sdc::PortName::new(name, bit);
         if info.dir == sc_bit::BitPortDir::In {
             out.inputs.push(full);
         } else {
@@ -532,7 +534,7 @@ mod tests {
                     && [sizeof_collection [get_ports *]] == 5 \
                     && [sizeof_collection [get_ports -quiet gone]] == 0 \
                     && [sizeof_collection [get_ports -quiet other_i]] == 0 \
-                    && [sizeof_collection [get_ports v]] == 0 \
+                    && [sizeof_collection [get_ports v]] == 2 \
                     && [sizeof_collection [get_ports {v[*]}]] == 2 \
                     && [sizeof_collection [get_ports clk]] == 1";
         assert_eq!(read_gate(&mut ctx, cond), ["yes_i"]);
@@ -567,11 +569,11 @@ mod tests {
         t.set_extension(std::sync::Arc::new(bit)).unwrap();
         let _ = t.commit("setup");
         // Inputs x, v[0], v[1]; outputs o and the tri-state t. The scalar `x` is `x`, not
-        // `x[0]`; the vector `v` has no bit of that name alone.
+        // `x[0]`; the vector `v` is named by `v` and by each `v[i]`.
         let cond = "[sizeof_collection [all_inputs]] == 3 && [sizeof_collection [all_outputs]] == 2 \
                     && [sizeof_collection [get_ports x]] == 1 \
                     && [sizeof_collection [get_ports -quiet {x[0]}]] == 0 \
-                    && [sizeof_collection [get_ports v]] == 0 \
+                    && [sizeof_collection [get_ports v]] == 2 \
                     && [sizeof_collection [get_ports {v[*]}]] == 2 \
                     && [sizeof_collection [get_ports t]] == 1 \
                     && [sizeof_collection [get_ports -quiet leaf_i]] == 0";

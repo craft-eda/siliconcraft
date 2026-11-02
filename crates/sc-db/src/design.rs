@@ -99,6 +99,22 @@ pub struct Design {
     pub extensions: BTreeMap<&'static str, Arc<dyn Extension>>,
 }
 
+/// The names that a constraint file finds a port bit by: the name of the bit (`name` for a
+/// scalar port, `name[bit]` for a bit of a vector port) and, for a bit of a vector port, the
+/// name of the vector, which names every bit of it. A vector whose own name has a bracket (an
+/// escaped Verilog name such as `\a[0] `) has no vector name: it would also be bit 0 of a
+/// vector `a`, and a pattern must not name two ports by one name.
+#[must_use]
+pub fn port_bit_names(name: &str, bit: Option<i32>) -> (String, Option<String>) {
+    match bit {
+        Some(b) => (
+            format!("{name}[{b}]"),
+            (!name.contains(['[', ']'])).then(|| name.to_owned()),
+        ),
+        None => (name.to_owned(), None),
+    }
+}
+
 impl NameLookup for Design {
     fn name(&self, id: NameId) -> &str {
         self.names.get(id.raw())
@@ -126,15 +142,12 @@ impl Design {
             .collect()
     }
 
-    /// The name of port row `p` as a constraint file names it: `name` for a scalar port,
-    /// `name[bit]` for a bit of a vector port. The timer and the SDC reader both use this.
+    /// The names that a constraint file finds port row `p` by, see [`port_bit_names`]. The
+    /// timer and the SDC reader both use this.
     #[must_use]
-    pub fn port_bit_name(&self, p: u32) -> String {
+    pub fn port_names(&self, p: u32) -> (String, Option<String>) {
         let name = self.names.get(self.ports.name.get(p).raw());
-        match self.ports.bit_of(PortId::new(p)) {
-            Some(b) => format!("{name}[{b}]"),
-            None => name.to_string(),
-        }
+        port_bit_names(name, self.ports.bit_of(PortId::new(p)))
     }
 
     /// Pins per net: pin IDs of live pins on live instances, in pin-ID order.
@@ -1213,8 +1226,19 @@ mod tests {
         let foreign = add(&mut d, other, "o", None, true);
         assert_eq!(d.module_ports(top), [clk, v0, v1]);
         assert_eq!(d.module_ports(other), [foreign]);
-        assert_eq!(d.port_bit_name(clk), "clk");
-        assert_eq!(d.port_bit_name(v1), "v[1]");
+        assert_eq!(d.port_names(clk), ("clk".to_owned(), None));
+        // A vector whose name has brackets has no vector name, so it cannot be mistaken for
+        // bit 0 of the vector `a`.
+        assert_eq!(
+            port_bit_names("a[0]", Some(1)),
+            ("a[0][1]".to_owned(), None)
+        );
+        assert_eq!(
+            port_bit_names("a", Some(0)),
+            ("a[0]".to_owned(), Some("a".to_owned()))
+        );
+        assert_eq!(port_bit_names("a[0]", None), ("a[0]".to_owned(), None));
+        assert_eq!(d.port_names(v1), ("v[1]".to_owned(), Some("v".to_owned())));
         assert!(!d.module_ports(top).contains(&gone));
     }
 }

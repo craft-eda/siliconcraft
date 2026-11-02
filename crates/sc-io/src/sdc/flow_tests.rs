@@ -1,15 +1,12 @@
 //! Tests of `if`, `sizeof_collection` and `add_to_collection`.
 
 use super::eval::{Command, Value, eval_with};
-use super::ports::PortNames;
+use super::ports::{PortName, PortNames};
 use sc_api::diag::Diagnostic;
 use sc_db::constraints::{ObjSpec, QueryKind};
 
-fn bit(name: &str, bit: Option<i64>) -> String {
-    match bit {
-        Some(b) => format!("{name}[{b}]"),
-        None => name.to_owned(),
-    }
+fn bit(name: &str, bit: Option<i32>) -> PortName {
+    PortName::new(name, bit)
 }
 
 /// Inputs `clk_i`, `rst_ni`, the 4 bit bus `inputs_i` and the inout `pad`; outputs `q_o` and
@@ -287,9 +284,9 @@ fn sizeof_counts_port_bits() {
     let (c, d) = run(src);
     assert_eq!(codes(&d), ["SDC0003"], "{d:?}");
     let sizes: Vec<&str> = c[0].args.iter().map(text).collect();
-    // The name of a vector names no bit, as in the timer: 0; 1 bit; 3 + 4 + 2 - 1 distinct
-    // (pad is in both lists); 2; 0; 1; 4; 4.
-    assert_eq!(sizes, ["0", "1", "8", "2", "0", "1", "4", "4"]);
+    // The name of a vector names all its bits: 4; one bit: 1; 3 + 4 + 2 - 1 distinct (pad is
+    // in both lists): 8; 2; 0; 1; 4; 4.
+    assert_eq!(sizes, ["4", "1", "8", "2", "0", "1", "4", "4"]);
 }
 
 #[test]
@@ -395,7 +392,7 @@ fn sizeof_without_a_port_list_is_refused() {
 
 #[test]
 fn the_matching_budget_is_limited() {
-    let bits: Vec<String> = (0..200_000).map(|i| bit("p", Some(i))).collect();
+    let bits: Vec<PortName> = (0..200_000).map(|i| bit("p", Some(i))).collect();
     let big = PortNames {
         inputs: bits,
         outputs: Vec::new(),
@@ -773,4 +770,46 @@ fn a_condition_continues_over_a_backslash_newline() {
     let (c, d) = run("if {1 \\\n && 1} {hit}");
     assert!(d.is_empty(), "{d:?}");
     assert_eq!(names(&c), ["hit"]);
+}
+
+#[test]
+fn a_vector_name_names_every_bit_and_nothing_else() {
+    let ports = PortNames {
+        inputs: vec![
+            // The scalar `data` is not a bit of the vector `data_i`, and `d` is a prefix of both.
+            PortName::new("data", None),
+            PortName::new("d", None),
+            PortName::new("data_i", Some(0)),
+            PortName::new("data_i", Some(1)),
+            PortName::new("data_i", Some(2)),
+            PortName::new("v", Some(0)),
+        ],
+        outputs: vec![PortName::new("q", None)],
+    };
+    let size = |pattern: &str| -> String {
+        let src = format!("x [sizeof_collection [get_ports -quiet {{{pattern}}}]]");
+        let (c, d) = eval_with(src.as_bytes(), "t.sdc", Some(&ports));
+        assert!(
+            d.iter().all(|d| d.code().as_str() == "SDC0003"),
+            "{pattern}: {d:?}"
+        );
+        text(&c[0].args[0]).to_owned()
+    };
+    // The vector name: all three bits. The scalar of the other name: itself.
+    assert_eq!(size("data_i"), "3");
+    assert_eq!(size("data"), "1");
+    assert_eq!(size("d"), "1");
+    assert_eq!(size("v"), "1");
+    // A bit name and the wildcards are as before, and a bit that matches by both names is one.
+    assert_eq!(size("data_i[1]"), "1");
+    assert_eq!(size("data_i[?]"), "3");
+    assert_eq!(size("data_i*"), "3");
+    assert_eq!(size("data*"), "4");
+    assert_eq!(size("d*"), "5");
+    assert_eq!(size("*"), "7");
+    assert_eq!(size("data_i[5]"), "0");
+    assert_eq!(size("data_"), "0");
+    assert_eq!(size("da"), "0");
+    // Two patterns for the same bits count them once.
+    assert_eq!(size("data_i data_i[0]"), "3");
 }

@@ -363,7 +363,8 @@ fn a_counted_port_query_finds_the_same_ports_in_the_timer() {
     let names = sc_io::sdc::PortNames::from_netlist(&snap.design).unwrap();
     let src = NetlistSource::new(&snap).unwrap();
     for pat in [
-        "clk", "data", "data[0]", "data[*]", "data[?]", "d*", "*", "?", "q*", "q?", "nope",
+        "clk", "data", "data[0]", "data[*]", "data[?]", "d*", "*", "?", "q*", "q?", "nope", "da",
+        "dat?",
     ] {
         let mut steps = 1_000_000;
         let counted = names.select(&[pat.to_owned()], &mut steps).unwrap().len();
@@ -372,8 +373,10 @@ fn a_counted_port_query_finds_the_same_ports_in_the_timer() {
         found.dedup();
         assert_eq!(counted, found.len(), "{pat}: {found:?}");
     }
-    // The name of a vector alone names no bit, in both.
-    assert_eq!(find(&src, QueryKind::Port, "data"), Vec::<String>::new());
+    // The name of a vector names every bit of it, and a scalar is only itself.
+    assert_eq!(find(&src, QueryKind::Port, "data"), ["data[0]", "data[1]"]);
+    assert_eq!(find(&src, QueryKind::Port, "clk"), ["clk"]);
+    assert_eq!(find(&src, QueryKind::Port, "da"), Vec::<String>::new());
 }
 
 #[test]
