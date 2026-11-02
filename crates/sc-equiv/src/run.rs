@@ -381,6 +381,26 @@ pub fn run_frontend_observed(
     )
 }
 
+/// [`run_netlist`] that calls `begin` with the name of each phase (one of [`PHASES`]) as it
+/// begins, in the thread of the caller (see [`run_frontend_observed`]).
+#[must_use]
+pub fn run_netlist_observed(
+    job: &NetlistJob,
+    runner: &dyn Runner,
+    meter: &dyn Meter,
+    begin: &dyn Fn(&'static str),
+) -> Report {
+    run(
+        &Params::netlist(job),
+        runner,
+        meter,
+        Rules::exact(),
+        None,
+        begin,
+        None,
+    )
+}
+
 /// [`run_frontend_with_rules`] where `corrupt` changes the text of every trace before the trace
 /// check reads it: a test of the check, which must refuse what it is given (`EQV0007`).
 #[cfg(any(test, feature = "testing"))]

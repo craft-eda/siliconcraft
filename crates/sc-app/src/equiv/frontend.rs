@@ -146,12 +146,12 @@ params = { top = "sel_reg", out_dir = "out/help/equiv" }
 }
 
 /// What the command takes from the host: the worker and the checker tools. A test replaces it.
-trait Host {
+pub(super) trait Host {
     fn ast(&self, ctx: &Ctx, bundle: &[u8]) -> Result<SlangAst, Diagnostic>;
     fn runner(&self, job: Job) -> Result<Box<dyn Runner>, Diagnostic>;
 }
 
-struct Real;
+pub(super) struct Real;
 
 impl Host for Real {
     fn ast(&self, ctx: &Ctx, bundle: &[u8]) -> Result<SlangAst, Diagnostic> {
@@ -165,10 +165,10 @@ impl Host for Real {
 }
 
 /// A meter that charges the job and reports its progress in the open phase.
-struct LiveMeter {
-    inner: JobMeter,
-    job: Job,
-    live: Live,
+pub(super) struct LiveMeter {
+    pub(super) inner: JobMeter,
+    pub(super) job: Job,
+    pub(super) live: Live,
 }
 
 impl Meter for LiveMeter {
@@ -184,7 +184,7 @@ impl Meter for LiveMeter {
     }
 }
 
-fn write(path: &Path, bytes: &[u8], shown: &str) -> Result<(), Diagnostic> {
+pub(super) fn write(path: &Path, bytes: &[u8], shown: &str) -> Result<(), Diagnostic> {
     std::fs::write(path, bytes).map_err(|e| {
         Diagnostic::new(
             EQUIV_FILE,
@@ -299,7 +299,7 @@ fn check(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
@@ -325,16 +325,16 @@ mod tests {
     const RECORD: &[u8] = b"{\"tops\":[\"run_mux\"],\"params\":[[\"W\",\"8\"]]}";
 
     /// The recorded AST `ast` and a certifaiger with the recorded answer `cert`, or none.
-    struct Fake {
-        out: PathBuf,
-        ast: &'static str,
-        cert: Option<&'static str>,
+    pub(in crate::equiv) struct Fake {
+        pub(in crate::equiv) out: PathBuf,
+        pub(in crate::equiv) ast: &'static str,
+        pub(in crate::equiv) cert: Option<&'static str>,
         /// rIC3 answers UNSAT and writes a certificate, which certifaiger checks.
         ric3: bool,
-        seen: std::cell::RefCell<Vec<u8>>,
+        pub(in crate::equiv) seen: std::cell::RefCell<Vec<u8>>,
     }
 
-    fn fake(out: &Path) -> Fake {
+    pub(in crate::equiv) fn fake(out: &Path) -> Fake {
         Fake {
             out: out.into(),
             ast: "run_mux",

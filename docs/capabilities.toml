@@ -516,6 +516,16 @@ note = "`sc equiv frontend` maps the RTL from slang's own AST and the frozen Wor
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Netlist equivalence check, RTL against a gate-level netlist"
+need = "Independent sign-off of the synthesized netlist"
+reference = "none"
+status = "in-progress"
+issues = [679, 573, 680, 569]
+own = true
+note = "`sc equiv netlist` maps the RTL from slang's own AST and reads the netlist and its Liberty cells with the checker's own mapping, then searches and certifies as the frontend check does. `bench corpus synth --equiv` runs it on the PULP variants. One clock only, and the register induction does not yet prove all of Ibex"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Differential fuzzing of the synthesis flow"
 need = "Random-design regression"
 reference = "none"

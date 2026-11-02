@@ -269,6 +269,10 @@ pub(crate) const EQUIV_FILE: Code = Code::error("APP1004");
 pub(crate) const EQUIV_NO_GOLDEN: Code = Code::error("APP1005");
 /// The design holds no record of the request that made the frozen Word IR.
 pub(crate) const EQUIV_NO_BUNDLE: Code = Code::error("APP1006");
+/// `equiv.netlist` is given no Liberty file.
+pub(crate) const EQUIV_NO_LIBERTY: Code = Code::error("APP1007");
+/// The design holds no record of the elaboration request for `equiv.netlist`.
+pub(crate) const EQUIV_NETLIST_NO_BUNDLE: Code = Code::error("APP1008");
 
 /// View input is not parseable.
 pub const VIEW_PARSE: Code = Code::error("APP1201");
@@ -1002,6 +1006,16 @@ pub const CODES: &[CodeInfo] = &[
         code: EQUIV_NO_BUNDLE,
         summary: "the design holds no record of the elaboration request",
         explanation: "`equiv.frontend` runs the slang worker on the exact request that `synth.elaborate` sent for the frozen Word IR, so that it checks the RTL the Word IR came from. The design has the frozen Word IR but not that request, for example because it was made by an earlier build. Run `synth.elaborate` again. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_NO_LIBERTY,
+        summary: "the netlist check is given no Liberty file",
+        explanation: "`equiv.netlist` reads the cells of the netlist from the Liberty files of its `liberty` parameter, and the list is empty. Name the Liberty files of the library the netlist was mapped to. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_NETLIST_NO_BUNDLE,
+        summary: "the design holds no RTL request for the netlist check",
+        explanation: "`equiv.netlist` maps the RTL from the exact request that `synth.elaborate` sent to the slang worker, kept in the design, and the design has none: it was not elaborated in this flow (for example a netlist read with `io.read_verilog`) or by an earlier build. Run `rtl.read` and `synth.elaborate` in the flow before the check. Severity: error.",
     },
 ];
 

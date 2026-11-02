@@ -1,9 +1,10 @@
 //! The equivalence commands and the implementations of the `sc-equiv` traits: the process
-//! `Runner` and the job `Meter`. `frontend.rs` is `equiv.frontend`; `knobs.rs` holds the knobs `equiv.*` that every equivalence command shares.
+//! `Runner` and the job `Meter`. `frontend.rs` is `equiv.frontend`, `netlist.rs` is `equiv.netlist`; `knobs.rs` holds the knobs `equiv.*` that every equivalence command shares.
 
 pub mod frontend;
 pub mod knobs;
 pub mod meter;
+pub mod netlist;
 pub mod runner;
 pub mod slang;
 
@@ -13,6 +14,7 @@ mod cert_real;
 /// Adds the equivalence commands to `reg`.
 pub(crate) fn add_all(reg: &mut crate::registry::Registry) {
     frontend::add(reg);
+    netlist::add(reg);
 }
 #[cfg(test)]
 mod ibex_smoke;

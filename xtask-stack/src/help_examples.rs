@@ -16,7 +16,7 @@
 //!   `sc run FILE --print-output --run-dir out/help/<id>-<n>`.
 //!
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
-//! library `hd.sclib`, the run directory `base/` of a flow that reads a netlist, a placement and
+//! library `hd.sclib`, a copy of its Liberty file `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
 //! constraints (its checkpoints are inputs of `db.migrate`), and the folder `bks/`. An example
 //! that needs the slang worker (`ExampleNeeds::Worker`) runs only where `SC_WORKERS` is set;
 //! elsewhere its recorded output is kept and not checked.
@@ -260,6 +260,13 @@ fn setup(root: &Path) -> Result<()> {
          --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef \
          --out out/help/hd.sclib 2>out/help/setup-lib-build.log",
     )?;
+    // The Liberty file the netlist equivalence example reads (`equiv.netlist`).
+    let hd = std::env::var_os("SC_SKY130_HD").context("SC_SKY130_HD is not set")?;
+    std::fs::copy(
+        Path::new(&hd).join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        dir.join("hd.lib"),
+    )
+    .context("copying the sky130 Liberty file to out/help/hd.lib")?;
     std::fs::write(dir.join("base.toml"), BASE_FLOW)?;
     run_one(
         root,
