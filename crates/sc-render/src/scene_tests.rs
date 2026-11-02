@@ -589,9 +589,27 @@ fn invalid_marquee_never_selects_logical_geometry() {
     let mut segment = record(Some(4), [0, 0, 100, 50]);
     segment.layer = LayerKind::LogicalConnections;
     segment.value = RecordValue::LogicalSegment;
-    let scene = Scene::from_tile(key(), reply(tile(vec![segment]))).unwrap();
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![segment, record(Some(0), [20, 10, 40, 30])])),
+    )
+    .unwrap();
     let mut visible = SceneVisibility::default();
     visible.set(LayerKind::LogicalConnections, true);
+    let area = Rect {
+        x: 30.0,
+        y: 15.0,
+        width: -5.0,
+        height: 10.0,
+    };
+    assert_eq!(scene.pick_many(area, &visible), []);
+    assert_eq!(
+        scene.pick_many(Rect { width: 5.0, ..area }, &visible),
+        [ObjectRef {
+            key: key(),
+            object: object(0)
+        }]
+    );
     assert_eq!(
         scene.pick_many(
             Rect {

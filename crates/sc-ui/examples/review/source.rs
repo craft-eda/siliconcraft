@@ -106,21 +106,41 @@ pub struct SourceProbe {
     seen: BTreeSet<ObjectId>,
 }
 impl SourceProbe {
-    pub fn into_click(self) -> Result<super::click::ClickProbe, String> {
+    pub fn into_click(
+        self,
+        mode: super::click::ClickMode,
+    ) -> Result<super::click::ClickProbe, String> {
         let selected = self
             .expected
             .selected
             .iter()
             .find(|s| s.bounds.is_some())
             .ok_or("Click fixture has no placed instance")?;
-        Ok(super::click::ClickProbe::new(
+        let probe = super::click::ClickProbe::new(
             selected.page.clone(),
             selected
                 .bounds
                 .ok_or("Click fixture has no supplied bounds")?,
             self.expected.die.ok_or("Click source die unavailable")?,
             json!({"mode":"checkpoint-expectations","checkpoint":self.expected.checkpoint,"sha256":self.expected.sha256,"source_hash":self.expected.source_hash,"top":self.expected.top}),
-        ))
+        );
+        if mode == super::click::ClickMode::Zoom {
+            let second = self
+                .expected
+                .selected
+                .iter()
+                .filter(|s| s.bounds.is_some())
+                .nth(1)
+                .ok_or("Click zoom requires two independently expected placed cells")?;
+            probe.with_second(
+                second.page.clone(),
+                second
+                    .bounds
+                    .ok_or("Second source cell bounds unavailable")?,
+            )
+        } else {
+            Ok(probe)
+        }
     }
     pub fn load(path: &Path, checkpoint: &Path) -> Result<Self, String> {
         use std::io::Read as _;
@@ -462,5 +482,67 @@ mod tests {
         let error = verify_checkpoint(&path, &"0".repeat(64)).unwrap_err();
         assert!(error.contains("checkpoint SHA-256"));
         assert!(error.contains(&"0".repeat(64)));
+    }
+    fn click_source(raws: &[u32]) -> SourceProbe {
+        SourceProbe {
+            expected: Expected {
+                schema: 1,
+                checkpoint: "input.sckpt".into(),
+                sha256: "hash".into(),
+                source_hash: "source".into(),
+                top: Some("top".into()),
+                die: Some([0, 0, 1000, 1000]),
+                selected: raws
+                    .iter()
+                    .map(|raw| Selected {
+                        page: PropertyPage {
+                            object: ObjectId {
+                                kind: ObjectKind::Instance,
+                                raw: *raw,
+                            },
+                            properties: vec![Property::Name(format!("independent{raw}"))],
+                            geometry: sc_view::response::ObjectGeometry::Available {
+                                bounds: [10, 10, 90, 90],
+                            },
+                        },
+                        bounds: Some([10, 10, 90, 90]),
+                    })
+                    .collect(),
+                net: None,
+            },
+            phase: 0,
+            index: 0,
+            key: None,
+            selected: vec![],
+            net_page: None,
+            seen: BTreeSet::new(),
+        }
+    }
+    #[test]
+    fn click_zoom_transfers_exactly_two_existing_independent_cells() {
+        use super::super::click::ClickMode;
+        let probe = click_source(&[0, 7009, 9999])
+            .into_click(ClickMode::Zoom)
+            .unwrap();
+        let evidence = probe.failure_metadata();
+        let cells = evidence["source"]["independent_cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0]["object"]["raw"], 0);
+        assert_eq!(cells[1]["object"]["raw"], 7009);
+        assert!(click_source(&[0]).into_click(ClickMode::CloseUp).is_ok());
+        assert!(
+            click_source(&[0])
+                .into_click(ClickMode::Zoom)
+                .err()
+                .unwrap()
+                .contains("two independently expected")
+        );
+        assert!(
+            click_source(&[0, 0])
+                .into_click(ClickMode::Zoom)
+                .err()
+                .unwrap()
+                .contains("distinct independent identities")
+        );
     }
 }

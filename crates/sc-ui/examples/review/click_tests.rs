@@ -31,6 +31,9 @@ fn scene() -> sc_render::Scene {
     scene_with_bounds([10, 10, 90, 90])
 }
 fn scene_with_bounds(instance_bounds: [i32; 4]) -> sc_render::Scene {
+    scene_with_obstruction(instance_bounds, [70, 10, 90, 90])
+}
+fn scene_with_obstruction(instance_bounds: [i32; 4], obstruction: [i32; 4]) -> sc_render::Scene {
     let limits = Limits::default();
     let rect = sc_core::geom::Rect::new(
         sc_core::geom::Point { x: 0, y: 0 },
@@ -79,7 +82,7 @@ fn scene_with_bounds(instance_bounds: [i32; 4]) -> sc_render::Scene {
     let records = [
         (LayerKind::Instances, ObjectKind::Instance, instance_bounds),
         (LayerKind::Pins, ObjectKind::Pin, [10, 10, 25, 90]),
-        (LayerKind::Pins, ObjectKind::IoPin, [70, 10, 90, 90]),
+        (LayerKind::Pins, ObjectKind::IoPin, obstruction),
     ]
     .map(|(layer, kind, coordinates)| TileRecord {
         layer,
@@ -413,5 +416,283 @@ fn click_selection_rejects_wrong_kind_raw_id_full_key_and_property_owner() {
         )
         .unwrap_err()
         .contains("property scope or object")
+    );
+}
+
+#[test]
+fn independent_center_is_not_relocated_around_a_port_pin_obstruction() {
+    let scene = scene_with_obstruction([10, 10, 90, 90], [40, 40, 60, 60]);
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let mut viewport = sc_render::Viewport::physical();
+    viewport.fit(
+        sc_render::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        },
+        canvas,
+    );
+    let visible = sc_render::SceneVisibility::default();
+    let point = click_point([10, 10, 90, 90], &viewport, canvas).unwrap();
+    assert_eq!(
+        scene.pick([23.0, 23.0], 4.0 / viewport.scale(), &visible),
+        Some(expected()),
+        "inset winner exists but must not move the center"
+    );
+    assert_eq!(
+        point,
+        viewport.world_to_screen([50.0, 50.0]),
+        "picker-guided inset search moved an independently fixed center"
+    );
+    let ctx = egui::Context::default();
+    draw(&ctx, &scene, &mut viewport, egui::RawInput::default());
+    let mut click = ClickInput::new(point);
+    let mut input = egui::RawInput::default();
+    click.input(&mut input, 1);
+    draw(&ctx, &scene, &mut viewport, input);
+    click.rendered_press();
+    let mut input = egui::RawInput::default();
+    click.input(&mut input, 2);
+    let actual = draw(&ctx, &scene, &mut viewport, input);
+    let obstruction = ObjectRef {
+        object: ObjectId {
+            kind: ObjectKind::IoPin,
+            raw: 0,
+        },
+        ..expected()
+    };
+    assert_eq!(actual.picked, Some(obstruction));
+    assert!(
+        verify_selection(
+            expected(),
+            &[actual.picked.unwrap()],
+            key(),
+            &PropertyPage {
+                object: expected().object,
+                properties: vec![],
+                geometry: sc_view::response::ObjectGeometry::Available {
+                    bounds: [10, 10, 90, 90]
+                },
+            }
+        )
+        .unwrap_err()
+        .contains("full ObjectRef")
+    );
+}
+
+#[test]
+fn zoom_wheel_uses_one_actual_event_and_changes_the_real_canvas_camera() {
+    let scene = scene();
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let mut viewport = sc_render::Viewport::physical();
+    viewport.fit(
+        sc_render::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        },
+        canvas,
+    );
+    let ctx = egui::Context::default();
+    draw(&ctx, &scene, &mut viewport, egui::RawInput::default());
+    let before = viewport.scale();
+    let mut wheel = WheelInput {
+        point: canvas.center(),
+        delta: -1200.0,
+        frame: None,
+    };
+    let mut input = egui::RawInput::default();
+    wheel.input(&mut input, 10);
+    draw(&ctx, &scene, &mut viewport, input);
+    assert!(
+        viewport.scale() < before,
+        "wheel event never reached actual canvas"
+    );
+    assert_eq!(wheel.frame, Some(10));
+    let mut next = egui::RawInput::default();
+    wheel.input(&mut next, 11);
+    assert!(next.events.is_empty(), "wheel sequence retried input");
+}
+
+#[test]
+fn wide_click_requires_observed_empty_marquee_and_rejects_retained_selection_and_properties() {
+    assert!(verify_empty_state(&[], false, true, true).is_ok());
+    assert!(verify_empty_state(&[], false, false, false).is_ok());
+    assert!(
+        verify_empty_state(&[expected()], false, true, true)
+            .unwrap_err()
+            .contains("empty selected values")
+    );
+    assert!(
+        verify_empty_state(&[], true, true, true)
+            .unwrap_err()
+            .contains("previous properties")
+    );
+    assert!(
+        verify_empty_state(&[], false, true, false)
+            .unwrap_err()
+            .contains("bypassed actual empty marquee")
+    );
+}
+
+#[test]
+fn actual_empty_marquee_clears_previous_cell_only_after_rendered_drag_release() {
+    let scene = scene();
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let mut viewport = sc_render::Viewport::physical();
+    viewport.fit(
+        sc_render::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        },
+        canvas,
+    );
+    let ctx = egui::Context::default();
+    draw(&ctx, &scene, &mut viewport, egui::RawInput::default());
+    let mut marquee = MarqueeInput {
+        start: egui::pos2(15.0, 15.0),
+        end: egui::pos2(30.0, 30.0),
+        phase: 0,
+        press_frame: None,
+        release_frame: None,
+    };
+    for frame in 1..=3 {
+        let mut input = egui::RawInput::default();
+        marquee.input(&mut input, frame);
+        let response = draw(&ctx, &scene, &mut viewport, input);
+        if frame < 3 {
+            assert!(response.picked_many.is_none());
+            assert!(!response.clear_selection);
+        } else {
+            assert_eq!(response.picked_many, Some(vec![]));
+            assert!(response.clear_selection);
+        }
+        marquee.rendered();
+    }
+    assert_eq!(marquee.press_frame, Some(1));
+    assert_eq!(marquee.release_frame, Some(3));
+    assert_eq!(marquee.phase, 5);
+}
+
+#[test]
+fn precomputed_wheel_drains_to_die_margin_and_fixed_clear_box_without_camera_retry() {
+    let scene = scene();
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let mut viewport = sc_render::Viewport::physical();
+    viewport.fit(
+        sc_render::Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 80.0,
+            height: 80.0,
+        },
+        canvas,
+    );
+    let ctx = egui::Context::default();
+    draw(&ctx, &scene, &mut viewport, egui::RawInput::default());
+    let die = [0, 0, 20000, 10000];
+    let mut wheel = wheel_for_die(&viewport, canvas, die).unwrap();
+    let mut input = egui::RawInput::default();
+    wheel.input(&mut input, 1);
+    draw(&ctx, &scene, &mut viewport, input);
+    let mut stable = 0;
+    for _ in 0..240 {
+        let before = viewport.scale();
+        draw(&ctx, &scene, &mut viewport, egui::RawInput::default());
+        if before.to_bits() == viewport.scale().to_bits() {
+            stable += 1;
+        } else {
+            stable = 0;
+        }
+        if stable == 3 {
+            break;
+        }
+    }
+    assert_eq!(stable, 3, "actual smooth scrolling did not drain");
+    for world in [[0.0, 0.0], [20000.0, 10000.0]] {
+        assert!(
+            canvas
+                .shrink(40.0)
+                .contains(viewport.world_to_screen(world)),
+            "die corner outside independent margin"
+        );
+    }
+    let marquee = empty_marquee(&viewport, canvas, die).unwrap();
+    assert!(marquee.start.distance(marquee.end) > 6.0);
+    assert!(
+        empty_marquee(&viewport, canvas, [-1000000, -1000000, 1000000, 1000000])
+            .err()
+            .unwrap()
+            .contains("no usable canvas margin")
+    );
+}
+
+#[test]
+fn zoom_evidence_retains_four_fixed_slots_and_only_the_first_observed_pending_transition() {
+    let mut probe = ClickProbe::local(std::path::Path::new("input.sckpt"), "hash");
+    assert_eq!(probe.snapshots.len(), 4);
+    assert_eq!(probe.pending_frames, 0);
+    assert!(
+        probe.snapshots[1].is_none(),
+        "unobserved pending interval was fabricated"
+    );
+    probe.snapshots[0] = Some(json!({"phase":"before_wheel"}));
+    probe.observe_pending(json!({"phase":"pending","frame":11}));
+    probe.observe_pending(json!({"phase":"pending","frame":12}));
+    probe.snapshots[2] = Some(json!({"phase":"settled_wider"}));
+    probe.snapshots[3] = Some(json!({"phase":"wide_click_release"}));
+    assert_eq!(probe.pending_frames, 2);
+    assert_eq!(probe.snapshots[1].as_ref().unwrap()["frame"], 11);
+    assert_eq!(probe.snapshots.iter().filter(|s| s.is_some()).count(), 4);
+}
+
+#[test]
+fn settled_partial_die_is_rejected_even_with_valid_top_left_empty_marquee() {
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let mut viewport = sc_render::Viewport::physical();
+    viewport.fit(
+        sc_render::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10000.0,
+            height: 10000.0,
+        },
+        canvas,
+    );
+    let scene = scene();
+    let ctx = egui::Context::default();
+    let scale = viewport.scale();
+    for _ in 0..3 {
+        draw(&ctx, &scene, &mut viewport, egui::RawInput::default());
+        assert_eq!(viewport.scale().to_bits(), scale.to_bits());
+    }
+    let die = [0, 0, 20000, 10000];
+    let projected = egui::Rect::from_two_pos(
+        viewport.world_to_screen([0.0, 0.0]),
+        viewport.world_to_screen([20000.0, 10000.0]),
+    );
+    let clear_box = egui::Rect::from_min_max(
+        canvas.min + egui::vec2(8.0, 8.0),
+        canvas.min + egui::vec2(24.0, 24.0),
+    );
+    assert!(canvas.contains_rect(clear_box));
+    assert!(
+        !clear_box.intersects(projected),
+        "negative control must pass the old empty-box check"
+    );
+    assert!(
+        projected.right() > canvas.right(),
+        "opposite source die edge must be clipped"
+    );
+    let error = empty_marquee(&viewport, canvas, die)
+        .err()
+        .expect("settled partial die incorrectly accepted");
+    assert!(
+        error.contains("full independent die plus 40-point margin"),
+        "{error}"
     );
 }

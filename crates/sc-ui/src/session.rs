@@ -709,6 +709,25 @@ pub(crate) mod test_support {
         session.requested = session.wanted;
         session.requested_layers = session.visible_layers;
     }
+    pub fn hold_view(session: &mut Session, id: RequestId) -> TileQuery {
+        let query = pending_tile_query(session).expect("new canvas query");
+        mark_view_submitted(session);
+        session.tile_request.replace(id);
+        query
+    }
+    pub fn deliver_view(
+        session: &mut Session,
+        id: RequestId,
+        tile: sc_view::cache::ReplyHandle<sc_view::client::TileReply>,
+    ) -> bool {
+        session.promote_tile(id, key(), tile)
+    }
+    pub fn submitted_rect(session: &Session) -> Option<CoreRect> {
+        session.requested
+    }
+    pub fn expire(session: &mut Session) {
+        session.expire_display("controlled test expiry".into());
+    }
     pub fn reply(
         bounds: [i32; 4],
         truncated: bool,
@@ -737,6 +756,15 @@ pub(crate) mod test_support {
         records: Vec<sc_view::tile::TileRecord>,
         truncated: bool,
     ) -> sc_view::cache::ReplyHandle<sc_view::client::TileReply> {
+        decode_query(key, records, truncated, 1, domain())
+    }
+    pub fn decode_query(
+        key: sc_view::ViewKey,
+        records: Vec<sc_view::tile::TileRecord>,
+        truncated: bool,
+        tile_id: u64,
+        rect: CoreRect,
+    ) -> sc_view::cache::ReplyHandle<sc_view::client::TileReply> {
         use sc_view::{
             client::ResponseDecoder,
             frame::{Frame, FrameKind, encode_frame},
@@ -751,7 +779,7 @@ pub(crate) mod test_support {
                 &Request::TileQuery(TileQuery {
                     lease: sc_view::LeaseId(1),
                     key,
-                    rect: domain(),
+                    rect,
                     lod: 3,
                     layers: LAYERS.to_vec(),
                     max_records: 128,
@@ -761,7 +789,7 @@ pub(crate) mod test_support {
         let meta = QueryResult {
             key,
             data: TileMetadata {
-                tile_id: 1,
+                tile_id,
                 unavailable_layers: vec![],
             },
             truncated,
@@ -790,7 +818,7 @@ pub(crate) mod test_support {
         );
         let tile = Tile {
             key,
-            tile_id: 1,
+            tile_id,
             lod: 3,
             records,
             label_pool: vec![],
@@ -866,6 +894,23 @@ impl Session {
     #[must_use]
     pub fn review_view(&self) -> Option<(DisplayRequest, RequestId)> {
         Some((self.display?, self.proof.as_ref()?.0))
+    }
+    /// Desired and submitted coverage plus the currently pending tile request.
+    /// Accepted coverage is recorded by the review helper only once that exact scene settles.
+    #[must_use]
+    pub fn review_view_request(
+        &self,
+    ) -> (
+        Option<CoreRect>,
+        Option<CoreRect>,
+        Option<RequestId>,
+        Option<u8>,
+    ) {
+        let lod = self.proof.as_ref().and_then(|(_, reply)| match reply {
+            ViewReply::Tile(tile) => Some(tile.tile.lod),
+            _ => None,
+        });
+        (self.wanted, self.requested, self.tile_request.0, lod)
     }
     /// Whether the supplied scene matches the last requested canvas bounds.
     #[must_use]

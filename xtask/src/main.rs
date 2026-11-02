@@ -89,6 +89,9 @@ enum Command {
         /// Verify a source cell using actual native canvas press and release frames.
         #[arg(long, requires_all=["checkpoint","sc"], conflicts_with_all=["verify_net","verify_console","verify_live","live","input","verify_existing"])]
         verify_click: bool,
+        /// Verify two independent source cells across one actual wheel zoom.
+        #[arg(long, requires_all=["verify_click","expectations","checkpoint","sc"])]
+        verify_click_zoom: bool,
         /// Verify the source checkpoint and capture its real clock-net inspection.
         #[arg(long, requires = "checkpoint")]
         verify_net: bool,
@@ -236,6 +239,7 @@ fn main() -> Result<()> {
             sc,
             verify_local,
             verify_click,
+            verify_click_zoom,
             verify_net,
             live,
             command_run,
@@ -306,7 +310,11 @@ fn main() -> Result<()> {
                 console_state.as_deref().unwrap_or(""),
             ];
             if verify_click {
-                review_args.push("verify-click");
+                review_args.push(if verify_click_zoom {
+                    "verify-click-zoom"
+                } else {
+                    "verify-click"
+                });
             }
             cmd::run("cargo", &review_args)?;
             if verify_live {
@@ -450,6 +458,36 @@ mod tests {
             assert!(
                 parse(&args).is_err(),
                 "accepted incomplete click source: {args:?}"
+            );
+        }
+    }
+    #[test]
+    fn native_review_zoom_requires_click_and_two_cell_expectation_mode() {
+        let base = [
+            "xtask",
+            "ui-review",
+            "--output",
+            "/tmp/zoom.png",
+            "--checkpoint",
+            "source",
+            "--sc",
+            "matching",
+            "--expectations",
+            "expected.json",
+            "--verify-click",
+            "--verify-click-zoom",
+        ];
+        assert!(Cli::try_parse_from(base).is_ok());
+        for missing in ["--verify-click", "--expectations"] {
+            let args: Vec<_> = base
+                .into_iter()
+                .filter(|arg| {
+                    *arg != missing && !(missing == "--expectations" && *arg == "expected.json")
+                })
+                .collect();
+            assert!(
+                Cli::try_parse_from(args).is_err(),
+                "accepted missing {missing}"
             );
         }
     }

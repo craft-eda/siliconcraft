@@ -768,13 +768,37 @@ maintained `--verify-local` and `--verify-net` regressions.
 `--verify-local` or `--expectations`. It fits one independently expected placed
 instance, waits for the correlated viewport to settle and sends primary press
 and release through the native input hook on separate rendered frames. The
-native Select tool and both pin categories remain active. Up to 25 inset body
-points are checked against ordinary visible picking; an unavailable body point
-fails the fixture. The final selection is the actual canvas result, with its
-full key, source ID, properties and supplied bounds checked. The sidecar records
-the point, input frames, tool, visibility and display authority before and after
-the click. An expired authority fails the check. Console, live, clock-net and
-scripted-input captures cannot be combined with this mode.
+native Select tool and both pin categories remain active. The point is the
+center of independent full source bounds, projected by the current camera.
+There is no picker search. A higher-priority source object at that center is
+recorded as an obstruction. Each click starts with empty selection and no
+retained properties. The final canvas selection, full key, source ID, properties
+and supplied bounds must match. Three matching settled camera and scene frames
+precede input; the same camera and authority are checked through release.
+The programmatic close-up fit is setup, not user zoom evidence.
+
+`--verify-click-zoom` additionally requires `--verify-click` and `--expectations`
+with two distinct placed cells. After the first accepted center click, one
+precomputed wheel event expands the view to the independent die plus margin.
+The helper waits for residual smooth scrolling and a matching wider tile to
+settle. An actual primary marquee in a fixed outside-die canvas margin clears
+the first selection and its properties before the second fixed-center click.
+Missing margin, obstructed centers and pixel failures fail the fixture without
+point, camera or input retries.
+
+Zoom evidence retains four snapshots: before wheel input, the first observed
+pending transition if any, the settled wider view, and the second click release.
+It counts observed pending frames without retaining every frame. Each snapshot
+records camera, desired and submitted rectangles, pending request, accepted query
+coverage and full scene scope, tile metadata, visibility and selected objects.
+Accepted coverage is saved when its exact scene request settles, never inferred
+from returned geometry bounds. Native timing may expose no pending interval;
+that is recorded without claiming a pending click. A held-reply connected test
+separately shows the same center missing while outside incumbent coverage and
+selecting its full-key instance after wider coverage arrives. Expired authority
+retains geometry but cannot accept selection. These checks establish only the
+specified centers and views. Console, live, clock-net and scripted-input captures
+cannot be combined with click mode.
 Click captures require at least 16 selected-instance outline pixels. Die pixels
 are still measured, but the fitted cell can put every die edge outside the
 viewport. This criterion has an explicit click-only tag in the sidecar;

@@ -363,6 +363,272 @@ fn absent_die_with_nonempty_truncated_geometry_does_not_infer_design_fit() {
     assert!(session.status.contains("Fit design unavailable"));
 }
 
+fn selection_frame(ctx: &egui::Context, session: &mut Session, events: Vec<egui::Event>) {
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| canvas(ui, session, crate::app::Tool::Select, 0.0),
+    )
+    .drop_without_applying_deltas();
+}
+
+fn primary_at(point: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+fn independent_click(ctx: &egui::Context, session: &mut Session, world: [f64; 2]) {
+    let point = session.viewport.world_to_screen(world);
+    assert!(session.canvas.unwrap().contains(point));
+    assert_eq!(session.inspection.selected, []);
+    assert!(session.inspection.properties.is_none());
+    selection_frame(ctx, session, primary_at(point, true));
+    assert_eq!(session.inspection.selected, []);
+    selection_frame(ctx, session, primary_at(point, false));
+}
+
+fn clear_outside_die(ctx: &egui::Context, session: &mut Session) {
+    let a = session.viewport.world_to_screen([-20.0, -20.0]);
+    let b = session.viewport.world_to_screen([-10.0, -10.0]);
+    assert!(session.canvas.unwrap().contains(a) && session.canvas.unwrap().contains(b));
+    assert!(a.distance(b) > 6.0, "empty marquee must be an actual drag");
+    selection_frame(ctx, session, primary_at(a, true));
+    selection_frame(ctx, session, vec![egui::Event::PointerMoved(b)]);
+    selection_frame(ctx, session, primary_at(b, false));
+    assert_eq!(session.inspection.selected, []);
+    assert!(session.inspection.properties.is_none());
+}
+
+fn selection_records(wide: bool) -> Vec<sc_view::tile::TileRecord> {
+    use sc_view::{
+        ObjectId, ObjectKind,
+        tile::{RecordValue, TileRecord},
+    };
+    let mut records = vec![
+        (
+            LayerKind::Rows,
+            ObjectKind::Row,
+            0,
+            [0, 0, if wide { 160 } else { 60 }, 40],
+        ),
+        (
+            LayerKind::Instances,
+            ObjectKind::Instance,
+            0,
+            [20, 10, 40, 30],
+        ),
+        (LayerKind::Pins, ObjectKind::Pin, 0, [25, 15, 35, 25]),
+    ];
+    if wide {
+        records.push((
+            LayerKind::Instances,
+            ObjectKind::Instance,
+            1,
+            [120, 10, 140, 30],
+        ));
+        records.push((LayerKind::Pins, ObjectKind::Pin, 1, [125, 15, 135, 25]));
+    }
+    records
+        .into_iter()
+        .map(|(layer, kind, raw, coordinates)| TileRecord {
+            layer,
+            object: Some(ObjectId { kind, raw }),
+            coordinates,
+            value: RecordValue::Rectangle,
+        })
+        .collect()
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one held-reply wheel transition with exact input and scene identities"
+)]
+fn wheel_pending_clipped_center_then_settled_center_and_expired_authority() {
+    use crate::session::test_support as fixture;
+    use sc_view::{ObjectId, ObjectKind, RequestId};
+    let mut session = fixture::connected_session();
+    session.fit_target = Some(sc_render::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 60.0,
+        height: 40.0,
+    });
+    session.die = Some(sc_render::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 160.0,
+        height: 40.0,
+    });
+    let ctx = egui::Context::default();
+    selection_frame(&ctx, &mut session, vec![]);
+    let a = fixture::hold_view(&mut session, RequestId(101));
+    let tile_a = fixture::decode_query(fixture::key(), selection_records(false), false, 11, a.rect);
+    assert!(fixture::deliver_view(
+        &mut session,
+        RequestId(101),
+        tile_a.clone()
+    ));
+    assert!(session.review_view_settled());
+    let authority = session.review_view().unwrap().0;
+    assert_eq!(session.review_view().unwrap().1, RequestId(101));
+    assert_eq!(session.scene.as_ref().unwrap().metadata().data.tile_id, 11);
+    let before = session.viewport.scale();
+    let point = session.canvas.unwrap().center();
+    selection_frame(
+        &ctx,
+        &mut session,
+        vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                delta: egui::vec2(0.0, -1200.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(session.viewport.scale() < before);
+    assert_ne!(fixture::pending_rect(&session), Some(a.rect));
+    assert_eq!(session.review_view().unwrap(), (authority, RequestId(101)));
+    assert!(!session.review_view_settled());
+    // Hold all replacement delivery; wait for actual smooth-wheel camera stability.
+    let mut stable = 0;
+    for _ in 0..240 {
+        let prior = session.viewport.scale();
+        selection_frame(&ctx, &mut session, vec![]);
+        if session.viewport.scale().to_bits() == prior.to_bits() {
+            stable += 1;
+        } else {
+            stable = 0;
+        }
+        if stable == 3 {
+            break;
+        }
+    }
+    assert_eq!(stable, 3, "wheel camera never stopped");
+    let b = fixture::hold_view(&mut session, RequestId(102));
+    assert_ne!(a.rect, b.rect);
+    assert_eq!(fixture::pending_rect(&session), Some(b.rect));
+    assert_eq!(fixture::submitted_rect(&session), Some(b.rect));
+    assert!(!session.review_view_settled());
+    assert_eq!(session.review_view().unwrap(), (authority, RequestId(101)));
+    let center = [130.0, 20.0];
+    assert!(center[0] > f64::from(a.rect.hi.x));
+    independent_click(&ctx, &mut session, center);
+    assert_eq!(
+        session.inspection.selected,
+        [],
+        "pending A cannot supply Instance1 outside its query"
+    );
+    assert_eq!(session.review_view().unwrap(), (authority, RequestId(101)));
+    assert!(!session.review_view_settled());
+    let tile_b = fixture::decode_query(fixture::key(), selection_records(true), false, 12, b.rect);
+    assert!(fixture::deliver_view(&mut session, RequestId(102), tile_b));
+    selection_frame(&ctx, &mut session, vec![]);
+    assert!(session.review_view_settled());
+    assert_eq!(session.review_view().unwrap(), (authority, RequestId(102)));
+    assert_eq!(session.scene.as_ref().unwrap().metadata().data.tile_id, 12);
+    clear_outside_die(&ctx, &mut session);
+    independent_click(&ctx, &mut session, center);
+    let expected = ObjectRef {
+        key: fixture::key(),
+        object: ObjectId {
+            kind: ObjectKind::Instance,
+            raw: 1,
+        },
+    };
+    assert_eq!(
+        session.inspection.selected,
+        [expected],
+        "settled supplied center failed"
+    );
+    assert!(!fixture::deliver_view(
+        &mut session,
+        RequestId(101),
+        tile_a.clone()
+    ));
+    assert!(!fixture::deliver_view(&mut session, RequestId(103), tile_a));
+    assert_eq!(session.review_view().unwrap(), (authority, RequestId(102)));
+    assert_eq!(session.inspection.selected, [expected]);
+    fixture::expire(&mut session);
+    assert!(
+        session.scene.is_some(),
+        "expired display must retain its geometry"
+    );
+    assert!(!session.inspection_available());
+    assert!(!session.review_view_settled());
+    independent_click(&ctx, &mut session, center);
+    assert_eq!(
+        session.inspection.selected,
+        [],
+        "expired geometry fabricated selection authority"
+    );
+}
+
+#[test]
+fn fixed_center_close_and_tiny_cells_keep_pin_preference_and_exact_rectangle_edges() {
+    use crate::session::test_support as fixture;
+    use sc_view::{ObjectId, ObjectKind, RequestId};
+    // No labels exist in either valid decoded scene. The tiny fit makes a body
+    // less than one hundredth of a screen point wide without changing its DBU.
+    for width in [160.0, 2_000_000.0] {
+        for (world, kind, raw) in [
+            ([30.0, 20.0], ObjectKind::Instance, 0),
+            ([130.0, 20.0], ObjectKind::Instance, 1),
+            ([40.5, 20.0], ObjectKind::Row, 0),
+        ] {
+            let mut session = fixture::connected_session();
+            session.fit_target = Some(sc_render::Rect {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height: width,
+            });
+            let ctx = egui::Context::default();
+            selection_frame(&ctx, &mut session, vec![]);
+            let query = fixture::hold_view(&mut session, RequestId(201));
+            let tile = fixture::decode_query(
+                fixture::key(),
+                selection_records(true),
+                false,
+                21,
+                query.rect,
+            );
+            assert!(fixture::deliver_view(&mut session, RequestId(201), tile));
+            assert!(session.review_view_settled());
+            assert!(session.visibility.show(LayerKind::Instances));
+            assert!(session.visibility.show(LayerKind::Rows));
+            assert!(session.visibility.show(LayerKind::Pins));
+            assert!(session.visibility.cell_pins && session.visibility.port_pins);
+            independent_click(&ctx, &mut session, world);
+            assert_eq!(
+                session.inspection.selected,
+                [ObjectRef {
+                    key: fixture::key(),
+                    object: ObjectId { kind, raw },
+                }],
+                "width={width}, independent point={world:?}, scale={}",
+                session.viewport.scale()
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires explicit SC_UI_FIT_CHECKPOINT source20 and matching SC_UI_FIT_SC"]
 #[allow(

@@ -108,7 +108,7 @@ fn review_outcome(outcome: &Outcome) -> Result<(), String> {
         .ok_or_else(|| "Window closed before screenshot completed".to_owned())?
 }
 enum CaptureProbe {
-    Click(click::ClickProbe),
+    Click(Box<click::ClickProbe>),
     Console(console::ConsoleProbe),
     Maintained(probe::LocalProbe),
     Source(source::SourceProbe),
@@ -262,16 +262,19 @@ mod image_tests {
             Ok(()),
             "xtask click dispatch was rejected before options were parsed"
         );
-        assert_eq!(review_click_mode(&args, true), Ok(true));
+        assert_eq!(
+            review_click_mode(&args, true),
+            Ok(Some(click::ClickMode::CloseUp))
+        );
         for count in 4..=19 {
             assert_eq!(review_argument_count(&args[..count]), Ok(()));
-            assert_eq!(review_click_mode(&args[..count], true), Ok(false));
+            assert_eq!(review_click_mode(&args[..count], true), Ok(None));
         }
         let mut unknown = args.clone();
         unknown[CLICK_ARGUMENT] = String::new();
         assert_eq!(
             review_argument_count(&unknown),
-            Err("The twentieth review argument must be verify-click")
+            Err("The twentieth review argument must be verify-click or verify-click-zoom")
         );
         assert!(
             review_click_mode(&args, false)
@@ -301,7 +304,19 @@ mod image_tests {
         let mut expectations = args.clone();
         expectations[10] = String::new();
         expectations[12] = "source.json".into();
-        assert_eq!(review_click_mode(&expectations, true), Ok(true));
+        assert_eq!(
+            review_click_mode(&expectations, true),
+            Ok(Some(click::ClickMode::CloseUp))
+        );
+        let mut zoom = expectations.clone();
+        zoom[CLICK_ARGUMENT] = "verify-click-zoom".into();
+        assert_eq!(review_argument_count(&zoom), Ok(()));
+        assert_eq!(
+            review_click_mode(&zoom, true),
+            Ok(Some(click::ClickMode::Zoom))
+        );
+        zoom[12] = String::new();
+        assert!(review_click_mode(&zoom, true).is_err());
         args.push("unexpected".into());
         assert!(review_argument_count(&args).is_err());
     }
@@ -676,16 +691,22 @@ fn review_argument_count(args: &[String]) -> Result<(), &'static str> {
     }
     if args
         .get(CLICK_ARGUMENT)
-        .is_some_and(|arg| arg != "verify-click")
+        .is_some_and(|arg| !matches!(arg.as_str(), "verify-click" | "verify-click-zoom"))
     {
-        return Err("The twentieth review argument must be verify-click");
+        return Err("The twentieth review argument must be verify-click or verify-click-zoom");
     }
     Ok(())
 }
-fn review_click_mode(args: &[String], inputs_empty: bool) -> Result<bool, &'static str> {
-    let click = args
-        .get(CLICK_ARGUMENT)
-        .is_some_and(|arg| arg == "verify-click");
+fn review_click_mode(
+    args: &[String],
+    inputs_empty: bool,
+) -> Result<Option<click::ClickMode>, &'static str> {
+    let mode = match args.get(CLICK_ARGUMENT).map(String::as_str) {
+        Some("verify-click") => Some(click::ClickMode::CloseUp),
+        Some("verify-click-zoom") => Some(click::ClickMode::Zoom),
+        _ => None,
+    };
+    let click = mode.is_some();
     let arg = |index| args.get(index).map_or("", String::as_str);
     if click
         && (arg(8).is_empty()
@@ -701,7 +722,10 @@ fn review_click_mode(args: &[String], inputs_empty: bool) -> Result<bool, &'stat
             "Click review requires independent local/source expectations, checkpoint, matching executable and no other input or capture mode",
         );
     }
-    Ok(click)
+    if mode == Some(click::ClickMode::Zoom) && arg(12).is_empty() {
+        return Err("Click zoom review requires independent two-cell source expectations");
+    }
+    Ok(mode)
 }
 
 #[expect(
@@ -858,20 +882,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_ref()
             .ok_or("Source expectations require an explicit checkpoint")?;
         let probe = source::SourceProbe::load(std::path::Path::new(path), checkpoint)?;
-        Some(if verify_click {
-            CaptureProbe::Click(probe.into_click()?)
+        Some(if let Some(mode) = verify_click {
+            CaptureProbe::Click(Box::new(probe.into_click(mode)?))
         } else {
             CaptureProbe::Source(probe)
         })
-    } else if verify_click {
-        Some(CaptureProbe::Click(click::ClickProbe::local(
+    } else if verify_click.is_some() {
+        Some(CaptureProbe::Click(Box::new(click::ClickProbe::local(
             checkpoint
                 .as_deref()
                 .ok_or("Click checkpoint unavailable")?,
             source_hash
                 .as_deref()
                 .ok_or("Click source digest unavailable")?,
-        )))
+        ))))
     } else {
         None
     };
