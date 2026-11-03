@@ -460,7 +460,7 @@ impl Client {
                         connection,
                         &worker_shared,
                         &tx,
-                    )
+                    );
                 });
             })
             .map_err(|e| {
@@ -499,7 +499,7 @@ impl Client {
         #[cfg(feature = "review-metrics")]
         {
             let stats = &self.shared.review;
-            return Some(ReviewClientCounters {
+            Some(ReviewClientCounters {
                 stream_read_bytes: stats.stream_read_bytes.load(Ordering::Relaxed),
                 stream_written_bytes: stats.stream_written_bytes.load(Ordering::Relaxed),
                 decoded_tiles: stats.decoded_tiles.load(Ordering::Relaxed),
@@ -507,7 +507,7 @@ impl Client {
                 tile_requests: stats.tile_requests.load(Ordering::Relaxed),
                 cover_prepare_ns: stats.cover_prepare_ns.load(Ordering::Relaxed),
                 cache_hits: stats.cache_hits.load(Ordering::Relaxed),
-            });
+            })
         }
         #[cfg(not(feature = "review-metrics"))]
         None
@@ -2038,7 +2038,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind, ErrorKind::ResourceExhausted);
         assert_eq!(retired.len(), 2);
-        assert!(std::ptr::eq(&*retired[0], &*retired[1]));
+        assert!(std::ptr::eq(
+            std::ptr::from_ref(&*retired[0]),
+            std::ptr::from_ref(&*retired[1])
+        ));
         assert_eq!(pool.used(), before);
         assert!(client.foreground_busy());
         drop(pinned);

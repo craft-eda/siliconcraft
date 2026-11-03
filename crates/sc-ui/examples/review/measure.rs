@@ -242,6 +242,10 @@ impl CounterInterval {
 }
 
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent observed completion, availability and resource flags in review evidence"
+)]
 struct SceneSummary {
     connection: u64,
     lease: sc_view::LeaseId,

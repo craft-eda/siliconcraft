@@ -322,23 +322,7 @@ impl ResponseDecoder {
                     break;
                 }
                 let header = FrameHeader::decode(&self.header, &self.limits)?;
-                if header.kind == FrameKind::Tile
-                    && let Some(Expected {
-                        request: Expectation::TileQuery(query),
-                        ..
-                    }) = self.expected.get(&RequestId(header.request_id))
-                {
-                    // Even an unreferenced label pool is accepted by the codec, so
-                    // retain its full negotiated allowance for every tile profile.
-                    let max = u64::from(query.max_records)
-                        .checked_mul(32)
-                        .and_then(|records| records.checked_add(64))
-                        .and_then(|base| base.checked_add(self.limits.tile_label_bytes))
-                        .ok_or_else(|| invalid("tile query bound overflow"))?;
-                    if header.payload_bytes as u64 > max {
-                        return Err(invalid("tile payload exceeds query bound"));
-                    }
-                }
+                self.validate_tile_header(&header)?;
                 let raw = self
                     .expected
                     .get(&RequestId(header.request_id))
@@ -402,16 +386,7 @@ impl ResponseDecoder {
                 let (_, frame) = self.frames.feed_partial(&self.header)?;
                 self.frames.reserve_admitted_payload()?;
                 if let Some(frame) = frame {
-                    let credit = self
-                        .credit
-                        .take()
-                        .ok_or_else(|| invalid("missing frame credit"))?;
-                    self.header_len = 0;
-                    let decoded = self.frame(frame, credit);
-                    self.raw_scratch.take();
-                    if let Some(reply) = decoded? {
-                        out.push(reply);
-                    }
+                    self.finish_frame(frame, &mut out)?;
                     continue;
                 }
             }
@@ -420,19 +395,47 @@ impl ResponseDecoder {
             self.remaining -= n;
             bytes = &bytes[n..];
             if let Some(frame) = frame {
-                let credit = self
-                    .credit
-                    .take()
-                    .ok_or_else(|| invalid("missing frame credit"))?;
-                self.header_len = 0;
-                let decoded = self.frame(frame, credit);
-                self.raw_scratch.take();
-                if let Some(reply) = decoded? {
-                    out.push(reply);
-                }
+                self.finish_frame(frame, &mut out)?;
             }
         }
         Ok(out)
+    }
+    fn finish_frame(
+        &mut self,
+        frame: Frame,
+        out: &mut Vec<DecodedResponse>,
+    ) -> Result<(), ViewError> {
+        let credit = self
+            .credit
+            .take()
+            .ok_or_else(|| invalid("missing frame credit"))?;
+        self.header_len = 0;
+        let decoded = self.frame(frame, credit);
+        self.raw_scratch.take();
+        if let Some(reply) = decoded? {
+            out.push(reply);
+        }
+        Ok(())
+    }
+    fn validate_tile_header(&self, header: &FrameHeader) -> Result<(), ViewError> {
+        if header.kind == FrameKind::Tile
+            && let Some(Expected {
+                request: Expectation::TileQuery(query),
+                ..
+            }) = self.expected.get(&RequestId(header.request_id))
+        {
+            // Even an unreferenced label pool is accepted by the codec, so
+            // retain its full negotiated allowance for every tile profile.
+            let max = u64::from(query.max_records)
+                .checked_mul(32)
+                .and_then(|records| records.checked_add(64))
+                .and_then(|base| base.checked_add(self.limits.tile_label_bytes))
+                .ok_or_else(|| invalid("tile query bound overflow"))?;
+            if header.payload_bytes as u64 > max {
+                return Err(invalid("tile payload exceeds query bound"));
+            }
+        }
+        Ok(())
     }
     fn frame(
         &mut self,

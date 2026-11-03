@@ -381,12 +381,12 @@ impl Workstation {
         if let Some(local) = &mut self.local {
             local.poll();
         }
-        if let Some(opening) = &mut self.opening {
-            if opening.begin_stable_opening(screen).is_ok() {
-                opening.poll();
-                opening.prepare_console();
-                opening.attach_console(&self.workers);
-            }
+        if let Some(opening) = &mut self.opening
+            && opening.begin_stable_opening(screen).is_ok()
+        {
+            opening.poll();
+            opening.prepare_console();
+            opening.attach_console(&self.workers);
         }
         if self
             .opening
@@ -544,6 +544,10 @@ impl eframe::App for Workstation {
     #[expect(
         clippy::too_many_lines,
         reason = "egui shell panels must be placed in one ordered pass"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "repaint deadlines are UI scheduling state"
     )]
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();

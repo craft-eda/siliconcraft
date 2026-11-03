@@ -295,9 +295,8 @@ fn retirement_restoration_rejects_different_owners_and_cover_keys() {
         panic!("different tile owner was accepted")
     };
     drop(returned);
-    let first = match restore.restore(handle) {
-        Ok(scene) => scene,
-        Err(_) => panic!("original owner was refused"),
+    let Ok(first) = restore.restore(handle) else {
+        panic!("original owner was refused")
     };
     let mut other = tile(vec![]);
     other.key.epoch += 1;
@@ -326,6 +325,10 @@ fn retirement_restoration_rejects_different_owners_and_cover_keys() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one witness covers invalid and adjacent region partitions"
+)]
 fn cover_requires_finite_positive_disjoint_same_layer_regions() {
     let scene = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
     let region = |clip, layer| crate::CoverRegion {

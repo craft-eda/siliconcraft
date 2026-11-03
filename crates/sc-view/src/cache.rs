@@ -101,7 +101,7 @@ pub(crate) struct Stamp {
 #[derive(Debug)]
 struct Owned<T> {
     value: T,
-    _credit: Arc<Credit>,
+    credit: Arc<Credit>,
     stamp: Stamp,
 }
 /// Requested layouts of the immutable owner, credit owner and both Arc headers.
@@ -132,7 +132,7 @@ impl<T> ReplyHandle<T> {
     pub(crate) fn prepaid(value: T, credit: Arc<Credit>, stamp: Stamp) -> Self {
         Self(Arc::new(Owned {
             value,
-            _credit: credit,
+            credit,
             stamp,
         }))
     }
@@ -149,19 +149,18 @@ impl ReplyHandle<crate::client::TileReply> {
         if Arc::strong_count(&self.0) != 1 {
             return 0;
         }
-        let tile = if Arc::strong_count(&self.0._credit) == 1
-            && Arc::ptr_eq(&self.0._credit.budget, pool)
-        {
-            self.0._credit.bytes
-        } else {
-            0
-        };
+        let tile =
+            if Arc::strong_count(&self.0.credit) == 1 && Arc::ptr_eq(&self.0.credit.budget, pool) {
+                self.0.credit.bytes
+            } else {
+                0
+            };
         let metadata = &self.0.value.metadata;
         let metadata = if Arc::strong_count(&metadata.0) == 1
-            && Arc::strong_count(&metadata.0._credit) == 1
-            && Arc::ptr_eq(&metadata.0._credit.budget, pool)
+            && Arc::strong_count(&metadata.0.credit) == 1
+            && Arc::ptr_eq(&metadata.0.credit.budget, pool)
         {
-            metadata.0._credit.bytes
+            metadata.0.credit.bytes
         } else {
             0
         };
@@ -249,11 +248,11 @@ pub(crate) fn retirement_refund(
     credits.extend(
         owners
             .iter()
-            .map(|&(_, index)| (Arc::as_ptr(&retired[index].0._credit).addr(), false, index)),
+            .map(|&(_, index)| (Arc::as_ptr(&retired[index].0.credit).addr(), false, index)),
     );
     credits.extend(metadata.iter().map(|&(_, index)| {
         (
-            Arc::as_ptr(&retired[index].0.value.metadata.0._credit).addr(),
+            Arc::as_ptr(&retired[index].0.value.metadata.0.credit).addr(),
             true,
             index,
         )
@@ -268,9 +267,9 @@ pub(crate) fn retirement_refund(
         }
         let (_, meta, index) = credits[at];
         let credit = if meta {
-            &retired[index].0.value.metadata.0._credit
+            &retired[index].0.value.metadata.0.credit
         } else {
-            &retired[index].0._credit
+            &retired[index].0.credit
         };
         if Arc::ptr_eq(&credit.budget, pool) && Arc::strong_count(credit) == end - at {
             total = total.checked_add(credit.bytes).ok_or_else(exhausted)?;
@@ -342,7 +341,7 @@ pub(crate) struct TilePool {
 }
 pub(crate) struct TileTransaction {
     gate: Arc<AtomicBool>,
-    _budget: Arc<Budget>,
+    budget: Arc<Budget>,
 }
 impl Drop for TileTransaction {
     fn drop(&mut self) {
@@ -403,7 +402,7 @@ impl TilePool {
         }
         Ok(TileTransaction {
             gate: self.gate.clone(),
-            _budget: self.budget.clone(),
+            budget: self.budget.clone(),
         })
     }
     pub(crate) fn can_settle(&self, guaranteed_refund: u64) -> bool {
@@ -418,7 +417,7 @@ impl TilePool {
 }
 impl TileTransaction {
     pub(crate) fn budget(&self) -> &Arc<Budget> {
-        &self._budget
+        &self.budget
     }
 }
 

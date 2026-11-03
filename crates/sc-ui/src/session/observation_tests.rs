@@ -2,6 +2,10 @@ use super::*;
 
 #[test]
 #[ignore = "requires explicit SC_UI_LIVE_CHECKPOINT and matching SC_UI_LIVE_SC"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one witness checks notification-driven opening and replacement"
+)]
 fn notification_driven_opening_progresses_without_periodic_polling() {
     crate::with_local_shutdown(|workers| {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -141,7 +145,7 @@ fn console_worker_publishes_wakes_with_a_negotiated_client() {
             &workers,
         )
         .unwrap();
-        live_tests::await_session(&mut session, |session| session.ready());
+        live_tests::await_session(&mut session, Session::ready);
         let key = session.displayed_key().unwrap();
         crate::console::worker::verify_wake_publication(session.client.as_ref().unwrap(), key);
     });
@@ -149,6 +153,10 @@ fn console_worker_publishes_wakes_with_a_negotiated_client() {
 
 #[test]
 #[ignore = "requires explicit SC_UI_LIVE_CHECKPOINT and matching SC_UI_LIVE_SC"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one witness checks opening, reuse and stale authority"
+)]
 fn stable_fresh_and_replacement_openings_publish_coherent_cover() {
     crate::with_local_shutdown(|workers| {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
@@ -300,6 +308,10 @@ fn stable_fresh_and_replacement_openings_publish_coherent_cover() {
 
 #[test]
 #[ignore = "requires explicit SC_UI_LIVE_CHECKPOINT and matching SC_UI_LIVE_SC"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one witness retains pinned coverage through real resident pressure"
+)]
 fn stable_resident_pressure_evicts_unpinned_real_tiles() {
     crate::with_local_shutdown(|workers| {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0));
@@ -479,6 +491,10 @@ fn drain_foreground(session: &mut Session) {
 
 #[test]
 #[ignore = "requires explicit SC_UI_LIVE_CHECKPOINT and matching SC_UI_LIVE_SC"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one witness compares internal and externally pinned replacement"
+)]
 fn stable_atomic_replacement_preserves_external_scene_and_metadata_pins() {
     crate::with_local_shutdown(|workers| {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0));
@@ -597,6 +613,10 @@ fn stable_atomic_replacement_preserves_external_scene_and_metadata_pins() {
 
 #[test]
 #[ignore = "requires explicit SC_UI_LIVE_CHECKPOINT and matching SC_UI_LIVE_SC"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one witness accounts the actual owners and foreground operations"
+)]
 fn default_session_owners_admit_a_useful_foreground_tile_profile() {
     crate::with_local_shutdown(|workers| {
         let mut previous = Session::open_tracked(
@@ -814,7 +834,7 @@ fn default_session_owners_admit_a_useful_foreground_tile_profile() {
                         complete = true;
                     }
                     sc_view::client::ClientEvent::Disconnected(error) => panic!("{error}"),
-                    _ => {}
+                    sc_view::client::ClientEvent::Response { .. } => {}
                 }
             }
             if complete {

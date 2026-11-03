@@ -156,21 +156,21 @@ impl Session {
             if self.live.status_request.is_none() {
                 add(self.live.next_status);
             }
-            if self.live.release_request.is_none() {
-                if self.live.unwanted.is_some() {
-                    add(self.live.next_acquire);
-                } else if self.acquiring.is_none()
-                    && !self.live.expired
-                    && self.live.candidate.is_none()
-                    && self.live.continuous
-                    && self
-                        .live
-                        .observed
-                        .and_then(|status| status.key)
-                        .is_some_and(|key| key.revision == 0 && Some(key) != self.displayed_key())
-                {
-                    add(self.live.next_acquire);
-                }
+            if self.live.release_request.is_none()
+                && (self.live.unwanted.is_some()
+                    || (self.acquiring.is_none()
+                        && !self.live.expired
+                        && self.live.candidate.is_none()
+                        && self.live.continuous
+                        && self
+                            .live
+                            .observed
+                            .and_then(|status| status.key)
+                            .is_some_and(|key| {
+                                key.revision == 0 && Some(key) != self.displayed_key()
+                            })))
+            {
+                add(self.live.next_acquire);
             }
             if let Some(candidate) = &self.live.candidate
                 && candidate.retry > now
@@ -258,30 +258,26 @@ impl Session {
         } else {
             super::tiles::StableTiles::new(client, token, screen)
         };
-        match result {
-            Ok(mut stable) => {
-                if stable
-                    .interest(
-                        wanted,
-                        self.viewport.scale(),
-                        &self.visible_layers.query_layers(),
-                    )
-                    .is_ok()
-                {
-                    self.wanted = Some(wanted);
-                    if let Some(candidate) = &mut self.live.candidate {
-                        candidate.stable = Some(stable);
-                    }
-                } else {
-                    self.stable_refused = true;
-                    self.live.issue =
-                        Some("Update unavailable: view exceeds admitted capacity".into());
+        if let Ok(mut stable) = result {
+            if stable
+                .interest(
+                    wanted,
+                    self.viewport.scale(),
+                    &self.visible_layers.query_layers(),
+                )
+                .is_ok()
+            {
+                self.wanted = Some(wanted);
+                if let Some(candidate) = &mut self.live.candidate {
+                    candidate.stable = Some(stable);
                 }
-            }
-            Err(_) => {
+            } else {
                 self.stable_refused = true;
-                self.live.issue = Some("Update unavailable: insufficient admitted capacity".into());
+                self.live.issue = Some("Update unavailable: view exceeds admitted capacity".into());
             }
+        } else {
+            self.stable_refused = true;
+            self.live.issue = Some("Update unavailable: insufficient admitted capacity".into());
         }
     }
     #[must_use]
@@ -640,18 +636,19 @@ impl Session {
             return;
         }
         let cadence = self.cadence();
-        if now >= self.live.next_status && self.live.status_request.is_none() {
-            if let Some(client) = self.client.as_mut() {
-                match client.submit(&Request::SessionStatus(sc_view::request::SessionStatus {})) {
-                    Ok(id) => {
-                        self.live.status_request = Some(id);
-                        self.live.next_status = now + cadence;
-                    }
-                    Err(error) if error.kind == ErrorKind::Busy => {}
-                    Err(error) => {
-                        self.live.next_status = now + cadence;
-                        self.live.issue = Some(format!("Status unavailable: {error}"));
-                    }
+        if now >= self.live.next_status
+            && self.live.status_request.is_none()
+            && let Some(client) = self.client.as_mut()
+        {
+            match client.submit(&Request::SessionStatus(sc_view::request::SessionStatus {})) {
+                Ok(id) => {
+                    self.live.status_request = Some(id);
+                    self.live.next_status = now + cadence;
+                }
+                Err(error) if error.kind == ErrorKind::Busy => {}
+                Err(error) => {
+                    self.live.next_status = now + cadence;
+                    self.live.issue = Some(format!("Status unavailable: {error}"));
                 }
             }
         }
@@ -947,7 +944,7 @@ mod tests {
             egui::vec2(900.0, 700.0),
         ));
         let mut candidate = completed_candidate();
-        candidate.retry = now - Duration::from_millis(1);
+        candidate.retry = now.checked_sub(Duration::from_millis(1)).unwrap();
         session.live.candidate = Some(candidate);
         assert_eq!(session.next_repaint_deadline(now), None);
         session.live.candidate.as_mut().unwrap().retry = now + Duration::from_millis(40);
@@ -1148,6 +1145,10 @@ mod tests {
     }
     #[test]
     #[ignore = "requires SC_UI_LARGE_CHECKPOINT, matching SC_UI_LIVE_SC and retained SC_UI_LIVE_WORK_ROOT"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one witness checks a bounded large response across the socket"
+    )]
     fn observation_large_tile_direct_socket_delivery_witness() {
         use sc_view::frame::{Frame, FrameHeader, FrameKind, HEADER_BYTES, encode_frame};
         use serde_json::{Value, json};

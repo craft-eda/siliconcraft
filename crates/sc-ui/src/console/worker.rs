@@ -91,7 +91,7 @@ pub(super) struct Mailbox {
     pub failed: AtomicBool,
     notifier: Option<WakeNotifier>,
     _owner: CallerCredit,
-    _stop: Arc<CallerCredit>,
+    stop_credit: Arc<CallerCredit>,
     #[cfg(test)]
     pub gate: Mutex<Option<Arc<super::tests::Gate>>>,
 }
@@ -133,13 +133,13 @@ impl ConsoleWorker {
             failed: AtomicBool::new(false),
             notifier: client.wake_notifier(),
             _owner: owner,
-            _stop: stop_credit.clone(),
+            stop_credit: stop_credit.clone(),
             #[cfg(test)]
             gate: Mutex::new(None),
         });
         Ok(mailbox)
     }
-    pub(super) fn start_prepared(mailbox: Arc<Mailbox>) -> Result<Self, ViewError> {
+    pub(super) fn start_prepared(mailbox: &Arc<Mailbox>) -> Result<Self, ViewError> {
         let worker = mailbox.clone();
         let thread = std::thread::Builder::new()
             .name("sc-console".into())
@@ -171,12 +171,12 @@ impl ConsoleWorker {
             stop: mailbox.stop.clone(),
             thread: Some(thread),
             wake,
-            stop_credit: Some(mailbox._stop.clone()),
+            stop_credit: Some(mailbox.stop_credit.clone()),
         })
     }
     pub(super) fn start(client: &Client) -> Result<(Self, Arc<Mailbox>), ViewError> {
         let mailbox = Self::prepare(client)?;
-        let worker = Self::start_prepared(mailbox.clone())?;
+        let worker = Self::start_prepared(&mailbox)?;
         Ok((worker, mailbox))
     }
 }
@@ -533,7 +533,7 @@ pub(crate) fn verify_wake_publication(client: &Client, expected: ViewKey) {
             .unwrap();
     }));
     *target.lock().unwrap() = Some(Arc::downgrade(&mailbox));
-    let mut worker = ConsoleWorker::start_prepared(mailbox.clone()).unwrap();
+    let mut worker = ConsoleWorker::start_prepared(&mailbox).unwrap();
     let identity = Identity {
         incarnation: 1,
         operation: 1,
@@ -623,7 +623,7 @@ fn verify_wake_failure(client: &Client, expected: ViewKey) {
         completion: client.reserve_caller_buffer(256).unwrap(),
         catalog: Arc::new(catalog),
     });
-    let mut worker = ConsoleWorker::start_prepared(mailbox.clone()).unwrap();
+    let mut worker = ConsoleWorker::start_prepared(&mailbox).unwrap();
     worker.thread.take().unwrap().join().unwrap();
     assert_eq!(
         received.recv_timeout(Duration::from_secs(5)).unwrap(),

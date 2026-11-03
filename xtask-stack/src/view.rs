@@ -616,6 +616,7 @@ fn inspect_selected(
                 client,
                 display,
                 &Request::TileQuery(TileQuery {
+                    bounds: sc_view::request::TileBounds::Clipped,
                     lease: lease.lease,
                     key: lease.key,
                     rect: area,
@@ -787,6 +788,7 @@ fn inspect_checkpoint(checkpoint: &Path, sc: &Path) -> Result<Value> {
                 client,
                 &display,
                 &Request::TileQuery(TileQuery {
+                    bounds: sc_view::request::TileBounds::Clipped,
                     lease: lease.lease,
                     key,
                     rect: area,

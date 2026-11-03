@@ -165,7 +165,7 @@ mod wake_tests {
                 &events,
                 Some(&wake),
                 &AtomicBool::new(false),
-            )
+            );
         });
         assert!(matches!(
             received.recv_timeout(Duration::from_secs(2)),

@@ -2,6 +2,10 @@ use super::*;
 use sc_view::ObjectKind;
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one witness compares exact source bounds and clipped tile output"
+)]
 fn source_bounds_crossing_tiles_preserve_full_geometry() {
     use super::output::{Selection, select};
     use sc_view::request::TileBounds;

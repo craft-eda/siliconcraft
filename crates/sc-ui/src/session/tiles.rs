@@ -24,6 +24,7 @@ pub(super) enum GridError {
 }
 
 struct TileGrid;
+const MIN_TILE_CREDIT: u64 = 4096 + 16 * 64 + 4096;
 fn bookkeeping_bound(cache_capacity: usize, region_capacity: usize) -> Result<u64, GridError> {
     use std::mem::{align_of, size_of};
     if usize::BITS != 64
@@ -206,7 +207,44 @@ fn install_profile(
         .and_then(|n| n.checked_add(4096))
         .and_then(|n| n.checked_add(typed))
         .ok_or(GridError::Capacity)?;
-    const MIN_TILE_CREDIT: u64 = 4096 + 16 * 64 + 4096;
+    let (per_revision, bookkeeping, tile_headroom) =
+        select_cache_capacity(available, region_capacity, tile_request, other, tile_floor)?;
+    #[cfg(test)]
+    eprintln!(
+        "tile admission available={available} bookkeeping={bookkeeping} slots_per_revision={per_revision} tile_headroom={tile_headroom} other_peak={other} retained_floor={typed}"
+    );
+    let candidate_pool = available
+        .checked_sub(bookkeeping)
+        .ok_or(GridError::Capacity)?;
+    let profile = ForegroundProfile::derive(&limits, candidate_pool, tile_headroom, other, typed)?;
+    #[cfg(test)]
+    eprintln!(
+        "tile admission R={} H={} max_records={}",
+        profile.resident, profile.headroom, profile.max_records
+    );
+    let credit = client
+        .reserve_caller_bytes(bookkeeping)
+        .map_err(|_| GridError::Capacity)?;
+    let pool = limits
+        .cache_bytes
+        .checked_sub(client.retained_bytes())
+        .and_then(|n| n.checked_sub(sc_view::client::Client::foreground_pool_overhead().ok()?))
+        .ok_or(GridError::Capacity)?;
+    if pool != candidate_pool {
+        return Err(GridError::Capacity);
+    }
+    client
+        .configure_tile_pool(profile.resident, profile.headroom)
+        .map_err(|_| GridError::Capacity)?;
+    Ok((profile, credit, per_revision))
+}
+fn select_cache_capacity(
+    available: u64,
+    region_capacity: usize,
+    tile_request: u64,
+    other: u64,
+    tile_floor: u64,
+) -> Result<(usize, u64, u64), GridError> {
     let max_per_revision = usize::try_from(available.div_ceil(MIN_TILE_CREDIT))
         .map_err(|_| GridError::Capacity)?
         .max(region_capacity);
@@ -254,34 +292,7 @@ fn install_profile(
     }
     let per_revision = best.ok_or(GridError::Capacity)?;
     let (bookkeeping, tile_headroom, _) = sizing(per_revision)?;
-    #[cfg(test)]
-    eprintln!(
-        "tile admission available={available} bookkeeping={bookkeeping} slots_per_revision={per_revision} tile_headroom={tile_headroom} other_peak={other} retained_floor={typed}"
-    );
-    let candidate_pool = available
-        .checked_sub(bookkeeping)
-        .ok_or(GridError::Capacity)?;
-    let profile = ForegroundProfile::derive(&limits, candidate_pool, tile_headroom, other, typed)?;
-    #[cfg(test)]
-    eprintln!(
-        "tile admission R={} H={} max_records={}",
-        profile.resident, profile.headroom, profile.max_records
-    );
-    let credit = client
-        .reserve_caller_bytes(bookkeeping)
-        .map_err(|_| GridError::Capacity)?;
-    let pool = limits
-        .cache_bytes
-        .checked_sub(client.retained_bytes())
-        .and_then(|n| n.checked_sub(sc_view::client::Client::foreground_pool_overhead().ok()?))
-        .ok_or(GridError::Capacity)?;
-    if pool != candidate_pool {
-        return Err(GridError::Capacity);
-    }
-    client
-        .configure_tile_pool(profile.resident, profile.headroom)
-        .map_err(|_| GridError::Capacity)?;
-    Ok((profile, credit, per_revision))
+    Ok((per_revision, bookkeeping, tile_headroom))
 }
 impl ForegroundProfile {
     fn derive(
@@ -468,8 +479,12 @@ struct TileScheduler {
     cache: TileCache,
     terminal: std::collections::HashSet<TileKey>,
     // Destroy every owned collection before refunding their prepaid backing.
-    _bookkeeping: Option<sc_view::client::CallerCredit>,
+    bookkeeping: Option<sc_view::client::CallerCredit>,
 }
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "coverage, source availability and display authority are independent states"
+)]
 pub(super) struct StableTiles {
     authority: DisplayRequest,
     scheduler: TileScheduler,
@@ -531,7 +546,7 @@ impl StableTiles {
             pending: None,
             cache: TileCache::new(authority, cache_capacity),
             terminal: std::collections::HashSet::new(),
-            _bookkeeping: Some(credit),
+            bookkeeping: Some(credit),
         };
         Ok(Self {
             authority,
@@ -584,7 +599,7 @@ impl StableTiles {
         }
     }
     pub(super) fn transfer_bookkeeping_to(&mut self, next: &mut Self) {
-        next.scheduler._bookkeeping = self.scheduler._bookkeeping.take();
+        next.scheduler.bookkeeping = self.scheduler.bookkeeping.take();
     }
     pub(super) fn interest(
         &mut self,
@@ -769,7 +784,7 @@ impl StableTiles {
             .cover
             .as_ref()
             .into_iter()
-            .flat_map(|cover| cover.regions())
+            .flat_map(sc_render::SceneCover::regions)
             .map(|region| region.scene.owner_id())
             .collect();
         let remove: Vec<_> = self
@@ -878,32 +893,7 @@ impl StableTiles {
             self.pending = Some((id, key));
             return None;
         }
-        let scene = match Scene::from_tile(self.authority.key, reply) {
-            Ok(scene) => scene,
-            Err(_) => {
-                self.scheduler.fail(key, WorkFailure::Incomplete);
-                self.incomplete = true;
-                let _ = client.finish_tile_pooled(request);
-                return None;
-            }
-        };
-        let coverage = Coverage::classify(
-            key.lod,
-            scene.metadata().truncated,
-            scene
-                .metadata()
-                .data
-                .unavailable_layers
-                .iter()
-                .find(|unavailable| unavailable.layer == key.layer),
-        );
-        if coverage.completeness == Completeness::CapPartial {
-            self.scheduler.fail(key, WorkFailure::Incomplete);
-            self.incomplete = true;
-            drop(scene);
-            let _ = client.finish_tile_pooled(request);
-            return None;
-        }
+        let scene = self.accept_scene(client, request, key, reply)?;
         if !self.scheduler.complete(self.authority, key, scene.clone()) {
             return None;
         }
@@ -980,6 +970,38 @@ impl StableTiles {
         }
         Some(scene)
     }
+    fn accept_scene(
+        &mut self,
+        client: &mut sc_view::client::Client,
+        request: sc_view::RequestId,
+        key: TileKey,
+        reply: sc_view::cache::ReplyHandle<sc_view::client::TileReply>,
+    ) -> Option<Scene> {
+        let Ok(scene) = Scene::from_tile(self.authority.key, reply) else {
+            self.scheduler.fail(key, WorkFailure::Incomplete);
+            self.incomplete = true;
+            let _ = client.finish_tile_pooled(request);
+            return None;
+        };
+        let coverage = Coverage::classify(
+            key.lod,
+            scene.metadata().truncated,
+            scene
+                .metadata()
+                .data
+                .unavailable_layers
+                .iter()
+                .find(|item| item.layer == key.layer),
+        );
+        if coverage.completeness == Completeness::CapPartial {
+            self.scheduler.fail(key, WorkFailure::Incomplete);
+            self.incomplete = true;
+            drop(scene);
+            let _ = client.finish_tile_pooled(request);
+            return None;
+        }
+        Some(scene)
+    }
 }
 struct LayerCover {
     regions: Vec<sc_render::CoverRegion>,
@@ -1040,6 +1062,11 @@ fn restore_slot(
         }
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one atomic transaction retains and restores every internally owned alias"
+)]
 fn settle_replacing_internal_aliases(
     client: &mut sc_view::client::Client,
     request: sc_view::RequestId,
@@ -1116,7 +1143,7 @@ fn settle_replacing_internal_aliases(
     }
     let mut internal_parts = internal.take().map(sc_render::SceneCover::into_parts);
     let mut display_parts = display.take().map(sc_render::SceneCover::into_parts);
-    for (key, scene) in cache.entries.iter_mut() {
+    for (key, scene) in &mut cache.entries {
         if let Some(&rank) = ranks.get(&scene.owner_id()) {
             saved.push(escrow_scene(scene, rank, Some(key), placeholder));
         }
@@ -1207,6 +1234,10 @@ fn coherent_cover(
     compose_cover(cache, authority, keys, cells, layers, capacity, true, None)
         .map(|(cover, detail, _, _)| (cover, detail))
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the bounded cover combines one authority, interest and fallback"
+)]
 fn compose_cover(
     cache: &mut TileCache,
     authority: DisplayRequest,
@@ -1567,7 +1598,7 @@ impl TileScheduler {
             pending: None,
             cache: TileCache::new(authority, capacity),
             terminal: std::collections::HashSet::new(),
-            _bookkeeping: None,
+            bookkeeping: None,
         }
     }
     fn set_visible(&mut self, keys: Vec<TileKey>) -> Result<(), GridError> {

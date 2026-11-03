@@ -63,7 +63,7 @@ fn feed_with_review(
     bytes: &[u8],
     shared: &Shared,
 ) -> Result<Vec<super::DecodedResponse>, ViewError> {
-    let decoded = decoder.feed(bytes);
+    let responses = decoder.feed(bytes);
     #[cfg(feature = "review-metrics")]
     {
         let (tiles, nanos) = decoder.take_review_counters();
@@ -72,7 +72,7 @@ fn feed_with_review(
     }
     #[cfg(not(feature = "review-metrics"))]
     let _ = shared;
-    decoded
+    responses
 }
 impl Drop for Process {
     fn drop(&mut self) {
@@ -222,9 +222,8 @@ mod shutdown_tests {
             ))
         };
         queue_event(&tx, event(), Some(&wake)).unwrap();
-        let deferred = match queue_event(&tx, event(), Some(&wake)) {
-            Err(TrySendError::Full(event)) => event,
-            _ => panic!("bounded queue must retain the second event"),
+        let Err(TrySendError::Full(deferred)) = queue_event(&tx, event(), Some(&wake)) else {
+            panic!("bounded queue must retain the second event")
         };
         assert_eq!(count.load(Ordering::SeqCst), 1);
         rx.recv().unwrap();
@@ -644,8 +643,7 @@ pub(super) fn report_terminal(
         let mut event = ClientEvent::Disconnected(terminal_error(error, shared, connection));
         loop {
             match queue_event(events, event, shared.wake.as_ref()) {
-                Ok(()) => break,
-                Err(TrySendError::Disconnected(_)) => break,
+                Ok(()) | Err(TrySendError::Disconnected(_)) => break,
                 Err(TrySendError::Full(e)) => {
                     event = e;
                     if shared.stop.load(Ordering::Acquire) {
@@ -1000,8 +998,8 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                         &shared.review.stream_read_bytes,
                         u64::try_from(n).unwrap_or(u64::MAX),
                     );
-                    let decoded = feed_with_review(&mut decoder, &bytes[..n], shared);
-                    for (id, mut reply) in decoded? {
+                    let responses = feed_with_review(&mut decoder, &bytes[..n], shared);
+                    for (id, mut reply) in responses? {
                         let mut flight = active
                             .remove(&id)
                             .ok_or_else(|| unavailable("completed request was not active"))?;

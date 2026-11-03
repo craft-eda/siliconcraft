@@ -875,6 +875,10 @@ pub(crate) mod test_support {
 
 /// One fixed-checkpoint session. Its owner never blocks the UI on a process or file.
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "coverage readiness, completeness and source availability are independent"
+)]
 pub struct ReviewCoverage {
     pub display: DisplayRequest,
     pub interest_generation: u64,
@@ -901,6 +905,10 @@ pub struct ReviewCounters {
     pub cover_prepare_ns: u64,
     pub cache_hits: u64,
 }
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "session lifecycle and independent UI states are tracked separately"
+)]
 pub struct Session {
     console: crate::console::Attachment,
     prepared_console: Option<crate::console::PreparedConsole>,
@@ -1268,6 +1276,9 @@ impl Session {
                 }
             }
         }
+        self.drive_after_events();
+    }
+    fn drive_after_events(&mut self) {
         self.settle_foreground();
         if !self.disconnected
             && !self.live.expired
@@ -1353,27 +1364,24 @@ impl Session {
             screen,
         );
         let wanted = wire_rect(self.viewport.visible_bounds(screen));
-        match tiles::StableTiles::new(client, display, screen) {
-            Ok(mut stable) => {
-                if stable
-                    .interest(
-                        wanted,
-                        self.viewport.scale(),
-                        &self.visible_layers.query_layers(),
-                    )
-                    .is_ok()
-                {
-                    self.wanted = Some(wanted);
-                    self.stable = Some(stable);
-                } else {
-                    self.stable_refused = true;
-                    self.status = "Geometry unavailable: view exceeds admitted capacity.".into();
-                }
-            }
-            Err(_) => {
+        if let Ok(mut stable) = tiles::StableTiles::new(client, display, screen) {
+            if stable
+                .interest(
+                    wanted,
+                    self.viewport.scale(),
+                    &self.visible_layers.query_layers(),
+                )
+                .is_ok()
+            {
+                self.wanted = Some(wanted);
+                self.stable = Some(stable);
+            } else {
                 self.stable_refused = true;
-                self.status = "Geometry unavailable: insufficient admitted capacity.".into();
+                self.status = "Geometry unavailable: view exceeds admitted capacity.".into();
             }
+        } else {
+            self.stable_refused = true;
+            self.status = "Geometry unavailable: insufficient admitted capacity.".into();
         }
     }
     fn drive_foreground_fair(&mut self) {
@@ -1390,12 +1398,11 @@ impl Session {
                 }
                 1 => self.drive_refresh_status(now),
                 2 => {
-                    if let (Some(stable), Some(client)) = (&mut self.stable, &mut self.client) {
-                        if let Err(error) = stable.submit_next(client)
-                            && error.kind != sc_view::error::ErrorKind::Busy
-                        {
-                            self.status = format!("Geometry incomplete: {error}");
-                        }
+                    if let (Some(stable), Some(client)) = (&mut self.stable, &mut self.client)
+                        && let Err(error) = stable.submit_next(client)
+                        && error.kind != sc_view::error::ErrorKind::Busy
+                    {
+                        self.status = format!("Geometry incomplete: {error}");
                     }
                 }
                 3..=5 => self.drive_inspection(Some(turn - 3)),
@@ -1653,6 +1660,9 @@ impl Session {
         {
             return;
         }
+        self.apply_display_reply(id, display.key, reply);
+    }
+    fn apply_display_reply(&mut self, id: RequestId, key: sc_view::ViewKey, reply: ViewReply) {
         match reply {
             ViewReply::Tile(tile) if self.bounds_request == Some(id) => {
                 self.apply_bounds(&tile);
@@ -1661,7 +1671,7 @@ impl Session {
                 }
             }
             ViewReply::Tile(tile) => {
-                self.promote_tile(id, display.key, tile);
+                self.promote_tile(id, key, tile);
             }
             ViewReply::Properties(page)
                 if self
@@ -1846,6 +1856,9 @@ impl Session {
                 self.inspection.need_properties = false;
             }
         }
+        self.drive_net_inspection(kind, &lease);
+    }
+    fn drive_net_inspection(&mut self, kind: Option<usize>, lease: &Lease) {
         if kind.is_none_or(|kind| kind == 2)
             && self.inspection.need_net
             && self.inspection.net_request.is_none()

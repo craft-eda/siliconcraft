@@ -408,11 +408,10 @@ impl PreparedConsole {
         self,
         workers: &crate::SessionWorkers,
     ) -> Result<Console, (Self, ViewError)> {
-        let worker =
-            match workers.start_console(|| ConsoleWorker::start_prepared(self.mailbox.clone())) {
-                Ok(worker) => worker,
-                Err(error) => return Err((self, error)),
-            };
+        let worker = match workers.start_console(|| ConsoleWorker::start_prepared(&self.mailbox)) {
+            Ok(worker) => worker,
+            Err(error) => return Err((self, error)),
+        };
         Ok(Console {
             editor: self.editor,
             presentation: Presentation::Fixed("Discovering registry commands…"),

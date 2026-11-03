@@ -84,6 +84,10 @@ impl SceneCover {
         self.key
     }
     /// Construct a cover for one source identity.
+    ///
+    /// # Errors
+    /// Rejects mismatched source identities, invalid bounds, or overlapping
+    /// regions within the same layer.
     pub fn new(key: ViewKey, regions: Vec<CoverRegion>) -> Result<Self, SceneError> {
         for region in &regions {
             if region.scene.key() != key {
