@@ -58,7 +58,7 @@ static NEGATIVE: AtomicU64 = AtomicU64::new(0);
 
 /// Debug builds count the evaluations whose delay or slew came out negative, which a linear
 /// extrapolation of a table or a fit can give. A negative delay is kept (spec section 4); a
-/// negative slew is set to 0 by [`finish`]. The counter shows how often either happens. Always
+/// negative slew is set to 0 by `finish`. The counter shows how often either happens. Always
 /// 0 in a release build. The count does not depend on the thread count.
 #[must_use]
 pub fn negative_results() -> u64 {
