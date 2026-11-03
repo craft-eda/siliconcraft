@@ -149,8 +149,18 @@ fn size<T: Serialize>(s: &Shared, value: &T, work: Work<'_>) -> Result<usize, Vi
     serde_json::to_writer(&mut counter, value).map_err(|_| encoding_error(work))?;
     Ok(counter.len)
 }
-fn admitted(s: &Shared, c: &impl Target, id: u64, len: usize) -> Result<Output, ViewError> {
-    let claim = c.budget().claim(s, len, c.control(id))?;
+fn admitted(
+    s: &Shared,
+    c: &impl Target,
+    id: u64,
+    len: usize,
+    failure: bool,
+) -> Result<Output, ViewError> {
+    let claim = if failure {
+        c.budget().claim_failure(s, len, c.control(id))?
+    } else {
+        c.budget().claim(s, len, c.control(id))?
+    };
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(len)
@@ -170,6 +180,7 @@ fn encode<T: Serialize>(
     id: u64,
     value: &T,
     job: Option<&Job>,
+    failure: bool,
 ) -> Result<Output, ViewError> {
     let work = Work {
         job,
@@ -185,7 +196,7 @@ fn encode<T: Serialize>(
     let total = len
         .checked_add(HEADER_BYTES)
         .ok_or_else(|| exhausted("encoded response size overflow"))?;
-    let mut out = admitted(s, c, id, total)?;
+    let mut out = admitted(s, c, id, total, failure)?;
     out.bytes[..HEADER_BYTES].copy_from_slice(&header);
     serde_json::to_writer(
         CheckedWriter {
@@ -214,6 +225,7 @@ pub(super) fn success<T: Serialize>(
             result: data,
         },
         job,
+        false,
     )
 }
 pub(super) fn failure(
@@ -246,6 +258,7 @@ pub(super) fn failure(
             },
         },
         job,
+        true,
     )
 }
 pub(super) fn tile(
@@ -289,7 +302,7 @@ pub(super) fn tile(
         .checked_add(tile_len)
         .and_then(|n| n.checked_add(2 * HEADER_BYTES))
         .ok_or_else(|| exhausted("tile response size overflow"))?;
-    let mut out = admitted(s, c, id, len)?;
+    let mut out = admitted(s, c, id, len, false)?;
     let scratch = tile_scratch(
         data.tile.records.len(),
         data.tile.label_pool.len(),
@@ -356,7 +369,7 @@ pub(super) fn command_buffer(
                 .checked_sub(HEADER_BYTES)
                 .ok_or_else(|| exhausted("command receipt cannot fit"))?,
         );
-    let output = admitted(s, c, id, HEADER_BYTES + payload)?;
+    let output = admitted(s, c, id, HEADER_BYTES + payload, false)?;
     Ok(CommandBuffer {
         output,
         limits: s.limits.clone(),

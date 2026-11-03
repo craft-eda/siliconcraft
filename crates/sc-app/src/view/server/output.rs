@@ -23,8 +23,10 @@ pub(super) struct Budget {
     control_bytes: usize,
     normal_entries: usize,
     control_entries: usize,
+    failure_frame_bytes: usize,
     pub(super) closed: AtomicBool,
     _control_credit: ViewReservation,
+    _failure_credit: ViewReservation,
 }
 pub(super) struct Claim {
     budget: Arc<Budget>,
@@ -35,6 +37,25 @@ pub(super) struct Claim {
     _credit: Option<ViewReservation>,
 }
 /// Worst-case duplicated escaped message, identities, RPC fields and SCVW header.
+fn failure_frame_bytes(limits: &Limits) -> Result<usize, ViewError> {
+    let message = usize::try_from(limits.string_bytes)
+        .map_err(|_| exhausted("control message bound exceeds platform"))?;
+    message
+        .checked_mul(12)
+        .and_then(|n| n.checked_add(2048 + super::HEADER_BYTES))
+        .ok_or_else(|| exhausted("control output size overflow"))
+}
+pub(super) fn failure_allowance(limits: &Limits) -> Result<(usize, usize), ViewError> {
+    let entries = usize::try_from(limits.requests_per_client)
+        .map_err(|_| exhausted("output entries exceed platform"))?
+        .checked_add(1)
+        .ok_or_else(|| exhausted("output entry count overflow"))?;
+    let per = failure_frame_bytes(limits)?;
+    let total = per
+        .checked_mul(entries)
+        .ok_or_else(|| exhausted("failure output size overflow"))?;
+    Ok((per, total))
+}
 pub(crate) fn control_bytes(limits: &Limits, cancel_requests: usize) -> Result<usize, ViewError> {
     if cancel_requests == 0 {
         return Err(error(
@@ -42,12 +63,7 @@ pub(crate) fn control_bytes(limits: &Limits, cancel_requests: usize) -> Result<u
             "cancel_requests must be positive",
         ));
     }
-    let message = usize::try_from(limits.string_bytes)
-        .map_err(|_| exhausted("control message bound exceeds platform"))?;
-    let per = message
-        .checked_mul(12)
-        .and_then(|n| n.checked_add(2048 + super::HEADER_BYTES))
-        .ok_or_else(|| exhausted("control output size overflow"))?;
+    let per = failure_frame_bytes(limits)?;
     let total = per
         .checked_mul(cancel_requests)
         .ok_or_else(|| exhausted("control output size overflow"))?;
@@ -68,15 +84,19 @@ impl Budget {
             .map_err(|_| exhausted("output entries exceed platform"))?
             .checked_add(1)
             .ok_or_else(|| exhausted("output entry count overflow"))?;
+        let (failure_frame_bytes, failure_total) = failure_allowance(&s.limits)?;
         let credit = s.catalog.budget().reserve(control)?;
+        let failure_credit = s.catalog.budget().reserve(failure_total)?;
         Ok(Arc::new(Self {
             counts: Mutex::new(Counts::default()),
             normal_bytes: total - control,
             control_bytes: control,
             normal_entries: entries,
             control_entries: s.config.cancel_requests,
+            failure_frame_bytes,
             closed: AtomicBool::new(false),
             _control_credit: credit,
+            _failure_credit: failure_credit,
         }))
     }
     pub(super) fn claim(
@@ -84,6 +104,23 @@ impl Budget {
         s: &Shared,
         bytes: usize,
         control: bool,
+    ) -> Result<Claim, ViewError> {
+        self.claim_inner(s, bytes, control, false)
+    }
+    pub(super) fn claim_failure(
+        self: &Arc<Self>,
+        s: &Shared,
+        bytes: usize,
+        control: bool,
+    ) -> Result<Claim, ViewError> {
+        self.claim_inner(s, bytes, control, true)
+    }
+    fn claim_inner(
+        self: &Arc<Self>,
+        s: &Shared,
+        bytes: usize,
+        control: bool,
+        failure: bool,
     ) -> Result<Claim, ViewError> {
         let mut counts = lock(&self.counts);
         if self.closed.load(Ordering::Acquire) {
@@ -119,6 +156,11 @@ impl Budget {
             .filter(|n| *n <= max_entries)
             .ok_or_else(|| exhausted("output entry limit reached"))?;
         let credit = if control {
+            None
+        } else if failure {
+            if bytes > self.failure_frame_bytes {
+                return Err(exhausted("failure output exceeds prepaid bound"));
+            }
             None
         } else {
             Some(s.catalog.budget().reserve(bytes)?)

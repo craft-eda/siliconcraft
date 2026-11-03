@@ -1730,6 +1730,143 @@ fn json_encoding_checks_clock_cooperatively_before_a_second_serialization_pass()
 }
 
 #[test]
+fn prepaid_failure_outputs_cover_all_normal_entries_and_refund_with_last_output() {
+    let f = fixture(Limits::default(), 1);
+    let baseline = f.s.catalog.budget().available_bytes();
+    let (client, _peer) = client(&f.s, 2);
+    let after_client = f.s.catalog.budget().available_bytes();
+    assert!(after_client < baseline);
+    let mut c = lock(&client.state);
+    let weak_budget = Arc::downgrade(&c.output_budget);
+    let shared = f.s.catalog.budget();
+    let held = shared.reserve(shared.available_bytes()).unwrap();
+    let message = "\0".repeat(usize::try_from(f.s.limits.string_bytes).unwrap());
+    let mut outputs = Vec::new();
+    for id in 1..=f.s.limits.requests_per_client + 1 {
+        let output =
+            wire::failure(&f.s, &*c, id, error(ErrorKind::Cancelled, &message), None).unwrap();
+        let payload: Value = serde_json::from_slice(&output.bytes[HEADER_BYTES..]).unwrap();
+        assert_eq!(payload["error"]["data"]["kind"], "cancelled");
+        assert_eq!(payload["error"]["message"].as_str().unwrap(), message);
+        outputs.push(output);
+    }
+    let Err(error) = wire::failure(&f.s, &*c, 99, error(ErrorKind::Cancelled, "full"), None) else {
+        panic!("normal output entries must be bounded")
+    };
+    assert_eq!(
+        (error.kind, error.message.as_str()),
+        (ErrorKind::ResourceExhausted, "output entry limit reached")
+    );
+    disconnect(&f.s, &client, &mut c);
+    drop(c);
+    drop(client);
+    drop(held);
+    assert!(
+        weak_budget.upgrade().is_some(),
+        "held outputs must retain prepaid credit"
+    );
+    assert!(shared.available_bytes() < baseline);
+    drop(outputs);
+    assert!(weak_budget.upgrade().is_none());
+    assert_eq!(shared.available_bytes(), baseline);
+}
+
+#[test]
+fn exhausted_search_delivers_prepaid_failure_without_closing_connection() {
+    let f = fixture(Limits::default(), 1);
+    let mut queue = VecDeque::new();
+    search(&f.s, &f.client, 1, "n0", &mut queue);
+    let shared = f.s.catalog.budget();
+    let held = shared.reserve(shared.available_bytes()).unwrap();
+    execute(&f.s, &queue.pop_front().unwrap());
+    let response = last(&f.client);
+    assert_eq!(response["id"], "1");
+    assert_error(&response, "resource_exhausted", "budget");
+    assert!(!lock(&f.client.state).closed);
+    drop(held);
+}
+
+#[test]
+fn cancelled_query_terminal_survives_exhausted_shared_credit() {
+    let f = fixture(Limits::default(), 1);
+    let mut queue = VecDeque::new();
+    search(&f.s, &f.client, 1, "n0", &mut queue);
+    lock(&f.client.state)
+        .active
+        .iter()
+        .find(|active| active.id == 1)
+        .unwrap()
+        .job
+        .cancel();
+    let shared = f.s.catalog.budget();
+    let held = shared.reserve(shared.available_bytes()).unwrap();
+    execute(&f.s, &queue.pop_front().unwrap());
+    let response = last(&f.client);
+    assert_eq!(response["id"], "1");
+    assert_error(&response, "cancelled", "cancelled");
+    assert!(!lock(&f.client.state).closed);
+    drop(held);
+}
+
+#[test]
+fn cancelled_terminal_uses_no_new_shared_credit_during_a_claim() {
+    let f = fixture(Limits::default(), 1);
+    let mut queue = VecDeque::new();
+    search(&f.s, &f.client, 1, "n0", &mut queue);
+    lock(&f.client.state)
+        .active
+        .iter()
+        .find(|active| active.id == 1)
+        .unwrap()
+        .job
+        .cancel();
+    let task = queue.pop_front().unwrap();
+    let shared = f.s.catalog.budget();
+    let outer = shared.try_reserve_with(1, || execute(&f.s, &task)).unwrap();
+    assert!(
+        outer.is_some(),
+        "terminal must not change the shared counter during another claim"
+    );
+    let response = last(&f.client);
+    assert_error(&response, "cancelled", "cancelled");
+    assert!(!lock(&f.client.state).closed);
+}
+
+#[test]
+fn failure_allowance_overflow_and_startup_refusal_return_credit() {
+    let f = fixture(Limits::default(), 1);
+    let overflow = Limits {
+        requests_per_client: u64::MAX,
+        ..Limits::default()
+    };
+    let error = output::failure_allowance(&overflow).unwrap_err();
+    assert_eq!(
+        (error.kind, error.message.as_str()),
+        (ErrorKind::ResourceExhausted, "output entry count overflow")
+    );
+    let shared = f.s.catalog.budget();
+    let control = output::control_bytes(&f.s.limits, f.s.config.cancel_requests).unwrap();
+    let (_, failure) = output::failure_allowance(&f.s.limits).unwrap();
+    let held = shared
+        .reserve(shared.available_bytes() - control - failure + 1)
+        .unwrap();
+    let before = shared.available_bytes();
+    let Err(error) = output::Budget::new(&f.s) else {
+        panic!("connection must refuse when failure allowance cannot fit")
+    };
+    assert_eq!(
+        (error.kind, error.message.as_str()),
+        (ErrorKind::ResourceExhausted, "view byte budget exhausted")
+    );
+    assert_eq!(
+        shared.available_bytes(),
+        before,
+        "control reservation must roll back"
+    );
+    drop(held);
+}
+
+#[test]
 fn control_allowance_and_unpublished_output_ownership_share_one_client_cap() {
     let f = fixture(Limits::default(), 1);
     let c = lock(&f.client.state);
