@@ -614,6 +614,18 @@ fn reachable(root: &Path, commit: &str) -> Option<bool> {
     Some(code == 0)
 }
 
+/// The full hash of HEAD, or `None` when `git` cannot resolve it to 40 hex digits.
+fn head_hash(root: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .ok()?;
+    let h = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
+}
+
 /// The decision of `--record`: `dirty` is the output of `git status --porcelain` (without the
 /// result files), `head_on_main` whether HEAD is reachable from main.
 pub(crate) fn check_record(dirty: &str, head_on_main: Option<bool>) -> Result<()> {
@@ -649,7 +661,7 @@ pub(crate) fn require_recordable(root: &Path) -> Result<()> {
     }
     let head_on_main = match on_main_unavailable(root) {
         Some(_) => None,
-        None => reachable(root, "HEAD"),
+        None => head_hash(root).and_then(|h| reachable(root, &h)),
     };
     check_record(&String::from_utf8_lossy(&dirty.stdout), head_on_main)
 }
@@ -681,6 +693,48 @@ pub(crate) fn generate(root: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn commit_file(dir: &Path, name: &str) {
+        std::fs::write(dir.join(name), name).unwrap();
+        git(dir, &["add", name]);
+        git(dir, &["commit", "-q", "-m", name]);
+    }
+
+    #[test]
+    fn record_resolves_head_before_the_reachability_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        git(d, &["init", "-q"]);
+        git(d, &["config", "user.name", "t"]);
+        git(d, &["config", "user.email", "t@example.com"]);
+        git(d, &["config", "commit.gpgsign", "false"]);
+        commit_file(d, "a");
+        let first = git(d, &["rev-parse", "HEAD"]);
+        git(d, &["update-ref", "refs/remotes/origin/main", &first]);
+        require_recordable(d).unwrap();
+
+        // A change outside bench/results/ makes the tree dirty.
+        std::fs::write(d.join("a"), "changed").unwrap();
+        let e = require_recordable(d).unwrap_err().to_string();
+        assert!(e.contains("needs a clean tree"), "{e}");
+        git(d, &["checkout", "-q", "a"]);
+
+        // A commit that main does not contain.
+        commit_file(d, "b");
+        let e = require_recordable(d).unwrap_err().to_string();
+        assert!(e.contains("reachable from origin/main"), "{e}");
+    }
 
     fn machine(host: &str) -> Value {
         json!({"host_id": host, "cpu_model": "cpu", "cores": 16, "mem_total_mib": 1024,
