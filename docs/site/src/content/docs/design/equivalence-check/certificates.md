@@ -110,6 +110,8 @@ The checker is the code of its authors at a pinned revision, built from nix inpu
 | Stopped by a cancellation | `EQV0015` (a cancelled job may also show the meter's `KRN0003` error for the same cancellation) |
 | Tool unavailable or digest differs | `EQV0008` (from the runner) |
 
+`sc_equiv::cert::check_own` runs the own checker (`equiv.checker = own`, see below) and maps its result: a rejected certificate or a refused witness is `EQV0006`, a model it does not read `EQV0019`, a solver or proof checker process that fails `EQV0009`, the time limit `EQV0010`, a log that cannot be written `EQV0013`. Its log `checker.log` starts with `checker: own`, then the outcome line and one line per obligation with its claims and failed claims.
+
 ## Temporary files and output
 
 The script writes its work files (a CNF and an LRAT pipe for each check) under `TMPDIR`. The driver sets `TMPDIR` to a fresh directory `checker-tmp` next to the log and removes it after the run, also after a stop: the runner ends a stopped tool with `SIGKILL`, so the script cannot clean up. The standard output of the script goes to a file in that directory and is read line by line. Lines that start with `v ` are the satisfying assignment that CaDiCaL prints for a satisfiable instance; they are as long as the instance and are dropped, so a large failing check cannot push the failure line out of the capture. What remains is kept up to 4 MiB; a line longer than 64 KiB or a larger remainder cuts the output. Standard error is kept up to 64 KiB. Each cut is `EQV0014` and the message names the stream. Truncation is decided before the output is judged and before the log is written.

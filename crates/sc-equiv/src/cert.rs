@@ -307,10 +307,7 @@ fn own_outcome(
         }
         Ok(r) => {
             let names: Vec<&str> = r.failed_kinds().iter().map(|k| k.name()).collect();
-            line = format!(
-                "outcome: rejected, failed: {}\n",
-                names.join(", ")
-            );
+            line = format!("outcome: rejected, failed: {}\n", names.join(", "));
             Err(Diagnostic::new(
                 EQV0006,
                 format!(
