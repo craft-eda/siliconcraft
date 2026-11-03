@@ -108,6 +108,18 @@ fn insertion_visits(count: usize) -> u64 {
     let height = count.max(1).ilog2().max(1);
     u64::from(height) * 7 + 3
 }
+fn validate_tree_layout() -> Result<(), ViewError> {
+    if !sc_db::accounting::supported_layout()
+        || size_of::<RTreeNode<Leaf>>() != 96
+        || size_of::<InsertionActionLayout>() != 112
+    {
+        return Err(ViewError::new(
+            ErrorKind::Unavailable,
+            "unverified scene tree layout",
+        ));
+    }
+    Ok(())
+}
 
 /// A private tree and its credit; fields drop in this order.
 pub struct SceneIndex {
@@ -128,6 +140,64 @@ impl std::fmt::Debug for SceneIndex {
 impl SceneIndex {
     pub(super) fn key(&self) -> ViewKey {
         self.key
+    }
+    /// Project stored die geometry without building or populating the full index.
+    pub(super) fn die_tile(
+        catalog: &ViewCatalog,
+        query: &TileQuery,
+        limits: &Limits,
+        job: &Job,
+    ) -> Result<TileOutput, ViewError> {
+        let view = catalog.get(query.lease, query.key)?;
+        limits.validate_config()?;
+        query.validate(limits)?;
+        if query.layers != [LayerKind::Die] {
+            return Err(ViewError::new(
+                ErrorKind::InvalidParams,
+                "die projection requires only the die layer",
+            ));
+        }
+        charge(job, 0)?;
+        validate_tree_layout()?;
+        let die = view.snapshot().design.die;
+        if die.is_some() && insertion_visits(0) > limits.query_check_visits {
+            return Err(exhausted(
+                "configured stride is below the indivisible scene insertion visit bound",
+            ));
+        }
+        let budget = catalog.budget();
+        let (retained, scratch) = tree_bytes(usize::from(die.is_some()))?;
+        let retained = retained
+            .checked_add(size_of::<Self>())
+            .ok_or_else(|| exhausted("scene wrapper size overflow"))?;
+        // The same insertion certificate covers this private empty/singleton tree.
+        // It is never installed in the catalog's full-scene cache.
+        let credit = budget.reserve(retained)?;
+        let scratch_credit = budget.reserve(scratch)?;
+        let mut tree = RTree::new_with_params();
+        let mut availability = geometry::Availability::default();
+        if let Some(die) = die {
+            charge(job, insertion_visits(0))?;
+            tree.insert(Leaf {
+                layer: LayerKind::Die,
+                object: None,
+                coordinates: coordinates(die),
+                shape: 0,
+            });
+            availability.represented[0] = true;
+            charge(job, 0)?;
+        } else {
+            availability.reasons[0] = 1;
+        }
+        drop(scratch_credit);
+        Self {
+            tree,
+            key: query.key,
+            availability,
+            budget,
+            _credit: credit,
+        }
+        .tile(catalog, query, limits, job)
     }
     /// Build real geometry after validating the lease and complete view key.
     /// The captured view and shared byte budget come from this catalog.
@@ -160,15 +230,7 @@ impl SceneIndex {
         }
         limits.validate_config()?;
         charge(job, 0)?;
-        if !sc_db::accounting::supported_layout()
-            || size_of::<RTreeNode<Leaf>>() != 96
-            || size_of::<InsertionActionLayout>() != 112
-        {
-            return Err(ViewError::new(
-                ErrorKind::Unavailable,
-                "unverified scene tree layout",
-            ));
-        }
+        validate_tree_layout()?;
         let mut count = 0usize;
         let availability = geometry::enumerate(&view.snapshot().design, job, |_| {
             count = count

@@ -157,6 +157,185 @@ fn assert_error(value: &Value, kind: &str, message: &str) {
     );
 }
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one bounded-work witness checks die projection parity and cache isolation"
+)]
+fn die_only_tiles_do_not_build_or_cache_unrelated_geometry() {
+    use sc_core::geom::{Point, Rect};
+    use sc_view::request::{LayerKind, TileBounds, TileQuery};
+    for present in [true, false] {
+        let mut f = fixture(Limits::default(), 0);
+        let mut tx = f.db.begin();
+        if present {
+            tx.set_die(Some(Rect::new(
+                Point { x: -10, y: -20 },
+                Point { x: 100, y: 200 },
+            )))
+            .unwrap();
+        }
+        for x in 0..128 {
+            tx.add_blockage(
+                sc_db::BlockageKind::Placement,
+                Rect::new(Point { x, y: 0 }, Point { x: x + 1, y: 1 }),
+                0.0,
+                None,
+            )
+            .unwrap();
+        }
+        let _ = tx.commit("die projection fixture");
+        assert_eq!(
+            f.publisher.try_publish(
+                &f.db,
+                f.s.session,
+                1,
+                super::super::PublicationKind::Accepted,
+            ),
+            super::super::PublishOutcome::Queued
+        );
+        f.s.catalog.synchronize();
+        (f.client, f.peer) = client(&f.s, 2);
+        let lease = lock(&f.client.state).leases[0];
+        let reference = super::super::SceneIndex::build(
+            &f.s.catalog,
+            lease.id,
+            lease.key,
+            &f.s.limits,
+            &Job::new(None),
+        )
+        .unwrap();
+        let mut id = 0;
+        for bounds in [TileBounds::Clipped, TileBounds::Source] {
+            for lod in 0..=3 {
+                id += 1;
+                let query = TileQuery {
+                    lease: lease.id,
+                    key: lease.key,
+                    rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 50, y: 60 }),
+                    lod,
+                    layers: vec![LayerKind::Die],
+                    max_records: 1,
+                    bounds,
+                };
+                let expected = reference
+                    .tile(&f.s.catalog, &query, &f.s.limits, &Job::new(None))
+                    .unwrap();
+                let mut queue = VecDeque::new();
+                dispatch_json(
+                    &f.s,
+                    &f.client,
+                    id,
+                    "tile_query",
+                    &serde_json::to_value(&query).unwrap(),
+                    &mut queue,
+                );
+                let job = Job::new(Some(256));
+                lock(&f.client.state)
+                    .active
+                    .iter_mut()
+                    .find(|active| active.id == id)
+                    .unwrap()
+                    .job = job.clone();
+                execute(&f.s, &queue.pop_front().unwrap());
+                let connection = lock(&f.client.state);
+                let bytes = &connection.output.back().unwrap().bytes;
+                let frames = sc_view::frame::FrameDecoder::new(&f.s.limits)
+                    .feed(bytes)
+                    .unwrap();
+                let metadata: Value = serde_json::from_slice(&frames[0].payload).unwrap();
+                assert!(
+                    metadata["error"].is_null(),
+                    "die query must fit 256 visits; actual response: {metadata}"
+                );
+                assert_eq!(frames.len(), 2, "die query must return paired tile frames");
+                assert_eq!(
+                    metadata["result"],
+                    serde_json::to_value(&expected.metadata).unwrap()
+                );
+                assert_eq!(
+                    frames[1].payload,
+                    sc_view::tile::encode_tile(&expected.tile, &f.s.limits).unwrap()
+                );
+                assert!(job.progress().done <= 256);
+            }
+        }
+        let error =
+            f.s.catalog
+            .scene(lease.id, lease.key, &f.s.limits, &Job::new(Some(256)))
+                .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "view query work exhausted");
+    }
+}
+#[test]
+fn die_only_tiles_preserve_indivisible_insertion_stride() {
+    use sc_core::geom::{Point, Rect};
+    for present in [true, false] {
+        let mut f = fixture(
+            Limits {
+                query_check_visits: 1,
+                ..Limits::default()
+            },
+            0,
+        );
+        if present {
+            let mut tx = f.db.begin();
+            tx.set_die(Some(Rect::new(
+                Point { x: 0, y: 0 },
+                Point { x: 100, y: 100 },
+            )))
+            .unwrap();
+            let _ = tx.commit("stored die");
+            assert_eq!(
+                f.publisher.try_publish(
+                    &f.db,
+                    f.s.session,
+                    1,
+                    super::super::PublicationKind::Accepted,
+                ),
+                super::super::PublishOutcome::Queued
+            );
+            f.s.catalog.synchronize();
+            (f.client, f.peer) = client(&f.s, 2);
+        }
+        let lease = lock(&f.client.state).leases[0];
+        let mut queue = VecDeque::new();
+        dispatch_json(
+            &f.s,
+            &f.client,
+            1,
+            "tile_query",
+            &json!({"lease":lease.id,"key":lease.key,"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},
+                "lod":2,"layers":["die"],"bounds":"clipped","max_records":1}),
+            &mut queue,
+        );
+        execute(&f.s, &queue.pop_front().unwrap());
+        let connection = lock(&f.client.state);
+        let frames = sc_view::frame::FrameDecoder::new(&f.s.limits)
+            .feed(&connection.output.back().unwrap().bytes)
+            .unwrap();
+        let response: Value = serde_json::from_slice(&frames[0].payload).unwrap();
+        if present {
+            assert!(
+                response["error"].is_object(),
+                "stride-one die insertion must fail; actual response: {response}"
+            );
+            assert_error(
+                &response,
+                "resource_exhausted",
+                "configured stride is below the indivisible scene insertion visit bound",
+            );
+            assert_eq!(response["error"]["code"], -32004);
+        } else {
+            assert_eq!(frames.len(), 2);
+            assert_eq!(
+                response["result"]["data"]["unavailable_layers"][0]["reason"],
+                "die is absent"
+            );
+        }
+    }
+}
+#[test]
 fn configured_index_is_prepaid_for_all_connections_before_startup() {
     let config = super::super::ViewConfig {
         handoff_slots: 2,

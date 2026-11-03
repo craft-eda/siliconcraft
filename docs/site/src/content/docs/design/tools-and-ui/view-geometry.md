@@ -6,6 +6,15 @@ title: View geometry
 
 The catalog retains at most one completed index for an exact view key while a matching lease remains live. Tile queries revalidate their own lease on a hit and again when querying. Concurrent misses build outside catalog locks; an eligible completed build installs one index, and a same-key winner is reused. A warm query skips construction work but still applies tile work, output and cancellation limits. The reclamation worker removes the cache on the last matching lease, reset, closure or publication byte pressure. In-flight handles keep their index and credit until dropped. A retained index can cause a transient publication refusal; the caller must explicitly retry publication after reclamation. No retry runs automatically.
 
+Die-only requests use the stored die bounds through a temporary empty or
+singleton index and the same tile projector and codec. They retain lease,
+layout, byte-admission, insertion-stride and deadline checks without building
+or populating the full-scene cache. A fixture with 128 unrelated blockages
+checks canonical output parity for every detail level, both bounds modes and
+present or absent die geometry. The Die-only path fits 256 structural visits;
+full-scene construction on that fixture exhausts the same work budget.
+Ordinary geometry queries still use the complete index described below.
+
 The single slot is stored in the existing catalog state. General cache crates were considered: `moka` 0.12.16 was released on 9 August 2026 and declares `(MIT OR Apache-2.0) AND Apache-2.0`; it uses best-effort bounds and deferred maintenance [@moka-cache-01216] [@moka-cache-01216-manifest]. `quick_cache` 0.7.0 was released on 27 June 2026 and declares MIT; it offers atomic insertion and lifecycle hooks but describes its table memory as an estimate and can grow that table [@quick-cache-070] [@quick-cache-070-release] [@quick-cache-070-manifest]. Both have recent releases and their direct licences fit the configured allow list; their transitive dependencies were not admitted. Neither removes the need for catalog-specific lease and pressure coordination or supplies this slot's exact fixed bookkeeping bound. A multi-entry workload with measured benefit and an auditable admission bound would change this choice.
 
 Each shared index handle reserves the full audited Arc allocation before cloning. Its Arc is destroyed before that reservation is returned, so the final allocation stays charged even after the index returns its own wrapper credit. This deliberately charges the wrapper twice. Each concurrent builder independently reserves its tree and scratch; the query admission limit bounds their count. This single-slot policy avoids a new dependency and bounds idle retention. Reconsider it if measured workloads show repeated key changes or memory pressure outweighing reuse.

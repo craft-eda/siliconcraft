@@ -1268,8 +1268,12 @@ fn run_query(s: &Shared, task: &Task, job: &Job) {
             encode_query(s, task, job, &*data)
         }
         Query::Tile(q) => {
-            let index = s.catalog.scene(q.lease, q.key, &s.limits, job)?;
-            let data = index.tile(&s.catalog, q, &s.limits, job)?;
+            let data = if q.layers == [request::LayerKind::Die] {
+                super::scene::SceneIndex::die_tile(&s.catalog, q, &s.limits, job)?
+            } else {
+                let index = s.catalog.scene(q.lease, q.key, &s.limits, job)?;
+                index.tile(&s.catalog, q, &s.limits, job)?
+            };
             complete(s, task, |c| wire::tile(s, c, task.id, &data, job))
         }
     })();
