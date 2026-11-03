@@ -23,7 +23,7 @@ use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
-use super::timing::{self, ModeTiming, TimingRow};
+use super::timing::{self, ModeTiming, TimingOutcome, TimingRow};
 use crate::ref_synth::{CONFIG, Config};
 use crate::synth_area::{Totals, design_totals, flow_text, liberty_areas};
 
@@ -317,9 +317,11 @@ pub(crate) struct Row {
     /// `pulp/<design.variant>`.
     pub design_id: String,
     pub cells_estimate: u64,
-    /// `ok`, or the status of the first step that did not end well.
+    /// `ok`, or the status of the first step of the flow (and of the netlist check) that did
+    /// not end well. The timing steps have their own outcome in `timing.steps`; files before
+    /// that may name a timing step as `failed_step`.
     pub status: Status,
-    /// The first step that did not end well.
+    /// The first step of the flow that did not end well.
     pub failed_step: Option<String>,
     /// Its first error: the diagnostic code and message.
     pub first_error: Option<String>,
@@ -345,9 +347,21 @@ pub(crate) struct Row {
     /// The verdict of the netlist check, when the sweep ran it and it wrote one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equiv: Option<EquivRow>,
-    /// The timing columns of the written netlist (`pulp/timing.rs`). Absent: not measured.
+    /// The timing columns and the outcome of the timing steps (`pulp/timing.rs`). Absent: not
+    /// measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<TimingRow>,
+}
+
+impl Row {
+    /// The failure class of the first timing step that did not end well,
+    /// `timing/<step>/<code or status>` with the step without its `timing_` prefix (`setup` for the copy of the constraint file).
+    pub(crate) fn timing_failure_class(&self) -> Option<String> {
+        let (step, out) = self.timing.as_ref()?.first_failure()?;
+        let step = step.strip_prefix("timing_").unwrap_or("setup");
+        let code = out.error_code.as_deref().unwrap_or(out.status.as_str());
+        Some(format!("timing/{step}/{code}"))
+    }
 }
 
 /// One sweep of the synthesis flow over the corpus.
@@ -451,6 +465,10 @@ impl Sweep {
                 *failed.entry(format!("{step}/{code}")).or_default() += 1;
             }
         }
+        let mut timing: BTreeMap<String, u64> = BTreeMap::new();
+        for class in self.rows.iter().filter_map(Row::timing_failure_class) {
+            *timing.entry(class).or_default() += 1;
+        }
         let list = |items: Vec<String>| {
             if items.is_empty() {
                 "-".to_owned()
@@ -467,6 +485,11 @@ impl Sweep {
             s,
             "failed step/code (variants): {}",
             list(failed.iter().map(|(k, v)| format!("{k} {v}")).collect())
+        );
+        let _ = writeln!(
+            s,
+            "timing failure class (variants): {}",
+            list(timing.iter().map(|(k, v)| format!("{k} {v}")).collect())
         );
         s
     }
@@ -856,7 +879,8 @@ fn opensta_binary() -> Result<Option<PathBuf>> {
 
 /// Runs the timing steps on the written netlist of `work`: our timer in both delay modes and,
 /// when `env.opensta` is set, `OpenSTA`. Each is a measured step; a failure is a failed step
-/// and the column stays absent.
+/// and the column stays absent. The outcome of each step (status, first error, code) is in
+/// `TimingRow::steps`; it is not a failure of the row.
 #[allow(
     clippy::too_many_lines,
     reason = "one measured step per timer, each with its own failure handling"
@@ -867,16 +891,16 @@ fn run_timing(
     work: &Path,
     sdc: &Path,
     spent: (f64, f64),
-) -> (Vec<StepRow>, Option<Failure>, Option<TimingRow>) {
+) -> (Vec<StepRow>, TimingRow) {
     let mut rows: Vec<StepRow> = Vec::new();
+    let mut codes: BTreeMap<String, String> = BTreeMap::new();
     let fail = |rows: &mut Vec<StepRow>, step: &str, status: Status, why: String| {
         rows.push(failed_step(step, status, why).0);
     };
-    // The first step that did not end well, in order.
-    let first_failure = |rows: &[StepRow]| -> Option<Failure> {
-        rows.iter()
-            .find(|r| r.status != Status::Ok)
-            .map(|r| (r.step.clone(), r.status, r.first_error.clone(), None))
+    let mut result = TimingRow {
+        clock_period_ns: timing::CLOCK_PERIOD,
+        constraints: timing::CONSTRAINTS.to_owned(),
+        ..TimingRow::default()
     };
     let timed = std::fs::read_to_string(sdc)
         .map_err(anyhow::Error::from)
@@ -890,19 +914,14 @@ fn run_timing(
         });
     if let Err(e) = timed {
         fail(&mut rows, "timing", Status::Error, format!("{e:#}"));
-        let first = first_failure(&rows);
-        return (rows, first, None);
+        result.steps = outcomes(&rows, &codes);
+        return (rows, result);
     }
     let netlist = work.join("out/netlist.v");
     let sdc = work.join("timing.sdc");
     let cap_kib = env.mem_cap_mib * 1024;
     let (mut cpu_spent, mut wall_spent) = spent;
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
-    let mut result = TimingRow {
-        clock_period_ns: timing::CLOCK_PERIOD,
-        constraints: timing::CONSTRAINTS.to_owned(),
-        ..TimingRow::default()
-    };
     let mut steps: Vec<(String, Vec<String>, &str)> = Vec::new();
     for mode in ["estimate", "correlate"] {
         let flow = timing::flow_text(env.sclib, &netlist, &sdc, &format!("timing-{mode}"))
@@ -980,11 +999,23 @@ fn run_timing(
         cpu_spent += got.cpu_s;
         wall_spent += got.wall_s;
         let mut status = step_status(&got, &log);
-        let mut why = if status == Status::Ok {
-            None
+        let (mut why, code) = if status == Status::Ok {
+            (None, None)
         } else {
-            first_error_of(&log).0
+            let (line, code) = first_error_of(&log);
+            let limit = match (status, got.killed) {
+                (Status::Timeout, Some(Killed::CpuLimit)) => {
+                    Some(format!("CPU limit of {} s", env.o.cpu_limit_s))
+                }
+                (Status::Timeout, _) => Some(format!("wall limit of {wall_limit} s")),
+                (Status::MemoryCap, _) => Some(format!("memory cap of {} MiB", env.mem_cap_mib)),
+                _ => None,
+            };
+            (limit.or(line), code)
         };
+        if let Some(c) = code {
+            codes.insert(name.clone(), c);
+        }
         if status == Status::Ok {
             let parsed = read_timing(work, kind, &log, &mut result);
             if let Err(e) = parsed {
@@ -1013,8 +1044,24 @@ fn run_timing(
             first_error: why.clone(),
         });
     }
-    let first = first_failure(&rows);
-    (rows, first, Some(result))
+    result.steps = outcomes(&rows, &codes);
+    (rows, result)
+}
+
+/// The outcome of each timing step row, with the code read from its log.
+fn outcomes(rows: &[StepRow], codes: &BTreeMap<String, String>) -> BTreeMap<String, TimingOutcome> {
+    rows.iter()
+        .map(|r| {
+            (
+                r.step.clone(),
+                TimingOutcome {
+                    status: r.status,
+                    first_error: r.first_error.clone(),
+                    error_code: codes.get(&r.step).cloned(),
+                },
+            )
+        })
+        .collect()
 }
 
 /// The folder of the variant with its flow file, and the `--set` arguments.
@@ -1074,7 +1121,8 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                     }
                 };
                 let mut timing = None;
-                // Timed only when the flow itself ended well.
+                // Timed only when the flow itself ended well. A timing failure is recorded in
+                // `timing.steps` and does not change the status of the row.
                 if totals.is_some() && failed.is_none() {
                     let (family, name) = v.id.split_once('.').unwrap_or((&v.id, ""));
                     let sdc = env
@@ -1087,10 +1135,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                         steps.iter().map(|s| s.cpu_s).sum(),
                         steps.iter().map(|s| s.wall_s).sum(),
                     );
-                    let (rows, fail, t) = run_timing(env, v, &work, &sdc, spent);
+                    let (rows, t) = run_timing(env, v, &work, &sdc, spent);
                     steps.extend(rows);
-                    failed = fail;
-                    timing = t;
+                    timing = Some(t);
                 }
                 (steps, failed, totals, timing)
             } else {
@@ -1532,13 +1579,23 @@ mod tests {
                     );
                     used.insert(class);
                     if step.starts_with("timing_") {
-                        // The timing steps all run after the flow, so a failed one need not
-                        // be the last step (#846 gives timing its own status).
+                        // A file from before the timing steps had their own outcome: the
+                        // timing steps run after the flow, so a failed one need not be the
+                        // last step.
                         assert!(r.steps.iter().any(|x| x.step == *step), "{}", r.design_id);
                     } else {
                         assert_eq!(r.steps.last().map(|x| x.step.as_str()), Some(step.as_str()));
                     }
                 } else {
+                    // A timing failure has its class too.
+                    if let Some(class) = r.timing_failure_class() {
+                        assert!(
+                            s.issues.contains_key(&class),
+                            "{} has no issue for {class}",
+                            r.design_id
+                        );
+                        used.insert(class);
+                    }
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
                     let mut expected = STEPS.to_vec();
                     if s.target_id == EQUIV_TARGET_ID {
@@ -1546,11 +1603,22 @@ mod tests {
                     }
                     // Sweeps since the timing columns time the netlist after the flow:
                     // both delay modes, and OpenSTA when it was available.
-                    if r.timing.is_some() {
+                    // The steps after the flow are exactly those with an outcome.
+                    let flow = expected.len();
+                    if r.timing.as_ref().is_some_and(|t| t.steps.is_empty()) {
+                        // A file from before the outcomes: both delay modes, OpenSTA when
+                        // it was available.
                         expected.extend(["timing_estimate", "timing_correlate"]);
                         if steps.last() == Some(&"timing_opensta") {
                             expected.push("timing_opensta");
                         }
+                    } else if let Some(t) = &r.timing {
+                        assert!(steps.len() >= flow, "{}", r.design_id);
+                        let mut after: Vec<&str> = steps[flow..].to_vec();
+                        after.sort_unstable();
+                        let keys: Vec<&str> = t.steps.keys().map(String::as_str).collect();
+                        assert_eq!(after, keys, "{}", r.design_id);
+                        expected.extend(&steps[flow..]);
                     }
                     assert_eq!(steps, expected, "{}", r.design_id);
                     assert!(r.cells.is_some() && r.area_um2.is_some(), "{}", r.design_id);
@@ -1688,6 +1756,92 @@ mod tests {
             rows[2].first_error
         );
         assert_eq!(rows[2].steps.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_timing_step_does_not_fail_the_row() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("pkg");
+        let dir = pkg.join("c/variants/ok");
+        std::fs::create_dir_all(dir.join("asap7")).unwrap();
+        std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
+        std::fs::write(dir.join("a.sv"), "module t; endmodule\n").unwrap();
+        std::fs::write(
+            dir.join("asap7/default.sdc"),
+            "set clk_period 5\ncreate_clock -name c -period $clk_period p\n",
+        )
+        .unwrap();
+        // A stand-in for `bench corpus measure`: every step ends well and the flow writes a
+        // netlist, but the first timing step is killed at the memory cap after an error.
+        let exe = tmp.path().join("measure.sh");
+        let script = r#"#!/bin/sh
+while [ "$1" != "--log" ]; do shift; done
+log="$2"; out="$4"
+killed=null; code=0
+: > "$log"
+case "$log" in
+*timing_estimate.log) echo 'error: SYN0042 stub failure' > "$log"; killed='"memory_cap"'; code=null;;
+*verilog.log) mkdir -p out; printf 'module t (a);\nendmodule\n' > out/netlist.v;;
+esac
+echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"cpu_s\":1.0,\"max_rss_kib\":2048,\"sampled_peak_kib\":2048,\"leftover\":0}" > "$out"
+"#;
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let logs = tmp.path().join("logs");
+        let o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 1000,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            to: None,
+            profile: None,
+            equiv: None,
+        };
+        let areas = BTreeMap::new();
+        let env = Env {
+            root: tmp.path(),
+            exe: &exe,
+            sc: Path::new("/nonexistent/sc"),
+            sclib: Path::new("/nonexistent/lib.sclib"),
+            liberty: Path::new("/nonexistent/lib.lib"),
+            pkg: &pkg,
+            logs: &logs,
+            dont_use: &[],
+            areas: &areas,
+            o: &o,
+            mem_cap_mib: 1024,
+            opensta: None,
+        };
+        let r = run_variant(&env, &broken_variant("c.ok"));
+        assert_eq!(
+            (r.status, r.failed_step.as_deref()),
+            (Status::Ok, None),
+            "{r:?}"
+        );
+        assert!(r.first_error.is_none() && r.error_code.is_none());
+        assert!(r.cells.is_some());
+        let t = r.timing.as_ref().unwrap();
+        let (step, out) = t.first_failure().unwrap();
+        assert_eq!(step, "timing_estimate");
+        assert_eq!(out.status, Status::MemoryCap);
+        assert_eq!(out.error_code.as_deref(), Some("SYN0042"));
+        assert!(out.first_error.as_deref().unwrap().contains("memory cap"));
+        // The columns of the failed step are absent; the steps still ran in order.
+        assert!(t.estimate.is_none());
+        let names: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
+        assert_eq!(
+            &names[names.len() - 2..],
+            ["timing_estimate", "timing_correlate"]
+        );
+        // The outcome round trips.
+        let text = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<Row>(&text).unwrap(), r);
+        assert!(text.contains("\"error_code\":\"SYN0042\""), "{text}");
     }
 
     #[test]
@@ -1949,12 +2103,12 @@ mod tests {
             mem_cap_mib: 1024,
             opensta: None,
         };
-        let (rows, failed, t) = run_timing(&env, &broken_variant("a.x"), &work, &sdc, (0.0, 0.0));
+        let (rows, t) = run_timing(&env, &broken_variant("a.x"), &work, &sdc, (0.0, 0.0));
         let steps: Vec<&str> = rows.iter().map(|r| r.step.as_str()).collect();
         assert_eq!(steps, ["timing_estimate", "timing_correlate"]);
         assert!(rows.iter().all(|r| r.status == Status::Error));
-        assert_eq!(failed.unwrap().0, "timing_estimate");
-        let t = t.unwrap();
+        assert_eq!(t.first_failure().unwrap().0, "timing_estimate");
+        assert_eq!(t.steps.len(), 2);
         assert!(t.estimate.is_none() && t.correlate.is_none() && t.opensta.is_none());
         let written = std::fs::read_to_string(work.join("timing.sdc")).unwrap();
         assert!(written.contains("set clk_period 10000\n"), "{written}");

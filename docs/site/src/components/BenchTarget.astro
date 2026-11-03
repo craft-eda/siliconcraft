@@ -97,7 +97,10 @@ const data = trendData(t);
         {rows.map((r) => (
           <tr class={r.status === "ok" ? undefined : "bench-fail"}>
             <th scope="row"><code>{r.design_id}</code></th>
-            <td>{r.status}</td>
+            <td>
+              {r.status}
+              {r.marks.includes("timing_failed") ? <span class="bench-bad"> &#9670; timing failed</span> : null}
+            </td>
             {synth ? <td>{r.failed_step ?? ""}</td> : null}
             <td>{r.error_code ? <code>{r.error_code}</code> : ""}</td>
             {synth ? (

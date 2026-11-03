@@ -13,10 +13,13 @@
 //! instance or port names of `OpenSTA`) and the number of endpoints with a setup slack. WNS, TNS
 //! and violators belong to the flows that set a period.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+
+use super::results::Status;
 
 /// The period of every clock of the timed constraint file, in the time unit of the library (ns).
 /// Half of it is above the longest critical path of the corpus (3.3 us), and `OpenSTA`, which
@@ -60,10 +63,85 @@ pub(crate) struct TimingRow {
     /// The warning lines of `OpenSTA`, recorded and not fatal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opensta_warnings: Vec<String>,
+    /// The outcome of each timing step that ran, by step name (`timing_estimate`, ...). Absent:
+    /// not measured (files before the field have none). The status of the row is that of the
+    /// synthesis flow, never of these.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub steps: BTreeMap<String, TimingOutcome>,
+}
+
+/// How one timing step ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TimingOutcome {
+    pub status: Status,
+    /// The first error of a step that did not end well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_error: Option<String>,
+    /// The diagnostic code of that error, read from the step log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+impl TimingRow {
+    /// The first timing step that did not end well, in step order, with its outcome.
+    pub(crate) fn first_failure(&self) -> Option<(&str, &TimingOutcome)> {
+        let order = [
+            "timing",
+            "timing_estimate",
+            "timing_correlate",
+            "timing_opensta",
+        ];
+        order
+            .iter()
+            .filter_map(|n| self.steps.get_key_value(*n))
+            .map(|(k, v)| (k.as_str(), v))
+            .find(|(_, o)| o.status != Status::Ok)
+    }
 }
 
 fn number(token: &str) -> Option<f64> {
     token.parse::<f64>().ok().filter(|x| x.is_finite())
+}
+
+/// The commands of a constraint file, the way Tcl splits them: a newline inside braces or
+/// brackets does not end a command, and a backslash before a newline continues it. A comment
+/// or a blank line is a command of its own. The texts keep their inner newlines and lose the
+/// last one.
+fn commands(sdc: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth: i64 = 0;
+    for line in sdc.lines() {
+        if !cur.is_empty() {
+            cur.push('\n');
+        }
+        cur.push_str(line);
+        let comment = depth == 0 && cur == line && line.trim_start().starts_with('#');
+        let mut continued = false;
+        if !comment {
+            let mut chars = line.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => continued = chars.next().is_none(),
+                    '{' | '[' => depth += 1,
+                    '}' | ']' => depth -= 1,
+                    _ => {}
+                }
+                if c != '\\' {
+                    continued = false;
+                }
+            }
+        }
+        if depth <= 0 && !continued {
+            depth = 0;
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 /// The constraint text with every clock period set to `period`: a number after `-period`, or
@@ -76,8 +154,9 @@ pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
     if sdc.contains("-waveform") {
         bail!("the constraint file has a -waveform; the period cannot be replaced");
     }
+    let cmds = commands(sdc);
     let mut vars: Vec<&str> = Vec::new();
-    for l in sdc.lines() {
+    for l in &cmds {
         let t: Vec<&str> = l.split_whitespace().collect();
         if let Some(i) = t.iter().position(|x| *x == "-period")
             && let Some(v) = t.get(i + 1)
@@ -88,9 +167,9 @@ pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
     }
     let mut out = String::new();
     let mut set = Vec::new();
-    for l in sdc.lines() {
+    for l in &cmds {
         let t: Vec<&str> = l.split_whitespace().collect();
-        let mut line = l.to_owned();
+        let mut line = l.clone();
         if t.len() == 3 && t[0] == "set" && vars.contains(&t[1]) && number(t[2]).is_some() {
             set.push(t[1]);
             line = format!("set {} {period}", t[1]);
@@ -128,7 +207,7 @@ pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
 /// would dominate every path from or to a port.
 pub(crate) fn with_zero_io_delays(sdc: &str) -> String {
     let mut out = String::new();
-    for l in sdc.lines() {
+    for l in &commands(sdc) {
         let t = l.trim_start();
         if t.starts_with("set_input_delay") || t.starts_with("set_output_delay") {
             let mut done = false;
@@ -157,10 +236,8 @@ pub(crate) fn with_zero_io_delays(sdc: &str) -> String {
 /// `TIM0205` for ours), so neither times a driving cell.
 pub(crate) fn without_driving_cells(sdc: &str) -> String {
     let mut out = String::new();
-    let mut skipping = false;
-    for l in sdc.lines() {
-        if skipping || l.trim_start().starts_with("set_driving_cell") {
-            skipping = l.trim_end().ends_with('\\');
+    for l in &commands(sdc) {
+        if l.trim_start().starts_with("set_driving_cell") {
             continue;
         }
         out += l;
@@ -334,6 +411,39 @@ mod tests {
         let s = (CLOCK_PERIOD * 1e-9) as f32;
         let step_ns = (f64::from(f32::from_bits(s.to_bits() + 1)) - f64::from(s)) * 1e9;
         assert!(step_ns < 1e-3, "{step_ns} ns");
+    }
+
+    #[test]
+    fn multi_line_commands_are_rewritten_whole() {
+        let sdc = "set clk_period 1500\ncreate_clock -name c -period $clk_period [get_ports clk]\n\
+                   set_input_delay 100 -clock c [get_ports {\n  a\n  b\n}]\n\
+                   # a comment with { brace\n\
+                   set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [get_ports {\n  a\n  b\n}]\n\
+                   set_case_analysis 0 [get_ports {\n  a\n  b\n}]\n\
+                   set_output_delay 100 -clock c \\\n  [get_ports z]\n";
+        assert_eq!(commands(sdc).len(), 7);
+        let t = without_driving_cells(&with_zero_io_delays(&with_period(sdc, 1000.0).unwrap()));
+        assert!(!t.contains("set_driving_cell"), "{t}");
+        assert!(
+            t.contains("set_input_delay 0 -clock c [get_ports {\n  a\n  b\n}]"),
+            "{t}"
+        );
+        assert!(
+            t.contains("set_output_delay 0 -clock c \\\n  [get_ports z]"),
+            "{t}"
+        );
+        assert!(
+            t.contains("set_case_analysis 0 [get_ports {\n  a\n  b\n}]"),
+            "{t}"
+        );
+        // No port name is left on a line of its own, and the copy reads without a diagnostic.
+        let (cs, diags) = sc_io::sdc::read(t.as_bytes(), "t.sdc").unwrap();
+        assert!(
+            diags.iter().all(|d| d.code().as_str() != "SDC0004"),
+            "{diags:?}"
+        );
+        let (all, _) = sc_io::sdc::read(sdc.as_bytes(), "o.sdc").unwrap();
+        assert_eq!(cs.len() + 1, all.len(), "{cs:?}");
     }
 
     #[test]

@@ -42,6 +42,9 @@ const EQUIV_OK: &str = "equivalent";
 const MARK_DIRTY: &str = "dirty";
 const MARK_OFF_MAIN: &str = "off_main";
 const MARK_NOT_PROVED: &str = "not_proved_equivalent";
+/// A timing step of a variant that finished synthesis did not end well. It is not a status of
+/// the row and not a change of the changed list.
+const MARK_TIMING_FAILED: &str = "timing_failed";
 
 // ---------------------------------------------------------------------------------------
 // The output
@@ -236,15 +239,29 @@ fn elaborate_row(r: &results::Row) -> Row {
 
 fn synth_row(r: &synth::Row) -> Row {
     let mut marks = Vec::new();
+    // A file from before the timing steps had their own outcome names a timing step as the
+    // failed step of a row whose flow finished: read it as the flow status and the mark.
+    let old_timing = r
+        .failed_step
+        .as_deref()
+        .is_some_and(|s| s.starts_with("timing"));
+    let (status, failed_step, error_code) = if old_timing {
+        (results::Status::Ok, None, None)
+    } else {
+        (r.status, r.failed_step.clone(), r.error_code.clone())
+    };
     // Only a row with a netlist can be checked.
-    if r.status == results::Status::Ok && r.equiv.as_ref().is_none_or(|e| e.status != EQUIV_OK) {
+    if status == results::Status::Ok && r.equiv.as_ref().is_none_or(|e| e.status != EQUIV_OK) {
         marks.push(MARK_NOT_PROVED);
+    }
+    if old_timing || r.timing_failure_class().is_some() {
+        marks.push(MARK_TIMING_FAILED);
     }
     Row {
         design_id: r.design_id.clone(),
-        status: r.status.as_str().to_owned(),
-        failed_step: r.failed_step.clone(),
-        error_code: r.error_code.clone(),
+        status: status.as_str().to_owned(),
+        failed_step,
+        error_code,
         cells: r.cells,
         flops: r.flops,
         area_um2: r.area_um2.map(norm),
@@ -871,6 +888,55 @@ mod tests {
         assert_eq!(
             t["sc-synth-sky130"]["changed"]["to"],
             "20261102T000000Z-sc-synth-sky130"
+        );
+    }
+
+    #[test]
+    fn a_timing_failure_is_a_mark_and_not_a_failing_row() {
+        let mut bad = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
+        bad["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c", "steps": {
+            "timing_estimate": {"status": "memory_cap", "first_error": "memory cap",
+                                "error_code": "TIM0001"}}});
+        // A file from before the field: the timing step is the failed step.
+        let mut old = synth_row_json("pulp/b", "memory_cap", Some(1.0), 1.0, "0.5 0 0");
+        old["failed_step"] = json!("timing_estimate");
+        let before = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
+        let before_b = synth_row_json("pulp/b", "ok", Some(1.0), 1.0, "0.5 0 0");
+        let files = vec![
+            (
+                path("sc-synth-sky130", "20261101T000000Z"),
+                synth_file(
+                    "20261101T000000Z",
+                    "main1",
+                    false,
+                    "hostA",
+                    &[before, before_b],
+                ),
+            ),
+            (
+                path("sc-synth-sky130", "20261102T000000Z"),
+                synth_file("20261102T000000Z", "main2", false, "hostA", &[bad, old]),
+            ),
+        ];
+        let v = render(&files);
+        let t = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"];
+        let rows = &t["runs"][1]["rows"];
+        for i in 0..2 {
+            assert_eq!(rows[i]["status"], "ok", "{i}");
+            assert!(rows[i].get("failed_step").is_none(), "{i}");
+            assert!(
+                rows[i]["marks"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(MARK_TIMING_FAILED)),
+                "{i}"
+            );
+        }
+        // Not newly failing: the changed list has no status change.
+        let changed = t["changed"]["items"].as_array().unwrap();
+        assert!(
+            changed.iter().all(|c| c["kind"] != "newly_failing"),
+            "{changed:?}"
         );
     }
 
