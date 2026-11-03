@@ -3754,5 +3754,8 @@
       "reason": "100M cells is above --max-size 5M"
     }
   ],
-  "issues": {}
+  "issues": {
+    "timing_estimate/error": 845,
+    "timing_estimate/memory_cap": 844
+  }
 }
