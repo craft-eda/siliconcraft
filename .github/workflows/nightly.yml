@@ -26,7 +26,7 @@ jobs:
           fetch-depth: 0
       # CARGO_HOME, CARGO_TARGET_DIR, SCCACHE_DIR and SCCACHE_CACHE_SIZE come from the runner
       # unit and persist between runs.
-      - run: nix develop -c cargo xtask cache --gcroots
+      - run: nix develop -c cargo xtask cache --gcroots --synth
       # rustdoc reuses its output folder; start from an empty one (see ci.yml).
       - run: rm -rf "$CARGO_TARGET_DIR/doc"
       - run: nix develop -c cargo xtask ci --full --no-test-cache

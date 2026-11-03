@@ -34,9 +34,10 @@ jobs:
           fetch-depth: 0
       # CARGO_HOME, CARGO_TARGET_DIR, SCCACHE_DIR and SCCACHE_CACHE_SIZE come
       # from the runner unit and persist between runs.
-      # Keep the sky130 files between runs: the out-link is a GC root. CI does not fetch
-      # the ISPD 2005 benchmarks; `cache --gcroots --bench` roots them for benchmark runs.
-      - run: nix develop -c cargo xtask cache --gcroots
+      # Keep the sky130 files and the `synth` shell closure (the workers of the help examples)
+      # between runs: the out-links are GC roots. CI does not fetch the ISPD 2005 benchmarks;
+      # `cache --gcroots --bench` roots them for benchmark runs.
+      - run: nix develop -c cargo xtask cache --gcroots --synth
       # rustdoc reuses its output folder, and a run that filled the disk can
       # leave truncated files there that fail every later doc build. The doc
       # build is cheap, so it starts from an empty folder.
