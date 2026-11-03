@@ -8,7 +8,7 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of
 
 - The own checker decides by default. certifaiger is the independent oracle: the own checker must agree with it (verdict and failed checks) on every small model; `tests/it/agree.rs` runs both.
 - The reader never panics on file content and never allocates by a count read from the file.
-- Extensions beyond the reference checks (hypothesis cut, chunking, structural shortcut) are trusted logic: each needs a test that it cannot turn a rejection into an accept.
+- Extensions beyond the reference checks (hypothesis cut, chunking, structural shortcut, sweep merge) are trusted logic: each needs a test that it cannot turn a rejection into an accept.
 
 ## Dependency rule
 

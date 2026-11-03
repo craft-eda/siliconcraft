@@ -93,6 +93,50 @@ pub trait Solver: Sync {
     ///
     /// [`SolveError`] when there is no checked answer.
     fn solve(&self, cnf: &Cnf, slot: usize) -> Result<Answer, SolveError>;
+
+    /// Solves one CNF and, when it is satisfiable, may give the values of the literals
+    /// `wanted` in the solver's assignment, one per literal (any other count is not used).
+    /// The values are not checked: they only choose the next call. By default there are
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// [`SolveError`] when there is no checked answer.
+    fn solve_values(
+        &self,
+        cnf: &Cnf,
+        slot: usize,
+        wanted: &[i32],
+    ) -> Result<(Answer, Option<Vec<bool>>), SolveError> {
+        let _ = wanted;
+        self.solve(cnf, slot).map(|a| (a, None))
+    }
+}
+
+/// The values of `wanted` in the `v` lines of a solver's output, or `None` when the output
+/// does not give a value to each of them. Sized by the CNF; the output is held whole by the
+/// caller.
+fn values(out: &str, vars: u32, wanted: &[i32]) -> Option<Vec<bool>> {
+    let mut val = vec![0i8; vars as usize + 1];
+    for line in out.lines() {
+        let Some(rest) = line.strip_prefix("v ") else {
+            continue;
+        };
+        for t in rest.split_ascii_whitespace() {
+            let l: i64 = t.parse().ok()?;
+            let v = usize::try_from(l.unsigned_abs()).ok()?;
+            if let Some(x) = val.get_mut(v) {
+                *x = if l > 0 { 1 } else { -1 };
+            }
+        }
+    }
+    wanted
+        .iter()
+        .map(|&l| {
+            let x = *val.get(l.unsigned_abs() as usize)?;
+            (x != 0).then_some((x > 0) == (l > 0))
+        })
+        .collect()
 }
 
 /// `CaDiCaL` and lrat-trim as processes.
@@ -163,6 +207,28 @@ fn make_proof_pipe(proof: &Path) -> Result<(), SolveError> {
 
 impl Solver for ProcessSolver {
     fn solve(&self, cnf: &Cnf, slot: usize) -> Result<Answer, SolveError> {
+        self.call(cnf, slot, None).map(|(a, _)| a)
+    }
+
+    fn solve_values(
+        &self,
+        cnf: &Cnf,
+        slot: usize,
+        wanted: &[i32],
+    ) -> Result<(Answer, Option<Vec<bool>>), SolveError> {
+        self.call(cnf, slot, Some(wanted))
+    }
+}
+
+impl ProcessSolver {
+    /// One call; with `wanted`, the solver prints its assignment and the values of `wanted`
+    /// are read from it.
+    fn call(
+        &self,
+        cnf: &Cnf,
+        slot: usize,
+        wanted: Option<&[i32]>,
+    ) -> Result<(Answer, Option<Vec<bool>>), SolveError> {
         let mut seconds = None;
         if let Some(d) = self.deadline {
             #[allow(
@@ -189,13 +255,20 @@ impl Solver for ProcessSolver {
 
         let mut sat = Command::new(&self.cadical);
         sat.env_clear().env("LC_ALL", "C");
-        sat.args(["--quiet", "--unsat", "--lrat", "-n"]);
+        sat.args(["--quiet", "--unsat", "--lrat"]);
+        if wanted.is_none() {
+            sat.arg("-n");
+        }
         if let Some(s) = seconds {
             sat.arg("-t").arg(s.to_string());
         }
         sat.arg(&cnf_path).arg(&proof);
         sat.stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(if wanted.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::null());
         let mut solver = sat
             .spawn()
@@ -218,10 +291,19 @@ impl Solver for ProcessSolver {
                 return Err(tool_err("cannot start lrat-trim", &e));
             }
         };
+        // The assignment comes at the end; read it to the end before waiting.
+        let mut out = String::new();
+        if let Some(mut o) = solver.stdout.take() {
+            use std::io::Read as _;
+            let _ = o.read_to_string(&mut out);
+        }
         let s = solver.wait().map_err(|e| tool_err("cadical", &e))?;
         let answer = match s.code() {
             Some(20) => None,
-            Some(10) => Some(Ok(Answer::Sat)),
+            Some(10) => Some(Ok((
+                Answer::Sat,
+                wanted.and_then(|w| values(&out, cnf.vars, w)),
+            ))),
             Some(0) if seconds.is_some() => Some(Err(SolveError::Stopped)),
             other => Some(Err(SolveError::Tool(format!(
                 "cadical exited with {other:?}"
@@ -237,7 +319,7 @@ impl Solver for ProcessSolver {
         let c = checker.wait().map_err(|e| tool_err("lrat-trim", &e))?;
         let _ = std::fs::remove_file(&proof);
         match c.code() {
-            Some(20) => Ok(Answer::Unsat),
+            Some(20) => Ok((Answer::Unsat, None)),
             other => Err(SolveError::Tool(format!(
                 "lrat-trim did not verify the proof (exit {other:?})"
             ))),

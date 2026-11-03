@@ -16,3 +16,12 @@ Captures
 - reject-safety: model.aag forged.aag. reject-transition: model.aag transition.aag. reject-base: model.aag base.aag. reject-several: model.aag several.aag. reject-inductive: ind-model.aag ind-witness.aag.
 - refuse-cyclic: model.aag cyclic.aag. refuse-unreadable: model.aag unreadable.aag.
 - missing-witness: model.aag no-such-witness.aag. missing-model: no-such-model.aag witness.aag.
+
+Sweep inputs (written for the tests of the sweep merge; `agree` checks their verdicts against certifaiger)
+- sweep-model.aag: input i, latches a (next d), b (next c), c (next i), d (next i), all reset 0; bad a xor b. As its own witness the invariant "a = b" is not inductive (it needs c = d), so only Inductive fails. c and d agree in every simulation from reset, so the sweep proposes the point d = c; its claim fails.
+- sweep-witness.aag: sweep-model.aag with the lemma "c = d" as a second bad. Accepted; the point d = c is proved and merged.
+- hint-model.aag: input i, latches a (next i), b (next c), c (next i), reset 0; bad a xor b. As its own witness only Inductive fails. The wrong hint c = i would close it if it were merged without its claim.
+- merge-model.aag: latches a (reset 0, next a) and b (reset 1, next b); bad a xor b. As its own witness only Base fails. The point b = a holds in every state of the invariant; a merge in Base would close it.
+- pair-model.aag, pair-transition.aag: latches a and b, reset 0, next a and b; bad a xor b. The witness has next a for b, so only Transition fails. The point b = a holds in every state of the invariant; a merge in Transition would close it.
+- cut-model.aag: no inputs; latches c (next 0), r, s, v, t, u (reset 1), p, z (each next itself), f (next h & r with h = !c & r), k (next !w & r with w = u & r), m (next y = z & !r), reset 0 unless noted; bads c, f, k, m, r xor s, s xor v, v xor t, u xnor t, z xor p. As its own witness only Inductive of f, k and m fails. With the hints of `sweep.rs` the true points c = 0, v = r, u = !v, z = p (waves 1 and 2) and w = 0 (wave 3) are merged; the false points w = r, h = 0 and y = 0 would be proved by a cut with a wrong polarity, swapped constants or one variable for both classes, and each would close one failing property.
+- closure-model.aag: latches a, c (next themselves), d (next 0), e (next g xor a with g = a & a), reset 0; bads a xor c, d, e. Accepted. The hint g = r (r = c & !d) is proved and merged; the closure of the claim of e does not reach d, so with the merge the closure retry would fail it.

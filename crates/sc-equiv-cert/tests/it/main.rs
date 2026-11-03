@@ -13,6 +13,7 @@ mod own;
 #[cfg(target_os = "macos")]
 mod proof_pipe;
 mod reader;
+mod sweep;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -102,8 +103,9 @@ fn dpll(clauses: &[Vec<i32>], assign: &mut Vec<i8>) -> bool {
     false
 }
 
-impl Solver for Dpll {
-    fn solve(&self, cnf: &Cnf, _slot: usize) -> Result<Answer, SolveError> {
+impl Dpll {
+    /// The assignment of a satisfiable CNF.
+    fn run(&self, cnf: &Cnf) -> Option<Vec<i8>> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let clauses: Vec<Vec<i32>> = cnf
             .lits
@@ -112,10 +114,72 @@ impl Solver for Dpll {
             .map(<[i32]>::to_vec)
             .collect();
         let mut assign = vec![0i8; cnf.vars as usize + 1];
-        Ok(if dpll(&clauses, &mut assign) {
+        dpll(&clauses, &mut assign).then_some(assign)
+    }
+}
+
+impl Solver for Dpll {
+    fn solve(&self, cnf: &Cnf, _slot: usize) -> Result<Answer, SolveError> {
+        Ok(if self.run(cnf).is_some() {
             Answer::Sat
         } else {
             Answer::Unsat
         })
+    }
+
+    fn solve_values(
+        &self,
+        cnf: &Cnf,
+        _slot: usize,
+        wanted: &[i32],
+    ) -> Result<(Answer, Option<Vec<bool>>), SolveError> {
+        Ok(match self.run(cnf) {
+            Some(a) => (
+                Answer::Sat,
+                Some(
+                    wanted
+                        .iter()
+                        .map(|&l| (a[l.unsigned_abs() as usize] > 0) == (l > 0))
+                        .collect(),
+                ),
+            ),
+            None => (Answer::Unsat, None),
+        })
+    }
+}
+
+/// The in-process solver without values: the sweep splits its points in halves.
+#[derive(Default)]
+pub struct NoValues(pub Dpll);
+
+/// The in-process solver that gives the value of the first wanted literal only.
+#[derive(Default)]
+pub struct ShortValues(pub Dpll);
+
+impl Solver for ShortValues {
+    fn solve(&self, cnf: &Cnf, slot: usize) -> Result<Answer, SolveError> {
+        self.0.solve(cnf, slot)
+    }
+
+    fn solve_values(
+        &self,
+        cnf: &Cnf,
+        slot: usize,
+        wanted: &[i32],
+    ) -> Result<(Answer, Option<Vec<bool>>), SolveError> {
+        let (a, v) = self.0.solve_values(cnf, slot, wanted)?;
+        Ok((
+            a,
+            v.map(|mut v| {
+                v.truncate(1);
+                v
+            }),
+        ))
+    }
+}
+
+impl Solver for NoValues {
+    fn solve(&self, cnf: &Cnf, slot: usize) -> Result<Answer, SolveError> {
+        self.0.solve(cnf, slot)
     }
 }

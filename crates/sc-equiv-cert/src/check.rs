@@ -31,6 +31,17 @@
 //!   violations. A satisfiable chunk is checked again claim by claim.
 //! - Structural shortcut: a `Transition` claim whose two next-state cones are the same gates
 //!   over the same shared variables holds without SAT.
+//! - Sweep merge: candidate points (a witness variable equal to the literal of a smaller one
+//!   in every state of the invariant; from hints and, with `simulate`, a latch simulation
+//!   from reset) are each proved by a claim of their own before any other claim, in waves:
+//!   a wave sees only the merges of the waves before it, each merged class cut to one free
+//!   variable.
+//!   A proved point is merged at the first step into the `Safety` and `Inductive` claims
+//!   (the variable takes the value of its literal): these assume the whole invariant at the
+//!   first step, which implies the point. `Reset`, `Transition` and `Base` never see a
+//!   merge. A point whose claim fails is not merged, so a wrong candidate only costs time.
+//! - Gates over the same two CNF literals are one variable (structural hashing), and
+//!   constants are folded.
 //!
 //! New obligation kinds (the block obligations of the datapath hints, #828) are a new
 //! [`Kind`] with a planner in [`check`] that yields claims and an encoder arm in
@@ -106,6 +117,16 @@ pub struct Options<'a> {
     pub structural: bool,
     /// Set by the caller to stop the check.
     pub cancel: Option<&'a AtomicBool>,
+    /// Merge equal points of the witness (`points`, and with `simulate` those of a latch
+    /// simulation), each proved by its own claim first, into the `Safety` and `Inductive`
+    /// claims.
+    pub sweep: bool,
+    /// Add the latch candidates of a simulation from reset to the points (off by default:
+    /// latch merges alone made the measured certificates slower).
+    pub simulate: bool,
+    /// Candidate points: pairs of witness literals claimed equal in every state of the
+    /// invariant (a hint; a wrong pair only costs its claim).
+    pub points: &'a [(Lit, Lit)],
 }
 
 impl Default for Options<'_> {
@@ -115,6 +136,9 @@ impl Default for Options<'_> {
             chunk: 64,
             structural: true,
             cancel: None,
+            sweep: true,
+            simulate: false,
+            points: &[],
         }
     }
 }
@@ -130,6 +154,10 @@ pub struct Stats {
     pub sat_calls: u64,
     /// Claims checked again with the closure hypothesis.
     pub closure_calls: u64,
+    /// Candidate points of the sweep (simulation and hints), each a claim of its own.
+    pub points: u64,
+    /// Points proved and merged.
+    pub merged: u64,
     /// Bytes held by the two circuits and the support index.
     pub model_bytes: u64,
 }
@@ -396,6 +424,17 @@ impl Supports {
         h
     }
 
+    /// The properties whose support meets `t`.
+    fn touch(&self, t: &FxSet<u32>) -> Vec<u32> {
+        let mut h: Vec<u32> = self.empty.clone();
+        for &v in t {
+            h.extend(self.holding(v));
+        }
+        h.sort_unstable();
+        h.dedup();
+        h
+    }
+
     /// The closure: properties connected to `t` through shared support.
     fn closure(&self, t: &FxSet<u32>) -> Vec<u32> {
         let mut seen_v: FxSet<u32> = t.clone();
@@ -422,6 +461,8 @@ impl Supports {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hyp {
     Cut,
+    /// The properties that read a leaf of the claim: one step of the closure.
+    Touch,
     Closure,
 }
 
@@ -430,9 +471,21 @@ struct Enc<'a> {
     p: &'a Pair<'a>,
     /// Witness latches at the first step take their reset values (`Base`).
     reset: bool,
+    /// Proved points: a witness variable at the first step takes the value of its literal.
+    /// Only claims that assume the invariant at the first step get them.
+    merge: Option<&'a Merges>,
+    /// Point claims only: the targets of the merges. A merged variable and a target are cut
+    /// (a free variable per class), which only adds behaviours.
+    cut: Option<&'a FxSet<u32>>,
     map: FxMap<u64, i32>,
+    /// Gates already encoded, by their two operands: a gate over the same operands is the
+    /// same variable.
+    gates: FxMap<(i32, i32), i32>,
     cnf: Cnf,
 }
+
+/// Proved points of the sweep: witness variable to the literal of a smaller variable.
+type Merges = FxMap<u32, Lit>;
 
 const TRUE: i32 = 1;
 
@@ -441,7 +494,16 @@ fn key(c: u8, frame: u8, v: u32) -> u64 {
 }
 
 impl<'a> Enc<'a> {
-    fn new(p: &'a Pair<'a>, reset: bool) -> Self {
+    fn new(p: &'a Pair<'a>, reset: bool, merge: Option<&'a Merges>) -> Self {
+        Self::with_cut(p, reset, merge, None)
+    }
+
+    fn with_cut(
+        p: &'a Pair<'a>,
+        reset: bool,
+        merge: Option<&'a Merges>,
+        cut: Option<&'a FxSet<u32>>,
+    ) -> Self {
         let mut cnf = Cnf {
             vars: 1,
             ..Cnf::default()
@@ -450,7 +512,10 @@ impl<'a> Enc<'a> {
         Self {
             p,
             reset,
+            merge,
+            cut,
             map: FxMap::default(),
+            gates: FxMap::default(),
             cnf,
         }
     }
@@ -475,7 +540,12 @@ impl<'a> Enc<'a> {
         if b == TRUE {
             return a;
         }
+        let k = (a.min(b), a.max(b));
+        if let Some(&x) = self.gates.get(&k) {
+            return x;
+        }
         let x = self.fresh();
+        self.gates.insert(k, x);
         self.cnf.clause(&[-x, a]);
         self.cnf.clause(&[-x, b]);
         self.cnf.clause(&[x, -a, -b]);
@@ -509,6 +579,44 @@ impl<'a> Enc<'a> {
         if l & 1 == 1 { -v } else { v }
     }
 
+    /// The literal a merged point takes (canonical variables only).
+    fn subst(&self, c: u8, frame: u8, v: u32) -> Option<Lit> {
+        if c == W && frame == 0 {
+            self.merge.and_then(|m| m.get(&v).copied())
+        } else {
+            None
+        }
+    }
+
+    /// With a cut: the free variable of the class of a merged variable or a target (the
+    /// class is the last literal of its chain of merges; each merge points to a smaller
+    /// variable, so the chain ends).
+    fn cut_value(&mut self, c: u8, frame: u8, v: u32) -> Option<i32> {
+        let targets = self.cut?;
+        if c != W || frame != 0 {
+            return None;
+        }
+        let mut l = 2 * v;
+        while let Some(r) = self.subst(W, 0, l >> 1) {
+            l = r ^ (l & 1);
+        }
+        if l >> 1 == v && !targets.contains(&v) {
+            return None;
+        }
+        if l >> 1 == 0 {
+            return Some(if l & 1 == 1 { TRUE } else { -TRUE });
+        }
+        let k = key(W, 2, l >> 1);
+        let x = if let Some(&x) = self.map.get(&k) {
+            x
+        } else {
+            let x = self.fresh();
+            self.map.insert(k, x);
+            x
+        };
+        Some(if l & 1 == 1 { -x } else { x })
+    }
+
     /// The leaf value of a variable that has no operands at this step, if any.
     fn leaf(&mut self, c: u8, frame: u8, v: u32) -> Option<i32> {
         let p = self.p;
@@ -531,6 +639,9 @@ impl<'a> Enc<'a> {
     /// The operands of a non-leaf: gate operands at the same step, or the next state at the
     /// step before for a latch at step 1.
     fn operands(&self, c: u8, frame: u8, v: u32) -> (u8, [Lit; 2], usize) {
+        if let Some(r) = self.subst(c, frame, v) {
+            return (frame, [r, 0], 1);
+        }
         let a = self.p.aig(c);
         match a.kind(v) {
             Node::And(k) => (frame, a.ands[k as usize], 2),
@@ -551,7 +662,14 @@ impl<'a> Enc<'a> {
                 stack.pop();
                 continue;
             }
-            if let Some(x) = self.leaf(c, f, v) {
+            if let Some(x) = self.cut_value(c, f, v) {
+                self.map.insert(k, x);
+                stack.pop();
+                continue;
+            }
+            if self.subst(c, f, v).is_none()
+                && let Some(x) = self.leaf(c, f, v)
+            {
                 self.map.insert(k, x);
                 stack.pop();
                 continue;
@@ -680,9 +798,39 @@ struct Ctx<'a> {
     p: Pair<'a>,
     sup: Supports,
     solver: &'a dyn Solver,
+    /// The proved points of the sweep, empty until they are proved.
+    merges: Merges,
+    /// The variables that proved points point to.
+    targets: FxSet<u32>,
+}
+
+/// A point of the sweep: witness variable `var` equals literal `to` (of a smaller variable)
+/// in every state of the invariant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Point {
+    var: u32,
+    to: Lit,
 }
 
 impl Ctx<'_> {
+    /// The hypothesis of a claim with roots `roots`: the witness properties chosen by `hyp`
+    /// from the witness leaves at the first step the roots read (without merges: a merge
+    /// does not take a property out of the hypothesis).
+    fn hypothesis(&self, roots: &[(u8, u8, Lit)], hyp: Hyp) -> Vec<u32> {
+        let mut seen = FxSet::default();
+        let mut t: FxSet<u32> = FxSet::default();
+        walk_leaves(&self.p, roots, &mut seen, |lc, v| {
+            if lc == W {
+                t.insert(v);
+            }
+        });
+        match hyp {
+            Hyp::Cut => self.sup.cut(&t),
+            Hyp::Touch => self.sup.touch(&t),
+            Hyp::Closure => self.sup.closure(&t),
+        }
+    }
+
     /// Encodes and solves `claims` of `kind` with hypothesis `hyp`.
     fn solve(
         &self,
@@ -692,23 +840,17 @@ impl Ctx<'_> {
         slot: usize,
     ) -> Result<Answer, SolveError> {
         let p = &self.p;
-        let mut e = Enc::new(p, kind == Kind::Base);
-        if matches!(kind, Kind::Safety | Kind::Inductive) {
-            // The support of the claims: the witness leaves at the first step they read.
-            let mut seen = FxSet::default();
-            let mut t: FxSet<u32> = FxSet::default();
-            for &c in claims {
-                walk_leaves(p, &roots(p, kind, c), &mut seen, |lc, v| {
-                    if lc == W {
-                        t.insert(v);
-                    }
-                });
-            }
-            let h = match hyp {
-                Hyp::Cut => self.sup.cut(&t),
-                Hyp::Closure => self.sup.closure(&t),
-            };
-            for k in h {
+        // The merges hold in every state of the invariant, so only the claims that assume
+        // the invariant at the first step take them.
+        let assumes_inv = matches!(kind, Kind::Safety | Kind::Inductive);
+        // The closure retry, the only path that rejects, is the claim without merges: a merged
+        // cone can read leaves that the closure does not reach.
+        let merge = (assumes_inv && hyp != Hyp::Closure).then_some(&self.merges);
+        let mut e = Enc::new(p, kind == Kind::Base, merge);
+        if assumes_inv {
+            let roots: Vec<(u8, u8, Lit)> =
+                claims.iter().flat_map(|&c| roots(p, kind, c)).collect();
+            for k in self.hypothesis(&roots, hyp) {
                 let x = e.lit(W, 0, p.w.props[k as usize]);
                 e.cnf.clause(&[-x]);
             }
@@ -768,17 +910,110 @@ impl Ctx<'_> {
         }
         Ok(failed)
     }
+
+    /// Encodes and solves the claims of the points `pts`: under the hypothesis `hyp` at the
+    /// first step, some point differs from its literal. Only the merges of earlier waves
+    /// are used (the merges of a wave are added after it), so no point is proved with the
+    /// help of a point that is not proved. The merged classes are cut: each is one free
+    /// variable, so the CNF holds only the gates between the cuts. A cut only adds
+    /// behaviours (any state of the invariant gives the cut variables the values of their
+    /// classes), so an unsatisfiable call still proves its points. A satisfiable answer may
+    /// come with, per point, whether it differs in the solver's assignment (unchecked; it
+    /// only picks the next call).
+    fn solve_points(
+        &self,
+        pts: &[Point],
+        hyp: Hyp,
+        slot: usize,
+    ) -> Result<(Answer, Option<Vec<bool>>), SolveError> {
+        let p = &self.p;
+        let mut e = Enc::with_cut(p, false, Some(&self.merges), Some(&self.targets));
+        let roots: Vec<(u8, u8, Lit)> = pts
+            .iter()
+            .flat_map(|q| [(W, 0, 2 * q.var), (W, 0, q.to)])
+            .collect();
+        for k in self.hypothesis(&roots, hyp) {
+            let x = e.lit(W, 0, p.w.props[k as usize]);
+            e.cnf.clause(&[-x]);
+        }
+        let mut viol = Vec::with_capacity(pts.len());
+        for q in pts {
+            let a = e.lit(W, 0, 2 * q.var);
+            let b = e.lit(W, 0, q.to);
+            viol.push(e.xor(a, b));
+        }
+        let open: Vec<i32> = viol.iter().copied().filter(|&x| x != -TRUE).collect();
+        if open.is_empty() {
+            return Ok((Answer::Unsat, None));
+        }
+        e.cnf.clause(&open);
+        // `TRUE` is a unit clause of every CNF, so the solver's value of it is 1.
+        self.solver.solve_values(&e.cnf, slot, &viol)
+    }
+
+    /// The positions in `pts` of the points whose claim fails, with the properties that
+    /// read a leaf of the chunk as hypothesis (one step of the closure; a point that needs
+    /// more is not merged). A satisfiable call drops the points that differ in the
+    /// solver's assignment and calls again on the rest, until a call is unsatisfiable (the
+    /// rest is proved, all in one checked call). Without usable values the points are split
+    /// in halves until each failing point stands alone.
+    fn run_points(
+        &self,
+        pts: &[Point],
+        slot: usize,
+        stats: &Mutex<Stats>,
+    ) -> Result<Vec<u32>, SolveError> {
+        let count = || {
+            if let Ok(mut s) = stats.lock() {
+                s.sat_calls += 1;
+            }
+        };
+        let mut fail: Vec<usize> = Vec::new();
+        // Sets of positions still to settle.
+        let mut sets = vec![(0..pts.len()).collect::<Vec<usize>>()];
+        while let Some(set) = sets.pop() {
+            if set.is_empty() {
+                continue;
+            }
+            let sub: Vec<Point> = set.iter().map(|&i| pts[i]).collect();
+            count();
+            match self.solve_points(&sub, Hyp::Touch, slot)? {
+                (Answer::Unsat, _) => {}
+                // Values for fewer or more points than the set are not used (a point without
+                // a value would go to neither side and be merged unproved).
+                (Answer::Sat, Some(v)) if v.len() == set.len() && v.iter().any(|&d| d) => {
+                    let (bad, rest): (Vec<_>, Vec<_>) = set.iter().zip(&v).partition(|&(_, &d)| d);
+                    fail.extend(bad.into_iter().map(|(&i, _)| i));
+                    sets.push(rest.into_iter().map(|(&i, _)| i).collect());
+                }
+                (Answer::Sat, _) if set.len() == 1 => fail.push(set[0]),
+                (Answer::Sat, _) => {
+                    let mid = set.len() / 2;
+                    sets.push(set[mid..].to_vec());
+                    sets.push(set[..mid].to_vec());
+                }
+            }
+        }
+        fail.sort_unstable();
+        Ok(fail
+            .into_iter()
+            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+            .collect())
+    }
 }
 
 type Slot = Mutex<Option<Result<Vec<u32>, CheckError>>>;
 
-/// Runs the units on `opts.threads` workers; each result goes to the slot of its unit.
-fn run_pool(ctx: &Ctx<'_>, units: &[Unit], opts: &Options<'_>) -> (Vec<Slot>, Stats) {
+/// Runs `job` for each of `n` units on `opts.threads` workers; each result goes to the slot
+/// of its unit. A worker passes its own index as the solver slot.
+fn run_pool<F>(n: usize, opts: &Options<'_>, job: F) -> Vec<Slot>
+where
+    F: Fn(usize, usize) -> Result<Vec<u32>, CheckError> + Sync,
+{
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
-    let shared_stats = Mutex::new(Stats::default());
-    let results: Vec<Slot> = (0..units.len()).map(|_| Mutex::new(None)).collect();
-    let threads = opts.threads.max(1).min(units.len().max(1));
+    let results: Vec<Slot> = (0..n).map(|_| Mutex::new(None)).collect();
+    let threads = opts.threads.max(1).min(n.max(1));
     #[allow(
         clippy::disallowed_methods,
         reason = "results go to the slot of their unit, so they do not depend on the thread \
@@ -787,19 +1022,20 @@ fn run_pool(ctx: &Ctx<'_>, units: &[Unit], opts: &Options<'_>) -> (Vec<Slot>, St
     )]
     std::thread::scope(|s| {
         for slot in 0..threads {
-            let (ctx, units, next, stop, results, st) =
-                (&ctx, &units, &next, &stop, &results, &shared_stats);
+            let (next, stop, results, job) = (&next, &stop, &results, &job);
             s.spawn(move || {
                 loop {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(u) = units.get(i) else { return };
+                    if i >= n {
+                        return;
+                    }
                     let r = if opts.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                         Err(CheckError::Cancelled)
                     } else {
-                        ctx.run(u, slot, st).map_err(CheckError::Solve)
+                        job(i, slot)
                     };
                     if r.is_err() {
                         stop.store(true, Ordering::Relaxed);
@@ -811,16 +1047,289 @@ fn run_pool(ctx: &Ctx<'_>, units: &[Unit], opts: &Options<'_>) -> (Vec<Slot>, St
             });
         }
     });
-    (results, shared_stats.into_inner().unwrap_or_default())
+    results
+}
+
+/// The results of a pool in unit order: the first error in unit order, or `Cancelled` when
+/// a unit was skipped.
+fn collect(results: Vec<Slot>) -> Result<Vec<Vec<u32>>, CheckError> {
+    let mut out = Vec::with_capacity(results.len());
+    let mut first_err = None;
+    let mut skipped = false;
+    for r in results {
+        match r.into_inner().ok().flatten() {
+            Some(Ok(f)) => out.push(f),
+            Some(Err(e)) => {
+                first_err.get_or_insert(e);
+            }
+            // Skipped after an error or a cancellation.
+            None => skipped = true,
+        }
+    }
+    if let Some(e) = first_err {
+        return Err(e);
+    }
+    if skipped {
+        return Err(CheckError::Cancelled);
+    }
+    Ok(out)
+}
+
+/// `f` for each item, on `threads` workers in blocks; the results in item order. Each worker
+/// has its own visited set for `f`.
+fn par_map<T: Send>(
+    threads: usize,
+    items: &[u32],
+    f: impl Fn(u32, &mut FxSet<u64>) -> T + Sync,
+) -> Vec<T> {
+    const BLOCK: usize = 64;
+    let blocks = items.len().div_ceil(BLOCK);
+    let slots: Vec<Mutex<Vec<T>>> = (0..blocks).map(|_| Mutex::new(Vec::new())).collect();
+    let next = AtomicUsize::new(0);
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "each block goes to its own slot, so the result does not depend on the \
+                  thread count; sc_kernel is out of reach of this closed crate"
+    )]
+    std::thread::scope(|s| {
+        for _ in 0..threads.max(1).min(blocks.max(1)) {
+            let (next, slots, f) = (&next, &slots, &f);
+            s.spawn(move || {
+                let mut seen = FxSet::default();
+                loop {
+                    let b = next.fetch_add(1, Ordering::Relaxed);
+                    if b >= blocks {
+                        return;
+                    }
+                    let block = &items[b * BLOCK..items.len().min((b + 1) * BLOCK)];
+                    let out: Vec<T> = block.iter().map(|&c| f(c, &mut seen)).collect();
+                    if let Ok(mut g) = slots[b].lock() {
+                        *g = out;
+                    }
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .flat_map(|m| m.into_inner().unwrap_or_default())
+        .collect()
+}
+
+/// The wave of each point: one more than the highest wave of a point on a latch or gate in
+/// the cones (at the first step) of its variable and its literal; a point on an input is in
+/// wave 1 and raises no other wave.
+/// A wave only orders the work: a point is proved with the merges of the earlier waves,
+/// whatever its wave.
+///
+/// Memory: one word per latch and gate, and the points sorted by variable.
+fn levels(w: &Aig, pts: &[Point]) -> Vec<u32> {
+    let fl = w.first_latch();
+    let nl = w.latches.len();
+    let mut d = vec![0u32; nl + w.ands.len()];
+    let dl = |d: &[u32], l: Lit| {
+        let v = l >> 1;
+        if v < fl { 0 } else { d[(v - fl) as usize] }
+    };
+    let mut by_var: Vec<(u32, usize)> = pts.iter().enumerate().map(|(i, q)| (q.var, i)).collect();
+    by_var.sort_unstable();
+    let mut lv = vec![0u32; pts.len()];
+    let mut next = by_var.iter().peekable();
+    // Points on inputs: their literal is an input or a constant.
+    while let Some(&&(v, i)) = next.peek() {
+        if v >= fl {
+            break;
+        }
+        lv[i] = 1;
+        next.next();
+    }
+    for idx in 0..d.len() {
+        let v = fl + u32::try_from(idx).unwrap_or(u32::MAX);
+        let e = match idx.checked_sub(nl) {
+            Some(k) => {
+                let [a, b] = w.ands[k];
+                dl(&d, a).max(dl(&d, b))
+            }
+            None => 0,
+        };
+        let mut top = e;
+        while let Some(&&(pv, i)) = next.peek() {
+            if pv != v {
+                break;
+            }
+            lv[i] = 1 + e.max(dl(&d, pts[i].to));
+            top = top.max(lv[i]);
+            next.next();
+        }
+        d[idx] = top;
+    }
+    lv
+}
+
+/// Steps of the simulation of the sweep.
+const SIM_STEPS: usize = 32;
+
+/// The candidate points of the sweep: the hints `points`, then the witness latches whose
+/// values agree (or disagree), or are constant, over a random simulation of the witness
+/// from its reset states (64 patterns, [`SIM_STEPS`] steps, a fixed seed). A variable of a class
+/// points to the first variable of its class, a constant one to the constant. A hint is taken
+/// only towards a smaller variable of the witness. A variable may have several candidates;
+/// the first proved one in wave order (then this order) is merged.
+///
+/// Memory: one 64-bit word per gate, three words and two flags per latch, and one map
+/// entry per class (inputs take no storage).
+fn candidates(w: &Aig, points: &[(Lit, Lit)], simulate: bool) -> Vec<Point> {
+    let mut out = Vec::new();
+    let max = w.maxvar();
+    for &(a, b) in points {
+        let (hi, lo) = if a >> 1 >= b >> 1 { (a, b) } else { (b, a) };
+        let var = hi >> 1;
+        if var > max || var == lo >> 1 {
+            continue;
+        }
+        out.push(Point {
+            var,
+            to: lo ^ (hi & 1),
+        });
+    }
+    if !simulate {
+        return out;
+    }
+    // splitmix64 of a seed: the value of input `v` at step `t` is a function of both, so
+    // the inputs (which have no lines in a binary file) need no storage.
+    let mix = |x: u64| {
+        let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let fl = w.first_latch();
+    let nl = w.latches.len();
+    // The values of the latches and gates, at `v - first_latch`.
+    let mut val = vec![0u64; nl + w.ands.len()];
+    let mut step = 0u64;
+    let get = |val: &[u64], step: u64, l: Lit| {
+        let v = l >> 1;
+        let x = if v == 0 {
+            0
+        } else if v < fl {
+            mix(u64::from(v) ^ (step << 32) ^ 0x2545_f491_4f6c_dd1d)
+        } else {
+            val[(v - fl) as usize]
+        };
+        if l & 1 == 1 { !x } else { x }
+    };
+    for (j, l) in w.latches.iter().enumerate() {
+        val[j] = match l.reset {
+            0 => 0,
+            1 => u64::MAX,
+            _ => mix(j as u64 ^ 0x5851_f42d_4c95_7f2d),
+        };
+    }
+    // Per latch: the polarity (pattern 0 at step 0), a hash of its values in that
+    // polarity, and whether any of them is 1.
+    let mut flip = vec![false; nl];
+    let mut hash = vec![0u64; nl];
+    let mut any = vec![false; nl];
+    let mut next = vec![0u64; nl];
+    for _ in 0..SIM_STEPS {
+        for (k, &[a, b]) in w.ands.iter().enumerate() {
+            val[nl + k] = get(&val, step, a) & get(&val, step, b);
+        }
+        for i in 0..nl {
+            if step == 0 {
+                flip[i] = val[i] & 1 == 1;
+            }
+            let x = if flip[i] { !val[i] } else { val[i] };
+            any[i] |= x != 0;
+            hash[i] = (hash[i] ^ x)
+                .wrapping_mul(0x0000_0100_0000_01b3)
+                .rotate_left(29);
+        }
+        for (j, l) in w.latches.iter().enumerate() {
+            next[j] = get(&val, step, l.next);
+        }
+        val[..nl].copy_from_slice(&next);
+        step += 1;
+    }
+    drop(val);
+    let mut first: FxMap<u64, u32> = FxMap::default();
+    for i in 0..nl {
+        let var = fl + u32::try_from(i).unwrap_or(u32::MAX);
+        let pol = u32::from(flip[i]);
+        let to = if any[i] {
+            if let Some(&f) = first.get(&hash[i]) {
+                2 * f + (pol ^ u32::from(flip[(f - fl) as usize]))
+            } else {
+                first.insert(hash[i], var);
+                continue;
+            }
+        } else {
+            pol
+        };
+        out.push(Point { var, to });
+    }
+    out
+}
+
+/// The sweep, in waves of rising level: every point is proved by its own claim with the
+/// merges of the earlier waves only, and merged after its wave, before any claim of the
+/// certificate sees it. A point whose claim fails is not merged. The counts of points and
+/// of merges.
+fn sweep(
+    ctx: &mut Ctx<'_>,
+    opts: &Options<'_>,
+    stats: &Mutex<Stats>,
+) -> Result<(u64, u64), CheckError> {
+    let w = ctx.p.w;
+    let pts = candidates(w, opts.points, opts.simulate);
+    let lv = levels(w, &pts);
+    // The points by wave, each wave in candidate order.
+    let mut order: Vec<usize> = (0..pts.len()).collect();
+    order.sort_by_key(|&i| lv[i]);
+    let chunk = opts.chunk.max(1);
+    let mut wave: Vec<Point> = Vec::new();
+    for group in order.chunk_by(|&a, &b| lv[a] == lv[b]) {
+        wave.clear();
+        wave.extend(
+            group
+                .iter()
+                .map(|&i| pts[i])
+                .filter(|q| !ctx.merges.contains_key(&q.var)),
+        );
+        let chunks: Vec<&[Point]> = wave.chunks(chunk).collect();
+        let res = run_pool(chunks.len(), opts, |i, slot| {
+            ctx.run_points(chunks[i], slot, stats)
+                .map_err(CheckError::Solve)
+        });
+        for (c, bad) in chunks.iter().zip(collect(res)?) {
+            let mut bad = bad.into_iter().peekable();
+            for (k, q) in c.iter().enumerate() {
+                if bad.peek() == Some(&u32::try_from(k).unwrap_or(u32::MAX)) {
+                    bad.next();
+                    continue;
+                }
+                if let std::collections::hash_map::Entry::Vacant(e) = ctx.merges.entry(q.var) {
+                    e.insert(q.to);
+                    ctx.targets.insert(q.to >> 1);
+                }
+            }
+        }
+    }
+    Ok((pts.len() as u64, ctx.merges.len() as u64))
 }
 
 /// Checks the certificate `w` of model `m`.
 ///
-/// Work: the claims of all obligations in chunks, in parallel on `opts.threads` workers; the
-/// failing claims come in obligation and index order whatever the thread count. Memory: the
-/// two circuits, the support index of the witness properties (one entry per property and
-/// support variable), and per worker the CNF of one chunk (bounded by the cones of its
-/// claims and their hypothesis).
+/// Work: the candidate points of the sweep (when `opts.sweep`) in chunks, then the claims of
+/// all obligations in chunks, each phase in parallel on `opts.threads` workers; the planning
+/// walks run on the same workers. The failing claims come in obligation and index order
+/// whatever the thread count, and the proved points do too (each chunk of points is one
+/// unit with its own slot). Memory: the two circuits, the support index of the witness
+/// properties (one entry per property and support variable), the simulation of the sweep
+/// (one word per witness variable, freed before the claims), the proved points (one entry
+/// each), and per worker the CNF of one chunk (bounded by the cones of its claims and their
+/// hypothesis).
 ///
 /// # Errors
 ///
@@ -836,6 +1345,7 @@ pub fn check(
     let p = Pair::new(w, m)?;
     let mut stats = Stats::default();
     let mut failed = Vec::new();
+    let threads = opts.threads.max(1);
     // The shared witness latches, by index: the claims of `Reset` and `Transition`.
     let shared: Vec<u32> = (0..w.latch_count())
         .filter(|&j| p.partner[j as usize] != 0)
@@ -858,18 +1368,14 @@ pub fn check(
 
     let mut units = Vec::new();
     let chunk = opts.chunk.max(1);
-    let mut seen: FxSet<u64> = FxSet::default();
-    let mut plan = |kind: Kind, claims: Vec<u32>, units: &mut Vec<Unit>| {
+    let plan = |kind: Kind, claims: Vec<u32>, units: &mut Vec<Unit>| {
         // Claims in input order; a run of claims that read the same smallest leaf is not
         // split at the chunk size (up to four chunks): the product bits of one multiplier
         // share their operands and are cheap only in one CNF.
-        let keyed: Vec<(u64, u32)> = claims
-            .into_iter()
-            .map(|c| (group_key(&p, kind, c, &mut seen), c))
-            .collect();
+        let keys = par_map(threads, &claims, |c, seen| group_key(&p, kind, c, seen));
         let mut cur: Vec<u32> = Vec::new();
         let mut last = None;
-        for (k, c) in keyed {
+        for (k, c) in keys.into_iter().zip(claims) {
             if cur.len() >= 4 * chunk || (cur.len() >= chunk && last != Some(k)) {
                 units.push(Unit {
                     kind,
@@ -883,21 +1389,22 @@ pub fn check(
             units.push(Unit { kind, claims: cur });
         }
     };
-    let mut trans = Vec::new();
-    for &j in &shared {
+    // Per shared latch: `None` when it is shared with a model input (its next value is
+    // free, the claim fails), else whether the structural shortcut holds.
+    let same = par_map(threads, &shared, |j, _| {
         let a = w.latches[j as usize].next;
-        let Some(b) = p.model_latch(j as usize).map(|l| l.next) else {
-            // Shared with a model input: its next value is free, the claim fails.
-            failed.push(Claim {
+        let b = p.model_latch(j as usize).map(|l| l.next)?;
+        Some(opts.structural && same_structure(&p, a, b))
+    });
+    let mut trans = Vec::new();
+    for (&j, s) in shared.iter().zip(same) {
+        match s {
+            None => failed.push(Claim {
                 kind: Kind::Transition,
                 index: j,
-            });
-            continue;
-        };
-        if opts.structural && same_structure(&p, a, b) {
-            stats.structural += 1;
-        } else {
-            trans.push(j);
+            }),
+            Some(true) => stats.structural += 1,
+            Some(false) => trans.push(j),
         }
     }
     stats.claims[1] = shared.len() as u64;
@@ -913,29 +1420,32 @@ pub fn check(
 
     let sup = Supports::build(w);
     stats.model_bytes = (m.heap_bytes() + w.heap_bytes() + sup.bytes()) as u64;
-    let ctx = Ctx { p, sup, solver };
-    let (results, run_stats) = run_pool(&ctx, &units, opts);
-    let mut first_err = None;
-    let mut skipped = false;
-    for (u, r) in units.iter().zip(results) {
-        match r.into_inner().ok().flatten() {
-            Some(Ok(f)) => failed.extend(f.into_iter().map(|index| Claim {
-                kind: u.kind,
-                index,
-            })),
-            Some(Err(e)) => {
-                first_err.get_or_insert(e);
-            }
-            // Skipped after an error or a cancellation.
-            None => skipped = true,
-        }
+    let mut ctx = Ctx {
+        p,
+        sup,
+        solver,
+        merges: Merges::default(),
+        targets: FxSet::default(),
+    };
+    let shared_stats = Mutex::new(Stats::default());
+
+    if opts.sweep {
+        let (points, merged) = sweep(&mut ctx, opts, &shared_stats)?;
+        stats.points = points;
+        stats.merged = merged;
     }
-    if let Some(e) = first_err {
-        return Err(e);
+
+    let res = run_pool(units.len(), opts, |i, slot| {
+        ctx.run(&units[i], slot, &shared_stats)
+            .map_err(CheckError::Solve)
+    });
+    for (u, f) in units.iter().zip(collect(res)?) {
+        failed.extend(f.into_iter().map(|index| Claim {
+            kind: u.kind,
+            index,
+        }));
     }
-    if skipped {
-        return Err(CheckError::Cancelled);
-    }
+    let run_stats = shared_stats.into_inner().unwrap_or_default();
     stats.sat_calls = run_stats.sat_calls;
     stats.closure_calls = run_stats.closure_calls;
     failed.sort_unstable();

@@ -20,12 +20,18 @@ pub fn own(model: &Path, witness: &Path, opts: &Options<'_>) -> Result<Report, C
 fn kinds(model: &str, witness: &str) -> Vec<Kind> {
     let mut out = None;
     // The verdict must not depend on the chunk size, the thread count or the shortcut.
-    for (threads, chunk, structural) in [(1, 64, true), (3, 1, false), (2, 2, true)] {
+    for (threads, chunk, structural, sweep) in [
+        (1, 64, true, true),
+        (3, 1, false, false),
+        (2, 2, true, true),
+        (1, 64, true, false),
+    ] {
         let o = Options {
             threads,
             chunk,
             structural,
-            cancel: None,
+            sweep,
+            ..Options::default()
         };
         let r = own(&fixture(model), &fixture(witness), &o).unwrap();
         let k = r.failed_kinds();

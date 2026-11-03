@@ -541,7 +541,7 @@ reference = "none"
 status = "in-progress"
 issues = [579, 605]
 own = true
-note = "`sc-equiv-cert` checks the obligations of certifaiger split per claim, with its own AIGER reader and CaDiCaL with lrat-trim as processes; it is the default of `equiv.checker`; certifaiger stays selectable as the independent oracle. It agrees with certifaiger on every pair of the repository and on seeded wrong certificates. The cut-point sweep is not done"
+note = "`sc-equiv-cert` checks the obligations of certifaiger split per claim, with its own AIGER reader and CaDiCaL with lrat-trim as processes; it is the default of `equiv.checker`; certifaiger stays selectable as the independent oracle. It agrees with certifaiger on every pair of the repository and on seeded wrong certificates. A cut-point sweep merges proved equal points of the witness (from hints, and optionally a latch simulation) into the `Safety` and `Inductive` claims"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

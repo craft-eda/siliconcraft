@@ -47,10 +47,20 @@ fn reference(model: &Path, witness: &Path, tmp: &Path) -> Option<Vec<String>> {
     }
 }
 
-fn ours(model: &Path, witness: &Path, tmp: &Path, threads: usize) -> Option<Vec<String>> {
+fn ours(
+    model: &Path,
+    witness: &Path,
+    tmp: &Path,
+    threads: usize,
+    sweep: bool,
+    points: &[(u32, u32)],
+) -> Option<Vec<String>> {
     let solver = ProcessSolver::beside(&check_script(), tmp.to_owned());
     let o = Options {
         threads,
+        sweep,
+        simulate: sweep,
+        points,
         ..Options::default()
     };
     match check_files(model, witness, &solver, &o) {
@@ -108,6 +118,13 @@ fn pairs() -> Vec<(PathBuf, PathBuf)> {
         ("model.aag", "base.aag"),
         ("model.aag", "several.aag"),
         ("ind-model.aag", "ind-witness.aag"),
+        ("sweep-model.aag", "sweep-model.aag"),
+        ("sweep-model.aag", "sweep-witness.aag"),
+        ("hint-model.aag", "hint-model.aag"),
+        ("merge-model.aag", "merge-model.aag"),
+        ("pair-model.aag", "pair-transition.aag"),
+        ("cut-model.aag", "cut-model.aag"),
+        ("closure-model.aag", "closure-model.aag"),
     ]
     .iter()
     .map(|(m, w)| (fixture(m), fixture(w)))
@@ -128,12 +145,18 @@ fn pairs() -> Vec<(PathBuf, PathBuf)> {
 
 fn agree(model: &Path, witness: &Path, tmp: &Path) -> Vec<String> {
     let r = reference(model, witness, tmp).expect("certifaiger decides");
-    for threads in [1, 4] {
-        let o = ours(model, witness, tmp, threads).expect("own checker decides");
+    // The hints of the sweep tests, for their fixtures.
+    let hints: &[(u32, u32)] = match witness.file_name().and_then(|n| n.to_str()) {
+        Some("cut-model.aag") => &crate::sweep::CUT_HINTS,
+        Some("closure-model.aag") => &crate::sweep::CLOSURE_HINT,
+        _ => &[],
+    };
+    for (threads, sweep) in [(1, true), (4, true), (1, false)] {
+        let o = ours(model, witness, tmp, threads, sweep, hints).expect("own checker decides");
         assert_eq!(
             r,
             o,
-            "{} {} threads {threads}",
+            "{} {} threads {threads} sweep {sweep}",
             model.display(),
             witness.display()
         );
@@ -151,7 +174,7 @@ fn every_pair_of_the_repository() {
             rejected += 1;
         }
     }
-    assert_eq!(rejected, 6);
+    assert_eq!(rejected, 11);
 }
 
 /// Seeded wrong certificates of the search fixtures: every lemma dropped in turn, every
