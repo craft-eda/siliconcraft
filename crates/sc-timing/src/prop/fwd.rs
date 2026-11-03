@@ -277,6 +277,13 @@ fn entry(out: &mut VOut, tag: Tag) -> &mut Arr {
     &mut out.tags[at].1
 }
 
+/// Whether the arc from `u` to `v` is inside an ideal data network: both ends are in it. Such
+/// an arc has delay 0 and slew 0.
+fn ideal_arc(env: &Env<'_>, u: usize, v: usize) -> bool {
+    let id = |x: usize| VertexId(u32::try_from(x).unwrap_or(NONE));
+    env.clk.in_ideal_net(id(u)) && env.clk.in_ideal_net(id(v))
+}
+
 /// Everything the arrival and slew of vertex `v` needs, read from lower levels.
 #[allow(clippy::too_many_lines, reason = "one arm per kind of fan-in arc")]
 fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut {
@@ -380,7 +387,11 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
                         if !s_in.is_finite() {
                             continue;
                         }
-                        let (d, s, fb) = net_eval(env, n.0, sink, u, vi, rf, s_in);
+                        let (d, s, fb) = if ideal_arc(env, u, vi) {
+                            (0.0, 0.0, None)
+                        } else {
+                            net_eval(env, n.0, sink, u, vi, rf, s_in)
+                        };
                         ad[el.idx()][rf.idx()][rf.idx()] = d;
                         merge_into(el, &mut out.slew[el.idx()][rf.idx()], s);
                         if let Some(f) = fb {
@@ -642,6 +653,7 @@ fn comb(
     out: &mut VOut,
 ) {
     let mut ad = NAN_DELAY;
+    let ideal = ideal_arc(env, u, v);
     for el in El::ALL {
         for in_rf in Rf::ALL {
             let s_in = vals.slew[Values::slew_ix(u, el, in_rf)];
@@ -649,7 +661,17 @@ fn comb(
                 continue;
             }
             for &out_rf in out_edges(rec.sense, in_rf) {
-                let Some(r) = eval_cell(env, rec, v, s_in, el, out_rf, out) else {
+                let r = if ideal {
+                    Some(ArcOut {
+                        delay: 0.0,
+                        slew: 0.0,
+                        clamped: false,
+                        gain_clamped: false,
+                    })
+                } else {
+                    eval_cell(env, rec, v, s_in, el, out_rf, out)
+                };
+                let Some(r) = r else {
                     continue;
                 };
                 out.clamped += u32::from(r.clamped);

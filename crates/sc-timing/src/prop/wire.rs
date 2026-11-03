@@ -161,6 +161,7 @@ fn net_tree(w: &WireIn<'_>, n: u32) -> Result<Option<Tree>, Diagnostic> {
         || sinks.is_empty()
         || w.clk.is_ideal(VertexId(driver))
         || w.hfn.is_some_and(|h| h.caps(g, w.clk, n as usize))
+        || w.clk.in_ideal_net(VertexId(driver))
     {
         return Ok(None);
     }

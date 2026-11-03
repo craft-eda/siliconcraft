@@ -538,6 +538,9 @@ impl Timer {
         if self.clk.is_ideal(VertexId(driver)) {
             return Err(bad(format!("net `{net_name}` is on the clock network")));
         }
+        if self.clk.in_ideal_net(VertexId(driver)) {
+            return Err(bad(format!("net `{net_name}` is in an ideal network")));
+        }
         if g.nets.tie[ni] {
             return Err(bad(format!("net `{net_name}` is a constant")));
         }

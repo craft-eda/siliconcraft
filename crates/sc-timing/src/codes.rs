@@ -165,6 +165,10 @@ pub const GEN_SOURCE_OPPOSITE: Code = Code::error("TIM0281");
 pub const RELATION_TOO_FINE: Code = Code::error("TIM0282");
 /// A command that defines a clock takes a register set chosen by a clock.
 pub const CLOCK_FILTER_DEFINES: Code = Code::error("TIM0283");
+/// A net of a `set_ideal_network` without `-no_propagate`: it is taken with the option.
+pub const IDEAL_NET_PROPAGATE: Code = Code::warning("TIM0284");
+/// A net of a `set_ideal_network` has no driver, so nothing is made ideal.
+pub const IDEAL_NET_NO_DRIVER: Code = Code::warning("TIM0285");
 /// Endpoints with no capture clock, or registers whose clock pin has no clock, are not timed.
 pub const UNCONSTRAINED: Code = Code::note("TIM0501");
 // `TIM0502` (latches timed without time borrowing) is retired and never reused: the timer
@@ -194,6 +198,8 @@ pub const EXC_STATES_OVER: Code = Code::error("TIM0512");
 pub const EXC_STATES: Code = Code::note("TIM0513");
 /// Pins gate a clock in a cell that is not a clock gate; their gating checks are not done.
 pub const GATING_NOT_CHECKED: Code = Code::note("TIM0514");
+/// An ideal network reaches pins of sequential cells and stops there.
+pub const IDEAL_STOPS: Code = Code::note("TIM0515");
 
 /// An incremental update gave a value that a full recompute does not.
 pub const INCR_MISMATCH: Code = Code::error("TIM0601");
@@ -957,6 +963,33 @@ pub const CODES: &[CodeInfo] = &[
                       gives the count and names the first ten pins. Severity: note.",
     },
     CodeInfo {
+        code: IDEAL_NET_PROPAGATE,
+        summary: "set_ideal_network names a net without -no_propagate",
+        explanation: "A net named by `set_ideal_network` without `-no_propagate` is taken as \
+                      if the option were given: the net and its load pins are ideal and the \
+                      network does not go on through cells. To follow cells, name the driver \
+                      pin or port. The message gives the count and names the first three \
+                      nets. Severity: warning.",
+    },
+    CodeInfo {
+        code: IDEAL_NET_NO_DRIVER,
+        summary: "set_ideal_network names a net with no driver",
+        explanation: "A net named by `set_ideal_network` has no driver pin or port, so there \
+                      is no source to make ideal and the command does nothing for the net. The \
+                      message gives the count and names the first three nets. Severity: \
+                      warning.",
+    },
+    CodeInfo {
+        code: IDEAL_STOPS,
+        summary: "ideal network stops at sequential cells",
+        explanation: "The ideal network of `set_ideal_network` follows nets and the \
+                      combinational arcs of cells whose other inputs are ideal, constant or \
+                      unconnected. It reaches pins of registers, latches or other cells with \
+                      checks (clock, data, set and reset pins) and stops there: the pin is \
+                      ideal, the paths behind the cell are timed normally. The message gives \
+                      the count of pins and names the first three. Severity: note.",
+    },
+    CodeInfo {
         code: GATING_NOT_CHECKED,
         summary: "pins that gate a clock in a plain cell are not checked",
         explanation: "A clock passes a cell that is not a library clock gate (an and or or gate \
@@ -1164,12 +1197,12 @@ mod tests {
                 "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252",
                 "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271",
                 "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
-                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303",
+                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285", "TIM0302", "TIM0303",
                 "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0310",
                 "TIM0311", "TIM0312", "TIM0313", "TIM0401", "TIM0403", "TIM0404", "TIM0405",
                 "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
                 "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
-                "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0601", "TIM0602", "TIM0603",
+                "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0601", "TIM0602", "TIM0603",
                 "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703",
                 "TIM0704", "TIM0705", "TIM0706", "TIM0707"
             ]

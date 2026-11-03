@@ -27,6 +27,8 @@ pub mod constants;
 pub mod delay;
 pub mod graph;
 pub mod hfn;
+#[cfg(test)]
+mod ideal_tests;
 pub mod incr;
 pub mod knobs;
 pub mod path;

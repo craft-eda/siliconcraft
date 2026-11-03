@@ -34,6 +34,7 @@ use crate::source::{GraphInput, Names, ObjRef, ObjectIndex, PinKind, SrcPinRec};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 pub mod clocks;
+mod ideal;
 mod io;
 pub mod paths;
 mod query;
@@ -42,6 +43,7 @@ mod tests;
 mod units;
 
 use clocks::ClockNet;
+pub use ideal::IdealSource;
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
 
@@ -254,6 +256,8 @@ pub struct Resolved {
     pub latency: Vec<Latency>,
     /// The clock groups, in command order.
     pub groups: Vec<ClockGroups>,
+    /// The sources of the ideal networks, in command order.
+    pub ideal: Vec<IdealSource>,
     /// The timing exceptions, one per command and check, in command order.
     pub exceptions: Vec<Exception>,
     /// The exceptions as the propagation reads them.
@@ -663,6 +667,10 @@ impl Cx<'_> {
                 mm,
                 ports,
             } => self.input_transition(k, *value, *rf, *mm, ports),
+            Cmd::SetIdealNetwork {
+                no_propagate,
+                objects,
+            } => self.ideal_network(k, r, *no_propagate, objects),
         }
     }
 

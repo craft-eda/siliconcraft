@@ -108,9 +108,20 @@ pub struct ClockNet {
     /// register outputs between its pins and its first clock pins (its pins and the buffers
     /// between), which carry the data that the register launches with its master.
     pub launches: BitSet,
+    /// The vertices of the ideal data networks of `set_ideal_network` ([`super::ideal`]).
+    /// An arc with both ends in the set has delay 0 and slew 0, and its net has no wire model;
+    /// a net with an ideal driver must be skipped by design-rule checks and by the cap of
+    /// high-fanout nets (neither exists in the timer yet; they call `in_ideal_net`).
+    pub ideal_net: BitSet,
 }
 
 impl ClockNet {
+    /// Whether `v` is a pin of an ideal data network.
+    #[must_use]
+    pub fn in_ideal_net(&self, v: VertexId) -> bool {
+        self.ideal_net.contains(v)
+    }
+
     /// Whether the two networks are the same, whatever number of vertices each was traced
     /// on.
     #[must_use]
@@ -120,6 +131,7 @@ impl ClockNet {
             && self.reach == other.reach
             && self.members.same(&other.members)
             && self.launches.same(&other.launches)
+            && self.ideal_net.same(&other.ideal_net)
     }
 
     /// The `(vertex, clock, polarity)` entries at clock pin `v`.
@@ -314,7 +326,11 @@ pub fn trace(
             main.merge(t);
         }
     }
-    finish(g, lib, res, names, kinds, main, diags)
+    let (mut net, mut diags) = finish(g, lib, res, names, kinds, main, diags);
+    let (ideal, notes) = super::ideal::trace(g, lib, res, names);
+    net.ideal_net = ideal;
+    diags.extend(notes);
+    (net, diags)
 }
 
 /// What the trace has found.
@@ -986,6 +1002,7 @@ fn finish(
             starts: starts.into_iter().collect(),
             reach,
             launches,
+            ideal_net: BitSet::default(),
         },
         diags,
     )
