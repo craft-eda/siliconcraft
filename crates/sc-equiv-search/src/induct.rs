@@ -488,8 +488,7 @@ pub fn induct_staged(
     let mut last = induct_with(aig, rails, first, merge(seeds, simulated), &rest, check);
     // Each finished fixed point is inductive by itself: keep the one that proves more (the
     // second on a tie), and the first when the second stops.
-    let first_better =
-        last.stopped.is_some() || (last.stopped.is_none() && one.proves.len() > last.proves.len());
+    let first_better = last.stopped.is_some() || one.proves.len() > last.proves.len();
     if first_better && one.stopped.is_none() {
         last = first_result(std::mem::take(&mut last.log), last.rounds, last.drops);
     }
@@ -2443,6 +2442,48 @@ mod tests {
         assert_eq!(r.stopped, None);
         assert!(!r.proves.contains(&31), "{:?}", r.proves);
         assert!(r.proves.len() >= 31, "{:?}", r.log);
+    }
+
+    #[test]
+    fn an_inverse_register_pair_keeps_the_plain_fixed_point() {
+        // Gold `g` (x rail `gx`), impl `n` holds the inverse of the data; `p' = g`,
+        // `q' = !n`, and the bad `!px & (p != q)`. The reduced model substitutes the
+        // inverse pair; it must reach the fixed point of the plain encoding.
+        let mut b = Aig::builder();
+        let d = b.input("d");
+        let xd = b.input("xd");
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        // `n` starts at 1, the inverse of `g`.
+        let ids: Vec<_> = ["g", "gx", "n", "p", "px", "q"]
+            .iter()
+            .map(|n| b.latch(*n, if *n == "n" { Init::One } else { Init::Zero }))
+            .collect();
+        let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
+        let dg = b.and(d, !xd);
+        b.set_next(ids[0], dg);
+        b.set_next(ids[1], xd);
+        b.set_next(ids[2], !d);
+        b.set_next(ids[3], l[0]);
+        b.set_next(ids[4], l[1]);
+        b.set_next(ids[5], !l[2]);
+        let diff = xor1(&mut b, l[3], l[5]);
+        let bad = b.and(!l[4], diff);
+        b.bad("pq", bad);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut rails = RailMap::new();
+        rails.insert(l[0], l[1]);
+        rails.insert(l[3], l[4]);
+        let c = vec![
+            Candidate::Inverse(l[0], l[2]),
+            Candidate::Inverse(l[2], l[0]),
+            Candidate::Equal(l[3], l[5]),
+        ];
+        let plain = induct_plain(&aig, &rails, first, &c, UNLIMITED);
+        let red = induct_with(&aig, &rails, first, c.clone(), &budget(), UNLIMITED);
+        assert_eq!((&plain.lemmas, &plain.proves), (&red.lemmas, &red.proves));
+        assert_eq!(red.proves, vec![0]);
     }
 
     #[test]

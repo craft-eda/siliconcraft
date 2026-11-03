@@ -10,7 +10,10 @@
 //!    states in which the item holds: it is the item's hypothesis, not an assumption on top of
 //!    it. Its excuse is left when it is `first` (0 in this case, see below) or a guard that
 //!    another merged item makes 0, as an x rail that a live `gx == 0` sets. Every other live
-//!    item stays a frame-0 hypothesis: its literal in the model, asserted.
+//!    item `e | a == b` on latches with an open excuse becomes structural ([`reparam`]):
+//!    the variable of `b` stands for `e ? b' : a` with `b'` free, which gives exactly the
+//!    frame-0 states where the item holds, so the item is settled. Every other live item
+//!    stays a frame-0 hypothesis: its literal in the model, asserted.
 //! 2. Sweeping, as FRAIG \[@mishchenko05\] and the SAT sweeping of \[@kuehlmann02\], with the
 //!    engineering of \[@mishchenko06c\]: the model is simulated on random words and its nodes
 //!    are put in classes by their values; in topological order each node is checked against
@@ -18,11 +21,18 @@
 //!    limit, and merged into it when they are equal. A counterexample is kept and every 64 of them are
 //!    simulated together to split the classes; the solver holds only the cones of its calls
 //!    and is made again once it has [`RECYCLE_VARS`] variables and [`RECYCLE_CALLS`] calls. The merges are equalities of
-//!    the logic alone, true in every state. A register pair whose next-state cones agree after
-//!    the merges has the violation literal 0 and needs no call.
-//! 3. One call per live item whose violation at frame 1 is not the constant 0, on a solver of
-//!    its own: the cone of the violation and the frame-0 hypotheses that share a model
-//!    variable with it (transitively). The call costs the cone, not the design.
+//!    the logic alone, true in every state. The sweep also merges under x rails: a gold
+//!    value (built after its x rail `e`, or a gold gate under the rail its fanout shares)
+//!    and a partner that agree wherever `e` is 0 ([`Sweep::guarded_pairs`]); a call under
+//!    `e == 0` that shows `e | k == p` makes the later one `e ? k : p`, again an equality of
+//!    the logic alone. A register pair whose next-state cones agree after the merges has
+//!    the violation literal 0 and needs no call.
+//! 3. One call per live item whose violation at frame 1 is not the constant 0: the cone of
+//!    the violation and the frame-0 hypotheses that share a model variable with it
+//!    (transitively). Consecutive items whose cones meet share a solver (up to
+//!    [`GROUP_VARS`] variables), so learned clauses serve the group; a learned clause
+//!    follows from the clauses, and every component added is a set of true hypotheses, so
+//!    a model still extends to all hypotheses. The call costs the cone, not the design.
 //!
 //! The step from the reset state (`first` set at frame 0) does not depend on the round: the
 //! frame-0 state is the reset state, where every live bad property holds (the base case
@@ -35,13 +45,16 @@
 //! call share no variable with it and all of them hold together in every state one step after
 //! reset (the reset check dropped every item that does not hold there, and `first` is 0
 //! there). A call that is unsatisfiable on fewer hypotheses is unsatisfiable on all of them.
-//! A merge of the sweep is a true equality, so it changes no answer.
+//! A merge of the sweep is a true equality, so it changes no answer; a structural
+//! hypothesis gives the same frame-0 states as the asserted one.
 //!
 //! Cost per round, with `C` the nodes of the cones of the live items in the model: building
 //! and simulating it `O(C)`, the substitution `O(n)` per pass (a pass per guard level), each
 //! 64 sweep counterexamples `O(C)` to simulate and split the classes, each sweep call the
 //! cones it adds to a solver of at most [`RECYCLE_VARS`] variables (plus one cone), each item
-//! call `O(cone + its hypotheses)` to encode. Memory `O(C)` words.
+//! call `O(cone + its hypotheses)` to encode, the guarded pairs `O(C)` per rail for at most
+//! [`GUARD_PASSES`] rails, and a call per pair (a pair under its own rail at the item
+//! limit). Memory `O(C)` words.
 
 #![allow(
     clippy::many_single_char_names,
