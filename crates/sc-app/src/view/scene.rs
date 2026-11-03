@@ -126,6 +126,9 @@ impl std::fmt::Debug for SceneIndex {
     }
 }
 impl SceneIndex {
+    pub(super) fn key(&self) -> ViewKey {
+        self.key
+    }
     /// Build real geometry after validating the lease and complete view key.
     /// The captured view and shared byte budget come from this catalog.
     ///

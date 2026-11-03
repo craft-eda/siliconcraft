@@ -2145,3 +2145,23 @@ venue = "ISPD 2010"
 pages = "143"
 year = 2010
 doi = "10.1145/1735023.1735058"
+
+[moka-cache-01216]
+title = "moka 0.12.16"
+url = "https://docs.rs/crate/moka/0.12.16"
+
+[moka-cache-01216-manifest]
+title = "moka 0.12.16 Cargo manifest"
+url = "https://github.com/moka-rs/moka/blob/v0.12.16/Cargo.toml"
+
+[quick-cache-070]
+title = "quick_cache 0.7.0"
+url = "https://docs.rs/quick_cache/0.7.0/quick_cache/"
+
+[quick-cache-070-release]
+title = "quick_cache 0.7.0 release"
+url = "https://docs.rs/crate/quick_cache/0.7.0"
+
+[quick-cache-070-manifest]
+title = "quick_cache 0.7.0 Cargo manifest"
+url = "https://github.com/arthurprs/quick-cache/blob/v0.7.0/Cargo.toml"

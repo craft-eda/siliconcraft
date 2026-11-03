@@ -139,6 +139,8 @@ struct Entry {
 }
 struct State {
     latest: Option<Arc<PublishedView>>,
+    scene: Option<SceneHandle>,
+    scene_seen: u64,
     leases: Vec<Entry>,
     processed: u64,
     latest_reset: u64,
@@ -165,6 +167,8 @@ struct Shared {
     idle: Duration,
     clock: Arc<dyn Clock>,
     closed: AtomicBool,
+    scene_pressure: AtomicBool,
+    scene_generation: AtomicU64,
     poll: Duration,
     metadata: Option<MetadataPool>,
 }
@@ -376,6 +380,16 @@ impl ViewPublisher {
             return PublishOutcome::ResourceExhausted;
         }
         if !claim(&s.bytes, charge, s.budget) {
+            s.scene_pressure.store(true, Ordering::Release);
+            if s.scene_generation
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                    value.checked_add(1)
+                })
+                .is_err()
+            {
+                s.closed.store(true, Ordering::Release);
+            }
+            s.changed.notify_all();
             s.anchors.fetch_sub(1, Ordering::AcqRel);
             return PublishOutcome::ResourceExhausted;
         }
@@ -421,6 +435,7 @@ impl ViewPublisher {
             metadata,
         });
         s.submitted.fetch_add(1, Ordering::Release);
+        s.scene_pressure.store(false, Ordering::Release);
         drop(slot);
         s.changed.notify_all();
         PublishOutcome::Queued
@@ -447,6 +462,40 @@ pub struct ViewBudget {
 pub struct ViewReservation {
     shared: Arc<Shared>,
     bytes: usize,
+}
+
+// Each strong handle holds the full Arc allocation credit through destruction.
+// The index separately admits the tree and wrapper; this deliberately charges
+// the wrapper twice so its allocation stays covered after the value is dropped.
+pub(super) struct SceneHandle {
+    index: Arc<super::scene::SceneIndex>,
+    reset: u64,
+    _arc_credit: ViewReservation,
+}
+impl std::fmt::Debug for SceneHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SceneHandle").field(&self.index).finish()
+    }
+}
+impl std::ops::Deref for SceneHandle {
+    type Target = super::scene::SceneIndex;
+    fn deref(&self) -> &Self::Target {
+        &self.index
+    }
+}
+impl SceneHandle {
+    fn clone_admitted(&self, budget: &ViewBudget) -> Result<Self, ViewError> {
+        let credit = budget.reserve(scene_arc_bytes()?)?;
+        Ok(Self {
+            index: Arc::clone(&self.index),
+            reset: self.reset,
+            _arc_credit: credit,
+        })
+    }
+}
+fn scene_arc_bytes() -> Result<usize, ViewError> {
+    arc_layout::<super::scene::SceneIndex>()
+        .ok_or_else(|| error(ErrorKind::ResourceExhausted, "scene Arc layout overflow"))
 }
 
 impl ViewBudget {
@@ -690,6 +739,8 @@ impl ViewCatalog {
             slots,
             state: Mutex::new(State {
                 latest: None,
+                scene: None,
+                scene_seen: 0,
                 leases,
                 processed: 0,
                 latest_reset: 0,
@@ -713,6 +764,8 @@ impl ViewCatalog {
             idle: Duration::from_millis(limits.lease_idle_ms),
             clock,
             closed: AtomicBool::new(false),
+            scene_pressure: AtomicBool::new(false),
+            scene_generation: AtomicU64::new(0),
             poll: config.poll_interval,
             metadata,
         });
@@ -825,6 +878,85 @@ impl ViewCatalog {
         }
         Ok(Arc::clone(&entry.view))
     }
+    // Build outside catalog locks. At most the admitted query workers can build
+    // duplicates; each build and handle is independently byte-admitted.
+    pub(super) fn scene(
+        &self,
+        id: LeaseId,
+        key: ViewKey,
+        limits: &Limits,
+        job: &sc_kernel::Job,
+    ) -> Result<SceneHandle, ViewError> {
+        self.scene_with(id, key, limits, job, || {})
+    }
+
+    // The zero-sized production callback leaves no runtime instrumentation.
+    fn scene_with(
+        &self,
+        id: LeaseId,
+        key: ViewKey,
+        limits: &Limits,
+        job: &sc_kernel::Job,
+        after_build: impl FnOnce(),
+    ) -> Result<SceneHandle, ViewError> {
+        let s = &self.shared;
+        let budget = self.budget();
+        let generation = s.scene_generation.load(Ordering::Acquire);
+        let reset = s.reset.load(Ordering::Acquire);
+        {
+            let mut state = lock(&s.state);
+            expire(s, &mut state);
+            validate_scene_lease(&state, id, key)?;
+            scene_check(job)?;
+            if !s.scene_pressure.load(Ordering::Acquire)
+                && let Some(scene) = state
+                    .scene
+                    .as_ref()
+                    .filter(|scene| scene.index.key() == key && scene.reset == reset)
+            {
+                return scene.clone_admitted(&budget);
+            }
+        }
+        let index = super::scene::SceneIndex::build(self, id, key, limits, job)?;
+        after_build();
+        let credit = budget.reserve(scene_arc_bytes()?)?;
+        let built = SceneHandle {
+            index: Arc::new(index),
+            reset,
+            _arc_credit: credit,
+        };
+        scene_check(job)?;
+        let mut displaced = None;
+        {
+            let mut state = lock(&s.state);
+            expire(s, &mut state);
+            validate_scene_lease(&state, id, key)?;
+            scene_check(job)?;
+            if !s.scene_pressure.load(Ordering::Acquire)
+                && generation == s.scene_generation.load(Ordering::Acquire)
+                && reset == s.reset.load(Ordering::Acquire)
+            {
+                if let Some(existing) = state
+                    .scene
+                    .as_ref()
+                    .filter(|scene| scene.index.key() == key && scene.reset == reset)
+                {
+                    if let Ok(winner) = existing.clone_admitted(&budget) {
+                        drop(state);
+                        drop(built);
+                        return Ok(winner);
+                    }
+                    return Ok(built);
+                }
+                // Failure to reserve cache ownership leaves a valid uncached result.
+                if let Ok(cached) = built.clone_admitted(&budget) {
+                    displaced = state.scene.replace(cached);
+                }
+            }
+        }
+        drop(displaced);
+        Ok(built)
+    }
     /// Extend a live lease.
     ///
     /// # Errors
@@ -868,6 +1000,26 @@ impl ViewCatalog {
         self.shared.changed.notify_all();
     }
 }
+fn validate_scene_lease(state: &State, id: LeaseId, key: ViewKey) -> Result<(), ViewError> {
+    let entry = state
+        .leases
+        .iter()
+        .find(|entry| entry.lease.id == id)
+        .ok_or_else(|| error(ErrorKind::LeaseExpired, "lease expired"))?;
+    if entry.lease.key != key {
+        return Err(error(ErrorKind::StaleView, "view key does not match lease"));
+    }
+    Ok(())
+}
+fn scene_check(job: &sc_kernel::Job) -> Result<(), ViewError> {
+    job.charge(0).map_err(|_| {
+        if job.is_cancelled() {
+            error(ErrorKind::Cancelled, "view query cancelled")
+        } else {
+            error(ErrorKind::ResourceExhausted, "view query work exhausted")
+        }
+    })
+}
 fn expire(s: &Shared, state: &mut State) {
     let now = s.clock.now();
     let reset = s.reset.load(Ordering::Acquire);
@@ -875,6 +1027,35 @@ fn expire(s: &Shared, state: &mut State) {
     state
         .leases
         .retain(|e| !closed && e.reset == reset && now < e.deadline);
+}
+fn reclaim_scene(s: &Shared) {
+    let mut state = lock(&s.state);
+    expire(s, &mut state);
+    let generation = s.scene_generation.load(Ordering::Acquire);
+    let evict_scene = s.closed.load(Ordering::Acquire)
+        || s.scene_pressure.load(Ordering::Acquire)
+        || state.scene_seen != generation
+        || state.scene.as_ref().is_some_and(|scene| {
+            scene.reset != s.reset.load(Ordering::Acquire)
+                || !state
+                    .leases
+                    .iter()
+                    .any(|entry| entry.lease.key == scene.index.key())
+        });
+    state.scene_seen = generation;
+    let retired = if evict_scene {
+        state.scene.take()
+    } else {
+        None
+    };
+    drop(state);
+    drop(retired);
+}
+fn worker_can_finish(s: &Shared, state: &State, anchors_empty: bool) -> bool {
+    s.closed.load(Ordering::Acquire)
+        && anchors_empty
+        && state.scene.is_none()
+        && state.completed == s.submitted.load(Ordering::Acquire)
 }
 fn worker_loop(s: &Arc<Shared>, anchors: &mut Vec<Anchor>) {
     loop {
@@ -906,8 +1087,8 @@ fn worker_loop(s: &Arc<Shared>, anchors: &mut Vec<Anchor>) {
                 s.changed.notify_all();
             }
         }
+        reclaim_scene(s);
         let mut state = lock(&s.state);
-        expire(s, &mut state);
         if s.closed.load(Ordering::Acquire) || state.processed != s.version.load(Ordering::Acquire)
         {
             state.latest = None;
@@ -943,10 +1124,7 @@ fn worker_loop(s: &Arc<Shared>, anchors: &mut Vec<Anchor>) {
         }
         state.scans = state.scans.wrapping_add(1);
         s.changed.notify_all();
-        if s.closed.load(Ordering::Acquire)
-            && anchors.is_empty()
-            && state.completed == s.submitted.load(Ordering::Acquire)
-        {
+        if worker_can_finish(s, &state, anchors.is_empty()) {
             if let Some(pool) = &s.metadata {
                 for slot in &pool.slots {
                     drop(lock(slot).take());
@@ -1203,6 +1381,558 @@ mod tests {
     }
 
     #[test]
+    fn scene_cache_reuses_exact_live_key_and_reclaims_after_last_lease() {
+        let (db, catalog, mut publisher) = setup();
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([8; 16]), 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let a = catalog.acquire_latest(ClientId(1)).unwrap();
+        let b = catalog.acquire_latest(ClientId(2)).unwrap();
+        let limits = Limits::default();
+        let first = catalog
+            .scene(a.id, a.key, &limits, &sc_kernel::Job::new(None))
+            .unwrap();
+        let second = catalog
+            .scene(b.id, b.key, &limits, &sc_kernel::Job::new(None))
+            .unwrap();
+        assert!(Arc::ptr_eq(&first.index, &second.index));
+        catalog.release(a.id).unwrap();
+        assert_eq!(
+            catalog
+                .scene(a.id, a.key, &limits, &sc_kernel::Job::new(None))
+                .unwrap_err()
+                .kind,
+            ErrorKind::LeaseExpired
+        );
+        drop(first);
+        drop(second);
+        catalog.synchronize();
+        assert!(lock(&catalog.shared.state).scene.is_some());
+        catalog.release(b.id).unwrap();
+        catalog.synchronize();
+        assert!(lock(&catalog.shared.state).scene.is_none());
+    }
+
+    #[test]
+    fn scene_pressure_evicts_cache_and_requires_explicit_publication_retry() {
+        let (db, catalog, mut publisher) = setup();
+        let session = SessionId([9; 16]);
+        assert_eq!(
+            publisher.try_publish(&db, session, 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+        let held = catalog
+            .scene(
+                lease.id,
+                lease.key,
+                &Limits::default(),
+                &sc_kernel::Job::new(None),
+            )
+            .unwrap();
+        let after_build = catalog.shared.bytes.load(Ordering::Acquire);
+        let credit = catalog
+            .budget()
+            .reserve(catalog.budget().available_bytes())
+            .unwrap();
+        assert_eq!(
+            publisher.try_publish(&db, session, 1, PublicationKind::Accepted),
+            PublishOutcome::ResourceExhausted
+        );
+        catalog.synchronize();
+        assert!(lock(&catalog.shared.state).scene.is_none());
+        assert_eq!(
+            catalog.acquire_latest(ClientId(2)).unwrap_err().kind,
+            ErrorKind::Unavailable
+        );
+        assert!(catalog.get(lease.id, lease.key).is_ok());
+        drop(credit);
+        assert!(
+            catalog.shared.bytes.load(Ordering::Acquire)
+                >= after_build - scene_arc_bytes().unwrap()
+        );
+        drop(held);
+        assert!(catalog.shared.bytes.load(Ordering::Acquire) < after_build);
+        assert_eq!(
+            publisher.try_publish(&db, session, 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        assert!(catalog.acquire_latest(ClientId(2)).is_ok());
+    }
+
+    #[test]
+    fn scene_cancel_and_foreign_lease_never_install_cache() {
+        let (db, catalog, mut publisher) = setup();
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([10; 16]), 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+        let cancelled = sc_kernel::Job::new(None);
+        cancelled.cancel();
+        assert_eq!(
+            catalog
+                .scene(lease.id, lease.key, &Limits::default(), &cancelled)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Cancelled
+        );
+        assert_eq!(
+            catalog
+                .scene(
+                    LeaseId(lease.id.0 + 1),
+                    lease.key,
+                    &Limits::default(),
+                    &sc_kernel::Job::new(None)
+                )
+                .unwrap_err()
+                .kind,
+            ErrorKind::LeaseExpired
+        );
+        assert!(lock(&catalog.shared.state).scene.is_none());
+        let held = catalog
+            .scene(
+                lease.id,
+                lease.key,
+                &Limits::default(),
+                &sc_kernel::Job::new(None),
+            )
+            .unwrap();
+        catalog.disconnect(ClientId(1));
+        catalog.synchronize();
+        assert!(lock(&catalog.shared.state).scene.is_none());
+        drop(held);
+        publisher.finish();
+        catalog.synchronize();
+        assert!(lock(&catalog.shared.state).worker_done);
+    }
+
+    #[test]
+    fn scene_cached_tiles_match_uncached_bytes_at_every_lod() {
+        use sc_core::geom::{Point, Rect};
+        use sc_view::request::{LayerKind, TileQuery};
+        let (mut db, catalog, mut publisher) = setup();
+        let mut tx = db.begin();
+        tx.set_die(Some(Rect::new(
+            Point { x: 0, y: 0 },
+            Point { x: 100, y: 100 },
+        )))
+        .unwrap();
+        tx.add_blockage(
+            sc_db::BlockageKind::Placement,
+            Rect::new(Point { x: 10, y: 20 }, Point { x: 30, y: 40 }),
+            0.0,
+            None,
+        )
+        .unwrap();
+        let _ = tx.commit("geometry");
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([15; 16]), 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+        let limits = Limits::default();
+        let job = sc_kernel::Job::new(None);
+        let reference =
+            super::super::scene::SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job)
+                .unwrap();
+        let cached = catalog.scene(lease.id, lease.key, &limits, &job).unwrap();
+        for lod in 0..=3 {
+            let query = TileQuery {
+                lease: lease.id,
+                key: lease.key,
+                rect: Rect::new(Point { x: 5, y: 5 }, Point { x: 80, y: 80 }),
+                lod,
+                layers: vec![LayerKind::Die, LayerKind::Blockages],
+                max_records: 1,
+            };
+            let expected = reference.tile(&catalog, &query, &limits, &job).unwrap();
+            let actual = cached.tile(&catalog, &query, &limits, &job).unwrap();
+            assert_eq!(
+                sc_view::tile::encode_tile(&actual.tile, &limits).unwrap(),
+                sc_view::tile::encode_tile(&expected.tile, &limits).unwrap()
+            );
+            assert_eq!(actual.metadata, expected.metadata);
+        }
+    }
+
+    #[test]
+    fn scene_cancel_after_build_never_installs_index() {
+        let (db, catalog, mut publisher) = setup();
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([16; 16]), 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+        let budget = catalog.budget();
+        let before = budget.available_bytes();
+        let job = sc_kernel::Job::new(None);
+        let error = catalog
+            .scene_with(lease.id, lease.key, &Limits::default(), &job, || {
+                job.cancel();
+            })
+            .unwrap_err();
+        assert_eq!(
+            (error.kind, error.message.as_str()),
+            (ErrorKind::Cancelled, "view query cancelled")
+        );
+        assert!(lock(&catalog.shared.state).scene.is_none());
+        assert_eq!(budget.available_bytes(), before);
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "wall clock bounds the wait for worker thread teardown"
+    )]
+    fn scene_close_between_reclamation_and_shutdown_reclaims_cycle() {
+        let (db, catalog, mut publisher) = setup();
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([17; 16]), 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+        drop(
+            catalog
+                .scene(
+                    lease.id,
+                    lease.key,
+                    &Limits::default(),
+                    &sc_kernel::Job::new(None),
+                )
+                .unwrap(),
+        );
+        reclaim_scene(&catalog.shared);
+        let weak = Arc::downgrade(&catalog.shared);
+        {
+            let mut state = lock(&catalog.shared.state);
+            assert!(state.scene.is_some());
+            // Model release and finish in the worker's unlocked interval while
+            // holding the mutex, so the worker cannot race the assertion.
+            state.leases.clear();
+            publisher.finish();
+            assert!(!worker_can_finish(&catalog.shared, &state, true));
+        }
+        {
+            let (state, _) = catalog
+                .shared
+                .changed
+                .wait_timeout_while(
+                    lock(&catalog.shared.state),
+                    Duration::from_secs(2),
+                    |state| !state.worker_done,
+                )
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(state.worker_done, "worker did not finish");
+            assert!(state.scene.is_none());
+        }
+        drop(publisher);
+        drop(catalog);
+        let start = std::time::Instant::now();
+        while weak.upgrade().is_some() {
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "catalog cycle remains"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "four joined threads intentionally race cache admission"
+    )]
+    fn scene_concurrent_queries_share_first_completed_index() {
+        let (db, catalog, mut publisher) = setup();
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([11; 16]), 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+        let before = catalog.budget().available_bytes();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        for _ in 0..128 {
+                            match catalog.scene(
+                                lease.id,
+                                lease.key,
+                                &Limits::default(),
+                                &sc_kernel::Job::new(None),
+                            ) {
+                                Ok(scene) => return scene,
+                                Err(error)
+                                    if error.kind == ErrorKind::ResourceExhausted
+                                        && error.message == "view byte budget exhausted" =>
+                                {
+                                    std::thread::yield_now();
+                                }
+                                Err(error) => {
+                                    panic!("unexpected concurrent scene error: {error:?}")
+                                }
+                            }
+                        }
+                        panic!("scene admission remained contended")
+                    })
+                })
+                .collect();
+            let scenes: Vec<_> = handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect();
+            for scene in &scenes[1..] {
+                assert!(Arc::ptr_eq(&scenes[0].index, &scene.index));
+            }
+        });
+        catalog.release(lease.id).unwrap();
+        catalog.synchronize();
+        assert_eq!(catalog.budget().available_bytes(), before);
+    }
+
+    #[test]
+    fn scene_different_keys_preserve_old_lease_until_identity_reset() {
+        let (mut db, catalog, mut publisher) = setup();
+        let session = SessionId([12; 16]);
+        assert_eq!(
+            publisher.try_publish(&db, session, 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let old = catalog.acquire_latest(ClientId(1)).unwrap();
+        let old_index = catalog
+            .scene(
+                old.id,
+                old.key,
+                &Limits::default(),
+                &sc_kernel::Job::new(None),
+            )
+            .unwrap();
+        db.start_step();
+        let mut tx = db.begin();
+        tx.add_module("advance");
+        let _ = tx.commit("advance");
+        assert_eq!(
+            publisher.try_publish(&db, session, 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let new = catalog.acquire_latest(ClientId(2)).unwrap();
+        assert_ne!(old.key, new.key);
+        let new_index = catalog
+            .scene(
+                new.id,
+                new.key,
+                &Limits::default(),
+                &sc_kernel::Job::new(None),
+            )
+            .unwrap();
+        assert!(!Arc::ptr_eq(&old_index.index, &new_index.index));
+        assert!(
+            catalog
+                .scene(
+                    old.id,
+                    old.key,
+                    &Limits::default(),
+                    &sc_kernel::Job::new(None)
+                )
+                .is_ok()
+        );
+        assert_eq!(
+            catalog
+                .scene(
+                    old.id,
+                    new.key,
+                    &Limits::default(),
+                    &sc_kernel::Job::new(None)
+                )
+                .unwrap_err()
+                .kind,
+            ErrorKind::StaleView
+        );
+        assert_eq!(
+            publisher.try_publish(&db, session, 2, PublicationKind::Accepted),
+            PublishOutcome::ResourceExhausted
+        );
+        catalog.release(new.id).unwrap();
+        catalog.synchronize();
+        assert_eq!(
+            publisher.try_publish(&db, session, 2, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        assert_eq!(
+            catalog
+                .scene(
+                    old.id,
+                    old.key,
+                    &Limits::default(),
+                    &sc_kernel::Job::new(None)
+                )
+                .unwrap_err()
+                .kind,
+            ErrorKind::LeaseExpired
+        );
+        assert!(lock(&catalog.shared.state).scene.is_none());
+    }
+
+    #[test]
+    fn scene_expiry_reclaims_cache_while_a_handle_remains_charged() {
+        struct TestClock(AtomicU64);
+        impl Clock for TestClock {
+            fn now(&self) -> Duration {
+                Duration::from_millis(self.0.load(Ordering::Acquire))
+            }
+            fn retained_bytes(&self) -> Option<usize> {
+                Some(0)
+            }
+        }
+        let mut db = Db::new();
+        db.configure_view_accounting(100_000);
+        let limits = Limits::default();
+        let clock = Arc::new(TestClock(AtomicU64::new(0)));
+        let (catalog, mut publisher) = ViewCatalog::new(
+            &limits,
+            ViewConfig {
+                handoff_slots: 1,
+                anchors: 2,
+                poll_interval: Duration::from_millis(1),
+            },
+            clock.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([13; 16]), 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+        let held = catalog
+            .scene(lease.id, lease.key, &limits, &sc_kernel::Job::new(None))
+            .unwrap();
+        let before = catalog.budget().available_bytes();
+        clock.0.store(limits.lease_idle_ms, Ordering::Release);
+        catalog.synchronize();
+        assert!(lock(&catalog.shared.state).scene.is_none());
+        assert_eq!(
+            catalog
+                .scene(lease.id, lease.key, &limits, &sc_kernel::Job::new(None))
+                .unwrap_err()
+                .kind,
+            ErrorKind::LeaseExpired
+        );
+        assert_eq!(
+            catalog.budget().available_bytes(),
+            before + scene_arc_bytes().unwrap()
+        );
+        drop(held);
+        assert!(catalog.budget().available_bytes() > before + scene_arc_bytes().unwrap());
+    }
+
+    #[test]
+    fn scene_arc_allocation_and_last_handle_credit_are_bounded() {
+        let (db, catalog, mut publisher) = setup();
+        assert_eq!(
+            publisher.try_publish(&db, SessionId([14; 16]), 1, PublicationKind::Accepted),
+            PublishOutcome::Queued
+        );
+        catalog.synchronize();
+        let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+        let budget = catalog.budget();
+        let baseline = budget.available_bytes();
+        let job = sc_kernel::Job::new(None);
+        let ((), measured) = sc_alloc_probe::measure_peak(|| {
+            let index = super::super::scene::SceneIndex::build(
+                &catalog,
+                lease.id,
+                lease.key,
+                &Limits::default(),
+                &job,
+            )
+            .unwrap();
+            let credit = budget.reserve(scene_arc_bytes().unwrap()).unwrap();
+            let handle = SceneHandle {
+                index: Arc::new(index),
+                reset: catalog.shared.reset.load(Ordering::Acquire),
+                _arc_credit: credit,
+            };
+            let second = handle.clone_admitted(&budget).unwrap();
+            let two = budget.available_bytes();
+            drop(handle);
+            assert_eq!(budget.available_bytes(), two + scene_arc_bytes().unwrap());
+            drop(second);
+        });
+        assert!(measured.valid, "{measured:?}");
+        // Empty geometry still has one admitted root and insertion scratch.
+        let tree_and_scratch = 8 * 96 + 4 * 96 + 4 * 112;
+        assert!(
+            measured.peak_bytes
+                <= tree_and_scratch + arc_layout::<super::super::scene::SceneIndex>().unwrap()
+        );
+        assert_eq!(budget.available_bytes(), baseline);
+    }
+
+    #[test]
+    fn scene_pressure_publication_refusal_requires_session_retry() {
+        use crate::session::{Session, SessionViewStatus};
+        let limits = Limits::default();
+        let policy = FrozenMetadataPolicy::from_limits(&limits, 100_000).unwrap();
+        let (catalog, publisher) = ViewCatalog::new_with_metadata(
+            &limits,
+            ViewConfig {
+                handoff_slots: 1,
+                anchors: 2,
+                poll_interval: Duration::from_millis(1),
+            },
+            Arc::new(SystemClock::default()),
+            policy,
+            None,
+        )
+        .unwrap();
+        let budget = catalog.budget();
+        let held = budget.reserve(budget.available_bytes()).unwrap();
+        let registry = Arc::new(crate::Registry::new());
+        let build = crate::buildid::BuildId::from_parts("test", Some("test"), false);
+        let mut session = Session::new(registry, build, &sc_worker::Workers::default())
+            .unwrap()
+            .with_views(publisher)
+            .unwrap();
+        assert_eq!(
+            session.view_status(),
+            SessionViewStatus::Publication(PublishOutcome::ResourceExhausted)
+        );
+        catalog.synchronize();
+        assert_eq!(
+            catalog.acquire_latest(ClientId(1)).unwrap_err().kind,
+            ErrorKind::Unavailable
+        );
+        drop(held);
+        catalog.synchronize();
+        assert_eq!(
+            session.view_status(),
+            SessionViewStatus::Publication(PublishOutcome::ResourceExhausted)
+        );
+        assert_eq!(
+            session.retry_views(),
+            SessionViewStatus::Publication(PublishOutcome::Queued)
+        );
+        catalog.synchronize();
+        assert!(catalog.acquire_latest(ClientId(1)).is_ok());
+    }
+
+    #[test]
     fn invalidation_discards_queued_freshness_without_resetting_accepted_leases() {
         let (db, catalog, mut publisher) = setup();
         let session = SessionId([8; 16]);
@@ -1402,6 +2132,8 @@ mod tests {
             slots: vec![Mutex::new(None)],
             state: Mutex::new(State {
                 latest: None,
+                scene: None,
+                scene_seen: 0,
                 leases: Vec::new(),
                 processed: 0,
                 latest_reset: 0,
@@ -1425,6 +2157,8 @@ mod tests {
             idle: Duration::from_secs(60),
             clock: Arc::new(SystemClock::default()),
             closed: AtomicBool::new(false),
+            scene_pressure: AtomicBool::new(false),
+            scene_generation: AtomicU64::new(0),
             poll: Duration::from_secs(1),
             metadata: Some(MetadataPool {
                 policy,
