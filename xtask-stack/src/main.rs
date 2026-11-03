@@ -2,6 +2,7 @@
 //! runs this binary on demand, so its own commands start without building the stack.
 
 mod bench;
+mod benchmarks;
 mod brand;
 mod capabilities;
 mod cite;

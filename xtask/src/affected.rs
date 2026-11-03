@@ -52,6 +52,9 @@ const TEXT_ONLY: [&str; 10] = [
 /// designs, the worker sources, the fuzz inputs).
 const XTASK_INPUT_PREFIXES: [&str; 3] = ["bench/", "workers/", "fuzz/"];
 
+/// The recorded benchmark runs, which the docs generation reads.
+const RESULTS_PREFIX: &str = "bench/results/";
+
 /// The folder of the runnable guide pages.
 const GUIDE_PREFIX: &str = "docs/site/src/content/docs/guide/";
 
@@ -156,6 +159,10 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
             docs = true;
             guide |= f.starts_with(GUIDE_PREFIX);
             mapped = true;
+        }
+        if f.starts_with(RESULTS_PREFIX) {
+            // `docs` writes `benchmarks.json` from the recorded runs.
+            docs = true;
         }
         if XTASK_INPUT_PREFIXES.iter().any(|p| f.starts_with(p)) && has("xtask-stack") {
             seeds.insert("xtask-stack".to_owned());
@@ -512,6 +519,18 @@ mod tests {
         // A root text file runs nothing beyond the always-run checks.
         let s = sel(&ws, &["GLOSSARY.md"]);
         assert!(s.crates.is_empty() && !s.docs && !s.guide && !s.help && !s.is_full());
+    }
+
+    #[test]
+    fn a_recorded_result_runs_the_docs_build() {
+        let ws = small();
+        let s = sel(
+            &ws,
+            &["bench/results/corpus/pulp/sc-synth-sky130/20261102T162711Z-sc-synth-sky130.json"],
+        );
+        assert!(s.docs && !s.guide && !s.help && !s.is_full());
+        // Other files of `bench/` do not.
+        assert!(!sel(&ws, &["bench/designs.toml"]).docs);
     }
 
     #[test]

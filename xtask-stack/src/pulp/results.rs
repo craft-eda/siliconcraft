@@ -19,6 +19,34 @@ pub(crate) const SCHEMA_VERSION: u32 = 2;
 /// The directory of the result files, relative to the workspace root.
 pub(crate) const RESULTS_DIR: &str = "bench/results/corpus/pulp";
 
+/// The directory of the result files of a run that is not recorded (ignored by version control).
+pub(crate) const SCRATCH_DIR: &str = "target/bench/corpus/pulp";
+
+/// The arguments that ask the version control whether the tree has changes. The result files are
+/// left out, so the runs of one session can be recorded one after the other before they are
+/// committed.
+pub(crate) const DIRTY_ARGS: [&str; 5] = [
+    "status",
+    "--porcelain",
+    "--",
+    ".",
+    ":(exclude)bench/results",
+];
+
+/// The directory that the result file of a run goes to: `bench/results/` with `--record` (after
+/// the check of `benchmarks::require_recordable`), else [`SCRATCH_DIR`].
+/// A dry run writes nothing (`None`).
+pub(crate) fn output_dir(root: &Path, dry: bool, record: bool) -> Result<Option<PathBuf>> {
+    if dry {
+        return Ok(None);
+    }
+    if record {
+        crate::benchmarks::require_recordable(root)?;
+        return Ok(Some(root.join(RESULTS_DIR)));
+    }
+    Ok(Some(root.join(SCRATCH_DIR)))
+}
+
 /// The outcome of one variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

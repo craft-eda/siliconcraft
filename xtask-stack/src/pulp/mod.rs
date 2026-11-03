@@ -3,7 +3,7 @@
 //! The package comes from nix (`SC_PULP_BENCH`, `nix/pulp-bench.nix`) in `nix develop .#synth`
 //! and `.#ref`. `manifest` writes or checks `bench/corpus/pulp.toml` from it; `elaborate`
 //! runs one elaboration target over the variants and writes a result file under
-//! `bench/results/corpus/pulp/`. Results are tracking only.
+//! `bench/results/corpus/pulp/` with `--record`, else `target/bench/`. Results are tracking only.
 
 mod elaborate;
 pub(crate) mod filelist;
@@ -12,7 +12,7 @@ pub(crate) mod proctree;
 mod profile;
 pub(crate) mod results;
 pub(crate) mod slang_args;
-mod synth;
+pub(crate) mod synth;
 
 use std::path::{Path, PathBuf};
 
@@ -56,6 +56,10 @@ pub enum Action {
         /// Print the summary but write no result file.
         #[arg(long)]
         dry: bool,
+        /// Write the result file to `bench/results/` (needs a clean tree and a HEAD reachable from
+        /// `origin/main`). Without it the file goes to `target/bench/`.
+        #[arg(long, conflicts_with = "dry")]
+        record: bool,
         /// With `--tool sc`: read the variants without the Slang options (every knob of them
         /// at its default). The rows then say `slang_args_applied = false`. It is the baseline
         /// that shows what the options change.
@@ -90,6 +94,10 @@ pub enum Action {
         /// Print the summary but write no result file.
         #[arg(long)]
         dry: bool,
+        /// Write the result file to `bench/results/` (needs a clean tree and a HEAD reachable from
+        /// `origin/main`). Without it the file goes to `target/bench/`.
+        #[arg(long, conflicts_with = "dry")]
+        record: bool,
         /// Check each netlist against its RTL with `equiv.netlist` as a last step `equiv`,
         /// with the clock and resets of `bench/corpus/pulp-equiv.toml` (a variant without an
         /// entry fails at `setup`). The result goes to the target `sc-synth-equiv-sky130`, and
@@ -179,6 +187,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             timeout,
             mem_cap,
             dry,
+            record,
             no_slang_options,
         } => elaborate::run(
             root,
@@ -190,6 +199,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 timeout_s: *timeout,
                 mem_cap_mib: mem_cap * 1024,
                 dry: *dry,
+                record: *record,
                 with_slang_args: !*no_slang_options,
             },
         ),
@@ -200,6 +210,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             mem_cap,
             jobs,
             dry,
+            record,
             equiv,
             equiv_time,
             equiv_engine,
@@ -213,6 +224,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 mem_cap_mib: mem_cap.map(|g| g * 1024),
                 jobs: *jobs,
                 dry: *dry,
+                record: *record,
                 to: None,
                 profile: None,
                 equiv: if *equiv {
@@ -281,6 +293,7 @@ mod platform_tests {
             timeout: 1,
             mem_cap: 1,
             dry: false,
+            record: false,
             no_slang_options: false,
         };
         let err = run(Path::new("/nonexistent"), &action).unwrap_err();

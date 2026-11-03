@@ -183,6 +183,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             mem_cap_mib: None,
             jobs: 1,
             dry: true,
+            record: false,
             to: Some(to.to_owned()),
             equiv: None,
             profile: Some(Profile {

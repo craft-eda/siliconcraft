@@ -21,7 +21,7 @@ use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::filelist;
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
-use super::results::{Machine, RESULTS_DIR, Skipped, Status, utc_stamp, write_new};
+use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
 use crate::ref_synth::{CONFIG, Config};
 use crate::synth_area::{Totals, design_totals, flow_text, liberty_areas};
@@ -176,6 +176,8 @@ pub(crate) struct Options {
     /// How many variants run at the same time.
     pub jobs: usize,
     pub dry: bool,
+    /// Write to `bench/results/` instead of `target/bench/`.
+    pub record: bool,
     /// Stop after this step (a path of `STEPS`); the netlist is then not read.
     pub to: Option<String>,
     /// Capture a Tracy trace of each step (`bench corpus profile`).
@@ -968,7 +970,7 @@ fn run_parallel<T: Send>(
 
 /// The commit and whether the tree has changes, from `git` run with the given arguments.
 fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
-    let dirty = !git(&["status", "--porcelain"]).is_empty();
+    let dirty = !git(&DIRTY_ARGS).is_empty();
     (git(&["rev-parse", "HEAD"]), dirty)
 }
 
@@ -983,6 +985,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if generate(&pkg)? != m {
         bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
     }
+    // Checked before the sweep, which takes long.
+    let out_dir = output_dir(root, o.dry, o.record)?;
     let (variants, skipped) = select(&m, &o.variants, o.max_cells, &o.max_size)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
@@ -1071,8 +1075,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         issues: BTreeMap::new(),
     };
     print!("\n{}", sweep.summary());
-    if !o.dry {
-        let path = sweep.write(&root.join(RESULTS_DIR))?;
+    if let Some(dir) = out_dir {
+        let path = sweep.write(&dir)?;
         println!(
             "wrote {}",
             path.strip_prefix(root).unwrap_or(&path).display()
@@ -1129,7 +1133,7 @@ mod tests {
     fn source_state_reads_the_commit_and_the_dirty_flag() {
         let fake = |dirty: &'static str| {
             move |args: &[&str]| match args {
-                ["status", "--porcelain"] => dirty.to_owned(),
+                a if a == DIRTY_ARGS => dirty.to_owned(),
                 ["rev-parse", "HEAD"] => "abc123".to_owned(),
                 _ => panic!("unexpected git call {args:?}"),
             }
@@ -1371,6 +1375,7 @@ mod tests {
             mem_cap_mib: Some(1024),
             jobs: 2,
             dry: true,
+            record: false,
             to: None,
             profile: None,
             equiv: None,

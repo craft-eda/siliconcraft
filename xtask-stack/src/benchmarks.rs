@@ -1,0 +1,1078 @@
+//! The recorded benchmark runs as one generated file, `docs/site/generated/benchmarks.json`.
+//!
+//! Every file under `bench/results/` is read with the serde types of the writers
+//! (`pulp/results.rs`, `pulp/synth.rs`); a file that does not parse is an error that names the
+//! file. The output is normalised: maps are sorted, runs are ordered by the UTC stamp of the
+//! file name (then the target and the path), dates come from the stamp, and a field that a run
+//! did not measure is absent. Whether a commit is on main is computed with `git` at generation
+//! time; without `git` (or without `origin/main`) the file says so and leaves the flag out.
+//!
+//! The changed list of a target compares its last two runs that are clean, on main and from the
+//! host of the latest run of the target.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+
+use crate::pulp::{results, synth};
+
+/// The directory of the recorded runs, relative to the workspace root.
+pub(crate) const RESULTS_ROOT: &str = "bench/results";
+
+/// The ref that a recorded run must be reachable from.
+pub(crate) const MAIN_REF: &str = "origin/main";
+
+/// An area that moves by more than this many percent is a change.
+pub(crate) const AREA_CHANGE_PCT: f64 = 0.5;
+
+/// CPU time that moves by more than this many percent is a change, when both runs started on a
+/// quiet host.
+pub(crate) const CPU_CHANGE_PCT: f64 = 10.0;
+
+/// A run started on a quiet host when its one-minute load average divided by the cores is below
+/// this.
+pub(crate) const QUIET_LOAD_PER_CORE: f64 = 0.25;
+
+/// The status of a passing `verdict.json` (`RunStatus::Equivalent` of `sc-equiv`).
+const EQUIV_OK: &str = "equivalent";
+
+const MARK_DIRTY: &str = "dirty";
+const MARK_OFF_MAIN: &str = "off_main";
+const MARK_NOT_PROVED: &str = "not_proved_equivalent";
+
+// ---------------------------------------------------------------------------------------
+// The output
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Output {
+    git: GitInfo,
+    thresholds: Thresholds,
+    suites: BTreeMap<String, Suite>,
+}
+
+#[derive(Debug, Serialize)]
+struct GitInfo {
+    /// Whether `on_main` could be computed.
+    available: bool,
+    main_ref: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct Thresholds {
+    area_pct: f64,
+    cpu_pct: f64,
+    quiet_load_per_core: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct Suite {
+    targets: BTreeMap<String, Target>,
+}
+
+#[derive(Debug, Serialize)]
+struct Target {
+    /// `elaborate` or `synth`.
+    kind: &'static str,
+    /// The host of the latest run: the one the trends and the changed list follow.
+    host_id: String,
+    runs: Vec<Run>,
+    changed: Changed,
+}
+
+#[derive(Debug, Serialize, Default)]
+struct Changed {
+    /// The ids of the two runs that were compared; absent when fewer than two qualify.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
+    items: Vec<Change>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChangeKind {
+    NewlyOk,
+    NewlyFailing,
+    Area,
+    Cpu,
+    Equiv,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub(crate) struct Change {
+    design_id: String,
+    kind: ChangeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<f64>,
+    /// The change in percent of `from`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pct: Option<f64>,
+}
+
+#[derive(Debug, Serialize, Clone, Default)]
+pub(crate) struct Run {
+    /// The sweep id: the file name without `.json`.
+    id: String,
+    /// The path relative to the workspace root.
+    file: String,
+    commit: String,
+    dirty: bool,
+    /// Whether the commit is reachable from `origin/main`; absent when `git` could not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    on_main: Option<bool>,
+    /// From the UTC stamp of the file name.
+    date: String,
+    host_id: String,
+    cores: u64,
+    /// The one-minute load average at the start of the first row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    load: Option<f64>,
+    marks: Vec<&'static str>,
+    rows: Vec<Row>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Default)]
+pub(crate) struct Row {
+    design_id: String,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cells: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flops: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    area_um2: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ops: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registers: Option<u64>,
+    wall_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu_s: Option<f64>,
+    max_rss_mib: u64,
+    /// The verdict of the netlist check; absent when the run did not check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    equiv: Option<String>,
+    marks: Vec<&'static str>,
+}
+
+// ---------------------------------------------------------------------------------------
+// Reading
+
+/// `-0.0` becomes `0.0`.
+fn norm(f: f64) -> f64 {
+    if f == 0.0 { 0.0 } else { f }
+}
+
+/// The one-minute load average of a `/proc/loadavg` triple.
+fn load1(s: &str) -> Option<f64> {
+    s.split_whitespace().next()?.parse().ok()
+}
+
+/// `20261028T182304Z` as `2026-10-28T18:23:04Z`; `None` if `stamp` is not a stamp.
+fn stamp_date(stamp: &str) -> Option<String> {
+    let b = stamp.as_bytes();
+    let ok = b.len() == 16
+        && b[8] == b'T'
+        && b[15] == b'Z'
+        && b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit);
+    ok.then(|| {
+        format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &stamp[..4],
+            &stamp[4..6],
+            &stamp[6..8],
+            &stamp[9..11],
+            &stamp[11..13],
+            &stamp[13..15]
+        )
+    })
+}
+
+/// One parsed file, before the `git` flags.
+struct Parsed {
+    suite: String,
+    target: String,
+    kind: &'static str,
+    stamp: String,
+    run: Run,
+}
+
+fn elaborate_row(r: &results::Row) -> Row {
+    Row {
+        design_id: r.design_id.clone(),
+        status: r.status.as_str().to_owned(),
+        error_code: r.outcome.error_codes.keys().next().cloned(),
+        ops: r.outcome.word.as_ref().map(|w| w.ops),
+        registers: r.outcome.word.as_ref().map(|w| w.registers),
+        wall_s: norm(r.wall_s),
+        max_rss_mib: r.max_rss_mib,
+        ..Row::default()
+    }
+}
+
+fn synth_row(r: &synth::Row) -> Row {
+    let mut marks = Vec::new();
+    // Only a row with a netlist can be checked.
+    if r.status == results::Status::Ok && r.equiv.as_ref().is_none_or(|e| e.status != EQUIV_OK) {
+        marks.push(MARK_NOT_PROVED);
+    }
+    Row {
+        design_id: r.design_id.clone(),
+        status: r.status.as_str().to_owned(),
+        failed_step: r.failed_step.clone(),
+        error_code: r.error_code.clone(),
+        cells: r.cells,
+        flops: r.flops,
+        area_um2: r.area_um2.map(norm),
+        wall_s: norm(r.wall_s),
+        cpu_s: Some(norm(r.cpu_s)),
+        max_rss_mib: r.max_rss_mib,
+        equiv: r.equiv.as_ref().map(|e| e.status.clone()),
+        marks,
+        ..Row::default()
+    }
+}
+
+/// The fields of a sweep header that both writers share.
+struct Header {
+    id: String,
+    target: String,
+    commit: String,
+    dirty: bool,
+    version: u32,
+    current: u32,
+    machine: results::Machine,
+    load: Option<f64>,
+}
+
+/// Parses the file `rel` (relative to `bench/results`) with the type of its writer.
+fn parse_file(rel: &Path, text: &str) -> Result<Parsed> {
+    let parts: Vec<&str> = rel
+        .iter()
+        .map(|p| p.to_str().context("the path is not UTF-8"))
+        .collect::<Result<_>>()?;
+    let [suite @ .., target, name] = parts.as_slice() else {
+        bail!("a result file lives in <suite>/<target>/<file>");
+    };
+    if suite.is_empty() {
+        bail!("a result file lives in <suite>/<target>/<file>");
+    }
+    let id = name
+        .strip_suffix(".json")
+        .context("a result file name ends in .json")?;
+    let stamp = id.get(..16).unwrap_or_default();
+    let date = stamp_date(stamp).context("the file name does not start with a UTC stamp")?;
+    if id.get(16..) != Some(&format!("-{target}")[..]) {
+        bail!("the file name is not <stamp>-{target}.json");
+    }
+    let value: serde_json::Value = serde_json::from_str(text).context("not JSON")?;
+    let (kind, h, rows) = if value.get("cpu_limit_s").is_some() {
+        let s: synth::Sweep =
+            serde_json::from_value(value).context("not a synth sweep (it has cpu_limit_s)")?;
+        let h = Header {
+            id: s.id,
+            target: s.target_id,
+            commit: s.siliconcraft_commit,
+            dirty: s.siliconcraft_dirty,
+            version: s.schema_version,
+            current: synth::SCHEMA_VERSION,
+            machine: s.machine,
+            load: s.rows.first().and_then(|r| load1(&r.loadavg_start)),
+        };
+        ("synth", h, s.rows.iter().map(synth_row).collect::<Vec<_>>())
+    } else {
+        let s: results::Sweep = serde_json::from_value(value).context("not an elaborate sweep")?;
+        let h = Header {
+            id: s.id,
+            target: s.target_id,
+            commit: s.siliconcraft_commit,
+            dirty: s.siliconcraft_dirty,
+            version: s.schema_version,
+            current: results::SCHEMA_VERSION,
+            machine: s.machine,
+            load: s.rows.first().and_then(|r| load1(&r.loadavg_start)),
+        };
+        (
+            "elaborate",
+            h,
+            s.rows.iter().map(elaborate_row).collect::<Vec<_>>(),
+        )
+    };
+    // Older versions are read with the current struct; a real bump keeps the old struct.
+    if h.version == 0 || h.version > h.current {
+        bail!(
+            "schema version {} is not between 1 and {}",
+            h.version,
+            h.current
+        );
+    }
+    if h.id != id || h.target != *target {
+        bail!("the sweep id or target inside the file differs from its name");
+    }
+    let mut marks = Vec::new();
+    if h.dirty {
+        marks.push(MARK_DIRTY);
+    }
+    Ok(Parsed {
+        suite: suite.join("/"),
+        target: (*target).to_owned(),
+        kind,
+        stamp: stamp.to_owned(),
+        run: Run {
+            id: id.to_owned(),
+            file: format!("{RESULTS_ROOT}/{}", rel.to_string_lossy()),
+            commit: h.commit,
+            dirty: h.dirty,
+            on_main: None,
+            date,
+            host_id: h.machine.host_id,
+            cores: h.machine.cores,
+            load: h.load.map(norm),
+            marks,
+            rows,
+        },
+    })
+}
+
+/// The files under `dir` as (path relative to `dir`, text), in path order.
+fn read_dir(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, String)>) -> Result<()> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .with_context(|| format!("cannot read {}", dir.display()))?
+            .collect::<std::io::Result<_>>()?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for e in entries {
+            let path = e.path();
+            if e.file_type()?.is_dir() {
+                walk(base, &path, out)?;
+            } else {
+                let text = std::fs::read_to_string(&path)
+                    .with_context(|| format!("cannot read {}", path.display()))?;
+                out.push((path.strip_prefix(base)?.to_path_buf(), text));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    if dir.is_dir() {
+        walk(dir, dir, &mut out)?;
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------
+// Building
+
+/// The runs as the output. `on_main` says for a commit whether it is reachable from main
+/// (`None`: `git` cannot say); `git_note` explains why when it cannot.
+pub(crate) fn build(
+    files: &[(PathBuf, String)],
+    on_main: &dyn Fn(&str) -> Option<bool>,
+    git_note: Option<String>,
+) -> Result<Output> {
+    let mut parsed = Vec::new();
+    for (rel, text) in files {
+        parsed.push(
+            parse_file(rel, text).with_context(|| format!("{RESULTS_ROOT}/{}", rel.display()))?,
+        );
+    }
+    parsed.sort_by(|a, b| {
+        (&a.stamp, &a.target, &a.run.file).cmp(&(&b.stamp, &b.target, &b.run.file))
+    });
+    let mut suites: BTreeMap<String, BTreeMap<String, (&'static str, Vec<Run>)>> = BTreeMap::new();
+    for mut p in parsed {
+        p.run.on_main = on_main(&p.run.commit);
+        if p.run.on_main == Some(false) {
+            p.run.marks.insert(0, MARK_OFF_MAIN);
+        }
+        suites
+            .entry(p.suite)
+            .or_default()
+            .entry(p.target)
+            .or_insert((p.kind, Vec::new()))
+            .1
+            .push(p.run);
+    }
+    let suites = suites
+        .into_iter()
+        .map(|(name, targets)| {
+            let targets = targets
+                .into_iter()
+                .map(|(t, (kind, runs))| {
+                    let host_id = runs.last().map(|r| r.host_id.clone()).unwrap_or_default();
+                    let changed = changed_list(&runs, &host_id);
+                    (
+                        t,
+                        Target {
+                            kind,
+                            host_id,
+                            runs,
+                            changed,
+                        },
+                    )
+                })
+                .collect();
+            (name, Suite { targets })
+        })
+        .collect();
+    Ok(Output {
+        git: GitInfo {
+            available: git_note.is_none(),
+            main_ref: MAIN_REF,
+            note: git_note,
+        },
+        thresholds: Thresholds {
+            area_pct: AREA_CHANGE_PCT,
+            cpu_pct: CPU_CHANGE_PCT,
+            quiet_load_per_core: QUIET_LOAD_PER_CORE,
+        },
+        suites,
+    })
+}
+
+/// The runs that the changed list may compare: clean, on main, from `host`.
+fn comparable(r: &Run, host: &str) -> bool {
+    !r.dirty && r.on_main == Some(true) && r.host_id == host
+}
+
+/// The changes between the last two comparable runs of `runs` (in order).
+fn changed_list(runs: &[Run], host: &str) -> Changed {
+    let mut it = runs.iter().rev().filter(|r| comparable(r, host));
+    let (Some(to), Some(from)) = (it.next(), it.next()) else {
+        return Changed::default();
+    };
+    Changed {
+        from: Some(from.id.clone()),
+        to: Some(to.id.clone()),
+        items: changes(from, to),
+    }
+}
+
+/// Whether the run started on a quiet host.
+#[allow(clippy::cast_precision_loss, reason = "a core count")]
+fn quiet(r: &Run) -> bool {
+    r.cores > 0
+        && r.load
+            .is_some_and(|l| l / (r.cores as f64) < QUIET_LOAD_PER_CORE)
+}
+
+/// The percent by which `to` differs from `from`; `None` if `from` is zero and `to` is not.
+fn pct(from: f64, to: f64) -> Option<f64> {
+    if from == 0.0 {
+        return (to == 0.0).then_some(0.0);
+    }
+    Some(norm((to - from) / from * 100.0))
+}
+
+/// Whether `to` differs from `from` by more than `limit` percent.
+fn moved(from: f64, to: f64, limit: f64) -> bool {
+    pct(from, to).is_none_or(|p| p.abs() > limit)
+}
+
+/// The changes from `from` to `to`, in the order of the rows of `to`. A design that only one of
+/// the runs has is not compared.
+pub(crate) fn changes(from: &Run, to: &Run) -> Vec<Change> {
+    let before: BTreeMap<&str, &Row> = from
+        .rows
+        .iter()
+        .map(|r| (r.design_id.as_str(), r))
+        .collect();
+    let cpu_ok = quiet(from) && quiet(to);
+    let mut out = Vec::new();
+    for r in &to.rows {
+        let Some(p) = before.get(r.design_id.as_str()) else {
+            continue;
+        };
+        let (was_ok, is_ok) = (p.status == "ok", r.status == "ok");
+        if was_ok != is_ok {
+            out.push(Change {
+                design_id: r.design_id.clone(),
+                kind: if is_ok {
+                    ChangeKind::NewlyOk
+                } else {
+                    ChangeKind::NewlyFailing
+                },
+                from_status: Some(p.status.clone()),
+                to_status: Some(r.status.clone()),
+                from: None,
+                to: None,
+                pct: None,
+            });
+            continue;
+        }
+        // A run that checks equivalence is compared by its verdict only.
+        if p.equiv.is_some() || r.equiv.is_some() {
+            if p.equiv != r.equiv {
+                out.push(Change {
+                    design_id: r.design_id.clone(),
+                    kind: ChangeKind::Equiv,
+                    from_status: p.equiv.clone(),
+                    to_status: r.equiv.clone(),
+                    from: None,
+                    to: None,
+                    pct: None,
+                });
+            }
+            continue;
+        }
+        if !is_ok {
+            continue;
+        }
+        let metric = |kind, a: Option<f64>, b: Option<f64>, limit| {
+            let (a, b) = (a?, b?);
+            moved(a, b, limit).then(|| Change {
+                design_id: r.design_id.clone(),
+                kind,
+                from_status: None,
+                to_status: None,
+                from: Some(a),
+                to: Some(b),
+                pct: pct(a, b),
+            })
+        };
+        out.extend(metric(
+            ChangeKind::Area,
+            p.area_um2,
+            r.area_um2,
+            AREA_CHANGE_PCT,
+        ));
+        if cpu_ok {
+            out.extend(metric(ChangeKind::Cpu, p.cpu_s, r.cpu_s, CPU_CHANGE_PCT));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------
+// `git`
+
+fn git_code(root: &Path, args: &[&str]) -> Option<i32> {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()
+        .and_then(|o| o.status.code())
+}
+
+/// Why `on_main` cannot be computed, or `None` when it can.
+fn on_main_unavailable(root: &Path) -> Option<String> {
+    match git_code(root, &["rev-parse", "--verify", "--quiet", MAIN_REF]) {
+        Some(0) => None,
+        Some(_) => Some(format!("git has no {MAIN_REF}; on_main is not computed")),
+        None => Some("git is not available; on_main is not computed".to_owned()),
+    }
+}
+
+/// Whether `commit` is reachable from [`MAIN_REF`]. A commit that `git` does not know is not.
+fn reachable(root: &Path, commit: &str) -> Option<bool> {
+    // The text comes from a file: only a full hash is handed to the tool, never an option.
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(false);
+    }
+    let code = git_code(root, &["merge-base", "--is-ancestor", commit, MAIN_REF])?;
+    Some(code == 0)
+}
+
+/// The decision of `--record`: `dirty` is the output of `git status --porcelain` (without the
+/// result files), `head_on_main` whether HEAD is reachable from main.
+pub(crate) fn check_record(dirty: &str, head_on_main: Option<bool>) -> Result<()> {
+    if !dirty.trim().is_empty() {
+        bail!(
+            "--record needs a clean tree (a recorded run names one commit); commit or stash:\n{}",
+            dirty.trim_end()
+        );
+    }
+    match head_on_main {
+        Some(true) => Ok(()),
+        Some(false) => bail!(
+            "--record needs HEAD to be reachable from {MAIN_REF}; merge first, or run without \
+             --record to write under target/bench/"
+        ),
+        None => bail!(
+            "--record cannot tell whether HEAD is on {MAIN_REF} (no git or no {MAIN_REF}); \
+             `git fetch origin` or run without --record"
+        ),
+    }
+}
+
+/// Fails unless a recorded run is allowed here (see [`check_record`]).
+pub(crate) fn require_recordable(root: &Path) -> Result<()> {
+    let dirty = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(results::DIRTY_ARGS)
+        .output()
+        .context("--record needs git")?;
+    if !dirty.status.success() {
+        bail!("--record: `git status` failed");
+    }
+    let head_on_main = match on_main_unavailable(root) {
+        Some(_) => None,
+        None => reachable(root, "HEAD"),
+    };
+    check_record(&String::from_utf8_lossy(&dirty.stdout), head_on_main)
+}
+
+// ---------------------------------------------------------------------------------------
+// The step of `cargo xtask docs`
+
+/// Reads `bench/results/` under `root` and returns the text of `benchmarks.json`.
+pub(crate) fn generate(root: &Path) -> Result<String> {
+    let files = read_dir(&root.join(RESULTS_ROOT))?;
+    let note = on_main_unavailable(root);
+    let mut known: BTreeMap<String, Option<bool>> = BTreeMap::new();
+    if note.is_none() {
+        // A file that does not parse is reported by `build` with its name.
+        let commits: BTreeSet<String> = files
+            .iter()
+            .filter_map(|(rel, text)| parse_file(rel, text).ok().map(|p| p.run.commit))
+            .collect();
+        for c in commits {
+            let r = reachable(root, &c);
+            known.insert(c, r);
+        }
+    }
+    let out = build(&files, &|c| known.get(c).copied().flatten(), note)?;
+    Ok(serde_json::to_string_pretty(&out)? + "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn machine(host: &str) -> Value {
+        json!({"host_id": host, "cpu_model": "cpu", "cores": 16, "mem_total_mib": 1024,
+               "kernel": "6.12"})
+    }
+
+    fn synth_row_json(id: &str, status: &str, area: Option<f64>, cpu: f64, load: &str) -> Value {
+        let ok = status == "ok";
+        json!({
+            "design_id": id, "cells_estimate": 10, "status": status,
+            "failed_step": if ok { Value::Null } else { json!("map") },
+            "first_error": null, "error_code": null,
+            "cells": area.map(|_| 100), "flops": area.map(|_| 10), "latches": null,
+            "clock_gates": null, "area_um2": area, "steps": [], "wall_s": cpu + 1.0,
+            "cpu_s": cpu, "max_rss_mib": 50, "sampled_peak_mib": 60,
+            "loadavg_start": load, "loadavg_end": load, "log_dir": "out/x"
+        })
+    }
+
+    fn synth_file(stamp: &str, commit: &str, dirty: bool, host: &str, rows: &[Value]) -> String {
+        let target = "sc-synth-sky130";
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1, "sweep_id": format!("{stamp}-{target}"), "target_id": target,
+            "corpus_version": "v", "corpus_commit": "c", "corpus_path": "/p",
+            "siliconcraft_commit": commit, "siliconcraft_dirty": dirty,
+            "flake_lock_sha256": "f", "tool_version": "w", "library": "l", "dont_use": [],
+            "cpu_limit_s": 1800, "wall_limit_s": 7200, "mem_cap_mib": 1024,
+            "machine": machine(host), "rows": rows, "skipped": []
+        }))
+        .unwrap()
+    }
+
+    fn elab_file(stamp: &str, commit: &str, schema: u32) -> String {
+        let target = "sc-elaborate";
+        serde_json::to_string_pretty(&json!({
+            "schema_version": schema, "sweep_id": format!("{stamp}-{target}"),
+            "target_id": target, "corpus_version": "v", "corpus_commit": "c",
+            "corpus_path": "/p", "siliconcraft_commit": commit, "siliconcraft_dirty": false,
+            "flake_lock_sha256": "f", "tool_version": "w", "timeout_s": 10, "mem_cap_mib": 1,
+            "machine": machine("hostA"), "skipped": [],
+            "rows": [{
+                "design_id": "pulp/a", "cells_estimate": 1, "status": "error",
+                "slang_args": [], "slang_args_applied": true,
+                "outcome": {"status": "error", "error_codes": {"RTL0302": 2, "RTL0100": 1},
+                    "warning_codes": {}, "constructs": [], "slang": {}, "first_error": null,
+                    "word": null, "reference_cells": null},
+                "exit_code": 1, "signal": null, "wall_s": 1.5, "max_rss_mib": 10,
+                "sampled_peak_mib": 10, "leftover_processes": 0,
+                "loadavg_start": "0.50 0.5 0.5", "loadavg_end": "0.5 0.5 0.5", "log": "l"
+            }]
+        }))
+        .unwrap()
+    }
+
+    fn path(target: &str, stamp: &str) -> PathBuf {
+        PathBuf::from(format!("corpus/pulp/{target}/{stamp}-{target}.json"))
+    }
+
+    fn synth_at(stamp: &str, commit: &str, dirty: bool, area: f64) -> (PathBuf, String) {
+        let rows = vec![synth_row_json(
+            "pulp/a",
+            "ok",
+            Some(area),
+            10.0,
+            "0.5 0.5 0.5",
+        )];
+        (
+            path("sc-synth-sky130", stamp),
+            synth_file(stamp, commit, dirty, "hostA", &rows),
+        )
+    }
+
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the signature of the `build` argument"
+    )]
+    fn main_commits(c: &str) -> Option<bool> {
+        Some(c.starts_with("main"))
+    }
+
+    fn render(files: &[(PathBuf, String)]) -> Value {
+        let out = build(files, &main_commits, None).unwrap();
+        serde_json::to_value(&out).unwrap()
+    }
+
+    #[test]
+    fn runs_are_ordered_by_stamp_and_flagged() {
+        let files = vec![
+            synth_at("20261102T000000Z", "main3", false, 100.0),
+            synth_at("20261030T000000Z", "dirtyc", true, 100.0),
+            synth_at("20261031T000000Z", "other", false, 100.0),
+            synth_at("20261101T000000Z", "main2", false, 100.0),
+            (
+                path("sc-elaborate", "20261029T000000Z"),
+                elab_file("20261029T000000Z", "main1", 1),
+            ),
+        ];
+        let v = render(&files);
+        let t = &v["suites"]["corpus/pulp"]["targets"];
+        let runs = t["sc-synth-sky130"]["runs"].as_array().unwrap();
+        let ids: Vec<&str> = runs.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            [
+                "20261030T000000Z-sc-synth-sky130",
+                "20261031T000000Z-sc-synth-sky130",
+                "20261101T000000Z-sc-synth-sky130",
+                "20261102T000000Z-sc-synth-sky130",
+            ]
+        );
+        assert_eq!(runs[0]["date"], "2026-10-30T00:00:00Z");
+        assert_eq!(runs[0]["marks"], json!(["off_main", "dirty"]));
+        assert_eq!(runs[1]["marks"], json!(["off_main"]));
+        assert_eq!(runs[2]["marks"], json!([]));
+        assert_eq!(runs[2]["on_main"], true);
+        assert_eq!(runs[2]["load"], 0.5);
+        assert_eq!(runs[2]["cores"], 16);
+        // No equivalence check ran: the row is marked.
+        assert_eq!(
+            runs[2]["rows"][0]["marks"],
+            json!(["not_proved_equivalent"])
+        );
+        // The schema-older elaborate file reads; its first error code is the sorted one.
+        let e = &t["sc-elaborate"];
+        assert_eq!(e["kind"], "elaborate");
+        assert_eq!(e["runs"][0]["rows"][0]["error_code"], "RTL0100");
+        assert_eq!(e["runs"][0]["rows"][0]["wall_s"], 1.5);
+        assert!(e["runs"][0]["rows"][0].get("cpu_s").is_none());
+        // Only the clean main runs are compared.
+        assert_eq!(
+            t["sc-synth-sky130"]["changed"]["from"],
+            "20261101T000000Z-sc-synth-sky130"
+        );
+        assert_eq!(
+            t["sc-synth-sky130"]["changed"]["to"],
+            "20261102T000000Z-sc-synth-sky130"
+        );
+    }
+
+    #[test]
+    fn a_proved_row_is_not_marked() {
+        let mut row = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
+        row["equiv"] = json!({"status": "equivalent", "outputs": 1, "proved": 1, "different": 0,
+            "vacuous": 0, "undecided": 0, "refusals": 0, "internal_errors": 0});
+        let f = (
+            path("sc-synth-sky130", "20261102T000000Z"),
+            synth_file("20261102T000000Z", "main", false, "hostA", &[row]),
+        );
+        let v = render(&[f]);
+        let r = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0]["rows"][0];
+        assert_eq!(r["marks"], json!([]));
+        assert_eq!(r["equiv"], "equivalent");
+    }
+
+    #[test]
+    fn output_is_deterministic_and_input_order_free() {
+        let a = vec![
+            synth_at("20261101T000000Z", "main2", false, 100.0),
+            synth_at("20261102T000000Z", "main3", false, 101.0),
+        ];
+        let mut b = a.clone();
+        b.reverse();
+        let ta = serde_json::to_string_pretty(&build(&a, &main_commits, None).unwrap()).unwrap();
+        let tb = serde_json::to_string_pretty(&build(&b, &main_commits, None).unwrap()).unwrap();
+        assert_eq!(ta, tb);
+    }
+
+    #[test]
+    fn git_unavailable_is_stated_and_flags_are_left_out() {
+        let files = vec![synth_at("20261102T000000Z", "main3", false, 100.0)];
+        let out = build(&files, &|_| None, Some("git is not available".into())).unwrap();
+        let v = serde_json::to_value(&out).unwrap();
+        assert_eq!(v["git"]["available"], false);
+        assert_eq!(v["git"]["note"], "git is not available");
+        let r = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0];
+        assert!(r.get("on_main").is_none());
+        assert_eq!(r["marks"], json!([]));
+    }
+
+    #[test]
+    fn a_broken_file_is_an_error_naming_the_file() {
+        let good = synth_at("20261101T000000Z", "main2", false, 100.0);
+        let bad = (
+            path("sc-synth-sky130", "20261102T000000Z"),
+            "{\"x\": 1}".to_owned(),
+        );
+        let e = build(&[good.clone(), bad], &main_commits, None).unwrap_err();
+        let msg = format!("{e:#}");
+        assert!(
+            msg.contains(
+                "bench/results/corpus/pulp/sc-synth-sky130/20261102T000000Z-sc-synth-sky130.json"
+            ),
+            "{msg}"
+        );
+        // A name that does not match the content, and a newer schema version.
+        let moved = (path("sc-synth-sky130", "20261103T000000Z"), good.1.clone());
+        let msg = format!("{:#}", build(&[moved], &main_commits, None).unwrap_err());
+        assert!(msg.contains("differs from its name"), "{msg}");
+        let newer = (
+            path("sc-elaborate", "20261029T000000Z"),
+            elab_file("20261029T000000Z", "main1", 3),
+        );
+        let msg = format!("{:#}", build(&[newer], &main_commits, None).unwrap_err());
+        assert!(msg.contains("schema version 3"), "{msg}");
+    }
+
+    #[test]
+    fn the_files_of_a_directory_are_read_and_a_stray_file_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (rel, text) = synth_at("20261102T000000Z", "main3", false, 100.0);
+        let full = tmp.path().join(RESULTS_ROOT).join(&rel);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, text).unwrap();
+        let files = read_dir(&tmp.path().join(RESULTS_ROOT)).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, rel);
+        std::fs::write(tmp.path().join(RESULTS_ROOT).join("notes.txt"), "x").unwrap();
+        let files = read_dir(&tmp.path().join(RESULTS_ROOT)).unwrap();
+        let msg = format!("{:#}", build(&files, &main_commits, None).unwrap_err());
+        assert!(msg.contains("notes.txt"), "{msg}");
+        // No directory: no runs.
+        assert_eq!(read_dir(&tmp.path().join("none")).unwrap().len(), 0);
+    }
+
+    fn run(load: f64, cores: u64, rows: Vec<Row>) -> Run {
+        Run {
+            id: "r".into(),
+            load: Some(load),
+            cores,
+            rows,
+            ..Run::default()
+        }
+    }
+
+    fn row(id: &str, status: &str, area: Option<f64>, cpu: Option<f64>) -> Row {
+        Row {
+            design_id: id.into(),
+            status: status.into(),
+            area_um2: area,
+            cpu_s: cpu,
+            ..Row::default()
+        }
+    }
+
+    fn no_changes(c: &[Change]) {
+        assert_eq!(kinds(c), Vec::new());
+    }
+
+    fn kinds(c: &[Change]) -> Vec<(&str, ChangeKind)> {
+        c.iter().map(|c| (c.design_id.as_str(), c.kind)).collect()
+    }
+
+    #[test]
+    fn status_changes_are_listed() {
+        let a = run(
+            0.1,
+            16,
+            vec![row("a", "ok", None, None), row("b", "error", None, None)],
+        );
+        let b = run(
+            0.1,
+            16,
+            vec![
+                row("a", "crash", None, None),
+                row("b", "ok", None, None),
+                row("new", "ok", None, None),
+            ],
+        );
+        let c = changes(&a, &b);
+        assert_eq!(
+            kinds(&c),
+            [("a", ChangeKind::NewlyFailing), ("b", ChangeKind::NewlyOk)]
+        );
+        assert_eq!(c[0].from_status.as_deref(), Some("ok"));
+        assert_eq!(c[0].to_status.as_deref(), Some("crash"));
+        // Failing in both: no change even when the failure differs.
+        let a = run(0.1, 16, vec![row("a", "error", None, None)]);
+        let b = run(0.1, 16, vec![row("a", "timeout", None, None)]);
+        no_changes(&changes(&a, &b));
+    }
+
+    #[test]
+    fn area_moves_past_half_a_percent() {
+        let a = run(9.0, 16, vec![row("a", "ok", Some(1000.0), None)]);
+        let at = |area: f64| run(9.0, 16, vec![row("a", "ok", Some(area), None)]);
+        no_changes(&changes(&a, &at(1004.9)));
+        no_changes(&changes(&a, &at(995.1)));
+        let c = changes(&a, &at(1005.1));
+        assert_eq!(kinds(&c), [("a", ChangeKind::Area)]);
+        assert!((c[0].pct.unwrap() - 0.51).abs() < 1e-9);
+        assert_eq!(kinds(&changes(&a, &at(994.0))), [("a", ChangeKind::Area)]);
+    }
+
+    #[test]
+    fn cpu_counts_only_when_both_runs_started_quiet() {
+        let r = |load: f64, cpu: f64| run(load, 16, vec![row("a", "ok", None, Some(cpu))]);
+        // 3.9 / 16 is below 0.25, 4.0 / 16 is not.
+        assert_eq!(
+            kinds(&changes(&r(3.9, 100.0), &r(3.9, 111.0))),
+            [("a", ChangeKind::Cpu)]
+        );
+        no_changes(&changes(&r(3.9, 100.0), &r(3.9, 109.0)));
+        no_changes(&changes(&r(3.9, 100.0), &r(4.0, 150.0)));
+        no_changes(&changes(&r(4.0, 100.0), &r(3.9, 150.0)));
+        // Without a load there is no comparison.
+        let mut x = r(0.0, 100.0);
+        x.load = None;
+        no_changes(&changes(&x, &r(0.0, 150.0)));
+    }
+
+    #[test]
+    fn the_changed_list_skips_dirty_off_main_and_other_host_runs() {
+        let mk = |id: &str, dirty: bool, on_main: Option<bool>, host: &str, area: f64| Run {
+            id: id.into(),
+            dirty,
+            on_main,
+            host_id: host.into(),
+            load: Some(0.0),
+            cores: 16,
+            rows: vec![row("a", "ok", Some(area), None)],
+            ..Run::default()
+        };
+        let runs = vec![
+            mk("r1", false, Some(true), "h", 100.0),
+            mk("r2", true, Some(true), "h", 200.0),
+            mk("r3", false, Some(false), "h", 300.0),
+            mk("r4", false, Some(true), "other", 400.0),
+            mk("r5", false, None, "h", 500.0),
+            mk("r6", false, Some(true), "h", 110.0),
+        ];
+        let c = changed_list(&runs, "h");
+        assert_eq!(c.from.as_deref(), Some("r1"));
+        assert_eq!(c.to.as_deref(), Some("r6"));
+        assert_eq!(kinds(&c.items), [("a", ChangeKind::Area)]);
+        // Fewer than two comparable runs: nothing.
+        let c = changed_list(&runs[..3], "h");
+        assert!(c.from.is_none());
+        assert_eq!(c.items.len(), 0);
+    }
+
+    #[test]
+    fn record_needs_a_clean_tree_and_a_head_on_main() {
+        assert!(check_record("", Some(true)).is_ok());
+        let e = check_record(" M a.rs\n", Some(true))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("clean tree") && e.contains("M a.rs"), "{e}");
+        let e = check_record("", Some(false)).unwrap_err().to_string();
+        assert!(e.contains("reachable from origin/main"), "{e}");
+        let e = check_record("", None).unwrap_err().to_string();
+        assert!(e.contains("cannot tell"), "{e}");
+    }
+
+    #[test]
+    fn a_checked_run_is_compared_by_its_verdict_only() {
+        let eq_row = |id: &str, status: &str, equiv: &str, area: f64| Row {
+            design_id: id.into(),
+            status: status.into(),
+            equiv: Some(equiv.into()),
+            area_um2: Some(area),
+            ..Row::default()
+        };
+        let a = run(
+            0.0,
+            16,
+            vec![
+                eq_row("a", "ok", "equivalent", 100.0),
+                eq_row("b", "equiv", "undecided", 0.0),
+            ],
+        );
+        // The area moved a lot, the verdict did not: no change for `a`.
+        let b = run(
+            0.0,
+            16,
+            vec![
+                eq_row("a", "ok", "equivalent", 200.0),
+                eq_row("b", "equiv", "different", 0.0),
+            ],
+        );
+        let c = changes(&a, &b);
+        assert_eq!(kinds(&c), [("b", ChangeKind::Equiv)]);
+        assert_eq!(c[0].from_status.as_deref(), Some("undecided"));
+        assert_eq!(c[0].to_status.as_deref(), Some("different"));
+    }
+
+    #[test]
+    fn only_a_full_hash_reaches_the_tool() {
+        assert_eq!(reachable(Path::new("."), "--help"), Some(false));
+        assert_eq!(reachable(Path::new("."), "abc"), Some(false));
+    }
+
+    #[test]
+    fn the_recorded_results_build_in_any_file_order() {
+        let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join("..")
+            .join(RESULTS_ROOT);
+        let files = read_dir(&dir).unwrap();
+        assert!(files.len() >= 21, "{}", files.len());
+        let a = build(&files, &|_| Some(true), None).unwrap();
+        let mut rev = files.clone();
+        rev.reverse();
+        let b = build(&rev, &|_| Some(true), None).unwrap();
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap()
+        );
+    }
+
+    #[test]
+    fn stamps_become_dates() {
+        assert_eq!(
+            stamp_date("20261028T182304Z").as_deref(),
+            Some("2026-10-28T18:23:04Z")
+        );
+        assert_eq!(stamp_date("2026102T182304Zx"), None);
+        assert_eq!(stamp_date("short"), None);
+    }
+}

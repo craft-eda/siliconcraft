@@ -270,6 +270,9 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
     let codes_json = generated.join("codes.json");
     std::fs::write(&codes_json, serde_json::to_string_pretty(&codes)? + "\n")
         .with_context(|| format!("cannot write {}", codes_json.display()))?;
+    let benchmarks_json = generated.join("benchmarks.json");
+    std::fs::write(&benchmarks_json, crate::benchmarks::generate(root)?)
+        .with_context(|| format!("cannot write {}", benchmarks_json.display()))?;
     write_pages(&coverage_out, &coverage_pages)?;
     let caps_path = docs.join("overview/capabilities.md");
     std::fs::write(&caps_path, caps_page)

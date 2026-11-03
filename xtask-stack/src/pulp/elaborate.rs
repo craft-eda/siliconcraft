@@ -23,7 +23,8 @@ use super::filelist;
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{
-    Machine, Outcome, RESULTS_DIR, Row, SCHEMA_VERSION, Skipped, Status, Sweep, WordSize, utc_stamp,
+    DIRTY_ARGS, Machine, Outcome, Row, SCHEMA_VERSION, Skipped, Status, Sweep, WordSize,
+    output_dir, utc_stamp,
 };
 use super::slang_args;
 use crate::corpus::{Runner, unsupported_constructs};
@@ -55,6 +56,8 @@ pub(crate) struct Options {
     pub timeout_s: u64,
     pub mem_cap_mib: u64,
     pub dry: bool,
+    /// Write to `bench/results/` instead of `target/bench/`.
+    pub record: bool,
     /// Whether our frontend reads with the Slang options (`false`: the baseline).
     pub with_slang_args: bool,
 }
@@ -539,6 +542,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     if generate(&pkg)? != m {
         bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
     }
+    // Checked before the sweep, which takes long.
+    let out_dir = output_dir(root, o.dry, o.record)?;
     let (variants, skipped) = select(&m, &o.variants, o.max_cells, &o.max_size)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
@@ -565,6 +570,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    // Read before the sweep: a commit made during it is not the one that was measured.
+    let dirty = !git(root, &DIRTY_ARGS).is_empty();
+    let commit = git(root, &["rev-parse", "HEAD"]);
     let sweep_id = format!("{}-{}", utc_stamp(secs), o.tool.target_id());
     let logs = root.join("out/corpus/pulp").join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
@@ -573,7 +581,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     for v in variants {
         rows.push(run_variant(root, o, v, &logs, &exe, yosys_dir.as_ref())?);
     }
-    let dirty = !git(root, &["status", "--porcelain"]).is_empty();
     let sweep = Sweep {
         schema_version: SCHEMA_VERSION,
         id: sweep_id,
@@ -581,7 +588,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         corpus_version: version,
         corpus_commit: read(&pkg.join("SOURCE_COMMIT"))?.trim().to_owned(),
         corpus_path: pkg.to_string_lossy().into_owned(),
-        siliconcraft_commit: git(root, &["rev-parse", "HEAD"]),
+        siliconcraft_commit: commit,
         siliconcraft_dirty: dirty,
         flake_lock_sha256: sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default()),
         tool_version,
@@ -592,8 +599,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         skipped,
     };
     print!("\n{}", sweep.summary());
-    if !o.dry {
-        let path = sweep.write(&root.join(RESULTS_DIR))?;
+    if let Some(dir) = out_dir {
+        let path = sweep.write(&dir)?;
         println!(
             "wrote {}",
             path.strip_prefix(root).unwrap_or(&path).display()
@@ -686,6 +693,7 @@ mod tests {
             timeout_s: 1,
             mem_cap_mib: 1,
             dry: true,
+            record: false,
             with_slang_args,
         }
     }
