@@ -207,6 +207,25 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
             );
         }
     }
+    // The trace test of the tracy build needs the feature, so the plain test run never builds it.
+    if has("sc-app") {
+        cmd::run(
+            "cargo",
+            &[
+                "nextest",
+                "run",
+                "-p",
+                "sc-app",
+                "--features",
+                "tracy",
+                "--test",
+                "trace_tracy",
+                "--locked",
+            ],
+        )?;
+    } else {
+        skip("tracy trace test of sc-app", "sc-app is not affected");
+    }
     if has("sc-cli") {
         sc_cli_without_tui(root, cache)?;
     } else {
