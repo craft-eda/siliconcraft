@@ -111,6 +111,15 @@ fn review_outcome(outcome: &Outcome) -> Result<(), String> {
         .take()
         .ok_or_else(|| "Window closed before screenshot completed".to_owned())?
 }
+fn completion_evidence(is_live: bool, driver: Option<serde_json::Value>) -> serde_json::Value {
+    let mut evidence = driver.unwrap_or_else(|| serde_json::json!({}));
+    evidence["mode"] = serde_json::json!(if is_live {
+        "live"
+    } else {
+        "checkpoint_read_only"
+    });
+    evidence
+}
 enum CaptureProbe {
     Click(Box<click::ClickProbe>),
     Console(console::ConsoleProbe),
@@ -215,6 +224,25 @@ fn inspect_paint(
 #[cfg(test)]
 mod image_tests {
     use super::*;
+    #[test]
+    fn completion_evidence_reports_actual_mode_and_preserves_driver_fields() {
+        assert_eq!(
+            completion_evidence(false, None),
+            serde_json::json!({"mode":"checkpoint_read_only"})
+        );
+        assert_eq!(
+            completion_evidence(true, None),
+            serde_json::json!({"mode":"live"})
+        );
+        let driver = serde_json::json!({
+            "initial_key":{"epoch":7},
+            "proxy_joined":true,
+            "terminals":[{"command":"db.stats"}],
+        });
+        let mut expected = driver.clone();
+        expected["mode"] = serde_json::json!("live");
+        assert_eq!(completion_evidence(true, Some(driver)), expected);
+    }
     #[test]
     fn scripted_capture_waits_for_last_input_and_settled_viewport() {
         let inputs: Vec<Input> = serde_json::from_str(
@@ -1053,12 +1081,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     review_outcome(&result)?;
     if local {
-        let mut evidence =
-            if let Some(worker) = completion.lock().map_err(|e| e.to_string())?.take() {
-                worker.join().map_err(|_| "Live driver panicked")??
-            } else {
-                serde_json::json!({"mode":"checkpoint_read_only"})
-            };
+        let driver = if let Some(worker) = completion.lock().map_err(|e| e.to_string())?.take() {
+            Some(worker.join().map_err(|_| "Live driver panicked")??)
+        } else {
+            None
+        };
+        let mut evidence = completion_evidence(is_live, driver);
         let exit = service_completion
             .lock()
             .map_err(|e| e.to_string())?

@@ -193,8 +193,43 @@ The maintained A→B→A revisit test on checkpoint SHA-256
 `3d3c52559b27de3619afb4c4d65ba5b27a5b15b9af7f79634462672b18f4162a` records zero
 additional tile queries and zero additional wire tile decodes when returning
 to A. This is a result for that tested path. It does not measure latency, CPU,
-RSS, frame rate, network bandwidth or GPU work. Native performance and idle
-repaint measurements are not available.
+RSS, frame rate, network bandwidth or GPU work.
+
+Native measurements on the M1 MacBook Air use commit `c54484b3f211`, the
+1200 × 720 dark default panel layout, the existing egui-wgpu renderer and a
+fresh local live Work directory per case. The input checkpoint SHA-256 is
+`66c5cfa83e5ac5994466303c01eb666cfaddb49fc29cd651991f8c78ce62658c`.
+`cargo xtask ui-review --review-metrics` records 100 successful input bursts
+per case after a separate warmup, with zero failures. Every measured endpoint
+contains 280,065 distinct visible records, complete requested detail and no
+resource incompleteness. Source geometry omissions remain explicitly partial.
+
+| Case | Camera from first input, p50 / p95 (ms) | Complete scene from last input, p50 / p95 (ms) |
+| --- | --- | --- |
+| Overview pan | 69.003 / 81.867 | 12.295 / 14.637 |
+| Overview zoom | 12.026 / 14.147 | 290.013 / 321.660 |
+| Dense pan | 35.116 / 36.878 | 6.864 / 7.365 |
+| Dense zoom | 6.903 / 7.585 | 229.739 / 238.342 |
+
+All 400 measured input-to-scene windows issue zero tile requests and decode
+zero tiles. Overview zoom changes tile interest and records 21 resident-key
+hits per window; cover preparation totals 6.824 ms across its 100 windows.
+The other three cases retain the same interest and reuse its cover. These
+windows exclude opening, reset-to-origin gaps and idle. Total proxy bytes
+read / written within them are 108,288 / 24,810 for overview pan,
+216,810 / 50,286 for overview zoom, 66 / 198 for dense pan and
+109,498 / 25,545 for dense zoom. Counts include session traffic and exclude
+OS and secure transport framing; they are not tile compression ratios.
+
+The four stable idle intervals last 1.004, 1.046, 1.009 and 1.016 seconds and
+record 18, 19, 20 and 22 egui frames respectively, including the endpoint
+frame. They show zero tile work, but do not establish low idle CPU or GPU
+usage. The constant 128 MiB client admission ledger includes prepaid pools
+and is not process RSS. Older partial-scene timings are not a comparable
+complete-detail baseline. The saved measurement completion sidecars label
+these runs read-only; their recorded live invocation and distinct persistent
+Work directories establish the actual mode. The helper derives new sidecar
+mode labels from the validated session options.
 
 ### Persistent local live view
 
