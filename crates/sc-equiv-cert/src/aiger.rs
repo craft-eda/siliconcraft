@@ -570,15 +570,15 @@ fn read_tail<R: BufRead>(
             aig.first_latch() + idx
         };
         let name = buf.get(at + 1..).unwrap_or_default();
-        if let Some(eq) = name.iter().position(|&x| x == b'=') {
-            if let Some((n, _)) = parse_num(&name[eq + 1..]) {
-                named.push((var, n));
-            }
+        if let Some(eq) = name.iter().position(|&x| x == b'=')
+            && let Some((n, _)) = parse_num(&name[eq + 1..])
+        {
+            named.push((var, n));
         }
-        if let Some(lt) = name.iter().position(|&x| x == b'<') {
-            if parse_num(&name[lt + 1..]).is_some() {
-                aig.intervention = true;
-            }
+        if let Some(lt) = name.iter().position(|&x| x == b'<')
+            && parse_num(&name[lt + 1..]).is_some()
+        {
+            aig.intervention = true;
         }
     }
     if owed > 0 {
