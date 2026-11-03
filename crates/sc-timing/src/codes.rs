@@ -183,6 +183,8 @@ pub const FALSE_ONLY: Code = Code::note("TIM0511");
 pub const EXC_STATES_OVER: Code = Code::error("TIM0512");
 /// The number of exception states and tags of an update.
 pub const EXC_STATES: Code = Code::note("TIM0513");
+/// Pins gate a clock in a cell that is not a clock gate; their gating checks are not done.
+pub const GATING_NOT_CHECKED: Code = Code::note("TIM0514");
 
 /// An incremental update gave a value that a full recompute does not.
 pub const INCR_MISMATCH: Code = Code::error("TIM0601");
@@ -719,14 +721,17 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: CLOCK_AT_DATA,
-        summary: "clock reaches a pin that is not a clock pin or a buffer",
-        explanation: "The clock network follows buffers, inverters and the clock to gated \
-                      clock arc of clock gates. This clock reaches another pin: a data pin or \
-                      an asynchronous pin of a register, or an input of a gate that is not a \
-                      buffer or an inverter. The clock stops being a clock there: from that \
-                      pin on it is data that launches at the ideal clock arrival (edge time \
-                      plus latency, slew 0) and is timed through the logic behind it. The \
-                      message names the clock and the pin. Severity: warning.",
+        summary: "clock stops being a clock at a pin that leads to no clock pin",
+        explanation: "The clock network follows nets and the combinational arcs of cells \
+                      (buffers, inverters, gates and the clock to gated clock arc of clock \
+                      gates) to the clock pins; through a gate only where the gate leads to a \
+                      clock pin. This clock reaches a pin where it goes no further as a clock: \
+                      a data pin or an asynchronous pin of a register, the data pin of a latch, \
+                      a pin with a check, or the input of a gate that leads to no clock pin. \
+                      The clock stops being a clock there: from that pin on it is data that \
+                      launches at the ideal clock arrival (edge time plus latency, slew 0) and \
+                      is timed through the logic behind it. The message names the clock and \
+                      the pin. Severity: warning.",
     },
     CodeInfo {
         code: CLOCK_NON_UNATE,
@@ -906,6 +911,17 @@ pub const CODES: &[CodeInfo] = &[
                       checks. The checks are not done, so the pins are not checked \
                       and never count as passing. One message per kind names the kind, \
                       gives the count and names the first ten pins. Severity: note.",
+    },
+    CodeInfo {
+        code: GATING_NOT_CHECKED,
+        summary: "pins that gate a clock in a plain cell are not checked",
+        explanation: "A clock passes a cell that is not a library clock gate (an and or or gate \
+                      of a clock gate built from a latch and a gate, a mux), and other inputs \
+                      of the cell meet the clock there. The gated clock is clock network and \
+                      carries no data, so the paths to these gating pins end at them, and the \
+                      clock gating checks of the pins are not done (#848): the pins are not \
+                      checked and never count as passing. The message gives the count and \
+                      names the first three pins. Severity: note.",
     },
     CodeInfo {
         code: GROUPS_ONLY,
@@ -1108,9 +1124,9 @@ mod tests {
                 "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0401",
                 "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409",
                 "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0601",
-                "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0701",
-                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707"
+                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
+                "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
+                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707"
             ]
         );
     }

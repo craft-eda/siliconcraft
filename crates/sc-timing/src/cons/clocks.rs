@@ -1,18 +1,20 @@
 //! The clock network: the pins a clock reaches from its sources.
 //!
 //! The pass runs after [`resolve`](super::resolve). From each source of each clock it follows
-//! net connections and the combinational arcs of cells (buffers, inverters, gates and the clock
-//! to gated clock arc of a clock gate) to the clock pins of registers, latches and clock gates.
+//! net connections and the combinational arcs of cells (buffers, inverters, gates, muxes and the
+//! clock to gated clock arc of a clock gate) to the clock pins of registers, latches and clock
+//! gates.
 //! The network is ideal (spec section 4): the arrival of a clock at a register is the edge time
 //! plus the latency the constraints give, not a propagated delay. Every pin the trace passes
 //! is a member of the network and carries no data arrival.
 //!
 //! The polarity of a clock at a pin is [`Rf::Rise`] when a rising edge at the source is a
 //! rising edge at the pin and [`Rf::Fall`] when the path inverts it. A non-unate arc gives both
-//! (`TIM0276`). The trace follows nets, buffers, inverters and clock gates. At any other pin
-//! (a data pin, an asynchronous pin, an input of another gate, an output port) the clock stops
-//! being a clock: the pin is a start of the clock as data (`TIM0274`, except at an output
-//! port).
+//! (`TIM0276`). The trace follows nets and every combinational arc that is not cut (the data
+//! to output arc of a latch is cut). At any other pin (a data pin, an asynchronous pin, an
+//! output port) the clock stops being a clock: the pin is a start of the clock as data
+//! (`TIM0274`, except at an output port). The other inputs of a cell that the clock passes,
+//! outside the network, gate the clock; their clock gating checks are not done (`TIM0514`).
 //!
 //! The clocks are traced one at a time in clock order. A generated clock finds its master
 //! among the clocks before it (those that reach its source pins) and takes its period and
@@ -29,8 +31,9 @@ use sc_db::library::Sense;
 use super::{Clock, Exact, GenSpec, Resolved};
 use crate::checks::{exact, to_ps};
 use crate::codes::{
-    CLOCK_AT_DATA, CLOCK_MULTI_PULSE, CLOCK_NON_UNATE, CLOCK_WAVEFORM_BAD, GEN_MASTER_UNCLEAR,
-    GEN_SOURCE_BOTH, GEN_SOURCE_OPPOSITE, GEN_SOURCE_UNREACHED, GEN_TOO_FINE, INVARIANT,
+    CLOCK_AT_DATA, CLOCK_MULTI_PULSE, CLOCK_NON_UNATE, CLOCK_WAVEFORM_BAD, GATING_NOT_CHECKED,
+    GEN_MASTER_UNCLEAR, GEN_SOURCE_BOTH, GEN_SOURCE_OPPOSITE, GEN_SOURCE_UNREACHED, GEN_TOO_FINE,
+    INVARIANT,
 };
 use crate::delay::{ArcModel, PackedLib};
 use crate::graph::{ArcKind, Graph};
@@ -94,10 +97,10 @@ pub struct ClockNet {
     /// Every vertex the trace passed, the sources and the clock pins among them. Members are
     /// left out of data paths.
     pub members: BitSet,
-    /// The pins where a clock stops being a clock: a pin that is not a clock pin and not the
-    /// input of a buffer, inverter or clock gate, such as a data pin, an input of another gate,
-    /// or an output port. The clock is data from there: it launches at the ideal arrival of the
-    /// clock. Sorted like `pins`, with the same polarity.
+    /// The pins where a clock stops being a clock: a pin that is not a clock pin and leads to
+    /// none, such as a data pin, a pin with a check, the input of a gate that leads to no clock
+    /// pin, or an output port. The clock is data from there: it launches at the ideal arrival
+    /// of the clock. Sorted like `pins`, with the same polarity.
     pub starts: Vec<(VertexId, ClockId, Rf)>,
     /// Every member with the clock and the polarity that reach it, sorted like `pins`.
     pub reach: Vec<(VertexId, ClockId, Rf)>,
@@ -220,9 +223,10 @@ pub fn check_waveforms(res: &Resolved) -> Vec<Diagnostic> {
 struct Roles {
     /// The vertex is the clock pin of a register, latch or clock gate.
     clock_pin: bool,
-    /// An arc leaves the vertex through a buffer, an inverter or a clock gate, or a net.
+    /// A net arc or a combinational arc that is not cut leaves the vertex.
     passes: bool,
-    /// Something else is behind the vertex: a gate, a check, an asynchronous arc.
+    /// Something else is behind the vertex: a check, a cut arc, an asynchronous or three-state
+    /// arc.
     stops: bool,
 }
 
@@ -251,14 +255,14 @@ fn transparent(lib: &PackedLib, a: u32) -> bool {
 /// Traces every clock of `res` through `g`, and makes the period and the edges of each
 /// generated clock. `kinds` is the kind of the pin of each vertex.
 ///
-/// A clock goes through nets, buffers, inverters and clock gates. At any other pin it stops
+/// A clock goes through nets and the combinational arcs of cells. At any other pin it stops
 /// being a clock and starts as data (see [`ClockNet::starts`]). At a pin that another clock
 /// is defined on (a source of `create_clock` or a pin of `create_generated_clock`) it stops.
 ///
 /// The diagnostics are the errors of the generated clocks (`TIM0001`, `TIM0270`, `TIM0271`,
 /// `TIM0279`, `TIM0280`, `TIM0281`), `TIM0274` (one per pin where a clock starts as data that
-/// is not an output port, in vertex order) and one folded `TIM0276` for the non-unate arcs of
-/// the network. The waveforms of the clocks are checked after it (`check_waveforms`, `TIM0277`
+/// is not an output port, in vertex order), one folded `TIM0276` for the non-unate arcs of
+/// the network and one folded `TIM0514` for the pins that gate a clock. The waveforms of the clocks are checked after it (`check_waveforms`, `TIM0277`
 /// and `TIM0278`). Everything is visited in clock and vertex order, so the
 /// result does not depend on anything but the design.
 #[must_use]
@@ -301,16 +305,16 @@ pub fn trace(
                 .sources
                 .iter()
                 .any(|v| register_output(g, lib, v.0));
+        let mut t = Found::new(n);
+        trace_from(g, lib, kinds, &defined, &mut stack, &mut t);
+        keep_gate_paths(&mut t, &res.clocks[ci].sources, n);
         if on_register {
-            let mut t = Found::new(n);
-            trace_from(g, lib, kinds, &defined, &mut stack, &mut t);
             keep_clock_paths(g, &mut main, t, &res.clocks[ci].sources);
         } else {
-            trace_from(g, lib, kinds, &defined, &mut stack, &mut main);
-            main.links.clear();
+            main.merge(t);
         }
     }
-    finish(g, res, names, kinds, main, diags)
+    finish(g, lib, res, names, kinds, main, diags)
 }
 
 /// What the trace has found.
@@ -322,6 +326,8 @@ struct Found {
     non_unate: BTreeSet<ArcId>,
     /// The steps of the trace of the current clock: from a member to the next vertex.
     links: Vec<(u32, u32)>,
+    /// The steps of `links` through a cell that is not a buffer, an inverter or a clock gate.
+    gate_links: BTreeSet<(u32, u32)>,
     /// The pins of generated clocks on register outputs that also carry data.
     launches: BitSet,
 }
@@ -335,9 +341,100 @@ impl Found {
             seen: BTreeSet::new(),
             non_unate: BTreeSet::new(),
             links: Vec::new(),
+            gate_links: BTreeSet::new(),
             launches: BitSet::new(n),
         }
     }
+
+    /// Adds what the trace of one clock found to `self`.
+    fn merge(&mut self, t: Found) {
+        for &(v, ..) in &t.seen {
+            if t.members.contains(VertexId(v)) {
+                self.members.insert(VertexId(v));
+            }
+        }
+        self.pins.extend(t.pins);
+        self.starts.extend(t.starts);
+        self.seen.extend(t.seen);
+        self.non_unate.extend(t.non_unate);
+    }
+}
+
+/// Keeps, of the trace of one clock from `sources`, the part behind a plain gate (a cell that
+/// is not a buffer, an inverter or a clock gate) only where it leads to a clock pin. A gate
+/// output that leads to no clock pin is a start of the clock as data, as a data pin is, so a
+/// clock used as data stays data and the other inputs of the gate keep their paths.
+fn keep_gate_paths(t: &mut Found, sources: &[VertexId], n: usize) {
+    if t.gate_links.is_empty() {
+        return;
+    }
+    let mut back: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut ahead: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for &(from, to) in &t.links {
+        back.entry(to).or_default().push(from);
+        ahead.entry(from).or_default().push(to);
+    }
+    let mut leads: BTreeSet<u32> = BTreeSet::new();
+    let mut todo: Vec<u32> = t.pins.iter().map(|p| p.0.0).collect();
+    while let Some(v) = todo.pop() {
+        if leads.insert(v) {
+            todo.extend(back.get(&v).into_iter().flatten().copied());
+        }
+    }
+    // The vertices the sources reach through buffers, inverters, clock gates and the gates
+    // that lead to a clock pin.
+    let mut kept: BTreeSet<u32> = BTreeSet::new();
+    let mut cut: BTreeSet<u32> = BTreeSet::new();
+    let mut todo: Vec<u32> = sources.iter().map(|v| v.0).collect();
+    while let Some(v) = todo.pop() {
+        if kept.contains(&v) || cut.contains(&v) {
+            continue;
+        }
+        let (on, off): (Vec<u32>, Vec<u32>) = ahead
+            .get(&v)
+            .into_iter()
+            .flatten()
+            .partition(|&&w| !t.gate_links.contains(&(v, w)) || leads.contains(&w));
+        // A gate input whose every step leads to no clock pin is where the clock becomes data.
+        if on.is_empty() && !off.is_empty() && !sources.contains(&VertexId(v)) {
+            cut.insert(v);
+            continue;
+        }
+        kept.insert(v);
+        cut.extend(off.iter().filter(|w| !on.contains(w)));
+        todo.extend(on);
+    }
+    let starts: BTreeSet<(VertexId, ClockId, Rf)> = t
+        .starts
+        .iter()
+        .copied()
+        .filter(|s| {
+            sources.contains(&s.0)
+                || back
+                    .get(&s.0.0)
+                    .is_some_and(|us| us.iter().any(|u| kept.contains(u)))
+        })
+        .chain(
+            t.seen
+                .iter()
+                .filter(|e| cut.contains(&e.0) && !kept.contains(&e.0))
+                .map(|&(v, c, pol)| (VertexId(v), c, pol)),
+        )
+        .collect();
+    let started: BTreeSet<u32> = starts.iter().map(|s| s.0.0).collect();
+    let mut members = BitSet::new(n);
+    for &v in &kept {
+        if t.members.contains(VertexId(v)) {
+            members.insert(VertexId(v));
+        }
+    }
+    t.members = members;
+    t.starts = starts;
+    t.seen
+        .retain(|e| kept.contains(&e.0) || started.contains(&e.0));
+    t.links
+        .retain(|l| kept.contains(&l.0) && (kept.contains(&l.1) || started.contains(&l.1)));
+    t.gate_links.clear();
 }
 
 /// Whether vertex `v` is the output of a register: a clock-to-output arc ends at it.
@@ -763,6 +860,7 @@ fn trace_from(
         }
         let mut roles = Roles::default();
         let mut next: Vec<(u32, ClockId, Rf)> = Vec::new();
+        let mut gate_to: Vec<u32> = Vec::new();
         for &a in g.fanout.row(v as usize) {
             let ai = a.0 as usize;
             if g.arcs.disabled[ai] {
@@ -779,10 +877,11 @@ fn trace_from(
                     Some((LibArcKind::RisingEdge | LibArcKind::FallingEdge, ..)) => {
                         roles.clock_pin = true;
                     }
-                    Some((LibArcKind::Combinational, sense, la))
-                        if !g.arcs.cut[ai] && transparent(lib, la) =>
-                    {
+                    Some((LibArcKind::Combinational, sense, la)) if !g.arcs.cut[ai] => {
                         roles.passes = true;
+                        if !transparent(lib, la) {
+                            gate_to.push(to);
+                        }
                         match sense {
                             Sense::Positive => next.push((to, c, pol)),
                             Sense::Negative => next.push((to, c, pol.flip())),
@@ -806,9 +905,12 @@ fn trace_from(
             f.pins.insert((VertexId(v), c, pol));
         }
         let source_pin = matches!(kinds[v as usize], PinKind::InPort | PinKind::CellOut);
-        if roles.clock_pin || roles.passes || (source_pin && !roles.stops) {
+        // A pin with an arc on and a check or another arc that stops the clock (the data pin
+        // of a cell with a flow-through arc) is a start, so its check is kept.
+        if roles.clock_pin || ((roles.passes || source_pin) && !roles.stops) {
             f.members.insert(VertexId(v));
             f.links.extend(next.iter().map(|x| (v, x.0)));
+            f.gate_links.extend(gate_to.iter().map(|&w| (v, w)));
             stack.extend(next.into_iter().rev());
         } else {
             f.starts.insert((VertexId(v), c, pol));
@@ -819,6 +921,7 @@ fn trace_from(
 /// The notes on the clock network and the network itself from what the trace found.
 fn finish(
     g: &Graph,
+    lib: &PackedLib,
     res: &Resolved,
     names: &dyn Names,
     kinds: &[PinKind],
@@ -841,8 +944,8 @@ fn finish(
             diags.push(Diagnostic::new(
                 CLOCK_AT_DATA,
                 format!(
-                    "clock `{}` reaches pin `{}`, which is not a clock pin or an input of a \
-                     buffer, inverter or clock gate; the clock is timed as data from there",
+                    "clock `{}` stops at pin `{}`, which is not a clock pin and leads to no \
+                     clock pin; the clock is timed as data from there",
                     res.clocks[c.0 as usize].name,
                     names.pin(g.vertex_src[v.0 as usize])
                 ),
@@ -870,6 +973,7 @@ fn finish(
             ),
         ));
     }
+    diags.extend(gating_note(g, lib, names, &members, &launches, &seen));
     let reach: Vec<(VertexId, ClockId, Rf)> = seen
         .iter()
         .filter(|&&(v, ..)| members.contains(VertexId(v)))
@@ -885,4 +989,80 @@ fn finish(
         },
         diags,
     )
+}
+
+/// Whether arc `a` is a combinational cell arc that the clock network may pass, the rule of
+/// `trace_from`: enabled, not cut, and its cell arc combinational.
+fn passes(g: &Graph, lib: &PackedLib, a: ArcId) -> Option<u32> {
+    let ai = a.0 as usize;
+    if g.arcs.disabled[ai] || g.arcs.cut[ai] {
+        return None;
+    }
+    match g.arcs.kind[ai] {
+        ArcKind::Cell(m) => match lib_kind(g, lib, m) {
+            Some((LibArcKind::Combinational, _, la)) => Some(la),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The note on the pins that gate a clock (`TIM0514`): the inputs outside the network of a cell
+/// that is not a clock gate, whose output the clock reaches through another input, in vertex
+/// order. A pin whose net arcs are all disabled (a tied pin) carries no data and is left out,
+/// and so is a gate output that carries data (`launches`).
+fn gating_note(
+    g: &Graph,
+    lib: &PackedLib,
+    names: &dyn Names,
+    members: &BitSet,
+    launches: &BitSet,
+    seen: &BTreeSet<(u32, ClockId, Rf)>,
+) -> Option<Diagnostic> {
+    let from = |a: &ArcId| VertexId(g.arcs.from[a.0 as usize]);
+    let tied = |u: VertexId| {
+        let row = g.fanin.row(u.0 as usize);
+        !row.is_empty() && row.iter().all(|a| g.arcs.disabled[a.0 as usize])
+    };
+    let mut gates: BTreeSet<u32> = BTreeSet::new();
+    let mut last = None;
+    for &(m, ..) in seen {
+        let mid = VertexId(m);
+        if last == Some(m) || !members.contains(mid) || launches.contains(mid) {
+            continue;
+        }
+        last = Some(m);
+        let row = g.fanin.row(m as usize);
+        let through_member = row.iter().any(|a| {
+            passes(g, lib, *a).is_some_and(|la| !lib.cell_of_arc(la).clock_gate)
+                && members.contains(from(a))
+        });
+        if !through_member {
+            continue;
+        }
+        gates.extend(
+            row.iter()
+                .filter(|a| {
+                    passes(g, lib, **a).is_some() && !members.contains(from(a)) && !tied(from(a))
+                })
+                .map(|a| from(a).0),
+        );
+    }
+    if gates.is_empty() {
+        return None;
+    }
+    let first: Vec<String> = gates
+        .iter()
+        .take(NAMED)
+        .map(|&v| format!("`{}`", names.pin(g.vertex_src[v as usize])))
+        .collect();
+    Some(Diagnostic::new(
+        GATING_NOT_CHECKED,
+        format!(
+            "{} pins gate a clock in a cell that is not a clock gate; their clock gating checks \
+             are not done (#848), so they are not checked; first: {}",
+            gates.len(),
+            first.join(", ")
+        ),
+    ))
 }

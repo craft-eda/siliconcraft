@@ -834,8 +834,8 @@ name = "Generated clocks, clock groups, ideal clocks"
 need = "Clock network modelling"
 reference = "OpenSTA"
 status = "in-progress"
-issues = [201, 130]
-note = "Ideal clocks, generated clocks (`-divide_by`, `-multiply_by`, `-edges`, `-invert`) and clock groups are timed; `all_registers` with `-clock`, `-rise_clock` and `-fall_clock` selects the registers a clock reaches; no ideal networks"
+issues = [201, 130, 848]
+note = "Ideal clocks, generated clocks (`-divide_by`, `-multiply_by`, `-edges`, `-invert`) and clock groups are timed; a clock goes through buffers, inverters, clock gates and the plain gates that lead to a clock pin; the clock gating checks of the pins that gate a clock in a plain gate are not done (`TIM0514`); `all_registers` with `-clock`, `-rise_clock` and `-fall_clock` selects the registers a clock reaches; no ideal networks"
 
 [[capability]]
 area = "Timing"

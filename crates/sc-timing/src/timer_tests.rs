@@ -24,7 +24,8 @@ use sc_kernel::Job;
 
 use crate::codes::{
     ARC_MODEL_BAD, CHECK_KIND_MISSING, CLOCK_AT_DATA, CLOCK_MULTI_PULSE, CLOCK_NON_UNATE,
-    CLOCK_WAVEFORM_BAD, INPUT_DELAY_DROPPED, NO_LAUNCH, UNCONSTRAINED, WIRE_NOT_PLACED,
+    CLOCK_WAVEFORM_BAD, GATING_NOT_CHECKED, INPUT_DELAY_DROPPED, NO_LAUNCH, UNCONSTRAINED,
+    WIRE_NOT_PLACED,
 };
 use crate::delay::testlib::{a_y, library, master, pin, set};
 use crate::knobs::{TimingKnobs, WireKnobs};
@@ -1196,8 +1197,8 @@ fn clock_reaching_data_pin_is_tim0274() {
     assert_eq!(d.severity(), Severity::Warning);
     assert_eq!(
         d.message,
-        "clock `clk` reaches pin `u_ff2/D`, which is not a clock pin or an input of a buffer, \
-         inverter or clock gate; the clock is timed as data from there"
+        "clock `clk` stops at pin `u_ff2/D`, which is not a clock pin and leads to no clock \
+         pin; the clock is timed as data from there"
     );
     // From there the clock is data: it launches at its ideal arrival, 0 for the rising edge and
     // 500 for the falling edge, and has slew 0.
@@ -1804,8 +1805,9 @@ fn a_clock_with_more_than_two_edges_is_tim0278() {
     );
 }
 
-/// `AND2(clk, en) -> OR2(., d2) -> flop D`: the clock stops being a clock at the gate and goes
-/// on as data from its ideal arrival, and the paths from `en` and `d2` are timed.
+/// `AND2(clk, en) -> OR2(., d2) -> flop D`: the gates lead to no clock pin, so the clock stops
+/// being a clock at the gate input and goes on as data from its ideal arrival, and the paths
+/// from `en` and `d2` are timed. No pin gates a clock (`TIM0514`).
 #[test]
 fn a_clock_through_a_gate_is_data_behind_it() {
     let snap = design(
@@ -1839,11 +1841,14 @@ fn a_clock_through_a_gate_is_data_behind_it() {
     let d = only(&diags, CLOCK_AT_DATA.as_str());
     assert_eq!(
         d.message,
-        "clock `clk` reaches pin `u_and/A`, which is not a clock pin or an input of a buffer, \
-         inverter or clock gate; the clock is timed as data from there"
+        "clock `clk` stops at pin `u_and/A`, which is not a clock pin and leads to no clock \
+         pin; the clock is timed as data from there"
     );
-    let a = at(&mut t, "u_and/A");
-    assert!(!t.clock_net().is_member(a));
+    assert!(!codes_of(&diags).contains(&"TIM0514"), "{diags:#?}");
+    for p in ["u_and/A", "u_and/Y", "u_or/Y"] {
+        let v = at(&mut t, p);
+        assert!(!t.clock_net().is_member(v), "{p}");
+    }
     // AND2/Y: the clock, which is data behind the gate, has a tag of its own for each edge
     // (it starts inside the design), and the enable (100, slew 20) has one that starts at a
     // port.
@@ -1874,10 +1879,88 @@ fn a_clock_through_a_gate_is_data_behind_it() {
     assert!(rise[El::Late.idx()][1].is_nan());
     close(fall[El::Late.idx()][1], 500.0 + inv_d(false, 0.0, 2.0));
     assert!(fall[El::Late.idx()][0].is_nan());
-    // The data input of the OR gate is timed too.
+    // The data input of the OR gate is timed too, through to the flop.
     close2(late(&mut t, "u_or/B"), [100.0, 100.0]);
+    let dd = at(&mut t, "u_or/Y");
+    assert_eq!(t.arrival(dd, SC).unwrap().len(), 3);
     let d = at(&mut t, "u_ff/D");
     assert!(t.slack(d, SC, El::Late).unwrap().is_some());
+}
+
+fn codes_of(d: &[Diagnostic]) -> Vec<&str> {
+    d.iter().map(|d| d.code().as_str()).collect()
+}
+
+/// A clock gate built from a latch and an and gate (`INV(clk) -> LAT/G`, `en -> LAT/D`,
+/// `AND2(clk, LAT/Q) -> u_ff/CK`): the clock reaches the flop through the and gate, so the
+/// flop is timed, and the latch output gates the clock (`TIM0514`).
+#[test]
+fn a_clock_through_a_latch_and_gate_reaches_the_flop() {
+    let snap = design(
+        &[
+            ("u_inv", "INV", &[("A", "n_clk"), ("Y", "n_clkb")]),
+            (
+                "u_lat",
+                "LAT",
+                &[("D", "n_en"), ("G", "n_clkb"), ("Q", "n_enl")],
+            ),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_clk"), ("B", "n_enl"), ("Y", "n_gclk")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_gclk"), ("D", "n_din"), ("Q", "n_q")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("en", PortDir::Input, "n_en"),
+            ("din", PortDir::Input, "n_din"),
+            ("dout", PortDir::Output, "n_q"),
+        ],
+    );
+    let sdc = format!(
+        "{HEAD}set_input_delay 100 -clock clk [get_ports {{en din}}]\n\
+         set_output_delay 50 -clock clk [get_ports dout]\n"
+    );
+    let (mut t, diags) = timer(&snap, &sdc);
+    assert!(
+        diags
+            .iter()
+            .all(|d| d.code() != CLOCK_AT_DATA && d.code() != UNCONSTRAINED),
+        "{diags:#?}"
+    );
+    let g = only(&diags, GATING_NOT_CHECKED.as_str());
+    assert_eq!(g.severity(), Severity::Note);
+    assert_eq!(
+        g.message,
+        "1 pins gate a clock in a cell that is not a clock gate; their clock gating checks \
+         are not done (#848), so they are not checked; first: `u_and/B`"
+    );
+    let a = at(&mut t, "u_and/A");
+    assert!(t.clock_net().is_member(a));
+    let ck = at(&mut t, "u_ff/CK");
+    assert_eq!(
+        t.clock_net().pins_at(ck),
+        [(ck, crate::types::ClockId(0), Rf::Rise)]
+    );
+    let gclk = at(&mut t, "u_and/Y");
+    assert!(t.values().unwrap().slots(gclk.0 as usize).is_empty());
+    // The flop captures `din` at 1000 and launches into `dout`.
+    let d = at(&mut t, "u_ff/D");
+    let s = t.slack(d, SC, El::Late).unwrap().unwrap();
+    close2(
+        s,
+        [
+            1000.0 - setup(true, 0.0, 0.0) - 100.0,
+            1000.0 - setup(false, 0.0, 0.0) - 100.0,
+        ],
+    );
+    let o = at(&mut t, "dout");
+    assert!(t.slack(o, SC, El::Late).unwrap().is_some());
 }
 
 /// A clock forwarded to an output port with an output delay is checked there: the clock is data

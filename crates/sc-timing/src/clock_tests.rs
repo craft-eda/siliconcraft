@@ -674,8 +674,6 @@ fn const_net_disables_arcs() {
     assert!(n.message.starts_with("3 endpoints"), "{}", n.message);
 }
 
-/// Pins with recovery, removal or minimum pulse width checks are listed as not checked, one
-/// note per kind with its issue; they are not endpoints and never pass.
 /// `rb -> u_r/RB -> (clear arc) -> u_r/Q -> dout`: the clear arc is not in the graph by
 /// default (`TIM0110`), so `Q` has only the clock launch; with `timing.preset_clear_arcs` the
 /// reset path from the port is timed through it.
@@ -754,6 +752,8 @@ fn preset_clear_arcs_knob_times_the_reset_path() {
     );
 }
 
+/// Pins with recovery, removal or minimum pulse width checks are listed as not checked, one
+/// note per kind with its issue; they are not endpoints and never pass.
 #[test]
 fn recovery_endpoint_unchecked_tim0509() {
     let snap = design(
@@ -919,21 +919,21 @@ fn an_inverted_source_counts_the_inverted_master() {
     );
 }
 
-/// A source pin that the master reaches only as data (an input of a gate that is not a buffer)
-/// is not reached through the clock network: `TIM0271`.
+/// A source pin that the master reaches only as data (the data pin of a flop) is not reached
+/// through the clock network: `TIM0271`.
 #[test]
 fn a_source_the_master_reaches_as_data_is_tim0271() {
     let snap = design(
         &[
             (
-                "u_and",
-                "AND2",
-                &[("A", "n_clk"), ("B", "n_din"), ("Y", "n_y")],
+                "u_x",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_clk"), ("Q", "n_q")],
             ),
             (
                 "u_div",
                 "DFF",
-                &[("CK", "n_y"), ("D", "n_din"), ("Q", "n_div")],
+                &[("CK", "n_clk"), ("D", "n_din"), ("Q", "n_div")],
             ),
         ],
         &[
@@ -944,7 +944,7 @@ fn a_source_the_master_reaches_as_data_is_tim0271() {
     let e = timer_with(
         &snap,
         &format!(
-            "{HEAD}create_generated_clock -name div -source [get_pins u_and/A] -divide_by 2 \
+            "{HEAD}create_generated_clock -name div -source [get_pins u_x/D] -divide_by 2 \
              [get_pins u_div/Q]\n"
         ),
         &knobs(),
@@ -954,7 +954,7 @@ fn a_source_the_master_reaches_as_data_is_tim0271() {
     assert_eq!(*e.code(), GEN_SOURCE_UNREACHED);
     assert_eq!(
         e.message,
-        "generated clock `div`: no clock defined before it reaches its source pin `u_and/A` \
+        "generated clock `div`: no clock defined before it reaches its source pin `u_x/D` \
          through the clock network"
     );
 }
@@ -1314,8 +1314,8 @@ fn a_dropped_non_unate_arc_is_not_tim0276() {
 
 /// A generated clock on a register output behind a clock gate: the gate output is in the
 /// network of the clock, not between its source and a clock pin, so it carries no data of the
-/// register and a clock that reaches a gate input from there starts as data (`TIM0274`), as it
-/// would from a clock defined on a port.
+/// register, and a clock that reaches a gate input there that leads to no clock pin starts as
+/// data (`TIM0274`), as it would from a clock defined on a port.
 #[test]
 fn a_clock_gate_behind_a_divider_is_an_ordinary_clock_network() {
     let snap = design(
@@ -1361,8 +1361,8 @@ fn a_clock_gate_behind_a_divider_is_an_ordinary_clock_network() {
     let n = only(&diags, CLOCK_AT_DATA.as_str());
     assert_eq!(
         n.message,
-        "clock `div` reaches pin `u_and/A`, which is not a clock pin or an input of a buffer, \
-         inverter or clock gate; the clock is timed as data from there"
+        "clock `div` stops at pin `u_and/A`, which is not a clock pin and leads to no clock \
+         pin; the clock is timed as data from there"
     );
     let gclk = at(&mut t, "u_g/GCLK");
     assert!(t.clock_net().is_ideal(gclk));
