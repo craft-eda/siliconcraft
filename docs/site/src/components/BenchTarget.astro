@@ -58,6 +58,7 @@ const data = trendData(t);
 ---
 
 <section class="bench-target">
+  {loadBenchmarks().git.available ? null : <p class="bench-bad">origin/main was not available when the data was generated: runs are not checked against main, so the marks and the changed list may be incomplete.</p>}
   <p>
     Latest run: <code>{shortHash(latest.commit)}</code>, {stampText(latest.date)}, load {latest.load === undefined ? "not recorded" : num(latest.load, 2)} on {latest.cores} cores
     (host <code>{latest.host_id}</code>). Marks: {markText(latest)}. {okCount(latest)} of {latest.rows.length} designs ok.

@@ -86,6 +86,7 @@ import PrimDijkstra from "../../../../components/PrimDijkstra.tsx";
 A component:
 
 - renders a useful static figure on the server, so the page reads without JavaScript, and shows its controls only once it runs in the browser;
+  (the benchmark trend charts are the exception: Recharts draws nothing on the server, so those pages carry the static tables and lists and the charts appear when the script runs);
 - uses the Starlight colour variables (`--sl-color-*`), so both themes work;
 - offers no animation to readers who ask for reduced motion (`prefers-reduced-motion`);
 - shows what the code does: the same rule, the same defaults, and a caption that says what is left out.

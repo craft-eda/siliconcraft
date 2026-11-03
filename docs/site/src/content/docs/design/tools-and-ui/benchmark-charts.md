@@ -30,7 +30,7 @@ Surveyed on 2026-11-03 against the npm registry (`npm view`); sizes are the unpa
 | uPlot 1.6.32 | MIT | 2025-03-14 | 0.5 MB | Fast canvas, no React binding, small feature set. |
 | Observable Plot 0.6.17 | ISC | 2026-11-02 | 1.5 MB | SVG from a DOM (not React); needs a DOM to render, so it is not a React island. |
 
-Measured here: the island with Recharts is 298 kB of JavaScript (84 kB gzip) after the build, loaded only on the two corpus pages. Recharts draws nothing on the server, so a reader without JavaScript sees the tables and lists but no chart; the page text says so in a `noscript` note. Recharts has the best fit for the other rules: CSS-variable theming, no animation, maintained by a large team with a release in the last six months, and the least code of the maintained SVG options.
+Measured here: the island file with Recharts is 298 kB of JavaScript (84 kB gzip) after the build, not counting the shared chunks it imports, loaded only on the two corpus pages. Recharts draws nothing on the server, so a reader without JavaScript sees the tables and lists but no chart; the page text says so in a `noscript` note. Recharts has the best fit for the other rules: CSS-variable theming, no animation, maintained by a large team with a release in the last six months, and the least code of the maintained SVG options.
 
 ## What would change it
 

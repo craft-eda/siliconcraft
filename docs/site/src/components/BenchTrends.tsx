@@ -113,7 +113,7 @@ function ChartTooltip(props: {
       <strong>
         {run.hash} {run.text}
       </strong>
-      {run.marks.length > 0 && <div>Marked: {run.marks.join(", ")}</div>}
+      {run.marks.length > 0 && <div>Marked: {run.marks.join(", ").replaceAll("_", " ")}</div>}
       <ul>
         {items.slice(0, 12).map((it) => (
           <li key={it.d}>
@@ -143,7 +143,9 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
     return row;
   });
   // A log axis needs positive values.
-  const log = only === null && rows.every((r) => shown.every((d) => (r[`c${d}`] ?? 1) !== 0));
+  const log =
+    only === null &&
+    rows.every((r) => shown.every((d) => (r[`c${d}`] ?? 1) !== 0 && (r[`m${d}`] ?? 1) !== 0));
   const title = `${metric.label}${metric.unit ? ` (${metric.unit})` : ""}`;
   const id = useId();
   const labelId = `${id}-label`;
@@ -197,7 +199,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
             dataKey={`c${d}`}
             type="linear"
             className="bench-line"
-            style={{ "--h": hue(d) } as React.CSSProperties}
+            style={{ stroke: `hsl(${hue(d)} var(--bench-s) var(--bench-l))`, strokeWidth: 1.5 }}
             connectNulls
             isAnimationActive={false}
             dot={makeDot(d, false)}

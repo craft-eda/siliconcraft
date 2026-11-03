@@ -6,9 +6,6 @@
   --bench-l: 38%;
   --bench-s: 70%;
 }
-:root[data-theme="light"] {
-  --bench-l: 38%;
-}
 :root:not([data-theme="light"]) {
   --bench-l: 66%;
 }

@@ -9,6 +9,12 @@ const cards = Object.entries(data.suites).flatMap(([suite, s]) =>
   Object.entries(s.targets).map(([name, t]) => ({ suite, name, t })),
 );
 
+/** The page of each target. */
+const PAGES: Record<string, string> = {
+  "corpus/pulp/sc-elaborate": "corpus-elaborate",
+  "corpus/pulp/sc-synth-sky130": "corpus-synth",
+};
+
 const W = 160;
 const H = 36;
 const PAD = 4;
@@ -25,13 +31,18 @@ function spark(runs: ReturnType<typeof hostRuns>) {
 }
 ---
 
+{data.git.available ? null : <p class="bench-bad">origin/main was not available when the data was generated: runs are not checked against main{data.git.note ? ` (${data.git.note})` : ""}.</p>}
 <ul class="bench-cards">
   {
     cards.map(({ suite, name, t }) => {
       const latest = latestRun(t);
       const pts = spark(hostRuns(t));
       const clean = pts.filter((p) => !p.marked);
-      const href = `/benchmarks/${suite.split("/")[0]}-${t.kind}/`;
+      const page = PAGES[`${suite}/${name}`];
+      if (!page) throw new Error(`benchmark target ${suite}/${name} has no page: add one under benchmarks/ and list it in BenchOverview.astro`);
+      const href = `/benchmarks/${page}/`;
+      const byId = new Map(t.runs.map((r) => [r.id, r]));
+      const cmp = t.changed.from && t.changed.to ? [byId.get(t.changed.from), byId.get(t.changed.to)] : [];
       return (
         <li class="bench-card">
           <h3>
@@ -56,7 +67,7 @@ function spark(runs: ReturnType<typeof hostRuns>) {
             <dt>Runs</dt>
             <dd>{t.runs.length}</dd>
             <dt>Changed</dt>
-            <dd>{t.changed.items.length} since the previous clean run</dd>
+            <dd>{cmp[0] && cmp[1] ? `${t.changed.items.length} between ${shortHash(cmp[0].commit)} and ${shortHash(cmp[1].commit)}` : "not compared (fewer than two clean runs on main)"}</dd>
           </dl>
         </li>
       );
