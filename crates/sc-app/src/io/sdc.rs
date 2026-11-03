@@ -103,7 +103,7 @@ fn driving_cell_checks(
             }
         };
         let at = (c.at.start as usize).min(src.len());
-        let line = 1 + src[..at].iter().filter(|&&b| b == b'\n').count();
+        let line = src[..at].split(|&b| b == b'\n').count();
         out.push(
             Diagnostic::new(
                 sc_io::codes::SDC0019,
