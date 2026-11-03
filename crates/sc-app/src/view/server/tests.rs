@@ -545,6 +545,91 @@ fn fragmented_stream_header_and_payload_complete_one_real_query_and_eof_is_isola
 }
 
 #[test]
+fn contended_input_credit_retries_same_header_and_connection_completes_query() {
+    let mut f = fixture(Limits::default(), 1);
+    let lease = lock(&f.client.state).leases[0];
+    let payload = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":"1","method":"search_query","params":{"lease":lease.id,"key":lease.key,"text":"n0","limit":1,"cursor":null}})).unwrap();
+    let header = FrameHeader {
+        kind: FrameKind::Json,
+        request_id: 1,
+        payload_bytes: payload.len(),
+    }
+    .encode(&f.s.limits)
+    .unwrap();
+    f.peer.write_all(&header).unwrap();
+    f.peer.write_all(&payload).unwrap();
+    let mut queue = VecDeque::new();
+    let mut c = lock(&f.client.state);
+    let mut interfering = None;
+    assert!(
+        progress_with_reserve(&f.s, &f.client, &mut c, &mut queue, |budget, bytes| {
+            budget.try_reserve_with(bytes, || interfering = Some(budget.reserve(1).unwrap()))
+        })
+        .unwrap()
+    );
+    assert!(interfering.is_some());
+    assert_eq!(c.input.have, HEADER_BYTES);
+    assert!(c.input.boundary.is_some());
+    assert!(c.input.credit.is_none());
+    assert_eq!(c.input.payload.capacity(), 0);
+    assert!(!c.closed);
+    drop(interfering);
+    assert!(progress(&f.s, &f.client, &mut c, &mut queue).unwrap());
+    assert_eq!(queue.len(), 1);
+    drop(c);
+    execute(&f.s, &queue.pop_front().unwrap());
+    let response = last(&f.client);
+    assert_eq!(response["id"], "1");
+    assert_eq!(response["result"]["data"][0]["name"], "n0");
+    let next = serde_json::to_vec(&json!({"jsonrpc":"2.0","id":"2","method":"search_query","params":{"lease":lease.id,"key":lease.key,"text":"n0","limit":1,"cursor":null}})).unwrap();
+    let header = FrameHeader {
+        kind: FrameKind::Json,
+        request_id: 2,
+        payload_bytes: next.len(),
+    }
+    .encode(&f.s.limits)
+    .unwrap();
+    f.peer.write_all(&header).unwrap();
+    f.peer.write_all(&next).unwrap();
+    let mut c = lock(&f.client.state);
+    assert!(progress(&f.s, &f.client, &mut c, &mut queue).unwrap());
+    assert!(!c.closed);
+    drop(c);
+    execute(&f.s, &queue.pop_front().unwrap());
+    let response = last(&f.client);
+    assert_eq!(response["id"], "2");
+    assert_eq!(response["result"]["data"][0]["name"], "n0");
+}
+
+#[test]
+fn insufficient_input_credit_remains_explicit_and_allocates_no_payload() {
+    let mut f = fixture(Limits::default(), 1);
+    let payload = b"{}";
+    let header = FrameHeader {
+        kind: FrameKind::Json,
+        request_id: 1,
+        payload_bytes: payload.len(),
+    }
+    .encode(&f.s.limits)
+    .unwrap();
+    f.peer.write_all(&header).unwrap();
+    f.peer.write_all(payload).unwrap();
+    let budget = f.s.catalog.budget();
+    let held = budget.reserve(budget.available_bytes()).unwrap();
+    let mut c = lock(&f.client.state);
+    let mut queue = VecDeque::new();
+    let error = progress(&f.s, &f.client, &mut c, &mut queue).unwrap_err();
+    assert_eq!(
+        (error.kind, error.message.as_str()),
+        (ErrorKind::ResourceExhausted, "view byte budget exhausted")
+    );
+    assert!(c.input.credit.is_none());
+    assert_eq!(c.input.payload.capacity(), 0);
+    assert!(queue.is_empty());
+    drop(held);
+}
+
+#[test]
 fn positive_partial_write_retains_credit_until_the_final_byte_and_resumes_exactly() {
     let mut f = fixture(
         Limits {

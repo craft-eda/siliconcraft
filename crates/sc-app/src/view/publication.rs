@@ -507,6 +507,42 @@ impl ViewBudget {
             .saturating_sub(self.shared.bytes.load(Ordering::Acquire))
     }
 
+    // A single nonblocking attempt. A competing counter update is distinct
+    // from an insufficient budget so the scheduler can retry on a later pass.
+    pub(super) fn try_reserve(&self, bytes: usize) -> Result<Option<ViewReservation>, ViewError> {
+        self.try_reserve_with(bytes, || {})
+    }
+
+    pub(super) fn try_reserve_with(
+        &self,
+        bytes: usize,
+        before_claim: impl FnOnce(),
+    ) -> Result<Option<ViewReservation>, ViewError> {
+        let old = self.shared.bytes.load(Ordering::Acquire);
+        let Some(next) = old
+            .checked_add(bytes)
+            .filter(|next| *next <= self.shared.budget)
+        else {
+            return Err(error(
+                ErrorKind::ResourceExhausted,
+                "view byte budget exhausted",
+            ));
+        };
+        before_claim();
+        if self
+            .shared
+            .bytes
+            .compare_exchange(old, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(ViewReservation {
+            shared: Arc::clone(&self.shared),
+            bytes,
+        }))
+    }
+
     /// Reserve a conservative requested-allocation bound before allocating.
     ///
     /// # Errors

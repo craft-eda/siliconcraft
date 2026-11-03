@@ -8,7 +8,7 @@ mod readiness;
 mod tests;
 pub(crate) mod wire;
 
-use super::{ClientId, Lease, ViewCatalog, ViewReservation};
+use super::{ClientId, Lease, ViewBudget, ViewCatalog, ViewReservation};
 use sc_kernel::Job;
 use sc_view::{
     LeaseId, SessionId, ViewKey,
@@ -589,6 +589,20 @@ fn progress(
     c: &mut Connection,
     queue: &mut VecDeque<Task>,
 ) -> Result<bool, ViewError> {
+    progress_with_reserve(s, client, c, queue, ViewBudget::try_reserve)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one bounded stream quantum keeps byte progress and partial-frame ownership together"
+)]
+fn progress_with_reserve(
+    s: &Shared,
+    client: &Arc<Client>,
+    c: &mut Connection,
+    queue: &mut VecDeque<Task>,
+    mut reserve: impl FnMut(&ViewBudget, usize) -> Result<Option<ViewReservation>, ViewError>,
+) -> Result<bool, ViewError> {
     let mut productive = false;
     if let Some(writer) = &s.writer {
         for index in 0..c.active.len() {
@@ -647,6 +661,13 @@ fn progress(
                 "client tile frames are unsupported",
             ));
         }
+        input.boundary = Some(boundary);
+    }
+    if input.credit.is_none() {
+        let boundary = input
+            .boundary
+            .as_ref()
+            .ok_or_else(|| error(ErrorKind::Internal, "input boundary invariant"))?;
         // Payload, serde's bounded temporary strings, and typed request strings may
         // coexist. Eight input lengths cover these copies; no Value tree is built.
         let charge = boundary
@@ -654,10 +675,14 @@ fn progress(
             .checked_mul(8)
             .and_then(|n| n.checked_add(4096))
             .ok_or_else(|| exhausted("request scratch size overflow"))?;
-        input.credit = Some(s.catalog.budget().reserve(charge)?);
+        let Some(credit) = reserve(&s.catalog.budget(), charge)? else {
+            // The header remains inline. One CAS is attempted on the next full
+            // client pass; socket readiness or the poll timeout wakes that pass.
+            return Ok(productive);
+        };
+        input.credit = Some(credit);
         input.payload = vector(boundary.payload_bytes)?;
         input.payload.resize(boundary.payload_bytes, 0);
-        input.boundary = Some(boundary);
     }
     if input.read < input.payload.len() {
         match (&client.socket).read(&mut input.payload[input.read..]) {
