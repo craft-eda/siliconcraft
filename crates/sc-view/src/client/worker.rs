@@ -701,6 +701,10 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
     shared: &Shared,
     events: &SyncSender<ClientEvent>,
 ) -> Result<(), ViewError> {
+    let wake = shared
+        .worker_wake
+        .as_ref()
+        .ok_or_else(|| unavailable("worker notification socket unavailable"))?;
     // One reserved control path includes worst-case escaped typed errors, decode
     // storage, the command, and partial write storage. Ordinary work cannot spend it.
     let control_bytes = control_allowance(&limits)?;
@@ -939,6 +943,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
         };
         let (read_ready, write_ready) = {
             let mut fds = [
+                PollFd::new(&wake.receiver, PollFlags::IN),
                 PollFd::new(&output, output_events),
                 PollFd::new(&input, input_events),
             ];
@@ -946,23 +951,47 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                 limits.refresh_ms.min(limits.query_soft_deadline_ms),
             ))
             .map_err(unavailable)?;
-            let monitored = if output_events.is_empty() {
-                if input_events.is_empty() {
-                    &mut fds[..0]
-                } else {
-                    &mut fds[1..]
-                }
-            } else if input_events.is_empty() {
-                &mut fds[..1]
-            } else {
-                &mut fds[..]
-            };
-            match poll(monitored, Some(&timeout)) {
+            let output_active = !output_events.is_empty();
+            let input_active = !input_events.is_empty();
+            if !output_active && input_active {
+                fds.swap(1, 2);
+            }
+            let count = 1 + usize::from(output_active) + usize::from(input_active);
+            let monitored = &mut fds[..count];
+            #[cfg(test)]
+            shared.polling.store(true, Ordering::Release);
+            let polled = poll(monitored, Some(&timeout));
+            #[cfg(test)]
+            shared.polling.store(false, Ordering::Release);
+            match polled {
                 Ok(_) => (),
                 Err(e) if e == rustix::io::Errno::INTR => continue,
                 Err(e) => return Err(unavailable(e)),
             }
-            (fds[0].revents(), fds[1].revents())
+            if fds[0]
+                .revents()
+                .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+            {
+                let mut token = [0_u8; 1];
+                for _ in 0..64 {
+                    match wake.receiver.recv(&mut token) {
+                        Ok(_) => {}
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+            let output_ready = if output_active {
+                fds[1].revents()
+            } else {
+                PollFlags::empty()
+            };
+            let input_ready = if input_active {
+                fds[if output_active { 2 } else { 1 }].revents()
+            } else {
+                PollFlags::empty()
+            };
+            (output_ready, input_ready)
         };
         if write_ready.intersects(PollFlags::OUT | PollFlags::HUP | PollFlags::ERR)
             && let Some(front) = writes.front_mut()

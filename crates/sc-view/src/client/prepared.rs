@@ -308,11 +308,7 @@ impl Client {
         {
             return Err(exhausted("client in-flight request limit reached"));
         }
-        let mut queue = self
-            .shared
-            .queue
-            .try_lock()
-            .map_err(|_| ViewError::new(ErrorKind::Busy, "client command admission is busy"))?;
+        let mut queue = self.shared.try_queue()?;
         if queue.commands.len() as u64 >= self.limits.requests_per_client
             || (self.pending.len() as u64)
                 .saturating_add(self.shared.internal_ordinary.load(Ordering::Acquire))

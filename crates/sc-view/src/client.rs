@@ -29,7 +29,7 @@ use std::{
     ops::Deref,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, TryRecvError},
     },
@@ -271,6 +271,61 @@ pub(super) struct Queue {
     next: u64,
     commands: VecDeque<Command>,
 }
+struct WorkerWake {
+    sender: std::os::unix::net::UnixDatagram,
+    receiver: std::os::unix::net::UnixDatagram,
+}
+impl WorkerWake {
+    fn new() -> Result<Self, ViewError> {
+        let (sender, receiver) = std::os::unix::net::UnixDatagram::pair()
+            .map_err(|error| ViewError::new(ErrorKind::Unavailable, error.to_string()))?;
+        #[cfg(target_vendor = "apple")]
+        rustix::net::sockopt::set_socket_nosigpipe(&sender, true)
+            .map_err(|error| ViewError::new(ErrorKind::Unavailable, error.to_string()))?;
+        sender
+            .set_nonblocking(true)
+            .map_err(|error| ViewError::new(ErrorKind::Unavailable, error.to_string()))?;
+        receiver
+            .set_nonblocking(true)
+            .map_err(|error| ViewError::new(ErrorKind::Unavailable, error.to_string()))?;
+        Ok(Self { sender, receiver })
+    }
+    fn notify(&self) {
+        for _ in 0..2 {
+            #[cfg(target_vendor = "apple")]
+            let flags = rustix::net::SendFlags::empty();
+            #[cfg(not(target_vendor = "apple"))]
+            let flags = rustix::net::SendFlags::NOSIGNAL;
+            match rustix::net::send(&self.sender, &[1], flags) {
+                Err(rustix::io::Errno::INTR) => {}
+                // A full queue is already readable; other errors use the timed fallback.
+                Ok(_) | Err(_) => return,
+            }
+        }
+    }
+}
+struct NotifyOnDrop<'a>(&'a Shared);
+impl Drop for NotifyOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.notify_worker();
+    }
+}
+struct QueueGuard<'a> {
+    // Rust drops fields in declaration order: unlock before publishing the wake.
+    guard: MutexGuard<'a, Queue>,
+    _notify: NotifyOnDrop<'a>,
+}
+impl Deref for QueueGuard<'_> {
+    type Target = Queue;
+    fn deref(&self) -> &Queue {
+        &self.guard
+    }
+}
+impl std::ops::DerefMut for QueueGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Queue {
+        &mut self.guard
+    }
+}
 pub(super) struct Shared {
     stop: AtomicBool,
     queue: Mutex<Queue>,
@@ -282,9 +337,29 @@ pub(super) struct Shared {
     lease_budget: Mutex<Option<Arc<Budget>>>,
     terminal: Arc<crate::cache::Credit>,
     wake: Option<WakeNotifier>,
+    worker_wake: Option<WorkerWake>,
+    #[cfg(test)]
+    polling: AtomicBool,
     #[cfg(feature = "review-metrics")]
     review: ReviewAtomic,
     _bookkeeping: Option<crate::cache::Credit>,
+}
+impl Shared {
+    fn notify_worker(&self) {
+        if let Some(wake) = &self.worker_wake {
+            wake.notify();
+        }
+    }
+    fn try_queue(&self) -> Result<QueueGuard<'_>, ViewError> {
+        let guard = self
+            .queue
+            .try_lock()
+            .map_err(|_| ViewError::new(ErrorKind::Busy, "client command admission is busy"))?;
+        Ok(QueueGuard {
+            guard,
+            _notify: NotifyOnDrop(self),
+        })
+    }
 }
 /// A bounded notification hook for queued client events.
 pub type WakeNotifier = Arc<dyn Fn() + Send + Sync>;
@@ -382,6 +457,7 @@ impl ClientShutdown {
     /// Reports a worker panic. Child cleanup failures are reported on stderr.
     pub fn finish(self) -> Result<(), String> {
         self.shared.stop.store(true, Ordering::Release);
+        self.shared.notify_worker();
         self.worker
             .join()
             .map_err(|_| "local client worker panicked".to_string())
@@ -441,6 +517,9 @@ impl Client {
             lease_budget: Mutex::new(None),
             terminal,
             wake,
+            worker_wake: Some(WorkerWake::new()?),
+            #[cfg(test)]
+            polling: AtomicBool::new(false),
             #[cfg(feature = "review-metrics")]
             review: ReviewAtomic::default(),
             _bookkeeping: Some(bookkeeping),
@@ -1065,11 +1144,7 @@ impl Client {
         } else {
             self.reserve_request(bytes, request)?
         };
-        let mut queue = self
-            .shared
-            .queue
-            .try_lock()
-            .map_err(|_| ViewError::new(ErrorKind::Busy, "client command admission is busy"))?;
+        let mut queue = self.shared.try_queue()?;
         if queue.commands.len() as u64 >= self.limits.requests_per_client
             || (self.pending.len() as u64)
                 .saturating_add(self.shared.internal_ordinary.load(Ordering::Acquire))
@@ -1293,6 +1368,7 @@ impl Client {
             p.cancelled.store(true, Ordering::Release);
         }
         self.cache.remove(request);
+        self.shared.notify_worker();
     }
     #[allow(
         clippy::needless_pass_by_value,
@@ -1309,6 +1385,7 @@ impl Client {
             self.closed = true;
             self.ready = false;
             self.shared.stop.store(true, Ordering::Release);
+            self.shared.notify_worker();
             return fallback;
         };
         if self.closed
@@ -1536,6 +1613,7 @@ impl Client {
         }
         self.cache
             .remove_generation(view.connection, view.generation);
+        self.shared.notify_worker();
     }
     #[must_use]
     pub fn view_is_valid(&self, view: &DisplayRequest) -> bool {
@@ -1618,11 +1696,13 @@ impl Client {
             }
         }
         let mut out = Vec::new();
+        let mut drained = false;
         for _ in 0..self.limits.requests_per_client.saturating_add(1) {
             let event = match self.events.try_recv() {
                 Ok(e) => e,
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             };
+            drained = true;
             match &event {
                 ClientEvent::Response { request, reply } => {
                     let mut pending = self.pending.remove(request);
@@ -1757,6 +1837,9 @@ impl Client {
             }
             out.push(event);
         }
+        if drained {
+            self.shared.notify_worker();
+        }
         out
     }
     #[must_use]
@@ -1809,6 +1892,7 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
+        self.shared.notify_worker();
     }
 }
 /// Keeps admitted local scratch and the serialized foreground gate alive.
@@ -1986,6 +2070,74 @@ fn request_bytes(request: &Request, max: u64) -> Result<u64, ViewError> {
 #[allow(clippy::unwrap_used, reason = "test fixtures")]
 mod tests {
     use super::*;
+    #[test]
+    fn wake_after_refused_queue_guard_unlocks() {
+        let (mut client, _) = fixture(Limits::default());
+        Arc::get_mut(&mut client.shared).unwrap().worker_wake = Some(WorkerWake::new().unwrap());
+        let shared = client.shared.clone();
+        let wake = shared.worker_wake.as_ref().unwrap();
+        let guard = shared.try_queue().unwrap();
+        let mut token = [0_u8; 1];
+        assert_eq!(
+            wake.receiver.recv(&mut token).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(shared.queue.try_lock().is_err());
+        drop(guard);
+        assert!(shared.queue.try_lock().is_ok());
+        assert_eq!(wake.receiver.recv(&mut token).unwrap(), 1);
+    }
+    #[test]
+    fn saturated_worker_wake_remains_usable_after_drain() {
+        let wake = WorkerWake::new().unwrap();
+        let mut full = false;
+        #[cfg(target_vendor = "apple")]
+        let flags = rustix::net::SendFlags::empty();
+        #[cfg(not(target_vendor = "apple"))]
+        let flags = rustix::net::SendFlags::NOSIGNAL;
+        for _ in 0..65_536 {
+            match rustix::net::send(&wake.sender, &[1], flags) {
+                Ok(1) => {}
+                Err(rustix::io::Errno::AGAIN | rustix::io::Errno::NOBUFS) => {
+                    full = true;
+                    break;
+                }
+                result => panic!("unexpected datagram send: {result:?}"),
+            }
+        }
+        assert!(full, "notification buffer did not reach its bounded limit");
+        wake.notify();
+        let mut token = [0_u8; 1];
+        loop {
+            match wake.receiver.recv(&mut token) {
+                Ok(1) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                result => panic!("unexpected datagram receive: {result:?}"),
+            }
+        }
+        wake.notify();
+        assert_eq!(wake.receiver.recv(&mut token).unwrap(), 1);
+    }
+    #[test]
+    fn cancel_event_drain_and_drop_notify_worker() {
+        let (mut client, events) = fixture(Limits::default());
+        Arc::get_mut(&mut client.shared).unwrap().worker_wake = Some(WorkerWake::new().unwrap());
+        let shared = client.shared.clone();
+        let wake = shared.worker_wake.as_ref().unwrap();
+        let mut token = [0_u8; 1];
+        client.cancel(RequestId(123));
+        assert_eq!(wake.receiver.recv(&mut token).unwrap(), 1);
+        let error = terminal_error(
+            ViewError::new(ErrorKind::Unavailable, "test disconnect"),
+            &shared,
+            client.connection,
+        );
+        events.send(ClientEvent::Disconnected(error)).unwrap();
+        assert_eq!(client.poll().len(), 1);
+        assert_eq!(wake.receiver.recv(&mut token).unwrap(), 1);
+        drop(client);
+        assert_eq!(wake.receiver.recv(&mut token).unwrap(), 1);
+    }
     use crate::{
         LeaseId, ObjectId, ObjectKind, SessionId,
         request::{AcquireLatest, PropertiesQuery},
@@ -2400,6 +2552,9 @@ mod tests {
             _bookkeeping: None,
             terminal,
             wake: None,
+            worker_wake: None,
+            #[cfg(test)]
+            polling: AtomicBool::new(false),
             #[cfg(feature = "review-metrics")]
             review: ReviewAtomic::default(),
         });
@@ -3790,6 +3945,9 @@ mod worker_tests {
             _bookkeeping: None,
             terminal,
             wake: None,
+            worker_wake: Some(WorkerWake::new().unwrap()),
+            #[cfg(test)]
+            polling: AtomicBool::new(false),
             #[cfg(feature = "review-metrics")]
             review: ReviewAtomic::default(),
         });
@@ -3854,6 +4012,40 @@ mod worker_tests {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
+    }
+    #[test]
+    fn queued_request_wakes_worker_during_long_poll() {
+        let limits = Limits {
+            refresh_ms: 2_000,
+            query_soft_deadline_ms: 5_000,
+            ..Limits::default()
+        };
+        let (mut client, mut peer, done) = start(limits);
+        handshake(&mut client, &mut peer);
+        let until = Instant::now() + Duration::from_secs(2);
+        while !client.shared.polling.load(Ordering::Acquire) {
+            assert!(Instant::now() < until, "worker never entered its idle poll");
+            std::thread::yield_now();
+        }
+        let id = submit_ready(
+            &mut client,
+            &Request::SessionStatus(crate::request::SessionStatus {}),
+        );
+        let mut pollfds = [rustix::event::PollFd::new(
+            &peer,
+            rustix::event::PollFlags::IN,
+        )];
+        let timeout = rustix::event::Timespec::try_from(Duration::from_millis(500)).unwrap();
+        rustix::event::poll(&mut pollfds, Some(&timeout)).unwrap();
+        assert!(
+            pollfds[0].revents().contains(rustix::event::PollFlags::IN),
+            "queued request was not delivered within 500 ms of the idle poll"
+        );
+        let (received, request) = receive(&mut peer);
+        assert_eq!(received, id.0);
+        assert_eq!(request["method"], "session_status");
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
     }
     #[cfg(feature = "review-metrics")]
     #[test]

@@ -19,7 +19,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.5", features = ["event", "fs"] }
+rustix = { version = "=1.1.5", features = ["event", "fs", "net"] }
 
 [dev-dependencies]
 proptest = "1.12.0"

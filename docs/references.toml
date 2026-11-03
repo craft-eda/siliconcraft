@@ -834,6 +834,14 @@ url = "https://github.com/rust-random/getrandom"
 title = "UnixStream in std::os::unix::net"
 url = "https://doc.rust-lang.org/std/os/unix/net/struct.UnixStream.html"
 
+[rust-unixdatagram]
+title = "UnixDatagram in std::os::unix::net"
+url = "https://doc.rust-lang.org/stable/std/os/unix/net/struct.UnixDatagram.html"
+
+[polling-poller]
+title = "Poller in polling"
+url = "https://docs.rs/polling/3.11.0/polling/struct.Poller.html"
+
 [rust-file-lock]
 title = "File in std::fs"
 url = "https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock"
