@@ -165,6 +165,15 @@ note = "Vias (fixed and generated, polygons as rectangles), via rules, via resis
 
 [[capability]]
 area = "Formats"
+name = "Advanced-node test kits (ASAP7, GT2N)"
+need = "Liberty and LEF of a FinFET or nanosheet node, read unmodified, for synthesis and wire-model work"
+reference = "ORFS asap7 and gt2n platforms"
+status = "in-progress"
+issues = [754]
+note = "ASAP7 RVT TT: the five Liberty groups in one library with the 1x tech and cell LEF; corpus target `sc-synth-asap7`. GT2N not read"
+
+[[capability]]
+area = "Formats"
 name = "DEF read and write (placed design)"
 need = "Placed design exchange"
 reference = "odb defin/defout"

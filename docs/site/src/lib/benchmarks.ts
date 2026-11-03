@@ -72,6 +72,11 @@ export function loadBenchmarks(): Benchmarks {
   }
 }
 
+/** The target, or `undefined` when no run of it is recorded yet. */
+export function findTarget(suite: string, target: string): Target | undefined {
+  return loadBenchmarks().suites[suite]?.targets[target];
+}
+
 export function getTarget(suite: string, target: string): Target {
   const t = loadBenchmarks().suites[suite]?.targets[target];
   if (!t) throw new Error(`no benchmark target ${suite} / ${target} in benchmarks.json`);

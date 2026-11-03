@@ -1,0 +1,218 @@
+//! The technology kits of `bench corpus synth`: sky130 HD and ASAP7.
+//!
+//! A kit is the Liberty files, the compiled library built from all of them with the LEF files
+//! of the kit (`sc lib build`, one library in `out/designs/`), the `dont_use` list of
+//! `bench/reference/synth.toml`, the result targets and the time unit of the Liberty files.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::ref_synth::{CONFIG, Config};
+
+/// A technology kit of the corpus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Kit {
+    /// `sky130_fd_sc_hd`, TT 025C 1v80 (`SC_SKY130_HD`).
+    Sky130,
+    /// asap7sc7p5t RVT TT NLDM (`SC_ASAP7`).
+    Asap7,
+}
+
+impl Kit {
+    /// The target of a synthesis sweep.
+    pub(crate) fn target(self) -> &'static str {
+        match self {
+            Kit::Sky130 => "sc-synth-sky130",
+            Kit::Asap7 => "sc-synth-asap7",
+        }
+    }
+
+    /// The target of a sweep that also checks each netlist (`--equiv`).
+    pub(crate) fn equiv_target(self) -> &'static str {
+        match self {
+            Kit::Sky130 => "sc-synth-equiv-sky130",
+            Kit::Asap7 => "sc-synth-equiv-asap7",
+        }
+    }
+
+    /// The time unit of the Liberty files, in ns: the unit `OpenSTA` reports in and the unit
+    /// in which the constraint file is read.
+    pub(crate) fn time_unit_ns(self) -> f64 {
+        match self {
+            Kit::Sky130 => 1.0,
+            Kit::Asap7 => 0.001,
+        }
+    }
+
+    /// True when the cell of the `set_driving_cell` commands of the corpus files
+    /// (`INVx1_ASAP7_75t_R`) is in the kit, so the timed copy keeps them.
+    pub(crate) fn keeps_driving_cells(self) -> bool {
+        self == Kit::Asap7
+    }
+}
+
+/// The ASAP7 entry of `bench/reference/synth.toml` (`[kit.asap7]`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KitEntry {
+    /// The Liberty files, relative to the kit folder, in load order.
+    pub liberty: Vec<String>,
+    pub tech_lef: String,
+    pub cell_lefs: Vec<String>,
+    pub dont_use: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KitTable {
+    #[serde(default)]
+    kit: BTreeMap<String, KitEntry>,
+}
+
+/// The files of a kit, ready for a sweep.
+pub(crate) struct KitFiles {
+    pub libertys: Vec<PathBuf>,
+    pub sclibs: Vec<PathBuf>,
+    /// The library of the result file: the Liberty file names without extension, joined by
+    /// `+`.
+    pub library: String,
+    pub dont_use: Vec<String>,
+}
+
+fn env_dir(var: &str) -> Result<PathBuf> {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .with_context(|| format!("{var} is not set (run inside `nix develop .#synth`)"))
+}
+
+fn stem(p: &Path) -> String {
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Reads the kit entry of the configuration text.
+pub(crate) fn entry(text: &str, name: &str) -> Result<KitEntry> {
+    let t: KitTable = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+    t.kit
+        .into_iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, e)| e)
+        .with_context(|| format!("{CONFIG}: no kit `{name}`"))
+}
+
+/// Builds the compiled libraries of `kit` with `sc` and returns its files.
+pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
+    let text = std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
+    match kit {
+        Kit::Sky130 => {
+            let hd = env_dir("SC_SKY130_HD")?;
+            let cfg: Config = toml::from_str(&text).with_context(|| format!("bad {CONFIG}"))?;
+            let lib = cfg
+                .library
+                .get("sky130_hd")
+                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            let sclib = crate::ref_designs::build_sclib(root, &hd, sc)?;
+            let liberty = hd.join(&lib.liberty);
+            Ok(KitFiles {
+                library: stem(&liberty),
+                libertys: vec![liberty],
+                sclibs: vec![sclib],
+                dont_use: lib.dont_use.clone(),
+            })
+        }
+        Kit::Asap7 => {
+            let dir = env_dir("SC_ASAP7")?;
+            let e = entry(&text, "asap7")?;
+            if e.liberty.is_empty() {
+                bail!("{CONFIG}: kit `asap7` has no Liberty file");
+            }
+            let tech = dir.join(&e.tech_lef);
+            let cells: Vec<PathBuf> = e.cell_lefs.iter().map(|c| dir.join(c)).collect();
+            let libertys: Vec<PathBuf> = e.liberty.iter().map(|l| dir.join(l)).collect();
+            let sclibs = vec![build_kit(
+                root,
+                "asap7sc7p5t_rvt_tt",
+                &libertys,
+                &tech,
+                &cells,
+                sc,
+            )?];
+            Ok(KitFiles {
+                library: libertys
+                    .iter()
+                    .map(|l| stem(l))
+                    .collect::<Vec<_>>()
+                    .join("+"),
+                libertys,
+                sclibs,
+                dont_use: e.dont_use,
+            })
+        }
+    }
+}
+
+/// `sc lib build` of the Liberty files of a kit (the first as `--liberty`, the others as
+/// `--extra-liberty`, one library) with its LEF files into `out/designs/<name>.sclib`.
+fn build_kit(
+    root: &Path,
+    name: &str,
+    libertys: &[PathBuf],
+    tech: &Path,
+    cells: &[PathBuf],
+    sc: &Path,
+) -> Result<PathBuf> {
+    let dir = root.join("out/designs");
+    std::fs::create_dir_all(&dir)?;
+    let out = dir.join(format!("{name}.sclib"));
+    let (first, more) = libertys.split_first().context("no Liberty file")?;
+    if out.exists() {
+        std::fs::remove_file(&out)?;
+    }
+    let mut args: Vec<String> = vec![
+        "lib".into(),
+        "build".into(),
+        "--liberty".into(),
+        first.display().to_string(),
+    ];
+    if !more.is_empty() {
+        args.push("--extra-liberty".into());
+        args.extend(more.iter().map(|p| p.display().to_string()));
+    }
+    args.extend([
+        "--tech-lef".into(),
+        tech.display().to_string(),
+        "--cell-lefs".into(),
+    ]);
+    args.extend(cells.iter().map(|p| p.display().to_string()));
+    args.extend(["--out".into(), out.display().to_string()]);
+    crate::ref_designs::sc(sc, &args)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_targets_and_units_follow_the_kit() {
+        assert_eq!(Kit::Sky130.target(), "sc-synth-sky130");
+        assert_eq!(Kit::Asap7.target(), "sc-synth-asap7");
+        assert_eq!(Kit::Asap7.equiv_target(), "sc-synth-equiv-asap7");
+        assert!((Kit::Asap7.time_unit_ns() - 0.001).abs() < 1e-15);
+        assert!(Kit::Asap7.keeps_driving_cells() && !Kit::Sky130.keeps_driving_cells());
+    }
+
+    #[test]
+    fn the_asap7_entry_of_the_configuration_is_read() {
+        let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
+        let e = entry(&text, "asap7").unwrap();
+        assert_eq!(e.liberty.len(), 5);
+        assert!(e.liberty.iter().any(|l| l.contains("_SEQ_")));
+        // The integrated clock gates stay usable: no pattern names them.
+        assert!(e.dont_use.iter().all(|p| !p.starts_with("ICG")));
+        assert!(entry(&text, "gt2n").is_err());
+    }
+}

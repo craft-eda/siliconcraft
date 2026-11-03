@@ -2,10 +2,11 @@
 //! written netlist, from our timer in both delay modes and from `OpenSTA` when it is present.
 //!
 //! The netlist is timed once, with no wires (`timing.wire = none`) and the clocks of the
-//! constraint file of the variant set to [`CLOCK_PERIOD`], which is so large that no check
-//! fails and small enough for the single-precision times of `OpenSTA`.
-//! The input and output delays are set to 0 (the corpus files are written in ps and are
-//! read here in the ns of the library, so their 100 would dominate every path from or to a port).
+//! constraint file of the variant set to [`CLOCK_PERIOD`] (written in the time unit of the
+//! library), which is so large that no check fails and small enough for the single-precision
+//! times of `OpenSTA`. The input and output delays are set to 0 for every kit (the corpus files
+//! are written in ps; read in the ns of sky130 their 100 would dominate every path from or to a
+//! port, and on ASAP7 the column keeps the same meaning).
 //! The arrival is then the pure logic delay of the critical path (register to register, port to
 //! register, register to port, port to port), the shortest clock period of the area-only flow.
 //! The columns are the path with the worst setup slack, its delay from the launch edge (the time
@@ -14,14 +15,16 @@
 //! and violators belong to the flows that set a period.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::results::Status;
 
-/// The period of every clock of the timed constraint file, in the time unit of the library (ns).
+/// The period of every clock of the timed constraint file, in ns ([`timed_text`] writes it in the
+/// time unit of the library).
 /// Half of it is above the longest critical path of the corpus (3.3 us), and `OpenSTA`, which
 /// holds times in single precision, keeps a time near it to better than 1 ps (at 1000000 ns
 /// the step is 62.5 ps in ns or 116 ps in seconds, enough to report another path than the
@@ -31,9 +34,30 @@ pub(crate) const CLOCK_PERIOD: f64 = 10_000.0;
 // Half a period stays above the longest critical path of the corpus (3.3 us).
 const _: () = assert!(CLOCK_PERIOD / 2.0 > 3300.0);
 
-/// What the delay of the critical path includes, recorded in every row.
+/// What the delay of the critical path includes, recorded in every row of a sky130 sweep.
 pub(crate) const CONSTRAINTS: &str = "clock periods set to the recorded period, io delays 0, \
 set_driving_cell lines removed (the ASAP7 cells are not in the sky130 library)";
+
+/// What the delay of the critical path includes, recorded in every row of an ASAP7 sweep.
+pub(crate) const CONSTRAINTS_KEPT_DRIVERS: &str = "clock periods set to the recorded period, \
+io delays 0, the rest of the constraint file as written (set_driving_cell and set_load in the \
+ps and fF of the library)";
+
+/// The constraint text that both timers read: every clock period set to [`CLOCK_PERIOD`]
+/// (written in the time unit of the library, `unit_ns` ns), the io delays set to 0 for both
+/// kits (the column is the logic delay, so a port path has no budget of its own), and the
+/// `set_driving_cell` commands removed unless the kit has their cell.
+///
+/// # Errors
+/// The errors of [`with_period`].
+pub(crate) fn timed_text(sdc: &str, unit_ns: f64, keep_drivers: bool) -> Result<String> {
+    let t = with_zero_io_delays(&with_period(sdc, CLOCK_PERIOD / unit_ns)?);
+    Ok(if keep_drivers {
+        t
+    } else {
+        without_driving_cells(&t)
+    })
+}
 
 /// The columns of one timer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -247,7 +271,12 @@ pub(crate) fn without_driving_cells(sdc: &str) -> String {
 }
 
 /// The flow of one timer run: the library, the written netlist, the constraints, the flat view.
-pub(crate) fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, out_dir: &str) -> Result<String> {
+pub(crate) fn flow_text(
+    sclibs: &[PathBuf],
+    netlist: &Path,
+    sdc: &Path,
+    out_dir: &str,
+) -> Result<String> {
     use crate::corpus::step_text;
     use serde_json::json;
     let mut t = String::new();
@@ -255,7 +284,7 @@ pub(crate) fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, out_dir: &str)
         (
             "load",
             "lib.load",
-            json!({"corner": "tt", "sclib": [sclib.to_string_lossy()]}),
+            json!({"corner": "tt", "sclib": sclibs.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>()}),
         ),
         (
             "netlist",
@@ -307,8 +336,14 @@ pub(crate) fn parse_mode(summary: &str, paths: &str) -> Result<ModeTiming> {
 }
 
 /// The script of `OpenSTA`: the script of `bench ref-synth --design` and the critical path.
-pub(crate) fn sta_script(lib: &Path, netlist: &Path, top: &str, sdc: &Path) -> String {
-    let mut s = crate::ref_designs::sta_script(lib, netlist, top, sdc);
+pub(crate) fn sta_script(libs: &[PathBuf], netlist: &Path, top: &str, sdc: &Path) -> String {
+    let mut s = String::new();
+    // The first file is read by the script of `bench ref-synth`; the others go before it.
+    for l in libs.iter().skip(1) {
+        let _ = writeln!(s, "read_liberty {}", l.display());
+    }
+    let first = libs.first().map_or(Path::new(""), PathBuf::as_path);
+    s += &crate::ref_designs::sta_script(first, netlist, top, sdc);
     s.push_str(
         "puts \"CRITICAL_BEGIN\"\n\
          report_checks -path_delay max -group_path_count 1 -digits 4 -format full\n\
@@ -318,8 +353,9 @@ pub(crate) fn sta_script(lib: &Path, netlist: &Path, top: &str, sdc: &Path) -> S
 }
 
 /// The columns from the output of [`sta_script`]: of the paths between the markers, the one with
-/// the least slack.
-pub(crate) fn parse_sta(text: &str) -> Result<ModeTiming> {
+/// the least slack. `OpenSTA` prints times in the unit of the first Liberty file it read,
+/// `unit_ns` ns.
+pub(crate) fn parse_sta(text: &str, unit_ns: f64) -> Result<ModeTiming> {
     let base = crate::ref_designs::parse_sta(text).context("no slack in the OpenSTA output")?;
     let block = text
         .split("CRITICAL_BEGIN")
@@ -355,7 +391,7 @@ pub(crate) fn parse_sta(text: &str) -> Result<ModeTiming> {
     }
     let (_, startpoint, endpoint, arrival) = best.context("no timed path in the OpenSTA output")?;
     Ok(ModeTiming {
-        critical_path_ns: arrival,
+        critical_path_ns: arrival * unit_ns,
         startpoint,
         endpoint,
         timed_endpoints: base.counts.timed_setup,
@@ -447,6 +483,41 @@ mod tests {
     }
 
     #[test]
+    fn the_asap7_copy_keeps_the_driving_cells_and_sets_the_period_in_ps() {
+        let sdc = "set clk_period 1000\ncreate_clock -name c -period $clk_period [get_ports clk]\n\
+                   set_input_delay 100 -clock c [get_ports a]\n\
+                   set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [get_ports a]\n\
+                   set_load 1.0 [all_outputs]\n";
+        let t = timed_text(sdc, 0.001, true).unwrap();
+        assert!(t.contains("set clk_period 10000000\n"), "{t}");
+        assert!(
+            t.contains("set_driving_cell -lib_cell INVx1_ASAP7_75t_R"),
+            "{t}"
+        );
+        assert!(t.contains("set_input_delay 0 -clock c"), "{t}");
+        assert!(t.contains("set_load 1.0 [all_outputs]"), "{t}");
+        let hd = timed_text(sdc, 1.0, false).unwrap();
+        assert!(hd.contains("set clk_period 10000\n"), "{hd}");
+        assert!(!hd.contains("set_driving_cell"), "{hd}");
+    }
+
+    #[test]
+    fn opensta_reads_every_liberty_file() {
+        let libs = [
+            PathBuf::from("/a.lib"),
+            PathBuf::from("/b.lib"),
+            PathBuf::from("/c.lib"),
+        ];
+        let s = sta_script(&libs, Path::new("/n.v"), "top", Path::new("/t.sdc"));
+        let reads: Vec<&str> = s
+            .lines()
+            .filter(|l| l.starts_with("read_liberty"))
+            .collect();
+        assert_eq!(reads.len(), 3, "{s}");
+        assert!(s.find("read_liberty /a.lib").unwrap() < s.find("read_verilog").unwrap());
+    }
+
+    #[test]
     fn a_mode_is_read_from_the_report_files() {
         let summary = "Endpoints: 9\nTimed: setup 7, hold 5\n";
         let paths = r#"{"setup":[{"endpoint":"u/q/D","arrival":1234.5,"launch":{"clock_time":234.5},"points":[{"name":"clk_i"}]}],"hold":[]}"#;
@@ -465,10 +536,13 @@ mod tests {
             3.0 data arrival time\n-3.0 data arrival time\n9.0 slack (MET)\n\
             Startpoint: c (flop)\n10.0 10.0 clock c (fall edge)\nEndpoint: d (flop)\n15.5 data arrival time\n-15.5 data arrival time\n2.0 slack (MET)\n\
             CRITICAL_END\n";
-        let m = parse_sta(text).unwrap();
+        let m = parse_sta(text, 1.0).unwrap();
         assert_eq!(m.startpoint.as_deref(), Some("c"));
         assert_eq!(m.endpoint.as_deref(), Some("d"));
         assert!((m.critical_path_ns - 5.5).abs() < 1e-12);
-        assert!(parse_sta("nothing").is_err());
+        // A library in ps: the same numbers are ps.
+        let ps = parse_sta(text, 0.001).unwrap();
+        assert!((ps.critical_path_ns - 0.0055).abs() < 1e-15);
+        assert!(parse_sta("nothing", 1.0).is_err());
     }
 }

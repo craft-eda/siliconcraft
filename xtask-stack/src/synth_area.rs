@@ -17,9 +17,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 
 use crate::corpus::{Job, Manifest, manifest_jobs, root_name, step_text};
-use crate::ref_designs::{
-    Pinned, Timing, count_cells, parse_summary, pinned_designs, sc_binary, timing_notes,
-};
+use crate::ref_designs::{Pinned, Timing, parse_summary, pinned_designs, sc_binary, timing_notes};
 use crate::ref_synth::{CONFIG, Config};
 use crate::sec::SecRow;
 
@@ -71,11 +69,11 @@ fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
 
 /// The whole flow text: the front steps of `job` (the library at `sclib`) and the steps of
 /// `bench/flows/synth-area.toml`.
-pub(crate) fn flow_text(job: &Job, sclib: &Path, steps: &str) -> Result<String> {
+pub(crate) fn flow_text(job: &Job, sclibs: &[PathBuf], steps: &str) -> Result<String> {
     let paths = |v: &[PathBuf]| -> Vec<String> {
         v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
     };
-    let load = serde_json::json!({"corner": "tt", "sclib": [sclib.to_string_lossy()]});
+    let load = serde_json::json!({"corner": "tt", "sclib": paths(sclibs)});
     let read = serde_json::json!({
         "sources": paths(&job.sources),
         "headers": paths(&job.headers),
@@ -101,40 +99,106 @@ fn dont_use_set(list: &[String]) -> Result<String> {
     Ok(format!("synth.dont_use={}", serde_json::to_string(list)?))
 }
 
-/// The cell areas of a Liberty file: the first `area` after each `cell (...)` line.
-pub(crate) fn liberty_areas(lib: &str) -> BTreeMap<String, f64> {
-    let mut areas = BTreeMap::new();
-    let mut current: Option<String> = None;
-    for l in lib.lines() {
-        let t = l.trim();
-        if let Some(rest) = t.strip_prefix("cell (") {
-            current = rest
-                .split(')')
-                .next()
-                .map(|n| n.trim_matches('"').to_owned());
-        } else if let Some(rest) = t.strip_prefix("area :")
-            && let Some(name) = current.take()
-            && let Ok(a) = rest.trim().trim_end_matches(';').trim().parse::<f64>()
-        {
-            areas.insert(name, a);
-        }
-    }
-    areas
+/// What a library cell is, for the counts of a netlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CellKind {
+    Flop,
+    Latch,
+    ClockGate,
+    Other,
 }
 
-/// The area of the cells of a netlist (or of the text of one module): the instances that start
-/// with a library cell name.
-fn netlist_area(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<f64> {
-    let mut total = 0.0;
-    for l in netlist.lines() {
-        let first = l.split_whitespace().next().unwrap_or("");
-        if first.starts_with("sky130_fd_sc_hd__") {
-            total += areas
-                .get(first)
-                .with_context(|| format!("cell {first} is not in the library"))?;
+/// The area and kind of a library cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LibCell {
+    pub(crate) area: f64,
+    pub(crate) kind: CellKind,
+}
+
+/// The cells of the libraries by name.
+pub(crate) type LibCells = BTreeMap<String, LibCell>;
+
+/// Adds the cells of a Liberty file to `cells`: the first `area` after each `cell (...)` line,
+/// and the kind from the attributes and groups of the cell: a clock gate when it sets
+/// `clock_gating_integrated_cell` (Liberty RM, the integrated clock-gating cell), else a flop
+/// with an `ff` or `ff_bank` group, a latch with a `latch` or `latch_bank` group. The kind does
+/// not depend on the cell name, so every kit counts the same way.
+pub(crate) fn liberty_cells(lib: &str, cells: &mut LibCells) {
+    let mut current: Option<String> = None;
+    let mut area_seen = false;
+    for l in lib.lines() {
+        let t = l.trim();
+        let head = |w: &str| {
+            t.strip_prefix(w)
+                .is_some_and(|r| r.trim_start().starts_with('('))
+        };
+        if head("cell") {
+            let name = t
+                .split_once('(')
+                .and_then(|(_, r)| r.split(')').next())
+                .map(|n| n.trim().trim_matches('"').to_owned());
+            if let Some(n) = &name {
+                cells.insert(
+                    n.clone(),
+                    LibCell {
+                        area: 0.0,
+                        kind: CellKind::Other,
+                    },
+                );
+            }
+            current = name;
+            area_seen = false;
+            continue;
+        }
+        let Some(c) = current.as_ref().and_then(|n| cells.get_mut(n)) else {
+            continue;
+        };
+        if let Some(rest) = t.strip_prefix("area :")
+            && !area_seen
+            && let Ok(a) = rest.trim().trim_end_matches(';').trim().parse::<f64>()
+        {
+            c.area = a;
+            area_seen = true;
+        } else if t.starts_with("clock_gating_integrated_cell") {
+            c.kind = CellKind::ClockGate;
+        } else if (head("ff") || head("ff_bank")) && c.kind == CellKind::Other {
+            c.kind = CellKind::Flop;
+        } else if (head("latch") || head("latch_bank")) && c.kind == CellKind::Other {
+            c.kind = CellKind::Latch;
         }
     }
-    Ok(total)
+}
+
+/// The cells of Liberty files.
+pub(crate) fn liberty_files_cells(files: &[PathBuf]) -> Result<LibCells> {
+    let mut cells = LibCells::new();
+    for f in files {
+        let text =
+            std::fs::read_to_string(f).with_context(|| format!("cannot read {}", f.display()))?;
+        liberty_cells(&text, &mut cells);
+    }
+    Ok(cells)
+}
+
+/// The totals of the cells of a netlist (or of the text of one module): the instances whose
+/// first word is a library cell.
+fn netlist_cells(netlist: &str, cells: &LibCells) -> Totals {
+    let mut t = Totals::default();
+    for l in netlist.lines() {
+        let first = l.split_whitespace().next().unwrap_or("");
+        let Some(c) = cells.get(first) else {
+            continue;
+        };
+        t.cells += 1;
+        t.area += c.area;
+        match c.kind {
+            CellKind::Flop => t.flops += 1,
+            CellKind::Latch => t.latches += 1,
+            CellKind::ClockGate => t.clock_gates += 1,
+            CellKind::Other => {}
+        }
+    }
+    t
 }
 
 /// Cells, flops, latches, clock gates and area of the design below the top module: a module
@@ -163,7 +227,7 @@ impl Totals {
 /// The totals of the design of a hierarchical netlist, from its top (the one module that no
 /// module instantiates). An instance is a line that starts with the name of a module of the
 /// netlist; the modules are summed callee first with an explicit order, no recursion.
-pub(crate) fn design_totals(netlist: &str, areas: &BTreeMap<String, f64>) -> Result<Totals> {
+pub(crate) fn design_totals(netlist: &str, cells: &LibCells) -> Result<Totals> {
     // The text of each module, in file order.
     let mut modules: Vec<(String, String)> = Vec::new();
     let mut open: Option<(String, String)> = None;
@@ -193,17 +257,7 @@ pub(crate) fn design_totals(netlist: &str, areas: &BTreeMap<String, f64>) -> Res
     let mut own: BTreeMap<&str, Totals> = BTreeMap::new();
     let mut children: BTreeMap<&str, BTreeMap<&str, u64>> = BTreeMap::new();
     for (name, text) in &modules {
-        let c = count_cells(text);
-        own.insert(
-            name,
-            Totals {
-                cells: c.total,
-                flops: c.flops,
-                latches: c.latches,
-                clock_gates: c.clock_gates,
-                area: netlist_area(text, areas)?,
-            },
-        );
+        own.insert(name, netlist_cells(text, cells));
         let kids = children.entry(name).or_default();
         for l in text.lines() {
             let first = l.split_whitespace().next().unwrap_or("");
@@ -503,13 +557,7 @@ fn timing_line(who: &str, t: &Timing) -> String {
 }
 
 /// Runs the design `name` through our flow and the sign-off.
-fn design(
-    root: &Path,
-    sc: &Path,
-    sclib: &Path,
-    areas: &BTreeMap<String, f64>,
-    name: &str,
-) -> Result<()> {
+fn design(root: &Path, sc: &Path, sclib: &Path, areas: &LibCells, name: &str) -> Result<()> {
     let listed = pinned_designs(root)?;
     let pinned = listed
         .iter()
@@ -520,7 +568,11 @@ fn design(
     let setup = plan(root, pinned, &cfg)?;
     let steps =
         std::fs::read_to_string(root.join(FLOW)).with_context(|| format!("reading {FLOW}"))?;
-    let flow = flow_text(&setup.job, sclib, &steps)?;
+    let flow = flow_text(
+        &setup.job,
+        std::slice::from_ref(&sclib.to_path_buf()),
+        &steps,
+    )?;
     let dir = root.join("out/synth-area").join(name);
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
@@ -615,9 +667,7 @@ pub fn run(root: &Path, names: &[String]) -> Result<()> {
         .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
     let sc = sc_binary(root)?;
     let sclib = crate::ref_designs::build_sclib(root, &hd, &sc)?;
-    let areas = liberty_areas(&std::fs::read_to_string(
-        hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-    )?);
+    let areas = liberty_files_cells(&[hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib")])?;
     let mut failures = Vec::new();
     for name in names {
         if let Err(e) = design(root, &sc, &sclib, &areas, name) {
@@ -635,6 +685,7 @@ pub fn run(root: &Path, names: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ref_designs::count_cells;
     use crate::sec::Outcome;
 
     fn root() -> PathBuf {
@@ -686,7 +737,7 @@ mod tests {
             knobs: Vec::new(),
             library: None,
         };
-        let text = flow_text(&job, &sclib, &steps).unwrap();
+        let text = flow_text(&job, std::slice::from_ref(&sclib), &steps).unwrap();
         let flow = Flow::parse(&text, "synth-area.toml", &reg).unwrap();
         let opts = RunOptions {
             from: None,
@@ -773,10 +824,16 @@ mod tests {
         assert!(require_proved(&SecRow::tally("stub", &[], false)).is_err());
     }
 
+    fn cells_of(lib: &str) -> LibCells {
+        let mut c = LibCells::new();
+        liberty_cells(lib, &mut c);
+        c
+    }
+
     #[test]
     fn design_totals_count_every_instance() {
-        let lib = "cell (\"sky130_fd_sc_hd__dfxtp_1\") {\n  area : 20;\n}\ncell (\"sky130_fd_sc_hd__inv_1\") {\n  area : 4;\n}\n";
-        let areas = liberty_areas(lib);
+        let lib = "cell (\"sky130_fd_sc_hd__dfxtp_1\") {\n  area : 20;\n  ff (IQ, IQN) {\n  }\n}\ncell (\"sky130_fd_sc_hd__inv_1\") {\n  area : 4;\n}\n";
+        let areas = cells_of(lib);
         // `leaf` (a flop and an inverter) is instantiated twice by `mid`, which `top` instantiates
         // three times and which holds one inverter of its own: 3 * (1 + 2 * 2) + 1 = 16 cells.
         let nl = "module leaf (a);\n  sky130_fd_sc_hd__dfxtp_1 q_reg (.D(a));\n  sky130_fd_sc_hd__inv_1 g0 (.A(a));\nendmodule\n\
@@ -792,12 +849,25 @@ mod tests {
     }
 
     #[test]
-    fn liberty_areas_and_netlist_area() {
-        let lib = "cell (\"sky130_fd_sc_hd__inv_1\") {\n  area : 3.75;\n}\ncell (\"sky130_fd_sc_hd__buf_1\") {\n  area : 3.75;\n}\ncell (\"sky130_fd_sc_hd__nand2_1\") {\n  area : 3.75;\n}\n";
-        let areas = liberty_areas(lib);
-        assert_eq!(areas.len(), 3);
-        let nl = "module m;\n  sky130_fd_sc_hd__inv_1 u0 (.A(a));\n  sky130_fd_sc_hd__buf_1 u1 (.A(a));\nendmodule\n";
-        assert!((netlist_area(nl, &areas).unwrap() - 7.5).abs() < 1e-9);
-        assert!(netlist_area("  sky130_fd_sc_hd__nope u (.A(a));", &areas).is_err());
+    fn the_kind_of_a_cell_comes_from_its_liberty_groups() {
+        // The ASAP7 forms: an integrated clock gate with a statetable (no latch group), a flop,
+        // a latch; and the sky130 clock gate, which also has a latch group.
+        let lib = "cell (ICGx1_ASAP7_75t_R) {\n  area : 0.26244;\n  clock_gating_integrated_cell : latch_posedge_precontrol;\n  statetable (\"CLK ENA SE\", \"IQ\") {\n  }\n}\n\
+                   cell (DFFHQNx1_ASAP7_75t_R) {\n  area : 0.2916;\n  ff (IQN,IQNN) {\n  }\n}\n\
+                   cell (DHLx1_ASAP7_75t_R) {\n  area : 0.2187;\n  latch (IQ,IQN) {\n  }\n}\n\
+                   cell (\"sky130_fd_sc_hd__dlclkp_1\") {\n  area : 17.5;\n  latch (\"IQ\", \"IQ_N\") {\n  }\n  clock_gating_integrated_cell : \"latch_posedge\";\n}\n\
+                   cell (INVx1_ASAP7_75t_R) {\n  area : 0.04374;\n  pin (A) {\n    area : 9;\n  }\n}\n";
+        let c = cells_of(lib);
+        let kind = |n: &str| c[n].kind;
+        assert_eq!(kind("ICGx1_ASAP7_75t_R"), CellKind::ClockGate);
+        assert_eq!(kind("sky130_fd_sc_hd__dlclkp_1"), CellKind::ClockGate);
+        assert_eq!(kind("DFFHQNx1_ASAP7_75t_R"), CellKind::Flop);
+        assert_eq!(kind("DHLx1_ASAP7_75t_R"), CellKind::Latch);
+        assert_eq!(kind("INVx1_ASAP7_75t_R"), CellKind::Other);
+        // The first area of the cell, not the one of a later group.
+        assert!((c["INVx1_ASAP7_75t_R"].area - 0.04374).abs() < 1e-12);
+        let nl = "module m;\n  ICGx1_ASAP7_75t_R g (.CLK(c));\n  DFFHQNx1_ASAP7_75t_R q (.CLK(c));\n  DHLx1_ASAP7_75t_R l (.CLK(c));\n  INVx1_ASAP7_75t_R i (.A(a));\nendmodule\n";
+        let t = design_totals(nl, &c).unwrap();
+        assert_eq!((t.cells, t.flops, t.latches, t.clock_gates), (4, 1, 1, 1));
     }
 }

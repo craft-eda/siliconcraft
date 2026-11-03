@@ -7,6 +7,7 @@
 
 mod elaborate;
 pub(crate) mod filelist;
+pub(crate) mod kit;
 pub(crate) mod manifest;
 pub(crate) mod proctree;
 mod profile;
@@ -112,6 +113,10 @@ pub enum Action {
         /// `equiv.engine` of each check: `induct`, `ric3` or `both`.
         #[arg(long, value_name = "ENGINE", default_value = "both")]
         equiv_engine: String,
+        /// The technology kit: `sky130` (`sky130_fd_sc_hd`, target `sc-synth-sky130`) or `asap7`
+        /// (asap7sc7p5t RVT TT, `SC_ASAP7`, target `sc-synth-asap7`).
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: kit::Kit,
     },
     /// Profiles one variant with Tracy: the steps of `synth` up to `--to`, each with the `sc`
     /// built with the `tracy` feature (in `target/tracy`) and a `tracy-capture` of the
@@ -215,6 +220,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             equiv,
             equiv_time,
             equiv_engine,
+            kit,
         } => synth::run(
             root,
             &synth::Options {
@@ -239,6 +245,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 } else {
                     None
                 },
+                kit: *kit,
             },
         )
         .map(|_| ()),

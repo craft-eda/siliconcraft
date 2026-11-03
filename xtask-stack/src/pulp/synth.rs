@@ -19,22 +19,16 @@ use serde::{Deserialize, Serialize};
 
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::filelist;
+use super::kit::Kit;
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
 use super::timing::{self, ModeTiming, TimingOutcome, TimingRow};
-use crate::ref_synth::{CONFIG, Config};
-use crate::synth_area::{Totals, design_totals, flow_text, liberty_areas};
+use crate::synth_area::{LibCells, Totals, design_totals, flow_text, liberty_files_cells};
 
 /// The version of the row layout of a synthesis sweep.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
-
-/// The target (the folder of the result files and the suffix of the sweep id).
-pub(crate) const TARGET_ID: &str = "sc-synth-sky130";
-
-/// The target of a sweep that also checks each netlist against its RTL (`--equiv`).
-pub(crate) const EQUIV_TARGET_ID: &str = "sc-synth-equiv-sky130";
 
 /// The clock and the resets of the netlist check of each variant, by hand from the top module
 /// and the constraint file of the variant.
@@ -185,6 +179,8 @@ pub(crate) struct Options {
     pub profile: Option<Profile>,
     /// Check each netlist against its RTL (`equiv.netlist`) as a last step.
     pub equiv: Option<EquivRun>,
+    /// The technology kit.
+    pub kit: Kit,
 }
 
 impl Options {
@@ -200,9 +196,9 @@ impl Options {
     /// The target of the result file.
     pub(crate) fn target(&self) -> &'static str {
         if self.equiv.is_some() {
-            EQUIV_TARGET_ID
+            self.kit.equiv_target()
         } else {
-            TARGET_ID
+            self.kit.target()
         }
     }
 }
@@ -552,7 +548,7 @@ fn step_status(m: &Measured, log: &str) -> Status {
 
 /// The `[[step]]` texts after the front steps; `sdc` is the constraint file of the variant
 /// (`synth.map` requires the fact `constraints`).
-fn back_steps(sdc: &Path, equiv: Option<(&str, &Path)>) -> Result<String> {
+fn back_steps(sdc: &Path, equiv: Option<(&str, &[PathBuf])>) -> Result<String> {
     let mut text = String::new();
     for (path, command) in BACK_STEPS {
         let params = if command == "io.write_verilog" {
@@ -565,11 +561,15 @@ fn back_steps(sdc: &Path, equiv: Option<(&str, &Path)>) -> Result<String> {
         text += &crate::corpus::step_text(path, command, &params)?;
         text.push('\n');
     }
-    if let Some((top, liberty)) = equiv {
+    if let Some((top, libertys)) = equiv {
+        let liberty: Vec<String> = libertys
+            .iter()
+            .map(|l| l.to_string_lossy().into_owned())
+            .collect();
         let params = serde_json::json!({
             "top": top,
             "netlist": "out/netlist.v",
-            "liberty": [liberty.to_string_lossy()],
+            "liberty": liberty,
             "out_dir": "out/equiv",
         });
         text += &crate::corpus::step_text(EQUIV_STEP, "equiv.netlist", &params)?;
@@ -689,13 +689,14 @@ struct Env<'a> {
     root: &'a Path,
     exe: &'a Path,
     sc: &'a Path,
-    sclib: &'a Path,
-    /// The Liberty file of the library, for the netlist check.
-    liberty: &'a Path,
+    /// The compiled libraries of the kit, in load order.
+    sclibs: &'a [PathBuf],
+    /// The Liberty files of the libraries, for the netlist check and `OpenSTA`.
+    libertys: &'a [PathBuf],
     pkg: &'a Path,
     logs: &'a Path,
     dont_use: &'a [String],
-    areas: &'a BTreeMap<String, f64>,
+    areas: &'a LibCells,
     o: &'a Options,
     mem_cap_mib: u64,
     /// The `OpenSTA` binary (`SC_OPENSTA`); `None`: its columns are not measured.
@@ -847,9 +848,15 @@ fn run_steps(
 }
 
 /// Reads the files of one finished timing step into `result`.
-fn read_timing(work: &Path, kind: &str, log: &str, result: &mut TimingRow) -> Result<()> {
+fn read_timing(
+    work: &Path,
+    kind: &str,
+    log: &str,
+    unit_ns: f64,
+    result: &mut TimingRow,
+) -> Result<()> {
     if kind == "opensta" {
-        result.opensta = Some(timing::parse_sta(log)?);
+        result.opensta = Some(timing::parse_sta(log, unit_ns)?);
         result.opensta_warnings = timing::sta_warnings(log);
         return Ok(());
     }
@@ -899,19 +906,24 @@ fn run_timing(
     };
     let mut result = TimingRow {
         clock_period_ns: timing::CLOCK_PERIOD,
-        constraints: timing::CONSTRAINTS.to_owned(),
+        constraints: if env.o.kit.keeps_driving_cells() {
+            timing::CONSTRAINTS_KEPT_DRIVERS
+        } else {
+            timing::CONSTRAINTS
+        }
+        .to_owned(),
         ..TimingRow::default()
     };
     let timed = std::fs::read_to_string(sdc)
         .map_err(anyhow::Error::from)
-        .and_then(|t| timing::with_period(&t, timing::CLOCK_PERIOD))
         .and_then(|t| {
-            std::fs::write(
-                work.join("timing.sdc"),
-                timing::without_driving_cells(&timing::with_zero_io_delays(&t)),
+            timing::timed_text(
+                &t,
+                env.o.kit.time_unit_ns(),
+                env.o.kit.keeps_driving_cells(),
             )
-            .map_err(anyhow::Error::from)
-        });
+        })
+        .and_then(|t| std::fs::write(work.join("timing.sdc"), t).map_err(anyhow::Error::from));
     if let Err(e) = timed {
         fail(&mut rows, "timing", Status::Error, format!("{e:#}"));
         result.steps = outcomes(&rows, &codes);
@@ -924,7 +936,7 @@ fn run_timing(
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
     let mut steps: Vec<(String, Vec<String>, &str)> = Vec::new();
     for mode in ["estimate", "correlate"] {
-        let flow = timing::flow_text(env.sclib, &netlist, &sdc, &format!("timing-{mode}"))
+        let flow = timing::flow_text(env.sclibs, &netlist, &sdc, &format!("timing-{mode}"))
             .and_then(|t| {
                 std::fs::write(work.join(format!("timing-{mode}.toml")), t).map_err(Into::into)
             });
@@ -952,7 +964,7 @@ fn run_timing(
         let script = work.join("timing.tcl");
         match std::fs::write(
             &script,
-            timing::sta_script(env.liberty, &netlist, &v.top, &sdc),
+            timing::sta_script(env.libertys, &netlist, &v.top, &sdc),
         ) {
             Ok(()) => steps.push((
                 "timing_opensta".to_owned(),
@@ -1017,7 +1029,7 @@ fn run_timing(
             codes.insert(name.clone(), c);
         }
         if status == Status::Ok {
-            let parsed = read_timing(work, kind, &log, &mut result);
+            let parsed = read_timing(work, kind, &log, env.o.kit.time_unit_ns(), &mut result);
             if let Err(e) = parsed {
                 status = Status::Error;
                 why = Some(format!("{e:#}"));
@@ -1077,8 +1089,8 @@ fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     if !sdc.is_file() {
         bail!("no {}", sdc.display());
     }
-    let equiv = env.o.equiv.as_ref().map(|_| (v.top.as_str(), env.liberty));
-    let flow = flow_text(&job, env.sclib, &back_steps(&sdc, equiv)?)?;
+    let equiv = env.o.equiv.as_ref().map(|_| (v.top.as_str(), env.libertys));
+    let flow = flow_text(&job, env.sclibs, &back_steps(&sdc, equiv)?)?;
     std::fs::write(work.join("flow.toml"), flow)?;
     Ok((work, sets))
 }
@@ -1269,24 +1281,13 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let workers = std::env::var("SC_WORKERS")
         .context("SC_WORKERS is not set; run inside `nix develop .#synth`")?;
-    let hd = std::env::var_os("SC_SKY130_HD")
-        .map(PathBuf::from)
-        .context("SC_SKY130_HD is not set (run inside `nix develop .#synth`)")?;
-    let cfg: Config =
-        toml::from_str(&read(&root.join(CONFIG))?).with_context(|| format!("bad {CONFIG}"))?;
-    let dont_use = cfg
-        .library
-        .get("sky130_hd")
-        .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?
-        .dont_use
-        .clone();
     // Read before `sc` is built: a commit made during the sweep is not the one that was built.
     let (commit, dirty) = source_state(|args| git(root, args));
     let plain_sc = crate::ref_designs::sc_binary(root)?;
-    let sclib = crate::ref_designs::build_sclib(root, &hd, &plain_sc)?;
+    let kit = super::kit::prepare(root, o.kit, &plain_sc)?;
     let sc = o.profile.as_ref().map_or(plain_sc, |p| p.sc.clone());
-    let liberty = hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib");
-    let areas = liberty_areas(&std::fs::read_to_string(&liberty)?);
+    let areas = liberty_files_cells(&kit.libertys)?;
+    let dont_use = kit.dont_use.clone();
     let version = read(&pkg.join("VERSION"))?.trim().to_owned();
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1303,8 +1304,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         root,
         exe: &exe,
         sc: &sc,
-        sclib: &sclib,
-        liberty: &liberty,
+        sclibs: &kit.sclibs,
+        libertys: &kit.libertys,
         pkg: &pkg,
         logs: &logs,
         dont_use: &dont_use,
@@ -1342,7 +1343,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         siliconcraft_dirty: dirty,
         flake_lock_sha256: sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default()),
         tool_version: format!("workers {workers}"),
-        library: "sky130_fd_sc_hd__tt_025C_1v80".to_owned(),
+        library: kit.library.clone(),
         dont_use,
         cpu_limit_s: o.cpu_limit_s,
         wall_limit_s: o.cpu_limit_s * WALL_FACTOR,
@@ -1425,7 +1426,7 @@ mod tests {
         Sweep {
             schema_version: SCHEMA_VERSION,
             id: "20261030T120000Z-sc-synth-sky130".into(),
-            target_id: TARGET_ID.into(),
+            target_id: Kit::Sky130.target().into(),
             corpus_version: "v0.1.0".into(),
             corpus_commit: "03d3".into(),
             corpus_path: "/nix/store/x".into(),
@@ -1558,9 +1559,17 @@ mod tests {
 
     #[test]
     fn the_recorded_sweeps_parse_and_name_their_failure_classes() {
-        let dir = crate::xtask_dir().join("../bench/results/corpus/pulp/sc-synth-sky130");
+        let base = crate::xtask_dir().join("../bench/results/corpus/pulp");
+        let mut files = Vec::new();
+        for kit in [Kit::Sky130, Kit::Asap7] {
+            for t in [kit.target(), kit.equiv_target()] {
+                if let Ok(d) = std::fs::read_dir(base.join(t)) {
+                    files.extend(d.flatten());
+                }
+            }
+        }
         let mut n = 0;
-        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        for e in files {
             let text = std::fs::read_to_string(e.path()).unwrap();
             let s = Sweep::parse(&text).unwrap();
             assert_eq!(format!("{}.json", s.id), e.file_name().to_string_lossy());
@@ -1598,7 +1607,7 @@ mod tests {
                     }
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
                     let mut expected = STEPS.to_vec();
-                    if s.target_id == EQUIV_TARGET_ID {
+                    if s.target_id.starts_with("sc-synth-equiv-") {
                         expected.push(EQUIV_STEP);
                     }
                     // Sweeps since the timing columns time the netlist after the flow:
@@ -1693,14 +1702,15 @@ mod tests {
             to: None,
             profile: None,
             equiv: None,
+            kit: Kit::Sky130,
         };
         let areas = BTreeMap::new();
         let env = Env {
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/sc"),
-            sclib: Path::new("/nonexistent/lib.sclib"),
-            liberty: Path::new("/nonexistent/lib.lib"),
+            sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
+            libertys: &[PathBuf::from("/nonexistent/lib.lib")],
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
@@ -1801,14 +1811,15 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
+            kit: Kit::Sky130,
         };
         let areas = BTreeMap::new();
         let env = Env {
             root: tmp.path(),
             exe: &exe,
             sc: Path::new("/nonexistent/sc"),
-            sclib: Path::new("/nonexistent/lib.sclib"),
-            liberty: Path::new("/nonexistent/lib.lib"),
+            sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
+            libertys: &[PathBuf::from("/nonexistent/lib.lib")],
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
@@ -1924,7 +1935,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         let text = flow_text(
             &job,
-            Path::new("/l.sclib"),
+            &[PathBuf::from("/l.sclib")],
             &back_steps(Path::new("/c.sdc"), None).unwrap(),
         )
         .unwrap();
@@ -1936,8 +1947,12 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(paths, STEPS);
         assert!(text.contains("command = \"io.write_verilog\""), "{text}");
         assert!(text.contains("files = [\"/c.sdc\"]"), "{text}");
-        let with = back_steps(Path::new("/c.sdc"), Some(("t", Path::new("/hd.lib")))).unwrap();
-        let text = flow_text(&job, Path::new("/l.sclib"), &with).unwrap();
+        let with = back_steps(
+            Path::new("/c.sdc"),
+            Some(("t", &[PathBuf::from("/hd.lib")][..])),
+        )
+        .unwrap();
+        let text = flow_text(&job, &[PathBuf::from("/l.sclib")], &with).unwrap();
         let last = text
             .lines()
             .filter_map(|l| l.strip_prefix("path = \""))
@@ -2052,13 +2067,13 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         )
         .unwrap();
         let mut t = TimingRow::default();
-        assert!(read_timing(tmp.path(), "estimate", "", &mut t).is_err());
+        assert!(read_timing(tmp.path(), "estimate", "", 1.0, &mut t).is_err());
         std::fs::write(
             dir.join("paths.json"),
             r#"{"setup":[{"endpoint":"e","arrival":2000.0,"points":[{"name":"s"}]}],"hold":[]}"#,
         )
         .unwrap();
-        read_timing(tmp.path(), "estimate", "", &mut t).unwrap();
+        read_timing(tmp.path(), "estimate", "", 1.0, &mut t).unwrap();
         let m = t.estimate.unwrap();
         assert_eq!((m.critical_path_ns, m.timed_endpoints), (2.0, 7));
         assert!(t.correlate.is_none() && t.opensta.is_none());
@@ -2087,14 +2102,15 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             to: None,
             profile: None,
             equiv: None,
+            kit: Kit::Sky130,
         };
         let areas = BTreeMap::new();
         let env = Env {
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/sc"),
-            sclib: Path::new("/nonexistent/lib.sclib"),
-            liberty: Path::new("/nonexistent/lib.lib"),
+            sclibs: &[PathBuf::from("/nonexistent/lib.sclib")],
+            libertys: &[PathBuf::from("/nonexistent/lib.lib")],
             pkg: tmp.path(),
             logs: tmp.path(),
             dont_use: &[],
