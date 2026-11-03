@@ -66,7 +66,7 @@ Decision. The paired loop also gets the candidate kind `EqualWhen(a, b, g)`, the
 Random simulation from reset rarely completes such a load (on ibex-small `instr_valid_id_q` is 1 in 944 of 61,440 sampled lanes), so the two bits disagree in most lanes of every step. The search therefore starts from the guards, and uses the simulation of the other candidates (same rounds, steps and seed) three more times:
 
 1. Roles. A free-start bit is a register value latch of the name table whose value in step 1, after the reset step, is not the same in every lane. A guard is a register value latch that is 0 in every lane of step 1 and 1 in at least 64 sampled lanes. At most `MAX_GUARD_CANDIDATES` (256) guards are taken, most often 1 first, and at most `MAX_FREE_BITS` (8,192) free-start bits.
-2. Classes. Each free-start bit gets one signature per guard: a hash of its values in the lanes where the guard is 1, a gold bit masked by its x literal. Bits with equal signatures under a guard form a class, and each member pairs with the class leader (the first in name table order). A class of bits that are 0 wherever the guard is 1 is skipped.
+2. Classes. Each free-start bit gets one signature per guard: a hash of its values in the lanes where the guard is 1, a gold bit masked by its x literal. Bits with equal signatures under a guard form a class, and each member pairs with the class leader (the first in name table order). A class of bits that are 0 wherever the guard is 1 is skipped. So is a pair whose bits have the same signature over all lanes (they never differ, as the twin starts of a paired register): it takes no guard slot. The pair table keeps the first `MAX_CANDIDATES` pairs in name table order, the only ones the output can use. Free-start bits beyond `MAX_FREE_BITS` get no signature; their number is the stat `candidates-excused-bits-cut`.
 3. Check. A pair and a guard become a candidate when the two bits are equal in every lane where the guard is 1 and differ in some lane (both x literals 0). A pair that never differs is an `Equal` candidate already. Each pair keeps its first `MAX_GUARDS` (2) guards, and at most `MAX_CANDIDATES` (4,096) candidates are kept, in pair order.
 
 The order of the paired loop is the register classes, then the excused equalities, then the x guards. A wrong guess costs a lemma that the induction drops.
@@ -94,7 +94,7 @@ Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops
 | Tseitin | linear in the cone | one literal per variable and frame |
 | Name pairs | linear in the table | one map entry per name |
 | Register pairs | linear in the table; the net names of flops: one sort of the named net bits and at most three passes over the nodes | one map entry per name |
-| Excused equalities | three more simulations, `MAX_GUARD_CANDIDATES * MAX_FREE_BITS` signature steps and `MAX_CANDIDATES` checks per sampled step, a sort of the free-start bits per guard | one word per register latch and at most `MAX_GUARD_CANDIDATES * MAX_FREE_BITS` signatures (16 MiB) |
+| Excused equalities | three more simulations, `MAX_GUARD_CANDIDATES * MAX_FREE_BITS` signature steps and `MAX_CANDIDATES` checks per sampled step, a sort of the free-start bits per guard | one word per register latch, at most `MAX_GUARD_CANDIDATES * MAX_FREE_BITS` signatures (16 MiB) and at most `MAX_CANDIDATES` pairs of `MAX_GUARDS` guards |
 
 ## Limits
 

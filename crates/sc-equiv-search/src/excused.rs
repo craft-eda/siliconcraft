@@ -23,19 +23,24 @@
 //!    lanes where the guard is 1, a gold bit masked by its x literal. Bits with equal
 //!    signatures under a guard form a class; each member pairs with the class leader (the
 //!    first in name table order). A class of bits that are 0 wherever the guard is 1 says
-//!    nothing and is skipped.
+//!    nothing and is skipped, and so is a pair whose bits have the same signature over all
+//!    lanes (they never differ, so no guard excuses anything; paired free starts of the miter
+//!    are such twins) before it takes guard slots.
 //! 3. Check. A pair and a guard become a candidate when the two bits are equal in every lane
 //!    where the guard is 1 and differ in some lane (both x literals 0, the lanes where the
 //!    guard is x excuse); a pair that never differs is an `Equal` candidate already. Each
 //!    pair keeps its first [`MAX_GUARDS`] guards, and at most [`MAX_CANDIDATES`] candidates
-//!    are kept, in the order of the pairs.
+//!    are kept, in the order of the pairs. The pair table keeps only the first
+//!    [`MAX_CANDIDATES`] pairs (smallest keys), which are the only ones the output can use.
 //!
 //! A wrong guess costs a lemma that the induction drops, never a verdict. Cost, with
 //! `G <= MAX_GUARD_CANDIDATES` guards, `F <= MAX_FREE_BITS` free-start bits and `r` register
 //! latches: three simulation runs (`O(rounds * steps * size)` each), `O(rounds * steps * (r +
 //! G * F))` for the signatures, a sort of `F` signatures per guard and
-//! `O(rounds * steps * MAX_CANDIDATES * MAX_GUARDS)` for the check. Memory: `O(r)` and `G * F`
-//! signatures (16 MiB at the caps).
+//! `O(rounds * steps * MAX_CANDIDATES * MAX_GUARDS)` for the check. Memory: `O(r)`, `G * F`
+//! signatures (16 MiB at the caps) and at most [`MAX_CANDIDATES`] pairs with
+//! [`MAX_GUARDS`] guards each. The free-start bits beyond [`MAX_FREE_BITS`] are cut and
+//! counted ([`Excused::bits_cut`]).
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -62,6 +67,15 @@ pub const MAX_CANDIDATES: usize = 4096;
 
 /// A guard must be 1 in at least this many sampled lanes.
 pub const MIN_GUARD_LANES: u64 = 64;
+
+/// The result of [`excused_search`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Excused {
+    /// The candidates, in the order of the pairs.
+    pub candidates: Vec<Candidate>,
+    /// The free-start bits beyond [`MAX_FREE_BITS`] that got no signature.
+    pub bits_cut: usize,
+}
 
 /// A register value latch: its variable and the x literal of a gold bit.
 type Reg = (u32, Option<Lit>);
@@ -92,16 +106,16 @@ const fn mix(mut z: u64) -> u64 {
     clippy::too_many_lines,
     reason = "the three simulation runs share their tables"
 )]
-pub fn excused_equalities(
+pub fn excused_search(
     aig: &Aig,
     names: &NameTable,
     rails: &RailMap,
     rounds: u32,
     steps: u32,
     seed: u64,
-) -> Vec<Candidate> {
+) -> Excused {
     if rounds == 0 || steps < 2 {
-        return Vec::new();
+        return Excused::default();
     }
     let x_latches: HashSet<u32> = rails.iter().map(|(_, x)| x.var()).collect();
     let mut regs: Vec<Reg> = Vec::new();
@@ -120,7 +134,7 @@ pub fn excused_equalities(
     let mut step1_one = vec![false; regs.len()];
     let mut step1_zero = vec![false; regs.len()];
     let mut at = 0usize;
-    sample(aig, rounds, steps, seed, |_, vals| {
+    sample(aig, rounds, steps, seed, |vals| {
         let first = at.is_multiple_of(per_round);
         at += 1;
         for (k, &reg) in regs.iter().enumerate() {
@@ -132,25 +146,35 @@ pub fn excused_equalities(
             }
         }
     });
-    let free: Vec<usize> = (0..regs.len())
+    let mut free: Vec<usize> = (0..regs.len())
         .filter(|&k| step1_one[k] && step1_zero[k])
-        .take(MAX_FREE_BITS)
         .collect();
+    let bits_cut = free.len().saturating_sub(MAX_FREE_BITS);
+    free.truncate(MAX_FREE_BITS);
     let mut guards: Vec<usize> = (0..regs.len())
         .filter(|&k| !step1_one[k] && ones[k] >= MIN_GUARD_LANES)
         .collect();
     guards.sort_by(|&x, &y| ones[y].cmp(&ones[x]).then(x.cmp(&y)));
     guards.truncate(MAX_GUARD_CANDIDATES);
     if free.len() < 2 || guards.is_empty() {
-        return Vec::new();
+        return Excused {
+            candidates: Vec::new(),
+            bits_cut,
+        };
     }
 
-    // Run 2: one signature per guard and free-start bit, and the signature of a bit that is 0
-    // wherever the guard is 1.
+    // Run 2: one signature per guard and free-start bit, the signature of a bit that is 0
+    // wherever the guard is 1, and one signature per free-start bit over all lanes (indexed by
+    // register).
     let nf = free.len();
+    let mut all = vec![0u64; regs.len()];
     let mut sig = vec![0u64; guards.len() * nf];
     let mut zero = vec![0u64; guards.len()];
-    sample(aig, rounds, steps, seed, |_, vals| {
+    sample(aig, rounds, steps, seed, |vals| {
+        for &k in &free {
+            let h = mix(all[k].wrapping_add(known(vals, regs[k])).wrapping_add(1));
+            all[k] = mix(h.wrapping_add(x_word(vals, regs[k])));
+        }
         for (gi, &g) in guards.iter().enumerate() {
             let mask = known(vals, regs[g]);
             zero[gi] = mix(zero[gi].wrapping_add(1));
@@ -160,7 +184,8 @@ pub fn excused_equalities(
             }
         }
     });
-    // (leader, member) -> the guards, as indices into `guards` (most often 1 first).
+    // (leader, member) -> the guards, as indices into `guards` (most often 1 first). Only the
+    // first MAX_CANDIDATES keys are kept: the output takes the pairs in key order.
     let mut pairs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     let mut class: Vec<(u64, usize)> = Vec::with_capacity(nf);
     for gi in 0..guards.len() {
@@ -176,9 +201,22 @@ pub fn excused_equalities(
         for group in class.chunk_by(|x, y| x.0 == y.0) {
             let lead = group[0].1;
             for &(_, k) in &group[1..] {
-                let gs = pairs.entry((lead, k)).or_default();
-                if gs.len() < MAX_GUARDS && !gs.contains(&gi) {
+                if all[lead] == all[k] {
+                    continue;
+                }
+                let key = (lead, k);
+                if pairs.len() >= MAX_CANDIDATES
+                    && !pairs.contains_key(&key)
+                    && pairs.last_key_value().is_some_and(|(last, _)| key > *last)
+                {
+                    continue;
+                }
+                let gs = pairs.entry(key).or_default();
+                if gs.len() < MAX_GUARDS {
                     gs.push(gi);
+                }
+                if pairs.len() > MAX_CANDIDATES {
+                    pairs.pop_last();
                 }
             }
         }
@@ -198,7 +236,7 @@ pub fn excused_equalities(
     // Run 3: the exact check, without hashing.
     let mut wrong = vec![false; cands.len()];
     let mut differ = vec![false; cands.len()];
-    sample(aig, rounds, steps, seed, |_, vals| {
+    sample(aig, rounds, steps, seed, |vals| {
         for (i, &(a, b, gi)) in cands.iter().enumerate() {
             let (ra, rb) = (regs[a], regs[b]);
             let d =
@@ -213,12 +251,29 @@ pub fn excused_equalities(
         }
     });
     let lit = |k: usize| Lit::new(regs[k].0, false);
-    cands
+    let candidates = cands
         .iter()
         .zip(wrong.iter().zip(&differ))
         .filter(|&(_, (&w, &d))| d && !w)
         .map(|(&(a, b, gi), _)| Candidate::EqualWhen(lit(a), lit(b), lit(guards[gi])))
-        .collect()
+        .collect();
+    Excused {
+        candidates,
+        bits_cut,
+    }
+}
+
+/// The candidates of [`excused_search`] alone.
+#[cfg(test)]
+fn excused_equalities(
+    aig: &Aig,
+    names: &NameTable,
+    rails: &RailMap,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+) -> Vec<Candidate> {
+    excused_search(aig, names, rails, rounds, steps, seed).candidates
 }
 
 #[cfg(test)]
@@ -238,7 +293,22 @@ pub(crate) mod tests {
         reason = "the latches of a small design"
     )]
     pub(crate) fn valid_pipe() -> (Aig, NameTable, Lit, [Lit; 5]) {
+        valid_pipe_twins(2)
+    }
+
+    /// [`valid_pipe`] with `twins` more gold free-start bits `t0`, `t1`, ... that all take the
+    /// input `e` in every step, so they are equal in every sampled lane (the paired starts of a miter),
+    /// created before the others (they come first in the name table), and two gold free-start
+    /// bits `z1`, `z2` that are 0 wherever `v` is 1 and differ elsewhere.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the latches of a small design"
+    )]
+    pub(crate) fn valid_pipe_twins(twins: usize) -> (Aig, NameTable, Lit, [Lit; 5]) {
         let mut b = Aig::builder();
+        let twin_ids: Vec<_> = (0..twins)
+            .map(|k| b.latch(format!("t{k}"), Init::Free))
+            .collect();
         let f = b.latch("first", Init::One);
         b.set_next(f, Lit::FALSE);
         let first = b.latch_lit(f);
@@ -255,6 +325,19 @@ pub(crate) mod tests {
         let l: Vec<Lit> = ids.iter().map(|&id| b.latch_lit(id)).collect();
         // The valid bits are 0 after the reset step.
         let valid = b.and(load, !first);
+        let e = b.input("e");
+        for &t in &twin_ids {
+            b.set_next(t, e);
+        }
+        // `z1` and `z2` are cleared by a load, as `v` is set by it.
+        let zs: Vec<_> = ["z1", "z2"]
+            .iter()
+            .map(|n| (b.latch(*n, Init::Free), *n))
+            .collect();
+        for (&(z, _), src) in zs.iter().zip([d, load]) {
+            let n = b.and(src, !valid);
+            b.set_next(z, n);
+        }
         b.set_next(ids[0], valid);
         b.set_next(ids[1], valid);
         for k in 2..5 {
@@ -278,6 +361,12 @@ pub(crate) mod tests {
         b.bad("out", bad);
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let mut names = NameTable::new();
+        for (k, &t) in twin_ids.iter().enumerate() {
+            names.insert(t, Side::Gold, format!("t{k}"));
+        }
+        for &(z, n) in &zs {
+            names.insert(z, Side::Gold, n);
+        }
         for (id, (n, side, _)) in ids.iter().zip(specs) {
             names.insert(*id, side, n);
         }
@@ -307,6 +396,51 @@ pub(crate) mod tests {
             excused_equalities(&aig, &names, &RailMap::new(), 8, 1, 7),
             vec![]
         );
+    }
+
+    #[test]
+    fn pairs_that_never_differ_and_zero_classes_give_no_candidate() {
+        // The fixture holds the twins `t0`, `t1` (equal in every lane) and `z1`, `z2` (0
+        // wherever `v` is 1). The candidates are the four of the copies alone.
+        let (aig, names, _, [v, vr, a, b, ar]) = valid_pipe();
+        let c = excused_search(&aig, &names, &RailMap::new(), 8, 16, 7);
+        assert_eq!(
+            c.candidates,
+            vec![
+                Candidate::EqualWhen(a, b, v),
+                Candidate::EqualWhen(a, b, vr),
+                Candidate::EqualWhen(a, ar, v),
+                Candidate::EqualWhen(a, ar, vr),
+            ]
+        );
+        assert_eq!(c.bits_cut, 0);
+    }
+
+    #[test]
+    fn many_twins_do_not_push_out_the_real_pairs() {
+        // One class of 8,000 twins before the copies gives 7,999 pairs that never differ, more
+        // than MAX_CANDIDATES keys.
+        let (aig, names, _, [v, vr, a, b, ar]) = valid_pipe_twins(8000);
+        let c = excused_search(&aig, &names, &RailMap::new(), 8, 16, 7);
+        assert_eq!(
+            c.candidates,
+            vec![
+                Candidate::EqualWhen(a, b, v),
+                Candidate::EqualWhen(a, b, vr),
+                Candidate::EqualWhen(a, ar, v),
+                Candidate::EqualWhen(a, ar, vr),
+            ]
+        );
+        assert_eq!(c.bits_cut, 0);
+    }
+
+    #[test]
+    fn free_start_bits_beyond_the_cap_are_counted() {
+        // 8,300 twins, 2 zero-class bits and 3 copies: 8,305 free-start bits.
+        let (aig, names, _, _) = valid_pipe_twins(8300);
+        let c = excused_search(&aig, &names, &RailMap::new(), 8, 16, 7);
+        assert_eq!(c.bits_cut, 8305 - MAX_FREE_BITS);
+        assert_eq!(c.candidates, vec![]);
     }
 
     #[test]

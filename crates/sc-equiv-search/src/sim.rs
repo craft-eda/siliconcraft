@@ -202,20 +202,13 @@ pub(crate) fn round_seed(seed: u64, round: u32) -> u64 {
     Rng::new(seed, "equiv-search.sim", TaskKey(u64::from(round))).next_u64()
 }
 
-/// Runs all rounds and calls `sink(last, values)` on every sampled step (step 1 and later);
-/// `last` is set on the last step of a round.
-pub(crate) fn sample(
-    aig: &Aig,
-    rounds: u32,
-    steps: u32,
-    seed: u64,
-    mut sink: impl FnMut(bool, &[u64]),
-) {
+/// Runs all rounds and calls `sink` on every sampled step (step 1 and later).
+pub(crate) fn sample(aig: &Aig, rounds: u32, steps: u32, seed: u64, mut sink: impl FnMut(&[u64])) {
     for r in 0..rounds {
         let stim = Stimulus::new(aig, round_seed(seed, r), steps as usize);
         simulate(aig, &stim, |t, vals| {
             if t >= 1 {
-                sink(t + 1 == steps as usize, vals);
+                sink(vals);
             }
         });
     }
@@ -329,7 +322,7 @@ fn search(
     let mut flip = vec![false; n];
     let mut x_lanes = vec![false; n];
     let mut first = true;
-    sample(aig, rounds, steps, seed, |_, vals| {
+    sample(aig, rounds, steps, seed, |vals| {
         for v in 0..n {
             if v != 0 && !in_scope(v) {
                 continue;
@@ -383,7 +376,7 @@ fn search(
         let mut heq = vec![0u64; n];
         let mut hinv = vec![0u64; n];
         let mut valid_lanes = 0u64;
-        sample(aig, rounds, steps, seed, |_, vals| {
+        sample(aig, rounds, steps, seed, |vals| {
             let valid = !word(vals, *rail);
             valid_lanes += u64::from(valid.count_ones());
             for &l in &leaders {

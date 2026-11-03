@@ -226,6 +226,8 @@ pub struct Seeds {
     /// The equalities of two free-start register bits excused by a register literal
     /// ([`crate::excused`]).
     pub excused: usize,
+    /// The free-start bits beyond `MAX_FREE_BITS` that the excused search cut.
+    pub excused_bits_cut: usize,
     /// The simulation constants that guard the x sources ([`x_guards`]).
     pub x_guards: usize,
     /// The counts of the register pairing.
@@ -312,7 +314,8 @@ pub fn seeds(
     }
     // Two free-start register bits loaded together under a valid bit are equal only where it
     // is 1, and a pair may be inductive only together with that.
-    let excused = crate::excused::excused_equalities(aig, names, rails, sim.0, sim.1, sim.2);
+    let found = crate::excused::excused_search(aig, names, rails, sim.0, sim.1, sim.2);
+    let (excused, excused_bits_cut) = (found.candidates, found.bits_cut);
     let (n_x_zeros, n_reg_classes) = (x_zeros.len(), reg_classes.len());
     let mut seen = std::collections::HashSet::new();
     let mut candidates: Vec<Candidate> = by_name
@@ -336,6 +339,7 @@ pub fn seeds(
         x_zeros: n_x_zeros,
         reg_classes: n_reg_classes,
         excused: excused.len(),
+        excused_bits_cut,
         x_guards: x_guards.len(),
         reg_stats: regs.stats,
         paired,
