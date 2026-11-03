@@ -1,0 +1,564 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "ff_gate_bad_signed",
+"kind": "Instance",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "ff_gate_bad_signed",
+"kind": "InstanceBody",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk_i",
+"kind": "Port",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 3,
+"source_column": 25,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": true
+},
+"direction": "In",
+"internalSymbol": "7 clk_i"
+},
+{
+"name": "clk_i",
+"kind": "Net",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 3,
+"source_column": 25,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9,
+"isSigned": false
+}
+}
+},
+{
+"name": "en_i",
+"kind": "Port",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"direction": "In",
+"internalSymbol": "11 en_i"
+},
+{
+"name": "en_i",
+"kind": "Net",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "d",
+"kind": "Port",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "14 d"
+},
+{
+"name": "d",
+"kind": "Net",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "q",
+"kind": "Port",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 6,
+"source_column": 24,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"direction": "Out",
+"internalSymbol": "16 q"
+},
+{
+"name": "q",
+"kind": "Variable",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 6,
+"source_column": 24,
+"addr": 16,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"lifetime": "Static"
+},
+{
+"name": "en_latch",
+"kind": "Variable",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 8,
+"source_column": 9,
+"addr": 17,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"lifetime": "Static"
+},
+{
+"name": "gclk",
+"kind": "Variable",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 9,
+"source_column": 9,
+"addr": 18,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 10,
+"source_column": 3,
+"addr": 19,
+"procedureKind": "AlwaysLatch",
+"body": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 5,
+"source_column_end": 37,
+"kind": "Block",
+"blockKind": "Sequential",
+"body": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 5,
+"source_column_end": 37,
+"kind": "Conditional",
+"conditions": [
+{
+"expr": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 9,
+"source_column_end": 19,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"op": "Inequality",
+"left": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 9,
+"source_column_end": 14,
+"kind": "Conversion",
+"conversionKind": "Propagated"     ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20,
+"isSigned": true,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 21,
+"isSigned": true
+},
+"range": "[31:0]"
+},
+"operand": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 9,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk_i"
+}
+},
+"right": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 18,
+"source_column_end": 19,
+"kind": "Conversion",
+"conversionKind": "Propagated"     ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20
+},
+"operand": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 18,
+"source_column_end": 19,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 22,
+"isSigned": true
+},
+"value": "1",
+"constant": "1"
+},
+"constant": "1"
+}
+}
+}
+],
+"check": "None",
+"ifTrue": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 21,
+"source_column_end": 37,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 21,
+"source_column_end": 36,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"left": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 21,
+"source_column_end": 29,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"symbol": "17 en_latch"
+},
+"right": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 32,
+"source_column_end": 36,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"symbol": "11 en_i"
+},
+"isNonBlocking": false
+}
+}
+}
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 13,
+"source_column": 10,
+"addr": 23,
+"assignment": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 10,
+"source_column_end": 33,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"left": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"symbol": "18 gclk"
+},
+"right": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 17,
+"source_column_end": 33,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"op": "BinaryAnd",
+"left": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 17,
+"source_column_end": 22,
+"kind": "Conversion",
+"conversionKind": "Propagated"     ,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"operand": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 17,
+"source_column_end": 22,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk_i"
+}
+},
+"right": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 25,
+"source_column_end": 33,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"symbol": "17 en_latch"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 14,
+"source_column": 3,
+"addr": 24,
+"procedureKind": "AlwaysFF",
+"body": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 13,
+"source_column_end": 36,
+"kind": "Timed",
+"timing": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 15,
+"source_column_end": 27,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 23,
+"source_column_end": 27,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 9
+},
+"symbol": "18 gclk"
+},
+"edge": "PosEdge"
+},
+"stmt": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 29,
+"source_column_end": 36,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 29,
+"source_column_end": 35,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"left": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"symbol": "16 q"
+},
+"right": {
+"source_file_start": "ff_gate_bad_signed.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 34,
+"source_column_end": 35,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"symbol": "14 d"
+},
+"isNonBlocking": true
+}
+}
+}
+}
+],
+"definition": "25 ff_gate_bad_signed"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "ff_gate_bad_signed",
+"kind": "Definition",
+"source_file": "ff_gate_bad_signed.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 25,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

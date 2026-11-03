@@ -501,17 +501,16 @@ fn equal_spellings_of_clock_low_are_accepted() {
         "cne",
         "not_ceq",
         "not_ne_b0",
+        "ne_w1",
+        "star_eq",
     ];
-    let reference = {
-        let m = ok("ff_gate");
-        let steps: &[&[(&str, &str)]] = &[
-            &[("en_i", "1"), ("d", "0101")],
-            &[("en_i", "0"), ("d", "1001")],
-            &[("en_i", "1"), ("d", "0011")],
-            &[("en_i", "0"), ("d", "1111")],
-        ];
-        col(&run(&m, "clk_i", steps), "q")
-    };
+    let steps: &[&[(&str, &str)]] = &[
+        &[("en_i", "1"), ("d", "0101")],
+        &[("en_i", "0"), ("d", "1001")],
+        &[("en_i", "1"), ("d", "0011")],
+        &[("en_i", "0"), ("d", "1111")],
+    ];
+    let reference = col(&run(&ok("ff_gate"), "clk_i", steps), "q");
     for f in forms {
         let name = format!("ff_gate_{f}");
         let m = ok(&name);
@@ -519,27 +518,26 @@ fn equal_spellings_of_clock_low_are_accepted() {
         assert_eq!(t.latches.len(), 1, "{name}");
         assert_eq!(t.latches[0].en_level, Level::Low, "{name}");
         assert_eq!(t.latches[0].en, port(t, "clk_i", Dir::In), "{name}");
-        let steps: &[&[(&str, &str)]] = &[
-            &[("en_i", "1"), ("d", "0101")],
-            &[("en_i", "0"), ("d", "1001")],
-            &[("en_i", "1"), ("d", "0011")],
-            &[("en_i", "0"), ("d", "1111")],
-        ];
-        let got = col(&run(&m, "clk_i", steps), "q");
-        assert_eq!(got, reference, "{name}");
+        assert_eq!(col(&run(&m, "clk_i", steps), "q"), reference, "{name}");
     }
 }
 
 #[test]
 fn clock_compare_other_than_exactly_zero_is_eqv0155() {
+    const NOT_ZERO: &str = "true exactly when `c` is 0";
     for (f, why) in [
         ("bad_high", "enable is high"),
         ("bad_ne0", "enable is high"),
-        ("bad_x", "enable is high"),
-        ("bad_two", "enable is high"),
-        ("bad_var", "enable is high"),
-        ("bad_notvar", "enable is high"),
-        ("bad_notx", "enable is high"),
+        ("bad_x", NOT_ZERO),
+        ("bad_x2", NOT_ZERO),
+        ("bad_two", NOT_ZERO),
+        ("bad_var", NOT_ZERO),
+        ("bad_notvar", NOT_ZERO),
+        ("bad_notx", NOT_ZERO),
+        // A sign extension or a cast changes the value of `c` as a 1, or its x.
+        ("bad_signed", NOT_ZERO),
+        ("bad_sext", NOT_ZERO),
+        ("bad_cast", NOT_ZERO),
         ("bad_wide", "wider than one bit"),
     ] {
         let name = format!("ff_gate_{f}");
