@@ -1047,8 +1047,83 @@ fn not_gate(n: &Node, why: &str) -> Vec<Diagnostic> {
     ))
 }
 
+/// Whether `n` is an equality or inequality operator (any of the four spellings).
+fn is_compare(n: &Node) -> R<bool> {
+    Ok(n.kind == "BinaryOp"
+        && matches!(
+            text(n, "op")?,
+            "Equality" | "CaseEquality" | "Inequality" | "CaseInequality"
+        ))
+}
+
+/// A compare of an expression with the constant 0 or 1: the expression and the level at which
+/// the compare is true. `c == 0` and `c != 1` are true while `c` is low; `c == 1` and `c != 0`
+/// while it is high. The case forms read as the plain ones (the model has no z). The constant
+/// may be of any width and sits on either side; a constant with an x or z, or any value other
+/// than 0 and 1, and a compare of two non-constants give `None`. The width of the expression is
+/// checked by the caller.
+fn zero_test<'a>(ctx: &mut ExprCtx<'a>, cmp: &'a Node) -> R<Option<(&'a Node, Level)>> {
+    let ast = ctx.ast;
+    if !is_compare(cmp)? {
+        return Ok(None);
+    }
+    let invert = matches!(text(cmp, "op")?, "Inequality" | "CaseInequality");
+    let (l, r) = (child(ast, cmp, "left")?, child(ast, cmp, "right")?);
+    let (sig, konst) = match ctx.const_of(r)? {
+        Some(k) => (l, k),
+        None => match ctx.const_of(l)? {
+            Some(k) => (r, k),
+            None => return Ok(None),
+        },
+    };
+    let bits = konst.bits();
+    let Some((first, rest)) = bits.split_first() else {
+        return Ok(None);
+    };
+    if !rest.iter().all(|b| *b == Bit4::Zero) {
+        return Ok(None);
+    }
+    let high = match first {
+        Bit4::One => true,
+        Bit4::Zero => false,
+        _ => return Ok(None),
+    };
+    let level = if high == invert {
+        Level::Low
+    } else {
+        Level::High
+    };
+    Ok(Some((peel(ast, sig)?, level)))
+}
+
+/// The enable of a latch condition and the level at which the condition holds: `!e` and `~e`
+/// are true while `e` is low, and so are the compares of `zero_test`. Any other condition is
+/// its own enable at the high level. A `!` over an unrecognised compare gives `None`.
+fn gate_enable<'a>(ctx: &mut ExprCtx<'a>, cond: &'a Node) -> R<Option<(&'a Node, Level)>> {
+    let ast = ctx.ast;
+    if is_compare(cond)? {
+        return zero_test(ctx, cond);
+    }
+    if cond.kind == "UnaryOp" && matches!(text(cond, "op")?, "LogicalNot" | "BitwiseNot") {
+        let inner = peel(ast, child(ast, cond, "operand")?)?;
+        if is_compare(inner)? {
+            return Ok(zero_test(ctx, inner)?.map(|(e, level)| {
+                let flipped = if level == Level::High {
+                    Level::Low
+                } else {
+                    Level::High
+                };
+                (e, flipped)
+            }));
+        }
+        return Ok(Some((inner, Level::Low)));
+    }
+    Ok(Some((cond, Level::High)))
+}
+
 /// Maps an `always_latch` block, or an `always @*` block of the same shape, into `bm`. Only the
-/// clock gate form is accepted: `if (!c) q = d;` (or `<=`), a latch transparent while `c` is low
+/// clock gate form is accepted: `if (!c) q = d;` (or `<=`; `c` may also be tested as `c == 0` and
+/// the other spellings of `zero_test`), a latch transparent while `c` is low
 /// that assigns every bit it writes.
 ///
 /// # Errors
@@ -1068,15 +1143,12 @@ pub fn map_latch(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
         return Err(not_gate(stmt, "the `if` has an `else`"));
     }
     let cond = peel(ast, if_condition(ast, stmt)?)?;
-    let enable =
-        if cond.kind == "UnaryOp" && matches!(text(cond, "op")?, "LogicalNot" | "BitwiseNot") {
-            peel(ast, child(ast, cond, "operand")?)?
-        } else {
-            return Err(not_gate(
-                stmt,
-                "the latch is transparent while its enable is high",
-            ));
-        };
+    let Some((enable, Level::Low)) = gate_enable(&mut bm.ctx, cond)? else {
+        return Err(not_gate(
+            stmt,
+            "the latch is transparent while its enable is high",
+        ));
+    };
     let en = crate::map::expr::map_expr(&mut bm.ctx, enable)?;
     if bm.ctx.width(en) != 1 {
         return Err(not_gate(stmt, "the enable is wider than one bit"));

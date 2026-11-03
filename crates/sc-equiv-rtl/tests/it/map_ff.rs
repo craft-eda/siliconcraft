@@ -490,6 +490,71 @@ fn prim_clock_gating_latch_is_accepted() {
 }
 
 #[test]
+fn equal_spellings_of_clock_low_are_accepted() {
+    let forms = [
+        "eq_b0",
+        "b0_eq",
+        "eq_0",
+        "ne_b1",
+        "not_eq_b1",
+        "ceq",
+        "cne",
+        "not_ceq",
+        "not_ne_b0",
+    ];
+    let reference = {
+        let m = ok("ff_gate");
+        let steps: &[&[(&str, &str)]] = &[
+            &[("en_i", "1"), ("d", "0101")],
+            &[("en_i", "0"), ("d", "1001")],
+            &[("en_i", "1"), ("d", "0011")],
+            &[("en_i", "0"), ("d", "1111")],
+        ];
+        col(&run(&m, "clk_i", steps), "q")
+    };
+    for f in forms {
+        let name = format!("ff_gate_{f}");
+        let m = ok(&name);
+        let t = top(&m);
+        assert_eq!(t.latches.len(), 1, "{name}");
+        assert_eq!(t.latches[0].en_level, Level::Low, "{name}");
+        assert_eq!(t.latches[0].en, port(t, "clk_i", Dir::In), "{name}");
+        let steps: &[&[(&str, &str)]] = &[
+            &[("en_i", "1"), ("d", "0101")],
+            &[("en_i", "0"), ("d", "1001")],
+            &[("en_i", "1"), ("d", "0011")],
+            &[("en_i", "0"), ("d", "1111")],
+        ];
+        let got = col(&run(&m, "clk_i", steps), "q");
+        assert_eq!(got, reference, "{name}");
+    }
+}
+
+#[test]
+fn clock_compare_other_than_exactly_zero_is_eqv0155() {
+    for (f, why) in [
+        ("bad_high", "enable is high"),
+        ("bad_ne0", "enable is high"),
+        ("bad_x", "enable is high"),
+        ("bad_two", "enable is high"),
+        ("bad_var", "enable is high"),
+        ("bad_notvar", "enable is high"),
+        ("bad_notx", "enable is high"),
+        ("bad_wide", "wider than one bit"),
+    ] {
+        let name = format!("ff_gate_{f}");
+        let d = err(&name);
+        assert_eq!(d[0].code(), EQV0155, "{name}: {}", msgs(&d));
+        assert!(
+            d[0].message.contains("clock gate form"),
+            "{name}: {}",
+            msgs(&d)
+        );
+        assert!(d[0].message.contains(why), "{name}: {}", msgs(&d));
+    }
+}
+
+#[test]
 fn other_latch_is_eqv0154() {
     let d = err("ff_latch_other");
     assert_eq!(d[0].code(), EQV0155, "{}", msgs(&d));
