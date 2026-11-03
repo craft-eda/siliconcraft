@@ -340,6 +340,8 @@ pub const SDC0016: Code = Code::error("SDC0016");
 pub const SDC0017: Code = Code::error("SDC0017");
 /// The size of a collection that is not known when the file is read (error).
 pub const SDC0018: Code = Code::error("SDC0018");
+/// A `set_driving_cell` library cell that the loaded libraries do not have (warning).
+pub const SDC0019: Code = Code::warning("SDC0019");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::error("VLG0001");
@@ -1484,6 +1486,18 @@ pub const CODES: &[CodeInfo] = &[
                       condition without the size, or name each port once. Severity: error.",
     },
     CodeInfo {
+        code: SDC0019,
+        summary: "driving cell not found in the libraries the command names",
+        explanation: "`set_driving_cell -lib_cell` names a library cell that no loaded library \
+                      has, or that is not in the library `-library` names. The command is \
+                      stored as written. It is a warning because only the timer uses a \
+                      driving cell, and it gives `TIM0205` (error) when it resolves the \
+                      command; flows that never time, such as synthesis, read the file \
+                      unchanged. With no library loaded nothing is checked. The message names \
+                      the file, the line and the cell. Correct the name, or use the library \
+                      the file is written for. Severity: warning.",
+    },
+    CodeInfo {
         code: VLG0001,
         summary: "Verilog syntax error",
         explanation: "The Verilog text breaks the syntax: an unclosed comment, string or \
@@ -1814,6 +1828,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 198);
+        assert_eq!(CODES.len(), 199);
     }
 }

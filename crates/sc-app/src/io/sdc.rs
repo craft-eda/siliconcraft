@@ -69,6 +69,58 @@ fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
     Some(out)
 }
 
+/// `SDC0019` for each `set_driving_cell` of `cmds` (read from `src`, named `file`) that names a
+/// library cell the loaded libraries do not have, or not in the library `-library` names. With
+/// no libraries loaded nothing is checked: they may be loaded later, and the timer reports the
+/// cell when it resolves the command.
+fn driving_cell_checks(
+    libs: Option<&sc_db::LibSet>,
+    cmds: &[sc_db::constraints::Constraint],
+    src: &[u8],
+    file: &str,
+) -> Vec<Diagnostic> {
+    let Some(libs) = libs else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for c in cmds {
+        let sc_db::constraints::Cmd::SetDrivingCell {
+            lib_cell, library, ..
+        } = &c.cmd
+        else {
+            continue;
+        };
+        let why = match libs.cell(lib_cell) {
+            None => "no loaded library has it".to_owned(),
+            Some(id) => {
+                let have = &libs.libs[libs.lib_of(id).0].library.name;
+                match library {
+                    Some(l) if l != have => {
+                        format!("it is in library `{have}`, not in `{l}`")
+                    }
+                    _ => continue,
+                }
+            }
+        };
+        let at = (c.at.start as usize).min(src.len());
+        let line = 1 + src[..at].iter().filter(|&&b| b == b'\n').count();
+        out.push(
+            Diagnostic::new(
+                sc_io::codes::SDC0019,
+                format!(
+                    "{file}:{line}: set_driving_cell names library cell `{lib_cell}`, but {why}"
+                ),
+            )
+            .at(sc_api::diag::Location::Span {
+                file: file.to_owned(),
+                start: c.at.start,
+                end: c.at.end,
+            }),
+        );
+    }
+    out
+}
+
 struct ReadSdcCmd;
 
 impl Command<Ctx> for ReadSdcCmd {
@@ -110,7 +162,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
             ),
         ]})
         .with_see_also(&["timing.report", "io.read_verilog"])
-        .with_diagnostics(&["IO0002", "SDC0001", "SDC0002", "SDC0003", "SDC0004", "SDC0015", "SDC0018"])
+        .with_diagnostics(&["IO0002", "SDC0001", "SDC0002", "SDC0003", "SDC0004", "SDC0015", "SDC0018", "SDC0019"])
         .with_undoable(true)
         .with_facts(&[], &[Fact::Constraints], &[])
     }
@@ -122,7 +174,10 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                 "`files` names no SDC file",
             ));
         }
-        let ports = top_ports(&ctx.db.snapshot().design);
+        let snap = ctx.db.snapshot();
+        let ports = top_ports(&snap.design);
+        let libs = snap.design.libs.clone();
+        drop(snap);
         let mut t = ctx.db.begin();
         let mut commands = 0_u32;
         let mut ignored = 0_u64;
@@ -151,6 +206,7 @@ params = { files = ["crates/sc-app/help/data/flat.sdc"] }
                         }
                     }
                     notes.extend(diags);
+                    notes.extend(driving_cell_checks(libs.as_deref(), &cmds, &src, file));
                     let n = u32::try_from(cmds.len()).unwrap_or(u32::MAX);
                     match t.add_constraints(file, cmds) {
                         Ok(_) => commands = commands.saturating_add(n),
@@ -624,5 +680,108 @@ mod tests {
         let e = run(&reg, &mut ctx, json!({"files": [f]})).unwrap_err();
         assert_eq!(e.code().as_str(), "SDC0018");
         assert_eq!(ctx.db.snapshot().design.constraints.cmds.len(), 0);
+    }
+
+    /// A session with the sky130 library built and loaded.
+    fn sky130_session(reg: &Registry, dir: &std::path::Path) -> Ctx {
+        let hd = sc_io::testdata::sky130_hd();
+        let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .map(|p| p.display().to_string())
+            .collect();
+        cells.sort();
+        let sclib = dir.join("hd.sclib").display().to_string();
+        let mut ctx = Ctx::new(Db::new());
+        for d in <sc_libbuild::LibFitKnobs as sc_api::knob::Knobs>::defs() {
+            ctx.env.knobs.insert(d.name, d.default);
+        }
+        let p = json!({
+            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+            "cell_lefs": cells,
+            "out": sclib,
+        });
+        reg.command("lib.build")
+            .unwrap()
+            .run_json(&mut ctx, p)
+            .unwrap();
+        reg.command("lib.load")
+            .unwrap()
+            .run_json(&mut ctx, json!({"corner": "tt", "sclib": [sclib]}))
+            .unwrap();
+        let _ = ctx.env.events.take_sorted();
+        ctx
+    }
+
+    #[test]
+    fn read_sdc_driving_cell_not_in_the_libraries_warns() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = sky130_session(&reg, dir.path());
+        let own = ctx.db.snapshot().design.libs.as_ref().unwrap().libs[0]
+            .library
+            .name
+            .clone();
+        let text = format!(
+            "create_clock -name c -period 10\n\
+                    set_driving_cell -lib_cell sky130_fd_sc_hd__inv_1 -pin Y [all_inputs]\n\
+                    set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [all_inputs]\n\
+                    set_driving_cell -lib_cell sky130_fd_sc_hd__inv_1 -library other -pin Y \
+                    [all_inputs]\n\
+                    set_driving_cell -lib_cell sky130_fd_sc_hd__inv_1 -library {own} -pin Y \
+                    [all_inputs]\n"
+        );
+        let f = write_file(dir.path(), "d.sdc", &text);
+        run(&reg, &mut ctx, json!({"files": [f.clone()]})).unwrap();
+        let (events, _) = ctx.env.events.take_sorted();
+        let ds: Vec<Diagnostic> = events
+            .into_iter()
+            .map(|(_, _, d)| d)
+            .filter(|d| d.code().as_str() == "SDC0019")
+            .collect();
+        assert_eq!(ds.len(), 2, "{ds:?}");
+        let a = &ds[0];
+        assert_eq!(a.severity(), sc_api::diag::Severity::Warning);
+        assert!(a.message.contains("`INVx1_ASAP7_75t_R`"), "{}", a.message);
+        assert!(a.message.contains(&format!("{f}:3")), "{}", a.message);
+        match a.locations.first() {
+            Some(sc_api::diag::Location::Span { file, start, .. }) => {
+                assert_eq!(file, &f);
+                assert_eq!(
+                    *start as usize,
+                    text.find("set_driving_cell -lib_cell INVx1").unwrap()
+                );
+            }
+            other => panic!("no span: {other:?}"),
+        }
+        let b = &ds[1];
+        assert!(
+            b.message.contains("`sky130_fd_sc_hd__inv_1`"),
+            "{}",
+            b.message
+        );
+        assert!(b.message.contains("`other`"), "{}", b.message);
+        assert!(b.message.contains(&format!("{f}:4")), "{}", b.message);
+    }
+
+    #[test]
+    fn read_sdc_driving_cell_without_libraries_is_not_checked() {
+        let reg = standard();
+        let dir = tempfile::tempdir().unwrap();
+        let f = write_file(
+            dir.path(),
+            "d.sdc",
+            "set_driving_cell -lib_cell NOPE -pin Y [all_inputs]\n",
+        );
+        let mut ctx = Ctx::new(Db::new());
+        run(&reg, &mut ctx, json!({"files": [f]})).unwrap();
+        let (events, _) = ctx.env.events.take_sorted();
+        assert!(
+            events
+                .iter()
+                .all(|(_, _, d)| d.code().as_str() != "SDC0019")
+        );
     }
 }
