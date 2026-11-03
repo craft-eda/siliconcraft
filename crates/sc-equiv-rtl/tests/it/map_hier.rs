@@ -765,3 +765,71 @@ fn a_repeated_interface_with_logic_is_eqv0163() {
         d[0].message
     );
 }
+
+#[test]
+fn a_modport_output_that_names_a_wire_is_a_net() {
+    let m = ok("hier_modport_wire");
+    let t = top(&m);
+    let prod = callee(&m, inst(t, "p"));
+    // The bits the producer does not drive are undriven (a missing drive), not x.
+    let w = port_str(prod, "b.w[3:0]").sig;
+    let join = prod.nodes.iter().find(|n| n.out == w).unwrap();
+    assert_eq!(join.op, Op::Concat);
+    let hi = prod.nodes.iter().find(|n| n.out == join.args[0]).unwrap();
+    assert_eq!(hi.op, Op::Undriven);
+    // The interface wire is a net of the top module too, and the consumer reads it.
+    let bus = sig_named(t, "bus.w[3:0]").unwrap();
+    assert_eq!(conn(inst(t, "c"), "b.w[3:0]").sig.index(), bus);
+}
+
+#[test]
+fn an_interface_port_with_no_connection_is_eqv0160() {
+    // The worker rejects an unconnected interface port, so the connection is cut from a
+    // recorded file: the instance names no interface.
+    let mut v: J = serde_json::from_slice(
+        &std::fs::read(PathBuf::from(crate::manifest_dir()).join("tests/ast/hier_modport.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    fn cut(v: &mut J) {
+        match v {
+            J::Object(o) => {
+                o.remove("ifaceInstance");
+                o.remove("modport");
+                o.values_mut().for_each(cut);
+            }
+            J::Array(a) => a.iter_mut().for_each(cut),
+            _ => {}
+        }
+    }
+    fn only_connections(v: &mut J) {
+        match v {
+            J::Object(o) => {
+                if let Some(J::Array(c)) = o.get_mut("connections") {
+                    c.iter_mut().for_each(cut);
+                }
+                o.values_mut().for_each(only_connections);
+            }
+            J::Array(a) => a.iter_mut().for_each(only_connections),
+            _ => {}
+        }
+    }
+    only_connections(&mut v);
+    augment(&mut v);
+    let (ast, _) = read(&serde_json::to_vec(&v).unwrap()).unwrap();
+    let d = sc_equiv_rtl::map::map(&ast, "hier_modport", None, &Rules::exact()).unwrap_err();
+    assert_eq!(*d[0].code(), EQV0160, "{d:?}");
+    assert!(
+        d[0].message.contains("no connected interface instance"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn an_interface_port_that_is_not_an_input_is_eqv0162() {
+    let d = err("hier_modport_outport");
+    assert_eq!(*d[0].code(), EQV0162, "{d:?}");
+    assert!(d[0].message.contains("port `q`"), "{}", d[0].message);
+    assert!(d[0].message.contains("not an input"), "{}", d[0].message);
+}

@@ -1248,6 +1248,25 @@ fn declare_iface_copy(
     Ok(())
 }
 
+/// The net types the mapping reads: `wire` and `tri`, without a strength.
+fn check_net(ast: &Ast, net: &Node) -> R<()> {
+    let Some(nt) = ast.child(net, "netType").map_err(one)? else {
+        return Err(malformed(net, "netType"));
+    };
+    tristate::refuse_net_type(net, &nt.name)?;
+    tristate::refuse_strength(net)?;
+    if nt.name != "wire" && nt.name != "tri" {
+        return Err(unsupported(
+            net,
+            &format!(
+                "a net of type `{}`; only `wire` and `tri` are mapped",
+                nt.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// An interface port of the body: one port of the body for each member of the modport, named
 /// `<port>.<member>`, an input for an input member and an output for an output member (25.5).
 /// The symbols of the members are the `ModportPort` nodes the body refers to.
@@ -1293,6 +1312,13 @@ fn declare_iface_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
                 )));
             }
         };
+        // The member is a net when the interface declares it as one (6.5): its drivers resolve
+        // by the net rules and a bit nobody drives is undriven, not x.
+        let internal = ast.node(link_of(ast, mp, "internalSymbol")?).map_err(one)?;
+        let net = internal.kind == "Net";
+        if net {
+            check_net(ast, internal)?;
+        }
         let ty = bm.ctx.type_of(mp)?;
         let sig = bm.ctx.new_sig(ty.width)?;
         let name = bm.ctx.decl_name(
@@ -1311,7 +1337,7 @@ fn declare_iface_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
             mid,
             Sym {
                 name: plain.clone(),
-                net: false,
+                net,
                 four_state: ty.four_state,
                 input: false,
                 sig,
