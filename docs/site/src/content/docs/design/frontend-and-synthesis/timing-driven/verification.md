@@ -38,7 +38,7 @@ Every open kit is required before the first release candidate. A commercial-grad
 |---|---|
 | EPFL arithmetic and random-control | Mapping and logic optimisation |
 | ibex-small, cdc-fifo-gray | Full flow, smoke |
-| The [benchmark corpus](/design/frontend-and-synthesis/benchmark-corpus/), up to 5 million cells | Scale; fanout-dominated designs (FIFOs); datapath-heavy designs |
+| The [benchmark corpus](/benchmarks/corpus-method/), up to 5 million cells | Scale; fanout-dominated designs (FIFOs); datapath-heavy designs |
 | Synthetic scale netlists | Run time and memory targets only |
 
 ### QoR protocol

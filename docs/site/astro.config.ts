@@ -39,8 +39,7 @@ export default defineConfig({
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
         { label: "Guide", items: [{ autogenerate: { directory: "guide" } }] },
-        { label: "Formats", items: [{ autogenerate: { directory: "formats" } }] },
-        { label: "Crates", items: [{ autogenerate: { directory: "crates" } }] },
+        { label: "Benchmarks", items: [{ autogenerate: { directory: "benchmarks" } }] },
         {
           label: "Design",
           items: [
@@ -120,7 +119,6 @@ export default defineConfig({
                 "design/frontend-and-synthesis/technology-mapping",
                 "design/frontend-and-synthesis/reference-synthesis",
                 "design/frontend-and-synthesis/pinned-designs",
-                "design/frontend-and-synthesis/benchmark-corpus",
                 "design/frontend-and-synthesis/equivalence",
                 {
                   label: "Timing-driven synthesis",
@@ -205,10 +203,11 @@ export default defineConfig({
             },
           ],
         },
-        { label: "Benchmarks", items: [{ autogenerate: { directory: "benchmarks" } }] },
+        { label: "Formats", items: [{ autogenerate: { directory: "formats" } }] },
         { label: "Coverage", items: [{ autogenerate: { directory: "coverage" } }] },
         { label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
         { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
+        { label: "Crates", collapsed: true, items: [{ autogenerate: { directory: "crates" } }] },
       ],
     }),
     mdx({ optimize: true }),

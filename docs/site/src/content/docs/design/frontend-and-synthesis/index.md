@@ -29,7 +29,7 @@ flowchart LR
 4. [Bit IR](/design/frontend-and-synthesis/bit-ir/): the 2-state bit-level circuit.
 5. [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/): the open reference flow for the benchmarks.
 6. [Pinned designs](/design/frontend-and-synthesis/pinned-designs/): the gate-level designs that the benchmark gates run on.
-7. [Benchmark corpus](/design/frontend-and-synthesis/benchmark-corpus/): the PULP benchmark suite, its targets and the elaboration results.
+7. [Corpus and harness](/benchmarks/corpus-method/): the PULP benchmark suite, its targets and how runs are measured and recorded.
 8. [Equivalence](/design/frontend-and-synthesis/equivalence/): the external checker that decides whether a netlist equals its RTL.
 9. [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): the usable library cells by NPN class, and `dont_use`.
 10. [Bit lowering](/design/frontend-and-synthesis/bit-lowering/): the lowering of the Word IR to the Bit IR, and its self-check.
