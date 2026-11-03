@@ -157,6 +157,14 @@ pub(crate) struct Row {
     flops: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     area_um2: Option<f64>,
+    /// The arrival time of the critical path with no wires, by timer (`pulp/timing.rs`); absent
+    /// when the timer was not run or failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crit_estimate_ns: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crit_correlate_ns: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crit_opensta_ns: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ops: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,6 +248,21 @@ fn synth_row(r: &synth::Row) -> Row {
         cells: r.cells,
         flops: r.flops,
         area_um2: r.area_um2.map(norm),
+        crit_estimate_ns: r
+            .timing
+            .as_ref()
+            .and_then(|t| t.estimate.as_ref())
+            .map(|m| norm(m.critical_path_ns)),
+        crit_correlate_ns: r
+            .timing
+            .as_ref()
+            .and_then(|t| t.correlate.as_ref())
+            .map(|m| norm(m.critical_path_ns)),
+        crit_opensta_ns: r
+            .timing
+            .as_ref()
+            .and_then(|t| t.opensta.as_ref())
+            .map(|m| norm(m.critical_path_ns)),
         wall_s: norm(r.wall_s),
         cpu_s: Some(norm(r.cpu_s)),
         max_rss_mib: r.max_rss_mib,
@@ -795,6 +818,30 @@ mod tests {
             t["sc-synth-sky130"]["changed"]["to"],
             "20261102T000000Z-sc-synth-sky130"
         );
+    }
+
+    #[test]
+    fn timing_columns_are_read_when_present_and_absent_otherwise() {
+        let mode = |x: f64| {
+            json!({"critical_path_ns": x, "startpoint": "a", "endpoint": "b",
+            "timed_endpoints": 3})
+        };
+        let mut timed = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
+        timed["timing"] =
+            json!({"clock_period_ns": 1e6, "constraints": "c", "estimate": mode(2.5)});
+        let plain = synth_row_json("pulp/b", "ok", Some(1.0), 1.0, "0.5 0 0");
+        let f = (
+            path("sc-synth-sky130", "20261102T000000Z"),
+            synth_file("20261102T000000Z", "main", false, "hostA", &[timed, plain]),
+        );
+        let v = render(&[f]);
+        let rows = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0]["rows"];
+        assert_eq!(rows[0]["crit_estimate_ns"], 2.5);
+        // Not measured: the key is absent, not zero.
+        for k in ["crit_correlate_ns", "crit_opensta_ns"] {
+            assert!(rows[0].get(k).is_none(), "{k}");
+        }
+        assert!(rows[1].get("crit_estimate_ns").is_none());
     }
 
     #[test]

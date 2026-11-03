@@ -1,0 +1,300 @@
+//! The timing columns of `bench corpus synth`: the critical path of the
+//! written netlist, from our timer in both delay modes and from `OpenSTA` when it is present.
+//!
+//! The netlist is timed once, with no wires (`timing.wire = none`) and the clocks of the
+//! constraint file of the variant set to [`CLOCK_PERIOD`], which is so large that no check
+//! fails. The input and output delays stay as the file defines them (absolute numbers; the
+//! corpus files are written in ps and are read here in the ns of the library, so an input delay of
+//! 100 is 100 ns and dominates paths that start at an input). The columns are the path with the
+//! worst setup slack, its arrival time (including the time of its launch edge, so a path launched
+//! on a falling edge or from a latch adds that time), start and end (pin names of our timer,
+//! instance or port names of `OpenSTA`) and the number of endpoints with a setup slack. WNS, TNS
+//! and violators belong to the flows that set a period.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+/// The period of every clock of the timed constraint file, in the time unit of the library (ns).
+pub(crate) const CLOCK_PERIOD: f64 = 1_000_000.0;
+
+/// What the delay of the critical path includes, recorded in every row.
+pub(crate) const CONSTRAINTS: &str = "clock periods set to the recorded period, input and output \
+delays as the constraint file defines them (absolute); set_driving_cell lines removed \
+(the ASAP7 cells are not in the sky130 library)";
+
+/// The columns of one timer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModeTiming {
+    /// The arrival time (ns) at the endpoint of the path with the worst setup slack.
+    pub critical_path_ns: f64,
+    pub startpoint: Option<String>,
+    pub endpoint: Option<String>,
+    /// The endpoints with a setup slack.
+    pub timed_endpoints: u64,
+}
+
+/// The timing columns of a row. A timer that did not run or failed has no entry (not measured).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TimingRow {
+    pub clock_period_ns: f64,
+    pub constraints: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<ModeTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlate: Option<ModeTiming>,
+    /// Absent when `SC_OPENSTA` is not set or the run failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opensta: Option<ModeTiming>,
+    /// The warning lines of `OpenSTA`, recorded and not fatal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opensta_warnings: Vec<String>,
+}
+
+fn number(token: &str) -> Option<f64> {
+    token.parse::<f64>().ok().filter(|x| x.is_finite())
+}
+
+/// The constraint text with every clock period set to `period`: a number after `-period`, or
+/// the `set <variable> <number>` of a variable used there.
+///
+/// # Errors
+/// A `-waveform` (its edges would no longer fit the period), or a period that is neither a
+/// number nor a variable set by `set`.
+pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
+    if sdc.contains("-waveform") {
+        bail!("the constraint file has a -waveform; the period cannot be replaced");
+    }
+    let mut vars: Vec<&str> = Vec::new();
+    for l in sdc.lines() {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        if let Some(i) = t.iter().position(|x| *x == "-period")
+            && let Some(v) = t.get(i + 1)
+            && number(v).is_none()
+        {
+            vars.push(v.strip_prefix('$').unwrap_or(v));
+        }
+    }
+    let mut out = String::new();
+    let mut set = Vec::new();
+    for l in sdc.lines() {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        let mut line = l.to_owned();
+        if t.len() == 3 && t[0] == "set" && vars.contains(&t[1]) && number(t[2]).is_some() {
+            set.push(t[1]);
+            line = format!("set {} {period}", t[1]);
+        } else if let Some(i) = t.iter().position(|x| *x == "-period")
+            && t.get(i + 1).is_some_and(|v| number(v).is_some())
+        {
+            let mut parts: Vec<&str> = l.split(' ').collect();
+            let k = parts
+                .iter()
+                .position(|x| *x == "-period")
+                .context("-period")?;
+            let at = parts[k + 1..]
+                .iter()
+                .position(|x| !x.is_empty())
+                .context("-period value")?
+                + k
+                + 1;
+            let new = period.to_string();
+            parts[at] = &new;
+            line = parts.join(" ");
+        }
+        out += &line;
+        out.push('\n');
+    }
+    for name in vars {
+        if !set.contains(&name) {
+            bail!("the period variable {name} is not set by a `set <name> <number>` line");
+        }
+    }
+    Ok(out)
+}
+
+/// The constraint text without its `set_driving_cell` lines. Both timers refuse a library
+/// cell that the library does not have (the ASAP7 cells of the corpus files are not in sky130:
+/// `TIM0205` for ours), so neither times a driving cell.
+pub(crate) fn without_driving_cells(sdc: &str) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for l in sdc.lines() {
+        if skipping || l.trim_start().starts_with("set_driving_cell") {
+            skipping = l.trim_end().ends_with('\\');
+            continue;
+        }
+        out += l;
+        out.push('\n');
+    }
+    out
+}
+
+/// The flow of one timer run: the library, the written netlist, the constraints, the flat view.
+pub(crate) fn flow_text(sclib: &Path, netlist: &Path, sdc: &Path, out_dir: &str) -> Result<String> {
+    use crate::corpus::step_text;
+    use serde_json::json;
+    let mut t = String::new();
+    for (path, cmd, params) in [
+        (
+            "load",
+            "lib.load",
+            json!({"corner": "tt", "sclib": [sclib.to_string_lossy()]}),
+        ),
+        (
+            "netlist",
+            "io.read_verilog",
+            json!({"files": [netlist.to_string_lossy()]}),
+        ),
+        (
+            "constraints",
+            "io.read_sdc",
+            json!({"files": [sdc.to_string_lossy()]}),
+        ),
+        ("flatten", "design.flatten", json!({})),
+        (
+            "report",
+            "timing.report",
+            json!({"out_dir": out_dir, "paths": 1, "digits": 4, "fanout": false, "cap": false,
+                   "nets": false, "slack_bins": []}),
+        ),
+    ] {
+        t += &step_text(path, cmd, &params)?;
+        t.push('\n');
+    }
+    Ok(t)
+}
+
+fn after<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| l.trim().strip_prefix(prefix))
+}
+
+/// The columns from `summary.txt` and `paths.json` of `timing.report`.
+pub(crate) fn parse_mode(summary: &str, paths: &str) -> Result<ModeTiming> {
+    let timed = after(summary, "Timed:")
+        .and_then(|t| t.trim().strip_prefix("setup "))
+        .and_then(|t| t.split(',').next())
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .context("no `Timed: setup` line in summary.txt")?;
+    let v: serde_json::Value = serde_json::from_str(paths).context("paths.json")?;
+    let first = v["setup"].get(0).context("no setup path in paths.json")?;
+    let arrival = first["arrival"].as_f64().context("path without arrival")?;
+    Ok(ModeTiming {
+        critical_path_ns: arrival / 1000.0,
+        startpoint: first["points"][0]["name"].as_str().map(str::to_owned),
+        endpoint: first["endpoint"].as_str().map(str::to_owned),
+        timed_endpoints: timed,
+    })
+}
+
+/// The script of `OpenSTA`: the script of `bench ref-synth --design` and the critical path.
+pub(crate) fn sta_script(lib: &Path, netlist: &Path, top: &str, sdc: &Path) -> String {
+    let mut s = crate::ref_designs::sta_script(lib, netlist, top, sdc);
+    s.push_str(
+        "puts \"CRITICAL_BEGIN\"\n\
+         report_checks -path_delay max -group_path_count 1 -digits 4 -format full\n\
+         puts \"CRITICAL_END\"\n",
+    );
+    s
+}
+
+/// The columns from the output of [`sta_script`]: of the paths between the markers, the one with
+/// the least slack.
+pub(crate) fn parse_sta(text: &str) -> Result<ModeTiming> {
+    let base = crate::ref_designs::parse_sta(text).context("no slack in the OpenSTA output")?;
+    let block = text
+        .split("CRITICAL_BEGIN")
+        .nth(1)
+        .and_then(|t| t.split("CRITICAL_END").next())
+        .context("no critical path block")?;
+    let (mut start, mut end, mut arrival) = (None, None, None);
+    let mut best: Option<(f64, Option<String>, Option<String>, f64)> = None;
+    for l in block.lines() {
+        let t = l.trim();
+        if let Some(x) = t.strip_prefix("Startpoint:") {
+            start = x.split_whitespace().next().map(str::to_owned);
+            arrival = None;
+        } else if let Some(x) = t.strip_prefix("Endpoint:") {
+            end = x.split_whitespace().next().map(str::to_owned);
+        } else if t.ends_with("data arrival time") {
+            // The first line is the launch side; the required side repeats it negated.
+            if arrival.is_none() {
+                arrival = t.split_whitespace().next().and_then(number);
+            }
+        } else if t.ends_with("slack (MET)") || t.ends_with("slack (VIOLATED)") {
+            let slack = t.split_whitespace().next().and_then(number);
+            if let (Some(s), Some(a)) = (slack, arrival)
+                && best.as_ref().is_none_or(|b| s < b.0)
+            {
+                best = Some((s, start.clone(), end.clone(), a));
+            }
+        }
+    }
+    let (_, startpoint, endpoint, arrival) = best.context("no timed path in the OpenSTA output")?;
+    Ok(ModeTiming {
+        critical_path_ns: arrival,
+        startpoint,
+        endpoint,
+        timed_endpoints: base.counts.timed_setup,
+    })
+}
+
+/// The warning lines of an `OpenSTA` output.
+pub(crate) fn sta_warnings(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| l.trim_start().starts_with("Warning"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_period_form_is_replaced() {
+        let sdc = "set clk_name c\nset clk_period 1500\n\
+                   create_clock -name $clk_name -period $clk_period [get_ports a]\n\
+                   create_clock -name x  -period 8000 [get_ports b]\n\
+                   set_input_delay 100 -clock c [get_ports d]\n";
+        let t = with_period(sdc, 1000.0).unwrap();
+        assert!(t.contains("set clk_period 1000\n"), "{t}");
+        assert!(t.contains("-name x  -period 1000 [get_ports b]"), "{t}");
+        assert!(t.contains("set_input_delay 100 -clock c"), "{t}");
+        assert!(t.contains("-period $clk_period"), "{t}");
+        assert_eq!(
+            without_driving_cells("a\nset_driving_cell -lib_cell X \\\n  -pin Y d\nb\n"),
+            "a\nb\n"
+        );
+        assert!(with_period("create_clock -period 3 -waveform {0 1} a", 5.0).is_err());
+        assert!(with_period("create_clock -name c -period $p a", 5.0).is_err());
+    }
+
+    #[test]
+    fn a_mode_is_read_from_the_report_files() {
+        let summary = "Endpoints: 9\nTimed: setup 7, hold 5\n";
+        let paths = r#"{"setup":[{"endpoint":"u/q/D","arrival":1234.5,"points":[{"name":"clk_i"}]}],"hold":[]}"#;
+        let m = parse_mode(summary, paths).unwrap();
+        assert!((m.critical_path_ns - 1.2345).abs() < 1e-12);
+        assert_eq!(m.startpoint.as_deref(), Some("clk_i"));
+        assert_eq!(m.endpoint.as_deref(), Some("u/q/D"));
+        assert_eq!(m.timed_endpoints, 7);
+        assert!(parse_mode("Endpoints: 1\n", paths).is_err());
+    }
+
+    #[test]
+    fn the_opensta_output_gives_the_path_with_the_least_slack() {
+        let text = "worst slack max 1.0\nworst slack min 0.5\ntns max 0.0\nENDPOINTS 3\n\
+            CRITICAL_BEGIN\nStartpoint: a (input port)\nEndpoint: b (output port)\n\
+            3.0 data arrival time\n-3.0 data arrival time\n9.0 slack (MET)\n\
+            Startpoint: c (flop)\nEndpoint: d (flop)\n5.5 data arrival time\n-5.5 data arrival time\n2.0 slack (MET)\n\
+            CRITICAL_END\n";
+        let m = parse_sta(text).unwrap();
+        assert_eq!(m.startpoint.as_deref(), Some("c"));
+        assert_eq!(m.endpoint.as_deref(), Some("d"));
+        assert!((m.critical_path_ns - 5.5).abs() < 1e-12);
+        assert!(parse_sta("nothing").is_err());
+    }
+}

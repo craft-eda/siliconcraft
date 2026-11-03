@@ -13,6 +13,7 @@ mod profile;
 pub(crate) mod results;
 pub(crate) mod slang_args;
 pub(crate) mod synth;
+pub(crate) mod timing;
 
 use std::path::{Path, PathBuf};
 

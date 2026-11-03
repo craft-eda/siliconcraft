@@ -23,6 +23,7 @@ use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
+use super::timing::{self, ModeTiming, TimingRow};
 use crate::ref_synth::{CONFIG, Config};
 use crate::synth_area::{Totals, design_totals, flow_text, liberty_areas};
 
@@ -344,6 +345,9 @@ pub(crate) struct Row {
     /// The verdict of the netlist check, when the sweep ran it and it wrote one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equiv: Option<EquivRow>,
+    /// The timing columns of the written netlist (`pulp/timing.rs`). Absent: not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<TimingRow>,
 }
 
 /// One sweep of the synthesis flow over the corpus.
@@ -671,6 +675,8 @@ struct Env<'a> {
     areas: &'a BTreeMap<String, f64>,
     o: &'a Options,
     mem_cap_mib: u64,
+    /// The `OpenSTA` binary (`SC_OPENSTA`); `None`: its columns are not measured.
+    opensta: Option<&'a Path>,
 }
 
 fn round1(x: f64) -> f64 {
@@ -817,6 +823,197 @@ fn run_steps(
     (steps, None)
 }
 
+/// Reads the files of one finished timing step into `result`.
+fn read_timing(work: &Path, kind: &str, log: &str, result: &mut TimingRow) -> Result<()> {
+    if kind == "opensta" {
+        result.opensta = Some(timing::parse_sta(log)?);
+        result.opensta_warnings = timing::sta_warnings(log);
+        return Ok(());
+    }
+    let read = |f: &str| {
+        std::fs::read_to_string(work.join(format!("timing-{kind}")).join(f))
+            .with_context(|| format!("timing-{kind}/{f}"))
+    };
+    let m: ModeTiming = timing::parse_mode(&read("summary.txt")?, &read("paths.json")?)?;
+    if kind == "estimate" {
+        result.estimate = Some(m);
+    } else {
+        result.correlate = Some(m);
+    }
+    Ok(())
+}
+
+/// The `OpenSTA` binary when `SC_OPENSTA` is set; the run says once when it is not.
+fn opensta_binary() -> Result<Option<PathBuf>> {
+    if std::env::var_os("SC_OPENSTA").is_none() {
+        println!(
+            "SC_OPENSTA is not set (`nix develop .#ref`): the OpenSTA timing columns are not measured"
+        );
+        return Ok(None);
+    }
+    crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta").map(Some)
+}
+
+/// Runs the timing steps on the written netlist of `work`: our timer in both delay modes and,
+/// when `env.opensta` is set, `OpenSTA`. Each is a measured step; a failure is a failed step
+/// and the column stays absent.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one measured step per timer, each with its own failure handling"
+)]
+fn run_timing(
+    env: &Env,
+    v: &Variant,
+    work: &Path,
+    sdc: &Path,
+    spent: (f64, f64),
+) -> (Vec<StepRow>, Option<Failure>, Option<TimingRow>) {
+    let mut rows: Vec<StepRow> = Vec::new();
+    let fail = |rows: &mut Vec<StepRow>, step: &str, status: Status, why: String| {
+        rows.push(failed_step(step, status, why).0);
+    };
+    // The first step that did not end well, in order.
+    let first_failure = |rows: &[StepRow]| -> Option<Failure> {
+        rows.iter()
+            .find(|r| r.status != Status::Ok)
+            .map(|r| (r.step.clone(), r.status, r.first_error.clone(), None))
+    };
+    let timed = std::fs::read_to_string(sdc)
+        .map_err(anyhow::Error::from)
+        .and_then(|t| timing::with_period(&t, timing::CLOCK_PERIOD))
+        .and_then(|t| {
+            std::fs::write(work.join("timing.sdc"), timing::without_driving_cells(&t))
+                .map_err(anyhow::Error::from)
+        });
+    if let Err(e) = timed {
+        fail(&mut rows, "timing", Status::Error, format!("{e:#}"));
+        let first = first_failure(&rows);
+        return (rows, first, None);
+    }
+    let netlist = work.join("out/netlist.v");
+    let sdc = work.join("timing.sdc");
+    let cap_kib = env.mem_cap_mib * 1024;
+    let (mut cpu_spent, mut wall_spent) = spent;
+    let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
+    let mut result = TimingRow {
+        clock_period_ns: timing::CLOCK_PERIOD,
+        constraints: timing::CONSTRAINTS.to_owned(),
+        ..TimingRow::default()
+    };
+    let mut steps: Vec<(String, Vec<String>, &str)> = Vec::new();
+    for mode in ["estimate", "correlate"] {
+        let flow = timing::flow_text(env.sclib, &netlist, &sdc, &format!("timing-{mode}"))
+            .and_then(|t| {
+                std::fs::write(work.join(format!("timing-{mode}.toml")), t).map_err(Into::into)
+            });
+        let name = format!("timing_{mode}");
+        if let Err(e) = flow {
+            fail(&mut rows, &name, Status::Error, format!("{e:#}"));
+            continue;
+        }
+        let argv = vec![
+            env.sc.to_string_lossy().into_owned(),
+            "run".into(),
+            format!("timing-{mode}.toml"),
+            "--color".into(),
+            "never".into(),
+            "--run-dir".into(),
+            format!("run-timing-{mode}"),
+            "--set".into(),
+            format!("timing.delay_calc={mode}"),
+            "--set".into(),
+            "timing.wire=none".into(),
+        ];
+        steps.push((name, argv, mode));
+    }
+    if let Some(sta) = env.opensta {
+        let script = work.join("timing.tcl");
+        match std::fs::write(
+            &script,
+            timing::sta_script(env.liberty, &netlist, &v.top, &sdc),
+        ) {
+            Ok(()) => steps.push((
+                "timing_opensta".to_owned(),
+                vec![
+                    sta.to_string_lossy().into_owned(),
+                    "-no_init".into(),
+                    "-no_splash".into(),
+                    "-exit".into(),
+                    script.to_string_lossy().into_owned(),
+                ],
+                "opensta",
+            )),
+            Err(e) => fail(&mut rows, "timing_opensta", Status::Error, format!("{e:#}")),
+        }
+    }
+    for (name, argv, kind) in steps {
+        let (Some(cpu_left), Some(wall_left)) = (
+            seconds_left(env.o.cpu_limit_s, cpu_spent),
+            seconds_left(wall_limit, wall_spent),
+        ) else {
+            fail(
+                &mut rows,
+                &name,
+                Status::Timeout,
+                "limit spent before the step".into(),
+            );
+            continue;
+        };
+        let (got, log) = match measure(
+            env.exe,
+            work,
+            (wall_left, cpu_left),
+            cap_kib,
+            &name,
+            &argv,
+            &[],
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                fail(&mut rows, &name, Status::Error, format!("{e:#}"));
+                continue;
+            }
+        };
+        cpu_spent += got.cpu_s;
+        wall_spent += got.wall_s;
+        let mut status = step_status(&got, &log);
+        let mut why = if status == Status::Ok {
+            None
+        } else {
+            first_error_of(&log).0
+        };
+        if status == Status::Ok {
+            let parsed = read_timing(work, kind, &log, &mut result);
+            if let Err(e) = parsed {
+                status = Status::Error;
+                why = Some(format!("{e:#}"));
+            }
+        }
+        println!(
+            "{}: {name} {} {:.1} s wall {:.1} s CPU {} MiB {}",
+            v.id,
+            status.as_str(),
+            got.wall_s,
+            got.cpu_s,
+            got.max_rss_kib / 1024,
+            why.as_deref().unwrap_or("")
+        );
+        rows.push(StepRow {
+            step: name.clone(),
+            status,
+            wall_s: round1(got.wall_s),
+            cpu_s: round1(got.cpu_s),
+            max_rss_mib: got.max_rss_kib / 1024,
+            sampled_peak_mib: got.sampled_peak_kib / 1024,
+            exit_code: got.exit_code,
+            signal: got.signal,
+            first_error: why.clone(),
+        });
+    }
+    let first = first_failure(&rows);
+    (rows, first, Some(result))
+}
+
 /// The folder of the variant with its flow file, and the `--set` arguments.
 fn prepare(env: &Env, v: &Variant) -> Result<(PathBuf, Vec<String>)> {
     let sets = set_args(v, env.dont_use, env.o.equiv.as_ref())?;
@@ -850,13 +1047,13 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     println!("{}: run ({} cells)", v.id, v.size);
     let load_start = load_average();
     let work = env.logs.join(&v.id);
-    let (steps, failed, totals) = match prepare(env, v) {
+    let (steps, failed, totals, timing) = match prepare(env, v) {
         Err(e) => {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
-            (vec![row], Some(fail), None)
+            (vec![row], Some(fail), None, None)
         }
         Ok((_, sets)) => {
-            let (mut steps, failed) = run_steps(env, v, &work, &sets);
+            let (mut steps, mut failed) = run_steps(env, v, &work, &sets);
             // The netlist exists when the flow got past its last synthesis step, also when the
             // netlist check after it failed.
             let written = env.o.to.is_none()
@@ -864,16 +1061,37 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                     .iter()
                     .any(|s| s.step == "verilog" && s.status == Status::Ok);
             if written {
-                match netlist_totals(env, &work) {
-                    Ok(t) => (steps, failed, Some(t)),
+                let totals = match netlist_totals(env, &work) {
+                    Ok(t) => Some(t),
                     Err(e) => {
                         let (row, fail) = failed_step("netlist", Status::Error, format!("{e:#}"));
                         steps.push(row);
-                        (steps, failed.or(Some(fail)), None)
+                        failed = failed.or(Some(fail));
+                        None
                     }
+                };
+                let mut timing = None;
+                // Timed only when the flow itself ended well.
+                if totals.is_some() && failed.is_none() {
+                    let (family, name) = v.id.split_once('.').unwrap_or((&v.id, ""));
+                    let sdc = env
+                        .pkg
+                        .join(family)
+                        .join("variants")
+                        .join(name)
+                        .join("asap7/default.sdc");
+                    let spent = (
+                        steps.iter().map(|s| s.cpu_s).sum(),
+                        steps.iter().map(|s| s.wall_s).sum(),
+                    );
+                    let (rows, fail, t) = run_timing(env, v, &work, &sdc, spent);
+                    steps.extend(rows);
+                    failed = fail;
+                    timing = t;
                 }
+                (steps, failed, totals, timing)
             } else {
-                (steps, failed, None)
+                (steps, failed, None, None)
             }
         }
     };
@@ -897,6 +1115,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     }
     let _ = std::fs::remove_dir_all(work.join("out"));
     let sum: Option<&Totals> = totals.as_ref();
+    // The totals are those of the synthesis flow: the timing steps are not part of them, so the
+    // changed list does not move when a run has `SC_OPENSTA` and the next one has not.
+    let flow = steps.iter().filter(|s| !s.step.starts_with("timing"));
     let (status, failed_step, first_error, error_code) = match failed {
         Some((step, status, error, code)) => (status, Some(step), error, code),
         None => (Status::Ok, None, None, None),
@@ -913,10 +1134,10 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         latches: sum.map(|x| x.latches),
         clock_gates: sum.map(|x| x.clock_gates),
         area_um2: sum.map(|x| (x.area * 100.0).round() / 100.0),
-        wall_s: round1(steps.iter().map(|s| s.wall_s).sum()),
-        cpu_s: round1(steps.iter().map(|s| s.cpu_s).sum()),
-        max_rss_mib: steps.iter().map(|s| s.max_rss_mib).max().unwrap_or(0),
-        sampled_peak_mib: steps.iter().map(|s| s.sampled_peak_mib).max().unwrap_or(0),
+        wall_s: round1(flow.clone().map(|s| s.wall_s).sum()),
+        cpu_s: round1(flow.clone().map(|s| s.cpu_s).sum()),
+        max_rss_mib: flow.clone().map(|s| s.max_rss_mib).max().unwrap_or(0),
+        sampled_peak_mib: flow.map(|s| s.sampled_peak_mib).max().unwrap_or(0),
         steps,
         loadavg_start: load_start,
         loadavg_end: load_average(),
@@ -926,6 +1147,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             .to_string_lossy()
             .into_owned(),
         equiv,
+        timing,
     }
 }
 
@@ -979,6 +1201,10 @@ fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
     clippy::disallowed_methods,
     reason = "the sweep id is the UTC start time"
 )]
+#[allow(
+    clippy::too_many_lines,
+    reason = "the sweep set-up and the result file in one place"
+)]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let pkg = super::package()?;
     let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
@@ -1018,6 +1244,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let sweep_id = format!("{}-{}", utc_stamp(secs), o.target());
     let logs = root.join("out/corpus/pulp").join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
+    let opensta = opensta_binary()?;
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
     let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
@@ -1033,6 +1260,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         dont_use: &dont_use,
         areas: &areas,
         o,
+        opensta: opensta.as_deref(),
     };
     // Each finished row is also appended to `rows.jsonl`, so a sweep that dies keeps them.
     let partial = logs.join("rows.jsonl");
@@ -1126,6 +1354,7 @@ mod tests {
             loadavg_end: "1.10 2.00 3.00".into(),
             log_dir: "out/corpus/pulp/x/a.x".into(),
             equiv: None,
+            timing: None,
         }
     }
 
@@ -1393,6 +1622,7 @@ mod tests {
             areas: &areas,
             o: &o,
             mem_cap_mib: 1024,
+            opensta: None,
         };
         let vs = [
             broken_variant("a.nofilelist"),
@@ -1607,5 +1837,109 @@ mod tests {
             ("different", 5, 3, 1, 1)
         );
         assert!(equiv_row(r#"{"status":"x"}"#).is_err());
+    }
+
+    fn mode() -> ModeTiming {
+        ModeTiming {
+            critical_path_ns: 1.5,
+            startpoint: Some("a".into()),
+            endpoint: Some("b".into()),
+            timed_endpoints: 3,
+        }
+    }
+
+    #[test]
+    fn the_timing_columns_are_optional_in_a_row() {
+        // Without the field: no key written, and an old file without it reads.
+        let mut r = row("a.x", None);
+        let plain = serde_json::to_string(&r).unwrap();
+        assert!(!plain.contains("timing"), "{plain}");
+        assert_eq!(serde_json::from_str::<Row>(&plain).unwrap().timing, None);
+        // With the field: it round trips, and a timer that was not measured has no key.
+        r.timing = Some(TimingRow {
+            clock_period_ns: 1e6,
+            constraints: "c".into(),
+            estimate: Some(mode()),
+            ..TimingRow::default()
+        });
+        let text = serde_json::to_string(&r).unwrap();
+        assert!(
+            text.contains("\"estimate\"") && !text.contains("opensta"),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Row>(&text).unwrap(), r);
+    }
+
+    #[test]
+    fn a_finished_timing_step_fills_its_column_and_a_missing_file_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("timing-estimate");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("summary.txt"),
+            "Endpoints: 9\nTimed: setup 7, hold 5\n",
+        )
+        .unwrap();
+        let mut t = TimingRow::default();
+        assert!(read_timing(tmp.path(), "estimate", "", &mut t).is_err());
+        std::fs::write(
+            dir.join("paths.json"),
+            r#"{"setup":[{"endpoint":"e","arrival":2000.0,"points":[{"name":"s"}]}],"hold":[]}"#,
+        )
+        .unwrap();
+        read_timing(tmp.path(), "estimate", "", &mut t).unwrap();
+        let m = t.estimate.unwrap();
+        assert_eq!((m.critical_path_ns, m.timed_endpoints), (2.0, 7));
+        assert!(t.correlate.is_none() && t.opensta.is_none());
+    }
+
+    #[test]
+    fn a_failed_timer_is_a_failed_step_and_without_opensta_its_columns_are_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("w");
+        std::fs::create_dir_all(work.join("out")).unwrap();
+        let sdc = tmp.path().join("d.sdc");
+        std::fs::write(
+            &sdc,
+            "set clk_period 5\ncreate_clock -name c -period $clk_period p\n",
+        )
+        .unwrap();
+        let o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 10,
+            mem_cap_mib: Some(1024),
+            jobs: 1,
+            dry: true,
+            record: false,
+            to: None,
+            profile: None,
+            equiv: None,
+        };
+        let areas = BTreeMap::new();
+        let env = Env {
+            root: tmp.path(),
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/sc"),
+            sclib: Path::new("/nonexistent/lib.sclib"),
+            liberty: Path::new("/nonexistent/lib.lib"),
+            pkg: tmp.path(),
+            logs: tmp.path(),
+            dont_use: &[],
+            areas: &areas,
+            o: &o,
+            mem_cap_mib: 1024,
+            opensta: None,
+        };
+        let (rows, failed, t) = run_timing(&env, &broken_variant("a.x"), &work, &sdc, (0.0, 0.0));
+        let steps: Vec<&str> = rows.iter().map(|r| r.step.as_str()).collect();
+        assert_eq!(steps, ["timing_estimate", "timing_correlate"]);
+        assert!(rows.iter().all(|r| r.status == Status::Error));
+        assert_eq!(failed.unwrap().0, "timing_estimate");
+        let t = t.unwrap();
+        assert!(t.estimate.is_none() && t.correlate.is_none() && t.opensta.is_none());
+        let written = std::fs::read_to_string(work.join("timing.sdc")).unwrap();
+        assert!(written.contains("set clk_period 1000000"), "{written}");
     }
 }

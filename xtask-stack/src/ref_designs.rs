@@ -314,7 +314,7 @@ fn sec(t: &Tools, d: &Design, dir: &Path, a: &Path, b: &Path, limit: u64) -> Res
 }
 
 /// The Tcl script of `OpenSTA`.
-fn sta_script(lib: &Path, netlist: &Path, top: &str, sdc: &Path) -> String {
+pub(crate) fn sta_script(lib: &Path, netlist: &Path, top: &str, sdc: &Path) -> String {
     format!(
         "read_liberty {lib}\nread_verilog {nl}\nlink_design {top}\nread_sdc {sdc}\n\
          report_worst_slack -max -digits 4\nreport_worst_slack -min -digits 4\n\

@@ -77,6 +77,9 @@ const data = trendData(t);
               <th scope="col" class="num">Cells</th>
               <th scope="col" class="num">Flip-flops</th>
               <th scope="col" class="num">Area (um^2)</th>
+              <th scope="col" class="num">Path, estimate (ns)</th>
+              <th scope="col" class="num">Path, correlate (ns)</th>
+              <th scope="col" class="num">Path, OpenSTA (ns)</th>
             </>
           ) : (
             <>
@@ -102,6 +105,9 @@ const data = trendData(t);
                 <td class="num">{num(r.cells)}</td>
                 <td class="num">{num(r.flops)}</td>
                 <td class="num">{num(r.area_um2, 1)}</td>
+                <td class="num">{num(r.crit_estimate_ns, 3)}</td>
+                <td class="num">{num(r.crit_correlate_ns, 3)}</td>
+                <td class="num">{num(r.crit_opensta_ns, 3)}</td>
               </>
             ) : (
               <>

@@ -13,6 +13,9 @@ export interface Row {
   cells?: number;
   flops?: number;
   area_um2?: number;
+  crit_estimate_ns?: number;
+  crit_correlate_ns?: number;
+  crit_opensta_ns?: number;
   ops?: number;
   registers?: number;
   wall_s: number;
@@ -98,7 +101,18 @@ export const okCount = (r: Run): number => r.rows.filter((x) => x.status === "ok
 export const isMarked = (r: Run): boolean => r.marks.length > 0;
 
 export interface Metric {
-  key: "ops" | "registers" | "cells" | "flops" | "area_um2" | "wall_s" | "cpu_s" | "max_rss_mib";
+  key:
+    | "ops"
+    | "registers"
+    | "cells"
+    | "flops"
+    | "area_um2"
+    | "crit_estimate_ns"
+    | "crit_correlate_ns"
+    | "crit_opensta_ns"
+    | "wall_s"
+    | "cpu_s"
+    | "max_rss_mib";
   label: string;
   unit: string;
 }
@@ -107,13 +121,25 @@ const M = {
   ops: { key: "ops", label: "Word operations", unit: "" },
   cells: { key: "cells", label: "Cells", unit: "" },
   area: { key: "area_um2", label: "Area", unit: "um^2" },
+  critEstimate: { key: "crit_estimate_ns", label: "Critical path, estimate", unit: "ns" },
+  critCorrelate: { key: "crit_correlate_ns", label: "Critical path, correlate", unit: "ns" },
+  critOpensta: { key: "crit_opensta_ns", label: "Critical path, OpenSTA", unit: "ns" },
   wall: { key: "wall_s", label: "Wall time", unit: "s" },
   cpu: { key: "cpu_s", label: "CPU time", unit: "s" },
   rss: { key: "max_rss_mib", label: "Peak memory", unit: "MiB" },
 } satisfies Record<string, Metric>;
 
 export const metricsOf = (kind: Target["kind"]): Metric[] =>
-  kind === "elaborate" ? [M.ops, M.wall, M.rss] : [M.cells, M.area, M.wall, M.cpu, M.rss];
+  kind === "elaborate" ? [M.ops, M.wall, M.rss] : [
+        M.cells,
+        M.area,
+        M.critEstimate,
+        M.critCorrelate,
+        M.critOpensta,
+        M.wall,
+        M.cpu,
+        M.rss,
+      ];
 
 /** The data of the trend charts (`BenchTrends.tsx`): the runs of the target's host, the designs
  *  that any of them has, and per metric the value of each design in each run. */
