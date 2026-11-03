@@ -14,7 +14,10 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{Bits4, Dir, InstTarget, Model, Module, Op, RegName};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0104, EQV0112, EQV0113, EQV0114, EQV0141, EQV0142, EQV0146};
+use sc_equiv_rtl::codes::{
+    EQV0101, EQV0104, EQV0112, EQV0113, EQV0114, EQV0141, EQV0142, EQV0146, EQV0160, EQV0161,
+    EQV0162,
+};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, name_piece};
 use sc_equiv_rtl::map::hier::SUPPORTED;
@@ -549,4 +552,204 @@ fn an_empty_member_carries_no_hardware() {
     let t = top(&m);
     assert_eq!(t.sigs[port(t, "y").sig.index()].width, 2);
     assert!(t.insts.is_empty());
+}
+
+#[test]
+fn loop_generate_without_iteration_is_empty() {
+    let m = ok("hier_gen_empty");
+    let t = top(&m);
+    assert!(sig_named(t, "none[0].w").is_none());
+    assert_eq!(t.sigs[port(t, "y").sig.index()].width, 4);
+}
+
+#[test]
+fn loop_variable_declared_outside_the_loop() {
+    let m = ok("hier_gen_outer");
+    let t = top(&m);
+    assert!(sig_named(t, "inv[0].w").is_some());
+    assert!(sig_named(t, "inv[3].w").is_some());
+    assert!(sig_named(t, "inv[4].w").is_none());
+}
+
+fn inst<'a>(m: &'a Module, name: &str) -> &'a sc_equiv_model::ir::Inst {
+    m.insts
+        .iter()
+        .find(|i| i.name == name)
+        .unwrap_or_else(|| panic!("no instance {name}"))
+}
+
+fn callee<'a>(m: &'a Model, i: &sc_equiv_model::ir::Inst) -> &'a Module {
+    let InstTarget::Module(id) = i.target else {
+        panic!("{} is a cell", i.name)
+    };
+    &m.modules[id.index()]
+}
+
+fn conn<'a>(i: &'a sc_equiv_model::ir::Inst, port: &str) -> &'a sc_equiv_model::ir::Conn {
+    i.conns
+        .iter()
+        .find(|c| c.port == port)
+        .unwrap_or_else(|| panic!("no connection {port}"))
+}
+
+fn port_str<'a>(m: &'a Module, name: &str) -> &'a sc_equiv_model::ir::Port {
+    m.ports
+        .iter()
+        .find(|p| p.name.to_string() == name)
+        .unwrap_or_else(|| panic!("no port {name}"))
+}
+
+fn port_names(m: &Module) -> Vec<(String, Dir)> {
+    m.ports
+        .iter()
+        .map(|q| (q.name.to_string(), q.dir))
+        .collect()
+}
+
+#[test]
+fn modport_ports_become_ports_of_the_module() {
+    let m = ok("hier_modport");
+    let t = top(&m);
+    // The signals of the interface instance are signals of the module that instantiates it.
+    for (n, w) in [("bus.data[3:0]", 4), ("bus.valid", 1), ("bus.clk", 1)] {
+        let s = sig_named(t, n).unwrap_or_else(|| panic!("{n}"));
+        assert_eq!(t.sigs[s].width, w, "{n}");
+    }
+    // The module that drives the members through `src` has them as outputs; the clock is an
+    // input of the modport.
+    let p = inst(t, "p");
+    assert_eq!(
+        port_names(callee(&m, p)),
+        [
+            ("b.data[3:0]".to_owned(), Dir::Out),
+            ("b.valid".to_owned(), Dir::Out),
+            ("b.clk".to_owned(), Dir::In),
+            ("a[3:0]".to_owned(), Dir::In)
+        ]
+    );
+    // The reader of the members has them as inputs.
+    let c = inst(t, "c");
+    assert_eq!(
+        port_names(callee(&m, c)),
+        [
+            ("b.data[3:0]".to_owned(), Dir::In),
+            ("b.valid".to_owned(), Dir::In),
+            ("y[3:0]".to_owned(), Dir::Out),
+            ("v".to_owned(), Dir::Out)
+        ]
+    );
+    // The reader is connected to the signal of the interface, the driver to a fresh signal that
+    // is joined into it.
+    let bus_data = sig_named(t, "bus.data[3:0]").unwrap();
+    assert_eq!(conn(c, "b.data[3:0]").sig.index(), bus_data);
+    assert_ne!(conn(p, "b.data[3:0]").sig.index(), bus_data);
+}
+
+#[test]
+fn the_interface_port_is_driven_by_its_connection() {
+    let m = ok("hier_modport");
+    let t = top(&m);
+    let bus_clk = sig_named(t, "bus.clk").unwrap();
+    let clk = port(t, "clk").sig;
+    assert!(
+        bus_clk == clk.index()
+            || t.nodes
+                .iter()
+                .any(|n| n.out.index() == bus_clk && n.args == [clk]),
+        "bus.clk is not driven by the port clk"
+    );
+    // The clock of the modport `src` is connected to it.
+    assert_eq!(conn(inst(t, "p"), "b.clk").sig.index(), bus_clk);
+}
+
+#[test]
+fn an_interface_port_passed_on_reaches_the_inner_module() {
+    let m = ok("hier_modport_fwd");
+    let t = top(&m);
+    let req = sig_named(t, "bus.req[1:0]").unwrap();
+    let ack = sig_named(t, "bus.ack").unwrap();
+    let mid = inst(t, "mid");
+    assert_eq!(conn(mid, "b.ack").sig.index(), ack);
+    let midm = callee(&m, mid);
+    assert_eq!(port_str(midm, "b.req[1:0]").dir, Dir::Out);
+    let leaf = inst(midm, "leaf");
+    // The middle module hands its own ports to the inner module.
+    assert_eq!(conn(leaf, "b.ack").sig, port_str(midm, "b.ack").sig);
+    assert_eq!(port_str(callee(&m, leaf), "b.req[1:0]").dir, Dir::Out);
+    // The top module reads the member the middle module drives.
+    let r = port(t, "r").sig;
+    assert_eq!(driver_args(t, r)[0].index(), req);
+}
+
+#[test]
+fn an_interface_port_without_a_modport_is_eqv0160() {
+    let d = err("hier_modport_nomp");
+    assert_eq!(*d[0].code(), EQV0160, "{d:?}");
+    assert!(
+        d[0].message.contains("`b` names no modport"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn an_inout_modport_member_is_eqv0161() {
+    let d = err("hier_modport_inout");
+    assert_eq!(*d[0].code(), EQV0161, "{d:?}");
+    assert!(d[0].message.contains("member `d`"), "{}", d[0].message);
+    assert!(d[0].message.contains("modport `p`"), "{}", d[0].message);
+}
+
+#[test]
+fn an_array_of_interface_instances_is_eqv0162() {
+    let d = err("hier_modport_arr");
+    assert_eq!(*d[0].code(), EQV0162, "{d:?}");
+    assert!(d[0].message.contains("`bus`"), "{}", d[0].message);
+}
+
+#[test]
+fn two_interface_instances_of_one_body_have_their_own_signals() {
+    let m = ok("hier_modport_two");
+    let t = top(&m);
+    let d1 = sig_named(t, "b1.d[1:0]").unwrap();
+    let d2 = sig_named(t, "b2.d[1:0]").unwrap();
+    assert_ne!(d1, d2);
+    // Each reader sees the signal of its own interface; the module bodies are shared.
+    assert_eq!(conn(inst(t, "c1"), "b.d[1:0]").sig.index(), d1);
+    assert_eq!(conn(inst(t, "c2"), "b.d[1:0]").sig.index(), d2);
+    assert_eq!(inst(t, "p1").target, inst(t, "p2").target);
+    // Each driver feeds its own interface: p1 reads `a`, p2 reads `c`.
+    let join = |s: usize| {
+        t.nodes
+            .iter()
+            .find(|n| n.out.index() == s)
+            .unwrap()
+            .args
+            .clone()
+    };
+    assert_eq!(join(d1), [conn(inst(t, "p1"), "b.d[1:0]").sig]);
+    assert_eq!(join(d2), [conn(inst(t, "p2"), "b.d[1:0]").sig]);
+    assert_ne!(join(d1), join(d2));
+}
+
+#[test]
+fn interfaces_with_a_clock_port_and_a_derived_range() {
+    let m = ok("hier_modport_clk");
+    let t = top(&m);
+    let clk = port(t, "clk").sig;
+    for (b, w) in [("s1", 1), ("s2", 1)] {
+        let s = sig_named(t, &format!("{b}.clk")).unwrap();
+        assert!(
+            s == clk.index()
+                || t.nodes
+                    .iter()
+                    .any(|n| n.out.index() == s && n.args == [clk]),
+            "{b}.clk"
+        );
+        assert_eq!(t.sigs[s].width, w);
+    }
+    for b in ["s1", "s2"] {
+        let strb = sig_named(t, &format!("{b}.strb[1:0]")).unwrap();
+        assert_eq!(t.sigs[strb].width, 2);
+    }
 }

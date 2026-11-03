@@ -58,7 +58,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0112, EQV0133, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145,
-    EQV0146, EQV0190, EQV0191,
+    EQV0146, EQV0160, EQV0161, EQV0162, EQV0190, EQV0191,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
 use crate::map::{MapOptions, array, cells, iface, init, proc_comb, proc_ff, subprog, tristate};
@@ -105,8 +105,11 @@ fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0104,
         format!(
-            "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
-            n.context, n.kind
+            "node `{}::{}` `{}` lacks the member `{key}` in the form the serializer writes{}",
+            n.context,
+            n.kind,
+            n.name,
+            at(n)
         ),
     ))
 }
@@ -289,6 +292,35 @@ pub struct BodyMap<'a> {
     ports: Vec<PortRec>,
     /// Variables with a non-constant initial value and their description, decided at the end.
     deferred_inits: Vec<(NodeId, String)>,
+    /// The interface instances this body declares (their signals are signals of the body).
+    local_ifaces: BTreeSet<NodeId>,
+    /// What the instance of this body connects to each of its interface ports, by port name.
+    iface_conns: BTreeMap<String, IfaceConn>,
+    /// The interface ports of this body, each with the signals of its modport.
+    iface_in: Vec<IfaceIn>,
+    /// The bodies of the interface instances declared so far. slang writes the body of
+    /// instances with equal parameters once, so a second instance of a body gets its signals
+    /// under keys of its own (`iface_alias`).
+    iface_bodies: BTreeSet<NodeId>,
+    /// For an interface instance that shares its body: the key of each symbol of the body in
+    /// this instance. The keys are not nodes of the AST.
+    iface_alias: BTreeMap<NodeId, BTreeMap<NodeId, NodeId>>,
+    next_key: u32,
+}
+
+/// The interface instance and the modport an instance connects to an interface port.
+#[derive(Clone, Debug)]
+struct IfaceConn {
+    inst: NodeId,
+    modport: Option<NodeId>,
+}
+
+/// An interface port of a body: the interface instance it stands for and, for each member of
+/// its modport, the symbol the body reads and drives.
+#[derive(Debug)]
+struct IfaceIn {
+    inst: NodeId,
+    members: BTreeMap<String, NodeId>,
 }
 
 impl<'a> BodyMap<'a> {
@@ -311,6 +343,12 @@ impl<'a> BodyMap<'a> {
             raw: Vec::new(),
             ports: Vec::new(),
             deferred_inits: Vec::new(),
+            local_ifaces: BTreeSet::new(),
+            iface_conns: BTreeMap::new(),
+            iface_in: Vec::new(),
+            iface_bodies: BTreeSet::new(),
+            iface_alias: BTreeMap::new(),
+            next_key: u32::try_from(ast.nodes().len()).unwrap_or(u32::MAX),
         }
     }
 
@@ -721,7 +759,12 @@ struct Disc<'a> {
     infos: Vec<BodyInfo>,
 }
 
-fn discover(d: &mut Disc<'_>, body_id: NodeId, depth: u32) -> R<usize> {
+fn discover(
+    d: &mut Disc<'_>,
+    body_id: NodeId,
+    depth: u32,
+    ifaces: BTreeMap<String, IfaceConn>,
+) -> R<usize> {
     if let Some(&i) = d.by_body.get(&body_id) {
         return Ok(i);
     }
@@ -738,6 +781,7 @@ fn discover(d: &mut Disc<'_>, body_id: NodeId, depth: u32) -> R<usize> {
     d.infos.push(BodyInfo::default());
     d.by_body.insert(body_id, i);
     let mut bm = BodyMap::new(ast, &body.name);
+    bm.iface_conns = ifaces;
     let mut path = Vec::new();
     declare_scope(d, &mut bm, i, body, &mut path, depth, 0)?;
     // The ports: the internal symbols are declared now.
@@ -853,7 +897,11 @@ fn declare_scope<'a>(
                 bm.raw.push((Raw::Assign(*aid), String::new()));
             }
             "Instance" => {
-                let callee = discover(d, body_of(ast, m)?, depth + 1)?;
+                if is_interface(ast, body_of(ast, m)?)? {
+                    declare_iface_instance(d, bm, body_idx, id, m, path, depth, nest)?;
+                    continue;
+                }
+                let callee = discover(d, body_of(ast, m)?, depth + 1, iface_conns_of(ast, m)?)?;
                 d.infos[body_idx].children.push(callee);
                 bm.raw
                     .push((Raw::Inst(id, callee), qualified(path, &m.name)));
@@ -878,10 +926,12 @@ fn declare_scope<'a>(
                     path.pop();
                 }
             }
+            // A modport is read through the interface port that uses it.
             "Parameter" | "TypeParameter" | "TypeAlias" | "EnumType" | "EnumValue"
             | "TransparentMember" | "Genvar" | "Iterator" | "WildcardImport" | "ExplicitImport"
-            | "EmptyMember" => {}
-            "InterfacePort" | "MultiPort" | "Modport" | "ModportPort" => {
+            | "EmptyMember" | "Modport" => {}
+            "InterfacePort" => declare_iface_port(bm, m)?,
+            "MultiPort" | "ModportPort" => {
                 iface::map_member(bm, m)?;
             }
             _ => {
@@ -908,12 +958,15 @@ fn declare_array<'a>(
 ) -> R<()> {
     let ast = d.ast;
     let items = members(ast, array)?;
-    let Some(genvar) = items
-        .iter()
-        .find(|(_, m)| m.kind == "Genvar")
-        .map(|(_, m)| m)
-    else {
-        return Err(malformed(array, "members"));
+    // The name of the loop variable: a `genvar` declared in the loop is a member of the array;
+    // one declared in the scope around it (27.4: `genvar k; for (k = 0; ...)`) is not, and the
+    // array names it by the link `loopVariable`.
+    let genvar_name = match items.iter().find(|(_, m)| m.kind == "Genvar") {
+        Some((_, g)) => g.name.clone(),
+        None => match array.get("loopVariable") {
+            Some(Value::Link(l)) => l.name.clone(),
+            _ => return Err(malformed(array, "loopVariable")),
+        },
     };
     for (_, block) in items.iter().filter(|(_, m)| m.kind == "GenerateBlock") {
         if matches!(block.get("isUninstantiated"), Some(Value::Bool(true))) {
@@ -921,7 +974,7 @@ fn declare_array<'a>(
         }
         let mut index = None;
         for (_, p) in members(ast, block)? {
-            if p.kind == "Parameter" && p.name == genvar.name {
+            if p.kind == "Parameter" && p.name == genvar_name {
                 if let Some(Value::Const(c)) = p.get("value") {
                     index = c.parse::<i64>().ok();
                 }
@@ -971,7 +1024,18 @@ fn declare_inst_array<'a>(
         sels.push(Selector::Index(left.min(right) + pos));
         match m.kind.as_str() {
             "Instance" => {
-                let callee = discover(d, body_of(ast, m)?, depth + 1)?;
+                if is_interface(ast, body_of(ast, m)?)? {
+                    return Err(one(Diagnostic::new(
+                        EQV0162,
+                        format!(
+                            "`{name}` is an array of interface instances; a reference `x[i].m` \
+                             through an interface port array names a member of an element the \
+                             file does not write and gives no index{}",
+                            at(array)
+                        ),
+                    )));
+                }
+                let callee = discover(d, body_of(ast, m)?, depth + 1, iface_conns_of(ast, m)?)?;
                 d.infos[body_idx].children.push(callee);
                 let piece = name_piece(name, sels.clone());
                 bm.raw
@@ -983,6 +1047,370 @@ fn declare_inst_array<'a>(
             _ => return Err(unsupported(m, "a member of an instance array")),
         }
         sels.pop();
+    }
+    Ok(())
+}
+
+/// Whether the instance body is that of an interface (25.3).
+fn is_interface(ast: &Ast, body: NodeId) -> R<bool> {
+    let body = ast.node(body).map_err(one)?;
+    let def = ast.node(link_of(ast, body, "definition")?).map_err(one)?;
+    Ok(matches!(def.get("definitionKind"), Some(Value::Str(k)) if k == "Interface"))
+}
+
+/// The modport the link `modport` of a connection names, found by its name among the members of
+/// the body of the interface instance: slang writes the body of instances with equal parameters
+/// once, and the modport of a later instance is a symbol the file does not hold.
+fn find_modport(ast: &Ast, iface: NodeId, link: &crate::ast::Link) -> R<NodeId> {
+    let inst = ast.node(iface).map_err(one)?;
+    let body = ast.node(body_of(ast, inst)?).map_err(one)?;
+    members(ast, body)?
+        .into_iter()
+        .find(|(_, m)| m.kind == "Modport" && m.name == link.name)
+        .map(|(id, _)| id)
+        .ok_or_else(|| malformed(inst, "members"))
+}
+
+/// The interface instances and modports an instance connects to the interface ports of its body,
+/// by port name.
+fn iface_conns_of(ast: &Ast, inst: &Node) -> R<BTreeMap<String, IfaceConn>> {
+    let mut out = BTreeMap::new();
+    let Some(Value::List(list)) = inst.get("connections") else {
+        return Ok(out);
+    };
+    for c in list {
+        let Value::Obj(fields) = c else { continue };
+        let field = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+        let Some(Value::Link(l)) = field("ifaceInstance") else {
+            continue;
+        };
+        let Some(Value::Node(pid)) = field("port") else {
+            return Err(malformed(inst, "connections"));
+        };
+        let port = ast.node(*pid).map_err(one)?;
+        let inst_id = ast.target(l).map_err(one)?;
+        let modport = match field("modport") {
+            Some(Value::Link(m)) => Some(find_modport(ast, inst_id, m)?),
+            _ => None,
+        };
+        out.insert(
+            port.name.clone(),
+            IfaceConn {
+                inst: inst_id,
+                modport,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// An interface instance (25.3) in the body that instantiates it: its signals are signals of the
+/// body, named by the instance (`bus.data`), the input ports it has are driven by the
+/// connections, and the modules connected to it read and drive them through their modports.
+///
+/// `EQV0162` for a port that is not an input.
+#[allow(clippy::too_many_arguments, reason = "one walk")]
+fn declare_iface_instance<'a>(
+    d: &mut Disc<'a>,
+    bm: &mut BodyMap<'a>,
+    body_idx: usize,
+    id: NodeId,
+    inst: &Node,
+    path: &mut Vec<sc_equiv_model::ir::NamePiece>,
+    depth: u32,
+    nest: u32,
+) -> R<()> {
+    let ast = d.ast;
+    let body = ast.node(body_of(ast, inst)?).map_err(one)?;
+    for (_, p) in members(ast, body)? {
+        if p.kind == "Port" && !matches!(p.get("direction"), Some(Value::Str(k)) if k == "In") {
+            return Err(one(Diagnostic::new(
+                EQV0162,
+                format!(
+                    "the interface `{}` has the port `{}`, which is not an input{}",
+                    inst.name,
+                    p.name,
+                    at(p)
+                ),
+            )));
+        }
+    }
+    bm.local_ifaces.insert(id);
+    if !bm.iface_bodies.insert(body_of(ast, inst)?) {
+        path.push(name_piece(&inst.name, Vec::new()));
+        let copied = declare_iface_copy(bm, id, inst, body, path);
+        path.pop();
+        return copied;
+    }
+    path.push(name_piece(&inst.name, Vec::new()));
+    let before = bm.ports.len();
+    let walked = declare_scope(d, bm, body_idx, body, path, depth, nest + 1);
+    path.pop();
+    walked?;
+    // The ports of the interface are nets of the body, driven by the connections.
+    let ports = bm.ports.split_off(before);
+    let list = match inst.get("connections") {
+        Some(Value::List(list)) => list.as_slice(),
+        _ => &[],
+    };
+    for r in ports {
+        for c in list {
+            let Value::Obj(fields) = c else { continue };
+            let field = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+            let Some(Value::Node(pid)) = field("port") else {
+                continue;
+            };
+            if ast.node(*pid).map_err(one)?.name != r.plain {
+                continue;
+            }
+            if let Some(Value::Node(e)) = field("expr") {
+                bm.raw.push((Raw::NetInit(r.symbol, *e), String::new()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A later interface instance with the body of an earlier one in the same module (equal
+/// parameters): its nets and variables are declared again under keys of their own. The rest of
+/// the body has to be declarations; logic in it is `EQV0162`.
+fn declare_iface_copy(
+    bm: &mut BodyMap<'_>,
+    id: NodeId,
+    inst: &Node,
+    body: &Node,
+    path: &[sc_equiv_model::ir::NamePiece],
+) -> R<()> {
+    let ast = bm.ctx.ast;
+    let mut alias = BTreeMap::new();
+    for (mid, m) in members(ast, body)? {
+        match m.kind.as_str() {
+            "Net" | "Variable" => {
+                let key = NodeId(bm.next_key);
+                bm.next_key = bm
+                    .next_key
+                    .checked_add(1)
+                    .ok_or_else(|| internal("too many interface signals".to_owned()))?;
+                declare_signal_as(bm, mid, key, m, path)?;
+                alias.insert(mid, key);
+            }
+            "Port" | "Modport" | "Parameter" | "TypeParameter" | "TypeAlias" | "EnumType"
+            | "EnumValue" | "TransparentMember" | "Genvar" | "Iterator" | "WildcardImport"
+            | "ExplicitImport" | "EmptyMember" => {}
+            _ => {
+                return Err(one(Diagnostic::new(
+                    EQV0162,
+                    format!(
+                        "the interface `{}` has a member of kind `{}` and is instantiated again \
+                         with the same parameters{}",
+                        inst.name,
+                        m.kind,
+                        at(m)
+                    ),
+                )));
+            }
+        }
+    }
+    let list = match inst.get("connections") {
+        Some(Value::List(list)) => list.as_slice(),
+        _ => &[],
+    };
+    for c in list {
+        let Value::Obj(fields) = c else { continue };
+        let field = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+        let (Some(Value::Node(pid)), Some(Value::Node(e))) = (field("port"), field("expr")) else {
+            continue;
+        };
+        let port = ast.node(*pid).map_err(one)?;
+        // The port of the same name in the shared body names the internal symbol (the port of
+        // this connection is a symbol the file may not hold).
+        let own = members(ast, body)?
+            .into_iter()
+            .find(|(_, m)| m.kind == "Port" && m.name == port.name)
+            .ok_or_else(|| malformed(port, "port"))?
+            .1;
+        let real = link_of(ast, own, "internalSymbol")?;
+        let Some(&key) = alias.get(&real) else {
+            return Err(one(Diagnostic::new(
+                EQV0162,
+                format!(
+                    "the port `{}` of the interface `{}` is not a net or variable of its \
+                     body{}",
+                    port.name,
+                    inst.name,
+                    at(own)
+                ),
+            )));
+        };
+        bm.raw.push((Raw::NetInit(key, *e), String::new()));
+    }
+    bm.iface_alias.insert(id, alias);
+    Ok(())
+}
+
+/// An interface port of the body: one port of the body for each member of the modport, named
+/// `<port>.<member>`, an input for an input member and an output for an output member (25.5).
+/// The symbols of the members are the `ModportPort` nodes the body refers to.
+///
+/// `EQV0160` without a modport or a connection, `EQV0161` for a member that is not an input or
+/// output port.
+fn declare_iface_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
+    let ast = bm.ctx.ast;
+    let Some(conn) = bm.iface_conns.get(&m.name).cloned() else {
+        return Err(one(Diagnostic::new(
+            EQV0160,
+            format!(
+                "the interface port `{}` has no connected interface instance{}",
+                m.name,
+                at(m)
+            ),
+        )));
+    };
+    let Some(modport) = conn.modport else {
+        return Err(one(Diagnostic::new(
+            EQV0160,
+            format!("the interface port `{}` names no modport{}", m.name, at(m)),
+        )));
+    };
+    let modport = ast.node(modport).map_err(one)?;
+    let mut by_name = BTreeMap::new();
+    for (mid, mp) in members(ast, modport)? {
+        let dir = match (mp.kind.as_str(), mp.get("direction")) {
+            ("ModportPort", Some(Value::Str(k))) if k == "In" => Dir::In,
+            ("ModportPort", Some(Value::Str(k))) if k == "Out" => Dir::Out,
+            _ => {
+                return Err(one(Diagnostic::new(
+                    EQV0161,
+                    format!(
+                        "the modport `{}` of the interface port `{}` has the member `{}` ({}), \
+                         which is not an input or output port{}",
+                        modport.name,
+                        m.name,
+                        mp.name,
+                        mp.kind,
+                        at(mp)
+                    ),
+                )));
+            }
+        };
+        let ty = bm.ctx.type_of(mp)?;
+        let sig = bm.ctx.new_sig(ty.width)?;
+        let name = bm.ctx.decl_name(
+            mp,
+            &[
+                name_piece(&m.name, Vec::new()),
+                name_piece(&mp.name, Vec::new()),
+            ],
+        )?;
+        if let Some(s) = bm.ctx.module.sigs.get_mut(sig.index()) {
+            s.name = Some(name.clone());
+        }
+        let plain = format!("{}.{}", m.name, mp.name);
+        bm.ctx.symbols.insert(mid, sig);
+        bm.syms.insert(
+            mid,
+            Sym {
+                name: plain.clone(),
+                net: false,
+                four_state: ty.four_state,
+                input: false,
+                sig,
+                width: ty.width,
+                pieces: BTreeMap::new(),
+                multi: Vec::new(),
+                joined: false,
+                init: None,
+            },
+        );
+        bm.ports.push(PortRec {
+            group: None,
+            plain,
+            name,
+            dir,
+            symbol: mid,
+            sig: SigId(0),
+            width: ty.width,
+        });
+        by_name.insert(mp.name.clone(), mid);
+    }
+    bm.iface_in.push(IfaceIn {
+        inst: conn.inst,
+        members: by_name,
+    });
+    Ok(())
+}
+
+/// The connections of an instance to one interface port of the callee: for each member of the
+/// modport, the callee port `<port>.<member>` is connected to the symbol of the member in this
+/// body, an interface instance of the body or an interface port of it.
+///
+/// `EQV0160` for a connection without a modport or to an interface this body does not have.
+#[allow(clippy::too_many_arguments, reason = "one connection")]
+fn iface_connections(
+    bm: &BodyMap<'_>,
+    info: &BodyInfo,
+    port: &Node,
+    inst: &Node,
+    fields: &[(String, Value)],
+    conns: &mut [Option<ConnWork>],
+    reads: &mut BTreeSet<NodeId>,
+    writes: &mut BTreeSet<NodeId>,
+) -> R<()> {
+    let ast = bm.ctx.ast;
+    let field = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+    let Some(Value::Link(l)) = field("ifaceInstance") else {
+        return Err(malformed(inst, "connections"));
+    };
+    let x = ast.target(l).map_err(one)?;
+    let Some(Value::Link(ml)) = field("modport") else {
+        return Err(one(Diagnostic::new(
+            EQV0160,
+            format!(
+                "the interface port `{}` names no modport{}",
+                port.name,
+                at(inst)
+            ),
+        )));
+    };
+    let modport = ast.node(find_modport(ast, x, ml)?).map_err(one)?;
+    let outer = bm.iface_in.iter().find(|i| i.inst == x);
+    for (_, mp) in members(ast, modport)? {
+        let plain = format!("{}.{}", port.name, mp.name);
+        let Some(&k) = info.by_plain.get(&plain) else {
+            return Err(internal(format!(
+                "the instance connects `{plain}`, which the module lacks"
+            )));
+        };
+        let symbol = if bm.local_ifaces.contains(&x) {
+            let real = link_of(ast, mp, "internalSymbol")?;
+            bm.iface_alias
+                .get(&x)
+                .and_then(|a| a.get(&real))
+                .copied()
+                .unwrap_or(real)
+        } else if let Some(&s) = outer.and_then(|i| i.members.get(&mp.name)) {
+            s
+        } else {
+            return Err(one(Diagnostic::new(
+                EQV0160,
+                format!(
+                    "the interface port `{}` is connected to an interface that this module \
+                     neither declares nor receives through an interface port{}",
+                    port.name,
+                    at(inst)
+                ),
+            )));
+        };
+        conns[k] = Some(match info.ports[k].dir {
+            Dir::In => {
+                reads.insert(symbol);
+                ConnWork::InSym(symbol)
+            }
+            Dir::Out => {
+                writes.insert(symbol);
+                ConnWork::OutSym(symbol)
+            }
+        });
     }
     Ok(())
 }
@@ -1069,7 +1497,36 @@ fn declare_signal(
     m: &Node,
     path: &[sc_equiv_model::ir::NamePiece],
 ) -> R<()> {
+    declare_signal_as(bm, id, id, m, path)
+}
+
+/// As [`declare_signal`], for the symbol `id` under the key `key`. They differ for the signals
+/// of an interface instance that shares its body with an earlier one; such a signal has no
+/// initial value (`EQV0162`).
+fn declare_signal_as(
+    bm: &mut BodyMap<'_>,
+    id: NodeId,
+    key: NodeId,
+    m: &Node,
+    path: &[sc_equiv_model::ir::NamePiece],
+) -> R<()> {
     let ast = bm.ctx.ast;
+    let aliased = key != id;
+    let id = key;
+    if aliased
+        && (matches!(m.get("initializer"), Some(Value::Node(_)))
+            || init::has_member_defaults(&bm.ctx, m))
+    {
+        return Err(one(Diagnostic::new(
+            EQV0162,
+            format!(
+                "`{}` has an initial value and its interface is instantiated again with the \
+                 same parameters{}",
+                m.name,
+                at(m)
+            ),
+        )));
+    }
     let net = m.kind == "Net";
     if net {
         let Some(nt) = ast.child(m, "netType").map_err(one)? else {
@@ -1150,6 +1607,10 @@ enum ConnWork {
     In(Option<NodeId>),
     /// An output: the `Assignment` node and the parts it drives, if connected.
     Out(Option<(NodeId, Vec<LvPart>)>),
+    /// An input of an interface port: the symbol of this body it reads.
+    InSym(NodeId),
+    /// An output of an interface port: the symbol of this body it drives.
+    OutSym(NodeId),
 }
 
 struct Item {
@@ -1224,6 +1685,19 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                         return Err(malformed(inst, "connections"));
                     };
                     let port = ast.node(*pid).map_err(one)?;
+                    if matches!(field("ifaceInstance"), Some(Value::Link(_))) {
+                        iface_connections(
+                            bm,
+                            info,
+                            port,
+                            inst,
+                            fields,
+                            &mut conns,
+                            &mut reads,
+                            &mut writes,
+                        )?;
+                        continue;
+                    }
                     let Some(&k) = info.by_plain.get(&port.name) else {
                         return Err(internal(format!(
                             "the instance connects `{}`, which the module lacks",
@@ -1354,6 +1828,38 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                             } else {
                                 s
                             }
+                        }
+                        ConnWork::InSym(symbol) => {
+                            let Some(s) = bm.signal(*symbol) else {
+                                return Err(invariant(
+                                    inst,
+                                    "an interface connection names a symbol that is not a \
+                                     signal of the body",
+                                ));
+                            };
+                            if bm.ctx.width(s) != port.width {
+                                return Err(invariant(
+                                    inst,
+                                    &format!(
+                                        "the interface signal has {} bits, the port `{}` has {}",
+                                        bm.ctx.width(s),
+                                        port.plain,
+                                        port.width
+                                    ),
+                                ));
+                            }
+                            info.defined_in[start] &= bm.ctx.is_defined(s);
+                            s
+                        }
+                        ConnWork::OutSym(symbol) => {
+                            let s = bm.ctx.new_sig(port.width)?;
+                            let whole = LvPart {
+                                symbol: *symbol,
+                                lo: 0,
+                                width: port.width,
+                            };
+                            bm.drive_parts(s, &[whole], inst, false)?;
+                            s
                         }
                         ConnWork::In(None) => {
                             // An unconnected input net floats (6.5, 6.6.1).
@@ -1623,7 +2129,7 @@ pub(crate) fn map_design(
         bms: Vec::new(),
         infos: Vec::new(),
     };
-    discover(&mut d, top_body, 0)?;
+    discover(&mut d, top_body, 0, BTreeMap::new())?;
     // Parents first: a body is mapped after every body that instantiates it, so the
     // definedness of its inputs is final.
     let n = d.bms.len();

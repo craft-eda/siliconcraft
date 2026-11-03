@@ -116,6 +116,12 @@ pub const EQV0156: Code = Code::error("EQV0156");
 pub const EQV0157: Code = Code::error("EQV0157");
 /// An assignment pattern form the mapping does not read.
 pub const EQV0158: Code = Code::error("EQV0158");
+/// An interface port has no modport or no connected interface instance.
+pub const EQV0160: Code = Code::error("EQV0160");
+/// A modport member is not an input or output variable port.
+pub const EQV0161: Code = Code::error("EQV0161");
+/// An interface instance is an array, or has a port that is not an input.
+pub const EQV0162: Code = Code::error("EQV0162");
 /// A system task call that the mapping neither ignores nor maps.
 pub const EQV0170: Code = Code::error("EQV0170");
 /// An argument of an ignored system task has a side effect.
@@ -643,6 +649,36 @@ pub const CODES: &[CodeInfo] = &[
                       applies to the members of any other packed struct or array member. \
                       Write the members out or give the default the member type. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0160,
+        summary: "interface port without a modport or without a connection",
+        explanation: "A module has an interface port (IEEE 1800-2023 25.5) that names no \
+                      modport, either in the port declaration or in the connection, or that \
+                      no interface instance is connected to (the top module, or an \
+                      unconnected port). Without a modport the mapping does not know which \
+                      member signals the module drives and which it reads. Name a modport, \
+                      as in `bus_if.sink b`. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0161,
+        summary: "modport member that is not an input or output port",
+        explanation: "A modport (IEEE 1800-2023 25.5) used by a module port lists a member \
+                      that is an `inout` or `ref` port, an imported or exported subroutine or \
+                      a clocking block. The mapping reads a modport as a set of input and \
+                      output signals only. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0162,
+        summary: "interface instance form not mapped",
+        explanation: "An interface instance (IEEE 1800-2023 25.3) is an instance array, the \
+                      interface has a port that is not an input, or it has logic or an \
+                      initial value and is instantiated again with the same parameters. The \
+                      mapping reads a single interface instance as a set of signals of the \
+                      module that instantiates it, and only inputs connect to the signals of \
+                      that module. For an array, a reference `x[i].m` through an interface \
+                      port array names a member of an element that the slang output does not \
+                      write and gives no index, so the element is not known. Severity: error.",
     },
     CodeInfo {
         code: EQV0170,

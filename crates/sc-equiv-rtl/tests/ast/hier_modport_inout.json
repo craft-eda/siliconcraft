@@ -1,0 +1,296 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "hier_modport_inout",
+"kind": "Instance",
+"source_file": "hier_modport_inout.sv",
+"source_line": 10,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "hier_modport_inout",
+"kind": "InstanceBody",
+"source_file": "hier_modport_inout.sv",
+"source_line": 10,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "y",
+"kind": "Port",
+"source_file": "hier_modport_inout.sv",
+"source_line": 10,
+"source_column": 41,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "Out",
+"internalSymbol": "7 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "hier_modport_inout.sv",
+"source_line": 10,
+"source_column": 41,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "bus",
+"kind": "Instance",
+"source_file": "hier_modport_inout.sv",
+"source_line": 11,
+"source_column": 26,
+"addr": 8,
+"body": {
+"name": "hier_modport_inout_bus",
+"kind": "InstanceBody",
+"source_file": "hier_modport_inout.sv",
+"source_line": 2,
+"source_column": 11,
+"addr": 9,
+"members": [
+{
+"name": "d",
+"kind": "Net",
+"source_file": "hier_modport_inout.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "p",
+"kind": "Modport",
+"source_file": "hier_modport_inout.sv",
+"source_line": 4,
+"source_column": 11,
+"addr": 12,
+"members": [
+{
+"name": "d",
+"kind": "ModportPort",
+"source_file": "hier_modport_inout.sv",
+"source_line": 4,
+"source_column": 20,
+"addr": 13,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "InOut",
+"internalSymbol": "10 d"
+}
+]
+}
+],
+"definition": "14 hier_modport_inout_bus"
+},
+"connections": [
+]
+},
+{
+"name": "leaf",
+"kind": "Instance",
+"source_file": "hier_modport_inout.sv",
+"source_line": 12,
+"source_column": 27,
+"addr": 15,
+"body": {
+"name": "hier_modport_inout_leaf",
+"kind": "InstanceBody",
+"source_file": "hier_modport_inout.sv",
+"source_line": 7,
+"source_column": 8,
+"addr": 16,
+"members": [
+{
+"name": "b",
+"kind": "InterfacePort",
+"source_file": "hier_modport_inout.sv",
+"source_line": 7,
+"source_column": 58,
+"addr": 17,
+"interfaceDef": "hier_modport_inout_bus",
+"modport": "p",
+"isGeneric": false
+}
+],
+"definition": "18 hier_modport_inout_leaf"
+},
+"connections": [
+{
+"port": {
+"name": "b",
+"kind": "InterfacePort",
+"source_file": "hier_modport_inout.sv",
+"source_line": 7,
+"source_column": 58,
+"addr": 17,
+"interfaceDef": "hier_modport_inout_bus",
+"modport": "p",
+"isGeneric": false
+},
+"ifaceInstance": "8 bus",
+"modport": "12 p"
+}
+]
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "hier_modport_inout.sv",
+"source_line": 13,
+"source_column": 10,
+"addr": 19,
+"assignment": {
+"source_file_start": "hier_modport_inout.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 10,
+"source_column_end": 18,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "hier_modport_inout.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 y"
+},
+"right": {
+"source_file_start": "hier_modport_inout.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 14,
+"source_column_end": 18,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"operand": {
+"source_file_start": "hier_modport_inout.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 14,
+"source_column_end": 18,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 21,
+"isSigned": false
+},
+"range": "[0:0]"
+},
+"value": "1'b0",
+"constant": "1'b0"
+},
+"constant": "1'b0"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "22 hier_modport_inout"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "hier_modport_inout",
+"kind": "Definition",
+"source_file": "hier_modport_inout.sv",
+"source_line": 10,
+"source_column": 8,
+"addr": 22,
+"defaultNetType": "11 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+},
+{
+"name": "hier_modport_inout_bus",
+"kind": "Definition",
+"source_file": "hier_modport_inout.sv",
+"source_line": 2,
+"source_column": 11,
+"addr": 14,
+"defaultNetType": "11 wire",
+"definitionKind": "Interface",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+},
+{
+"name": "hier_modport_inout_leaf",
+"kind": "Definition",
+"source_file": "hier_modport_inout.sv",
+"source_line": 7,
+"source_column": 8,
+"addr": 18,
+"defaultNetType": "11 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

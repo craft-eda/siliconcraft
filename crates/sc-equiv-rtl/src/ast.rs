@@ -51,7 +51,8 @@ pub struct Link {
     /// True if slang writes the target into the file for a node the walk from the root reaches
     /// (`internalSymbol`, `definition`, `body`), so a missing target is `EQV0105` at read time.
     pub(crate) strict: bool,
-    /// The name slang printed after the address. For messages only.
+    /// The name slang printed after the address: for messages, and the name of the loop variable
+    /// of a generate loop (`loopVariable`), whose symbol the file does not always hold.
     pub name: String,
     /// The node the link names, `None` if the file does not hold it (a built-in net type, the
     /// variable of a generate loop, a symbol inside `connections`).
