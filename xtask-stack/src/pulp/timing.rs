@@ -3,7 +3,8 @@
 //!
 //! The netlist is timed once, with no wires (`timing.wire = none`) and the clocks of the
 //! constraint file of the variant set to [`CLOCK_PERIOD`], which is so large that no check
-//! fails and small enough for the single-precision times of `OpenSTA`. The input and output delays are set to 0 (the corpus files are written in ps and are
+//! fails and small enough for the single-precision times of `OpenSTA`.
+//! The input and output delays are set to 0 (the corpus files are written in ps and are
 //! read here in the ns of the library, so their 100 would dominate every path from or to a port).
 //! The arrival is then the pure logic delay of the critical path (register to register, port to
 //! register, register to port, port to port), the shortest clock period of the area-only flow.
@@ -19,8 +20,9 @@ use serde::{Deserialize, Serialize};
 
 /// The period of every clock of the timed constraint file, in the time unit of the library (ns).
 /// Half of it is above the longest critical path of the corpus (3.3 us), and `OpenSTA`, which
-/// holds times as single-precision seconds, keeps a time near it to better than 1 ps (at
-/// 1000000 ns its step is 62.5 ps, enough to report another path than the worst).
+/// holds times in single precision, keeps a time near it to better than 1 ps (at 1000000 ns
+/// the step is 62.5 ps in ns or 116 ps in seconds, enough to report another path than the
+/// worst).
 pub(crate) const CLOCK_PERIOD: f64 = 10_000.0;
 
 // Half a period stays above the longest critical path of the corpus (3.3 us).
@@ -326,8 +328,9 @@ mod tests {
         reason = "the single-precision value is the point of the test"
     )]
     fn the_period_keeps_opensta_times_exact_to_a_picosecond() {
-        // OpenSTA holds times as single-precision seconds: the step of a time near the period
-        // must stay below the 1 ps that the columns compare (at 1000000 ns it is 62.5 ps).
+        // OpenSTA holds times in single precision: the step of a time near the period must
+        // stay below the 1 ps that the columns compare. In seconds (the larger step of the
+        // two units) it is 116 ps at 1000000 ns and 0.91 ps at 10000 ns.
         let s = (CLOCK_PERIOD * 1e-9) as f32;
         let step_ns = (f64::from(f32::from_bits(s.to_bits() + 1)) - f64::from(s)) * 1e9;
         assert!(step_ns < 1e-3, "{step_ns} ns");

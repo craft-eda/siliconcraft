@@ -9,7 +9,7 @@ The timer reads cell delays from a packed library through one trait, `DelayCalc`
 | Mode | Cell delay and slew | Use |
 |---|---|---|
 | `estimate` | the fitted plane and slew line of the arc (see "Cell delay model"), with the gain clamped to the fit range | placement, synthesis and optimisation loops |
-| `correlate` | the NLDM tables: bilinear inside, linear extrapolation outside; only a negative slew is set to 0 | correlation and reports |
+| `correlate` | the NLDM tables: bilinear inside, linear extrapolation outside | correlation and reports |
 | `gain` | the fitted plane at the actual gain, unclamped; above the target gain `timing.gain_target` the plane at the target plus an ideal tree of the reference buffer | timing a netlist before buffering (the `gain` mode of the synthesis provider) |
 
 ### Packed library
@@ -202,7 +202,7 @@ The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the 
 - the `Rd` fixed during the solve (eq. 22 at the total load) loses to an update with `Ceff` on the sink slews;
 - the driver slew under `ceff` is taken from the Thevenin ramp into the pi load instead of the table at `Ceff`, which the Ibex correlation points to;
 - the correlation shows a default other than `estimate` is better for the optimisation loops;
-- extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative delays (`negative_results`) turn out to be frequent;
+- extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative results (`negative_results`, delays and slews) turn out to be frequent;
 - a sizing loop needs gains beyond the fit range;
 - a netlist whose drivers stay in their gain range correlates below the shares of "Estimate mode: correlation with the tables";
 - derating or case analysis changes the merge of `when` arcs.
