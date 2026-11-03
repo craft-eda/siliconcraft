@@ -40,6 +40,11 @@
 //! once, in the first round, with the latches at their reset values: a bounded model check of
 //! the step after reset. Every later step model takes `first` as 0 at frame 0.
 //!
+//! An AIG without latches (a combinational miter) has no state and no marker: an item at
+//! frame 1 reads the frame-1 inputs alone, a hypothesis the frame-0 inputs alone, so no call
+//! takes a hypothesis and each call is the plain query of its item, swept. There is no reset
+//! round, and the plain base case, which does not sweep, is skipped (`fixed_point`).
+//!
 //! The fixed point is the one of the plain encoding. Every drop is a real counterexample to
 //! induction: a model of a call extends to all hypotheses, because the hypotheses outside the
 //! call share no variable with it and all of them hold together in every state one step after
@@ -797,8 +802,9 @@ pub(super) enum Mode {
 pub(super) struct Ctx<'a> {
     pub aig: &'a Aig,
     pub items: &'a [Item],
-    /// The latch of `first` (a reset marker: reset value 1, next state 0).
-    pub first: u32,
+    /// The latch of `first` (a reset marker: reset value 1, next state 0); `None` for an AIG
+    /// without latches, which has no state and so no reset step.
+    pub first: Option<u32>,
     /// Per AIG variable, the latch index plus 1, or 0.
     pub latch_of: Vec<u32>,
     /// Per AIG variable, the x rail of the gold value it is (`Lit::FALSE`: none).
@@ -809,9 +815,19 @@ pub(super) struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     /// The context when `first` is a reset marker (a latch literal with reset value 1 and
-    /// next state 0), else `None`: then the plain encoding is used.
+    /// next state 0) or the AIG has no latch (then `first` must be the constant 0), else
+    /// `None`: then the plain encoding is used.
+    ///
+    /// Without a latch, an item at frame 1 reads the frame-1 inputs alone and a frame-0
+    /// hypothesis the frame-0 inputs alone, so a step call is the plain query of the item on
+    /// a copy of the inputs: its answer is the answer of the base case, and the sweep
+    /// applies to it.
     pub fn new(aig: &'a Aig, items: &'a [Item], first: Lit, rails: &RailMap) -> Option<Ctx<'a>> {
-        if first.is_negated() || first.is_const() {
+        let latch_free = aig.latches().is_empty();
+        if latch_free && first != Lit::FALSE {
+            return None;
+        }
+        if !latch_free && (first.is_negated() || first.is_const()) {
             return None;
         }
         let mut latch_of = vec![0u32; aig.num_vars() as usize + 1];
@@ -838,7 +854,7 @@ impl<'a> Ctx<'a> {
         Some(Ctx {
             aig,
             items,
-            first: marker?,
+            first: if latch_free { None } else { Some(marker?) },
             latch_of,
             rail_of,
             x_latches,
@@ -1038,7 +1054,9 @@ fn merge(cx: &Ctx<'_>, alive: &[bool], classes: &mut Classes) -> Vec<bool> {
     let n = cx.items.len();
     let mut done = vec![false; n];
     // `first` is 0 in the step case.
-    classes.union(cx.first + 1, 0, false);
+    if let Some(f) = cx.first {
+        classes.union(f + 1, 0, false);
+    }
     loop {
         let mut changed = false;
         for (i, item) in cx.items.iter().enumerate() {
@@ -1203,10 +1221,11 @@ pub(super) fn run_round(
         let base = m.g.mux(e, free, target);
         m.leaf_of.insert(sub.root, base);
     }
-    // The frame-0 hypotheses that are not merged, and the violations at frame 1.
+    // The frame-0 hypotheses that are not merged, and the violations at frame 1. Without a
+    // latch no hypothesis shares a variable with a violation, so none is built.
     let mut hyps: Vec<G> = Vec::new();
     for (i, item) in cx.items.iter().enumerate() {
-        if alive[i] && !settled[i] {
+        if alive[i] && !settled[i] && cx.first.is_some() {
             hyps.push(m.holds(0, item));
         }
     }

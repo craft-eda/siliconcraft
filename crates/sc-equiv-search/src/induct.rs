@@ -40,8 +40,9 @@
 //! `O(n * (n + V))` besides the solver; there is no all-pairs comparison and no
 //! re-encoding. With [`StepCheck::Each`] and a reset marker `first` a round builds the reduced
 //! model of `induct/step.rs` (speculative reduction, sweeping, one small solver per call; its cost is
-//! there); without a marker it encodes the step case again (linear in the cones of the live
-//! items) and makes one call with one assumption per live item. Proofs are read off the
+//! there), and so does an AIG without latches, where the swept step calls replace the base
+//! case; otherwise without a marker it encodes the step case again (linear in the cones of
+//! the live items) and makes one call with one assumption per live item. Proofs are read off the
 //! surviving items: `O(n)`.
 //!
 //! What bounds a run: [`SearchBudget::rounds`] the step rounds, [`SearchBudget::conflicts`]
@@ -555,9 +556,19 @@ fn fixed_point(
     let n = items.len();
     let mut alive = vec![true; n];
 
+    // A latch-free AIG on the reduced model: a step call is the base query of its item on a
+    // copy of the inputs (`step::Ctx::new`), so the swept step rounds decide the base case
+    // too and the plain base calls, which do not sweep, are skipped.
+    let latch_free_reduced = matches!(check, StepCheck::Each { .. })
+        && reduce
+        && aig.latches().is_empty()
+        && first == Lit::FALSE;
     // Base case: every item holds in the reset state.
     let mut base = Cnf::new(aig, true, BatSolver::new());
     for (i, item) in items.iter().enumerate() {
+        if latch_free_reduced {
+            break;
+        }
         let enc = encode(&mut base, 0, item);
         let v = enc.violation(base.solver_mut());
         match run.solve_within(base.solver_mut(), &[v], check)? {
@@ -720,7 +731,8 @@ fn reduced_rounds(
             ..RoundLog::default()
         };
         let mut result = Ok(());
-        if round == 1 {
+        // Without a latch there is no reset state: the step is the whole check.
+        if round == 1 && cx.first.is_some() {
             result = step::run_round(
                 cx,
                 run,
@@ -750,7 +762,9 @@ fn reduced_rounds(
             .unwrap_or(u64::MAX);
         out.log.push(log);
         result?;
-        if log.dropped == 0 {
+        // Without a latch no call takes a hypothesis, so a drop changes no other answer: one
+        // round is the fixed point.
+        if log.dropped == 0 || cx.first.is_none() {
             break;
         }
     }
@@ -2503,5 +2517,84 @@ mod tests {
             }
             assert!(is_inductive(&wit(&aig, &red, &rails, first)));
         }
+    }
+
+    /// A latch-free miter: the array multiplier of [`multiply`] in gold against the same
+    /// array with other gates in each full adder (sum by [`xor2`], carry as the majority
+    /// `x & y | c & (x | y)`) on `n`-bit inputs, the bads `gold != impl` per product bit.
+    /// Every sum and carry of a full adder has a partner of the same function; the circuits
+    /// share no gate. With
+    /// `broken`, the netlist's top product bit is wrong when every input bit is 1.
+    fn comb_mul_miter(n: usize, broken: bool) -> Aig {
+        let mut b = Aig::builder();
+        let x: Vec<Lit> = (0..n).map(|k| b.input(format!("x{k}"))).collect();
+        let y: Vec<Lit> = (0..n).map(|k| b.input(format!("y{k}"))).collect();
+        let g = multiply(&mut b, &x, &y);
+        let mut acc = vec![Lit::FALSE; 2 * n];
+        for (i, &yi) in y.iter().enumerate() {
+            let mut carry = Lit::FALSE;
+            for (j, &xj) in x.iter().enumerate() {
+                let pp = b.and(yi, xj);
+                let a = acc[i + j];
+                let t = xor2(&mut b, a, pp);
+                acc[i + j] = xor2(&mut b, t, carry);
+                let both = b.and(a, pp);
+                let either = or(&mut b, a, pp);
+                let rest = b.and(carry, either);
+                carry = or(&mut b, both, rest);
+            }
+            acc[i + n] = carry;
+        }
+        if broken {
+            let all = x.iter().chain(&y).fold(Lit::TRUE, |r, &l| b.and(r, l));
+            let top = acc[2 * n - 1];
+            acc[2 * n - 1] = xor1(&mut b, top, all);
+        }
+        for (k, (&gk, &ik)) in g.iter().zip(&acc).enumerate() {
+            let d = xor1(&mut b, gk, ik);
+            b.bad(format!("p{k}"), d);
+        }
+        b.finish().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_latch_free_miter_is_swept() {
+        // The plain query of a product bit runs out of the default conflicts, so the base
+        // case of the plain encoding drops it; the sweep proves every bit through the
+        // counters.
+        let aig = comb_mul_miter(10, false);
+        let none = RailMap::new();
+        let plain = induct_plain(&aig, &none, Lit::FALSE, &[], DEFAULT);
+        assert_eq!(plain.stopped, None);
+        assert!(
+            plain.proves.len() < aig.bads().len(),
+            "the plain encoding proves {:?}",
+            plain.proves
+        );
+        let r = induct_with(&aig, &none, Lit::FALSE, Vec::new(), &budget(), DEFAULT);
+        assert_eq!(r.stopped, None);
+        assert_eq!(r.proves, (0..20).collect::<Vec<u32>>(), "{:?}", r.log);
+        assert!(
+            r.log.iter().map(|l| l.merges).sum::<u64>() > 0,
+            "{:?}",
+            r.log
+        );
+        never_bad(&wit(&aig, &r, &none, Lit::FALSE), &[]);
+    }
+
+    #[test]
+    fn a_latch_free_miter_keeps_its_wrong_bit_open() {
+        let aig = comb_mul_miter(6, true);
+        let none = RailMap::new();
+        let r = induct_with(&aig, &none, Lit::FALSE, Vec::new(), &budget(), UNLIMITED);
+        assert_eq!(r.stopped, None);
+        assert_eq!(r.proves, (0..11).collect::<Vec<u32>>(), "{:?}", r.log);
+        // The swept model, in one round: the wrong bit's drop is the only one and changes no
+        // other answer.
+        assert_eq!(r.log.len(), 1, "{:?}", r.log);
+        assert_eq!(r.log[0].dropped, 1, "{:?}", r.log);
+        assert!(r.log[0].merges > 0, "{:?}", r.log);
+        let plain = induct_plain(&aig, &none, Lit::FALSE, &[], UNLIMITED);
+        assert_eq!(plain.proves, r.proves);
     }
 }
