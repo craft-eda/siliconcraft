@@ -791,3 +791,209 @@ fn a_scoped_map_is_the_same_at_any_thread_count() {
         );
     }
 }
+
+/// A leaf (the chain of `chain_design` on `a`, a flop `q` and the output `y`) instantiated
+/// twice in `top`: `u0` on `a`, `u1` on `b`, with `y0`, `y1` and the flops out.
+fn shared_design() -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let clk = ir.add_input(leaf, "clk", 0).unwrap();
+    let ins: Vec<_> = (0..8)
+        .map(|i| ir.add_input(leaf, "a", i).unwrap())
+        .collect();
+    let mut c = ins[0];
+    for (k, x) in ins.iter().enumerate().skip(1) {
+        c = if k % 3 == 0 {
+            ir.xor(leaf, c, *x, None).unwrap()
+        } else {
+            ir.and(leaf, c, x.not(), None).unwrap()
+        };
+    }
+    let spec = DffSpec {
+        clk,
+        d: c,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(leaf, spec, "q", None).unwrap();
+    ir.add_output(leaf, "q", 0, q).unwrap();
+    ir.add_output(leaf, "y", 0, c).unwrap();
+    let top = ir.add_module("top");
+    let tclk = ir.add_input(top, "clk", 0).unwrap();
+    let a: Vec<_> = (0..8).map(|i| ir.add_input(top, "a", i).unwrap()).collect();
+    let b: Vec<_> = (0..8).map(|i| ir.add_input(top, "b", i).unwrap()).collect();
+    let mut ia = vec![tclk];
+    ia.extend(&a);
+    let mut ib = vec![tclk];
+    ib.extend(&b);
+    let (_, o0) = ir.inst(top, leaf, "u0", &ia).unwrap();
+    let (_, o1) = ir.inst(top, leaf, "u1", &ib).unwrap();
+    ir.add_output(top, "q0", 0, o0[0]).unwrap();
+    ir.add_output(top, "y0", 0, o0[1]).unwrap();
+    ir.add_output(top, "q1", 0, o1[0]).unwrap();
+    ir.add_output(top, "y1", 0, o1[1]).unwrap();
+    ir
+}
+
+/// The shared design mapped for area and uniquified: `leaf` is `u0`'s, `u1` has a copy. The
+/// inputs `b` come late, so the copy is the more critical one.
+fn uniquified_ctx(reg: &Registry) -> Ctx {
+    let mut c = ctx(reg, true, Some(shared_design()));
+    let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_input_delay 300 -clock clk [get_ports b*]\nset_output_delay 0 -clock clk [get_ports y*]\n";
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("t.sdc", cmds).unwrap();
+    let _ = t.commit("sdc");
+    call(reg, &mut c).unwrap();
+    let mut t = c.db.begin();
+    assert_eq!(sc_db::uniquify(&mut t).unwrap(), 1);
+    let _ = t.commit("uniquify");
+    c
+}
+
+/// The module of each name.
+fn module_named(c: &Ctx, name: &str) -> sc_core::id::ModuleId {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    (0..d.modules.len())
+        .find(|&m| *d.modules.alive.get(m) && c.db.name(*d.modules.name.get(m)) == name)
+        .map(sc_core::id::ModuleId::new)
+        .unwrap()
+}
+
+/// The instances of module `m`: name and master name.
+fn module_insts(c: &Ctx, m: sc_core::id::ModuleId) -> Vec<(String, String)> {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let mut out: Vec<(String, String)> = (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i) && *d.insts.parent.get(i) == m)
+        .map(|i| {
+            let master = match *d.insts.master.get(i) {
+                sc_db::MasterRef::LibCell(l) => d.libs.as_deref().unwrap().master(l).name.clone(),
+                sc_db::MasterRef::Module(m) => format!("module {}", m.raw()),
+            };
+            (c.db.name(*d.insts.name.get(i)).to_owned(), master)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_scoped_map_splices_every_copy_alike_and_reads_back() {
+    let reg = registry();
+    let mut c = uniquified_ctx(&reg);
+    let (leaf, copy) = (module_named(&c, "leaf"), module_named(&c, "leaf_1"));
+    let before = module_insts(&c, copy);
+    objective(&mut c, "delay");
+    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
+    // The self-check is on: the read-back proves `leaf` against the Bit IR and compares the
+    // copy with it by structure.
+    let out = scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap();
+    assert_eq!(out["scope"]["copies"], 1, "{out}");
+    let replaced = out["scope"]["replaced"].as_u64().unwrap();
+    assert!(replaced >= 2 && replaced.is_multiple_of(2), "{out}");
+    // The copy changed, and it is the same as its origin.
+    assert_ne!(module_insts(&c, copy), before);
+    assert_eq!(module_insts(&c, copy), module_insts(&c, leaf));
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let origins = sc_synth::copy_origins(d);
+    assert_eq!(origins.get(&copy.raw()), Some(&leaf));
+    let ix = sc_synth::ModIndex::new(d);
+    sc_synth::same_structure(d, &ix, &origins, copy, leaf).unwrap();
+    // Then the noncritical rest, also into both copies.
+    objective(&mut c, "area");
+    let out = scoped(&mut c, &reg, "noncritical", "percent_cells:30").unwrap();
+    assert_eq!(out["scope"]["copies"], 1, "{out}");
+    assert_eq!(module_insts(&c, copy), module_insts(&c, leaf));
+}
+
+#[test]
+fn a_copy_changed_apart_is_read_back_on_its_own() {
+    let reg = registry();
+    let mut c = uniquified_ctx(&reg);
+    let copy = module_named(&c, "leaf_1");
+    // Swap the two inputs of an XNOR gate of the copy: the same function, another structure.
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let gate = (0..d.insts.len())
+        .find(|&i| {
+            *d.insts.alive.get(i)
+                && *d.insts.parent.get(i) == copy
+                && matches!(*d.insts.master.get(i), sc_db::MasterRef::LibCell(l)
+                    if libs.master(l).name.starts_with("sky130_fd_sc_hd__xnor2"))
+        })
+        .map(sc_core::id::InstId::new);
+    let Some(gate) = gate else {
+        panic!("no xnor2 in the copy: {:?}", module_insts(&c, copy));
+    };
+    let pins = d.pins_of(gate);
+    let net = |p: sc_core::id::PinId| *d.pins.net.get(p.raw());
+    let ins: Vec<_> = pins
+        .iter()
+        .copied()
+        .filter(|&p| matches!(c.db.name(*d.pins.port.get(p.raw())), "A" | "B"))
+        .collect();
+    let (na, nb) = (net(ins[0]), net(ins[1]));
+    let mut t = c.db.begin();
+    t.connect(ins[0], nb).unwrap();
+    t.connect(ins[1], na).unwrap();
+    let _ = t.commit("swap");
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let origins = sc_synth::copy_origins(d);
+    let ix = sc_synth::ModIndex::new(d);
+    let why =
+        sc_synth::same_structure(d, &ix, &origins, copy, module_named(&c, "leaf")).unwrap_err();
+    assert!(why.contains("has other connections"), "{why}");
+    // The scoped map still reads back: the copy is proved on its own.
+    objective(&mut c, "delay");
+    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
+    scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap();
+}
+
+#[test]
+fn a_wrong_copy_fails_the_read_back() {
+    let reg = registry();
+    let mut c = uniquified_ctx(&reg);
+    let copy = module_named(&c, "leaf_1");
+    // Turn an XNOR gate of the copy into a NAND: the copy is wrong, its origin is not.
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let cell = |n: &str| {
+        (0..libs.cell_count())
+            .map(sc_core::id::LibCellId::new)
+            .find(|&l| libs.master(l).name == n)
+            .unwrap()
+    };
+    let (xnor, nand) = (
+        cell("sky130_fd_sc_hd__xnor2_1"),
+        cell("sky130_fd_sc_hd__nand2_1"),
+    );
+    let gate = (0..d.insts.len())
+        .find(|&i| {
+            *d.insts.alive.get(i)
+                && *d.insts.parent.get(i) == copy
+                && *d.insts.master.get(i) == sc_db::MasterRef::LibCell(xnor)
+        })
+        .map(sc_core::id::InstId::new)
+        .unwrap();
+    let mut t = c.db.begin();
+    t.set_master(gate, sc_db::MasterRef::LibCell(nand)).unwrap();
+    let _ = t.commit("wrong");
+    let before = c.db.snapshot().epoch;
+    objective(&mut c, "delay");
+    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
+    let err = scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap_err();
+    assert_eq!(err.code().as_str(), "CHK0001", "{}", err.message);
+    assert!(
+        err.message.starts_with("synth.map: module leaf_1: output"),
+        "{}",
+        err.message
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+}

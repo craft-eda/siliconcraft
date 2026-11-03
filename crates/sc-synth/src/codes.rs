@@ -111,6 +111,10 @@ pub const SYN0414: Code = Code::note("SYN0414");
 pub const SYN0415: Code = Code::error("SYN0415");
 /// The cover of a region does not fit the netlist around it.
 pub const SYN0416: Code = Code::error("SYN0416");
+/// A copy of a module lacks a net or gate of the literal table of its origin.
+pub const SYN0417: Code = Code::error("SYN0417");
+/// Leaves of a region without an arrival time, taken at time zero.
+pub const SYN0418: Code = Code::note("SYN0418");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -484,6 +488,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0416,
         summary: "a region cover that does not fit its netlist",
         explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell reads must have a net (a leaf of the region or a new cell), and each region output read from outside must be driven by a cell of its own. One of them is not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0417,
+        summary: "a copy of a module lacks a net or gate of its origin",
+        explanation: "A scoped map times, remaps and splices every copy that `design.uniquify` made of a module with the one literal table of the module, read in each copy by the names of the nets and gates of the origin (the module the first instance kept). A copy has no net or gate of one of those names, so another step changed it apart from its origin. The netlist is not changed. The message names the copy, the origin and the missing name. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0418,
+        summary: "leaves of a region without an arrival time",
+        explanation: "A scoped map covers a region under the times of the timer: the arrival time of each leaf and the required time of each output. The timer gives no arrival time for some leaves (their net has no driver in the timing graph, or no path reaches it), and the cover takes them at time zero. The message names the module and the number of such leaves. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

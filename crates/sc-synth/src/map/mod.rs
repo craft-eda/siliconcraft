@@ -9,6 +9,7 @@ use sc_bit::{BModuleId, BitIr, MAX_NODES, NodeId};
 use sc_db::{LibSet, Txn};
 use sc_kernel::try_map;
 
+pub mod copies;
 pub mod cover;
 pub mod cuts;
 pub mod delay;
@@ -17,6 +18,7 @@ pub mod netlist;
 pub mod scope;
 pub mod seq;
 
+pub use copies::{ModIndex, copies_by_origin, copy_nets, copy_origins, same_structure};
 pub use cover::{
     Cover, CoverTiming, Gate, Relax, Timed, cover, cover_demands, cover_passes, cover_timed,
 };

@@ -102,6 +102,9 @@ pub struct ScopeOut {
     pub replaced: u32,
     /// The gates the splices made.
     pub created: u32,
+    /// The copies of a module (`design.uniquify`) that a region was spliced into besides the
+    /// module the literal table names.
+    pub copies: u32,
     /// The gates that another step changed, kept out of the scope.
     pub excluded: u32,
     /// The worst slack of a gate before the map, in ps, under the provider.
@@ -262,7 +265,6 @@ fn run_scoped(
     opts: MapOpts,
     checks: Option<&CheckOpts>,
 ) -> Result<Mapping, Diagnostic> {
-    let bounds = ctx.env.live.phase("bounds");
     let mut t = ctx.db.begin();
     let planned = match scoped::plan(&ctx.env, snap, &mut t, bit, lib, map, opts) {
         Ok(p) => p,
@@ -271,30 +273,35 @@ fn run_scoped(
             return Err(fail(ctx, diags, "mapping the scope"));
         }
     };
-    drop(bounds);
     let (nets, map_record, report) = match planned {
-        scoped::Planned::Noop(note) => {
+        scoped::Planned::Noop(note, rep) => {
             // No change: the transaction is dropped, so the epoch stays.
             drop(t);
             ctx.env.emit(note);
-            let record = snap
+            let rows = snap
                 .design
                 .ext::<MapRecord>(&MAP_RECORD)
                 .cloned()
                 .unwrap_or_default();
-            let mut out = netlist_counts(&snap.design, &record);
+            let mut out = netlist_counts(&snap.design, &rows);
             out.scope = Some(ScopeOut {
                 regions: 0,
                 replaced: 0,
                 created: 0,
-                excluded: 0,
-                worst_slack_before_ps: None,
-                worst_slack_after_ps: None,
+                copies: 0,
+                excluded: rep.excluded,
+                worst_slack_before_ps: rep.worst_slack_before_ps,
+                worst_slack_after_ps: rep.worst_slack_before_ps,
             });
+            record(ctx, &out);
+            record_scope(ctx, &rep, rep.worst_slack_before_ps);
             return Ok(out);
         }
         scoped::Planned::Spliced(n, r, rep) => (n, r, rep),
     };
+    for note in &report.notes {
+        ctx.env.emit(note.clone());
+    }
     let _check = ctx.env.live.phase("check");
     if let Some(o) = checks {
         let charged = ctx.env.job.charge(
@@ -329,7 +336,10 @@ fn run_scoped(
     let after = ctx.db.snapshot();
     // The netlist is committed: a timer that fails now only leaves the slack out.
     let worst_after = scoped::provider(&ctx.env, &after, nets.clone())
-        .and_then(|mut prov| scoped::worst_gate_slack(&mut prov, &nets, &ctx.env.job))
+        .and_then(|mut prov| {
+            let groups = scoped::groups(&after.design, &nets)?;
+            scoped::worst_gate_slack(&mut prov, &groups, &ctx.env.job)
+        })
         .ok()
         .flatten();
     out.relaxed = Some(report.relaxed);
@@ -337,14 +347,24 @@ fn run_scoped(
         regions: report.regions,
         replaced: report.replaced,
         created: report.created,
+        copies: report.copies,
         excluded: report.excluded,
         worst_slack_before_ps: report.worst_slack_before_ps,
         worst_slack_after_ps: worst_after,
     });
     record(ctx, &out);
+    record_scope(ctx, &report, worst_after);
+    Ok(out)
+}
+
+/// Records the counts of a scoped map as metrics, the no-op included.
+fn record_scope(ctx: &mut Ctx, report: &scoped::ScopeReport, worst_after: Option<f64>) {
     for (name, v) in [
+        ("regions", f64::from(report.regions)),
         ("replaced", f64::from(report.replaced)),
         ("created", f64::from(report.created)),
+        ("copies", f64::from(report.copies)),
+        ("excluded", f64::from(report.excluded)),
     ] {
         ctx.env
             .events
@@ -355,7 +375,6 @@ fn run_scoped(
             .events
             .metric(None, "synth.map.scope.worst_slack_after_ps", w);
     }
-    Ok(out)
 }
 
 /// Records the counts as metrics.
@@ -452,7 +471,7 @@ command = "synth.map"
         .with_see_also(&["synth.logic_opt", "synth.insert_ties", "io.read_sdc"])
         .with_diagnostics(&[
             "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
-            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0414", "SYN0415", "SYN0416", "SYN0501", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
+            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0414", "SYN0415", "SYN0416", "SYN0417", "SYN0418", "SYN0501", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
             "SYN0005", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",

@@ -7,7 +7,9 @@ This page states the design the code follows; part of it is built. The area mapp
 
 **Built.** `synth.map` with `map.objective = delay` maps again over the netlist of an earlier area map (`SYN0412` without one) and replaces it in one transaction. It reads the boundary times of each module from the provider and runs, per module, the cuts ranked by arrival with the area slot, pass D, the required times with relaxed outputs (`SYN0410`), the area-flow pass and both exact-area passes under the required times, and the forward check after each pass (`SYN0411`). Times are integer femtoseconds. The delay of a match is `CellLine`, the default `MatchDelay`, with the structural load and the fanout term; the wire term reads the wire model, which is `none` today. Knobs: `map.objective` (`area`, `delay`), `map.gain`, `map.fanout_term`, `map.relax` (`per_output`, `worst`). A netlist with a module instantiated more than once needs `design.uniquify` before the delay map, as the timer does (`TIM0101`); the times of the first copy are used.
 
-**Not built yet.** The library view, `ModuleTimes` slack and WNS, scope and splice, the critical-set selector, shared-module copies, register builds on the model, K covers, `area_delay`, `map.tie_tolerance` and the read-back stamps. One simplification of the built part: the leaves of a symmetric cell keep the wiring of the area mapper (the lower node on the lower pin), so a late leaf is not moved to a faster pin; arrivals are exact for that wiring.
+**Built too.** `map.scope = critical | noncritical` with the critical-set selector, the region cover, the splice and the map record, for every copy of a shared module (below).
+
+**Not built yet.** The library view, `ModuleTimes` slack and WNS, register builds on the model, K covers, `area_delay`, `map.tie_tolerance` and the read-back stamps. One simplification of the built part: the leaves of a symmetric cell keep the wiring of the area mapper (the lower node on the lower pin), so a late leaf is not moved to a faster pin; arrivals are exact for that wiring.
 
 ## Decision
 
@@ -133,15 +135,15 @@ The flow maps critical logic for delay, then buffers and sizes, then remaps the 
 
 ### Shared modules
 
-The netlist keeps the modules of the Bit IR, and a module instantiated several times stays shared until `design.uniquify` makes one netlist copy per instance before the provider runs. Each Bit IR module gets one cover for all its copies:
+The netlist keeps the modules of the Bit IR, and a module instantiated several times stays shared until `design.uniquify` makes one netlist copy per instance before the provider runs. The copy links of the hierarchy record name the origin of each copy (the module the first instance kept, which the literal table names). Each Bit IR module gets one cover for all its copies:
 
-- times: the literal table holds a copy list per Bit IR module (the netlist module of each copy and its literal-to-net map), so the provider gives times for every copy; per cut point the maximum arrival and the minimum required time over copies;
-- critical set: the union over copies;
-- splice: the same cover into every copy;
-- self-check: one copy is read back against the Bit IR module, every other copy is compared with that copy by structural identity of the spliced region (same masters and connections in the same order);
-- noncritical exclusions are taken per copy and applied to all.
-
-The scoped map built today has no copy lists: it splices the module the literal table names and reads back the whole netlist against the Bit IR, which fails on the copies of a uniquified netlist (`SYN0527`).
+- copy lists: the literal table of a copy is the origin's, read by the names of the nets and gates in the copy (a copy has the names of its origin); a name the copy lacks is `SYN0417`;
+- times: the provider gives the times of the region in every copy; per cut point the maximum arrival, the minimum required time and the maximum load over copies, as over scenarios; leaves without an arrival are taken at time 0 with the note `SYN0418`;
+- critical set: the least slack over copies, so the union over copies;
+- outputs: a region root read outside the region in any copy;
+- splice: the same cover into every copy, in copy order; the literal table and the map record follow the origin;
+- noncritical exclusions: a gate touched in any copy (master other than the origin's map record row, a buffer, a signal pin on a buffer net) is excluded in all;
+- self-check: the read-back pairs each module of the Bit IR with its namesake, and the instance of a copy counts as an instance of its origin. A copy with the structure of its origin (same ports, same instances by name with the same masters, a copy master counting as its origin, the same connections pin by pin under one one-to-one pairing of the nets; linear) is not read back again; any other copy is read back on its own against the Bit IR module of its origin. `synth.check` treats copies the same way.
 
 ### Boundaries
 
@@ -173,7 +175,7 @@ One task per module, results in module order. Pass D, the backward pass and reco
 | `map.library_view` | every usable cell | |
 | `map.scope` | `all` | |
 | `map.critical` | `slack` | [@singh88]; measured |
-| `map.critical_slack` | 0 ps | proposed; X5 measures |
+| `map.critical_slack` | 0 ps | owner decision; X5 measures |
 | `map.critical_range` | 0.1 | proposed; X5 measures |
 | `map.critical_percent` | 10 | proposed; X5 measures |
 | `map.scope_halo` | 1 | [@singh88]; measured |

@@ -2122,7 +2122,7 @@ reference = "none"
 status = "planned"
 issues = [300]
 own = true
-note = "`synth.map` with `map.scope = critical` remaps the gates that `map.critical` picks by provider slack (`slack`, `wns_range`, `percent_cells`) plus `map.scope_halo` levels of fan-in gates; `noncritical` remaps the rest without the gates another step changed (map record, buffers, buffer nets). Each region is covered apart under provider times and spliced in one transaction; instances outside keep IDs and names; a scope without gates keeps the epoch with a note. The read-back compares the whole netlist with the Bit IR, so a netlist after `design.uniquify` (needed by the timer when a module has several instances) fails it with `SYN0527`: per-copy times, splice and read-back are not built."
+note = "`synth.map` with `map.scope = critical` remaps the gates that `map.critical` picks by provider slack (`slack`, `wns_range`, `percent_cells`) plus `map.scope_halo` levels of fan-in gates; `noncritical` remaps the rest without the gates another step changed (map record, buffers, buffer nets). Each region is covered apart under provider times and spliced in one transaction; instances outside keep IDs and names; a scope without gates keeps the epoch with a note. Every copy that `design.uniquify` made of a module gets the same cover: times collapsed over copies, the critical set the union, the splice into each copy; the read-back proves the origin and compares each copy with it by structure, or proves a copy that differs on its own. Read-back stamps are not built."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

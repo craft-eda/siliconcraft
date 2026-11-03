@@ -1402,7 +1402,7 @@ fn compare_structure(
     gm: BModuleId,
     imp: &BitIr,
     im: BModuleId,
-    libs: &LibSet,
+    (libs, canon): (&LibSet, &BTreeMap<String, String>),
 ) -> Res<()> {
     let module = gold.module_name(gm);
     let (pname, side) = (pass.name(), pass.side());
@@ -1459,7 +1459,16 @@ fn compare_structure(
             })
             .collect()
     };
-    let (gi, ii) = (insts(gold, gm), insts(imp, im));
+    let gi = insts(gold, gm);
+    // A copy that `design.uniquify` made is its origin here; the copy itself is compared
+    // with the origin or checked on its own (see `compare_netlist`).
+    let ii: BTreeMap<String, String> = insts(imp, im)
+        .into_iter()
+        .map(|(n, c)| {
+            let c = canon.get(&c).cloned().unwrap_or(c);
+            (n, c)
+        })
+        .collect();
     for (name, callee) in &gi {
         if let Some(other) = ii.get(name)
             && other != callee
@@ -1525,6 +1534,48 @@ pub fn check_netlist_with(
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<(), Vec<Diagnostic>> {
     compare_netlist(gold, design, (opts, cover), job, Pass::Map, progress).map(|_| ())
+}
+
+/// The copies of the netlist that `design.uniquify` made (`copy_origins`) whose name is not a
+/// module of `gold` and whose origin's is: the origin's name of each, by copy name, and the
+/// copies that are to be checked on their own against the module of `gold` they were copied
+/// from, with the name of that module. A copy with the structure of its origin
+/// (`same_structure`, linear) is not checked again: the origin is.
+fn copies_to_check(
+    gold: &BitIr,
+    design: &Design,
+    by_name: &BTreeMap<String, BModuleId>,
+) -> (BTreeMap<String, String>, Vec<(String, BModuleId)>) {
+    let origins = super::copies::copy_origins(design);
+    let mut canon = BTreeMap::new();
+    let mut extra = Vec::new();
+    if origins.is_empty() {
+        return (canon, extra);
+    }
+    let ix = super::copies::ModIndex::new(design);
+    let gold_names: BTreeSet<&str> = gold
+        .modules()
+        .into_iter()
+        .map(|m| gold.module_name(m))
+        .collect();
+    let name_of = |m: ModuleId| design.name(*design.modules.name.get(m.raw())).to_owned();
+    for (&c, &o) in &origins {
+        let c = ModuleId::new(c);
+        let (cn, on) = (name_of(c), name_of(o));
+        if gold_names.contains(cn.as_str()) || !gold_names.contains(on.as_str()) {
+            continue;
+        }
+        let Some(&im) = by_name.get(&cn) else {
+            continue;
+        };
+        let same = by_name.contains_key(&on)
+            && super::copies::same_structure(design, &ix, &origins, c, o).is_ok();
+        if !same {
+            extra.push((on.clone(), im));
+        }
+        canon.insert(cn, on);
+    }
+    (canon, extra)
 }
 
 /// The command that asks for the comparison. It names the pass in a message and decides what
@@ -1730,6 +1781,8 @@ struct Side<'a> {
     base: u32,
     /// The literal of each net that the import read.
     nets: &'a NetLits,
+    /// The origin of each copy of the netlist, by module name.
+    canon: &'a BTreeMap<String, String>,
 }
 
 /// The hints of module `gm` of the Bit IR against module `im` of the import: for each net that
@@ -1779,7 +1832,7 @@ fn prepare_module(
         )]);
     };
     if pass == Pass::Check {
-        compare_structure(pass, gold, gm, imp, im, ctx.libs).map_err(|e| vec![e])?;
+        compare_structure(pass, gold, gm, imp, im, (ctx.libs, ctx.canon)).map_err(|e| vec![e])?;
     }
     let cg = folded_cut(gold, gm).map_err(|e| vec![e])?;
     let ci = folded_cut(imp, im).map_err(|e| vec![e])?;
@@ -1908,6 +1961,7 @@ pub(crate) fn compare_netlist(
         .into_iter()
         .map(|m| (imp.module_name(m).to_owned(), m))
         .collect();
+    let (canon, extra) = copies_to_check(gold, design, &by_name);
     let mut gold = gold.clone();
     let mut failures: Vec<Diagnostic> = Vec::new();
     if pass == Pass::Check {
@@ -1928,7 +1982,7 @@ pub(crate) fn compare_netlist(
         }
         for m in imp.modules() {
             let n = imp.module_name(m);
-            if !gold.modules().iter().any(|&g| gold.module_name(g) == n) {
+            if !canon.contains_key(n) && !gold.modules().iter().any(|&g| gold.module_name(g) == n) {
                 failures.push(Diagnostic::new(
                     CHK0101,
                     format!("{pname}: module {n} of the netlist is not in the Word IR"),
@@ -1939,12 +1993,13 @@ pub(crate) fn compare_netlist(
         // What a name does not decide, in every module, before any cut point is paired.
         for gm in gold.modules() {
             if let Some(&im) = by_name.get(gold.module_name(gm)) {
-                compare_structure(pass, &gold, gm, &imp, im, libs).map_err(|e| vec![e])?;
+                compare_structure(pass, &gold, gm, &imp, im, (libs, &canon))
+                    .map_err(|e| vec![e])?;
             }
         }
     }
     let gold_modules = gold.modules();
-    let total = u64::try_from(gold_modules.len()).unwrap_or(u64::MAX);
+    let total = u64::try_from(gold_modules.len() + extra.len()).unwrap_or(u64::MAX);
     let ctx = Side {
         pass,
         libs,
@@ -1953,6 +2008,7 @@ pub(crate) fn compare_netlist(
         cover,
         base,
         nets: &nets,
+        canon: &canon,
     };
     // The modules are prepared in order (the folding adds nodes, in the same order as one
     // module after the other), checked in parallel, and their results read in order, so the
@@ -1961,8 +2017,19 @@ pub(crate) fn compare_netlist(
     // is the error.
     progress(0, total);
     let mut prepared: Vec<Result<Prepared, Vec<Diagnostic>>> = Vec::new();
-    for gm in gold_modules {
-        let im = by_name.get(gold.module_name(gm)).copied();
+    // The modules of `gold` with their namesakes, then each copy that is not the same as its
+    // origin with the module of `gold` it was copied from.
+    let pairs = gold_modules
+        .iter()
+        .map(|&gm| (gm, by_name.get(gold.module_name(gm)).copied()))
+        .chain(extra.iter().filter_map(|(on, im)| {
+            gold_modules
+                .iter()
+                .find(|&&g| gold.module_name(g) == on)
+                .map(|&g| (g, Some(*im)))
+        }))
+        .collect::<Vec<_>>();
+    for (gm, im) in pairs {
         let r = prepare_module(&ctx, (&mut gold, gm), (&mut imp, im), &mut done);
         let stop = r.is_err() && pass == Pass::Map;
         prepared.push(r);
@@ -1978,7 +2045,7 @@ pub(crate) fn compare_netlist(
             Err(e) => e,
             Ok(p) => match reports.next() {
                 Some(Ok(rep)) => {
-                    let name = gold.module_name(p.gm).to_owned();
+                    let name = imp.module_name(p.im).to_owned();
                     let kg = sc_bit::name_key(&gold, p.gm);
                     classify(rep.diagnostics(&kg), pass, &name, &mut undecided)
                 }

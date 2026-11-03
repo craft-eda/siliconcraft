@@ -13,14 +13,16 @@ use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_core::id::{InstId, NetId};
+use sc_core::names::NameLookup;
 use sc_db::{MasterRef, Snapshot};
 use sc_kernel::Env;
-use sc_synth::codes::{SYN0414, SYN0415};
+use sc_synth::codes::{SYN0414, SYN0415, SYN0417, SYN0418};
 use sc_synth::timing::wire_model;
+use sc_synth::{Bounds, ModIndex, copies_by_origin, copy_nets, copy_origins};
 use sc_synth::{
     CellLine, Critical, CutRank, DelayMode, LIT_NETS, LitNets, MAP_RECORD, MapKnobs, MapOpts,
     MapRecord, MatchLib, ModuleNets, ModuleTimes, ProviderKnobs, Region, RegionRun, Relax,
-    StoredLitNets, TimingProvider, cover_region, is_buffer, next_names, region, seq_work, splice,
+    StoredLitNets, cover_region, is_buffer, next_names, region, seq_work, splice,
 };
 use sc_timing::{TimingKnobs, WireKnobs};
 
@@ -41,12 +43,17 @@ pub(super) struct ScopeReport {
     pub relaxed: u32,
     /// The worst gate slack before the map, in ps.
     pub worst_slack_before_ps: Option<f64>,
+    /// The copies of a module (`design.uniquify`) that a region was spliced into besides the
+    /// module the literal table names.
+    pub copies: u32,
+    /// The notes of the planning, in module order.
+    pub notes: Vec<Diagnostic>,
 }
 
 /// The outcome of [`plan`]: the transaction to commit, or nothing to do.
 pub(super) enum Planned {
-    /// Nothing to remap: the note says why.
-    Noop(Diagnostic),
+    /// Nothing to remap: the note says why, and the report what was looked at.
+    Noop(Diagnostic, ScopeReport),
     /// The new literal table and map record, and the report; the splices are in the
     /// transaction.
     Spliced(LitNets, MapRecord, ScopeReport),
@@ -72,22 +79,94 @@ pub(super) fn provider(
     NetlistTiming::new(snap, &tk, &wk, ProviderOpts { delay }, wire, nets, &env.job)
 }
 
-/// The least finite slack of the gates of `nets`, in ps.
+/// Each module of `nets` with its copies (`design.uniquify`): the entry of the table first,
+/// then one entry per copy, read by name ([`copy_nets`]), ascending by copy.
+///
+/// # Errors
+/// `SYN0417` when a copy lacks a net or gate of the entry.
+pub(super) fn groups(
+    d: &sc_db::Design,
+    nets: &LitNets,
+) -> Result<Vec<Vec<ModuleNets>>, Diagnostic> {
+    let by_origin = copies_by_origin(&copy_origins(d));
+    let ix = (!by_origin.is_empty()).then(|| ModIndex::new(d));
+    let mut out = Vec::with_capacity(nets.modules.len());
+    for e in &nets.modules {
+        let mut g = vec![e.clone()];
+        if let (Some(ix), Some(cs)) = (&ix, by_origin.get(&e.module.raw())) {
+            for &c in cs {
+                let name =
+                    |m: sc_core::id::ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
+                g.push(copy_nets(d, ix, e, c).map_err(|why| {
+                    Diagnostic::new(
+                        SYN0417,
+                        format!(
+                            "copy {} of module {}: {why}; the netlist is unchanged",
+                            name(c),
+                            name(e.module)
+                        ),
+                    )
+                })?);
+            }
+        }
+        out.push(g);
+    }
+    Ok(out)
+}
+
+/// The slack of each gate of the module of `g` (gate order): the least over its copies.
+fn group_slack(
+    prov: &mut NetlistTiming,
+    g: &[ModuleNets],
+    job: &sc_kernel::Job,
+) -> Result<Vec<f64>, Diagnostic> {
+    let lits: Vec<Lit> = g[0].gates.iter().map(|x| x.0).collect();
+    let mut out = vec![f64::NAN; lits.len()];
+    for e in g {
+        for (o, s) in out.iter_mut().zip(prov.slack_in(e, &lits, job)?) {
+            if !s.is_nan() && (o.is_nan() || s < *o) {
+                *o = s;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The least finite slack of the gates of `groups`, in ps.
 pub(super) fn worst_gate_slack(
     prov: &mut NetlistTiming,
-    nets: &LitNets,
+    groups: &[Vec<ModuleNets>],
     job: &sc_kernel::Job,
 ) -> Result<Option<f64>, Diagnostic> {
     let mut worst: Option<f64> = None;
-    for e in &nets.modules {
-        let lits: Vec<Lit> = e.gates.iter().map(|g| g.0).collect();
-        for s in prov.slack(e.bit, &lits, job)? {
+    for g in groups {
+        for s in group_slack(prov, g, job)? {
             if s.is_finite() {
                 worst = Some(worst.map_or(s, |w: f64| w.min(s)));
             }
         }
     }
     Ok(worst)
+}
+
+/// The gates of `region` (gates of `g[0]`) in copy `c`, by root literal.
+fn gates_in(c: &ModuleNets, region: &Region) -> Region {
+    let gates = region
+        .gates
+        .iter()
+        .map(|&(l, i)| {
+            let j = c
+                .gates
+                .binary_search_by_key(&l.raw(), |x| x.0.raw())
+                .map_or(i, |k| c.gates[k].1);
+            (l, j)
+        })
+        .collect();
+    Region {
+        gates,
+        nodes: region.nodes.clone(),
+        leaves: region.leaves.clone(),
+    }
 }
 
 /// The readers of each net of the design: the instances with a pin on it, and the nets with
@@ -135,41 +214,68 @@ impl Readers {
     }
 }
 
-/// The gates that another step touched: no map row or another master, a buffer, or a pin on
-/// a net that a buffer drives or reads. Ascending instance IDs.
-fn excluded_gates(d: &sc_db::Design, nets: &LitNets, record: &MapRecord) -> BTreeSet<u32> {
+/// The gates that another step touched, by the instance of the table's entry: in any copy, no
+/// map row or another master than the row of the entry's gate, a buffer, or a pin on a net
+/// that a buffer drives or reads. Ascending instance IDs.
+fn excluded_gates(
+    d: &sc_db::Design,
+    groups: &[Vec<ModuleNets>],
+    record: &MapRecord,
+) -> BTreeSet<u32> {
     let libs = d.libs.as_deref();
     let buffer = |i: u32| match (*d.insts.master.get(i), libs) {
         (MasterRef::LibCell(c), Some(l)) => is_buffer(l.master(c)),
         _ => false,
     };
+    // The signal nets of the buffers: a constant net or a pin of power or ground is no
+    // signal a buffer carries.
     let mut buffer_nets: BTreeSet<u32> = BTreeSet::new();
     for i in 0..d.insts.len() {
-        if *d.insts.alive.get(i) && buffer(i) {
-            for p in d.pins_of(InstId::new(i)) {
-                if let Some(n) = *d.pins.net.get(p.raw()) {
-                    buffer_nets.insert(n.raw());
-                }
+        let (true, MasterRef::LibCell(c), Some(l)) = (
+            *d.insts.alive.get(i) && buffer(i),
+            *d.insts.master.get(i),
+            libs,
+        ) else {
+            continue;
+        };
+        let m = l.master(c);
+        for p in d.pins_of(InstId::new(i)) {
+            let name = d.name(*d.pins.port.get(p.raw()));
+            let signal = m.pins.iter().any(|mp| {
+                mp.name == name
+                    && matches!(
+                        mp.use_,
+                        sc_db::library::PinUse::Signal | sc_db::library::PinUse::Clock
+                    )
+            });
+            if let Some(n) = *d.pins.net.get(p.raw())
+                && signal
+                && d.nets.constant_of(n).is_none()
+            {
+                buffer_nets.insert(n.raw());
             }
         }
     }
+    let touched = |i: InstId, row: Option<sc_core::id::LibCellId>| {
+        let live = i.raw() < d.insts.len() && *d.insts.alive.get(i.raw());
+        !live
+            || match *d.insts.master.get(i.raw()) {
+                MasterRef::LibCell(c) => row != Some(c),
+                MasterRef::Module(_) => true,
+            }
+            || buffer(i.raw())
+            || d.pins_of(i).iter().any(|p| {
+                d.pins
+                    .net
+                    .get(p.raw())
+                    .is_some_and(|n| buffer_nets.contains(&n.raw()))
+            })
+    };
     let mut out = BTreeSet::new();
-    for e in &nets.modules {
-        for &(_, i) in &e.gates {
-            let live = i.raw() < d.insts.len() && *d.insts.alive.get(i.raw());
-            let touched = !live
-                || match *d.insts.master.get(i.raw()) {
-                    MasterRef::LibCell(c) => record.cell(i) != Some(c),
-                    MasterRef::Module(_) => true,
-                }
-                || buffer(i.raw())
-                || d.pins_of(i).iter().any(|p| {
-                    d.pins
-                        .net
-                        .get(p.raw())
-                        .is_some_and(|n| buffer_nets.contains(&n.raw()))
-                });
-            if touched {
+    for g in groups {
+        for (k, &(_, i)) in g[0].gates.iter().enumerate() {
+            let row = record.cell(i);
+            if g.iter().any(|c| touched(c.gates[k].1, row)) {
                 out.insert(i.raw());
             }
         }
@@ -180,7 +286,8 @@ fn excluded_gates(d: &sc_db::Design, nets: &LitNets, record: &MapRecord) -> BTre
 /// One region to cover: its module, entry, region, outputs and times.
 struct Job1 {
     m: BModuleId,
-    e: ModuleNets,
+    /// The entry of the table, then its copies.
+    g: Vec<ModuleNets>,
     region: Region,
     outputs: Vec<Lit>,
     times: ModuleTimes,
@@ -201,6 +308,7 @@ pub(super) fn plan(
     opts: MapOpts,
 ) -> Result<Planned, Vec<Diagnostic>> {
     let one = |d: Diagnostic| vec![d];
+    let bounds = env.live.phase("bounds");
     let design = &snap.design;
     let (Some(stored), Some(record)) = (
         design.ext::<StoredLitNets>(&LIT_NETS),
@@ -235,13 +343,14 @@ pub(super) fn plan(
     let work = seq_work(bit, lib, &opts)?;
     let mut prov = provider(env, snap, nets.clone()).map_err(one)?;
     let job = &env.job;
-    // The slack of every gate, in module order, then gate order.
+    let groups = groups(design, &nets).map_err(one)?;
+    // The slack of every gate, in module order, then gate order: the least over the copies,
+    // so the critical set is the union over the copies.
     let mut slack = Vec::new();
     let mut ids = Vec::new();
-    for e in &nets.modules {
-        let lits: Vec<Lit> = e.gates.iter().map(|g| g.0).collect();
-        slack.extend(prov.slack(e.bit, &lits, job).map_err(one)?);
-        ids.extend(e.gates.iter().map(|g| g.1.raw()));
+    for g in &groups {
+        slack.extend(group_slack(&mut prov, g, job).map_err(one)?);
+        ids.extend(g[0].gates.iter().map(|x| x.1.raw()));
     }
     let picked = critical.pick(&slack, &ids);
     let worst = slack
@@ -249,7 +358,7 @@ pub(super) fn plan(
         .copied()
         .filter(|s| s.is_finite())
         .min_by(f64::total_cmp);
-    let excluded = excluded_gates(design, &nets, record);
+    let excluded = excluded_gates(design, &groups, record);
     let is_excluded = |i: InstId| excluded.contains(&i.raw());
     let readers = Readers::new(design);
     let crit = map.scope == "critical";
@@ -260,9 +369,11 @@ pub(super) fn plan(
     )]
     let halo = if crit { map.scope_halo as u32 } else { 0 };
     let mut jobs: Vec<Job1> = Vec::new();
+    let mut notes = Vec::new();
     let mut k = 0;
     let mut n_excluded = 0u32;
-    for e in &nets.modules {
+    for g in groups {
+        let e = &g[0];
         let mut roots = Vec::new();
         for &(l, i) in &e.gates {
             let p = picked[k];
@@ -277,43 +388,82 @@ pub(super) fn plan(
             continue;
         }
         let reg = region(&work, e.bit, e, &roots, halo, &is_excluded);
-        let insts: BTreeSet<u32> = reg.gates.iter().map(|g| g.1.raw()).collect();
+        // The outputs: the region roots read outside the region in any copy.
+        let in_copies: Vec<Region> = g.iter().map(|c| gates_in(c, &reg)).collect();
+        let insts: Vec<BTreeSet<u32>> = in_copies
+            .iter()
+            .map(|r| r.gates.iter().map(|x| x.1.raw()).collect())
+            .collect();
         let outputs: Vec<Lit> = reg
             .gates
             .iter()
-            .filter(|(l, _)| e.net(*l).is_some_and(|n| readers.outside(n, &insts)))
-            .map(|g| g.0)
+            .filter(|(l, _)| {
+                g.iter()
+                    .zip(&insts)
+                    .any(|(c, r)| c.net(*l).is_some_and(|n| readers.outside(n, r)))
+            })
+            .map(|x| x.0)
             .collect();
-        let gate_ids: Vec<InstId> = insts.iter().map(|&i| InstId::new(i)).collect();
-        let b = prov
-            .times(e.bit, &gate_ids, &reg.leaves, &outputs, job)
-            .map_err(one)?;
+        // The times of every copy, collapsed as scenarios: the latest arrival, the earliest
+        // required time and the largest load.
+        let mut per: Vec<Bounds> = Vec::with_capacity(g.len());
+        for (c, r) in g.iter().zip(&in_copies) {
+            let ids: Vec<InstId> = r.gates.iter().map(|x| x.1).collect();
+            per.push(
+                prov.times_in(c, &ids, &reg.leaves, &outputs, job)
+                    .map_err(one)?,
+            );
+        }
+        let times = ModuleTimes::from_bounds(&collapse(&per));
+        if times.missing > 0 {
+            notes.push(
+                Diagnostic::new(
+                    SYN0418,
+                    format!(
+                        "module {}: {} of {} leaves of the region have no arrival time and are taken at time 0",
+                        design.name(*design.modules.name.get(e.module.raw())),
+                        times.missing,
+                        reg.leaves.len()
+                    ),
+                )
+                .with_payload(serde_json::json!({
+                    "module": design.name(*design.modules.name.get(e.module.raw())),
+                    "missing": times.missing, "leaves": reg.leaves.len(),
+                })),
+            );
+        }
         jobs.push(Job1 {
             m: e.bit,
-            e: e.clone(),
+            g,
             region: reg,
             outputs,
-            times: ModuleTimes::from_bounds(&b),
+            times,
         });
     }
     if jobs.is_empty() {
-        return Ok(Planned::Noop(
-            Diagnostic::new(
-                SYN0414,
-                format!(
-                    "map.scope = {} with map.critical = {}: no gate is in the scope ({} gates, {} excluded); the netlist is unchanged",
-                    map.scope,
-                    map.critical,
-                    slack.len(),
-                    n_excluded
-                ),
-            )
-            .with_payload(serde_json::json!({
-                "scope": map.scope, "critical": map.critical,
-                "gates": slack.len(), "excluded": n_excluded,
-            })),
-        ));
+        let note = Diagnostic::new(
+            SYN0414,
+            format!(
+                "map.scope = {} with map.critical = {}: no gate is in the scope ({} gates, {} excluded); the netlist is unchanged",
+                map.scope,
+                map.critical,
+                slack.len(),
+                n_excluded
+            ),
+        )
+        .with_payload(serde_json::json!({
+            "scope": map.scope, "critical": map.critical,
+            "gates": slack.len(), "excluded": n_excluded,
+        }));
+        let report = ScopeReport {
+            excluded: n_excluded,
+            worst_slack_before_ps: worst,
+            ..ScopeReport::default()
+        };
+        return Ok(Planned::Noop(note, report));
     }
+    drop(bounds);
+    let _map = env.live.phase("map");
     let pk = ProviderKnobs::from_values(&env.knobs).map_err(one)?;
     #[allow(
         clippy::expect_used,
@@ -333,7 +483,7 @@ pub(super) fn plan(
     };
     let covers = sc_kernel::try_map(&jobs, |_, j| {
         cover_region(
-            &work, j.m, &j.e, &j.region, &j.outputs, &j.times, lib, &opts, &run,
+            &work, j.m, &j.g[0], &j.region, &j.outputs, &j.times, lib, &opts, &run,
         )
     })
     .map_err(one)?;
@@ -350,16 +500,24 @@ pub(super) fn plan(
     };
     let (mut removed, mut added) = (Vec::new(), Vec::new());
     for (j, c) in jobs.iter().zip(&covers) {
-        let next = names.entry(j.e.module.raw()).or_insert(0);
-        let s = splice(&work, t, lib_set, &j.e, &j.region, &j.outputs, c, next).map_err(one)?;
+        // The same cover goes into every copy; the table and the record follow the entry.
+        for (n, copy) in j.g.iter().enumerate() {
+            let next = names.entry(copy.module.raw()).or_insert(0);
+            let reg = gates_in(copy, &j.region);
+            let s = splice(&work, t, lib_set, copy, &reg, &j.outputs, c, next).map_err(one)?;
+            report.replaced += u32::try_from(s.deleted.len()).unwrap_or(u32::MAX);
+            report.created += u32::try_from(s.created.len()).unwrap_or(u32::MAX);
+            if n == 0 {
+                removed.extend(s.deleted);
+                added.extend(s.created);
+                table.insert(j.m.raw(), s.nets);
+            }
+        }
         report.regions += 1;
-        report.replaced += u32::try_from(s.deleted.len()).unwrap_or(u32::MAX);
-        report.created += u32::try_from(s.created.len()).unwrap_or(u32::MAX);
+        report.copies += u32::try_from(j.g.len() - 1).unwrap_or(u32::MAX);
         report.relaxed += c.timing.as_ref().map_or(0, |t| t.relaxed);
-        removed.extend(s.deleted);
-        added.extend(s.created);
-        table.insert(j.m.raw(), s.nets);
     }
+    report.notes = notes;
     let lit_nets = LitNets {
         modules: table.into_values().collect(),
     };
@@ -368,6 +526,28 @@ pub(super) fn plan(
         record.edited(&removed, &added),
         report,
     ))
+}
+
+/// The bounds of one region in each copy, as one bounds with a scenario per copy.
+fn collapse(per: &[Bounds]) -> Bounds {
+    let k = per.len().max(1);
+    let first = &per[0];
+    let mut b = Bounds {
+        scenarios: k,
+        inputs: first.inputs.clone(),
+        arrival: Vec::with_capacity(first.inputs.len() * k),
+        outputs: first.outputs.clone(),
+        required: Vec::with_capacity(first.outputs.len() * k),
+        load: Vec::with_capacity(first.outputs.len() * k),
+    };
+    for i in 0..first.inputs.len() {
+        b.arrival.extend(per.iter().map(|x| x.arrival[i]));
+    }
+    for i in 0..first.outputs.len() {
+        b.required.extend(per.iter().map(|x| x.required[i]));
+        b.load.extend(per.iter().map(|x| x.load[i]));
+    }
+    b
 }
 
 /// Stores the literal table and the map record in `t`.

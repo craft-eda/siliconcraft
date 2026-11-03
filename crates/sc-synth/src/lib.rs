@@ -44,13 +44,14 @@ pub use logic_opt::{
 pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_with};
 pub use map::{
     BuildCounts, CellLine, Cover, CoverTiming, Critical, Cut, CutMatcher, CutRank, CutTimes, Cuts,
-    DFF_NODES, DelayRun, FS_INF, Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, ModuleTimes,
-    NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax, SeqBinding, SeqMap,
-    SeqPending, Spliced, Timed, carriers, check_netlist, check_netlist_with, cover, cover_demands,
-    cover_passes, cover_region, cover_timed, cut_matches, enumerate, enumerate_priced,
-    enumerate_timed, fs_of_ps, import, is_buffer, map_design, map_design_timed, map_design_with,
-    map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within, next_names, reg_name,
-    region, scalar_ports, seq_work, splice, uninstantiated, write,
+    DFF_NODES, DelayRun, FS_INF, Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, ModIndex,
+    ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax, SeqBinding,
+    SeqMap, SeqPending, Spliced, Timed, carriers, check_netlist, check_netlist_with,
+    copies_by_origin, copy_nets, copy_origins, cover, cover_demands, cover_passes, cover_region,
+    cover_timed, cut_matches, enumerate, enumerate_priced, enumerate_timed, fs_of_ps, import,
+    is_buffer, map_design, map_design_timed, map_design_with, map_seq, map_seq_build, map_seq_cuts,
+    map_seq_priced, map_seq_within, next_names, reg_name, region, same_structure, scalar_ports,
+    seq_work, splice, uninstantiated, write,
 };
 pub use matchlib::{
     AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell,
