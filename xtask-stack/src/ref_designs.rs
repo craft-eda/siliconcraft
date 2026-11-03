@@ -107,7 +107,7 @@ pub fn count_cells(netlist: &str) -> Cells {
         };
         let kind = kind.split_whitespace().next().unwrap_or("");
         c.total += 1;
-        if kind.starts_with("dlclkp") {
+        if kind.starts_with("dlclkp") || kind.starts_with("sdlclkp") {
             c.clock_gates += 1;
         } else if kind.starts_with("dlx") {
             c.latches += 1;
@@ -1158,15 +1158,16 @@ mod tests {
     fn cells_are_counted_by_kind() {
         let n = "module m();\n  sky130_fd_sc_hd__dfrtp_1 _1_ (.D(a));\n  \
                  sky130_fd_sc_hd__edfxtp_1 _2_ ();\n  sky130_fd_sc_hd__dlxtn_1 _3_ ();\n  \
-                 sky130_fd_sc_hd__dlclkp_1 _4_ ();\n  sky130_fd_sc_hd__nand2_1 _5_ ();\n\
+                 sky130_fd_sc_hd__dlclkp_1 _4_ ();\n  sky130_fd_sc_hd__nand2_1 _5_ ();\n  \
+                 sky130_fd_sc_hd__sdlclkp_2 _6_ ();\n  sky130_fd_sc_hd__sdfxtp_1 _7_ ();\n\
                  endmodule\n";
         assert_eq!(
             count_cells(n),
             Cells {
-                total: 5,
-                flops: 2,
+                total: 7,
+                flops: 3,
                 latches: 1,
-                clock_gates: 1
+                clock_gates: 2
             }
         );
     }
