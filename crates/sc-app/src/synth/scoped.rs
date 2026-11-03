@@ -150,23 +150,32 @@ pub(super) fn worst_gate_slack(
 }
 
 /// The gates of `region` (gates of `g[0]`) in copy `c`, by root literal.
-fn gates_in(c: &ModuleNets, region: &Region) -> Region {
-    let gates = region
-        .gates
-        .iter()
-        .map(|&(l, i)| {
-            let j = c
-                .gates
-                .binary_search_by_key(&l.raw(), |x| x.0.raw())
-                .map_or(i, |k| c.gates[k].1);
-            (l, j)
-        })
-        .collect();
-    Region {
+///
+/// # Errors
+/// `SYN0416` when `c` has no gate of a root literal of the region.
+fn gates_in(c: &ModuleNets, region: &Region) -> Result<Region, Diagnostic> {
+    let mut gates = Vec::with_capacity(region.gates.len());
+    for &(l, _) in &region.gates {
+        let k = c
+            .gates
+            .binary_search_by_key(&l.raw(), |x| x.0.raw())
+            .map_err(|_| {
+                Diagnostic::new(
+                    sc_synth::codes::SYN0416,
+                    format!(
+                        "module {}: no gate of the region root literal {} in this copy",
+                        c.module.raw(),
+                        l.raw()
+                    ),
+                )
+            })?;
+        gates.push((l, c.gates[k].1));
+    }
+    Ok(Region {
         gates,
         nodes: region.nodes.clone(),
         leaves: region.leaves.clone(),
-    }
+    })
 }
 
 /// The readers of each net of the design: the instances with a pin on it, and the nets with
@@ -389,7 +398,11 @@ pub(super) fn plan(
         }
         let reg = region(&work, e.bit, e, &roots, halo, &is_excluded);
         // The outputs: the region roots read outside the region in any copy.
-        let in_copies: Vec<Region> = g.iter().map(|c| gates_in(c, &reg)).collect();
+        let in_copies: Vec<Region> = g
+            .iter()
+            .map(|c| gates_in(c, &reg))
+            .collect::<Result<_, _>>()
+            .map_err(one)?;
         let insts: Vec<BTreeSet<u32>> = in_copies
             .iter()
             .map(|r| r.gates.iter().map(|x| x.1.raw()).collect())
@@ -501,10 +514,17 @@ pub(super) fn plan(
     let (mut removed, mut added) = (Vec::new(), Vec::new());
     for (j, c) in jobs.iter().zip(&covers) {
         // The same cover goes into every copy; the table and the record follow the entry.
+        // One name counter for the group, so every copy names its new rows alike.
+        let mut next =
+            j.g.iter()
+                .map(|c| names.get(&c.module.raw()).copied().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+        let start = next;
         for (n, copy) in j.g.iter().enumerate() {
-            let next = names.entry(copy.module.raw()).or_insert(0);
-            let reg = gates_in(copy, &j.region);
-            let s = splice(&work, t, lib_set, copy, &reg, &j.outputs, c, next).map_err(one)?;
+            next = start;
+            let reg = gates_in(copy, &j.region).map_err(one)?;
+            let s = splice(&work, t, lib_set, copy, &reg, &j.outputs, c, &mut next).map_err(one)?;
             report.replaced += u32::try_from(s.deleted.len()).unwrap_or(u32::MAX);
             report.created += u32::try_from(s.created.len()).unwrap_or(u32::MAX);
             if n == 0 {
@@ -512,6 +532,9 @@ pub(super) fn plan(
                 added.extend(s.created);
                 table.insert(j.m.raw(), s.nets);
             }
+        }
+        for copy in &j.g {
+            names.insert(copy.module.raw(), next);
         }
         report.regions += 1;
         report.copies += u32::try_from(j.g.len() - 1).unwrap_or(u32::MAX);

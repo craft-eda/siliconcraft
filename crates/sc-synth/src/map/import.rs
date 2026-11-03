@@ -1996,6 +1996,11 @@ pub(crate) fn compare_netlist(
                 compare_structure(pass, &gold, gm, &imp, im, (libs, &canon))
                     .map_err(|e| vec![e])?;
             }
+            // A copy proved on its own: against the module it was copied from.
+            for (_, im) in extra.iter().filter(|(on, _)| on == gold.module_name(gm)) {
+                compare_structure(pass, &gold, gm, &imp, *im, (libs, &canon))
+                    .map_err(|e| vec![e])?;
+            }
         }
     }
     let gold_modules = gold.modules();
@@ -2022,12 +2027,16 @@ pub(crate) fn compare_netlist(
     let pairs = gold_modules
         .iter()
         .map(|&gm| (gm, by_name.get(gold.module_name(gm)).copied()))
-        .chain(extra.iter().filter_map(|(on, im)| {
-            gold_modules
+        .chain({
+            let gold_of: BTreeMap<&str, BModuleId> = gold_modules
                 .iter()
-                .find(|&&g| gold.module_name(g) == on)
-                .map(|&g| (g, Some(*im)))
-        }))
+                .map(|&g| (gold.module_name(g), g))
+                .collect();
+            extra
+                .iter()
+                .filter_map(|(on, im)| gold_of.get(on.as_str()).map(|&g| (g, Some(*im))))
+                .collect::<Vec<_>>()
+        })
         .collect::<Vec<_>>();
     for (gm, im) in pairs {
         let r = prepare_module(&ctx, (&mut gold, gm), (&mut imp, im), &mut done);
