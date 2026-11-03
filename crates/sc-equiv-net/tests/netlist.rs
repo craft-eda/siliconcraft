@@ -282,18 +282,18 @@ fn a_ring_through_a_flop_is_no_loop_but_a_ring_of_gates_is() {
 
 #[test]
 fn a_cell_that_cannot_be_built_stops_the_run_once_for_the_cell() {
-    // A flop with both clear and preset (EQV0338) and a latch (EQV0337), each used twice.
+    // Two flops with both clear and preset (EQV0338), each used twice.
     let src = "module t (clk, d, r, s, q1, q2, q3, q4); input clk, d, r, s; output q1, q2, q3, q4;
         sky130_fd_sc_hd__dfbbp_1 u1 (.CLK(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q1));
         sky130_fd_sc_hd__dfbbp_1 u2 (.CLK(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q2));
-        sky130_fd_sc_hd__dlxtp_1 u3 (.GATE(clk), .D(d), .Q(q3));
-        sky130_fd_sc_hd__dlxtp_1 u4 (.GATE(clk), .D(d), .Q(q4)); endmodule";
+        sky130_fd_sc_hd__dfbbn_1 u3 (.CLK_N(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q3));
+        sky130_fd_sc_hd__dfbbn_1 u4 (.CLK_N(clk), .D(d), .RESET_B(r), .SET_B(s), .Q(q4)); endmodule";
     let d = map(src, "t").unwrap_err();
     let got: Vec<(&str, bool)> = d
         .iter()
         .map(|d| (d.code().as_str(), d.message.contains("dfbbp_1")))
         .collect();
-    assert_eq!(got, [("EQV0338", true), ("EQV0337", false)], "{d:?}");
+    assert_eq!(got, [("EQV0338", true), ("EQV0338", false)], "{d:?}");
 }
 
 #[test]

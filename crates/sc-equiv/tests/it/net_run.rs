@@ -150,6 +150,80 @@ fn library_clock_gate_against_rtl_gate_equivalent() {
     assert_equivalent("net_gate_rtl", &gate_rtl(), true);
 }
 
+/// The clock gate of `net_gate_rtl` as a latch cell and an and cell: `dlxtn_1` is transparent
+/// while the clock is low, its output is read only by the `and2_1` with the clock.
+const LATCH_GATE: &str = "module net_gate_rtl (clk_i, rst_ni, en_i, d_i, q_o);
+  input clk_i, rst_ni, en_i, d_i;
+  output q_o;
+  wire gclk, en_l;
+  sky130_fd_sc_hd__dlxtn_1 g0_lat (.D(en_i), .GATE_N(clk_i), .Q(en_l));
+  sky130_fd_sc_hd__and2_1 g0_and (.A(en_l), .B(clk_i), .X(gclk));
+  sky130_fd_sc_hd__dfrtp_1 q_o_reg (.CLK(gclk), .D(d_i), .RESET_B(rst_ni), .Q(q_o));
+endmodule
+";
+
+#[test]
+fn latch_cell_clock_gate_against_rtl_gate_equivalent() {
+    assert_equivalent("net_gate_rtl", LATCH_GATE, true);
+}
+
+/// The latch cell holds `d_i` instead of `en_i`: the gated register differs from gold.
+#[test]
+fn latch_cell_clock_gate_on_the_wrong_enable_is_different() {
+    let d = tempfile::tempdir().unwrap();
+    let text = LATCH_GATE.replace(".D(en_i)", ".D(d_i)");
+    let r = run_netlist(
+        &clocked(d.path(), "net_gate_rtl", &text),
+        &no_runner(),
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+}
+
+/// A latch cell outside the clock gate form is refused with `EQV0314`, which names the cell
+/// and the instance: its output read as data, and a latch enabled by data instead of the clock.
+#[test]
+fn latch_cell_not_in_clock_gate_form_is_refused() {
+    let read_as_data = LATCH_GATE.replace(".D(d_i), .RESET_B", ".D(en_l), .RESET_B");
+    let data_enable = LATCH_GATE.replace(".GATE_N(clk_i)", ".GATE_N(d_i)");
+    // A latch with a clear held inactive: the model enable is `!GATE_N | !RESET_B`, not the
+    // clock, so the gate is refused, not taken as open.
+    let with_clear = LATCH_GATE
+        .replace("dlxtn_1 g0_lat (", "dlrtn_1 g0_lat (.RESET_B(1'b1), ")
+        .replace("dlxtn_1`", "dlrtn_1`");
+    for (text, cell) in [
+        (read_as_data, "dlxtn_1"),
+        (data_enable, "dlxtn_1"),
+        (with_clear, "dlrtn_1"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let r = run_netlist(
+            &clocked(d.path(), "net_gate_rtl", &text),
+            &no_runner(),
+            &meter(),
+        );
+        refused(&r, "EQV0314");
+        let m: Vec<&str> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.code().as_str() == "EQV0314")
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert!(
+            m[0].contains(&format!("latch of module `sky130_fd_sc_hd__{cell}`"))
+                && m[0].contains("instance `g0_lat`"),
+            "{m:?}"
+        );
+    }
+}
+
 /// The gate of the netlist reads `d_i` instead of `en_i`: the register differs from gold.
 #[test]
 fn library_clock_gate_on_the_wrong_enable_is_different() {

@@ -31,7 +31,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("pg_pin", ""; "pg_type");
     Supported("ff", ""; "clocked_on", "next_state", "clear", "preset", "clocked_on_also",
         "clear_preset_var1", "clear_preset_var2");
-    Supported("latch", ""; "enable", "data_in", "clear", "preset");
+    Supported("latch", ""; "enable", "data_in", "clear", "preset", "enable_also");
     Supported("pin", ""; "direction", "capacitance", "rise_capacitance", "fall_capacitance",
         "max_transition", "max_capacitance", "clock", "function", "three_state", "timing",
         "clock_gate_clock_pin", "clock_gate_enable_pin", "clock_gate_test_pin",
@@ -261,8 +261,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("intrinsic_resistance", "data of a dropped group lost"; "related_output",
         "lut_values", "value");
     Ignored("intrinsic_resistance", "power data lost"; "reference_pg_pin");
-    Ignored("latch", "latch attribute lost"; "clear_preset_var1", "clear_preset_var2",
-        "enable_also");
+    Ignored("latch", "latch attribute lost"; "clear_preset_var1", "clear_preset_var2");
     Ignored("latch_bank", "data of a dropped group lost"; "enable", "enable_also", "data_in",
         "clear", "preset", "clear_preset_var1", "clear_preset_var2");
     Ignored("leakage_current", "data of a dropped group lost"; "when", "value", "mode");

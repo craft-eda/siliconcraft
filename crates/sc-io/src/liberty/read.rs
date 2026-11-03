@@ -280,7 +280,7 @@ fn seq_attr(s: &mut Seq, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
         "next_state" | "data_in" => s.next_state = Some(v),
         "clear" => s.clear = Some(v),
         "preset" => s.preset = Some(v),
-        "clocked_on_also" => s.clocked_on_also = Some(v),
+        "clocked_on_also" | "enable_also" => s.clocked_on_also = Some(v),
         "clear_preset_var1" => s.clear_preset_var1 = Some(v),
         "clear_preset_var2" => s.clear_preset_var2 = Some(v),
         _ => return Err(Problem::bad("unexpected statement shape")),

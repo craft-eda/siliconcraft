@@ -219,7 +219,8 @@ pub struct Seq {
     pub clear: Option<Spanned<String>>,
     /// `preset`.
     pub preset: Option<Spanned<String>>,
-    /// `clocked_on_also` of an `ff`: the slave clock of a two-stage flip-flop.
+    /// `clocked_on_also` of an `ff` (the slave clock of a two-stage flip-flop) or
+    /// `enable_also` of a latch (its second enable).
     pub clocked_on_also: Option<Spanned<String>>,
     /// `clear_preset_var1` of an `ff`: the value of the first state variable while `clear` and
     /// `preset` are both active, as written (`L`, `H`, `N`, `T` or `X`).

@@ -114,6 +114,7 @@ library (seq) {
     area : 10;
     latch (IQ, IQN) {
       enable : "G";
+      enable_also : "G";
       data_in : "D";
       clear : "!R";
       preset : "!S";

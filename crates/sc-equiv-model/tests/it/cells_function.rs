@@ -14,6 +14,8 @@
     reason = "test code: a failed unwrap is the failure"
 )]
 
+mod latch;
+
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -287,7 +289,7 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
     let mut built = 0;
     let mut flops = 0;
     let mut gates_or_empty = 0;
-    let mut refused_latch = Vec::new();
+    let mut latches = 0;
     let mut refused_both = Vec::new();
     let mut refused_other = Vec::new();
     for c in lib.cells() {
@@ -310,15 +312,14 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
                 pins.sort();
                 assert_eq!(ports, pins, "{}", c.name);
                 flops += m.regs.len();
+                latches += m.latches.len();
                 built += 1;
             }
             Ok(None) => gates_or_empty += 1,
             Err(d) => {
                 assert_eq!(d.len(), 1, "{}", c.name);
                 let code = d[0].code().as_str();
-                if code == "EQV0337" && d[0].message.contains("latch") {
-                    refused_latch.push(c.name.clone());
-                } else if code == "EQV0338" {
+                if code == "EQV0338" {
                     refused_both.push(c.name.clone());
                 } else {
                     refused_other.push((c.name.clone(), code.to_owned()));
@@ -327,14 +328,14 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
         }
     }
     eprintln!(
-        "built {built}, flops {flops}, none {gates_or_empty}, latch {}, other {refused_other:?}",
-        refused_latch.len()
+        "built {built}, flops {flops}, latches {latches}, none {gates_or_empty}, other {refused_other:?}"
     );
     // The cells that every synthesized netlist of the benchmark uses build.
     for name in [
         "inv_1", "nand2_1", "nor2_1", "xor2_1", "xnor2_1", "mux2_1", "a21oi_1", "o21ai_0",
         "a22o_1", "and3_1", "or4_1", "dfxtp_1", "dfrtp_1", "dfstp_1", "edfxtp_1", "buf_1",
         "conb_1", "ebufn_1", "einvp_1", "fa_1", "ha_1", "maj3_1", "mux4_1", "sdfxtp_1",
+        "dlxtn_1", "dlxtp_1", "dlrtp_1",
     ] {
         let full = format!("sky130_fd_sc_hd__{name}");
         assert!(
@@ -346,14 +347,17 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
                 .collect::<Vec<_>>())
         );
     }
-    // The refused cells: the latches (not the clock gate) and nothing else.
-    assert_eq!(refused_latch.len(), 18, "{refused_latch:?}");
+    // The refused cells: the flops with both clear and preset and nothing else. The 18 latch
+    // cells build, one model latch each.
     assert!(
         refused_other.is_empty(),
         "refused for another reason: {refused_other:?}"
     );
     assert_eq!(refused_both.len(), 6, "{refused_both:?}");
-    assert_eq!((built, flops, gates_or_empty), (386, 39, 18));
+    assert_eq!(
+        (built, flops, latches, gates_or_empty),
+        (404, 39, 18, 18)
+    );
 }
 
 #[test]
@@ -753,11 +757,6 @@ fn unsupported_cells_are_refused_with_their_code() {
     let lib = lib_of(
         r#"
 library (t) {
-  cell (LAT) {
-    pin (G) { direction : input; } pin (D) { direction : input; }
-    pin (Q) { direction : output; function : "IQ"; }
-    latch (IQ, IQN) { enable : "G"; data_in : "D"; }
-  }
   cell (TWO) {
     pin (C1) { direction : input; } pin (C2) { direction : input; } pin (D) { direction : input; }
     pin (Q) { direction : output; function : "IQ"; }
@@ -822,7 +821,6 @@ library (t) {
 }
 "#,
     );
-    refused(&lib, "LAT", "EQV0337", "latch");
     refused(&lib, "TWO", "EQV0337", "clocked_on_also");
     refused(&lib, "GCLK", "EQV0337", "not a pin or the inverse of a pin");
     refused(&lib, "NOCLK", "EQV0337", "without `clocked_on`");
@@ -866,8 +864,8 @@ fn the_cache_builds_each_cell_once() {
         assert_eq!(a, b);
     }
     assert_eq!(cache.built(), 1);
-    assert!(cache.get("sky130_fd_sc_hd__dlxtp_1").is_err());
-    assert!(cache.get("sky130_fd_sc_hd__dlxtp_1").is_err());
+    assert!(cache.get("sky130_fd_sc_hd__no_such_cell").is_err());
+    assert!(cache.get("sky130_fd_sc_hd__no_such_cell").is_err());
     assert_eq!(cache.built(), 2);
 }
 

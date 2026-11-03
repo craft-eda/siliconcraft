@@ -484,8 +484,9 @@ pub struct Sequential {
     pub clear: Option<Function>,
     /// Asynchronous preset condition, if any.
     pub preset: Option<Function>,
-    /// The `clocked_on_also` condition of an `ff`, if any: the slave clock of a two-stage
-    /// flip-flop. A cell that has it has two clock conditions.
+    /// The `clocked_on_also` condition of an `ff` (the slave clock of a two-stage flip-flop)
+    /// or the `enable_also` condition of a latch (its second enable), if any. A cell that has
+    /// it has two clock or enable conditions.
     pub clocked_on_also: Option<Function>,
     /// The clock-gating description. `Some` exactly when `kind` is [`SeqKind::ClockGate`].
     pub clock_gate: Option<ClockGate>,

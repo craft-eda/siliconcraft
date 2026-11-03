@@ -107,6 +107,8 @@ pub const EQV0339: Code = Code::error("EQV0339");
 pub const EQV0340: Code = Code::error("EQV0340");
 /// A cycle without instances passed a bound of the loop check.
 pub const EQV0341: Code = Code::error("EQV0341");
+/// A latch of a library cell has no model form.
+pub const EQV0342: Code = Code::error("EQV0342");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -261,9 +263,10 @@ pub const CODES: &[CodeInfo] = &[
                       other operand is that same clock; each such `and` output is a gated \
                       clock. Any other latch is refused, including a latch that is \
                       transparent while the clock is high, a latch whose output is read as \
-                      data, and a data latch. The message names the module path and the \
-                      latch. Write the gate in the standard form or use a clock gate cell. \
-                      Severity: error.",
+                      data, and a data latch. The message names the latch, its module (for \
+                      a latch of a library cell, the cell) and the module path (for a library \
+                      cell, the instance). Write the gate in the standard form or use a clock \
+                      gate cell. Severity: error.",
     },
     CodeInfo {
         code: EQV0315,
@@ -471,10 +474,9 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0337,
-        summary: "library cell sequential element has no model form",
-        explanation: "The `ff` or `latch` group of a library cell is not one the model \
-                      holds: a latch (only the integrated clock gate has one), a two-stage \
-                      flip-flop with `clocked_on_also`, a `clocked_on` that is neither a pin \
+        summary: "library cell flip-flop has no model form",
+        explanation: "The `ff` group of a library cell is not one the model holds: a \
+                      two-stage flip-flop with `clocked_on_also`, a `clocked_on` that is neither a pin \
                       nor the inverse of a pin, a missing `clocked_on` or `next_state`, or a \
                       second state variable read in `next_state`, `clear` or `preset`. The \
                       message names the cell and the reason. A flip-flop on the falling edge \
@@ -519,5 +521,17 @@ pub const CODES: &[CodeInfo] = &[
                       or may not have a loop. The message names the module, the bound that was \
                       passed and the signals of the cycle. Split the module or cut the cycle \
                       with a register. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0342,
+        summary: "library cell latch has no model form",
+        explanation: "The `latch` group of a library cell is not one the model holds: a \
+                      missing `enable` or `data_in`, an `enable_also`, both `clear` and \
+                      `preset`, a state variable read in `enable`, `data_in`, `clear` or \
+                      `preset`, or a first state variable that is not a latch name. The model latch is transparent while `enable` is 1 and takes \
+                      `data_in`; `clear` and `preset` act at their level (Liberty Reference \
+                      Manual, latch group). The message names the cell and the reason. A latch \
+                      that builds is still accepted by the one-clock encoder only in the \
+                      standard clock gate form (`EQV0314`). Severity: error.",
     },
 ];

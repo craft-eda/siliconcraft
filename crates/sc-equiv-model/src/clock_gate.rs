@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use sc_api::diag::Diagnostic;
 
 use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318};
-use crate::ir::{Edge, Level, Op, SigId};
+use crate::ir::{Edge, Level, Model, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{Flat, NodeKind};
 
@@ -367,6 +367,7 @@ fn flip(e: Edge) -> Edge {
 /// Traces the clock nets from `root` and reports every violation of the clock rules.
 pub(crate) fn trace(
     flat: &mut Flat,
+    model: &Model,
     root: SigId,
     edge: Edge,
     rules: &Rules,
@@ -429,8 +430,10 @@ pub(crate) fn trace(
                 EQV0314,
                 format!(
                     "{} is not in the standard clock gate form (transparent while the clock \
-                     is low, positive edge, output read only by an `and` with that clock)",
-                    flat.latch_label(l)
+                     is low, positive edge, output read only by an `and` with that clock); it \
+                     is a latch of module `{}`",
+                    flat.latch_label(l),
+                    model.modules[flat.path_mod[flat.latch_org[l].path as usize].index()].name
                 ),
             ));
         }

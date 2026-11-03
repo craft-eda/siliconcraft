@@ -19,8 +19,15 @@
 //!   are the active values of the asynchronous controls (Table 11, p. 161): clear active
 //!   gives 0, preset active gives 1; both active give `clear_preset_var1` for variable1 and
 //!   `clear_preset_var2` for variable2, which the checker does not build.
-//! - `latch` \[@liberty-rm, p. 183\] is not blasted: the checker accepts a latch only as the
-//!   integrated clock gate, which [`CellLib::split_gate`] takes apart.
+//! - `latch` \[@liberty-rm, p. 183\]: variable1 is the stored bit, variable2 its complement.
+//!   The latch is transparent while `enable` is true and then takes `data_in`; `clear` and
+//!   `preset` are level controls with the meaning of the `ff` group (clear active gives 0,
+//!   preset active gives 1). The model [`Latch`] is transparent while `enable | clear` with data
+//!   `data_in & !clear` (`enable | preset` and `data_in | preset` for a preset), which is the
+//!   same stored value in every state. Refused (`EQV0342`): a missing `enable` or `data_in`,
+//!   `enable_also`, both `clear` and `preset`, and a state variable read by any of the four
+//!   expressions. A latch that builds is accepted by the one-clock encoder only in the
+//!   standard clock gate form (`EQV0314`, `crate::clock_gate`).
 //!
 //! The held Liberty reference has the pages above. The edge reading is: the active edge is the
 //! rising edge of the `clocked_on` expression (the `clocked_on : "CP"` example of p. 160 is a
@@ -46,13 +53,13 @@ use sc_api::diag::Diagnostic;
 use sc_io::liberty::expr::Expr;
 
 use super::{CellInfo, CellLib, CellLogic, SeqFn};
-use crate::codes::{EQV0336, EQV0337, EQV0338};
+use crate::codes::{EQV0336, EQV0337, EQV0338, EQV0342};
 use crate::ir::{
-    Bits4, DeclName, Dir, Edge, Level, Module, Node, Op, Port, Reg, RegName, Sig, SigId,
+    Bits4, DeclName, Dir, Edge, Latch, Level, Module, Node, Op, Port, Reg, RegName, Sig, SigId,
 };
 
 /// The model module of the library cell `cell`, built from its Liberty `function`,
-/// `three_state` and `ff` data.
+/// `three_state`, `ff` and `latch` data.
 ///
 /// The module is named like the cell; its ports are the input and output pins, one bit each.
 /// `Ok(None)` for a cell that needs no module: a cell without any output function (a filler, a
@@ -65,9 +72,10 @@ use crate::ir::{
 /// `EQV0336` when the library has no cell `cell`, the cell has a function that does not parse,
 /// a bus, a state table, a `function` that names a pin the cell does not have, or an output
 /// pin without a `function` next to outputs with one. `EQV0337` for a sequential element the
-/// model has no form for: a latch, a two-stage flip-flop, a `clocked_on` that is not a pin or
+/// model has no form for: a two-stage flip-flop, a `clocked_on` that is not a pin or
 /// the inverse of a pin, a flip-flop without `clocked_on` or `next_state`, a `next_state` that
 /// names the second state variable. `EQV0338` for a flip-flop with both `clear` and `preset`.
+/// `EQV0342` for a latch group the model has no form for (see the module documentation).
 /// `EQV0336` also for a pin whose direction is not `input` or `output`.
 pub fn functional_module(lib: &CellLib, cell: &str) -> Result<Option<Module>, Vec<Diagnostic>> {
     let Some(info) = lib.get(cell) else {
@@ -96,6 +104,7 @@ pub fn functional_module(lib: &CellLib, cell: &str) -> Result<Option<Module>, Ve
             Kind::Function => EQV0336,
             Kind::Seq => EQV0337,
             Kind::ClearPreset => EQV0338,
+            Kind::Latch => EQV0342,
         };
         vec![Diagnostic::new(
             code,
@@ -154,6 +163,7 @@ enum Kind {
     Function,
     Seq,
     ClearPreset,
+    Latch,
 }
 
 struct Fail {
@@ -164,6 +174,13 @@ struct Fail {
 fn function_err<T>(why: impl Into<String>) -> Result<T, Fail> {
     Err(Fail {
         kind: Kind::Function,
+        why: why.into(),
+    })
+}
+
+fn latch_err<T>(why: impl Into<String>) -> Result<T, Fail> {
+    Err(Fail {
+        kind: Kind::Latch,
         why: why.into(),
     })
 }
@@ -284,7 +301,20 @@ impl Build {
         let mut scope = b.env.clone();
         let mut shared = Vec::new();
         if let Some(seq) = &logic.seq {
-            let (iq, iqn) = b.flop(seq)?;
+            let (iq, iqn) = if seq.latch {
+                // The complement is built only when an output reads it: a node that reads the
+                // stored value and is not the `and` of a clock gate would refuse the gate.
+                let inv = &seq.state.1;
+                let read = logic.outputs.iter().any(|o| {
+                    [o.function.as_ref(), o.three_state.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|e| mentions(e, inv))
+                });
+                b.latch(seq, read)?
+            } else {
+                b.flop(seq)?
+            };
             scope.insert(seq.state.0.clone(), iq);
             if let Some(n) = iqn {
                 scope.insert(seq.state.1.clone(), n);
@@ -343,13 +373,75 @@ impl Build {
         }
     }
 
-    /// The flip-flop of the `ff` group: returns the state variable signals.
-    fn flop(&mut self, seq: &SeqFn) -> Result<(SigId, Option<SigId>), Fail> {
-        if seq.latch {
-            return seq_err(
-                "has a latch group, which the checker accepts only as an integrated clock gate",
+    /// The latch of the `latch` group: returns the state variable signals, the complement only
+    /// when `complement` is set.
+    fn latch(&mut self, seq: &SeqFn, complement: bool) -> Result<(SigId, Option<SigId>), Fail> {
+        if seq.clocked_on_also {
+            return latch_err("has a latch group with `enable_also`, a second enable");
+        }
+        let Some(enable) = &seq.clocked_on else {
+            return latch_err("has a latch group without `enable`");
+        };
+        let Some(data) = &seq.next_state else {
+            return latch_err("has a latch group without `data_in`");
+        };
+        if seq.clear.is_some() && seq.preset.is_some() {
+            return latch_err(
+                "has a latch group with both `clear` and `preset`, which the model latch \
+                 does not hold",
             );
         }
+        let parts = [
+            ("enable", Some(enable)),
+            ("data_in", Some(data)),
+            ("clear", seq.clear.as_ref()),
+            ("preset", seq.preset.as_ref()),
+        ];
+        for (what, e) in parts {
+            let Some(e) = e else { continue };
+            for var in [&seq.state.0, &seq.state.1] {
+                if mentions(e, var) {
+                    return latch_err(format!(
+                        "has a latch group that reads the state variable `{var}` in `{what}`"
+                    ));
+                }
+            }
+        }
+        let scope = self.env.clone();
+        let mut en = self.expr(enable, &scope, "`enable`")?;
+        let mut d = self.expr(data, &scope, "`data_in`")?;
+        if let Some(c) = &seq.clear {
+            let c = self.expr(c, &scope, "`clear`")?;
+            en = self.node(Op::Or, &[en, c]);
+            let nc = self.node(Op::Not, &[c]);
+            d = self.node(Op::And, &[d, nc]);
+        }
+        if let Some(p) = &seq.preset {
+            let p = self.expr(p, &scope, "`preset`")?;
+            en = self.node(Op::Or, &[en, p]);
+            d = self.node(Op::Or, &[d, p]);
+        }
+        let name = DeclName::parse(&seq.state.0).map_err(|e| Fail {
+            kind: Kind::Latch,
+            why: format!(
+                "the state variable `{}` is not a latch name: {e}",
+                seq.state.0
+            ),
+        })?;
+        let q = self.sig();
+        self.m.latches.push(Latch {
+            name: RegName(vec![name]),
+            en,
+            en_level: Level::High,
+            d,
+            q,
+        });
+        let qn = complement.then(|| self.node(Op::Not, &[q]));
+        Ok((q, qn))
+    }
+
+    /// The flip-flop of the `ff` group: returns the state variable signals.
+    fn flop(&mut self, seq: &SeqFn) -> Result<(SigId, Option<SigId>), Fail> {
         if seq.clocked_on_also {
             return seq_err("has `clocked_on_also`, a two-stage flip-flop with a slave clock");
         }

@@ -705,7 +705,7 @@ pub fn clock_nets_with(
                 )]);
             }
             let root = flat.top_map[p.sig.index()];
-            let gates = clock_gate::trace(&mut flat, root, *edge, rules)?;
+            let gates = clock_gate::trace(&mut flat, m, root, *edge, rules)?;
             Ok(ClockNets {
                 spec: clock.clone(),
                 flat,
