@@ -154,6 +154,7 @@ fn fingerprint(t: &Timer) -> String {
         (
             t.stale,
             t.v_clamped.clone(),
+            t.v_clamped_ideal.clone(),
             t.v_dropped.clone(),
             t.notes.len()
         ),

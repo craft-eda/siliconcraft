@@ -59,6 +59,9 @@ pub struct FwdOut {
     pub arc_delay: Vec<ArcDelay>,
     /// The number of estimate queries outside the fit range (`TIM0303`), by vertex.
     pub clamped: Vec<u32>,
+    /// The number of clock-to-output queries at an ideal clock pin outside the fit range
+    /// (`TIM0309`), by vertex.
+    pub clamped_ideal: Vec<u32>,
     /// Whether an input port has an input delay dropped, by vertex.
     pub dropped: Vec<bool>,
     /// The fallbacks of the wire model, by the vertex that found them, in vertex order.
@@ -150,6 +153,7 @@ pub(crate) fn cell_hop(
                 delay: co.drv_delay,
                 slew: co.drv_slew,
                 clamped: co.clamped,
+                gain_clamped: co.gain_clamped,
             }),
             fb,
         );
@@ -449,7 +453,13 @@ fn launch(
                 let Some(r) = eval_cell(env, rec, v, 0.0, el, out_rf, out) else {
                     continue;
                 };
-                out.clamped += u32::from(r.clamped);
+                // Slew 0 is below the slew range of the fit, not a real overload; a load
+                // beyond the gain range stays a `TIM0303` query.
+                if r.gain_clamped {
+                    out.clamped += 1;
+                } else {
+                    out.clamped_ideal += u32::from(r.clamped);
+                }
                 ad[el.idx()][pin_edge.idx()][out_rf.idx()] = r.delay;
                 merge_into(
                     el,
@@ -577,6 +587,11 @@ fn borrow(
                                         r.clamped
                                     } else {
                                         b.clamped
+                                    },
+                                    gain_clamped: if r.delay < b.delay {
+                                        r.gain_clamped
+                                    } else {
+                                        b.gain_clamped
                                     },
                                 },
                             });
@@ -717,6 +732,7 @@ pub fn forward(
     let mut res = FwdOut {
         arc_delay: vec![NAN_DELAY; g.arcs.len()],
         clamped: vec![0; nv],
+        clamped_ideal: vec![0; nv],
         dropped: vec![false; nv],
         fallbacks: BTreeMap::new(),
     };
@@ -778,6 +794,7 @@ pub fn forward(
                 res.arc_delay[a as usize] = d;
             }
             res.clamped[v] = o.clamped;
+            res.clamped_ideal[v] = o.clamped_ideal;
             res.dropped[v] = o.dropped_input;
             if !o.fallbacks.is_empty() {
                 res.fallbacks

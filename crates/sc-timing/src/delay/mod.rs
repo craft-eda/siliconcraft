@@ -34,7 +34,7 @@ pub(crate) fn inject_packed_reserve_failure(at: Option<usize>) {
     packed_build::inject_reserve_failure(at);
 }
 
-use crate::codes::OUT_OF_FIT_RANGE;
+use crate::codes::{IDEAL_CLOCK_SLEW, OUT_OF_FIT_RANGE};
 use crate::types::{El, Rf};
 
 /// The delay and output slew of one arc evaluation, in ps.
@@ -49,6 +49,9 @@ pub struct ArcOut {
     /// was clamped or the slew clipped. Count these and report them with
     /// [`out_of_range_note`].
     pub clamped: bool,
+    /// Part of `clamped`: the gain lay above the range (an overloaded driver), so the query is
+    /// a real overload and not only a slew or a small gain clamped to the sampled range.
+    pub gain_clamped: bool,
 }
 
 static NEGATIVE: AtomicU64 = AtomicU64::new(0);
@@ -188,6 +191,7 @@ pub fn merge(el: El, a: ArcOut, b: ArcOut) -> ArcOut {
         delay: pick(a.delay, b.delay),
         slew: pick(a.slew, b.slew),
         clamped: a.clamped || b.clamped,
+        gain_clamped: a.gain_clamped || b.gain_clamped,
     }
 }
 
@@ -201,6 +205,21 @@ pub fn out_of_range_note(count: u64) -> Option<Diagnostic> {
             format!(
                 "{count} delay queries lay outside the fit range of their arc: the gain was \
                  clamped and the slew clipped to the range"
+            ),
+        )
+    })
+}
+
+/// The `TIM0309` note for `count` clock-to-output estimate queries at the slew 0 of an ideal
+/// clock pin that lay below the slew range of their arc, or `None` for 0.
+#[must_use]
+pub fn ideal_clock_note(count: u64) -> Option<Diagnostic> {
+    (count > 0).then(|| {
+        Diagnostic::new(
+            IDEAL_CLOCK_SLEW,
+            format!(
+                "{count} clock-to-output delay queries read the slew 0 of an ideal clock pin, \
+                 below the fit range of their arc: the slew was clipped to the range"
             ),
         )
     })
@@ -1119,11 +1138,13 @@ mod tests {
             delay: f64::NAN,
             slew: 1.0,
             clamped: false,
+            gain_clamped: false,
         };
         let ok = ArcOut {
             delay: 1.0,
             slew: 1.0,
             clamped: false,
+            gain_clamped: false,
         };
         let r = std::panic::catch_unwind(|| merge(El::Late, bad, ok));
         assert!(r.is_err());

@@ -81,6 +81,8 @@ pub struct CeffOut {
     /// The table evaluation at `c_eff` lay outside the fit range (estimate mode); count it for
     /// `TIM0303`.
     pub clamped: bool,
+    /// Part of `clamped`: the gain lay above the range.
+    pub gain_clamped: bool,
 }
 
 /// The tolerance on the residual of eq. (12) first line, as a fraction of the total
@@ -277,6 +279,7 @@ fn ceff_with(
         steps,
         residual,
         clamped: t.clamped,
+        gain_clamped: t.gain_clamped,
     };
     let fr = progress(thr, out);
     let rd = driver_resistance(at_total, ctot, &fr, thr.derate);

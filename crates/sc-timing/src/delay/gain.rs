@@ -233,6 +233,7 @@ impl DelayCalc for Gain {
                     delay: fit.delay_ps(g.target, in_slew) + f64::from(n) * stage.delay_ps,
                     slew: stage.slew_ps,
                     clamped: false,
+                    gain_clamped: false,
                 };
                 super::note_negative(&r);
                 return Some(r);
@@ -250,6 +251,7 @@ impl DelayCalc for Gain {
             delay: fit.delay_ps(h_raw, in_slew),
             slew: slew_ps,
             clamped: false,
+            gain_clamped: false,
         };
         super::note_negative(&r);
         Some(r)

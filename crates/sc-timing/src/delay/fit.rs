@@ -52,13 +52,14 @@ impl DelayCalc for Estimate {
         } else {
             0.0
         };
-        let (h, clamped) = if fit.samples == 0 {
-            (h_raw, false)
+        let (h, clamped, gain_clamped) = if fit.samples == 0 {
+            (h_raw, false, false)
         } else {
             // `max` and `min` return the bound for a NaN input, so the gain is always a number.
             (
                 h_raw.max(fit.gain_lo).min(fit.gain_hi),
                 !fit.in_range(h_raw, in_slew),
+                h_raw > fit.gain_hi,
             )
         };
         let slew_ps = match slew {
@@ -74,6 +75,7 @@ impl DelayCalc for Estimate {
             delay: fit.delay_ps(h, in_slew),
             slew: slew_ps,
             clamped,
+            gain_clamped,
         };
         super::note_negative(&r);
         Some(r)

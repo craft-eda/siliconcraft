@@ -115,6 +115,7 @@ pub fn table_arc(
             delay,
             slew: 0.0,
             clamped: false,
+            gain_clamped: false,
         });
     }
     let args = delay_args(in_slew, load_ff);
@@ -124,6 +125,7 @@ pub fn table_arc(
         delay,
         slew,
         clamped: false,
+        gain_clamped: false,
     };
     super::note_negative(&r);
     Some(r)

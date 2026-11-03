@@ -580,6 +580,7 @@ impl Timer {
             }
         }
         self.v_clamped[vi] = o.clamped;
+        self.v_clamped_ideal[vi] = o.clamped_ideal;
         self.v_dropped[vi] = o.dropped_input;
         if o.fallbacks.is_empty() {
             self.v_fallbacks.remove(&v);

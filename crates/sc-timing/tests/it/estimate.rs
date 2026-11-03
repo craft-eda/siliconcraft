@@ -169,19 +169,37 @@ fn slew(t: &mut Timer, name: &str) -> [f64; 2] {
     t.slew(v, SC).unwrap()[El::Late.idx()]
 }
 
-/// The count of the `TIM0303` note of the timer, 0 when there is none.
-fn out_of_range(t: &mut Timer) -> u64 {
+/// The count of the note `code` of the timer, 0 when there is none; its message must start
+/// with `text` after the count, and the timer has at most one note of the code.
+fn note_count(t: &mut Timer, code: &str, text: &str) -> u64 {
     let notes: Vec<Diagnostic> = t.notes().unwrap().to_vec();
-    let Some(n) = notes.iter().find(|d| d.code().as_str() == "TIM0303") else {
+    let mut found = notes.iter().filter(|d| d.code().as_str() == code);
+    let Some(n) = found.next() else {
         return 0;
     };
+    assert!(found.next().is_none(), "{code} twice");
     let (count, rest) = n.message.split_once(' ').unwrap();
-    assert!(
-        rest.starts_with("delay queries lay outside the fit range of their arc"),
-        "{}",
-        n.message
-    );
+    assert!(rest.starts_with(text), "{}", n.message);
     count.parse().unwrap()
+}
+
+/// The count of the `TIM0303` note of the timer, 0 when there is none.
+fn out_of_range(t: &mut Timer) -> u64 {
+    note_count(
+        t,
+        "TIM0303",
+        "delay queries lay outside the fit range of their arc",
+    )
+}
+
+/// The count of the `TIM0309` note of the timer (clock-to-output queries at the slew 0 of an
+/// ideal clock pin), 0 when there is none.
+fn ideal_clock(t: &mut Timer) -> u64 {
+    note_count(
+        t,
+        "TIM0309",
+        "clock-to-output delay queries read the slew 0 of an ideal clock pin",
+    )
 }
 
 /// The arcs of cell `cell` from pin `from` to pin `to`, in library order.
@@ -830,17 +848,47 @@ fn macro_pins_give_finite_values() {
         let s = t.slack(v, SC, El::Early).unwrap().unwrap();
         assert!(s.iter().all(|x| x.is_finite()), "{wire}: {s:?}");
         if wire == "none" {
-            // Two sources of `TIM0303`, counted apart: the clock-to-output arc of the macro
-            // reads the slew 0 of the ideal clock, below its slew range (two analysis kinds,
-            // two output edges: 4 queries), and the data pin of the macro (15 fF) is beyond
+            // Two sources, counted apart: the clock-to-output arc of the macro reads the slew
+            // 0 of the ideal clock, below its slew range (two analysis kinds, two output
+            // edges: 4 queries, `TIM0309`), and the data pin of the macro (15 fF) is beyond
             // the gain range of `buf_1` (gain 7.1: two analysis kinds, two input edges, 4
-            // more). With `buf_8` (gain 2.1) only the clock queries remain.
-            assert_eq!(out_of_range(&mut t), 8);
+            // `TIM0303`). With `buf_8` (gain 2.1) no query is out of range.
+            assert_eq!(ideal_clock(&mut t), 4);
+            assert_eq!(out_of_range(&mut t), 4);
             let mut t8 = timer(&design("buf_8"), &knobs("estimate", wire, model));
-            assert_eq!(out_of_range(&mut t8), 4);
+            assert_eq!(ideal_clock(&mut t8), 4);
+            assert_eq!(out_of_range(&mut t8), 0);
         } else {
-            assert!(out_of_range(&mut t) >= 8, "{wire}");
+            assert_eq!(ideal_clock(&mut t), 4, "{wire}");
+            assert!(out_of_range(&mut t) >= 4, "{wire}");
         }
+    }
+}
+
+/// The clock-to-output arc of the macro driving a port of 2000 fF: its load is beyond the gain
+/// range of the fit, a real overload, so its 4 queries stay in `TIM0303` and none is counted
+/// in `TIM0309`, also with wires.
+#[test]
+fn an_overloaded_clock_to_output_arc_counts_in_both_notes() {
+    let libs = with_aux();
+    let mut s = Spec::default();
+    s.port("clk", PortDir::Input, "clk", (0.0, 0.0));
+    s.port("q", PortDir::Output, "n_q", (200.0, 0.0));
+    s.inst(
+        "ram",
+        "ram_macro",
+        &[("CLK", "clk"), ("Q", "n_q")],
+        (50.0, 0.0),
+    );
+    let sdc = "set_units -time ps -capacitance fF\n\
+               create_clock -name clk -period 4000 -waveform {0 2000} [get_ports clk]\n\
+               set_output_delay 100 -clock clk [get_ports q]\n\
+               set_load 2000 [get_ports q]\n";
+    let db = s.db(libs, sdc);
+    for (wire, model) in [("none", "lumped"), ("steiner", "ceff")] {
+        let mut t = timer(&db, &knobs("estimate", wire, model));
+        assert_eq!(ideal_clock(&mut t), 0, "{wire}");
+        assert_eq!(out_of_range(&mut t), 4, "{wire}");
     }
 }
 

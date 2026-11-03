@@ -33,7 +33,9 @@ use crate::codes::{
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{ClockCx, Resolved, pin_recs, resolve};
 use crate::delay::gain::{gain_model, reference_buffer};
-use crate::delay::{ArcModel, DelayCalc, DelayMode, PackedLib, calc, out_of_range_note};
+use crate::delay::{
+    ArcModel, DelayCalc, DelayMode, PackedLib, calc, ideal_clock_note, out_of_range_note,
+};
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
 use crate::incr::{IncrStats, Pending};
 use crate::knobs::{TimingKnobs, WireKnobs};
@@ -105,6 +107,8 @@ pub struct Timer {
     pub(crate) ep_of: Vec<u32>,
     /// The estimate queries outside the fit range, by vertex.
     pub(crate) v_clamped: Vec<u32>,
+    /// The clock-to-output queries at an ideal clock pin outside the fit range, by vertex.
+    pub(crate) v_clamped_ideal: Vec<u32>,
     /// Whether an input port dropped an input delay, by vertex.
     pub(crate) v_dropped: Vec<bool>,
     /// The fallbacks of the wire model that each vertex found.
@@ -492,6 +496,7 @@ impl Timer {
             init: Vec::new(),
             ep_of,
             v_clamped: Vec::new(),
+            v_clamped_ideal: Vec::new(),
             v_dropped: Vec::new(),
             v_fallbacks: BTreeMap::new(),
             pending: Pending::default(),
@@ -607,6 +612,7 @@ impl Timer {
         self.tags = tags;
         self.arc_delay = fwd.arc_delay;
         self.v_clamped = fwd.clamped;
+        self.v_clamped_ideal = fwd.clamped_ideal;
         self.v_dropped = fwd.dropped;
         self.v_fallbacks = fwd.fallbacks;
         self.init = init;
@@ -748,7 +754,9 @@ impl Timer {
                 ),
             ));
         }
+        let ideal: u64 = self.v_clamped_ideal.iter().map(|&c| u64::from(c)).sum();
         notes.extend(out_of_range_note(clamped));
+        notes.extend(ideal_clock_note(ideal));
         notes.extend(log.notes());
         let timed = |i: usize| {
             self.constrained[i]

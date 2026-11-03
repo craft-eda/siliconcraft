@@ -59,6 +59,7 @@ mod tests {
             steps: 0,
             residual: 0.0,
             clamped: false,
+            gain_clamped: false,
         });
         c.sink_delay.push([[1.0; 2]; 2]);
         c.sink_slew.push([[1.0; 2]; 2]);
