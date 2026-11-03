@@ -141,7 +141,7 @@ The netlist keeps the modules of the Bit IR, and a module instantiated several t
 - self-check: one copy is read back against the Bit IR module, every other copy is compared with that copy by structural identity of the spliced region (same masters and connections in the same order);
 - noncritical exclusions are taken per copy and applied to all.
 
-The scoped map built today reaches the copy the literal table names; the other copies keep their earlier cover, which the read-back checks like any module.
+The scoped map built today has no copy lists: it splices the module the literal table names and reads back the whole netlist against the Bit IR, which fails on the copies of a uniquified netlist (`SYN0527`).
 
 ### Boundaries
 

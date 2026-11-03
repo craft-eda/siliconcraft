@@ -2119,10 +2119,10 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Timing-driven incremental re-mapping of critical logic"
 need = "Re-map critical logic under a timing model during optimisation."
 reference = "none"
-status = "done"
+status = "planned"
 issues = [300]
 own = true
-note = "`synth.map` with `map.scope = critical` remaps the gates that `map.critical` picks by provider slack (`slack`, `wns_range`, `percent_cells`) plus `map.scope_halo` levels of fan-in gates; `noncritical` remaps the rest without the gates another step changed (map record, buffers, buffer nets). Each region is covered apart under provider times and spliced in one transaction; instances outside keep IDs and names; a scope without gates keeps the epoch with a note. One copy of a shared module is remapped; the other copies keep their cover. The read-back covers the whole netlist."
+note = "`synth.map` with `map.scope = critical` remaps the gates that `map.critical` picks by provider slack (`slack`, `wns_range`, `percent_cells`) plus `map.scope_halo` levels of fan-in gates; `noncritical` remaps the rest without the gates another step changed (map record, buffers, buffer nets). Each region is covered apart under provider times and spliced in one transaction; instances outside keep IDs and names; a scope without gates keeps the epoch with a note. The read-back compares the whole netlist with the Bit IR, so a netlist after `design.uniquify` (needed by the timer when a module has several instances) fails it with `SYN0527`: per-copy times, splice and read-back are not built."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
