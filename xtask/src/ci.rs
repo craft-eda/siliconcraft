@@ -69,6 +69,23 @@ fn cargo_scoped(head: &[&str], scope: &Scope, tail: &[&str], env: &[(&str, &str)
     cmd::run_with("cargo", &refs, None, env)
 }
 
+fn review_metrics_steps(selection: &Selection) -> Vec<(Scope, Vec<&'static str>)> {
+    let mut steps = Vec::new();
+    if selection.crates.contains("sc-view") {
+        steps.push((
+            Scope::Packages(vec!["sc-view".into()]),
+            vec!["--features", "review-metrics"],
+        ));
+    }
+    if selection.crates.contains("sc-ui") {
+        steps.push((
+            Scope::Packages(vec!["sc-ui".into()]),
+            vec!["--features", "review-metrics", "--lib", "--example", "review"],
+        ));
+    }
+    steps
+}
+
 /// Prints why a step does not run.
 fn skip(step: &str, why: &str) {
     eprintln!("ci: skip {step}: {why}");
@@ -268,6 +285,17 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
         let scope = ["-p".to_owned(), "sc-app".to_owned()];
         testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
     }
+    for (scope, extra) in review_metrics_steps(sel) {
+        testcache::nextest(root, &scope.args(), &extra, &seed, cache)?;
+    }
+    for krate in ["sc-view", "sc-ui"] {
+        if !has(krate) {
+            skip(
+                &format!("review-metrics tests of {krate}"),
+                "the crate is not affected",
+            );
+        }
+    }
     Ok(())
 }
 
@@ -353,6 +381,61 @@ fn dependency_policy() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_metrics_tests_follow_affected_selection_and_keep_opt_in_targets() {
+        let selected = |crates: &[&str]| Selection {
+            crates: crates.iter().map(|name| (*name).to_owned()).collect(),
+            ..Selection::default()
+        };
+        for crates in [
+            &[][..],
+            &["sc-core"][..],
+            &["xtask", "xtask-stack"][..],
+            &["sc-render", "sc-craft-adapter"][..],
+        ] {
+            assert!(
+                review_metrics_steps(&selected(crates)).is_empty(),
+                "unaffected review crates must not opt in: {crates:?}"
+            );
+        }
+        assert!(
+            review_metrics_steps(&Selection {
+                docs: true,
+                ..Selection::default()
+            })
+            .is_empty()
+        );
+        let view = || (
+            Scope::Packages(vec!["sc-view".into()]),
+            vec!["--features", "review-metrics"],
+        );
+        let ui = || (
+            Scope::Packages(vec!["sc-ui".into()]),
+            vec!["--features", "review-metrics", "--lib", "--example", "review"],
+        );
+        assert_eq!(review_metrics_steps(&selected(&["sc-view"])), [view()]);
+        assert_eq!(review_metrics_steps(&selected(&["sc-ui"])), [ui()]);
+        assert_eq!(
+            review_metrics_steps(&selected(&["sc-ui", "sc-view", "sc-core"])),
+            [view(), ui()]
+        );
+        let workspace = affected::Workspace {
+            packages: ["sc-core", "sc-view", "sc-ui"]
+                .into_iter()
+                .map(|name| affected::Package {
+                    name: name.into(),
+                    dir: format!("crates/{name}"),
+                    deps: vec![],
+                })
+                .collect(),
+            external_inputs: vec![],
+        };
+        assert_eq!(
+            review_metrics_steps(&affected::full_selection(&workspace, vec!["--full".into()])),
+            [view(), ui()]
+        );
+    }
 
     /// The mutation controls of `sc-equiv-model` run in the nextest step: the crate names
     /// itself as a dev-dependency with the feature, so its test builds have it on, and
