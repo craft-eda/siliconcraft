@@ -49,6 +49,15 @@ const OPENERS: &[&str] = &[
 ];
 
 /// True when `kw` opens a block inside `ctx`.
+/// True when `kw` (upper case) is a keyword that can start an item in `ctx`.
+fn is_keyword(ctx: &str, kw: &str) -> bool {
+    kw == "END"
+        || opens(ctx, kw)
+        || OPENERS.contains(&kw)
+        || constructs::find(ctx, kw).is_some()
+        || (ctx == "VIARULE" && constructs::find("VIARULE LAYER", kw).is_some())
+}
+
 fn opens(ctx: &str, kw: &str) -> bool {
     match ctx {
         "top" => matches!(
@@ -357,6 +366,19 @@ impl<'a> Reader<'a> {
             self.tally.unknown(LEF0004, ctx, &short(raw), k.span());
             return self.skip_stmt(k, ctx).map(|_| ());
         };
+        // Keywords are case insensitive (LEF/DEF 6.0 reference p7, "Typographic and Syntax
+        // Conventions"): a statement keyword in another case is read as its upper-case form.
+        let upper;
+        let kw = if kw.bytes().any(|b| b.is_ascii_lowercase()) {
+            upper = kw.to_ascii_uppercase();
+            if is_keyword(ctx, &upper) {
+                upper.as_str()
+            } else {
+                kw
+            }
+        } else {
+            kw
+        };
         if kw == "END" {
             return self.end(k);
         }
@@ -521,7 +543,7 @@ impl<'a> Reader<'a> {
     fn eat_word(&mut self, w: &[u8]) -> Result<bool, Halt> {
         let hit = self
             .peek()?
-            .is_some_and(|t| t.kind == Kind::Word && self.sc.bytes(t) == w);
+            .is_some_and(|t| t.kind == Kind::Word && self.sc.bytes(t).eq_ignore_ascii_case(w));
         if hit {
             self.next()?;
         }
@@ -725,12 +747,13 @@ impl<'a> Reader<'a> {
     }
 
     fn end(&mut self, k: Tok) -> Flow {
+        let units = matches!(self.stack.last(), Some(Frame::Units(_)));
         let expected: Vec<u8> = match self.stack.last() {
             None => {
                 let nx = self.peek()?;
                 if let Some(t) = nx
                     && t.kind == Kind::Word
-                    && self.sc.bytes(t) == b"LIBRARY"
+                    && self.sc.bytes(t).eq_ignore_ascii_case(b"LIBRARY")
                 {
                     self.next()?;
                     self.done = true;
@@ -751,7 +774,11 @@ impl<'a> Reader<'a> {
             Some(Frame::ViaRule(r)) => r.name.as_bytes().to_vec(),
         };
         match self.next()? {
-            Some(t) if t.kind != Kind::Semi && self.sc.bytes(t) == expected.as_slice() => {
+            Some(t)
+                if t.kind != Kind::Semi
+                    && (self.sc.bytes(t) == expected.as_slice()
+                        || (units && self.sc.bytes(t).eq_ignore_ascii_case(b"UNITS"))) =>
+            {
                 self.pop(t.end);
                 Ok(())
             }
@@ -1739,6 +1766,31 @@ END s
         // The via is read now; the rule and the extension are noted.
         assert_eq!(lef.vias.len(), 1);
         assert_eq!(diags.len(), 2, "{diags:?}");
+    }
+
+    #[test]
+    fn keywords_are_case_insensitive() {
+        // The via form of the ASAP7 tech LEF: `Default` after the name; statement keywords in
+        // other cases too. Names stay case sensitive.
+        let src = "\
+VIA VIA12 Default
+  Layer M1 ;
+ rect -0.02 -0.02 0.02 0.02 ;
+  LAYER m2 ;
+ RECT -0.02 -0.02 0.02 0.02 ;
+End VIA12
+end library
+";
+        let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(lef.vias.len(), 1);
+        assert!(lef.vias[0].default);
+        let layers: Vec<&str> = lef.vias[0].layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(layers, ["M1", "m2"]);
+        // The name after `END` is still compared exactly.
+        let err = read(b"VIA v DEFAULT\n  LAYER M1 ;\nEND V\n", "t.lef").unwrap_err();
+        assert_eq!(codes(&err), vec!["LEF0001"]);
+        assert!(err[0].message.contains("expected `END v`"), "{err:?}");
     }
 
     #[test]
