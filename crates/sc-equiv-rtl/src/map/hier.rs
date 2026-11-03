@@ -1348,6 +1348,11 @@ fn declare_iface_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
                 init: None,
             },
         );
+        if dir == Dir::Out && !net {
+            // A bit the body leaves undriven reads the initial value of the interface
+            // variable (6.8), as for the variable itself.
+            init::map_variable_init_from(bm, mid, internal)?;
+        }
         bm.ports.push(PortRec {
             group: None,
             plain,
@@ -1564,20 +1569,7 @@ fn declare_signal_as(
     }
     let net = m.kind == "Net";
     if net {
-        let Some(nt) = ast.child(m, "netType").map_err(one)? else {
-            return Err(malformed(m, "netType"));
-        };
-        tristate::refuse_net_type(m, &nt.name)?;
-        tristate::refuse_strength(m)?;
-        if nt.name != "wire" && nt.name != "tri" {
-            return Err(unsupported(
-                m,
-                &format!(
-                    "a net of type `{}`; only `wire` and `tri` are mapped",
-                    nt.name
-                ),
-            ));
-        }
+        check_net(ast, m)?;
     }
     let ty = bm.ctx.type_of(m)?;
     let width = ty.width;

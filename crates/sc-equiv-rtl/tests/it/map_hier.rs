@@ -783,6 +783,31 @@ fn a_modport_output_that_names_a_wire_is_a_net() {
 }
 
 #[test]
+fn a_modport_output_never_written_reads_the_initial_value() {
+    let m = ok("hier_modport_init_never");
+    let prod = callee(&m, inst(top(&m), "p"));
+    let v = port_str(prod, "b.v[3:0]").sig;
+    let mut n = prod.nodes.iter().find(|n| n.out == v).unwrap();
+    if n.op == Op::Concat && n.args.len() == 1 {
+        n = prod.nodes.iter().find(|m| m.out == n.args[0]).unwrap();
+    }
+    // 4'h5, not x (IEEE 1800-2023 6.8).
+    assert_eq!(n.op, Op::Const(Bits4::from_u64(4, 5)), "{n:?}");
+}
+
+#[test]
+fn a_modport_output_partly_written_reads_the_initial_value_in_the_rest() {
+    let m = ok("hier_modport_init_part");
+    let prod = callee(&m, inst(top(&m), "p"));
+    let v = port_str(prod, "b.v[3:0]").sig;
+    let join = prod.nodes.iter().find(|n| n.out == v).unwrap();
+    assert_eq!(join.op, Op::Concat, "{join:?}");
+    // Bits 3:2 of 4'h5 are 2'b01.
+    let hi = prod.nodes.iter().find(|n| n.out == join.args[0]).unwrap();
+    assert_eq!(hi.op, Op::Const(Bits4::from_u64(2, 1)), "{hi:?}");
+}
+
+#[test]
 fn an_interface_port_with_no_connection_is_eqv0160() {
     // The worker rejects an unconnected interface port, so the connection is cut from a
     // recorded file: the instance names no interface.

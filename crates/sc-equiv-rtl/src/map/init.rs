@@ -605,6 +605,16 @@ fn fill_members(
 /// than the variable, and the errors of the expression rules. An initial value that is not a
 /// constant is decided after the body is mapped (`EQV0190`, `EQV0191`).
 pub fn map_variable_init(bm: &mut BodyMap<'_>, id: NodeId, var: &Node) -> R<()> {
+    map_variable_init_from(bm, id, var)
+}
+
+/// As [`map_variable_init`], for the symbol `id` that takes the initial value of the variable
+/// `var` (a modport port reads the value of the variable it names).
+///
+/// # Errors
+///
+/// As [`map_variable_init`].
+pub fn map_variable_init_from(bm: &mut BodyMap<'_>, id: NodeId, var: &Node) -> R<()> {
     let ast = bm.ctx.ast;
     let Some(width) = bm.variable_width(id) else {
         return Ok(());
