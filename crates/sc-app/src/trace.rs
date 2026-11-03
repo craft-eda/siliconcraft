@@ -101,7 +101,9 @@ fn build(
 ///
 /// # Errors
 /// `APP0415` for a filter that is not valid; `APP0416` if a text layer is wanted and a global
-/// subscriber is installed already (the file is then not touched); `IO0002` if the file
+/// subscriber of another owner is installed already, or the text layer was turned on before
+/// (the file is then not touched; in a build with `tracy`, the registry of `init_tracy` is
+/// ours and takes the first text layer); `IO0002` if the file
 /// cannot be created. Nothing is installed on an error. Without a text layer, an existing
 /// global subscriber is kept and the call does nothing.
 pub fn init_subscriber(
@@ -131,8 +133,16 @@ pub fn init_subscriber_with(
             "a trace subscriber is installed already, so the trace output cannot start",
         )
     };
-    if wanted && tracing::dispatcher::has_been_set() {
+    #[cfg(feature = "tracy")]
+    let own = profile || tracy::text_layer_installed();
+    #[cfg(not(feature = "tracy"))]
+    let own = false;
+    if wanted && !own && tracing::dispatcher::has_been_set() {
         return Err(already());
+    }
+    #[cfg(feature = "tracy")]
+    if own {
+        return tracy::install(filter, path, env.as_deref(), also, wanted, already);
     }
     let subscriber = build(filter, path, profile, env.as_deref(), also)?;
     match tracing::subscriber::set_global_default(subscriber) {
@@ -141,7 +151,8 @@ pub fn init_subscriber_with(
     }
 }
 
-/// Installs the Tracy layer as the global `tracing` subscriber.
+/// Installs the Tracy layer as the global `tracing` subscriber, with a text layer that is
+/// switched off until `init_subscriber` turns it on.
 ///
 /// Calling it again, or after another global subscriber was set, does nothing.
 #[cfg(feature = "tracy")]
@@ -335,9 +346,22 @@ mod tests {
 #[cfg(feature = "tracy")]
 pub mod tracy {
     use std::cell::RefCell;
+    use std::fs::File;
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+    use sc_api::diag::Diagnostic;
     use tracing::span::Attributes;
     use tracing_subscriber::Layer;
+    use tracing_subscriber::fmt::MakeWriter;
+    use tracing_subscriber::fmt::format::FmtSpan;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::{EnvFilter, Registry, reload};
+
+    use super::{parse_filter, resolve_filter};
+    use crate::sink::io_error;
     use tracing_subscriber::filter::filter_fn;
     use tracing_subscriber::layer::Context;
     use tracing_subscriber::registry::LookupSpan;
@@ -511,6 +535,133 @@ pub mod tracy {
             .next()?
             .parse()
             .ok()
+    }
+
+    /// The destinations of the text layer: the `trace.log` file and the optional second writer.
+    #[derive(Default)]
+    struct Sinks {
+        file: Option<File>,
+        also: Option<Box<dyn Write + Send>>,
+    }
+
+    /// The writer of the text layer; it forwards to whatever [`Sinks`] holds at that moment.
+    #[derive(Clone)]
+    struct Swap(Arc<Mutex<Sinks>>);
+
+    impl Write for Swap {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let file = s.file.as_mut().map(|f| f.write_all(b));
+            let pane = s.also.as_mut().map(|w| w.write_all(b));
+            file.transpose()?;
+            pane.transpose()?;
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(f) = s.file.as_mut() {
+                f.flush()?;
+            }
+            if let Some(w) = s.also.as_mut() {
+                w.flush()?;
+            }
+            Ok(())
+        }
+    }
+
+    impl MakeWriter<'_> for Swap {
+        type Writer = Swap;
+        fn make_writer(&self) -> Swap {
+            self.clone()
+        }
+    }
+
+    /// The text layer of the Tracy registry. The registry is global and fixed at start, so
+    /// the layer is installed switched off (filter `off`, no sinks) and `--trace` turns it on
+    /// through the reload handle. Fixed size: one filter, two writers.
+    struct Text {
+        filter: reload::Handle<EnvFilter, Registry>,
+        sinks: Arc<Mutex<Sinks>>,
+        taken: AtomicBool,
+    }
+
+    static TEXT: OnceLock<Text> = OnceLock::new();
+
+    /// Whether this module installed the global registry, with the text layer switched off.
+    pub(super) fn text_layer_installed() -> bool {
+        TEXT.get().is_some()
+    }
+
+    /// Installs the global registry with the Tracy layers and a switched-off text layer, once.
+    /// False if another global subscriber was there first.
+    fn install_registry() -> bool {
+        if TEXT.get().is_some() {
+            return true;
+        }
+        let sinks = Arc::new(Mutex::new(Sinks::default()));
+        let (filter, handle) = reload::Layer::new(EnvFilter::new("off"));
+        let text = tracing_subscriber::fmt::layer()
+            .with_writer(Swap(Arc::clone(&sinks)))
+            .with_ansi(false)
+            .with_span_events(FmtSpan::NEW)
+            .with_filter(filter);
+        let (zones, rest) = layers();
+        let registry = tracing_subscriber::registry()
+            .with(text)
+            .with(zones.and_then(rest));
+        if tracing::subscriber::set_global_default(registry).is_err() {
+            return false;
+        }
+        TEXT.set(Text {
+            filter: handle,
+            sinks,
+            taken: AtomicBool::new(false),
+        })
+        .is_ok()
+    }
+
+    /// The install of `init_subscriber_with` in a build with `tracy`: one registry with both
+    /// the Tracy layers and the text layer, which `--trace` turns on later.
+    pub(super) fn install(
+        filter: Option<&str>,
+        path: Option<&Path>,
+        env: Option<&str>,
+        also: Option<Box<dyn Write + Send>>,
+        wanted: bool,
+        already: impl Fn() -> Diagnostic,
+    ) -> Result<(), Diagnostic> {
+        // Check the request first: nothing is installed or created for a bad filter.
+        let parsed = if wanted {
+            let text = resolve_filter(filter, env).unwrap_or_default();
+            Some(parse_filter(&text)?)
+        } else {
+            None
+        };
+        let ours = install_registry();
+        let (Some(parsed), Some(path)) = (parsed, path) else {
+            return Ok(());
+        };
+        let Some(t) = TEXT.get().filter(|_| ours) else {
+            return Err(already());
+        };
+        // Take the slot first, so two callers cannot both create a file.
+        if t.taken.swap(true, Ordering::AcqRel) {
+            return Err(already());
+        }
+        let file = match File::create(path) {
+            Ok(f) => f,
+            Err(e) => {
+                t.taken.store(false, Ordering::Release);
+                return Err(io_error("create", path, &e));
+            }
+        };
+        let mut s = t.sinks.lock().unwrap_or_else(PoisonError::into_inner);
+        s.file = Some(file);
+        s.also = also;
+        drop(s);
+        let _ = t.filter.reload(parsed);
+        Ok(())
     }
 
     /// The two Tracy layers: the step and phase zones, and the generic span layer without

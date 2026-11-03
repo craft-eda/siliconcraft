@@ -92,6 +92,12 @@ path = "tests/it/main.rs"
 name = "trace"
 path = "tests/trace.rs"
 
+# Own process: the global tracing subscriber, installed by `init_tracy` first.
+[[test]]
+name = "trace_tracy"
+path = "tests/trace_tracy.rs"
+required-features = ["tracy"]
+
 # Own process: changes the working directory (ignored measurement).
 [[test]]
 name = "provider_measure"
