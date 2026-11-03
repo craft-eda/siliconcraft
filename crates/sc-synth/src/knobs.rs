@@ -74,7 +74,7 @@ sc_api::knobs! {
         fanout_term: bool = true, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999; Rezvani and Pedram, 2003"), experimental, semantic;
         /// How outputs that miss their required time are relaxed in the delay map:
         /// `per_output` each to its own best arrival; `worst` every output of the module to at
-        /// least the worst best arrival of the module.
+        /// least the worst best arrival of the module when one output misses.
         relax: String = "per_output", one_of("per_output", "worst"), proposed, experimental, semantic;
     }
 }

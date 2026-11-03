@@ -90,10 +90,14 @@ pub struct CoverTiming {
     /// (a literal demanded twice appears twice).
     pub arrival: Vec<(Lit, Fs)>,
     /// The required time each demand was held to: its required time from the module times, or
-    /// its pass-D arrival when that was later (relaxed); [`FS_INF`] when unconstrained.
+    /// its pass-D arrival when that was later (relaxed), or with [`Relax::Worst`] the worst
+    /// pass-D arrival of the module when a demand missed; [`FS_INF`] when unconstrained.
     pub required: Vec<(Lit, Fs)>,
-    /// The demands whose pass-D arrival was later than their required time, relaxed to it.
+    /// The demands whose pass-D arrival was later than their required time (relaxed).
     pub relaxed: u32,
+    /// Of the missed demands, the one of the latest pass-D arrival: that arrival and its own
+    /// required time. `(0, 0)` without a miss.
+    pub latest_miss: (Fs, Fs),
     /// The latest arrival of a demand after pass D, and after each later pass.
     pub worst: Vec<Fs>,
 }
@@ -205,7 +209,8 @@ pub fn cover_demands(
 
 /// The cover of `demands` for delay, then for area under required times: pass D chooses per
 /// node and phase the candidate of least arrival (ties by area flow, then candidate order);
-/// demands whose pass-D arrival misses their required time are relaxed to it; required times
+/// demands whose pass-D arrival misses their required time are relaxed (to their own arrival,
+/// or to the worst arrival of the module, see [`Relax`]); required times
 /// are propagated backwards over the chosen cover; then the area-flow pass and `exact` exact
 /// passes choose only among candidates whose arrival meets the required time of their node,
 /// with required times recomputed before each exact pass. After each pass a forward walk
@@ -249,6 +254,7 @@ pub fn cover_timed(
     st.forward(&mut t);
     // Relax the demands that pass D cannot meet.
     let mut relaxed = 0;
+    let mut latest_miss = (0, 0);
     let mut required = Vec::with_capacity(demands.len());
     let arrival = |d: &Lit| t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())];
     let missed = demands
@@ -263,6 +269,7 @@ pub fn cover_timed(
         let r = timed.times.required(*d);
         if a > r {
             relaxed += 1;
+            latest_miss = latest_miss.max((a, r));
         }
         required.push((*d, r.max(a).max(floor)));
     }
@@ -296,6 +303,7 @@ pub fn cover_timed(
             arrival,
             required,
             relaxed,
+            latest_miss,
             worst,
         }),
     })

@@ -536,3 +536,28 @@ fn a_wire_of_the_area_cover_is_in_the_literal_table_on_its_drivers_net() {
     assert!(e.net(o).is_some());
     assert_eq!(e.net(o), e.net(x));
 }
+
+#[test]
+fn map_relax_is_accepted_and_keeps_the_misses() {
+    let reg = registry();
+    let run = |relax: Option<&str>| {
+        let mut c = timed_ctx(&reg, 10);
+        call(&reg, &mut c).unwrap();
+        objective(&mut c, "delay");
+        if let Some(r) = relax {
+            c.env
+                .knobs
+                .insert("map.relax".into(), KnobValue::Str(r.into()));
+        }
+        call(&reg, &mut c).unwrap()
+    };
+    let per = run(None);
+    let worst = run(Some("worst"));
+    assert_eq!(per["relaxed"], worst["relaxed"], "{per} {worst}");
+    assert!(
+        worst["area_um2"].as_f64().unwrap() <= per["area_um2"].as_f64().unwrap(),
+        "{per} {worst}"
+    );
+    // This design has one cone per output, so both variants give the same netlist; the
+    // cover-level tests in sc-synth show the difference.
+}

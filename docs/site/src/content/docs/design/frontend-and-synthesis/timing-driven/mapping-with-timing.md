@@ -5,7 +5,7 @@ description: The delay of a match, the structural load model, the delay-ranked c
 
 This page states the design the code follows; part of it is built. The area mapper is on [Technology mapping](/design/frontend-and-synthesis/technology-mapping/): priority cuts ranked by area flow, an area-flow pass and two exact-area passes, with the smallest cell of each class.
 
-**Built.** `synth.map` with `map.objective = delay` maps again over the netlist of an earlier area map (`SYN0412` without one) and replaces it in one transaction. It reads the boundary times of each module from the provider and runs, per module, the cuts ranked by arrival with the area slot, pass D, the required times with relaxed outputs (`SYN0410`), the area-flow pass and both exact-area passes under the required times, and the forward check after each pass (`SYN0411`). Times are integer femtoseconds. The delay of a match is `CellLine`, the default `MatchDelay`, with the structural load and the fanout term; the wire term reads the wire model, which is `none` today. Knobs: `map.objective` (`area`, `delay`), `map.gain`, `map.fanout_term`. A netlist with a module instantiated more than once needs `design.uniquify` before the delay map, as the timer does (`TIM0101`); the times of the first copy are used.
+**Built.** `synth.map` with `map.objective = delay` maps again over the netlist of an earlier area map (`SYN0412` without one) and replaces it in one transaction. It reads the boundary times of each module from the provider and runs, per module, the cuts ranked by arrival with the area slot, pass D, the required times with relaxed outputs (`SYN0410`), the area-flow pass and both exact-area passes under the required times, and the forward check after each pass (`SYN0411`). Times are integer femtoseconds. The delay of a match is `CellLine`, the default `MatchDelay`, with the structural load and the fanout term; the wire term reads the wire model, which is `none` today. Knobs: `map.objective` (`area`, `delay`), `map.gain`, `map.fanout_term`, `map.relax` (`per_output`, `worst`). A netlist with a module instantiated more than once needs `design.uniquify` before the delay map, as the timer does (`TIM0101`); the times of the first copy are used.
 
 **Not built yet.** The library view, `ModuleTimes` slack and WNS, scope and splice, the critical-set selector, shared-module copies, register builds on the model, K covers, `area_delay`, `map.tie_tolerance` and the read-back stamps. One simplification of the built part: the leaves of a symmetric cell keep the wiring of the area mapper (the lower node on the lower pin), so a late leaf is not moved to a faster pin; arrivals are exact for that wiring.
 
@@ -58,7 +58,7 @@ In delay mode cuts are ranked by arrival, then area flow, leaf count and leaf ID
 ### Passes
 
 1. **Pass D, delay-optimal.** Per node and phase, the candidate of least arrival; ties by area flow, then cut rank, cell ID and candidate order. Pass D alone is the delay-optimal cover under the model [@kukimoto98].
-2. **Required times.** At cut-point outputs, from the provider. An output whose pass-D arrival exceeds its required time is relaxed to that arrival (the best the model can do) and counted in a note per module (`map.relax = per_output`). Required times propagate backwards over the chosen cover in reverse topological order, per phase: `req(leaf) = min over users of (req(user) - d(pin))`.
+2. **Required times.** At cut-point outputs, from the provider. An output whose pass-D arrival exceeds its required time is relaxed to that arrival (the best the model can do) and counted in a note per module (`map.relax = per_output`); with `map.relax = worst`, a module with a miss holds every output to at least the latest delay-optimal arrival of the module, whether or not that output missed. Required times propagate backwards over the chosen cover in reverse topological order, per phase: `req(leaf) = min over users of (req(user) - d(pin))`.
 3. **Area recovery under required times.** The area-flow pass, then the two exact-area passes, each choosing per node among candidates whose arrival meets the node's required time. The incumbent always qualifies. A node newly used in a pass has an infinite required time until the next backward pass; its users check it on its actual arrival. Arrivals and required times are recomputed after each pass [@mishchenko07b; @chen04; @manohararajah06]. With infinite required times these are today's passes on the delay-ranked cuts.
 4. **Forward check.** After each pass every output meets its required or relaxed time. A miss is an error code, not a fallback.
 
@@ -104,7 +104,7 @@ Measured on ibex-small with our timer only (see Evidence); the placed-and-routed
 - **X2, target gain.** `map.gain` stays 4: gains 3 to 6 differ by less than 0.5 ns in gain-mode WNS, and area grows with the gain.
 - **X8, provider delay mode.** Required times come from the provider in `gain` mode. `nldm` on the unbuffered first netlist relaxes 2700 to 3000 outputs even at the design period and gives a worse WNS at more area.
 - **X4, load and wire term.** `map.fanout_term` stays on, with cut-point sinks at their own pin capacitance. With arrival-ranked cuts it gives a better gain-mode WNS than no fanout term at 17.5, 10, 8 and 6 ns (by 0.15 to 0.63 ns; 54 ps worse at 12 ns) for 2.4 to 4.3 % more area at 12 to 6 ns (equal at 17.5 ns). Against cut points at `C_ref` it gains 0.10 to 0.19 ns at 10 to 6 ns and loses 0.26 ns at 12 ns, for up to 0.4 % more area. The wire term waits for a wire model with a wire; S2 buffering and sizing can change the balance.
-- **X9, relaxing missed outputs.** `map.relax` stays `per_output`: each missed output is relaxed to its own pass-D arrival. The variant `worst` (every output of a module with a miss relaxed to at least the worst pass-D arrival of the module) uses 2.6 to 14.6 % less area at 12 to 6 ns but loses 0.7 to 1.1 ns of gain-mode WNS, because it recovers area on paths that pass D met. Both are equal at the design period.
+- **X9, relaxing missed outputs.** `map.relax` stays `per_output`: each missed output is relaxed to its own pass-D arrival. The variant `worst` (every output of a module with a miss relaxed to at least the worst pass-D arrival of the module) uses 2.6 to 14.6 % less area at 12 to 6 ns but loses 0.7 to 1.1 ns of gain-mode WNS, because it recovers area on paths that pass D met. Both are equal at the design period. It changes if `worst` keeps the WNS of `per_output` on the placed-and-routed verdict or after S2 sizing.
 
 ### Critical-set selector
 
@@ -175,7 +175,7 @@ One task per module, results in module order. Pass D, the backward pass and reco
 | `map.covers` | 1 | [@chaudhary95]; measured |
 | `map.weights` | measured | [@kudva02] |
 | `map.tie_tolerance` | 0 fs | |
-| `map.relax` | `per_output` | measured (X9); `worst` is the alternative |
+| `map.relax` | `per_output` | proposed; X9 keeps it, `worst` is the alternative |
 
 ## Evidence
 

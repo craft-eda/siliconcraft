@@ -391,11 +391,14 @@ fn relaxed_cover(relax: Relax, mut req: Vec<(Lit, Fs)>) -> (Cover, LibSet) {
         sink_caps: None,
         relax,
     };
-    (cover_timed(&ir, m, &cuts, &lib, 2, &demands, &t).unwrap(), libs)
+    (
+        cover_timed(&ir, m, &cuts, &lib, 2, &demands, &t).unwrap(),
+        libs,
+    )
 }
 
 #[test]
-fn relaxing_every_output_to_the_worst_arrival_lets_the_met_output_slow_down() {
+fn relaxing_to_the_worst_arrival_holds_the_met_output_to_it() {
     let (_, _, o, p) = tree_and_pair();
     // `o` misses 50 ps (pass D gives 60 ps); `p` has 30 ps, which its AND2 meets exactly.
     let req = vec![(o, ps(50)), (p, ps(30))];
@@ -408,8 +411,9 @@ fn relaxing_every_output_to_the_worst_arrival_lets_the_met_output_slow_down() {
     // The count is of missed outputs; both outputs are now held to the worst arrival.
     assert_eq!(t.relaxed, 1);
     assert_eq!(sorted(&t.required), sorted(&[(o, ps(60)), (p, ps(60))]));
-    assert!(worst.area <= per.area, "{} {}", worst.area, per.area);
+    assert_eq!(t.latest_miss, (ps(60), ps(50)));
     assert_eq!(names(&libs, &per), ["AND2", "AND2", "AND2"]);
+    assert!(worst.area <= per.area);
 }
 
 #[test]

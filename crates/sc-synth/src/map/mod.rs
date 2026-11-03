@@ -237,9 +237,9 @@ pub fn map_design_timed(
         .iter()
         .filter_map(|(m, c)| c.timing.clone().map(|t| (*m, t)))
         .collect();
-    if let Some(run) = delay {
+    if delay.is_some() {
         for (m, t) in &timing {
-            if let Some(note) = relax_note(ir, run, *m, t) {
+            if let Some(note) = relax_note(ir, *m, t) {
                 merged.notes.push(note);
             }
         }
@@ -255,27 +255,19 @@ pub fn map_design_timed(
     })
 }
 
-/// `SYN0410` for module `m` when its cover relaxed outputs: their count and the relaxed output
-/// that arrives latest, with its required time.
-fn relax_note(ir: &BitIr, run: &DelayRun<'_>, m: BModuleId, t: &CoverTiming) -> Option<Diagnostic> {
+/// `SYN0410` for module `m` when its cover relaxed outputs: their count and the missed output
+/// whose delay-optimal arrival is latest, with its required time.
+fn relax_note(ir: &BitIr, m: BModuleId, t: &CoverTiming) -> Option<Diagnostic> {
     if t.relaxed == 0 {
         return None;
     }
-    let none = ModuleTimes::default();
-    let times = run.of(m).unwrap_or(&none);
-    let (a, r) = t
-        .required
-        .iter()
-        .map(|(l, held)| (*held, times.required(*l)))
-        .filter(|(held, r)| held > r)
-        .max()
-        .unwrap_or((0, 0));
+    let (a, r) = t.latest_miss;
     let module = ir.module_name(m);
     Some(
         Diagnostic::new(
             SYN0410,
             format!(
-                "module `{module}`: {} outputs miss their required time under the delay model and are held to their delay-optimal arrival; the latest arrives at {a} fs against {r} fs",
+                "module `{module}`: {} outputs miss their required time under the delay model and are relaxed (`map.relax`); the latest of them arrives at its delay-optimal arrival of {a} fs against {r} fs",
                 t.relaxed
             ),
         )

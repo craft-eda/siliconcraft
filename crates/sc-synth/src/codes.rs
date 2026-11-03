@@ -97,7 +97,7 @@ pub const SYN0407: Code = Code::error("SYN0407");
 pub const SYN0408: Code = Code::error("SYN0408");
 /// How the registers of a module were built.
 pub const SYN0409: Code = Code::note("SYN0409");
-/// Outputs of a module whose delay cover misses their required time, relaxed to it.
+/// Outputs of a module whose delay cover misses their required time, relaxed (`map.relax`).
 pub const SYN0410: Code = Code::note("SYN0410");
 /// A demand of a timed cover arrives after the time it is held to.
 pub const SYN0411: Code = Code::error("SYN0411");
