@@ -79,7 +79,7 @@ fn node<'a>(cx: &Cx<'a>, i: u32) -> R<&'a Expr> {
         .ok_or_else(|| Diagnostic::new(RTL0252, format!("expression {i} is not in the module")))
 }
 
-fn ty_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
+pub(super) fn ty_info(cx: &Cx<'_>, t: u32, span: &Span) -> R<Ty> {
     match usize::try_from(t).ok().and_then(|i| cx.ex.types.get(i)) {
         Some(Type::Bits {
             width,

@@ -862,7 +862,10 @@ fn lower_driver(
         None => lower_value(cx, d, layouts, e),
         Some(t) => {
             let cond = lower_value(cx, d, layouts, t.cond)?;
-            let data = lower_value(cx, d, layouts, t.data)?;
+            let data = match t.idle {
+                Some(w) => super::expr::int_const(cx, w, 0, &t.span)?,
+                None => lower_value(cx, d, layouts, t.data)?,
+            };
             tristate::drive(cx, &t, cond, data)
         }
     }

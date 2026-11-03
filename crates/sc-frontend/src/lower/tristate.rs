@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_word::{OpId, OpKind, OpSpec, ValueId, WordIr};
 
-use super::expr::support::{emit_op, expr_kids, expr_node, slice_value, truth_value};
-use super::expr::z_const;
+use super::expr::support::{emit_op, expr_kids, expr_node, slice_value, taken_arm, truth_value};
+use super::expr::{ty_info, z_const};
 use super::{Cx, location};
 use crate::codes::RTL0252;
 use crate::exchange::model::{ConvKind, Expr, Span};
@@ -76,6 +76,9 @@ pub(super) struct Driver {
     pub inverted: bool,
     /// Where the driver is.
     pub span: Span,
+    /// The width of the value when the condition is a constant that takes the z arm: the driver
+    /// is idle, `data` is not read or lowered (IEEE 1800-2023 11.4.11) and its data is 0.
+    pub idle: Option<u32>,
 }
 
 /// The tri-state driver that expression `rhs` is, looking through conversions that keep the
@@ -93,25 +96,27 @@ pub(super) fn pattern(cx: &Cx<'_>, rhs: u32) -> R<Option<Driver>> {
                 a,
                 ..
             } => cur = *a,
-            Expr::Cond { c, a, b, span, .. } => {
+            Expr::Cond { c, a, b, span, ty } => {
                 let (cond, span) = (*c, *span);
-                return Ok(if z_const(cx, *b)? {
-                    Some(Driver {
-                        cond,
-                        data: *a,
-                        inverted: false,
-                        span,
-                    })
+                let (z_arm, data, inverted) = if z_const(cx, *b)? {
+                    (*b, *a, false)
                 } else if z_const(cx, *a)? {
-                    Some(Driver {
-                        cond,
-                        data: *b,
-                        inverted: true,
-                        span,
-                    })
+                    (*a, *b, true)
+                } else {
+                    return Ok(None);
+                };
+                let idle = if taken_arm(cx, cond, *a, *b) == Some(z_arm) {
+                    Some(ty_info(cx, *ty, &span)?.width)
                 } else {
                     None
-                });
+                };
+                return Ok(Some(Driver {
+                    cond,
+                    data,
+                    inverted,
+                    span,
+                    idle,
+                }));
             }
             _ => return Ok(None),
         }

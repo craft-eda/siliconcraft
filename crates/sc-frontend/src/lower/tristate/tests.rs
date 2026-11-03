@@ -129,6 +129,81 @@ fn tristate_pattern_lowers() {
     }
 }
 
+/// `k ? 'z : y` (or `k ? y : 'z` when `z_first` is false) where `k` is a constant 1-bit value:
+/// the arm that is not taken reads `y` itself.
+fn const_cond_self(m: &mut ModBuilder<'_>, y: u32, k: &str, z_first: bool) -> u32 {
+    let (t1, t4) = (m.bits(1, false, true), m.bits(4, false, true));
+    let c = m.konst(t1, k);
+    let z = m.xconst(t4, "0", "0", "f");
+    let ry = m.refv(y);
+    if z_first {
+        m.cond(c, z, ry)
+    } else {
+        m.cond(c, ry, z)
+    }
+}
+
+#[test]
+fn constant_condition_that_takes_the_z_arm_is_an_idle_driver() {
+    // assign y = 1 ? 'z : y;  and  assign y = 0 ? y : 'z;  (IEEE 1800-2023 11.4.11): the arm
+    // that is not taken is not read, so the driver is idle and there is no loop through `y`.
+    for (k, z_first) in [("1", true), ("0", false)] {
+        let ex = tri_module(|m, _, _, y| {
+            let p = const_cond_self(m, y, k, z_first);
+            let l = m.refv(y);
+            m.assign(l, p);
+        });
+        let l = lowered(&ex);
+        assert_eq!(l.diags, Vec::new(), "k={k}");
+        assert_eq!(built(&l).count(OpKind::Tristate), 1, "k={k}");
+        for dc in [Dc::Zero, Dc::Ones] {
+            let y = run(&l, &[("en", 1), ("d", 5)], dc)["y"];
+            assert_eq!(y, if dc == Dc::Ones { 15 } else { 0 }, "k={k} {dc:?}");
+        }
+    }
+}
+
+#[test]
+fn constant_condition_that_takes_the_data_arm_drives_it() {
+    // assign y = 1 ? d : 'z;  and  assign y = 0 ? 'z : d;
+    for (k, z_first) in [("1", false), ("0", true)] {
+        let ex = tri_module(|m, _, d, y| {
+            let (t1, t4) = (m.bits(1, false, true), m.bits(4, false, true));
+            let c = m.konst(t1, k);
+            let z = m.xconst(t4, "0", "0", "f");
+            let rd = m.refv(d);
+            let p = if z_first {
+                m.cond(c, z, rd)
+            } else {
+                m.cond(c, rd, z)
+            };
+            let l = m.refv(y);
+            m.assign(l, p);
+        });
+        let l = lowered(&ex);
+        for dv in 0..16u128 {
+            assert_eq!(run(&l, &[("en", 0), ("d", dv)], Dc::Zero)["y"], dv, "k={k}");
+        }
+    }
+}
+
+#[test]
+fn idle_constant_driver_leaves_the_net_to_the_other_drivers() {
+    // assign y = 1 ? 'z : y;  assign y = en ? d : 'z;  gives d when en is 1.
+    let ex = tri_module(|m, en, d, y| {
+        let p = const_cond_self(m, y, "1", true);
+        let l = m.refv(y);
+        m.assign(l, p);
+        let p = pattern(m, en, d, false);
+        let l = m.refv(y);
+        m.assign(l, p);
+    });
+    let l = lowered(&ex);
+    for dv in 0..16u128 {
+        assert_eq!(run(&l, &[("en", 1), ("d", dv)], Dc::Zero)["y"], dv);
+    }
+}
+
 #[test]
 fn tristate_inverted_enable() {
     // assign y = en ? 'z : d;  drives d when en is 0.

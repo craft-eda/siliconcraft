@@ -843,6 +843,7 @@ impl<'a> Drivers<'a> {
                 // A pattern that fails to read is reported when the assignment is lowered; all
                 // of its reads are taken then.
                 match tristate::pattern(cx, rhs) {
+                    Ok(Some(driver)) if driver.idle.is_some() => {}
                     Ok(Some(driver)) => add(None, driver.data),
                     _ => add(None, rhs),
                 }
