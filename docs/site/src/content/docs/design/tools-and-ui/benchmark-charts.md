@@ -10,11 +10,11 @@ The overview cards use a hand-drawn SVG polyline in an Astro component (about 20
 
 How the pages use the library:
 
-- One chart per metric, one line per design, one point per run. The axis label of a point is the short commit hash and the day from the stamp of the result file; there is no legend. Hovering, focusing or tapping a point dims the other designs and shows a tooltip with that point only (design, value with unit, hash, date, marks). The tooltip is placed over the chart, so nothing moves. With one design picked, every point is a tab stop; with all designs shown the picker is the keyboard path (hundreds of tab stops would not help).
-- A Recharts `Brush` under each chart picks a range of runs (drag the handles, or arrow keys on a focused handle); the axes rescale to the range and a "Reset zoom" button restores all runs.
+- One chart per metric, one line per design, one point per run. The axis label of a point is the short commit hash and the day from the stamp of the result file; there is no legend. Hovering or focusing a point previews that point's design, value, hash, date and marks. Leaving restores the pinned point or all designs. Click, Enter or Space toggles a pinned point; Escape clears it. Emphasis is local to each chart. The tooltip is placed over the chart, so nothing moves. With one design picked, every point is a tab stop; with all designs shown the picker is the keyboard path (hundreds of tab stops would not help).
+- Dragging across a plot selects an inclusive run range, shown by a shaded band. Scrolling over the plot zooms around the pointer. Native From and To selectors provide the same range selection by keyboard. Only those runs render points or enter the keyboard order, and the value axis rescales to them. The axis stays logarithmic or linear across range changes. Reset restores all runs and clears the selected point. Changing the range clears the point so its tooltip cannot retain a stale position. Charts fit the content width and omit crowded axis labels; the run selectors retain every hash and date.
 - A run that is off main or dirty is not part of any line: its points are hollow and stand alone. A row that is not proved equivalent is a diamond.
 - A log axis shows all designs at once (sizes span five orders of magnitude); a design picker switches to one design on a linear axis.
-- Colours are CSS custom properties (`src/styles/benchmarks.css`) with a lightness per theme, so both themes work without redrawing. Nothing animates (`isAnimationActive` is off), so reduced motion is respected.
+- Colours cycle through teal, purple, orange and blue CSS custom properties (`src/styles/benchmarks.css`), with a palette per theme. The design picker and point labels identify designs independently of colour. Nothing animates (`isAnimationActive` is off), so reduced motion is respected.
 - Trends follow the host of the latest run; runs of other hosts are listed, not drawn.
 
 ## Evidence
@@ -31,7 +31,7 @@ Surveyed on 2026-11-03 against the npm registry (`npm view`); sizes are the unpa
 | uPlot 1.6.32 | MIT | 2025-03-14 | 0.5 MB | Fast canvas, no React binding, small feature set. |
 | Observable Plot 0.6.17 | ISC | 2026-11-02 | 1.5 MB | SVG from a DOM (not React); needs a DOM to render, so it is not a React island. |
 
-Measured here: the island file with Recharts is 298 kB of JavaScript (84 kB gzip) after the build, not counting the shared chunks it imports, loaded only on the two corpus pages. Recharts draws nothing on the server, so a reader without JavaScript sees the tables and lists but no chart; the page text says so in a `noscript` note. Recharts has the best fit for the other rules: CSS-variable theming, no animation, maintained by a large team with a release in the last six months, and the least code of the maintained SVG options.
+Measured here: the island file with Recharts is 275,032 bytes of JavaScript (79,040 bytes gzip) after the build, not counting the shared chunks it imports, loaded only on the two corpus pages. Recharts draws nothing on the server, so a reader without JavaScript sees the tables and lists but no chart; the page text says so in a `noscript` note. Recharts has the best fit for the other rules: CSS-variable theming, no animation, maintained by a large team with a release in the last six months, and the least code of the maintained SVG options.
 
 ## What would change it
 

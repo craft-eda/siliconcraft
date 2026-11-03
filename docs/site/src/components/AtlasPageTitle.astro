@@ -1,0 +1,29 @@
+---
+import PageTitle from '@astrojs/starlight/components/PageTitle.astro';
+
+const { sidebar } = Astro.locals.starlightRoute;
+type Entry = (typeof sidebar)[number];
+type Crumb = { label: string; href?: string };
+const links = (entries: Entry[]): Extract<Entry, { type: 'link' }>[] => entries.flatMap(entry => entry.type === 'link' ? [entry] : links(entry.entries));
+function trail(entries: Entry[]): Crumb[] | undefined {
+  for (const entry of entries) {
+    if (entry.type === 'link' && entry.isCurrent) return [];
+    if (entry.type === 'group') {
+      const child = trail(entry.entries);
+      if (child) {
+        const descendants = links(entry.entries);
+        const index = entry.entries.find((item) => item.type === 'link' && descendants.every(link => link.href.startsWith(item.href)));
+        return [{ label: entry.label, href: index?.type === 'link' && !index.isCurrent ? index.href : undefined }, ...child];
+      }
+    }
+  }
+}
+const crumbs = trail(sidebar) ?? [];
+---
+<nav class="atlas-breadcrumbs" aria-label="Breadcrumb">
+  <ol>
+    <li><a href="/overview/">Documentation</a></li>
+    {crumbs.map((crumb) => <li>{crumb.href ? <a href={crumb.href}>{crumb.label}</a> : <span>{crumb.label}</span>}</li>)}
+  </ol>
+</nav>
+<PageTitle />

@@ -3,11 +3,16 @@
    here animates. */
 
 :root {
-  --bench-l: 38%;
-  --bench-s: 70%;
+  --bench-series-0: #008678;
+  --bench-series-1: #7659be;
+  --bench-series-2: #ca5b35;
+  --bench-series-3: #277ab6;
 }
 :root:not([data-theme="light"]) {
-  --bench-l: 66%;
+  --bench-series-0: #60cdbb;
+  --bench-series-1: #b6a0ed;
+  --bench-series-2: #edaa83;
+  --bench-series-3: #82bce8;
 }
 
 /* Table */
@@ -104,7 +109,8 @@
 .bench-picker {
   margin: 0.5rem 0;
 }
-.bench-picker select {
+.bench-picker select,
+.bench-range select {
   background: var(--sl-color-bg-nav);
   color: var(--sl-color-text);
   border: 1px solid var(--sl-color-gray-5);
@@ -116,9 +122,19 @@
   color: var(--sl-color-gray-2);
 }
 .bench-plot {
+  touch-action: pan-y;
+  user-select: none;
   position: relative;
-  width: max-content;
+  width: 100%;
   max-width: 100%;
+}
+.bench-zoom-band {
+  position: absolute;
+  top: 10px;
+  background: color-mix(in srgb, var(--atlas-accent) 14%, transparent);
+  border-inline: 1px solid var(--atlas-accent);
+  pointer-events: none;
+  z-index: 1;
 }
 .bench-hitarea {
   fill: transparent;
@@ -126,7 +142,8 @@
 .bench-hit:focus {
   outline: none;
 }
-.bench-hit:focus-visible .bench-pt {
+.bench-hit:focus-visible .bench-pt,
+.bench-hit[aria-pressed="true"] .bench-pt {
   stroke: var(--sl-color-text);
   stroke-width: 2.5;
 }
@@ -148,37 +165,23 @@
 .bench-reset:focus-visible {
   outline: 2px solid var(--sl-color-accent);
 }
-.bench-brush rect {
-  fill: var(--sl-color-bg-nav);
-  stroke: var(--sl-color-gray-4);
-}
-.bench-brush .recharts-brush-slide {
-  fill: var(--sl-color-gray-5);
-  fill-opacity: 0.5;
-}
-.bench-brush .recharts-brush-traveller rect {
-  fill: var(--sl-color-gray-3);
-}
-.bench-brush text {
-  fill: var(--sl-color-gray-2);
-  font-size: 10px;
-}
 .bench-chart {
-  margin: 1rem 0;
+  margin: 2rem 0;
+  padding-top: 1rem;
+  border-top: 1px solid var(--sl-color-gray-5);
   max-width: 100%;
   overflow-x: auto;
 }
 .bench-chart figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-weight: 600;
   font-size: var(--sl-text-sm);
 }
-.bench-chart .recharts-wrapper {
-  max-width: 100%;
-}
-.bench-svg {
-  max-width: 100%;
-  height: auto;
-}
+/* ResponsiveContainer measures the plot and gives its chart pixel dimensions.
+   Its inner shrink wrapper has width zero, so percentage max-width here would
+   collapse the chart even though the measured SVG still contains all points. */
 .bench-grid line {
   stroke: var(--sl-color-gray-5);
 }
@@ -199,12 +202,13 @@
 }
 .bench-line {
   fill: none;
-  stroke: hsl(var(--h) var(--bench-s) var(--bench-l));
-  stroke-width: 1.5;
+  stroke: var(--series);
+  stroke-width: 0.8;
 }
+.bench-line .recharts-line-curve { stroke-opacity: 0.45; }
 .bench-pt {
-  fill: hsl(var(--h) var(--bench-s) var(--bench-l));
-  stroke: hsl(var(--h) var(--bench-s) var(--bench-l));
+  fill: var(--series);
+  stroke: var(--series);
   stroke-width: 1.5;
 }
 .bench-pt-hollow {
@@ -217,10 +221,11 @@
   border-radius: 0.375rem;
   padding: 0.4rem 0.6rem;
   font-size: var(--sl-text-xs);
-  max-width: 22rem;
+  width: 220px;
+  max-width: min(22rem, 100%);
   position: absolute;
   pointer-events: none;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   z-index: 2;
 }
 .bench-tooltip ul {
@@ -236,8 +241,22 @@
   width: 0.6rem;
   height: 0.6rem;
   margin-inline-end: 0.35rem;
-  background: hsl(var(--h) var(--bench-s) var(--bench-l));
+  background: var(--series);
 }
 .bench-tooltip > * {
   margin: 0;
 }
+.bench-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  font-size: var(--sl-text-xs);
+  color: var(--sl-color-gray-2);
+}
+.bench-range > * { margin: 0; }
+.bench-range label { display: flex; align-items: center; gap: 0.4rem; }
+.bench-range select { max-width: 100%; font: inherit; }
+.bench-range select:focus-visible,
+.bench-picker select:focus-visible { outline: 2px solid var(--sl-color-accent); outline-offset: 3px; }
+.bench-hit { cursor: pointer; }

@@ -1,0 +1,8 @@
+---
+import MobileMenuFooter from 'virtual:starlight/components/MobileMenuFooter';
+import SidebarPersister from '@astrojs/starlight/components/SidebarPersister.astro';
+import SidebarSublist from './AtlasSidebarSublist.astro';
+const { sidebar } = Astro.locals.starlightRoute;
+---
+<SidebarPersister><SidebarSublist sublist={sidebar} /></SidebarPersister>
+<div class="md:sl-hidden"><MobileMenuFooter /></div>

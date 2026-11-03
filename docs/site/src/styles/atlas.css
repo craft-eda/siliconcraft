@@ -1,0 +1,175 @@
+/* Technical Atlas: reading surfaces share the native application's restrained chrome. */
+@font-face {
+  font-family: "DM Sans";
+  src: url("../assets/fonts/dm-sans.ttf") format("truetype");
+  font-weight: 100 1000;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --sl-font: "DM Sans", sans-serif;
+  --sl-font-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --sl-nav-height: 4.5rem;
+  --sl-sidebar-width: 16rem;
+  --toc-width: 13rem;
+  --atlas-ink: #e4edf2;
+  --atlas-muted: #adc0ce;
+  --atlas-line: #304454;
+  --atlas-surface: #122331;
+  --atlas-soft: #183c42;
+  --atlas-accent: #69d9ca;
+  --sl-color-white: var(--atlas-ink);
+  --sl-color-gray-1: #d5e1e8;
+  --sl-color-gray-2: var(--atlas-muted);
+  --sl-color-gray-3: #91a8b9;
+  --sl-color-gray-4: #60798b;
+  --sl-color-gray-5: var(--atlas-line);
+  --sl-color-gray-6: #172c3b;
+  --sl-color-black: #10202c;
+  --sl-color-accent-low: var(--atlas-soft);
+  --sl-color-accent: #239f94;
+  --sl-color-accent-high: var(--atlas-accent);
+  --sl-color-text: var(--atlas-ink);
+  --sl-color-text-accent: var(--atlas-accent);
+  --sl-color-bg: #10202c;
+  --sl-color-bg-nav: var(--atlas-surface);
+  --sl-color-bg-sidebar: var(--atlas-surface);
+  --sl-color-hairline: var(--atlas-line);
+  --sl-color-hairline-light: var(--atlas-line);
+  --sl-color-hairline-shade: var(--atlas-line);
+}
+
+:root[data-theme="light"] {
+  --atlas-ink: #172c36;
+  --atlas-muted: #526873;
+  --atlas-line: #dce7e5;
+  --atlas-surface: #f7faf9;
+  --atlas-soft: #e6f4f0;
+  --atlas-accent: #007f78;
+  --sl-color-white: var(--atlas-ink);
+  --sl-color-gray-1: #263f49;
+  --sl-color-gray-2: var(--atlas-muted);
+  --sl-color-gray-3: #5f747d;
+  --sl-color-gray-4: #879b9f;
+  --sl-color-gray-5: var(--atlas-line);
+  --sl-color-gray-6: var(--atlas-surface);
+  --sl-color-gray-7: #f7faf9;
+  --sl-color-black: #fff;
+  --sl-color-accent-low: var(--atlas-soft);
+  --sl-color-accent: #007f78;
+  --sl-color-accent-high: #00665f;
+  --sl-color-bg: #fff;
+  --sl-color-bg-nav: #fff;
+  --sl-color-bg-sidebar: #fff;
+}
+
+body { font-optical-sizing: auto; }
+.atlas-breadcrumbs { margin-block: 0.25rem 0.75rem; font-size: 0.8125rem; color: var(--atlas-muted); }
+.atlas-breadcrumbs ol { display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; padding: 0; margin: 0; }
+.atlas-breadcrumbs li { display: flex; gap: 0.5rem; align-items: center; }
+.atlas-breadcrumbs li + li::before { content: "/"; color: var(--sl-color-gray-4); }
+.atlas-breadcrumbs a { color: inherit; text-decoration: none; }
+.atlas-breadcrumbs a:hover { color: var(--atlas-accent); text-decoration: underline; text-underline-offset: 0.2em; }
+button, input, select, textarea { font-family: inherit; }
+input, textarea { caret-color: var(--atlas-accent); }
+* { scrollbar-color: var(--sl-color-gray-4) var(--sl-color-bg); }
+::selection { background: var(--atlas-soft); color: var(--atlas-ink); }
+:focus-visible { outline: 2px solid var(--atlas-accent); outline-offset: 3px; }
+
+.site-title {
+  gap: 0.7rem;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--atlas-ink);
+}
+.site-title img { width: 2.125rem; height: 2.125rem; border-radius: 22%; }
+.sidebar-content a { border-radius: 2px; }
+.sidebar-content a[aria-current="page"] {
+  background: var(--atlas-soft);
+  color: var(--atlas-accent);
+  font-weight: 600;
+}
+.sidebar-content a:hover { background: var(--atlas-soft); }
+.sidebar-content .top-level > li > details > summary { font-weight: 600; }
+.right-sidebar-panel { font-size: 0.8125rem; }
+.right-sidebar-panel a[aria-current="true"] { color: var(--atlas-accent); }
+
+h1, h2, h3, h4 { font-family: var(--sl-font); text-wrap: balance; }
+h1 { font-size: clamp(1.875rem, 2.5vw, 2.25rem); letter-spacing: -0.028em; line-height: 1.2; }
+.sl-markdown-content h2 { font-size: 1.5rem; letter-spacing: -0.02em; }
+.sl-markdown-content h3 { font-size: 1.125rem; letter-spacing: -0.01em; }
+.sl-markdown-content { line-height: 1.75; }
+.sl-markdown-content :is(p, ul, ol) { max-width: 74ch; }
+.sl-markdown-content:has(.bench-table) :is(p, ul, ol) { max-width: none; }
+
+/* Page navigation is a pair of quiet text links, not another pair of cards. */
+.pagination-links { border-top: 1px solid var(--atlas-line); padding-top: 1rem; }
+.pagination-links a {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0.375rem 0;
+  gap: 0.625rem;
+  font-size: 0.75rem;
+}
+.pagination-links a:hover { background: transparent; color: var(--atlas-accent); }
+.pagination-links .link-title { font-size: 0.9375rem; font-weight: 500; }
+.pagination-links svg { width: 1rem; height: 1rem; }
+.sl-markdown-content :is(h2, h3, h4) { margin-block-start: 2em; }
+.sl-markdown-content a:not(.sl-anchor-link) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+.sl-markdown-content a:not(.sl-anchor-link):hover { text-decoration-thickness: 2px; }
+.sl-markdown-content :is(code, pre, kbd) { font-family: var(--sl-font-mono); }
+.sl-markdown-content table { font-variant-numeric: tabular-nums; }
+.sl-markdown-content th { color: var(--atlas-muted); font-weight: 600; }
+
+/* A quiet rule and a stroke icon distinguish notes without enclosing each paragraph. */
+.starlight-aside {
+  --sl-color-asides-text-accent: var(--atlas-accent);
+  border: 0;
+  border-block: 1px solid var(--atlas-line);
+  border-radius: 0;
+  padding: 1rem 1.125rem;
+  background: var(--atlas-surface);
+  color: var(--atlas-ink);
+}
+.starlight-aside .starlight-aside__title { font-size: 0.9375rem; font-weight: 600; }
+.starlight-aside .starlight-aside__icon { display: none; }
+.starlight-aside .starlight-aside__title::before {
+  content: "";
+  display: inline-block;
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  background: currentColor;
+  mask: url("../../../../crates/sc-craft-adapter/assets/icons/info.svg") center / contain no-repeat;
+}
+.starlight-aside--caution {
+  --sl-color-asides-text-accent: #edc48c;
+}
+.starlight-aside--danger { --sl-color-asides-text-accent: #ffa9a0; }
+.starlight-aside--caution .starlight-aside__title::before {
+  mask-image: url("../../../../crates/sc-craft-adapter/assets/icons/history.svg");
+}
+:root[data-theme="light"] .starlight-aside--caution {
+  --sl-color-asides-text-accent: #79551e;
+}
+:root[data-theme="light"] .starlight-aside--danger { --sl-color-asides-text-accent: #a32d29; }
+.figure, .sl-markdown-content pre.mermaid {
+  border-radius: 0;
+  border-inline: 0;
+}
+
+@media (max-width: 50rem) {
+  :root { --sl-nav-height: 4rem; }
+  .sl-markdown-content { font-size: 1rem; }
+  .starlight-aside { padding-inline: 0.875rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}

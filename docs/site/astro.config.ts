@@ -26,10 +26,13 @@ export default defineConfig({
     codeLinks({ file: fileURLToPath(new URL("./generated/codes.json", import.meta.url)) }),
     starlight({
       title: "SiliconCraft",
+      logo: { src: "../../assets/app-icon/siliconcraft.svg", replacesTitle: false },
       // Fails the build on a broken internal link or anchor.
       plugins: [starlightLinksValidator()],
-      customCss: ["./src/styles/coverage.css", "./src/styles/site.css", "./src/styles/benchmarks.css"],
+      customCss: ["./src/styles/coverage.css", "./src/styles/site.css", "./src/styles/atlas.css", "./src/styles/benchmarks.css"],
       components: {
+        PageTitle: "./src/components/AtlasPageTitle.astro",
+        Sidebar: "./src/components/AtlasSidebar.astro",
         TwoColumnContent: "./src/components/TwoColumnContent.astro",
       },
       head: [
@@ -77,6 +80,7 @@ export default defineConfig({
                 "design/tools-and-ui/view-transport",
                 "design/tools-and-ui/view-geometry",
                 "design/tools-and-ui/benchmark-charts",
+                "design/tools-and-ui/documentation",
               ],
             },
             {

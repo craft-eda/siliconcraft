@@ -25,3 +25,4 @@ flowchart TD
 7. [View protocol](/design/tools-and-ui/view-protocol/): bounded wire types, exact view identities and snapshot leases.
 8. [View geometry](/design/tools-and-ui/view-geometry/): real geometry, spatial accounting and bounded tile queries.
 9. [Benchmark charts](/design/tools-and-ui/benchmark-charts/): the chart library of the benchmark pages and how the pages degrade without JavaScript.
+10. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.

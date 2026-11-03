@@ -15,6 +15,10 @@
 
 # Standards and format references
 
+[dm-sans-font]
+title = "DM Sans"
+url = "https://github.com/google/fonts/tree/main/ofl/dmsans"
+
 [vectorcraft-app-icon]
 title = "VectorCraft application icon assets"
 url = "https://github.com/storytold/vectorcraft/blob/1a2a48580c1ced4ad3f088b9b8675b519f3db7f4/assets/app-icon/README.md"
@@ -825,6 +829,10 @@ url = "https://doc.rust-lang.org/std/thread/struct.JoinHandle.html"
 [rustix-115]
 title = "rustix 1.1.5"
 url = "https://docs.rs/crate/rustix/1.1.5"
+
+[posix-mkfifo]
+title = "mkfifo"
+url = "https://pubs.opengroup.org/onlinepubs/9799919799/utilities/mkfifo.html"
 
 [rustix-uid]
 title = "geteuid in rustix::process"

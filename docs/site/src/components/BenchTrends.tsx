@@ -11,8 +11,9 @@
 // Data shapes: `values[metric][design][run]` is a number, or null when the design did not produce
 // the metric in that run. The page builds it from `benchmarks.json` (`trendData` of the page).
 
-import { useId, useRef, useState } from "react";
-import { Brush, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import { useEffect, useId, useReducer, useRef, useState } from "react";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
+import { selectionReducer, visibleRows, zoomRange, dragRange } from "../lib/bench-selection";
 
 export interface TrendRun {
   hash: string;
@@ -42,8 +43,7 @@ const W = 760;
 const H = 300;
 const MARGIN = { top: 10, right: 16, bottom: 4, left: 8 };
 
-/** Golden-angle hues: neighbouring designs get distinct colours. */
-const hue = (i: number): number => Math.round((i * 137.508) % 360);
+const color = (i: number): string => `var(--bench-series-${i % 4})`;
 
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
 const full = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -73,8 +73,10 @@ function makeDot(
   d: number,
   hollow: boolean,
   pick: Pick,
+  pin: Pick,
   clear: () => void,
   focusable: boolean,
+  pinned: Hot | null,
   label: (d: number, i: number) => string,
 ) {
   return function Dot(p: DotProps) {
@@ -83,18 +85,25 @@ function makeDot(
     const i = payload.x as number;
     const bad = payload[`p${d}`] === true;
     const cls = `bench-pt bench-dd bench-d-${d}${hollow ? " bench-pt-hollow" : ""}`;
-    const style = { "--h": hue(d) } as React.CSSProperties;
+    const style = { "--series": color(d) } as React.CSSProperties;
     const on = (e: { currentTarget: Element }) => pick(d, i, e.currentTarget);
     return (
       <g
         key={`d${index}`}
         className="bench-hit"
         tabIndex={focusable ? 0 : undefined}
-        role="img"
+        role="button"
+        aria-pressed={pinned?.d === d && pinned.i === i}
         aria-label={label(d, i)}
         onMouseEnter={on}
         onFocus={on}
-        onClick={on}
+        onClick={(e) => pin(d, i, e.currentTarget)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            pin(d, i, e.currentTarget);
+          }
+        }}
         onMouseLeave={clear}
         onBlur={clear}
       >
@@ -146,7 +155,7 @@ function PointTip({ hot, data, metric, width }: { hot: Hot; data: TrendData; met
       }}
     >
       <strong>
-        <span className="bench-swatch" style={{ "--h": hue(hot.d) } as React.CSSProperties} />
+        <span className="bench-swatch" style={{ "--series": color(hot.d) } as React.CSSProperties} />
         {data.designs[hot.d]}
       </strong>
       <div>
@@ -164,8 +173,12 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   const series = data.values[metric.key] ?? [];
   const last = Math.max(data.runs.length - 1, 0);
   const [range, setRange] = useState<[number, number]>([0, last]);
-  const [hot, setHot] = useState<Hot | null>(null);
+  const [selection, dispatch] = useReducer(selectionReducer, { preview: null, pinned: null });
+  const hot = selection.preview ?? selection.pinned;
   const plot = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ start: number; x: number; moved: boolean } | null>(null);
+  const suppressClick = useRef(false);
+  const [band, setBand] = useState<[number, number] | null>(null);
   const shown = data.designs.map((_, d) => d).filter((d) => only === null || d === only);
   const rows = data.runs.map((run, i) => {
     const row: Record<string, number | boolean | null> = { x: i };
@@ -189,13 +202,41 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   const hi = Math.min(range[1], last);
   const zoomed = lo !== 0 || hi !== last;
   const ticks = data.runs.map((_, i) => i).filter((i) => i >= lo && i <= hi);
-  const pick: Pick = (d, i, el) => {
+  const selectPoint = (type: "preview" | "pin"): Pick => (d, i, el) => {
     const f = plot.current?.getBoundingClientRect();
     if (!f) return;
     const r = el.getBoundingClientRect();
-    setHot({ d, i, x: r.left - f.left + r.width / 2, y: r.top - f.top + r.height / 2 });
+    dispatch({ type, point: { d, i, x: r.left - f.left + r.width / 2, y: r.top - f.top + r.height / 2 } });
   };
-  const clear = () => setHot(null);
+  const pick = selectPoint("preview");
+  const pin = selectPoint("pin");
+  const clear = () => dispatch({ type: "leave" });
+  const changeRange = (next: [number, number]) => {
+    setRange(next);
+    dispatch({ type: "reset" });
+  };
+  // The plot starts after the Y axis; fractions include the X axis's 0.3-run padding.
+  const fractionAt = (clientX: number) => {
+    const rect = plot.current!.getBoundingClientRect();
+    const pixel = Math.max(0, Math.min(1, (clientX - rect.left - 64) / Math.max(1, rect.width - 80)));
+    return hi === lo ? 0.5 : Math.max(0, Math.min(1, (pixel * (hi - lo + 0.6) - 0.3) / (hi - lo)));
+  };
+  useEffect(() => {
+    const element = plot.current;
+    if (!element) return;
+    let accumulated = 0;
+    const wheel = (event: WheelEvent) => {
+      const rect = element.getBoundingClientRect();
+      if (last === 0 || event.clientY - rect.top > H - 78 || event.clientX - rect.left < 64) return;
+      event.preventDefault();
+      accumulated += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? H : 1);
+      if (Math.abs(accumulated) < 40) return;
+      changeRange(zoomRange([lo, hi], last, fractionAt(event.clientX), accumulated));
+      accumulated = 0;
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [lo, hi, last]);
   const label = (d: number, i: number) => {
     const v = series[d]?.[i];
     const run = data.runs[i];
@@ -203,29 +244,59 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
     return `${data.designs[d]}, ${val}, ${run?.hash} ${run?.day}`;
   };
   return (
-    <figure className="bench-chart" aria-labelledby={labelId}>
+    <figure className="bench-chart" aria-labelledby={labelId} onKeyDown={(e) => {
+      if (e.key === "Escape") dispatch({ type: "reset" });
+    }}>
       <figcaption id={labelId}>
         {title}
         <button
           type="button"
           className="bench-reset"
-          onClick={() => setRange([0, last])}
-          disabled={!zoomed}
+          onClick={() => changeRange([0, last])}
+          disabled={!zoomed && !hot}
         >
-          Reset zoom
+          Reset
         </button>
       </figcaption>
-      <div className="bench-plot" ref={plot}>
-        {hot && <style>{`.bench-plot .bench-dd:not(.bench-d-${hot.d}){opacity:.15}`}</style>}
+      <div className="bench-plot" ref={plot}
+        onClickCapture={(e) => { if (suppressClick.current) { e.stopPropagation(); suppressClick.current = false; } }}
+        onPointerDown={(e) => {
+          suppressClick.current = false;
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (e.button !== 0 || last === 0 || e.clientY - rect.top > H - 78 || e.clientX - rect.left < 64) return;
+          drag.current = { start: fractionAt(e.clientX), x: e.clientX, moved: false };
+        }}
+        onPointerMove={(e) => {
+          const active = drag.current;
+          if (!active || Math.abs(e.clientX - active.x) < 6 && !active.moved) return;
+          active.moved = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const rect = e.currentTarget.getBoundingClientRect();
+          setBand([Math.max(64, Math.min(rect.width - 16, active.x - rect.left)), Math.max(64, Math.min(rect.width - 16, e.clientX - rect.left))]);
+          dispatch({ type: "reset" });
+        }}
+        onPointerUp={(e) => {
+          const active = drag.current;
+          if (active?.moved) {
+            suppressClick.current = true;
+            changeRange(dragRange([lo, hi], active.start, fractionAt(e.clientX)));
+          }
+          drag.current = null;
+          setBand(null);
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+        }}
+        onPointerCancel={() => { drag.current = null; setBand(null); }}
+        onPointerLeave={() => { if (!drag.current?.moved) drag.current = null; }}
+      >
+        {band && <div className="bench-zoom-band" style={{ left: Math.min(...band), width: Math.abs(band[1] - band[0]), height: H - 88 }} />}
+        <ResponsiveContainer width="100%" height={H} minWidth={0}>
         <LineChart
-          width={W}
-          height={H}
-          data={rows}
+          data={visibleRows(rows, lo, hi)}
           margin={MARGIN}
           className="bench-svg"
           accessibilityLayer={false}
         >
-          <CartesianGrid className="bench-grid" vertical={false} />
+          <CartesianGrid className="bench-grid" vertical={false} stroke="var(--atlas-line)" strokeDasharray="2 6" strokeOpacity={0.6} />
           <XAxis
             dataKey="x"
             type="number"
@@ -234,7 +305,9 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
             ticks={ticks}
             height={74}
             tickLine={false}
-            interval={0}
+            axisLine={false}
+            interval="preserveStartEnd"
+            minTickGap={24}
             tick={(p: object) => (
               <Tick {...(p as { x: number; y: number; payload: { value: number } })} runs={data.runs} />
             )}
@@ -246,6 +319,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
             domain={log ? ["auto", "auto"] : [0, "auto"]}
             tickFormatter={(v: number) => compact.format(v)}
             tickLine={false}
+            axisLine={false}
             className="bench-axis"
           />
           {shown.map((d) => (
@@ -254,10 +328,10 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
               dataKey={`c${d}`}
               type="linear"
               className={`bench-line bench-dd bench-d-${d}`}
-              style={{ stroke: `hsl(${hue(d)} var(--bench-s) var(--bench-l))`, strokeWidth: 1.5 }}
+              style={{ stroke: color(d), strokeWidth: 0.8, opacity: hot && hot.d !== d ? 0.15 : 1 }}
               connectNulls
               isAnimationActive={false}
-              dot={makeDot(d, false, pick, clear, only !== null, label)}
+              dot={makeDot(d, false, pick, pin, clear, only !== null, selection.pinned, label)}
               activeDot={false}
             />
           ))}
@@ -267,28 +341,25 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
               dataKey={`m${d}`}
               type="linear"
               stroke="none"
+              style={{ opacity: hot && hot.d !== d ? 0.15 : 1 }}
               isAnimationActive={false}
-              dot={makeDot(d, true, pick, clear, only !== null, label)}
+              dot={makeDot(d, true, pick, pin, clear, only !== null, selection.pinned, label)}
               activeDot={false}
             />
           ))}
-          {data.runs.length > 1 && (
-            <Brush
-              dataKey="x"
-              height={26}
-              travellerWidth={10}
-              startIndex={lo}
-              endIndex={hi}
-              tickFormatter={(i: number) => data.runs[i]?.hash ?? ""}
-              onChange={(r) => {                if (r.startIndex !== undefined && r.endIndex !== undefined)
-                  setRange([r.startIndex, r.endIndex]);
-              }}
-              className="bench-brush"
-            />
-          )}
         </LineChart>
+        </ResponsiveContainer>
         {hot && <PointTip hot={hot} data={data} metric={metric} width={plot.current?.clientWidth ?? W} />}
       </div>
+      {data.runs.length > 1 && <div className="bench-range">
+        <label>From <select value={lo} onChange={(e) => changeRange([Number(e.target.value), hi])}>
+          {data.runs.map((run, i) => i <= hi && <option key={i} value={i}>{run.hash} · {run.day}</option>)}
+        </select></label>
+        <label>To <select value={hi} onChange={(e) => changeRange([lo, Number(e.target.value)])}>
+          {data.runs.map((run, i) => i >= lo && <option key={i} value={i}>{run.hash} · {run.day}</option>)}
+        </select></label>
+        <span>{log ? "Log scale" : "Linear scale"}</span>
+      </div>}
     </figure>
   );
 }
@@ -315,12 +386,10 @@ export default function BenchTrends({ data }: { data: TrendData }) {
       </div>
       <p className="bench-legend">
         Solid points are clean runs on main and joined by lines. Hollow points are runs that are off
-        main or dirty; they stand alone. A diamond is a row that is not proved equivalent. Hover or
-        tap a point for its value; pick one design to reach the points with the keyboard. Drag the
-        handles under a chart (arrow keys work on a focused handle) to zoom to a range of runs.
+        main or dirty; they stand alone. A diamond is a row that is not proved equivalent.
       </p>
       {data.metrics.map((m) => (
-        <MetricChart key={m.key} data={data} metric={m} only={only} />
+        <MetricChart key={`${m.key}-${only}`} data={data} metric={m} only={only} />
       ))}
     </div>
   );

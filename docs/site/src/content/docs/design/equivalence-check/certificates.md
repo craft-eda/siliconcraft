@@ -159,6 +159,8 @@ The witness maps to the model by certifaiger's rules: its first `MAPPING <n>` co
 
 Each obligation of certifaiger is an implication with one antecedent and a conjunction of the claims as consequent; the antecedents of `Reset` and `Transition` constrain distinct variables of `K` and are always satisfiable. So an obligation holds exactly when every claim holds. `Liveness`, `Decrease`, `Closure` and `Consistent` hold for a model without justice and fairness and are not checked. A claim counts as holding only when `CaDiCaL` answers unsatisfiable (exit 20) and lrat-trim verifies its LRAT proof (exit 20) [@lrat17] [@lrat-trim23], as in certifaiger's script. The proof goes through a named pipe from the solver to lrat-trim, so it is never held in memory or on disk.
 
+The process solver creates the proof pipe with `rustix` on Linux. Version 1.1.5 does not expose FIFO creation on macOS [@rustix-115], so macOS uses the system `/usr/bin/mkfifo -m 600` utility [@posix-mkfifo], passed arguments directly without a shell. The pipe permits only owner reads and writes; creation failure stops the check. This avoids another dependency for one platform call. A safe FIFO creation API in `rustix` would remove the utility call.
+
 Extensions beyond certifaiger, trusted logic outside any machine proof (their written soundness proof is a later item):
 
 - Hypothesis cut: a `Safety` or `Inductive` claim assumes only the witness properties whose support (inputs and latches at the first step) lies inside the support of the claim. A smaller hypothesis can only make a claim fail. A claim that fails is checked again with the closure: every property connected to the claim through shared support. Only a failure there rejects.

@@ -127,6 +127,40 @@ fn tool_err(what: &str, e: &std::io::Error) -> SolveError {
     SolveError::Tool(format!("{what}: {e}"))
 }
 
+#[cfg(target_os = "macos")]
+fn make_proof_pipe(proof: &Path) -> Result<(), SolveError> {
+    // rustix does not expose FIFO creation on macOS. The system utility creates
+    // the same named pipe without requiring unsafe code or a shell.
+    let status = Command::new("/usr/bin/mkfifo")
+        .env_clear()
+        .env("LC_ALL", "C")
+        .args(["-m", "600"])
+        // A relative name beginning with '-' must remain a path argument.
+        .arg(Path::new(".").join(proof))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| tool_err("cannot make the proof pipe", &e))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(SolveError::Tool(format!(
+            "cannot make the proof pipe: mkfifo exited with {status}"
+        )))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn make_proof_pipe(proof: &Path) -> Result<(), SolveError> {
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        proof,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )
+    .map_err(|e| SolveError::Tool(format!("cannot make the proof pipe: {e}")))
+}
+
 impl Solver for ProcessSolver {
     fn solve(&self, cnf: &Cnf, slot: usize) -> Result<Answer, SolveError> {
         let mut seconds = None;
@@ -151,12 +185,7 @@ impl Solver for ProcessSolver {
                 .map_err(|e| tool_err("cannot write the CNF", &e))?;
         }
         let _ = std::fs::remove_file(&proof);
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            &proof,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .map_err(|e| SolveError::Tool(format!("cannot make the proof pipe: {e}")))?;
+        make_proof_pipe(&proof)?;
 
         let mut sat = Command::new(&self.cadical);
         sat.env_clear().env("LC_ALL", "C");

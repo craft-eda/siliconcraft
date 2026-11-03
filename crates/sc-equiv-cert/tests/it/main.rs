@@ -10,6 +10,8 @@ mod agree;
 mod judge;
 mod measure;
 mod own;
+#[cfg(target_os = "macos")]
+mod proof_pipe;
 mod reader;
 
 use std::path::PathBuf;
