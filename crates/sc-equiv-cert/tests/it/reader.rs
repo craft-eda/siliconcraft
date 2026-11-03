@@ -245,3 +245,42 @@ fn mutated_files_never_panic() {
         let _ = rd(&b);
     }
 }
+
+/// Lines are read whole or refused, so a long line can never be read as a different mapping.
+#[test]
+fn long_and_unterminated_lines_are_refused() {
+    let long = format!("aag 1 1 0 0 0\n2\ni0 {}=6\n", "a".repeat(70_000));
+    assert!(matches!(rd(long.as_bytes()), Err(ReadError::Malformed(_))));
+    let long = format!(
+        "aag 1 1 0 0 0\n2\nc\nMAPPING {}1\n2 2\n",
+        " ".repeat(70_000)
+    );
+    assert!(matches!(rd(long.as_bytes()), Err(ReadError::Malformed(_))));
+    assert!(matches!(
+        rd(b"aag 1 1 0 0 0\n2\ni0 x"),
+        Err(ReadError::Malformed(_))
+    ));
+}
+
+/// Symbol indices are bounded per kind, digits only; output and bad symbols are checked too.
+#[test]
+fn symbol_indices_are_checked_per_kind() {
+    assert!(rd(b"aag 2 1 1 0 0\n2\n4 4\ni1 x=4\n").is_err());
+    assert!(rd(b"aag 2 1 1 0 0\n2\n4 4\nl0 x=4\n").is_ok());
+    assert!(rd(b"aag 1 1 0 0 0\n2\ni+0 x\n").is_err());
+    assert!(rd(b"aag 1 1 0 1 0\n2\n2\no1 x\n").is_err());
+    assert!(rd(b"aag 1 1 0 1 0\n2\n2\no0 x\n").is_ok());
+    assert!(rd(b"aag 1 1 0 0 0\n2\nbfoo\n").is_err());
+}
+
+/// An intervention mapping (by symbol or comment) is reported, for the checker to refuse.
+#[test]
+fn interventions_are_reported() {
+    assert!(rd(b"aag 2 1 1 0 0\n2\n4 4\nl0 x<9\n").unwrap().intervention);
+    assert!(
+        rd(b"aag 1 1 0 0 0\n2\nc\nINTERVENTION 1\n4 9\n")
+            .unwrap()
+            .intervention
+    );
+    assert!(!rd(b"aag 1 1 0 0 0\n2\ni0 x<y\n").unwrap().intervention);
+}

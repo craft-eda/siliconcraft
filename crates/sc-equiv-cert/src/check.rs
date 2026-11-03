@@ -221,7 +221,10 @@ struct Pair<'a> {
     m: &'a Aig,
     /// For each model input and latch (variable `v` at `v - 1`), the witness variable it
     /// shares, or 0.
-    m_to_w: Vec<u32>,
+    m_to_w: FxMap<u32, u32>,
+    /// The default mapping shares model input `i` with witness input `i` for `i` below
+    /// this count (kept as a count, not as pairs: binary AIGER inputs have no lines).
+    default_inputs: u32,
     /// For each witness latch, the model variable it shares, or 0.
     partner: Vec<u32>,
 }
@@ -237,10 +240,11 @@ impl<'a> Pair<'a> {
     /// The canonical variable of a model variable: a shared input or latch is the witness's.
     fn canon(&self, c: u8, v: u32) -> (u8, u32) {
         if c == M && v > 0 {
-            if let Some(&wv) = self.m_to_w.get(v as usize - 1) {
-                if wv != 0 {
-                    return (W, wv);
-                }
+            if v <= self.default_inputs {
+                return (W, v);
+            }
+            if let Some(&wv) = self.m_to_w.get(&v) {
+                return (W, wv);
             }
         }
         (c, v)
@@ -259,32 +263,33 @@ impl<'a> Pair<'a> {
     /// first inputs and latches in order. A pair must name an input or latch of each side,
     /// positive, each at most once; anything else is refused.
     fn new(w: &'a Aig, m: &'a Aig) -> Result<Self, CheckError> {
+        if w.intervention {
+            return Err(CheckError::Mapping);
+        }
+        let mut default_inputs = 0;
         let pairs: Vec<(Lit, Lit)> = match &w.comment_map {
             Some(Some(v)) => v.clone(),
             Some(None) => return Err(CheckError::Mapping),
             None if !w.symbol_map.is_empty() => w.symbol_map.clone(),
             None => {
+                default_inputs = w.inputs.min(m.inputs);
                 let mut v = Vec::new();
-                for i in 0..w.inputs.min(m.inputs) {
-                    v.push((2 * (1 + i), 2 * (1 + i)));
-                }
                 for j in 0..w.latch_count().min(m.latch_count()) {
                     v.push((2 * (w.first_latch() + j), 2 * (m.first_latch() + j)));
                 }
                 v
             }
         };
-        let mut m_to_w = vec![0u32; (m.first_and() - 1) as usize];
+        let mut m_to_w: FxMap<u32, u32> = FxMap::default();
         let mut partner = vec![0u32; w.latches.len()];
         let mut w_used: FxSet<u32> = FxSet::default();
         for (wl, ml) in pairs {
             let (wv, mv) = (wl >> 1, ml >> 1);
             let w_ok = wl & 1 == 0 && wv > 0 && wv < w.first_and();
             let m_ok = ml & 1 == 0 && mv > 0 && mv < m.first_and();
-            if !w_ok || !m_ok || !w_used.insert(wv) || m_to_w[mv as usize - 1] != 0 {
+            if !w_ok || !m_ok || !w_used.insert(wv) || m_to_w.insert(mv, wv).is_some() {
                 return Err(CheckError::Mapping);
             }
-            m_to_w[mv as usize - 1] = wv;
             if let Node::Latch(j) = w.kind(wv) {
                 partner[j as usize] = mv;
             }
@@ -293,6 +298,7 @@ impl<'a> Pair<'a> {
             w,
             m,
             m_to_w,
+            default_inputs,
             partner,
         })
     }
@@ -304,9 +310,9 @@ struct Supports {
     vars: Vec<u32>,
     /// Properties with an empty support (constants): always in the hypothesis.
     empty: Vec<u32>,
-    /// For each witness leaf variable, the properties whose support holds it (CSR).
-    by_var_off: Vec<u32>,
-    by_var: Vec<u32>,
+    /// The pairs (leaf variable, property) of every support, sorted: the properties whose
+    /// support holds a leaf. Sized by the supports, never by a count of the file.
+    by_var: Vec<(u32, u32)>,
 }
 
 impl Supports {
@@ -316,10 +322,12 @@ impl Supports {
         &self.vars[a..b]
     }
 
-    fn holding(&self, v: u32) -> &[u32] {
-        let a = self.by_var_off[v as usize] as usize;
-        let b = self.by_var_off[v as usize + 1] as usize;
-        &self.by_var[a..b]
+    fn holding(&self, v: u32) -> impl Iterator<Item = u32> + '_ {
+        let a = self.by_var.partition_point(|&(x, _)| x < v);
+        self.by_var[a..]
+            .iter()
+            .take_while(move |&&(x, _)| x == v)
+            .map(|&(_, k)| k)
     }
 
     fn build(w: &Aig) -> Self {
@@ -328,7 +336,6 @@ impl Supports {
         let mut empty = Vec::new();
         let mut seen: FxSet<u32> = FxSet::default();
         let mut stack = Vec::new();
-        let leaves = w.first_and();
         for (k, &p) in w.props.iter().enumerate() {
             seen.clear();
             let start = vars.len();
@@ -351,28 +358,18 @@ impl Supports {
             }
             off.push(u32::try_from(vars.len()).unwrap_or(u32::MAX));
         }
-        // The inverted index, sized by the leaves of the witness.
-        let mut count = vec![0u32; leaves as usize + 1];
-        for &v in &vars {
-            count[v as usize + 1] += 1;
-        }
-        for i in 1..count.len() {
-            count[i] += count[i - 1];
-        }
-        let by_var_off = count.clone();
-        let mut by_var = vec![0u32; vars.len()];
+        let mut by_var = Vec::with_capacity(vars.len());
         for k in 0..w.props.len() {
+            let ku = u32::try_from(k).unwrap_or(u32::MAX);
             for &v in &vars[off[k] as usize..off[k + 1] as usize] {
-                let at = &mut count[v as usize];
-                by_var[*at as usize] = u32::try_from(k).unwrap_or(u32::MAX);
-                *at += 1;
+                by_var.push((v, ku));
             }
         }
+        by_var.sort_unstable();
         Self {
             off,
             vars,
             empty,
-            by_var_off,
             by_var,
         }
     }
@@ -381,15 +378,14 @@ impl Supports {
         4 * (self.off.capacity()
             + self.vars.capacity()
             + self.empty.capacity()
-            + self.by_var_off.capacity()
-            + self.by_var.capacity())
+            + 2 * self.by_var.capacity())
     }
 
     /// The cut: properties whose support lies in `t`.
     fn cut(&self, t: &FxSet<u32>) -> Vec<u32> {
         let mut h: Vec<u32> = self.empty.clone();
         for &v in t {
-            for &k in self.holding(v) {
+            for k in self.holding(v) {
                 if self.of(k).first() == Some(&v) && self.of(k).iter().all(|x| t.contains(x)) {
                     h.push(k);
                 }
@@ -406,7 +402,7 @@ impl Supports {
         let mut todo: Vec<u32> = t.iter().copied().collect();
         let mut h: FxSet<u32> = self.empty.iter().copied().collect();
         while let Some(v) = todo.pop() {
-            for &k in self.holding(v) {
+            for k in self.holding(v) {
                 if h.insert(k) {
                     for &x in self.of(k) {
                         if seen_v.insert(x) {
@@ -460,6 +456,11 @@ impl<'a> Enc<'a> {
     }
 
     fn fresh(&mut self) -> i32 {
+        // A CNF of 2^31 variables cannot be written; the claim is far beyond any cone.
+        assert!(
+            self.cnf.vars < i32::MAX as u32,
+            "CNF variable count overflow"
+        );
         self.cnf.vars += 1;
         i32::try_from(self.cnf.vars).unwrap_or(i32::MAX)
     }

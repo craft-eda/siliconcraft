@@ -58,6 +58,9 @@ pub struct Aig {
     /// `Some(None)` when its count or one of its lines does not parse, else the pairs
     /// (witness literal, model literal) of the lines that follow it.
     pub comment_map: Option<Option<Vec<(Lit, Lit)>>>,
+    /// The witness names an intervention mapping (an `INTERVENTION ` comment, or a `<`
+    /// followed by a number in the name of an input or latch), which the checker refuses.
+    pub intervention: bool,
 }
 
 impl Aig {
@@ -247,20 +250,28 @@ impl<R: BufRead> Src<R> {
         Ok(u32::try_from(v).unwrap_or(u32::MAX))
     }
 
-    /// Reads a line into `buf` (without the newline), at most `cap` bytes kept.
+    /// Reads a line into `buf` (without the newline). `false` at the end of the file. A line
+    /// longer than `cap` or a last line without a newline is malformed, so no line is ever
+    /// read in part.
     fn line_into(&mut self, buf: &mut Vec<u8>, cap: usize) -> Result<bool, ReadError> {
         buf.clear();
-        let mut any = false;
         while let Some(b) = self.next()? {
-            any = true;
             if b == b'\n' {
                 return Ok(true);
             }
-            if buf.len() < cap {
-                buf.push(b);
+            if buf.len() >= cap {
+                return Err(bad(format!(
+                    "line {}: longer than {cap} bytes",
+                    self.line + 1
+                )));
             }
+            buf.push(b);
         }
-        Ok(any)
+        if buf.is_empty() {
+            Ok(false)
+        } else {
+            Err(bad("the last line has no newline"))
+        }
     }
 
     /// A variable-length number of the binary gate section.
@@ -376,7 +387,7 @@ pub fn read(r: impl BufRead) -> Result<Aig, ReadError> {
         aig.props = outputs;
     }
     read_ands(&mut s, &mut aig, binary, a)?;
-    read_tail(&mut s, &mut aig, i + l)?;
+    read_tail(&mut s, &mut aig, o, b)?;
     Ok(aig)
 }
 
@@ -480,15 +491,20 @@ fn parse_num(t: &[u8]) -> Option<(u32, &[u8])> {
 }
 
 /// The symbol table and the comments: only the mappings are kept.
-fn read_tail<R: BufRead>(s: &mut Src<R>, aig: &mut Aig, mapped: u32) -> Result<(), ReadError> {
+fn read_tail<R: BufRead>(
+    s: &mut Src<R>,
+    aig: &mut Aig,
+    outputs: u32,
+    bads: u32,
+) -> Result<(), ReadError> {
     let mut buf = Vec::new();
     let mut comments = false;
     // The lines still owed to a `MAPPING` comment.
     let mut owed: u32 = 0;
     let mut named: Vec<(u32, Lit)> = Vec::new();
-    // Every input and latch that has a symbol, to refuse a second symbol for one.
-    let mut all: Vec<u32> = Vec::new();
-    while s.line_into(&mut buf, 4096)? {
+    // Every symbol by kind and index, to refuse a second symbol for one.
+    let mut all: Vec<(u8, u32)> = Vec::new();
+    while s.line_into(&mut buf, 1 << 16)? {
         if comments {
             if owed > 0 {
                 owed -= 1;
@@ -509,39 +525,60 @@ fn read_tail<R: BufRead>(s: &mut Src<R>, aig: &mut Aig, mapped: u32) -> Result<(
                     }
                     None => aig.comment_map = Some(None),
                 }
+            } else if buf.starts_with(b"INTERVENTION ") {
+                aig.intervention = true;
             }
             continue;
         }
-        match buf.first() {
-            Some(b'c') if buf.len() == 1 => comments = true,
-            Some(b'i' | b'l') => {
-                let at = buf
-                    .iter()
-                    .position(|&x| x == b' ')
-                    .ok_or_else(|| bad(format!("line {}: a symbol without a name", s.line)))?;
-                let idx = std::str::from_utf8(buf.get(1..at).unwrap_or_default())
-                    .ok()
-                    .and_then(|t| t.parse::<u32>().ok())
-                    .ok_or_else(|| bad(format!("line {}: a symbol without an index", s.line)))?;
-                let base = if buf.first() == Some(&b'i') {
-                    0
-                } else {
-                    aig.inputs
-                };
-                if u64::from(base) + u64::from(idx) >= u64::from(mapped) {
-                    return Err(bad(format!("line {}: symbol index out of range", s.line)));
-                }
-                let var = 1 + base + idx;
-                all.push(var);
-                let name = buf.get(at + 1..).unwrap_or_default();
-                if let Some(eq) = name.iter().position(|&x| x == b'=') {
-                    if let Some((n, _)) = parse_num(&name[eq + 1..]) {
-                        named.push((var, n));
-                    }
-                }
-            }
-            Some(b'o' | b'b' | b'j' | b'f') => {}
+        let Some(&kind) = buf.first() else {
+            return Err(bad(format!("line {}: an empty line", s.line)));
+        };
+        if kind == b'c' && buf.len() == 1 {
+            comments = true;
+            continue;
+        }
+        let count = match kind {
+            b'i' => aig.inputs,
+            b'l' => aig.latch_count(),
+            b'o' => outputs,
+            b'b' => bads,
             _ => return Err(bad(format!("line {}: not a symbol or comment", s.line))),
+        };
+        let at = buf
+            .iter()
+            .position(|&x| x == b' ')
+            .ok_or_else(|| bad(format!("line {}: a symbol without a name", s.line)))?;
+        let digits = buf.get(1..at).unwrap_or_default();
+        let idx = if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
+            std::str::from_utf8(digits)
+                .ok()
+                .and_then(|t| t.parse::<u32>().ok())
+        } else {
+            None
+        }
+        .ok_or_else(|| bad(format!("line {}: a symbol without an index", s.line)))?;
+        if idx >= count {
+            return Err(bad(format!("line {}: symbol index out of range", s.line)));
+        }
+        all.push((kind, idx));
+        if kind != b'i' && kind != b'l' {
+            continue;
+        }
+        let var = if kind == b'i' {
+            1 + idx
+        } else {
+            aig.first_latch() + idx
+        };
+        let name = buf.get(at + 1..).unwrap_or_default();
+        if let Some(eq) = name.iter().position(|&x| x == b'=') {
+            if let Some((n, _)) = parse_num(&name[eq + 1..]) {
+                named.push((var, n));
+            }
+        }
+        if let Some(lt) = name.iter().position(|&x| x == b'<') {
+            if parse_num(&name[lt + 1..]).is_some() {
+                aig.intervention = true;
+            }
         }
     }
     if owed > 0 {
@@ -550,7 +587,9 @@ fn read_tail<R: BufRead>(s: &mut Src<R>, aig: &mut Aig, mapped: u32) -> Result<(
     }
     all.sort_unstable();
     if all.windows(2).any(|p| p[0] == p[1]) {
-        return Err(bad("a second symbol for one input or latch"));
+        return Err(bad(
+            "a second symbol for one input, latch, output or bad state",
+        ));
     }
     named.sort_unstable();
     aig.symbol_map = named.into_iter().map(|(v, n)| (2 * v, n)).collect();

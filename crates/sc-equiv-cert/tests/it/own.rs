@@ -208,3 +208,25 @@ fn a_cancelled_check_does_not_decide() {
         Err(CheckError::Cancelled)
     );
 }
+
+#[test]
+fn an_intervention_mapping_is_refused() {
+    let m = load(&fixture("model.aag"));
+    let mut w = load(&fixture("witness.aag"));
+    w.intervention = true;
+    assert_eq!(
+        check(&m, &w, &Dpll::default(), &Options::default()),
+        Err(CheckError::Mapping)
+    );
+}
+
+/// A binary header with two billion inputs (they have no lines) does not make the checker
+/// allocate by that count.
+#[test]
+fn a_large_input_count_allocates_nothing_by_it() {
+    let m = read(&b"aig 2000000000 2000000000 0 0 0\n"[..]).unwrap();
+    let w = read(&b"aig 2000000000 2000000000 0 0 0\n"[..]).unwrap();
+    let r = check(&m, &w, &Dpll::default(), &Options::default()).unwrap();
+    assert!(r.accepted());
+    assert!(r.stats.model_bytes < 1 << 20);
+}

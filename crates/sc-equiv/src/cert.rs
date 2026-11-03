@@ -250,9 +250,19 @@ pub fn check_own(
     let cert_dir = log
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_owned);
-    let tmp = cert_dir.join(TMP_DIR);
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| io_diag("create", &tmp, &e))?;
+    // One fresh directory per run under `checker-tmp`, so two runs on the same output
+    // directory never share a CNF file or a proof pipe.
+    let base = cert_dir.join(TMP_DIR);
+    std::fs::create_dir_all(&base).map_err(|e| io_diag("create", &base, &e))?;
+    let mut n = 0u32;
+    let tmp = loop {
+        let t = base.join(format!("own-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&t) {
+            Ok(()) => break t,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(io_diag("create", &t, &e)),
+        }
+    };
     let _guard = TmpDir(tmp.clone());
     let mut solver = ProcessSolver::beside(check_script, tmp);
     #[allow(
