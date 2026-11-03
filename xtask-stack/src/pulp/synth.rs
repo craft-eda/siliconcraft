@@ -1531,12 +1531,26 @@ mod tests {
                         r.design_id
                     );
                     used.insert(class);
-                    assert_eq!(r.steps.last().map(|x| x.step.as_str()), Some(step.as_str()));
+                    if step.starts_with("timing_") {
+                        // The timing steps all run after the flow, so a failed one need not
+                        // be the last step (#846 gives timing its own status).
+                        assert!(r.steps.iter().any(|x| x.step == *step), "{}", r.design_id);
+                    } else {
+                        assert_eq!(r.steps.last().map(|x| x.step.as_str()), Some(step.as_str()));
+                    }
                 } else {
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
                     let mut expected = STEPS.to_vec();
                     if s.target_id == EQUIV_TARGET_ID {
                         expected.push(EQUIV_STEP);
+                    }
+                    // Sweeps since the timing columns time the netlist after the flow:
+                    // both delay modes, and OpenSTA when it was available.
+                    if r.timing.is_some() {
+                        expected.extend(["timing_estimate", "timing_correlate"]);
+                        if steps.last() == Some(&"timing_opensta") {
+                            expected.push("timing_opensta");
+                        }
                     }
                     assert_eq!(steps, expected, "{}", r.design_id);
                     assert!(r.cells.is_some() && r.area_um2.is_some(), "{}", r.design_id);
