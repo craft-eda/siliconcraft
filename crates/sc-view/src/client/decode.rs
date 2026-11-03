@@ -903,6 +903,10 @@ pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
 mod raw_owner_tests {
     use super::*;
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one witness checks peak admission and both owner lifetimes"
+    )]
     fn tile_peak_is_prepaid_but_retained_credit_tracks_live_allocations() {
         use crate::request::{LayerKind, TileBounds, TileQuery};
         use crate::tile::{RecordValue, Tile, TileRecord};

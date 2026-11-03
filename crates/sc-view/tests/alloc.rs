@@ -56,6 +56,10 @@ fn measure_metric_refusal(
 
 #[cfg(unix)]
 #[allow(clippy::unwrap_used, reason = "trusted allocation fixture setup")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one allocator witness keeps fixture setup and measurement together"
+)]
 fn measure_retained_tile(limits: &Limits) {
     use sc_view::{
         ObjectId, ObjectKind, RequestId, SessionId, ViewKey,
