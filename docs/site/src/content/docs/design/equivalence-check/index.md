@@ -59,7 +59,7 @@ The checker owns the meaning of its verdict and shares only plumbing. The rule i
 | `sc-equiv` | `sc-api`, `sc-io`, `sc-worker`, `sc-kernel` |
 | `sc-equiv-cert` | nothing |
 
-External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-rtl` may use `serde`, `serde_json`.
+External crates: `sc-equiv` may use `blake3`, `serde_json`, `tempfile`; `sc-equiv-aig` may use `flussab`, `flussab-aiger`, `vcd`, `serde_json`; `sc-equiv-cert` may use `rustc-hash`, `rustix`, `serde_json`, `tempfile`; `sc-equiv-rtl` may use `serde`, `serde_json`.
 
 No other group crate may use an external crate.
 

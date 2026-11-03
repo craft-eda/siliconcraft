@@ -3081,6 +3081,10 @@ mod tests {
                 &["flussab", "flussab-aiger", "vcd", "serde_json"],
             ),
             one("sc-equiv-rtl", &["serde", "serde_json"]),
+            one(
+                "sc-equiv-cert",
+                &["rustc-hash", "rustix", "serde_json", "tempfile"],
+            ),
         ]
     }
 
@@ -3115,7 +3119,7 @@ mod tests {
         }
         // A listed crate the package lacks is reported.
         let v = external_violations(&t, &world(&t, &[]));
-        assert_eq!(v.len(), 9, "{v:?}");
+        assert_eq!(v.len(), 13, "{v:?}");
         assert!(
             v.iter().all(|m| m.contains("does not depend on it")),
             "{v:?}"
