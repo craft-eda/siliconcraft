@@ -1,11 +1,11 @@
 //! The database: snapshots, epochs and the undo journal.
 
 use std::collections::VecDeque;
+use std::hash::BuildHasher as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use sc_core::id::{Epoch, NameId};
-use sc_core::names::NameInterner;
 
 use crate::accounting::{Accounting, AccountingError, NestedCertificate, RetainedSize};
 use crate::checkpoint::CheckpointError;
@@ -138,6 +138,52 @@ pub struct HighWater {
 /// as many epochs. See the page `design/timing/timing-speed`.
 pub const CHANGE_LOG_LEN: usize = 512;
 
+/// The hash of a name text. Fixed keys, so lookups cost the same in every run; no output
+/// depends on it.
+type NameHasher = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
+
+/// The IDs of the name store, hashed by their text, which the table reads from the name
+/// column: one `u32` per name and no second copy of the text.
+#[derive(Debug, Default, Clone)]
+struct NameIndex {
+    table: hashbrown::HashTable<NameId>,
+    hasher: NameHasher,
+}
+
+impl NameIndex {
+    /// The ID of `s` in `names`, if it is there.
+    fn find(&self, names: &Column<Arc<str>>, s: &str) -> Option<NameId> {
+        let h = self.hasher.hash_one(s);
+        self.table
+            .find(h, |id| &**names.get(id.raw()) == s)
+            .copied()
+    }
+
+    /// Adds `id`, which `names` holds and the table does not.
+    fn insert(&mut self, names: &Column<Arc<str>>, id: NameId) {
+        let hasher = &self.hasher;
+        let h = hasher.hash_one(&**names.get(id.raw()));
+        self.table
+            .insert_unique(h, id, |x| hasher.hash_one(&**names.get(x.raw())));
+    }
+
+    /// Adds every name of `names` to an empty index; `Err` with the row of the first name
+    /// that appears twice.
+    fn fill(&mut self, names: &Column<Arc<str>>) -> Result<(), u32> {
+        self.table.reserve(names.len() as usize, |x| {
+            self.hasher.hash_one(&**names.get(x.raw()))
+        });
+        for (i, n) in names.iter().enumerate() {
+            let row = u32::try_from(i).unwrap_or(u32::MAX);
+            if self.find(names, n).is_some() {
+                return Err(row);
+            }
+            self.insert(names, NameId::new(row));
+        }
+        Ok(())
+    }
+}
+
 /// The next [`Db::id`].
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -150,7 +196,8 @@ pub struct Db {
     nested: NestedCertificate,
     history_nested: Vec<(NestedCertificate, NestedCertificate)>,
     names_bound: Result<usize, AccountingError>,
-    interner: NameInterner,
+    /// Finds the ID of a text in `names`; the text itself is held by `names` alone.
+    index: NameIndex,
     names: Column<Arc<str>>,
     pub(crate) hwm: HighWater,
     last_epoch: u64,
@@ -261,10 +308,8 @@ impl Db {
             Ok(RollbackIdentity::SameSource)
         } else {
             let mut restored = Self::new();
-            for (i, name) in state.names.iter().enumerate() {
-                let id = restored.interner.intern(name);
-                debug_assert_eq!(id.index(), i);
-            }
+            let unique = restored.index.fill(&state.names);
+            debug_assert!(unique.is_ok());
             restored.names = state.names.clone();
             restored.names_bound.clone_from(&state.names_bound);
             restored.hwm = state.hwm;
@@ -310,7 +355,7 @@ impl Db {
             nested,
             history_nested: Vec::new(),
             names_bound: Ok(0),
-            interner: NameInterner::new(),
+            index: NameIndex::default(),
             names: Column::new(),
             hwm: HighWater::default(),
             last_epoch: 0,
@@ -416,8 +461,10 @@ impl Db {
     #[cfg(test)]
     pub(crate) fn from_parts(mut design: Design, names: Column<Arc<str>>, hwm: HighWater) -> Db {
         let mut db = Db::new();
+        db.index
+            .fill(&names)
+            .unwrap_or_else(|i| panic!("name {i} appears twice"));
         for n in names.iter() {
-            db.interner.intern(n);
             db.account_name(n);
         }
         design.names = names.clone();
@@ -444,12 +491,12 @@ impl Db {
     pub fn from_checkpoint(r: &Reader, reg: &SectionRegistry) -> Result<Db, CheckpointError> {
         let design = to_design(r, reg)?;
         let mut db = Db::new();
-        for (i, n) in design.names.iter().enumerate() {
-            if db.interner.intern(n).index() != i {
-                return Err(CheckpointError::Malformed {
-                    what: format!("name {i} appears twice"),
-                });
-            }
+        if let Err(i) = db.index.fill(&design.names) {
+            return Err(CheckpointError::Malformed {
+                what: format!("name {i} appears twice"),
+            });
+        }
+        for n in design.names.iter() {
             db.account_name(n);
         }
         db.names = design.names.clone();
@@ -511,7 +558,7 @@ impl Db {
     /// How many names the database holds, including names added by dropped transactions.
     #[must_use]
     pub fn name_count(&self) -> usize {
-        self.interner.len()
+        self.names.len() as usize
     }
 
     /// The text of a name. Names are never removed.
@@ -520,7 +567,7 @@ impl Db {
     /// Panics when `id` was not produced by this database.
     #[must_use]
     pub fn name(&self, id: NameId) -> &str {
-        self.interner.get(id)
+        self.names.get(id.raw())
     }
 
     /// Discards unapplied journal groups without publishing a change.
@@ -647,17 +694,25 @@ impl Db {
     }
 
     /// Returns the ID of `s`, adding it to the name store when new.
+    ///
+    /// # Panics
+    /// Panics when more than `u32::MAX` names are interned.
     pub(crate) fn intern(&mut self, s: &str) -> NameId {
-        let id = self.interner.intern(s);
-        while (self.names.len() as usize) < self.interner.len() {
-            let next = NameId::new(self.names.len());
-            let mut a = Accounting::new(1);
-            self.names_bound = self.names_bound.clone().and_then(|old| {
-                a.arc_str(self.interner.get(next))?;
-                old.checked_add(a.bytes()).ok_or(AccountingError::Overflow)
-            });
-            self.names.push(Arc::from(self.interner.get(next)));
+        if let Some(id) = self.index.find(&self.names, s) {
+            return id;
         }
+        let Some(next) = self.names.len().checked_add(1) else {
+            panic!("too many names");
+        };
+        let id = NameId::new(next - 1);
+        let text: Arc<str> = Arc::from(s);
+        let mut a = Accounting::new(1);
+        self.names_bound = self.names_bound.clone().and_then(|old| {
+            a.arc_str(&text)?;
+            old.checked_add(a.bytes()).ok_or(AccountingError::Overflow)
+        });
+        self.names.push(text);
+        self.index.insert(&self.names, id);
         id
     }
 

@@ -3937,6 +3937,7 @@ dependencies = [
  "blake3",
  "bytemuck",
  "divan",
+ "hashbrown 0.17.1",
  "libm",
  "postcard",
  "proptest",
