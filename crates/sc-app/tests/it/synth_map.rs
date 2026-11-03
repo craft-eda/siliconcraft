@@ -997,3 +997,32 @@ fn a_wrong_copy_fails_the_read_back() {
     );
     assert_eq!(c.db.snapshot().epoch, before);
 }
+
+#[test]
+fn leaves_without_an_arrival_give_a_note() {
+    let reg = registry();
+    // No input delay: the inputs have no arrival time.
+    let mut c = ctx(&reg, true, Some(chain_design()));
+    let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_output_delay 0 -clock clk [get_ports y]\n";
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("t.sdc", cmds).unwrap();
+    let _ = t.commit("sdc");
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    objective(&mut c, "delay");
+    scoped(&mut c, &reg, "critical", "percent_cells:100").unwrap();
+    let notes: Vec<Diagnostic> = emitted(&mut c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == "SYN0418")
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].message.starts_with("module top: ")
+            && notes[0]
+                .message
+                .contains("leaves of the region have no arrival time and are taken at time 0"),
+        "{}",
+        notes[0].message
+    );
+}

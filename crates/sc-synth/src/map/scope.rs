@@ -504,7 +504,10 @@ pub fn splice(
     next: &mut u32,
 ) -> Result<Spliced, Diagnostic> {
     let dm = e.module;
-    let err = |what: String| Diagnostic::new(SYN0416, format!("module {}: {what}", dm.raw()));
+    let mname = txn
+        .name(*txn.design().modules.name.get(dm.raw()))
+        .to_owned();
+    let err = |what: String| Diagnostic::new(SYN0416, format!("module {mname}: {what}"));
     let outs: BTreeSet<u32> = outputs.iter().map(|l| l.raw()).collect();
     let mut freed: BTreeSet<u32> = BTreeSet::new();
     for (l, _) in &region.gates {
