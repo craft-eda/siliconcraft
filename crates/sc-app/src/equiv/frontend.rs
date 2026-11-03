@@ -424,6 +424,10 @@ pub(super) mod tests {
         for d in EquivKnobs::defs() {
             c.env.knobs.insert(d.name, d.default);
         }
+        // The fake runner records the answers of certifaiger, not of the own checker's tools.
+        c.env
+            .knobs
+            .insert("equiv.checker".into(), KnobValue::Str("certifaiger".into()));
         c.env.knobs.insert(
             "equiv.clock".into(),
             KnobValue::List(clock.iter().map(|s| (*s).to_owned()).collect()),
@@ -524,7 +528,7 @@ pub(super) mod tests {
             .filter(|x| x.code().as_str() == "APP1003")
             .map(|x| x.message)
             .collect();
-        assert_eq!(notes.len(), EquivKnobs::defs().len() - 2, "{notes:?}");
+        assert_eq!(notes.len(), EquivKnobs::defs().len() - 3, "{notes:?}");
         assert!(
             notes
                 .iter()

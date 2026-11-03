@@ -305,6 +305,10 @@ endmodule
         for d in EquivKnobs::defs() {
             c.env.knobs.insert(d.name, d.default);
         }
+        // The fake runner records the answers of certifaiger, not of the own checker's tools.
+        c.env
+            .knobs
+            .insert("equiv.checker".into(), KnobValue::Str("certifaiger".into()));
         c.env.knobs.insert(
             "equiv.clock".into(),
             KnobValue::List(clock.iter().map(|s| (*s).to_owned()).collect()),

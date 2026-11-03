@@ -188,12 +188,13 @@ impl Engine {
 }
 
 /// The certificate checker that decides a proof.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Checker {
-    /// The pinned certifaiger, unmodified (the reference).
+    /// The pinned certifaiger, unmodified (the independent oracle of the agreement tests).
     Certifaiger,
     /// The own split checker of `sc-equiv-cert`, with the `CaDiCaL` and lrat-trim of the
-    /// pinned certifaiger.
+    /// pinned certifaiger. The default.
+    #[default]
     Own,
 }
 

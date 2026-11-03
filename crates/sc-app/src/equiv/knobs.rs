@@ -61,10 +61,10 @@ sc_api::knobs! {
         /// rIC3). Every engine is untrusted: certifaiger decides a proof, the trace check a
         /// difference.
         engine: String = "induct", one_of("induct", "ric3", "both"), proposed, experimental, semantic;
-        /// The certificate checker that decides a proof: `certifaiger` (the pinned reference,
-        /// unmodified) or `own` (the split checker of `sc-equiv-cert`, with the same solver and
-        /// proof checker).
-        checker: String = "certifaiger", one_of("certifaiger", "own"), proposed, experimental, semantic;
+        /// The certificate checker that decides a proof: `own` (the split checker of
+        /// `sc-equiv-cert`, with CaDiCaL and lrat-trim) or `certifaiger` (the pinned checker,
+        /// unmodified, the independent oracle of the tests).
+        checker: String = "own", one_of("certifaiger", "own"), proposed, experimental, semantic;
         /// The architecture the gold model builds `*` in: `dadda_bk` (the architecture
         /// synthesis lowers `mul` in, page Multiplier architecture) or `array` (rows added by
         /// ripple-carry adders, for cross-checks). It changes the structure of the model, never
@@ -152,7 +152,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         // The knob accepts the three names only (`one_of`).
         engine: Engine::from_name(&k.engine).unwrap_or(Engine::Induct),
         // The knob accepts the two names only (`one_of`).
-        checker: Checker::from_name(&k.checker).unwrap_or(Checker::Certifaiger),
+        checker: Checker::from_name(&k.checker).unwrap_or_default(),
         // The knob accepts the two names only (`one_of`).
         gold_mul: MulArch::from_name(&k.gold_mul).unwrap_or_default(),
     })
@@ -239,6 +239,18 @@ mod tests {
             KnobValue::List(words.iter().map(|s| (*s).to_owned()).collect()),
         );
         v
+    }
+
+    #[test]
+    fn the_own_checker_is_the_default() {
+        let mut v = with_clock(&["none"]);
+        assert_eq!(settings(&v).unwrap().checker, Checker::Own);
+        v.insert(
+            "equiv.checker".to_owned(),
+            KnobValue::Str("certifaiger".to_owned()),
+        );
+        assert_eq!(settings(&v).unwrap().checker, Checker::Certifaiger);
+        assert_eq!(Checker::default(), Checker::Own);
     }
 
     #[test]

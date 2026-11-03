@@ -25,7 +25,7 @@ Rust-first platform for physical-aware synthesis, growing into place-and-route.
 - Focus: follow-up and clean-up issues wait for a later iteration; work stays on the milestones.
 - Prefer agent-driven implementation. Give each job to the cheapest agent that can do it.
 - Agent process (details in `docs/agents/workflow.md`): name the absolute worktree in every dispatch; never `pkill` by pattern, stop only your own PIDs; delete `target/` of finished worktrees; keep three or more independent issues in flight; file issues for a plan only after it is approved; measure on an uncommitted tree, merge in batches.
-- Sign-off equivalence is decided by an external tool; checks inside our passes are self-checks. A benchmark netlist that is not proved equivalent fails CI; only the run time and memory of the check are metrics.
+- Sign-off equivalence is decided by external solvers and proof checkers (CaDiCaL proofs checked by lrat-trim, one per claim); the split into claims and its bookkeeping are trusted code, covered by agreement tests against an independent certificate checker (certifaiger). Checks inside our passes are self-checks. A benchmark netlist that is not proved equivalent fails CI; only the run time and memory of the check are metrics.
 - Writers (`io.write_*`) do not re-read their output at run time. Round-trip tests and the equivalence check cover them.
 - Fix readers, never inputs: real-world files (Liberty, LEF, generated or third-party) are read unmodified, and a reader gap becomes reader work in the same change. Do not shape generated files around a gap.
 - Reference and fit data stays in the repo when it makes checks reproducible; its source is recorded per row and its licence does not decide. Code dependencies still pass cargo-deny.

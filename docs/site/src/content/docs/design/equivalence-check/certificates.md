@@ -84,7 +84,7 @@ CaDiCaL writes an LRAT proof for each instance and lrat-trim checks it [@lrat17]
 
 ## Why certifaiger unmodified
 
-The checker is the code of its authors at a pinned revision, built from nix inputs with no edit to its scripts (see [Equivalence tools](/design/equivalence-check/tools/)). A modified checker would be our own code in the trust base. The driver only runs it and reads its output.
+The checker is the code of its authors at a pinned revision, built from nix inputs with no edit to its scripts (see [Equivalence tools](/design/equivalence-check/tools/)). It is the independent oracle: the own split checker decides by default, and certifaiger runs for the agreement tests, the nightly `equiv cert-real` and fuzzing, or when `equiv.checker = certifaiger` is set. A modified checker would be our own code in the trust base of that oracle. The driver only runs it and reads its output.
 
 ## The judge
 
@@ -145,7 +145,7 @@ At one million latches the front end alone (building the check circuit, 226 MB) 
 
 ## The own split checker
 
-`sc_equiv_cert::check` decides the same obligations as certifaiger [@certifaiger-repo] [@yu-cav21] for a model and a witness without constraint, justice and fairness sections, split into one claim per latch or property. The knob `equiv.checker` selects it (`own`) or certifaiger (`certifaiger`, the default). It uses the `CaDiCaL` and lrat-trim of the pinned certifaiger (the links in its `bin/` directory), so both checkers trust the same solver and proof checker.
+`sc_equiv_cert::check` decides the same obligations as certifaiger [@certifaiger-repo] [@yu-cav21] for a model and a witness without constraint, justice and fairness sections, split into one claim per latch or property. The knob `equiv.checker` selects it (`own`, the default) or certifaiger (`certifaiger`, the independent oracle). It uses the `CaDiCaL` and lrat-trim of the pinned certifaiger (the links in its `bin/` directory), so both checkers trust the same solver and proof checker.
 
 The witness maps to the model by certifaiger's rules: its first `MAPPING <n>` comment and the `n` lines `<witness literal> <model literal>` after it, else the `=<n>` names of its inputs and latches, else its first inputs and latches are the model's, in order. A malformed `MAPPING` comment, a pair that is not a positive input or latch literal of each side, or a literal mapped twice is refused (`EQV0006`), and so is an intervention mapping (an `INTERVENTION ` comment or `<n>` in a name); certifaiger reads some of these differently, and the search never writes one. A property is a bad state, or an output of a file without bad states. With `K` the witness latches that the mapping shares:
 
@@ -176,7 +176,7 @@ Work runs on `equiv.jobs` threads; each unit's result goes to its own slot, so t
 
 ### Agreement with certifaiger
 
-certifaiger is the reference. The test `agree` of `sc-equiv-cert` (real tools, `nix develop .#synth`) runs both on every pair of the repository (the fixtures of `sc-equiv-cert`, the certificates of `sc-equiv-search` and the pairs of `nix/certifaiger-test`, 13 pairs, 6 of them rejected) and on 30 seeded wrong certificates of the search fixtures (each lemma dropped in turn, each witness latch with a negated next state, each constant witness reset flipped). Both give the same verdict and the same failed checks, at 1 and 4 threads. The tests of the checker without the tools use an in-process DPLL solver and the verdicts certifaiger gave on the same pairs. Each check of the checker is proved by a mutation that one of these tests catches: ignoring `Reset`, dropping `Transition` by an always-true shortcut, dropping `Safety`, `Base` or `Inductive`, a closure or a chunk recheck that always holds.
+certifaiger is the independent oracle of the own checker, which decides by default. The test `agree` of `sc-equiv-cert` (real tools, `nix develop .#synth`) runs both on every pair of the repository (the fixtures of `sc-equiv-cert`, the certificates of `sc-equiv-search` and the pairs of `nix/certifaiger-test`, 13 pairs, 6 of them rejected) and on 30 seeded wrong certificates of the search fixtures (each lemma dropped in turn, each witness latch with a negated next state, each constant witness reset flipped). Both give the same verdict and the same failed checks, at 1 and 4 threads. The tests of the checker without the tools use an in-process DPLL solver and the verdicts certifaiger gave on the same pairs. Each check of the checker is proved by a mutation that one of these tests catches: ignoring `Reset`, dropping `Transition` by an always-true shortcut, dropping `Safety`, `Base` or `Inductive`, a closure or a chunk recheck that always holds.
 
 ### Measurements
 
