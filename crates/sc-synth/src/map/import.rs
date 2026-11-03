@@ -47,6 +47,7 @@ use sc_db::{Design, LibSet, MasterRef, PortDir};
 use sc_kernel::{Job, try_map};
 use sc_sat::BatSolver;
 
+use super::gates::expand_clock_gates;
 use super::netlist::{TriShape, split_selectors, tri_shape};
 use super::seq::{FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape};
 use crate::codes::{
@@ -385,6 +386,23 @@ struct Imp<'a> {
 /// The literal of each net that the import read, by Bit IR module and net. A literal of a
 /// placeholder is dead after the import.
 type NetLits = BTreeMap<u32, BTreeMap<u32, Lit>>;
+
+/// `nets` with the literal of each replaced node (`(old, new)`, the old literal positive)
+/// moved onto its replacement, so no entry names a removed node.
+fn renamed_nets(mut nets: NetLits, replaced: &[(Lit, Lit)]) -> NetLits {
+    if replaced.is_empty() {
+        return nets;
+    }
+    let by: BTreeMap<u32, Lit> = replaced.iter().map(|&(o, n)| (o.node().raw(), n)).collect();
+    for module in nets.values_mut() {
+        for l in module.values_mut() {
+            if let Some(&n) = by.get(&l.node().raw()) {
+                *l = if l.is_compl() { n.not() } else { n };
+            }
+        }
+    }
+    nets
+}
 
 /// Builds the Bit IR of the design below `top`.
 ///
@@ -1342,8 +1360,8 @@ fn or_lit(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit) -> Res<Lit> {
 
 /// The cut of module `m` with every flop compared by its next-state value: the data, enable and
 /// synchronous control fold into the data pin (a mapped flop has the multiplexer or not,
-/// whichever is cheaper), and the test enable of a clock gate folds into its gate enable. The
-/// nodes of the fold are added to `ir`.
+/// whichever is cheaper). A clock gate is already in its latch form (`expand_clock_gates`).
+/// The nodes of the fold are added to `ir`.
 fn folded_cut(ir: &mut BitIr, m: BModuleId) -> Res<Cut> {
     let cut = comb_cut(ir, m);
     let mut outputs = Vec::with_capacity(cut.outputs.len());
@@ -1370,16 +1388,7 @@ fn folded_cut(ir: &mut BitIr, m: BModuleId) -> Res<Cut> {
                 }
                 outputs.push((p, x));
             }
-            (sc_bit::NodeKind::Dff, SeqPin::En | SeqPin::Sync)
-            | (sc_bit::NodeKind::ClockGate, SeqPin::Test) => {}
-            (sc_bit::NodeKind::ClockGate, SeqPin::Gate) => {
-                let g = if info.data == Lit::FALSE {
-                    l
-                } else {
-                    or_lit(ir, m, l, info.data)?
-                };
-                outputs.push((p, g));
-            }
+            (sc_bit::NodeKind::Dff, SeqPin::En | SeqPin::Sync) => {}
             _ => outputs.push((p, l)),
         }
     }
@@ -1788,7 +1797,7 @@ struct Side<'a> {
 /// The hints of module `gm` of the Bit IR against module `im` of the import: for each net that
 /// the literal table of the mapping names for a node of the Bit IR before the comparison, its
 /// literal there and the literal that the import read for the net, in the order of the table.
-fn hints_of(ctx: &Side<'_>, gm: BModuleId, im: BModuleId) -> Vec<Hint> {
+fn hints_of(ctx: &Side<'_>, gold: &BitIr, gm: BModuleId, im: BModuleId) -> Vec<Hint> {
     let (Some(mn), Some(known)) = (
         ctx.cover.and_then(|c| c.module(gm)),
         ctx.nets.get(&im.raw()),
@@ -1797,7 +1806,7 @@ fn hints_of(ctx: &Side<'_>, gm: BModuleId, im: BModuleId) -> Vec<Hint> {
     };
     mn.nets
         .iter()
-        .filter(|(l, _)| l.node().raw() < ctx.base)
+        .filter(|(l, _)| l.node().raw() < ctx.base && gold.is_alive(l.node()))
         .filter_map(|&(a, net)| known.get(&net.raw()).map(|&b| Hint { a, b }))
         .collect()
 }
@@ -1858,7 +1867,7 @@ fn check_module(
     p: &Prepared,
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
-    let hints = hints_of(ctx, p.gm, p.im);
+    let hints = hints_of(ctx, gold, p.gm, p.im);
     check_comb_hinted(
         (gold, p.gm),
         (imp, p.im),
@@ -1963,6 +1972,11 @@ pub(crate) fn compare_netlist(
         .collect();
     let (canon, extra) = copies_to_check(gold, design, &by_name);
     let mut gold = gold.clone();
+    // A clock gate is compared in its latch form on both sides, so a latch in clock-gate form
+    // that the mapping took as a clock gate pairs with the latch of its read-back.
+    expand_clock_gates(&mut gold).map_err(|e| vec![e])?;
+    let replaced = expand_clock_gates(&mut imp).map_err(|e| vec![e])?;
+    let nets = renamed_nets(nets, &replaced);
     let mut failures: Vec<Diagnostic> = Vec::new();
     if pass == Pass::Check {
         done.unread = drop_unread(&mut gold, &imp, &by_name);

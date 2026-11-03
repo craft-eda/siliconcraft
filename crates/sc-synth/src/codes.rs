@@ -115,6 +115,14 @@ pub const SYN0416: Code = Code::error("SYN0416");
 pub const SYN0417: Code = Code::error("SYN0417");
 /// Leaves of a region without an arrival time, taken at time zero.
 pub const SYN0418: Code = Code::note("SYN0418");
+/// A latch in clock-gate form stays a latch: its output is also read elsewhere.
+pub const SYN0419: Code = Code::note("SYN0419");
+/// A latch in clock-gate form stays a latch: no usable clock-gate cell.
+pub const SYN0420: Code = Code::note("SYN0420");
+/// A latch in clock-gate form stays a latch: its complemented output gates the clock.
+pub const SYN0421: Code = Code::note("SYN0421");
+/// A latch in clock-gate form stays a latch: its data reads the gated clock.
+pub const SYN0422: Code = Code::note("SYN0422");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -498,6 +506,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0418,
         summary: "leaves of a region without an arrival time",
         explanation: "A scoped map covers a region under the times of the timer: the arrival time of each leaf and the required time of each output. The timer gives no arrival time for some leaves (their net has no driver in the timing graph, or no path reaches it), and the cover takes them at time zero. The message names the module and the number of such leaves. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0419,
+        summary: "a latch in clock-gate form is read elsewhere and stays a latch",
+        explanation: "The mapping takes a latch whose output gates a clock (the AND of the latch output and a literal `c`, the latch transparent while `c` is 0) as a clock gate and maps it to a clock-gate cell. This latch has that form, but its output is also read by other logic, ports, cells or elements, which a clock-gate cell does not drive. The latch and the AND stay and are mapped to a latch cell and a gate. The message names the module, the latch and the number of other reads. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0420,
+        summary: "a latch in clock-gate form stays a latch: no usable clock-gate cell",
+        explanation: "The mapping takes a latch whose output gates a clock (the AND of the latch output and a literal `c`, the latch transparent while `c` is 0) as a clock gate and maps it to a clock-gate cell. The libraries have no usable latch-based clock-gate cell for rising-edge registers, so the latch and the AND stay and are mapped to a latch cell and a gate. The message names the module and the latch. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0421,
+        summary: "a latch gates a clock with its complemented output and stays a latch",
+        explanation: "The mapping takes a latch whose output gates a clock (the AND of the latch output and a literal `c`, the latch transparent while `c` is 0) as a clock gate and maps it to a clock-gate cell. Here the AND reads the complement of the latch output. A clock-gate cell would hold the complement of the latch, so its state would not pair with the latch of the design by name; the latch and the AND stay and are mapped to a latch cell and a gate. The message names the module and the latch. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0422,
+        summary: "a latch in clock-gate form whose data reads the gated clock stays a latch",
+        explanation: "The mapping takes a latch whose output gates a clock (the AND of the latch output and a literal `c`, the latch transparent while `c` is 0) as a clock gate and maps it to a clock-gate cell. Here the data of the latch, or a term of its OR, is that AND, so the clock gate would read its own output. The latch and the AND stay and are mapped to a latch cell and a gate. The message names the module and the latch. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

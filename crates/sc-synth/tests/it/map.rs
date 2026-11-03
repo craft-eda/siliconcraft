@@ -19,12 +19,12 @@ use sc_core::names::NameLookup;
 use sc_db::{Db, Design, LibSet, LoadedLib, MasterRef};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_synth::codes::{
-    SYN0402, SYN0404, SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510,
-    SYN0511, SYN0512, SYN0513,
+    SYN0402, SYN0404, SYN0419, SYN0420, SYN0421, SYN0422, SYN0501, SYN0502, SYN0503, SYN0504,
+    SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512, SYN0513,
 };
 use sc_synth::{
     Cover, DontUse, MapOpts, MatchLib, NetlistStats, SeqMap, cover_demands, enumerate_priced,
-    map_design, map_seq, map_seq_build, map_seq_priced, reg_name, write,
+    map_design, map_seq, map_seq_build, map_seq_priced, reg_name, take_clock_gates, write,
 };
 
 use crate::common;
@@ -892,6 +892,7 @@ fn pieces(ir: &BitIr) -> (BitIr, Vec<(BModuleId, Cover)>, SeqMap) {
     let mut work = ir.clone();
     let mut covers = Vec::new();
     let mut merged = SeqMap::default();
+    take_clock_gates(&mut work, match_lib()).unwrap();
     for m in ir.modules() {
         let map = map_seq(&mut work, m, match_lib()).unwrap();
         let cuts = enumerate_priced(&work, m, 6, 8, match_lib());
@@ -1509,4 +1510,235 @@ fn delay_map_is_deterministic() {
             }
         }
     }
+}
+
+// ---- clock gates in latch form -----------------------------------------------------------------
+
+/// How a latch reads in a fixture of `gated`.
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    /// `clk & latch(!clk, en | te)`: a clock gate with a test enable.
+    Test,
+    /// `clk & latch(!clk, en)`.
+    Plain,
+    /// `clk & !latch(!clk, !en)`: the AND reads the complemented latch output.
+    Complemented,
+    /// As `Plain`, and the latch output is also an output port.
+    ReadElsewhere,
+    /// `clk & latch(en, d)`: the latch is not transparent on the other phase of `clk`.
+    NotGate,
+    /// `clk | !latch(clk, en)`: the OR form for the other phase.
+    OrPhase,
+    /// `clk & latch(!clk, en | g)` where `g` is that AND, the gated clock.
+    SelfRead,
+    /// As `Plain`, and a second gate in the same form on the gated clock gates the clock of
+    /// the second flop.
+    Cascade,
+}
+
+/// A module whose two flops run on a clock gated by a latch in the form `f`.
+fn gated(f: Form) -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk_i", 0);
+    let en = input(&mut ir, m, "en_i", 0);
+    let te = input(&mut ir, m, "test_en_i", 0);
+    let d: Vec<Lit> = (0..2).map(|i| input(&mut ir, m, "d", i)).collect();
+    let (gate_en, data) = match f {
+        Form::Test => (
+            clk.not(),
+            ir.and(m, en.not(), te.not(), None).unwrap().not(),
+        ),
+        Form::Plain | Form::ReadElsewhere | Form::SelfRead | Form::Cascade => (clk.not(), en),
+        Form::Complemented => (clk.not(), en.not()),
+        Form::NotGate => (en, te),
+        Form::OrPhase => (clk, en),
+    };
+    let (seq, q) = ir.latch(m, gate_en, data, "u_cg.clk_en", None).unwrap();
+    let q = if f == Form::Complemented { q.not() } else { q };
+    let gclk = if f == Form::OrPhase {
+        ir.and(m, clk.not(), q, None).unwrap().not()
+    } else {
+        ir.and(m, clk, q, None).unwrap()
+    };
+    if f == Form::SelfRead {
+        let or = ir.and(m, en.not(), gclk.not(), None).unwrap().not();
+        ir.set_seq_data(seq, or).unwrap();
+    }
+    let mut clocks = [gclk, gclk];
+    if f == Form::Cascade {
+        let (_, q2) = ir.latch(m, gclk.not(), te, "u_cg2.clk_en", None).unwrap();
+        clocks[1] = ir.and(m, gclk, q2, None).unwrap();
+    }
+    for (i, &di) in d.iter().enumerate() {
+        let r = dff(&mut ir, m, clocks[i], di, &format!("r[{i}]"));
+        ir.add_output(m, "q", u32::try_from(i).unwrap(), r).unwrap();
+    }
+    if f == Form::ReadElsewhere {
+        ir.add_output(m, "en_q", 0, q).unwrap();
+    }
+    ir
+}
+
+fn check_opts() -> sc_check::CheckOpts {
+    sc_check::CheckOpts {
+        sim_words: 4,
+        budget: sc_sat::Budget::conflicts(200_000),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 7,
+    }
+}
+
+/// Maps `ir` with `lib` through `map_design`, proves the netlist against `ir` (the Bit IR before
+/// the clock gates were taken) and returns the masters of the instances, the counts and the
+/// notes. The pieces of the same flow are simulated against the edited Bit IR (`mapped`).
+fn gated_map(
+    ir: &BitIr,
+    lib: &MatchLib,
+) -> (BTreeMap<String, String>, NetlistStats, Vec<Diagnostic>) {
+    let mut db = new_db();
+    let mut t = db.begin();
+    let out = map_design(ir, lib, libs(), &MapOpts::default(), &mut t)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    sc_synth::check_netlist(ir, &snap.design, &check_opts(), &sc_kernel::Job::default())
+        .unwrap_or_else(|d| panic!("the netlist is not the Bit IR: {d:#?}"));
+    (instances(&snap.design), out.stats, out.notes)
+}
+
+fn masters(inst: &BTreeMap<String, String>) -> Vec<&str> {
+    let mut v: Vec<&str> = inst
+        .values()
+        .map(|m| m.trim_start_matches("sky130_fd_sc_hd__"))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn a_latch_that_gates_a_clock_with_a_test_enable_maps_to_sdlclkp() {
+    let ir = gated(Form::Test);
+    let _ = mapped(&ir);
+    let (inst, stats, notes) = gated_map(&ir, match_lib());
+    assert_eq!(inst["top/u_cg.clk_en_reg"], "sky130_fd_sc_hd__sdlclkp_1");
+    assert!(
+        !masters(&inst).iter().any(|m| m.starts_with("dlx")),
+        "{inst:#?}"
+    );
+    assert_eq!((stats.clock_gates, stats.latches, stats.flops), (1, 0, 2));
+    assert!(no_gate_notes(&notes), "{notes:#?}");
+}
+
+#[test]
+fn a_latch_that_gates_a_clock_maps_to_dlclkp() {
+    let ir = gated(Form::Plain);
+    let _ = mapped(&ir);
+    let (inst, stats, notes) = gated_map(&ir, match_lib());
+    assert_eq!(inst["top/u_cg.clk_en_reg"], "sky130_fd_sc_hd__dlclkp_1");
+    assert_eq!((stats.clock_gates, stats.latches), (1, 0));
+    assert!(no_gate_notes(&notes), "{notes:#?}");
+}
+
+#[test]
+fn a_latch_that_gates_with_its_complement_stays_a_latch_with_syn0421() {
+    let ir = gated(Form::Complemented);
+    let _ = mapped(&ir);
+    let (inst, stats, notes) = gated_map(&ir, match_lib());
+    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
+    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
+    let n: Vec<_> = notes.iter().filter(|n| n.code() == SYN0421).collect();
+    assert_eq!(n.len(), 1, "{notes:#?}");
+    assert_eq!(
+        n[0].message,
+        "module top: latch u_cg.clk_en gates a clock with its complemented output, so it stays a latch and an AND"
+    );
+}
+
+#[test]
+fn a_latch_read_elsewhere_stays_a_latch_with_syn0419() {
+    let ir = gated(Form::ReadElsewhere);
+    let _ = mapped(&ir);
+    let (inst, stats, notes) = gated_map(&ir, match_lib());
+    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
+    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
+    let n: Vec<_> = notes.iter().filter(|n| n.code() == SYN0419).collect();
+    assert_eq!(n.len(), 1, "{notes:#?}");
+    assert_eq!(
+        n[0].message,
+        "module top: latch u_cg.clk_en gates a clock, but its output has 1 other readers, so it stays a latch and an AND"
+    );
+}
+
+#[test]
+fn a_latch_not_in_gate_form_stays_a_latch_without_a_note() {
+    let ir = gated(Form::NotGate);
+    let _ = mapped(&ir);
+    let (inst, stats, notes) = gated_map(&ir, match_lib());
+    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
+    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
+    assert!(no_gate_notes(&notes), "{notes:#?}");
+}
+
+#[test]
+fn without_a_clock_gate_cell_the_latch_stays_with_syn0420() {
+    let lib = MatchLib::new(
+        libs(),
+        &DontUse::new(&["sky130_fd_sc_hd__*dlclkp*".to_owned()]).unwrap(),
+    )
+    .unwrap();
+    let ir = gated(Form::Plain);
+    let (inst, stats, notes) = gated_map(&ir, &lib);
+    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
+    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
+    let n: Vec<_> = notes.iter().filter(|n| n.code() == SYN0420).collect();
+    assert_eq!(n.len(), 1, "{notes:#?}");
+    assert_eq!(
+        n[0].message,
+        "module top: latch u_cg.clk_en gates a clock, but the libraries have no usable latch-based clock-gate cell for rising-edge registers, so it stays a latch and an AND"
+    );
+}
+
+fn no_gate_notes(notes: &[Diagnostic]) -> bool {
+    notes
+        .iter()
+        .all(|n| ![SYN0419, SYN0420, SYN0421, SYN0422].contains(n.code()))
+}
+
+#[test]
+fn the_or_form_of_the_other_phase_maps_to_dlclkp() {
+    let ir = gated(Form::OrPhase);
+    let _ = mapped(&ir);
+    let (inst, stats, notes) = gated_map(&ir, match_lib());
+    assert_eq!(inst["top/u_cg.clk_en_reg"], "sky130_fd_sc_hd__dlclkp_1");
+    assert_eq!((stats.clock_gates, stats.latches), (1, 0));
+    assert!(no_gate_notes(&notes), "{notes:#?}");
+}
+
+#[test]
+fn a_gate_on_a_gated_clock_maps_too() {
+    let ir = gated(Form::Cascade);
+    let _ = mapped(&ir);
+    let (inst, stats, notes) = gated_map(&ir, match_lib());
+    assert_eq!(inst["top/u_cg.clk_en_reg"], "sky130_fd_sc_hd__dlclkp_1");
+    assert_eq!(inst["top/u_cg2.clk_en_reg"], "sky130_fd_sc_hd__dlclkp_1");
+    assert_eq!((stats.clock_gates, stats.latches), (2, 0));
+    assert!(no_gate_notes(&notes), "{notes:#?}");
+}
+
+#[test]
+fn a_latch_whose_data_reads_the_gated_clock_stays_with_syn0422() {
+    let ir = gated(Form::SelfRead);
+    let _ = mapped(&ir);
+    let (inst, stats, notes) = gated_map(&ir, match_lib());
+    assert!(inst["top/u_cg.clk_en_reg"].contains("dlx"), "{inst:#?}");
+    assert_eq!((stats.clock_gates, stats.latches), (0, 1));
+    let n: Vec<_> = notes.iter().filter(|n| n.code() == SYN0422).collect();
+    assert_eq!(n.len(), 1, "{notes:#?}");
+    assert_eq!(
+        n[0].message,
+        "module top: latch u_cg.clk_en gates a clock, but its data reads the gated clock, so it stays a latch and an AND"
+    );
 }

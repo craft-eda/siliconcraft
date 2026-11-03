@@ -13,6 +13,7 @@ pub mod copies;
 pub mod cover;
 pub mod cuts;
 pub mod delay;
+pub mod gates;
 pub mod import;
 pub mod netlist;
 pub mod scope;
@@ -27,6 +28,7 @@ pub use cuts::{
     enumerate_priced_nodes, enumerate_timed,
 };
 pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
+pub use gates::take_clock_gates;
 pub use import::{check_netlist, check_netlist_with, import};
 pub use netlist::{NetlistStats, demand_caps, reg_name, scalar_ports, uninstantiated, write};
 pub use scope::{
@@ -175,7 +177,10 @@ pub fn map_design_timed(
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Mapped, Vec<Diagnostic>> {
     let mut work = ir.clone();
-    let mut merged = SeqMap::default();
+    let mut merged = SeqMap {
+        notes: take_clock_gates(&mut work, lib).map_err(|d| vec![d])?,
+        ..SeqMap::default()
+    };
     let modules = ir.modules();
     let steps = 2 * u64::try_from(modules.len()).unwrap_or(u64::MAX / 2);
     progress(0, steps);
@@ -272,6 +277,7 @@ pub fn map_design_timed(
 /// The errors of the sequential mapping.
 pub fn seq_work(ir: &BitIr, lib: &MatchLib, opts: &MapOpts) -> Result<BitIr, Vec<Diagnostic>> {
     let mut work = ir.clone();
+    take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
     let modules = ir.modules();
     let (_, early) = map_seq_windows(&mut work, &modules, lib, *opts, &|_, _| {}, 1)?;
     if let Some(e) = early {

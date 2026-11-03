@@ -1892,6 +1892,35 @@ impl BitIr {
         Ok(count)
     }
 
+    /// The reads of each node of `nodes`, in one pass over the live rows of the design: for
+    /// each node, in the order of `nodes`, the `and` and `xor` nodes that read it (one entry
+    /// per operand, in row order) and the number of all other reads (inputs of sequential
+    /// elements, cell and instance pins, port drivers, tri-state pins). The cost is one pass
+    /// over the design, so call it once for a pass over the whole design, never per module.
+    #[must_use]
+    pub fn reads_of(&self, nodes: &[NodeId]) -> Vec<(Vec<NodeId>, u32)> {
+        let index: BTreeMap<u32, usize> = nodes
+            .iter()
+            .enumerate()
+            .map(|(k, n)| (n.raw(), k))
+            .collect();
+        let mut out: Vec<(Vec<NodeId>, u32)> = vec![(Vec::new(), 0); nodes.len()];
+        for s in self.slots() {
+            let v = self.read(s);
+            if v == NONE {
+                continue;
+            }
+            let Some(&k) = index.get(&(v >> 1)) else {
+                continue;
+            };
+            match s {
+                Slot::Fanin(i, _) => out[k].0.push(NodeId::new(i)),
+                _ => out[k].1 += 1,
+            }
+        }
+        out
+    }
+
     /// Kills the `and` and `xor` nodes of `nodes`, users first (the list is walked from the
     /// end), skipping each that a live row still reads. Same result as [`BitIr::kill_node`] on
     /// each node in that order with `BIT0001` ignored, but in one pass over the slots.

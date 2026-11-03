@@ -414,7 +414,7 @@ need = "Match register cones to flop variants; match register cells by canonical
 reference = "Yosys dfflibmap"
 status = "in-progress"
 issues = [99]
-note = "Registers keep their enable and synchronous set or reset (both priorities) from the Word IR to the Bit IR; `synth.map` reads each library flop by its next-state function and builds each register with the control on a pin or as logic on the data, by area and data-path delay, and writes the flops, latches and clock gates as library cells named `<name>_reg`. Expected impact: high. Published source: Benini and De Micheli TODAES 1997 (matches)."
+note = "Registers keep their enable and synchronous set or reset (both priorities) from the Word IR to the Bit IR; `synth.map` reads each library flop by its next-state function and builds each register with the control on a pin or as logic on the data, by area and data-path delay, and writes the flops, latches and clock gates as library cells named `<name>_reg`; a latch whose output gates a clock (`clk & latch(!clk, en | te)`) becomes the library clock-gate cell. Expected impact: high. Published source: Benini and De Micheli TODAES 1997 (matches)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

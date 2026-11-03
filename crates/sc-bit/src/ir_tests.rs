@@ -1287,6 +1287,28 @@ fn assert_rows_agree(ir: &BitIr) {
 }
 
 #[test]
+fn reads_of_lists_the_logic_readers_and_counts_the_other_reads() {
+    let (mut ir, m, [a, b, c]) = base();
+    let (_, q) = ir.latch(m, a, b, "l", None).unwrap();
+    let g = ir.and(m, c, q.not(), None).unwrap();
+    let x = ir.xor(m, q, a, None).unwrap();
+    ir.add_output(m, "y", 0, g).unwrap();
+    ir.add_output(m, "z", 0, x).unwrap();
+    ir.add_output(m, "w", 0, q).unwrap();
+    let _ = ir.latch(m, q, c, "k", None).unwrap();
+    // A dead reader does not count.
+    let dead = ir.and(m, q, b, None).unwrap();
+    ir.kill_node(dead.node()).unwrap();
+    let r = ir.reads_of(&[g.node(), q.node(), b.node()]);
+    // `g` is read by the port `y`.
+    assert_eq!(r[0], (Vec::new(), 1));
+    // `q`: the AND and the XOR, then the port `w` and the enable of latch `k`.
+    assert_eq!(r[1], (vec![g.node(), x.node()], 2));
+    // `b`: the data of latch `l`.
+    assert_eq!(r[2], (Vec::new(), 1));
+}
+
+#[test]
 fn per_module_rows_follow_appends_kills_and_loads() {
     // Rows of two modules are added in turns, so neither module is one run of IDs.
     let mut ir = BitIr::new();

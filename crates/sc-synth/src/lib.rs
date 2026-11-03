@@ -51,7 +51,7 @@ pub use map::{
     cover_timed, cut_matches, enumerate, enumerate_priced, enumerate_timed, fs_of_ps, import,
     is_buffer, map_design, map_design_timed, map_design_with, map_seq, map_seq_build, map_seq_cuts,
     map_seq_priced, map_seq_within, next_names, reg_name, region, same_structure, scalar_ports,
-    seq_work, splice, uninstantiated, write,
+    seq_work, splice, take_clock_gates, uninstantiated, write,
 };
 pub use matchlib::{
     AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, Reason, best_tie, tie_cell,
