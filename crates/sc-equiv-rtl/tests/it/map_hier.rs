@@ -16,7 +16,7 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{
     EQV0101, EQV0104, EQV0112, EQV0113, EQV0114, EQV0141, EQV0142, EQV0146, EQV0160, EQV0161,
-    EQV0162,
+    EQV0162, EQV0163,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, name_piece};
@@ -752,4 +752,16 @@ fn interfaces_with_a_clock_port_and_a_derived_range() {
         let strb = sig_named(t, &format!("{b}.strb[1:0]")).unwrap();
         assert_eq!(t.sigs[strb].width, 2);
     }
+}
+
+#[test]
+fn a_repeated_interface_with_logic_is_eqv0163() {
+    let d = err("hier_modport_logic");
+    assert_eq!(*d[0].code(), EQV0163, "{d:?}");
+    assert!(d[0].message.contains("`b2`"), "{}", d[0].message);
+    assert!(
+        d[0].message.contains("ContinuousAssign"),
+        "{}",
+        d[0].message
+    );
 }

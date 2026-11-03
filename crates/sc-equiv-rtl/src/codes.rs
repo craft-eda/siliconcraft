@@ -122,6 +122,8 @@ pub const EQV0160: Code = Code::error("EQV0160");
 pub const EQV0161: Code = Code::error("EQV0161");
 /// An interface instance is an array, or has a port that is not an input.
 pub const EQV0162: Code = Code::error("EQV0162");
+/// An interface instantiated again with the same parameters has logic or an initial value.
+pub const EQV0163: Code = Code::error("EQV0163");
 /// A system task call that the mapping neither ignores nor maps.
 pub const EQV0170: Code = Code::error("EQV0170");
 /// An argument of an ignored system task has a side effect.
@@ -671,14 +673,25 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0162,
         summary: "interface instance form not mapped",
-        explanation: "An interface instance (IEEE 1800-2023 25.3) is an instance array, the \
-                      interface has a port that is not an input, or it has logic or an \
-                      initial value and is instantiated again with the same parameters. The \
+        explanation: "An interface instance (IEEE 1800-2023 25.3) is an instance array, or the \
+                      interface has a port that is not an input. The \
                       mapping reads a single interface instance as a set of signals of the \
                       module that instantiates it, and only inputs connect to the signals of \
                       that module. For an array, a reference `x[i].m` through an interface \
                       port array names a member of an element that the slang output does not \
                       write and gives no index, so the element is not known. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0163,
+        summary: "repeated interface instance with logic or an initial value",
+        explanation: "An interface is instantiated a second time in one module with the \
+                      same parameters, and it has a member other than declarations (a \
+                      continuous assignment, a procedural block, a subroutine), a net or \
+                      variable with an initial value, or a port that is not a net or \
+                      variable of its body. The slang output writes the body of such \
+                      instances once, so the symbols of the later instance are not in the \
+                      file and the mapping declares its signals again from declarations \
+                      only. Severity: error.",
     },
     CodeInfo {
         code: EQV0170,

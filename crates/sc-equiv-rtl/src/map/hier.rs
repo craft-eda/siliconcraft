@@ -58,7 +58,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0112, EQV0133, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145,
-    EQV0146, EQV0160, EQV0161, EQV0162, EQV0190, EQV0191,
+    EQV0146, EQV0160, EQV0161, EQV0162, EQV0163, EQV0190, EQV0191,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
 use crate::map::{MapOptions, array, cells, iface, init, proc_comb, proc_ff, subprog, tristate};
@@ -78,7 +78,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Ignored("SymbolKind", "a package import: slang has resolved every name it makes visible, 26.3"; "WildcardImport", "ExplicitImport");
     Supported("ExpressionKind", "the assignment of a continuous assignment or an output connection"; "Assignment");
     Supported("ExpressionKind", "the value of the port in an output connection"; "EmptyArgument");
-    Supported("ExpressionKind", "a reference to a signal of a generate or block scope of the same body, 23.6"; "HierarchicalValue");
+    Supported("ExpressionKind", "a reference to a signal of a generate or block scope of the same body, 23.6, or to a member of an interface port or instance, 25.5"; "HierarchicalValue");
     Supported("ArgumentDirection", "an input port"; "In");
     Supported("ArgumentDirection", "an output port"; "Out");
 };
@@ -931,7 +931,7 @@ fn declare_scope<'a>(
             | "TransparentMember" | "Genvar" | "Iterator" | "WildcardImport" | "ExplicitImport"
             | "EmptyMember" | "Modport" => {}
             "InterfacePort" => declare_iface_port(bm, m)?,
-            "MultiPort" | "ModportPort" => {
+            "MultiPort" => {
                 iface::map_member(bm, m)?;
             }
             _ => {
@@ -1173,7 +1173,7 @@ fn declare_iface_instance<'a>(
 
 /// A later interface instance with the body of an earlier one in the same module (equal
 /// parameters): its nets and variables are declared again under keys of their own. The rest of
-/// the body has to be declarations; logic in it is `EQV0162`.
+/// the body has to be declarations; logic in it is `EQV0163`.
 fn declare_iface_copy(
     bm: &mut BodyMap<'_>,
     id: NodeId,
@@ -1199,7 +1199,7 @@ fn declare_iface_copy(
             | "ExplicitImport" | "EmptyMember" => {}
             _ => {
                 return Err(one(Diagnostic::new(
-                    EQV0162,
+                    EQV0163,
                     format!(
                         "the interface `{}` has a member of kind `{}` and is instantiated again \
                          with the same parameters{}",
@@ -1232,7 +1232,7 @@ fn declare_iface_copy(
         let real = link_of(ast, own, "internalSymbol")?;
         let Some(&key) = alias.get(&real) else {
             return Err(one(Diagnostic::new(
-                EQV0162,
+                EQV0163,
                 format!(
                     "the port `{}` of the interface `{}` is not a net or variable of its \
                      body{}",
@@ -1383,11 +1383,20 @@ fn iface_connections(
         };
         let symbol = if bm.local_ifaces.contains(&x) {
             let real = link_of(ast, mp, "internalSymbol")?;
-            bm.iface_alias
-                .get(&x)
-                .and_then(|a| a.get(&real))
-                .copied()
-                .unwrap_or(real)
+            match bm.iface_alias.get(&x) {
+                None => real,
+                Some(a) => *a.get(&real).ok_or_else(|| {
+                    one(Diagnostic::new(
+                        EQV0163,
+                        format!(
+                            "the modport member `{}` is not a net or variable of the interface \
+                             body{}",
+                            mp.name,
+                            at(mp)
+                        ),
+                    ))
+                })?,
+            }
         } else if let Some(&s) = outer.and_then(|i| i.members.get(&mp.name)) {
             s
         } else {
@@ -1502,7 +1511,7 @@ fn declare_signal(
 
 /// As [`declare_signal`], for the symbol `id` under the key `key`. They differ for the signals
 /// of an interface instance that shares its body with an earlier one; such a signal has no
-/// initial value (`EQV0162`).
+/// initial value (`EQV0163`).
 fn declare_signal_as(
     bm: &mut BodyMap<'_>,
     id: NodeId,
@@ -1518,7 +1527,7 @@ fn declare_signal_as(
             || init::has_member_defaults(&bm.ctx, m))
     {
         return Err(one(Diagnostic::new(
-            EQV0162,
+            EQV0163,
             format!(
                 "`{}` has an initial value and its interface is instantiated again with the \
                  same parameters{}",
