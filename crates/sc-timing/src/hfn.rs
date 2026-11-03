@@ -40,13 +40,15 @@ impl Hfn {
     }
 
     /// Whether net `n` is capped: it has a driver and at least the threshold of load terminals,
-    /// and its driver is not on the clock network.
+    /// and its driver is neither on the clock network nor in an ideal network.
     #[must_use]
     pub fn caps(&self, graph: &Graph, clk: &ClockNet, n: usize) -> bool {
         let driver = graph.nets.driver[n];
         driver != NONE
             && graph.nets.sinks.row(n).len() >= self.threshold as usize
             && !clk.members.contains(crate::types::VertexId(driver))
+            && !clk.is_ideal(crate::types::VertexId(driver))
+            && !clk.in_ideal_net(crate::types::VertexId(driver))
     }
 
     /// The cap the knobs ask for: `None` for mode `off`.

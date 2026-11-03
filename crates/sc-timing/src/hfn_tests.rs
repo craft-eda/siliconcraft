@@ -68,10 +68,18 @@ fn hfn(mode: &str, threshold: i64, pin_cap: f64) -> HfnKnobs {
 }
 
 fn build(snap: &Snapshot, h: &HfnKnobs) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+    build_with(snap, h, "")
+}
+
+fn build_with(
+    snap: &Snapshot,
+    h: &HfnKnobs,
+    extra: &str,
+) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
     Timer::with_source(
         Box::new(NetlistSource::new(snap).unwrap()),
         snap.design.libs.as_deref().unwrap(),
-        &parse(&sdc()),
+        &parse(&format!("{}{extra}", sdc())),
         &knobs(),
         &WireKnobs::default(),
         h,
@@ -158,6 +166,22 @@ fn clock_nets_are_not_capped() {
     // The same threshold caps a data net of the same width.
     let (_, d) = build(&fanout(4), &hfn("cap", 4, 1.0)).unwrap();
     assert_eq!(capped(&d).len(), 1);
+}
+
+#[test]
+fn ideal_nets_are_never_capped() {
+    // The net `n1` is at the threshold; marked ideal it keeps its real load and gets no note.
+    let h = hfn("cap", 4, 1.0);
+    let (_, d) = build(&fanout(4), &h).unwrap();
+    assert_eq!(capped(&d).len(), 1, "{d:?}");
+    let (mut t, d) = build_with(
+        &fanout(4),
+        &h,
+        "set_ideal_network -no_propagate [get_nets n1]\n",
+    )
+    .unwrap();
+    assert!(capped(&d).is_empty(), "{d:?}");
+    close2(g0(&mut t), at_load(8.0));
 }
 
 #[test]
