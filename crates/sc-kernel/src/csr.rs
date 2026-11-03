@@ -1,4 +1,5 @@
-//! Deterministic parallel CSR builder. The table type is [`sc_db::Csr`].
+//! Deterministic CSR builder (a counting sort; the row check runs in parallel). The table type is
+//! [`sc_db::Csr`].
 
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
@@ -6,11 +7,11 @@ use sc_db::Csr;
 
 use crate::codes;
 use crate::scan::exclusive_scan;
-use crate::sort::sort_by_key;
 
 /// Builds a table of `rows` rows from `(row, item)` pairs.
 ///
-/// The pairs are sorted stably by row, so items keep their input order within a row.
+/// The pairs are placed by a counting sort on the row, so items keep their input order
+/// within a row.
 /// The result is the same at any thread count.
 ///
 /// # Errors
@@ -39,15 +40,28 @@ pub fn csr_from_pairs<T: Copy + Send + Sync>(
             ),
         ));
     }
-    let mut sorted = pairs.to_vec();
-    sort_by_key(&mut sorted, |p| p.0);
+    // A counting sort: one pass counts the rows, one places the items at the cursor of their
+    // row, so items keep their input order within a row and no copy of the pairs is made.
     let mut counts = vec![0_u32; rows];
-    for &(r, _) in &sorted {
+    for &(r, _) in pairs {
         counts[r as usize] += 1;
     }
     let offsets = exclusive_scan(&counts)
         .ok_or_else(|| Diagnostic::new(codes::LIMIT, "row counts do not fit the u32 offsets"))?;
-    let items = sorted.into_par_iter().map(|p| p.1).collect();
+    drop(counts);
+    let Some(&(_, first)) = pairs.first() else {
+        return Ok(Csr {
+            offsets,
+            items: Vec::new(),
+        });
+    };
+    let mut next: Vec<u32> = offsets[..rows].to_vec();
+    let mut items = vec![first; pairs.len()];
+    for &(r, t) in pairs {
+        let at = &mut next[r as usize];
+        items[*at as usize] = t;
+        *at += 1;
+    }
     Ok(Csr { offsets, items })
 }
 
