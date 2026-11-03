@@ -43,7 +43,7 @@ fn lib() -> &'static Lib {
     })
 }
 
-fn parse(src: &str) -> Netlist {
+fn parse(src: &str) -> Netlist<'_> {
     sc_io::verilog::read(src.as_bytes(), "t.v").unwrap().0
 }
 
@@ -714,7 +714,7 @@ fn ibex_netlist() -> Option<String> {
 // Check each source clock gate against the model, including any retained extra-pin instance.
 // Return the numbers represented solely by gate nodes and by gate nodes plus instances.
 fn gate_instances(
-    source: &sc_io::verilog::model::Module,
+    source: &sc_io::verilog::model::Module<'_>,
     mapped: &Module,
     cells: &CellLib,
 ) -> (usize, usize) {
@@ -723,29 +723,35 @@ fn gate_instances(
     let mut gate_only = 0;
     for inst in &source.insts {
         let Some(gate) = cells
-            .get(&inst.master.value)
+            .get(source.text(inst.master))
             .and_then(|cell| cell.clock_gate.as_ref())
         else {
             continue;
         };
         let Conns::Named(conns) = &inst.conns else {
-            panic!("clock gate {} has positional connections", inst.name.value);
+            panic!(
+                "clock gate {} has positional connections",
+                source.text(inst.name)
+            );
         };
         let remaining: HashSet<&str> = conns
             .iter()
             .filter(|(_, expr)| expr.is_some())
-            .map(|(pin, _)| pin.value.as_str())
+            .map(|(pin, _)| source.text(*pin))
             .filter(|pin| *pin != gate.clock && *pin != gate.out)
             .collect();
         let has_extra = remaining
             .iter()
             .any(|pin| *pin != gate.enable && gate.test.as_deref() != Some(*pin));
         if has_extra {
-            let mapped_inst = instances[inst.name.value.as_str()];
+            let mapped_inst = instances[source.text(inst.name)];
             let InstTarget::Cell(cell) = &mapped_inst.target else {
-                panic!("clock gate {} did not retain its cell", inst.name.value);
+                panic!(
+                    "clock gate {} did not retain its cell",
+                    source.text(inst.name)
+                );
             };
-            assert_eq!(cell.name.as_ref(), inst.master.value.as_str());
+            assert_eq!(cell.name.as_ref(), source.text(inst.master));
             assert_eq!(
                 mapped_inst
                     .conns
@@ -754,14 +760,14 @@ fn gate_instances(
                     .collect::<HashSet<_>>(),
                 remaining,
                 "retained pins of {}",
-                inst.name.value
+                source.text(inst.name)
             );
-            retained.insert(inst.name.value.as_str());
+            retained.insert(source.text(inst.name));
         } else {
             assert!(
-                !instances.contains_key(inst.name.value.as_str()),
+                !instances.contains_key(source.text(inst.name)),
                 "gate-only cell {} was retained",
-                inst.name.value
+                source.text(inst.name)
             );
             gate_only += 1;
         }
@@ -876,7 +882,7 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
     let l = lib();
     let top = "ibex_top";
     assert!(
-        nl.modules.iter().any(|m| m.name.value == top),
+        nl.modules.iter().any(|m| m.text(m.name) == top),
         "no {top} in {path}"
     );
     let model = map_netlist_with(&nl, top, &l.cells, &l.deps, &Rules::exact()).unwrap();
@@ -895,19 +901,16 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         .filter(|c| c.seq.as_ref().is_some_and(|s| s.kind == SeqKind::Ff))
         .map(|c| c.name.as_str())
         .collect();
-    let by_name: HashMap<&str, &sc_io::verilog::model::Module> = nl
-        .modules
-        .iter()
-        .map(|m| (m.name.value.as_str(), m))
-        .collect();
+    let by_name: HashMap<&str, &sc_io::verilog::model::Module<'_>> =
+        nl.modules.iter().map(|m| (m.text(m.name), m)).collect();
     // The modules the top reaches.
     let mut reach: HashSet<&str> = HashSet::new();
     let mut todo = vec![top];
     while let Some(n) = todo.pop() {
         if reach.insert(n) {
             for i in &by_name[n].insts {
-                if by_name.contains_key(i.master.value.as_str()) {
-                    todo.push(i.master.value.as_str());
+                if by_name.contains_key(by_name[n].text(i.master)) {
+                    todo.push(by_name[n].text(i.master));
                 }
             }
         }
@@ -952,17 +955,17 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         let want_cells = vm
             .insts
             .iter()
-            .filter(|i| !by_name.contains_key(i.master.value.as_str()))
+            .filter(|i| !by_name.contains_key(vm.text(i.master)))
             .count();
         let want_ff = vm
             .insts
             .iter()
-            .filter(|i| flops.contains(i.master.value.as_str()))
+            .filter(|i| flops.contains(vm.text(i.master)))
             .count();
         let want_cg = vm
             .insts
             .iter()
-            .filter(|i| gates.contains(i.master.value.as_str()))
+            .filter(|i| gates.contains(vm.text(i.master)))
             .count();
         let want_subs = vm.insts.len() - want_cells;
         let got_cells = mm
@@ -1014,13 +1017,13 @@ fn ibex_small_reads_to_a_verified_model_with_the_counts_of_the_netlist() {
         let kids: Vec<String> = vm
             .insts
             .iter()
-            .filter(|i| by_name.contains_key(i.master.value.as_str()))
-            .map(|i| i.master.value.clone())
+            .filter(|i| by_name.contains_key(vm.text(i.master)))
+            .map(|i| vm.text(i.master).to_owned())
             .collect();
         let own = |set: &HashSet<&str>| {
             vm.insts
                 .iter()
-                .filter(|i| set.contains(i.master.value.as_str()))
+                .filter(|i| set.contains(vm.text(i.master)))
                 .count() as u64
         };
         let cells = (vm.insts.len() - kids.len()) as u64;

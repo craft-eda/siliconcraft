@@ -119,7 +119,7 @@ pub(crate) fn db_with_libs() -> Db {
     db
 }
 
-pub(crate) fn netlists(files: &[&str]) -> Vec<crate::verilog::Netlist> {
+pub(crate) fn netlists<'a>(files: &[&'a str]) -> Vec<crate::verilog::Netlist<'a>> {
     files
         .iter()
         .enumerate()
@@ -607,7 +607,7 @@ fn many_assign_bits_count_against_the_bound() {
     assert_eq!(codes(&e), ["VLG0006"]);
 }
 
-fn hand_module(src: &str, range: Option<(i32, i32)>) -> Netlist {
+fn hand_module(src: &str, range: Option<(i32, i32)>) -> Netlist<'_> {
     let mut nl = netlists(&[src]);
     nl[0].modules[0].decls[0].range = range;
     nl.remove(0)

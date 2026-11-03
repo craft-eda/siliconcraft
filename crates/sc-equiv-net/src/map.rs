@@ -83,7 +83,7 @@ const MAX_ERRS: usize = 200;
 ///
 /// `EQV0401` to `EQV0412`, and every error of the verifier of the model.
 pub fn map_netlist(
-    nl: &Netlist,
+    nl: &Netlist<'_>,
     top: &str,
     cells: &CellLib,
     rules: &Rules,
@@ -97,7 +97,7 @@ pub fn map_netlist(
 ///
 /// As [`map_netlist`].
 pub fn map_netlist_with(
-    nl: &Netlist,
+    nl: &Netlist<'_>,
     top: &str,
     cells: &CellLib,
     deps: &CellDeps,
@@ -107,10 +107,10 @@ pub fn map_netlist_with(
     let mut errs = Errs::default();
     let mut midx: HashMap<&str, usize> = HashMap::with_capacity(nl.modules.len());
     for (i, m) in nl.modules.iter().enumerate() {
-        if midx.insert(m.name.value.as_str(), i).is_some() {
+        if midx.insert(m.text(m.name), i).is_some() {
             errs.add(
                 EQV0402,
-                format!("the netlist defines module `{}` twice", m.name.value),
+                format!("the netlist defines module `{}` twice", m.text(m.name)),
             );
         }
     }
@@ -130,7 +130,7 @@ pub fn map_netlist_with(
     let mut todo = vec![top_i];
     while let Some(i) = todo.pop() {
         for inst in &nl.modules[i].insts {
-            if let Some(&j) = midx.get(inst.master.value.as_str())
+            if let Some(&j) = midx.get(nl.modules[i].text(inst.master))
                 && !seen[j]
             {
                 seen[j] = true;
@@ -143,7 +143,7 @@ pub fn map_netlist_with(
     for (i, m) in nl.modules.iter().enumerate() {
         if seen[i] {
             let id = ModuleId(u32::try_from(order.len()).unwrap_or(u32::MAX));
-            ids.insert(m.name.value.as_str(), id);
+            ids.insert(m.text(m.name), id);
             order.push(i);
         }
     }
@@ -384,8 +384,8 @@ fn bit4(b: Bit) -> Bit4 {
     clippy::too_many_lines,
     reason = "one pass over the declarations, the port list and the first bit states"
 )]
-fn declare<'a>(m: &'a VModule, errs: &mut Errs) -> (Local<'a>, Summary<'a>) {
-    let mname = m.name.value.as_str();
+fn declare<'a>(m: &'a VModule<'a>, errs: &mut Errs) -> (Local<'a>, Summary<'a>) {
+    let mname = m.text(m.name);
     let mut nets: Vec<Net<'a>> = Vec::new();
     let mut by_name: HashMap<&'a str, usize> = HashMap::new();
     for d in &m.decls {
@@ -399,7 +399,7 @@ fn declare<'a>(m: &'a VModule, errs: &mut Errs) -> (Local<'a>, Summary<'a>) {
             (i64::from(msb) - i64::from(lsb)).unsigned_abs() + 1
         };
         for n in &d.names {
-            let name = n.value.as_str();
+            let name = m.text(*n);
             if width > MAX_BITS {
                 errs.add(
                     EQV0407,
@@ -476,7 +476,7 @@ fn declare<'a>(m: &'a VModule, errs: &mut Errs) -> (Local<'a>, Summary<'a>) {
     let mut ports = Vec::with_capacity(m.ports.len());
     let mut sum_names: HashMap<&'a str, usize> = HashMap::new();
     for p in &m.ports {
-        let name = p.value.as_str();
+        let name = m.text(*p);
         let Some(&i) = by_name.get(name) else {
             errs.add(
                 EQV0404,
@@ -588,6 +588,8 @@ struct Cx<'w, 'a, 'c> {
     w: &'w World<'w, 'a>,
     cache: &'c mut Cache<'a>,
     mname: &'a str,
+    /// The source bytes the names of the module point into.
+    src: &'a [u8],
     local: Local<'a>,
     sigs: Vec<Sig>,
     nodes: Vec<Node>,
@@ -603,14 +605,15 @@ struct Cx<'w, 'a, 'c> {
 fn map_module<'w, 'a>(
     w: &'w World<'w, 'a>,
     cache: &mut Cache<'a>,
-    vm: &'a VModule,
+    vm: &'a VModule<'a>,
     local: Local<'a>,
     errs: &mut Errs,
 ) -> Module {
     let mut cx = Cx {
         w,
         cache,
-        mname: vm.name.value.as_str(),
+        mname: vm.text(vm.name),
+        src: vm.src,
         local,
         sigs: Vec::new(),
         nodes: Vec::new(),
@@ -708,10 +711,10 @@ impl<'a> Cx<'_, 'a, '_> {
     fn flatten(&mut self, e: &'a Expr, out: &mut Vec<P>, what: &str) -> bool {
         match e {
             Expr::Ref { name, sel } => {
-                let Some(&n) = self.local.by_name.get(name.value.as_str()) else {
+                let Some(&n) = self.local.by_name.get(name.text(self.src)) else {
                     self.err(
                         EQV0403,
-                        format!("{what}: the net `{}` is not declared", name.value),
+                        format!("{what}: the net `{}` is not declared", name.text(self.src)),
                     );
                     return false;
                 };
@@ -740,7 +743,7 @@ impl<'a> Cx<'_, 'a, '_> {
                         EQV0406,
                         format!(
                             "{what}: the select `{}{text}` does not fit the net, {range}",
-                            name.value
+                            name.text(self.src)
                         ),
                     );
                     return false;
@@ -1027,8 +1030,8 @@ impl<'a> Cx<'_, 'a, '_> {
     }
 
     fn instance(&mut self, inst: &'a Instance) {
-        let master = inst.master.value.as_str();
-        let what = format!("instance `{}` of `{master}`", inst.name.value);
+        let master = inst.master.text(self.src);
+        let what = format!("instance `{}` of `{master}`", inst.name.text(self.src));
         if let Some(&mi) = self.w.midx.get(master) {
             self.module_inst(inst, mi, &what);
         } else {
@@ -1037,7 +1040,7 @@ impl<'a> Cx<'_, 'a, '_> {
     }
 
     fn module_inst(&mut self, inst: &'a Instance, mi: usize, what: &str) {
-        let master = inst.master.value.as_str();
+        let master = inst.master.text(self.src);
         let (Some(sum), Some(&cid)) = (self.w.sums[mi].as_ref(), self.w.ids.get(master)) else {
             return;
         };
@@ -1047,17 +1050,17 @@ impl<'a> Cx<'_, 'a, '_> {
         match &inst.conns {
             Conns::Named(list) => {
                 for (pin, e) in list {
-                    let Some(&k) = sum.by_name.get(pin.value.as_str()) else {
+                    let Some(&k) = sum.by_name.get(pin.text(self.src)) else {
                         self.err(
                             EQV0409,
-                            format!("{what}: the module has no port `{}`", pin.value),
+                            format!("{what}: the module has no port `{}`", pin.text(self.src)),
                         );
                         continue;
                     };
                     if std::mem::replace(&mut taken[k], true) {
                         self.err(
                             EQV0409,
-                            format!("{what}: the port `{}` is bound twice", pin.value),
+                            format!("{what}: the port `{}` is bound twice", pin.text(self.src)),
                         );
                         continue;
                     }
@@ -1110,14 +1113,14 @@ impl<'a> Cx<'_, 'a, '_> {
             }
         }
         self.insts.push(Inst {
-            name: inst.name.value.clone(),
+            name: inst.name.text(self.src).to_owned(),
             target: InstTarget::Module(cid),
             conns,
         });
     }
 
     fn cell_inst(&mut self, inst: &'a Instance, what: &str) {
-        let master = inst.master.value.as_str();
+        let master = inst.master.text(self.src);
         let w = self.w;
         let Some(entry) = self.cache.cell(w, master) else {
             self.err(
@@ -1136,7 +1139,7 @@ impl<'a> Cx<'_, 'a, '_> {
         let mut conns: Vec<Conn> = Vec::with_capacity(list.len());
         let mut seen: HashSet<&str> = HashSet::with_capacity(list.len());
         for (pin, e) in list {
-            let pname = pin.value.as_str();
+            let pname = pin.text(self.src);
             let Some(e) = e else { continue };
             let Some(&dir) = entry.dirs.get(pname) else {
                 self.err(
@@ -1162,7 +1165,7 @@ impl<'a> Cx<'_, 'a, '_> {
                 });
             }
         }
-        let name = inst.name.value.clone();
+        let name = inst.name.text(self.src).to_owned();
         if entry.gate {
             match w.cells.split_gate(master, &conns) {
                 Ok(g) => {

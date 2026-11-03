@@ -871,7 +871,7 @@ endmodule
         let text = write(&d).unwrap();
         assert!(text.contains(&format!("wire \\{name} ;")), "{text}");
         let (nl, _) = read(text.as_bytes(), "o.v").unwrap();
-        assert_eq!(nl.modules[0].decls[0].names[0].value, name);
+        assert_eq!(nl.modules[0].text(nl.modules[0].decls[0].names[0]), name);
     }
 
     #[test]
@@ -1167,7 +1167,7 @@ endmodule
         text: &str,
         toks: &[crate::verilog::scan::Tok],
     ) -> BTreeSet<(&'static str, &'static str)> {
-        let word = |t: &crate::verilog::scan::Tok| &text[t.start..t.end];
+        let word = |t: &crate::verilog::scan::Tok| &text[t.start()..t.end()];
         let dirs = ["input", "output", "inout"];
         let mut out = BTreeSet::new();
         let mut plain_headers = 0;
@@ -1194,7 +1194,9 @@ endmodule
         for (i, t) in toks.iter().enumerate() {
             match t.kind {
                 Kind::Based
-                    if i > 0 && toks[i - 1].kind == Kind::Number && toks[i - 1].end == t.start =>
+                    if i > 0
+                        && toks[i - 1].kind == Kind::Number
+                        && toks[i - 1].end() == t.start() =>
                 {
                     sized += 1;
                 }

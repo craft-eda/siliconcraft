@@ -118,7 +118,12 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
         }
         let mut t = ctx.db.begin();
         t.bulk();
-        match verilog::load(&netlists, p.top.as_deref(), &mut t) {
+        let loaded = verilog::load(&netlists, p.top.as_deref(), &mut t);
+        // The trees and the file bytes are not needed past the load: free them before the
+        // commit.
+        drop(netlists);
+        drop(sources);
+        match loaded {
             Ok((s, d)) => {
                 diags.extend(d);
                 let top = t.name(*t.design().modules.name.get(s.top.raw())).to_owned();

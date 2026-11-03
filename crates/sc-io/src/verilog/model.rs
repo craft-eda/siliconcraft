@@ -1,22 +1,46 @@
-//! The structural Verilog model. Names are the unescaped text; every span is a byte range in
-//! the file passed to [`crate::verilog::read()`].
+//! The structural Verilog model. It borrows the file passed to [`crate::verilog::read()`]:
+//! a name is the span of its token, and every span is a byte range in that file.
 
-use crate::Spanned;
+use crate::{Span, Spanned};
+
+/// A simple or escaped identifier: the span of its token in the source. The span of an
+/// escaped identifier includes the backslash; its text does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Name {
+    /// Where the token is.
+    pub span: Span,
+}
+
+impl Name {
+    /// The text of the name in `src`, the file it was read from: the token without the
+    /// backslash of an escaped identifier. The scanner accepts only valid UTF-8 names, so the
+    /// text is empty only for a span outside `src`.
+    #[must_use]
+    pub fn text(self, src: &[u8]) -> &str {
+        let b = src
+            .get(self.span.start as usize..self.span.end as usize)
+            .unwrap_or_default();
+        let b = b.strip_prefix(b"\\").unwrap_or(b);
+        std::str::from_utf8(b).unwrap_or_default()
+    }
+}
 
 /// The modules of one file, in source order.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Netlist {
+pub struct Netlist<'a> {
     /// The modules.
-    pub modules: Vec<Module>,
+    pub modules: Vec<Module<'a>>,
 }
 
 /// One `module`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Module {
+pub struct Module<'a> {
+    /// The source bytes the names point into.
+    pub src: &'a [u8],
     /// The module name.
-    pub name: Spanned<String>,
+    pub name: Name,
     /// The port names in header order.
-    pub ports: Vec<Spanned<String>>,
+    pub ports: Vec<Name>,
     /// The port and net declarations in source order.
     pub decls: Vec<Decl>,
     /// The instances in source order.
@@ -27,6 +51,14 @@ pub struct Module {
     pub nettype_none: bool,
     /// The file name the module was read from.
     pub file: String,
+}
+
+impl<'a> Module<'a> {
+    /// The text of `n`, a name of this module.
+    #[must_use]
+    pub fn text(&self, n: Name) -> &'a str {
+        n.text(self.src)
+    }
 }
 
 /// What a declaration declares.
@@ -54,16 +86,16 @@ pub struct Decl {
     /// The `[msb:lsb]` bounds, or `None` for a scalar.
     pub range: Option<(i32, i32)>,
     /// The declared names.
-    pub names: Vec<Spanned<String>>,
+    pub names: Vec<Name>,
 }
 
 /// A module instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instance {
     /// The module or cell name.
-    pub master: Spanned<String>,
+    pub master: Name,
     /// The instance name.
-    pub name: Spanned<String>,
+    pub name: Name,
     /// The connections.
     pub conns: Conns,
 }
@@ -72,7 +104,7 @@ pub struct Instance {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Conns {
     /// `.pin(expr)`; `None` for an explicit `.pin()`.
-    Named(Vec<(Spanned<String>, Option<Expr>)>),
+    Named(Vec<(Name, Option<Expr>)>),
     /// `(a, b, c)`; `None` for an empty position.
     Ordered(Vec<Option<Expr>>),
 }
@@ -83,7 +115,7 @@ pub enum Expr {
     /// A net, a bit or a part of a net.
     Ref {
         /// The net name.
-        name: Spanned<String>,
+        name: Name,
         /// The select, if any.
         sel: Option<Sel>,
     },

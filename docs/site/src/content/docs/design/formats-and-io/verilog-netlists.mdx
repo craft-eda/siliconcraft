@@ -15,6 +15,8 @@ The Verilog reader, loader and writer handle structural gate-level netlists. The
 - **Net declaration assignment.** `wire w = b;` is supported and means the same as `wire w; assign w = b;` ([@ieee1800-2023, clause 10.3.1]). It follows the same width and join rules.
 - **Uniquify.** `design.uniquify` visits instances in ascending ID order. The lowest instance of a shared module keeps the original; each later instance gets a copy named `<name>_<k>`, with the smallest `k >= 1` that no live module and no library cell uses. The module each copy was made from is recorded (see `hierarchy-record`).
 
+The reader keeps little per object. A name in the model is the span of its token in the file bytes (two `u32`), and the loader reads its text from the file, so the model holds no string of its own. A first scan checks the whole file and collects the attributes; the parser then scans again and holds the tokens of the current module only (12 bytes a token, `u32` start and length). `io.read_verilog` drops the model and the file bytes after the load, before the commit. The model is plain vectors, with no arena.
+
 The load runs in two parts. The first reads the model and checks it without a database call, so a failed load makes no row. The second makes the rows in an order the writer relies on:
 
 ```mermaid
@@ -40,6 +42,12 @@ The figure has four instances of one module. Mark names as used to see which suf
 - `MAX_NET_BITS` is a bound chosen from the size of the row tables, not a measurement. It is far above the netlists in the test suite and keeps one load within the memory of a development machine.
 - Uniquify takes IDs in ascending order so the result depends on the design alone. Skipping the names of library cells keeps a copy from being read as a library cell when the design is written and read again.
 
+- Reader memory, measured on the `pulp_c910` netlist (117 MB, 462 modules, 23.6 M tokens, the largest module 660 k lines) with `io.read_verilog` after `lib.load`, requested bytes by `sc-alloc-probe`, development build. With `String` names and the token list of the whole file (24 bytes a token), the scan peaked at 886 MB, the parse at 1,479 MB and the model was 589 MB live. With span names and the tokens of one module, the parse peaks at 458 MB and the model is 289 MB. The peak resident set of the run fell from 2,294 MiB to 1,826 MiB, the same at 1 and N threads, and the checkpoint and `events.jsonl` are byte-identical. The user CPU time of the run fell from 30.8 s to 5.3 s, mostly from the keyword index: the parser finds the keyword row of an identifier in an index built once, where a table scan per identifier cost most of the parse (the parse alone went from 26.4 s to 3.6 s).
+- No arena. After the span change the model is a few kinds of vectors (instances, connections, declarations) with no allocation per name; a bump arena (`bumpalo`) would save only the allocator headers of those vectors, keeps every outgrown vector buffer until the model is dropped, and the model is already freed in one drop before the commit.
+- The first scan costs about 0.3 s on that netlist. It keeps the diagnostics of a single scan: a scan error anywhere in the file comes before a parse error, and the folded attribute note is the first pair the tally sees.
+
 ## Revisit when
+
+A profile of a larger netlist shows the model again above the token list and the rows of the load: then an arena for the expression trees, or connections in one flat vector per module.
 
 A flow needs the padding of the standard for a netlist it cannot change. A netlist from a real flow has more than `MAX_NET_BITS` bits and loads fine with a higher limit. A published naming rule for joined nets exists. A flow needs the copy of a shared module to keep a name other than `<name>_<k>`.

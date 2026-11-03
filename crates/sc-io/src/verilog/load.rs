@@ -28,13 +28,13 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::{LibCellId, ModuleId, NetId, PortId};
 use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
-use super::model::{Assign, Bit, Conns, DeclKind, Expr, Instance, Module, Netlist, Sel};
+use super::model::{Assign, Bit, Conns, DeclKind, Expr, Instance, Module, Name, Netlist, Sel};
+use crate::Span;
 use crate::codes::{
     VLG0005, VLG0006, VLG0101, VLG0102, VLG0103, VLG0104, VLG0105, VLG0106, VLG0107, VLG0108,
     VLG0109, VLG0110, VLG0111, VLG0112, VLG0113, VLG0114, VLG0115, VLG0116, VLG0117, VLG0118,
     VLG0119, VLG0120, VLG0121,
 };
-use crate::{Span, Spanned};
 
 /// The most net bits, port rows, pin rows and assign bits one load accepts. A larger design is
 /// `VLG0006`.
@@ -78,11 +78,16 @@ impl Budget {
     }
 }
 
-fn error(code: sc_api::diag::Code, m: &Module, span: Span, msg: impl Into<String>) -> Diagnostic {
+fn error(
+    code: sc_api::diag::Code,
+    m: &Module<'_>,
+    span: Span,
+    msg: impl Into<String>,
+) -> Diagnostic {
     Diagnostic::new(code, msg).at(span.loc(&m.file))
 }
 
-fn reserved_range_error(m: &Module, span: Span) -> Diagnostic {
+fn reserved_range_error(m: &Module<'_>, span: Span) -> Diagnostic {
     error(
         VLG0005,
         m,
@@ -91,12 +96,12 @@ fn reserved_range_error(m: &Module, span: Span) -> Diagnostic {
     )
 }
 
-fn reserved_name_error(m: &Module, name: &Spanned<String>) -> Diagnostic {
+fn reserved_name_error(m: &Module<'_>, name: Name) -> Diagnostic {
     error(
         VLG0118,
         m,
         name.span,
-        format!("`{}` is a reserved net name", name.value),
+        format!("`{}` is a reserved net name", m.text(name)),
     )
 }
 
@@ -115,12 +120,12 @@ impl Fold {
         }
     }
 
-    fn note(&self, code: sc_api::diag::Code, m: &Module, what: &str) -> Option<Diagnostic> {
+    fn note(&self, code: sc_api::diag::Code, m: &Module<'_>, what: &str) -> Option<Diagnostic> {
         let span = self.first?;
         Some(
             Diagnostic::new(
                 code,
-                format!("{} {what} in module `{}`", self.count, m.name.value),
+                format!("{} {what} in module `{}`", self.count, m.text(m.name)),
             )
             .at(span.loc(&m.file)),
         )
@@ -178,7 +183,7 @@ struct InstPlan<'a> {
 
 /// The nets and instances of one module, checked.
 struct ModPlan<'a> {
-    m: &'a Module,
+    m: &'a Module<'a>,
     sig: Rc<ModSig<'a>>,
     names: HashMap<&'a str, NetDecl>,
     bit_name: Vec<&'a str>,
@@ -254,7 +259,7 @@ fn range_width(range: Option<(i32, i32)>) -> u32 {
 }
 
 /// The plain names (no select) in an expression.
-fn plain_refs<'a>(e: &'a Expr, out: &mut Vec<&'a Spanned<String>>) {
+fn plain_refs<'a>(e: &'a Expr, out: &mut Vec<&'a Name>) {
     match e {
         Expr::Ref { name, sel: None } => out.push(name),
         Expr::Ref { .. } | Expr::Const(_) => {}
@@ -298,15 +303,15 @@ type ConnPair<'a> = (usize, Option<&'a Expr>, Span, usize, Option<u64>);
 type PortSlot = Option<(DeclKind, Option<(i32, i32)>)>;
 
 /// The header ports by name and the direction declaration of each, checked.
-fn port_slots<'a>(m: &'a Module, errs: &mut Diags) -> (HashMap<&'a str, usize>, Vec<PortSlot>) {
+fn port_slots<'a>(m: &'a Module<'a>, errs: &mut Diags) -> (HashMap<&'a str, usize>, Vec<PortSlot>) {
     let mut header: HashMap<&str, usize> = HashMap::new();
     for (i, port) in m.ports.iter().enumerate() {
-        if header.insert(&port.value, i).is_some() {
+        if header.insert(m.text(*port), i).is_some() {
             errs.push(error(
                 VLG0107,
                 m,
                 port.span,
-                format!("port `{}` is listed twice", port.value),
+                format!("port `{}` is listed twice", m.text(*port)),
             ));
         }
     }
@@ -316,18 +321,21 @@ fn port_slots<'a>(m: &'a Module, errs: &mut Diags) -> (HashMap<&'a str, usize>, 
             continue;
         }
         for n in &d.names {
-            match header.get(n.value.as_str()) {
+            match header.get(m.text(*n)) {
                 None => errs.push(error(
                     VLG0103,
                     m,
                     n.span,
-                    format!("`{}` has a direction but is not in the port list", n.value),
+                    format!(
+                        "`{}` has a direction but is not in the port list",
+                        m.text(*n)
+                    ),
                 )),
                 Some(&i) if slots[i].is_some() => errs.push(error(
                     VLG0107,
                     m,
                     n.span,
-                    format!("port `{}` is declared twice", n.value),
+                    format!("port `{}` is declared twice", m.text(*n)),
                 )),
                 Some(&i) => slots[i] = Some((d.kind, d.range)),
             }
@@ -409,7 +417,7 @@ impl<'a> ModPlan<'a> {
     }
 
     /// The ports and declared nets of a module.
-    fn declare(m: &'a Module, bud: &mut Budget, errs: &mut Diags) -> Result<Self, Diagnostic> {
+    fn declare(m: &'a Module<'a>, bud: &mut Budget, errs: &mut Diags) -> Result<Self, Diagnostic> {
         let mut p = ModPlan {
             m,
             sig: Rc::new(ModSig {
@@ -434,15 +442,15 @@ impl<'a> ModPlan<'a> {
         let mut ports = Vec::new();
         let mut done: HashSet<&str> = HashSet::new();
         for port in &m.ports {
-            if !done.insert(&port.value) {
+            if !done.insert(m.text(*port)) {
                 continue;
             }
-            let Some((kind, range)) = slots[header[port.value.as_str()]] else {
+            let Some((kind, range)) = slots[header[m.text(*port)]] else {
                 errs.push(error(
                     VLG0103,
                     m,
                     port.span,
-                    format!("port `{}` has no direction declaration", port.value),
+                    format!("port `{}` has no direction declaration", m.text(*port)),
                 ));
                 continue;
             };
@@ -455,14 +463,14 @@ impl<'a> ModPlan<'a> {
                 errs.push(reserved_range_error(m, port.span));
                 continue;
             }
-            if is_reserved(&port.value) {
-                errs.push(reserved_name_error(m, port));
+            if is_reserved(m.text(*port)) {
+                errs.push(reserved_name_error(m, *port));
             }
             let width = range_width(range);
             bud.charge(2 * u64::from(width), &m.file, port.span)?;
-            let d = p.alloc(&port.value, range, true);
+            let d = p.alloc(m.text(*port), range, true);
             ports.push(PortSig {
-                name: &port.value,
+                name: m.text(*port),
                 range,
                 dir,
                 width,
@@ -500,26 +508,26 @@ impl ModPlan<'_> {
                 continue;
             }
             for n in &d.names {
-                if is_reserved(&n.value) {
-                    errs.push(reserved_name_error(m, n));
+                if is_reserved(m.text(*n)) {
+                    errs.push(reserved_name_error(m, *n));
                 }
-                let first = if let Some(old) = self.names.get(n.value.as_str()).copied() {
-                    if old.is_port && old.range == d.range && redeclared.insert(n.value.as_str()) {
+                let first = if let Some(old) = self.names.get(m.text(*n)).copied() {
+                    if old.is_port && old.range == d.range && redeclared.insert(m.text(*n)) {
                         old.first
                     } else {
                         errs.push(error(
                             VLG0107,
                             m,
                             n.span,
-                            format!("`{}` is declared twice", n.value),
+                            format!("`{}` is declared twice", m.text(*n)),
                         ));
                         continue;
                     }
                 } else {
                     bud.charge(u64::from(range_width(d.range)), &m.file, n.span)?;
-                    let first = self.alloc(&n.value, d.range, false).first;
+                    let first = self.alloc(m.text(*n), d.range, false).first;
                     if let Some((msb, lsb)) = d.range {
-                        self.wire_buses.push((&n.value, msb, lsb, first));
+                        self.wire_buses.push((m.text(*n), msb, lsb, first));
                     }
                     first
                 };
@@ -534,9 +542,10 @@ impl ModPlan<'_> {
 
 impl<'a> ModPlan<'a> {
     /// The bits a reference names: the ID of the first and the count.
-    fn resolve(&self, name: &Spanned<String>, sel: Option<Sel>) -> Result<(u32, u32), Diagnostic> {
-        let bad = |msg: String| error(VLG0115, self.m, name.span, msg);
-        let Some(d) = self.names.get(name.value.as_str()) else {
+    fn resolve(&self, name: Name, sel: Option<Sel>) -> Result<(u32, u32), Diagnostic> {
+        let m = self.m;
+        let bad = |msg: String| error(VLG0115, m, name.span, msg);
+        let Some(d) = self.names.get(m.text(name)) else {
             let why = if self.m.nettype_none {
                 " and `default_nettype none` is in effect"
             } else {
@@ -546,7 +555,7 @@ impl<'a> ModPlan<'a> {
                 VLG0103,
                 self.m,
                 name.span,
-                format!("`{}` is not declared{why}", name.value),
+                format!("`{}` is not declared{why}", m.text(name)),
             ));
         };
         let Some((msb, _)) = d.range else {
@@ -554,7 +563,7 @@ impl<'a> ModPlan<'a> {
                 None => Ok((d.first, d.width)),
                 Some(_) => Err(bad(format!(
                     "`{}` is a scalar and cannot be selected",
-                    name.value
+                    m.text(name)
                 ))),
             };
         };
@@ -565,7 +574,7 @@ impl<'a> ModPlan<'a> {
                 .ok_or_else(|| {
                     bad(format!(
                         "bit {i} is outside the range of `{}` ({}:{})",
-                        name.value,
+                        m.text(name),
                         msb,
                         d.range.map_or(msb, |r| r.1)
                     ))
@@ -579,7 +588,7 @@ impl<'a> ModPlan<'a> {
                 if oa > ob {
                     return Err(bad(format!(
                         "the select [{a}:{b}] of `{}` goes against its declared direction",
-                        name.value
+                        m.text(name)
                     )));
                 }
                 Ok((d.first + oa, ob - oa + 1))
@@ -590,7 +599,7 @@ impl<'a> ModPlan<'a> {
     /// The width of an expression, without expanding it.
     fn width(&self, e: &Expr) -> Result<u64, Diagnostic> {
         match e {
-            Expr::Ref { name, sel } => Ok(u64::from(self.resolve(name, *sel)?.1)),
+            Expr::Ref { name, sel } => Ok(u64::from(self.resolve(*name, *sel)?.1)),
             Expr::Const(c) => Ok(c.value.len() as u64),
             Expr::Concat(v) => v.iter().try_fold(0u64, |a, x| {
                 Ok::<_, Diagnostic>(a.saturating_add(self.width(x)?))
@@ -608,7 +617,7 @@ impl<'a> ModPlan<'a> {
     fn atoms(&self, e: &Expr, out: &mut Vec<Atom>) -> Result<(), Diagnostic> {
         match e {
             Expr::Ref { name, sel } => {
-                let (first, n) = self.resolve(name, *sel)?;
+                let (first, n) = self.resolve(*name, *sel)?;
                 out.extend((first..first + n).map(Atom::Bit));
             }
             Expr::Const(c) => out.extend(c.value.iter().map(|b| {
@@ -640,7 +649,7 @@ impl<'a> ModPlan<'a> {
     fn lhs_bits(&self, e: &Expr, out: &mut Vec<u32>) -> Result<(), Diagnostic> {
         match e {
             Expr::Ref { name, sel } => {
-                let (first, n) = self.resolve(name, *sel)?;
+                let (first, n) = self.resolve(*name, *sel)?;
                 out.extend(first..first + n);
                 Ok(())
             }
@@ -735,9 +744,9 @@ impl<'a> ModPlan<'a> {
         }
         let mut firsts: HashMap<&str, Span> = HashMap::new();
         for r in refs {
-            if !self.names.contains_key(r.value.as_str()) {
+            if !self.names.contains_key(m.text(*r)) {
                 firsts
-                    .entry(&r.value)
+                    .entry(m.text(*r))
                     .and_modify(|s| {
                         if r.span.start < s.start {
                             *s = r.span;
@@ -789,20 +798,20 @@ impl<'a> ModPlan<'a> {
         }
         let mut names: HashSet<&str> = HashSet::new();
         for inst in &m.insts {
-            if self.names.contains_key(inst.name.value.as_str()) {
+            if self.names.contains_key(m.text(inst.name)) {
                 errs.push(error(
                     VLG0107,
                     m,
                     inst.name.span,
-                    format!("instance `{}` has the name of a net", inst.name.value),
+                    format!("instance `{}` has the name of a net", m.text(inst.name)),
                 ));
             }
-            if !names.insert(&inst.name.value) {
+            if !names.insert(m.text(inst.name)) {
                 errs.push(error(
                     VLG0107,
                     m,
                     inst.name.span,
-                    format!("instance `{}` is declared twice", inst.name.value),
+                    format!("instance `{}` is declared twice", m.text(inst.name)),
                 ));
             }
             if let Some(plan) = self.plan_inst(inst, ctx, bud, errs)? {
@@ -860,7 +869,7 @@ impl<'a> ModPlan<'a> {
         errs: &mut Diags,
     ) -> Option<Vec<ConnPair<'a>>> {
         let m = self.m;
-        let mname = inst.master.value.as_str();
+        let mname = m.text(inst.master);
         let pin_count = match master {
             Master::Module(i) => ctx.sigs[i].ports.len(),
             Master::Lib(c) => ctx.libs.master(c).pins.len(),
@@ -870,13 +879,13 @@ impl<'a> ModPlan<'a> {
             Conns::Named(v) => {
                 for (pin, e) in v {
                     let ix = match (sig, master) {
-                        (Some(s), _) => s.port_ix.get(pin.value.as_str()).copied(),
-                        (None, Master::Lib(c)) => ctx.lib_pin(c, &pin.value),
+                        (Some(s), _) => s.port_ix.get(m.text(*pin)).copied(),
+                        (None, Master::Lib(c)) => ctx.lib_pin(c, m.text(*pin)),
                         (None, Master::Module(_)) => None,
                     };
                     let Some(ix) = ix else {
                         if let (None, Master::Lib(c)) = (sig, master)
-                            && let Some(bus) = ctx.lib_bus(c, &pin.value)
+                            && let Some(bus) = ctx.lib_bus(c, m.text(*pin))
                         {
                             let width = bus.len() as u64;
                             for (k, ix) in bus.into_iter().enumerate() {
@@ -888,7 +897,7 @@ impl<'a> ModPlan<'a> {
                             VLG0102,
                             m,
                             pin.span,
-                            format!("`{mname}` has no pin `{}`", pin.value),
+                            format!("`{mname}` has no pin `{}`", m.text(*pin)),
                         ));
                         continue;
                     };
@@ -904,7 +913,7 @@ impl<'a> ModPlan<'a> {
                         format!(
                             "instance `{}` of library cell `{mname}` connects by position, \
                              and library cells have no pin order",
-                            inst.name.value
+                            m.text(inst.name)
                         ),
                     ));
                     return None;
@@ -916,7 +925,7 @@ impl<'a> ModPlan<'a> {
                         inst.name.span,
                         format!(
                             "instance `{}` has {} connections and `{mname}` has {pin_count} ports",
-                            inst.name.value,
+                            m.text(inst.name),
                             v.len()
                         ),
                     ));
@@ -938,7 +947,7 @@ impl<'a> ModPlan<'a> {
         errs: &mut Diags,
     ) -> Result<Option<InstPlan<'a>>, Diagnostic> {
         let m = self.m;
-        let mname = inst.master.value.as_str();
+        let mname = m.text(inst.master);
         let master = if let Some(&i) = ctx.mod_index.get(mname) {
             Master::Module(i)
         } else if let Some(c) = ctx.libs.cell(mname) {
@@ -950,7 +959,7 @@ impl<'a> ModPlan<'a> {
                 inst.master.span,
                 format!(
                     "`{mname}` (master of instance `{}`) is neither a module nor a library cell",
-                    inst.name.value
+                    m.text(inst.name)
                 ),
             ));
             return Ok(None);
@@ -975,7 +984,10 @@ impl<'a> ModPlan<'a> {
                     VLG0120,
                     m,
                     span,
-                    format!("a pin of instance `{}` is connected twice", inst.name.value),
+                    format!(
+                        "a pin of instance `{}` is connected twice",
+                        m.text(inst.name)
+                    ),
                 ));
                 continue;
             }
@@ -1027,7 +1039,7 @@ impl<'a> ModPlan<'a> {
 /// the top module (`VLG0106`) run only when no other error exists. A failed `Txn` call, which
 /// the checks should prevent, is `VLG0121`.
 pub fn load(
-    netlists: &[Netlist],
+    netlists: &[Netlist<'_>],
     top: Option<&str>,
     txn: &mut Txn,
 ) -> Result<(LoadSummary, Diags), Diags> {
@@ -1035,7 +1047,7 @@ pub fn load(
 }
 
 fn load_with(
-    netlists: &[Netlist],
+    netlists: &[Netlist<'_>],
     top: Option<&str>,
     txn: &mut Txn,
     max_bits: u64,
@@ -1068,7 +1080,7 @@ struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     fn new(
-        netlists: &'a [Netlist],
+        netlists: &'a [Netlist<'a>],
         libs: &'a Arc<LibSet>,
         top: Option<&str>,
         max_bits: u64,
@@ -1103,7 +1115,7 @@ impl<'a> Plan<'a> {
 
     /// Checks every module.
     fn check(
-        mods: &[&'a Module],
+        mods: &[&'a Module<'a>],
         libs: &'a LibSet,
         bud: &mut Budget,
         errs: &mut Diags,
@@ -1116,7 +1128,7 @@ impl<'a> Plan<'a> {
             mod_index: mods
                 .iter()
                 .enumerate()
-                .map(|(i, m)| (m.name.value.as_str(), i))
+                .map(|(i, m)| (m.text(m.name), i))
                 .collect(),
             sigs: plans.iter().map(|p| Rc::clone(&p.sig)).collect(),
             libs,
@@ -1162,7 +1174,8 @@ impl<'a> Plan<'a> {
                             inst.master.span,
                             format!(
                                 "module `{}` instantiates `{}`, which instantiates it",
-                                self.plans[v].m.name.value, inst.master.value
+                                self.plans[v].m.text(self.plans[v].m.name),
+                                self.plans[v].m.text(inst.master)
                             ),
                         )),
                         _ => {}
@@ -1224,7 +1237,7 @@ impl<'a> Plan<'a> {
         }
         let names: Vec<String> = cands
             .iter()
-            .map(|&i| format!("`{}`", self.plans[i].m.name.value))
+            .map(|&i| format!("`{}`", self.plans[i].m.text(self.plans[i].m.name)))
             .collect();
         Err(fail(if names.is_empty() {
             "the netlist has no module that no other module instantiates; name the top module"
@@ -1278,15 +1291,15 @@ impl<'a> Plan<'a> {
 
 /// The modules to load, in file order, without the stubs of library cells. Checks the names.
 fn select_modules<'a>(
-    netlists: &'a [Netlist],
+    netlists: &'a [Netlist<'a>],
     libs: &LibSet,
     errs: &mut Diags,
     notes: &mut Diags,
-) -> Vec<&'a Module> {
+) -> Vec<&'a Module<'a>> {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut mods = Vec::new();
     for m in netlists.iter().flat_map(|n| &n.modules) {
-        let name = m.name.value.as_str();
+        let name = m.text(m.name);
         if !seen.insert(name) {
             errs.push(error(
                 VLG0107,
@@ -1374,7 +1387,7 @@ impl ModPlan<'_> {
         sum: &mut LoadSummary,
     ) -> Result<ModuleId, Internal> {
         let m = self.m;
-        let mid = txn.add_module(&m.name.value);
+        let mid = txn.add_module(m.text(m.name));
         sum.modules += 1;
         let sig = Rc::clone(&self.sig);
         let mut port_rows: Vec<(PortId, u32)> = Vec::new();
@@ -1433,7 +1446,7 @@ impl ModPlan<'_> {
                     })?),
                     Master::Lib(c) => MasterRef::LibCell(c),
                 };
-            let inst = txn.add_inst(&ip.inst.name.value, mid, master)?;
+            let inst = txn.add_inst(m.text(ip.inst.name), mid, master)?;
             sum.insts += 1;
             let mut conns = ip.conns.iter().peekable();
             match ip.master {

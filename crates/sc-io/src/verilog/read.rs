@@ -5,6 +5,7 @@
 //! to preallocate. The first error ends the read.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use sc_api::diag::Diagnostic;
 
@@ -12,9 +13,9 @@ use crate::codes::{VLG0001, VLG0002, VLG0003, VLG0004, VLG0005, VLG0006};
 use crate::coverage::{Support, Tally, lookup};
 use crate::verilog::constructs::CONSTRUCTS;
 use crate::verilog::model::{
-    Assign, Bit, Conns, Decl, DeclKind, Expr, Instance, Module, Netlist, Sel,
+    Assign, Bit, Conns, Decl, DeclKind, Expr, Instance, Module, Name, Netlist, Sel,
 };
-use crate::verilog::scan::{Kind, Tok, scan};
+use crate::verilog::scan::{Kind, Scanner, Tok};
 use crate::{MAX_DEPTH, ReadResult, Span, Spanned, check_len};
 
 /// The most bits one declaration, one expression or one replication may have.
@@ -33,13 +34,22 @@ const OPERATORS: &[u8] = b"~!-+*/%&|^<>?@";
 /// One error: `VLG0001` for a syntax error, `VLG0002` for a construct outside the structural
 /// subset, `VLG0004` for a backtick name that is no known directive, `VLG0005` for a number or
 /// range that is not valid and `VLG0006` when a limit is exceeded.
-pub fn read(src: &[u8], file: &str) -> ReadResult<Netlist> {
+pub fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
     check_len(src, file).map_err(|d| vec![d])?;
-    let scanned = scan(src, file).map_err(|d| vec![d])?;
+    // A first pass checks the whole file and finds the attributes, so a scan error anywhere
+    // comes before any parse error and the tally sees the attributes first; the parser then
+    // holds the tokens of one module at a time.
+    let mut attributes = Vec::new();
+    let mut s = Scanner::new(src, file);
+    while s.next_tok(&mut attributes).map_err(|d| vec![d])?.is_some() {}
     let mut p = Parser {
         src,
         file,
-        toks: scanned.toks,
+        scanner: Scanner::new(src, file),
+        done: false,
+        scan_err: None,
+        skipped: Vec::new(),
+        toks: Vec::new(),
         pos: 0,
         tally: Tally::new(),
         depth: 0,
@@ -51,23 +61,40 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Netlist> {
             .saturating_mul(8)
             .saturating_add(MAX_BITS),
     };
-    for span in scanned.attributes {
+    for span in attributes {
         p.ignore("syntax", "attribute_instance", span);
     }
-    let netlist = p.netlist().map_err(|d| vec![d])?;
+    p.refill();
+    let netlist = p.netlist();
+    // The first pass found no scan error, so the second finds none either.
+    if let Some(d) = p.scan_err {
+        return Err(vec![d]);
+    }
+    let netlist = netlist.map_err(|d| vec![d])?;
     Ok((netlist, p.tally.finish(file)))
 }
 
-struct Parser<'a> {
+/// Tokens the parser scans ahead at a time, past the two it may look at.
+const BATCH: usize = 4096;
+
+struct Parser<'a, 'f> {
     src: &'a [u8],
-    file: &'a str,
+    file: &'f str,
+    scanner: Scanner<'f>,
+    /// The scanner is at the end of the file.
+    done: bool,
+    scan_err: Option<Diagnostic>,
+    /// The attributes of the second pass, dropped.
+    skipped: Vec<Span>,
+    /// The tokens from the start of the current module or top-level item on: at most the
+    /// tokens of the largest module plus [`BATCH`] and two.
     toks: Vec<Tok>,
     pos: usize,
     tally: Tally,
     depth: usize,
     nettype_none: bool,
-    params: HashMap<String, i64>,
-    widths: HashMap<String, u64>,
+    params: HashMap<&'a str, i64>,
+    widths: HashMap<&'a str, u64>,
     /// The bits of all constants so far and the most the read may hold.
     const_bits: u64,
     const_budget: u64,
@@ -77,11 +104,33 @@ fn row(ctx: &str, name: &str) -> Option<Support> {
     lookup(CONSTRUCTS, ctx, name).map(|c| c.support)
 }
 
-fn is_reserved(name: &str) -> bool {
-    lookup(CONSTRUCTS, "keyword", name).is_some()
+/// The row of `name` in the context `keyword`, as [`lookup`] finds it. The reader asks for
+/// every identifier and [`lookup`] scans the whole table, so the exact names are indexed once.
+fn keyword(name: &str) -> Option<Support> {
+    static ROWS: LazyLock<(HashMap<&'static str, Support>, bool)> = LazyLock::new(|| {
+        let mut exact = HashMap::new();
+        let mut prefix = false;
+        for c in CONSTRUCTS.iter().filter(|c| c.context == "keyword") {
+            if c.name.ends_with('*') {
+                prefix = true;
+            } else {
+                exact.entry(c.name).or_insert(c.support);
+            }
+        }
+        (exact, prefix)
+    });
+    match ROWS.0.get(name) {
+        Some(s) => Some(*s),
+        None if ROWS.1 => row("keyword", name),
+        None => None,
+    }
 }
 
-impl<'a> Parser<'a> {
+fn is_reserved(name: &str) -> bool {
+    keyword(name).is_some()
+}
+
+impl<'a> Parser<'a, '_> {
     // Token access.
 
     fn peek(&self) -> Option<Tok> {
@@ -92,16 +141,76 @@ impl<'a> Parser<'a> {
         self.toks.get(self.pos + n).copied()
     }
 
+    /// Scans on until the current token and the one after it are held, or the file ends.
+    fn refill(&mut self) {
+        if self.done || self.toks.len() >= self.pos + 2 {
+            return;
+        }
+        let want = self.pos + 2 + BATCH;
+        while self.toks.len() < want {
+            match self.scanner.next_tok(&mut self.skipped) {
+                Ok(Some(t)) => self.toks.push(t),
+                Ok(None) => {
+                    self.done = true;
+                    break;
+                }
+                Err(d) => {
+                    self.scan_err = Some(d);
+                    self.done = true;
+                    break;
+                }
+            }
+        }
+        self.skipped.clear();
+    }
+
+    /// Moves `n` tokens on.
+    fn advance(&mut self, n: usize) {
+        self.pos += n;
+        self.refill();
+    }
+
+    /// Drops the tokens before the current one; only between top-level items, where no
+    /// position is saved.
+    fn compact(&mut self) {
+        self.toks.drain(..self.pos);
+        self.pos = 0;
+        self.refill();
+    }
+
+    /// The first token at or after the current one that `f` accepts, scanning past the held
+    /// tokens without keeping them. For error messages only.
+    fn find_tok(&self, f: impl Fn(&Tok) -> bool) -> Option<Tok> {
+        if let Some(t) = self.toks[self.pos.min(self.toks.len())..]
+            .iter()
+            .find(|t| f(t))
+        {
+            return Some(*t);
+        }
+        if self.done {
+            return None;
+        }
+        let mut s = self.scanner.clone();
+        let mut skipped = Vec::new();
+        while let Ok(Some(t)) = s.next_tok(&mut skipped) {
+            if f(&t) {
+                return Some(t);
+            }
+            skipped.clear();
+        }
+        None
+    }
+
     fn bump(&mut self) -> Option<Tok> {
         let t = self.peek();
         if t.is_some() {
-            self.pos += 1;
+            self.advance(1);
         }
         t
     }
 
     fn text(&self, t: Tok) -> &'a [u8] {
-        &self.src[t.start..t.end]
+        &self.src[t.start()..t.end()]
     }
 
     fn word(&self, t: Tok) -> &'a str {
@@ -118,7 +227,7 @@ impl<'a> Parser<'a> {
 
     fn eat_punct(&mut self, c: u8) -> bool {
         if Self::is_punct(self.peek(), c) {
-            self.pos += 1;
+            self.advance(1);
             true
         } else {
             false
@@ -127,7 +236,7 @@ impl<'a> Parser<'a> {
 
     fn eat_kw(&mut self, kw: &str) -> bool {
         if self.is_kw(self.peek(), kw) {
-            self.pos += 1;
+            self.advance(1);
             true
         } else {
             false
@@ -158,7 +267,7 @@ impl<'a> Parser<'a> {
     fn expect_punct(&mut self, c: u8) -> R<Tok> {
         match self.peek() {
             Some(t) if t.kind == Kind::Punct(c) => {
-                self.pos += 1;
+                self.advance(1);
                 Ok(t)
             }
             _ => Err(self.expected(&format!("`{}`", c as char))),
@@ -203,9 +312,13 @@ impl<'a> Parser<'a> {
 
     // File and module level.
 
-    fn netlist(&mut self) -> R<Netlist> {
+    fn netlist(&mut self) -> R<Netlist<'a>> {
         let mut modules = Vec::new();
-        while let Some(t) = self.peek() {
+        loop {
+            self.compact();
+            let Some(t) = self.peek() else {
+                break;
+            };
             match t.kind {
                 Kind::Directive => self.directive()?,
                 Kind::Ident
@@ -213,7 +326,7 @@ impl<'a> Parser<'a> {
                 {
                     modules.push(self.module()?);
                 }
-                Kind::Ident if row("keyword", self.word(t)) == Some(Support::Error) => {
+                Kind::Ident if keyword(self.word(t)) == Some(Support::Error) => {
                     return Err(self.unsupported("keyword", self.word(t), t.span()));
                 }
                 _ => return Err(self.expected("`module`")),
@@ -229,7 +342,7 @@ impl<'a> Parser<'a> {
             return Err(self.expected("a directive"));
         };
         let name = self.directive_name(t);
-        let nspan = Span::from_range(t.start, t.start + name.len());
+        let nspan = Span::from_range(t.start(), t.start() + name.len());
         match row("directive", name) {
             Some(Support::Supported) => {
                 let arg = self.bump();
@@ -241,7 +354,7 @@ impl<'a> Parser<'a> {
                             VLG0002,
                             "only `wire` and `none` are supported as the default net type",
                         )
-                        .at(Span::from_range(t.start, a.end).loc(self.file)));
+                        .at(Span::from_range(t.start(), a.end()).loc(self.file)));
                     }
                     None => return Err(self.expected("a net type")),
                 }
@@ -272,7 +385,7 @@ impl<'a> Parser<'a> {
 
     fn bad_directive(&self, t: Tok) -> Diagnostic {
         let name = self.directive_name(t);
-        let nspan = Span::from_range(t.start, t.start + name.len());
+        let nspan = Span::from_range(t.start(), t.start() + name.len());
         if row("directive", name).is_some() {
             return self.unsupported("directive", name, nspan);
         }
@@ -287,33 +400,29 @@ impl<'a> Parser<'a> {
     }
 
     /// A simple or escaped identifier that is not a reserved word.
-    fn name(&mut self) -> R<Spanned<String>> {
+    fn name(&mut self) -> R<Name> {
         let Some(t) = self.peek() else {
             return Err(self.expected("a name"));
         };
-        let value = match t.kind {
+        match t.kind {
             Kind::Ident => {
                 let w = self.word(t);
                 if is_reserved(w) {
-                    return Err(if row("keyword", w) == Some(Support::Error) {
+                    return Err(if keyword(w) == Some(Support::Error) {
                         self.unsupported("keyword", w, t.span())
                     } else {
                         self.expected("a name")
                     });
                 }
-                w.to_owned()
             }
-            Kind::Escaped => String::from_utf8_lossy(&self.src[t.start + 1..t.end]).into_owned(),
+            Kind::Escaped => {}
             _ => return Err(self.expected("a name")),
-        };
-        self.pos += 1;
-        Ok(Spanned {
-            value,
-            span: t.span(),
-        })
+        }
+        self.advance(1);
+        Ok(Name { span: t.span() })
     }
 
-    fn module(&mut self) -> R<Module> {
+    fn module(&mut self) -> R<Module<'a>> {
         self.bump();
         let name = self.name()?;
         let nettype_none = self.nettype_none;
@@ -323,6 +432,7 @@ impl<'a> Parser<'a> {
             return Err(self.unsupported("syntax", "parameter_value_assignment", h.span()));
         }
         let mut m = Module {
+            src: self.src,
             name,
             ports: Vec::new(),
             decls: Vec::new(),
@@ -353,16 +463,16 @@ impl<'a> Parser<'a> {
             let Some(t) = self.peek() else {
                 return Err(self.syntax(
                     m.name.span,
-                    format!("module `{}` is not closed by `endmodule`", m.name.value),
+                    format!("module `{}` is not closed by `endmodule`", m.text(m.name)),
                 ));
             };
             if self.eat_kw("endmodule") {
                 if let Some(colon) = self.peek().filter(|c| c.kind == Kind::Punct(b':')) {
-                    let end = self.peek_at(1).map_or(colon.end, |n| n.end);
+                    let end = self.peek_at(1).map_or(colon.end(), Tok::end);
                     return Err(self.unsupported(
                         "syntax",
                         "end_label",
-                        Span::from_range(colon.start, end),
+                        Span::from_range(colon.start(), end),
                     ));
                 }
                 return Ok(m);
@@ -393,7 +503,7 @@ impl<'a> Parser<'a> {
     fn sign(&mut self) {
         for kw in ["signed", "unsigned"] {
             if let Some(t) = self.peek().filter(|t| self.is_kw(Some(*t), kw)) {
-                self.pos += 1;
+                self.advance(1);
                 self.ignore("keyword", kw, t.span());
             }
         }
@@ -403,7 +513,7 @@ impl<'a> Parser<'a> {
         let Some(open) = self.peek().filter(|t| t.kind == Kind::Punct(b'[')) else {
             return Ok(None);
         };
-        self.pos += 1;
+        self.advance(1);
         let msb = self.const_i32()?;
         self.expect_punct(b':')?;
         let lsb = self.const_i32()?;
@@ -411,7 +521,7 @@ impl<'a> Parser<'a> {
         let width = (i64::from(msb) - i64::from(lsb)).unsigned_abs() + 1;
         if width > MAX_BITS {
             return Err(self.limit(
-                Span::from_range(open.start, close.end),
+                Span::from_range(open.start(), close.end()),
                 &format!("a range may have at most {MAX_BITS} bits, this has {width}"),
             ));
         }
@@ -420,34 +530,34 @@ impl<'a> Parser<'a> {
 
     fn declare(
         &mut self,
-        m: &mut Module,
+        m: &mut Module<'a>,
         kind: DeclKind,
         range: Option<(i32, i32)>,
-        names: Vec<Spanned<String>>,
+        names: Vec<Name>,
     ) {
         let width = range.map_or(1, |(a, b)| (i64::from(a) - i64::from(b)).unsigned_abs() + 1);
         for n in &names {
-            self.widths.insert(n.value.clone(), width);
+            self.widths.insert(n.text(self.src), width);
         }
         m.decls.push(Decl { kind, range, names });
     }
 
-    fn ansi_ports(&mut self, m: &mut Module) -> R<()> {
+    fn ansi_ports(&mut self, m: &mut Module<'a>) -> R<()> {
         let mut cur: Option<(DeclKind, Option<(i32, i32)>)> = None;
-        let mut names: Vec<Spanned<String>> = Vec::new();
+        let mut names: Vec<Name> = Vec::new();
         loop {
             if let Some(kind) = self.direction(self.peek()) {
                 if let Some((k, r)) = cur.take() {
                     self.declare(m, k, r, std::mem::take(&mut names));
                 }
-                self.pos += 1;
+                self.advance(1);
                 let range = self.decl_head(true)?;
                 cur = Some((kind, range));
             } else if cur.is_none() {
                 return Err(self.expected("`input`, `output` or `inout`"));
             }
             let n = self.name()?;
-            m.ports.push(n.clone());
+            m.ports.push(n);
             names.push(n);
             if !self.eat_punct(b',') {
                 break;
@@ -459,11 +569,11 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn item(&mut self, m: &mut Module, t: Tok) -> R<()> {
+    fn item(&mut self, m: &mut Module<'a>, t: Tok) -> R<()> {
         match t.kind {
             Kind::Directive => return self.directive(),
             Kind::Punct(b';') => {
-                self.pos += 1;
+                self.advance(1);
                 return Ok(());
             }
             Kind::Ident | Kind::Escaped => {}
@@ -477,7 +587,7 @@ impl<'a> Parser<'a> {
         match w {
             "input" | "output" | "inout" => {
                 let kind = self.direction(Some(t)).unwrap_or(DeclKind::Input);
-                self.pos += 1;
+                self.advance(1);
                 let range = self.decl_head(true)?;
                 let names = self.name_list()?;
                 self.expect_punct(b';')?;
@@ -489,7 +599,7 @@ impl<'a> Parser<'a> {
             "specify" => self.specify(t)?,
             _ => {
                 if t.kind == Kind::Ident && is_reserved(w) {
-                    return Err(if row("keyword", w) == Some(Support::Error) {
+                    return Err(if keyword(w) == Some(Support::Error) {
                         self.unsupported("keyword", w, t.span())
                     } else {
                         self.expected("a module item")
@@ -501,13 +611,13 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn net_decl(&mut self, m: &mut Module, w: &str) -> R<()> {
+    fn net_decl(&mut self, m: &mut Module<'a>, w: &str) -> R<()> {
         let kind = match w {
             "supply0" => DeclKind::Supply0,
             "supply1" => DeclKind::Supply1,
             _ => DeclKind::Wire,
         };
-        self.pos += 1;
+        self.advance(1);
         self.reject_strength_and_delay(true)?;
         let range = self.decl_head(false)?;
         let mut names = Vec::new();
@@ -517,10 +627,7 @@ impl<'a> Parser<'a> {
             if self.eat_punct(b'=') {
                 let (rhs, _) = self.expr()?;
                 assigns.push(Assign {
-                    lhs: Expr::Ref {
-                        name: n.clone(),
-                        sel: None,
-                    },
+                    lhs: Expr::Ref { name: n, sel: None },
                     rhs,
                 });
             }
@@ -536,7 +643,7 @@ impl<'a> Parser<'a> {
     }
 
     fn param_decl(&mut self) -> R<()> {
-        self.pos += 1;
+        self.advance(1);
         self.eat_kw("integer");
         self.sign();
         self.opt_range()?;
@@ -544,7 +651,7 @@ impl<'a> Parser<'a> {
             let n = self.name()?;
             self.expect_punct(b'=')?;
             let v = self.const_expr()?;
-            self.params.insert(n.value, v);
+            self.params.insert(n.text(self.src), v);
             if !self.eat_punct(b',') {
                 break;
             }
@@ -553,8 +660,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn assign(&mut self, m: &mut Module) -> R<()> {
-        self.pos += 1;
+    fn assign(&mut self, m: &mut Module<'a>) -> R<()> {
+        self.advance(1);
         self.reject_strength_and_delay(false)?;
         self.delay()?;
         loop {
@@ -571,15 +678,15 @@ impl<'a> Parser<'a> {
     }
 
     fn specify(&mut self, t: Tok) -> R<()> {
-        self.pos += 1;
+        self.advance(1);
         while let Some(x) = self.bump() {
             if self.is_kw(Some(x), "endspecify") {
-                self.ignore("keyword", "specify", Span::from_range(t.start, x.end));
+                self.ignore("keyword", "specify", Span::from_range(t.start(), x.end()));
                 return Ok(());
             }
         }
         Err(self.syntax(
-            Span::from_range(t.start, self.src.len()),
+            Span::from_range(t.start(), self.src.len()),
             "`specify` is not closed by `endspecify`",
         ))
     }
@@ -591,7 +698,7 @@ impl<'a> Parser<'a> {
             && let Some(k) = self.peek_at(1).filter(|k| k.kind == Kind::Ident)
             && is_reserved(self.word(k))
         {
-            return Err(if row("keyword", self.word(k)) == Some(Support::Error) {
+            return Err(if keyword(self.word(k)) == Some(Support::Error) {
                 self.unsupported("keyword", self.word(k), k.span())
             } else {
                 self.unsupported("syntax", "drive_strength", k.span())
@@ -603,7 +710,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn name_list(&mut self) -> R<Vec<Spanned<String>>> {
+    fn name_list(&mut self) -> R<Vec<Name>> {
         let mut names = vec![self.name()?];
         while self.eat_punct(b',') {
             names.push(self.name()?);
@@ -616,12 +723,12 @@ impl<'a> Parser<'a> {
         let Some(h) = self.peek().filter(|t| t.kind == Kind::Punct(b'#')) else {
             return Ok(());
         };
-        self.pos += 1;
+        self.advance(1);
         let end = match self.bump() {
-            Some(t) if matches!(t.kind, Kind::Number | Kind::Real | Kind::Ident) => t.end,
+            Some(t) if matches!(t.kind, Kind::Number | Kind::Real | Kind::Ident) => t.end(),
             Some(t) if t.kind == Kind::Punct(b'(') => {
                 let mut open = 1_usize;
-                let mut last = t.end;
+                let mut last = t.end();
                 while open > 0 {
                     let Some(x) = self.bump() else {
                         return Err(self.syntax(h.span(), "delay is not closed by `)`"));
@@ -631,19 +738,19 @@ impl<'a> Parser<'a> {
                         Kind::Punct(b')') => open -= 1,
                         _ => {}
                     }
-                    last = x.end;
+                    last = x.end();
                 }
                 last
             }
             _ => return Err(self.expected("a delay value")),
         };
-        self.ignore("syntax", "delay_control", Span::from_range(h.start, end));
+        self.ignore("syntax", "delay_control", Span::from_range(h.start(), end));
         Ok(())
     }
 
     // Instances.
 
-    fn instances(&mut self, m: &mut Module) -> R<()> {
+    fn instances(&mut self, m: &mut Module<'a>) -> R<()> {
         let master = self.name()?;
         if let Some(h) = self.peek().filter(|t| t.kind == Kind::Punct(b'#')) {
             return Err(self.unsupported("syntax", "parameter_value_assignment", h.span()));
@@ -651,21 +758,20 @@ impl<'a> Parser<'a> {
         loop {
             let name = self.name()?;
             if let Some(open) = self.peek().filter(|t| t.kind == Kind::Punct(b'[')) {
-                let end = self.toks[self.pos..]
-                    .iter()
-                    .find(|t| t.kind == Kind::Punct(b']'))
-                    .map_or(open.end, |t| t.end);
+                let end = self
+                    .find_tok(|t| t.kind == Kind::Punct(b']'))
+                    .map_or(open.end(), Tok::end);
                 return Err(self.unsupported(
                     "syntax",
                     "instance_array",
-                    Span::from_range(open.start, end),
+                    Span::from_range(open.start(), end),
                 ));
             }
             self.expect_punct(b'(')?;
             let conns = self.conns()?;
             self.expect_punct(b')')?;
             m.insts.push(Instance {
-                master: master.clone(),
+                master,
                 name,
                 conns,
             });
@@ -689,7 +795,7 @@ impl<'a> Parser<'a> {
                     return Err(self.unsupported(
                         "syntax",
                         "wildcard_connection",
-                        Span::from_range(dot.start, star.end),
+                        Span::from_range(dot.start(), star.end()),
                     ));
                 }
                 let pin = self.name()?;
@@ -697,10 +803,10 @@ impl<'a> Parser<'a> {
                     return Err(self.unsupported(
                         "syntax",
                         "implicit_named_connection",
-                        Span::from_range(dot.start, pin.span.end as usize),
+                        Span::from_range(dot.start(), pin.span.end as usize),
                     ));
                 }
-                self.pos += 1;
+                self.advance(1);
                 let e = if Self::is_punct(self.peek(), b')') {
                     None
                 } else {
@@ -745,7 +851,7 @@ impl<'a> Parser<'a> {
                         t.span(),
                     ));
                 };
-                self.pos += 2;
+                self.advance(2);
                 let c = self.sized(t, b)?;
                 let w = c.value.len() as u64;
                 (Expr::Const(c), w)
@@ -777,14 +883,14 @@ impl<'a> Parser<'a> {
     fn net_ref(&mut self) -> R<(Expr, u64)> {
         let name = self.name()?;
         if let Some(dot) = self.peek().filter(|t| t.kind == Kind::Punct(b'.')) {
-            let end = self.peek_at(1).map_or(dot.end, |t| t.end);
+            let end = self.peek_at(1).map_or(dot.end(), Tok::end);
             return Err(self.unsupported(
                 "syntax",
                 "hierarchical_reference",
-                Span::from_range(dot.start, end),
+                Span::from_range(dot.start(), end),
             ));
         }
-        let mut width = self.widths.get(&name.value).copied().unwrap_or(1);
+        let mut width = self.widths.get(name.text(self.src)).copied().unwrap_or(1);
         let mut sel = None;
         if self.eat_punct(b'[') {
             let a = self.const_i32()?;
@@ -799,7 +905,7 @@ impl<'a> Parser<'a> {
                 return Err(self.unsupported(
                     "syntax",
                     "indexed_part_select",
-                    Span::from_range(op.start, colon.end),
+                    Span::from_range(op.start(), colon.end()),
                 ));
             } else {
                 width = 1;
@@ -842,7 +948,7 @@ impl<'a> Parser<'a> {
             let total = width.saturating_mul(u64::from(n));
             if total > MAX_BITS {
                 return Err(self.limit(
-                    Span::from_range(open.start, close.end),
+                    Span::from_range(open.start(), close.end()),
                     &format!("a replication may have at most {MAX_BITS} bits, this has {total}"),
                 ));
             }
@@ -884,7 +990,7 @@ impl<'a> Parser<'a> {
             self.depth = saved_depth;
             return Ok(None);
         };
-        let span = Span::from_range(t.start, open.start);
+        let span = Span::from_range(t.start(), open.start());
         if v < 1 {
             return Err(self.value_err(span, "a replication count must be at least 1"));
         }
@@ -897,13 +1003,13 @@ impl<'a> Parser<'a> {
                     &format!("a replication may have at most {MAX_BITS} bits"),
                 )
             })?;
-        self.pos += 1;
+        self.advance(1);
         Ok(Some(n))
     }
 
     /// `size 'base digits` as bits, most significant first.
     fn sized(&mut self, size_tok: Tok, based: Tok) -> R<Spanned<Vec<Bit>>> {
-        let span = Span::from_range(size_tok.start, based.end);
+        let span = Span::from_range(size_tok.start(), based.end());
         let size_text: String = self.word(size_tok).chars().filter(|&c| c != '_').collect();
         let size = size_text
             .parse::<u64>()
@@ -1048,7 +1154,7 @@ impl<'a> Parser<'a> {
             self.toks.get(first),
             self.toks.get(self.pos.wrapping_sub(1)),
         ) {
-            (Some(a), Some(b)) => Span::from_range(a.start, b.end),
+            (Some(a), Some(b)) => Span::from_range(a.start(), b.end()),
             _ => self.here(),
         };
         let v = i32::try_from(v).map_err(|_| {
@@ -1073,7 +1179,7 @@ impl<'a> Parser<'a> {
             .filter(|t| matches!(t.kind, Kind::Punct(b'+' | b'-')))
             .filter(|_| !Self::is_punct(self.peek_at(1), b':'))
         {
-            self.pos += 1;
+            self.advance(1);
             let r = self.term()?;
             v = if op.kind == Kind::Punct(b'+') {
                 v.checked_add(r)
@@ -1103,7 +1209,7 @@ impl<'a> Parser<'a> {
             .peek()
             .filter(|t| matches!(t.kind, Kind::Punct(b'*' | b'/')))
         {
-            self.pos += 1;
+            self.advance(1);
             let r = self.unary()?;
             v = if op.kind == Kind::Punct(b'*') {
                 v.checked_mul(r)
@@ -1123,7 +1229,7 @@ impl<'a> Parser<'a> {
         };
         match t.kind {
             Kind::Punct(b'-') => {
-                self.pos += 1;
+                self.advance(1);
                 self.enter(t.span())?;
                 let v = self.unary();
                 self.leave();
@@ -1131,14 +1237,14 @@ impl<'a> Parser<'a> {
                     .ok_or_else(|| self.value_err(t.span(), "the value overflows"))
             }
             Kind::Punct(b'+') => {
-                self.pos += 1;
+                self.advance(1);
                 self.enter(t.span())?;
                 let v = self.unary();
                 self.leave();
                 v
             }
             Kind::Punct(b'(') => {
-                self.pos += 1;
+                self.advance(1);
                 self.enter(t.span())?;
                 let v = self.const_expr();
                 self.leave();
@@ -1147,7 +1253,7 @@ impl<'a> Parser<'a> {
                 Ok(v)
             }
             Kind::Number => {
-                self.pos += 1;
+                self.advance(1);
                 if self.peek().is_some_and(|b| b.kind == Kind::Based) {
                     return Err(Diagnostic::new(
                         VLG0002,
@@ -1161,8 +1267,8 @@ impl<'a> Parser<'a> {
             }
             Kind::Ident | Kind::Escaped => {
                 let n = self.name()?;
-                self.params.get(&n.value).copied().ok_or_else(|| {
-                    self.value_err(n.span, format!("`{}` is not a parameter defined above", n.value))
+                self.params.get(n.text(self.src)).copied().ok_or_else(|| {
+                    self.value_err(n.span, format!("`{}` is not a parameter defined above", n.text(self.src)))
                 })
             }
             Kind::Based | Kind::Unbased | Kind::Real | Kind::Str => Err(Diagnostic::new(
@@ -1185,6 +1291,8 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use sc_api::diag::{Code, Diagnostic, Severity};
 
     use super::*;
@@ -1192,11 +1300,11 @@ mod tests {
     use crate::verilog::model::{Bit, Conns, DeclKind, Expr, Module, Sel};
     use Bit::{One, X, Z, Zero};
 
-    fn ok(src: &str) -> (Netlist, Vec<Diagnostic>) {
+    fn ok(src: &str) -> (Netlist<'_>, Vec<Diagnostic>) {
         read(src.as_bytes(), "t.v").unwrap_or_else(|d| panic!("{d:?}"))
     }
 
-    fn module(src: &str) -> Module {
+    fn module(src: &str) -> Module<'_> {
         ok(src).0.modules.remove(0)
     }
 
@@ -1219,6 +1327,31 @@ mod tests {
             sc_api::diag::Location::Span { start, end, .. } => &src[*start as usize..*end as usize],
             sc_api::diag::Location::Object { .. } => panic!("object location"),
         }
+    }
+
+    /// The `Debug` text of a part of `m` with every name written as its text and every other
+    /// span cleared, so two netlists can be compared by content.
+    fn show(module: &Module<'_>, part: &(impl std::fmt::Debug + ?Sized)) -> String {
+        const HEAD: &str = "Name { span: Span { start: ";
+        let s = format!("{part:?}");
+        let mut out = String::new();
+        let mut rest = s.as_str();
+        while let Some(i) = rest.find(HEAD) {
+            out.push_str(&rest[..i]);
+            rest = &rest[i + HEAD.len()..];
+            let (start, r) = rest.split_once(", end: ").unwrap();
+            let (end, r) = r.split_once(" } }").unwrap();
+            let n = Name {
+                span: Span {
+                    start: start.parse().unwrap(),
+                    end: end.parse().unwrap(),
+                },
+            };
+            write!(out, "{:?}", module.text(n)).unwrap();
+            rest = r;
+        }
+        out.push_str(rest);
+        strip(&out)
     }
 
     /// Clears every span so two netlists can be compared by content.
@@ -1247,27 +1380,15 @@ mod tests {
         let (ma, mb) = (module(a), module(b));
         assert_eq!(ma.ports.len(), 3);
         assert_eq!(
-            ma.ports
-                .iter()
-                .map(|p| p.value.as_str())
-                .collect::<Vec<_>>(),
+            ma.ports.iter().map(|p| p.text(ma.src)).collect::<Vec<_>>(),
             ["a", "b", "y"]
         );
         // Non-ANSI splits the ports into three declarations, ANSI gives the same ones.
         assert_eq!(ma.decls.len(), 4);
         assert_eq!(mb.decls.len(), 4);
-        assert_eq!(
-            strip(&format!("{:?}", ma.decls[..3].to_vec())),
-            strip(&format!("{:?}", mb.decls[..3].to_vec()))
-        );
-        assert_eq!(
-            strip(&format!("{:?}", ma.insts)),
-            strip(&format!("{:?}", mb.insts))
-        );
-        assert_eq!(
-            strip(&format!("{:?}", ma.assigns)),
-            strip(&format!("{:?}", mb.assigns))
-        );
+        assert_eq!(show(&ma, &ma.decls[..3]), show(&mb, &mb.decls[..3]));
+        assert_eq!(show(&ma, &ma.insts), show(&mb, &mb.insts));
+        assert_eq!(show(&ma, &ma.assigns), show(&mb, &mb.assigns));
         assert_eq!(ma.decls[0].kind, DeclKind::Input);
         assert_eq!(ma.decls[0].range, Some((3, 0)));
         assert_eq!(ma.decls[2].kind, DeclKind::Output);
@@ -1286,8 +1407,8 @@ mod tests {
     #[test]
     fn escaped_identifier_is_unescaped() {
         let m = module("module m (\\a[0] , \\cpu3 ); input \\a[0] ; output \\cpu3 ; endmodule");
-        assert_eq!(m.ports[0].value, "a[0]");
-        assert_eq!(m.ports[1].value, "cpu3");
+        assert_eq!(m.text(m.ports[0]), "a[0]");
+        assert_eq!(m.text(m.ports[1]), "cpu3");
         let m = module("module m; c u (.A(\\a[0] ), .B(\\cpu3 [2])); endmodule");
         let Conns::Named(c) = &m.insts[0].conns else {
             panic!()
@@ -1295,11 +1416,11 @@ mod tests {
         let Some(Expr::Ref { name, sel }) = &c[0].1 else {
             panic!()
         };
-        assert_eq!((name.value.as_str(), *sel), ("a[0]", None));
+        assert_eq!((m.text(*name), *sel), ("a[0]", None));
         let Some(Expr::Ref { name, sel }) = &c[1].1 else {
             panic!()
         };
-        assert_eq!((name.value.as_str(), *sel), ("cpu3", Some(Sel::Bit(2))));
+        assert_eq!((m.text(*name), *sel), ("cpu3", Some(Sel::Bit(2))));
     }
 
     #[test]
@@ -1443,7 +1564,7 @@ mod tests {
         let m = module("module m (input a); wire w = a, x; endmodule");
         assert_eq!(m.decls[1].names.len(), 2);
         assert_eq!(m.assigns.len(), 1);
-        assert!(matches!(&m.assigns[0].lhs, Expr::Ref { name, .. } if name.value == "w"));
+        assert!(matches!(&m.assigns[0].lhs, Expr::Ref { name, .. } if m.text(*name) == "w"));
     }
 
     #[test]
@@ -1514,6 +1635,61 @@ mod tests {
         let d = d.remove(0);
         assert_eq!(d.code(), VLG0001);
         crate::span::assert_location_in_bounds(&d.locations[0], "t.v", src.len());
+    }
+
+    #[test]
+    fn a_token_is_twelve_bytes() {
+        assert_eq!(std::mem::size_of::<Tok>(), 12);
+    }
+
+    #[test]
+    fn a_scan_error_anywhere_comes_before_a_parse_error() {
+        // The parse error is in the first module, the scan error in the last.
+        let src = "module a (; endmodule\nmodule b; endmodule\nmodule c; \"x";
+        let d = fail(src);
+        assert_eq!(d.code(), VLG0001);
+        assert_eq!(d.message, "string is not closed");
+        assert_eq!(text(src, &d), "\"x");
+    }
+
+    #[test]
+    fn skips_reach_past_endmodule_and_the_held_tokens() {
+        // A `specify` block holds `endmodule` and more than a batch of tokens: it is skipped
+        // whole, and the module ends at the `endmodule` after `endspecify`.
+        let filler = "x ".repeat(3 * BATCH);
+        let src = format!(
+            "module a; specify {filler} endmodule module b; endspecify wire w; endmodule\n\
+             module c; endmodule"
+        );
+        let (n, _) = ok(&src);
+        let names: Vec<&str> = n.modules.iter().map(|m| m.text(m.name)).collect();
+        assert_eq!(names, ["a", "c"]);
+        assert_eq!(n.modules[0].text(n.modules[0].decls[0].names[0]), "w");
+        // So does a delay in parentheses.
+        let src = format!("module a; assign #({filler} endmodule (1)) y = b; endmodule");
+        let (n, _) = ok(&src);
+        assert_eq!(n.modules[0].assigns.len(), 1);
+        // The span of an instance array ends at the first `]`, past the held tokens.
+        let src = format!("module a; c u [{filler} endmodule module b; ] (); endmodule");
+        let d = fail(&src);
+        assert_eq!(d.code(), VLG0002);
+        let t = text(&src, &d);
+        assert!(t.starts_with("[x x ") && t.ends_with("module b; ]"), "{t}");
+    }
+
+    #[test]
+    fn modules_longer_than_a_batch_read_whole() {
+        let mut insts = String::new();
+        for i in 0..2 * BATCH {
+            writeln!(insts, "c u{i} (.A(n{i}), .Y(n{}));", i + 1).unwrap();
+        }
+        let src = format!("module a; {insts} endmodule module b; c u (.A(x)); endmodule");
+        let (n, _) = ok(&src);
+        assert_eq!(n.modules[0].insts.len(), 2 * BATCH);
+        let m = &n.modules[0];
+        let last = &m.insts[2 * BATCH - 1];
+        assert_eq!(m.text(last.name), format!("u{}", 2 * BATCH - 1));
+        assert_eq!(n.modules[1].insts.len(), 1);
     }
 
     #[test]
