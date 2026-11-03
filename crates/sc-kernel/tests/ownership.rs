@@ -12,15 +12,10 @@ use std::sync::{
 
 #[global_allocator]
 static ALLOC: Counting = Counting::new();
-const CHILD: &str = "testing::allocation::ownership_child";
+const CHILD: &str = "ownership_child";
 const SELECTOR: &str = "SC_KERNEL_OWNERSHIP_CASE";
 const LEN: usize = 4096;
 const CHUNK: usize = 256;
-
-/// Allocation-free phase boundary available to subsequent kernel unit tests.
-pub(crate) fn phase(phase: Phase) -> process::PhaseGuard {
-    process::phase(phase)
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mutation {
@@ -63,7 +58,7 @@ fn witness(threads: usize, mutation: Mutation) {
     let mut initializer_bytes = 0;
     let measurement = process::measure(|| {
         let pool = {
-            let _runtime = phase(Phase::RuntimeSetup);
+            let _runtime = process::phase(Phase::RuntimeSetup);
             // use_current_thread roots its worker Box in TLS until child exit.
             // Spawned workers own their registry/deque and thread packet until
             // run() and thread TLS teardown finish. Handles provide that join.
@@ -76,7 +71,7 @@ fn witness(threads: usize, mutation: Mutation) {
                         .spawn(move || {
                             // Keep the tag through the thread packet and epoch TLS
                             // destructors after thread.run() returns. TAG has no destructor.
-                            std::mem::forget(phase(Phase::RuntimeWorker));
+                            std::mem::forget(process::phase(Phase::RuntimeWorker));
                             thread.run();
                         })?;
                     match handles.lock() {
@@ -113,20 +108,20 @@ fn witness(threads: usize, mutation: Mutation) {
         };
         cold = process::snapshot();
         let (input, mut output) = {
-            let _prepare = phase(Phase::Prepare);
+            let _prepare = process::phase(Phase::Prepare);
             ((0..4096u64).collect::<Vec<_>>(), vec![0u64; LEN])
         };
         for traversal in 0..2 {
             {
-                let _dispatch = phase(Phase::Dispatch);
+                let _dispatch = process::phase(Phase::Dispatch);
                 pool.install(|| {
-                    let _root = phase(Phase::Dispatch);
+                    let _root = process::phase(Phase::Dispatch);
                     output
                         .par_chunks_mut(CHUNK)
                         .zip(input.par_chunks(CHUNK))
                         .for_each(|(output, input)| {
-                            let _copy =
-                                (mutation != Mutation::MissingPhase).then(|| phase(Phase::Copy));
+                            let _copy = (mutation != Mutation::MissingPhase)
+                                .then(|| process::phase(Phase::Copy));
                             if mutation == Mutation::WorkerScratch {
                                 let scratch = vec![0u8; 73];
                                 std::hint::black_box(&scratch);
@@ -151,7 +146,7 @@ fn witness(threads: usize, mutation: Mutation) {
             }
         }
         {
-            let _drop = phase(Phase::Drop);
+            let _drop = process::phase(Phase::Drop);
             drop(input);
             drop(output);
             drop(pool);
@@ -232,7 +227,7 @@ fn run_children(case: &str) {
             Err(error) => panic!("exe: {error}"),
         };
         let output = match std::process::Command::new(executable)
-            .args(["--exact", CHILD, "--test-threads=1", "--nocapture"])
+            .args(["--exact", CHILD, "--nocapture"])
             .env(SELECTOR, format!("{case}:{threads}"))
             .output()
         {
@@ -247,27 +242,9 @@ fn run_children(case: &str) {
         );
     }
 }
-#[test]
-fn cross_worker_copy_ownership() {
-    run_children("clean");
-}
-#[test]
-#[ignore = "flaky under load, #809"]
-fn injected_worker_scratch_is_rejected() {
-    run_children("scratch");
-}
-#[test]
-fn injected_parent_result_vec_is_rejected() {
-    run_children("results");
-}
-#[test]
-fn missing_worker_phase_is_rejected() {
-    run_children("missing");
-}
-#[test]
 fn ownership_child() {
     let Ok(case) = std::env::var(SELECTOR) else {
-        return;
+        panic!("{SELECTOR} is not set: the child runs only under its parent")
     };
     let Some((case, threads)) = case.split_once(':') else {
         panic!("invalid case")
@@ -284,4 +261,57 @@ fn ownership_child() {
         _ => panic!("unknown case"),
     };
     witness(threads, mutation);
+}
+
+const TESTS: [(&str, fn()); 4] = [
+    ("cross_worker_copy_ownership", || run_children("clean")),
+    ("injected_worker_scratch_is_rejected", || {
+        run_children("scratch");
+    }),
+    ("injected_parent_result_vec_is_rejected", || {
+        run_children("results");
+    }),
+    ("missing_worker_phase_is_rejected", || {
+        run_children("missing");
+    }),
+];
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--list") {
+        // `--ignored` lists nothing: no test here is ignored.
+        if !args.iter().any(|arg| arg == "--ignored") {
+            for (name, _) in TESTS {
+                println!("{name}: test");
+            }
+        }
+        return;
+    }
+    if args.iter().any(|arg| arg == "--exact") && args.iter().any(|arg| arg == CHILD) {
+        ownership_child();
+        return;
+    }
+    let filters: Vec<&String> = args.iter().filter(|arg| !arg.starts_with("--")).collect();
+    let exact = args.iter().any(|arg| arg == "--exact");
+    let mut failed = 0;
+    for (name, test) in TESTS {
+        let wanted = filters.is_empty()
+            || filters.iter().any(|filter| {
+                if exact {
+                    name == filter.as_str()
+                } else {
+                    name.contains(filter.as_str())
+                }
+            });
+        if !wanted {
+            continue;
+        }
+        if std::panic::catch_unwind(test).is_ok() {
+            println!("test {name} ... ok");
+        } else {
+            println!("test {name} ... FAILED");
+            failed += 1;
+        }
+    }
+    std::process::exit(i32::from(failed != 0));
 }
