@@ -24,7 +24,7 @@ pub(super) enum GridError {
 }
 
 struct TileGrid;
-const MIN_TILE_CREDIT: u64 = 4096 + 16 * 64 + 4096;
+const MIN_TILE_CREDIT: u64 = sc_view::client::Client::minimum_retained_tile_credit();
 fn bookkeeping_bound(cache_capacity: usize, region_capacity: usize) -> Result<u64, GridError> {
     use std::mem::{align_of, size_of};
     if usize::BITS != 64
@@ -64,7 +64,7 @@ fn bookkeeping_bound(cache_capacity: usize, region_capacity: usize) -> Result<u6
         return Err(GridError::Capacity);
     }
     let key_tables = add(
-        mul(6, table(region_capacity, size_of::<TileKey>())?)?,
+        mul(10, table(region_capacity, size_of::<TileKey>())?)?,
         mul(
             2,
             table(region_capacity, size_of::<(LayerKind, GridCell, usize)>())?,
@@ -83,7 +83,7 @@ fn bookkeeping_bound(cache_capacity: usize, region_capacity: usize) -> Result<u6
     // Current/staged/new cover vectors plus pending, wanted and grid scratch.
     let per_region = add(
         add(
-            mul(4, size_of::<TileKey>())?,
+            mul(8, size_of::<TileKey>())?,
             mul(3, size_of::<GridCell>())?,
         )?,
         add(
@@ -313,7 +313,9 @@ impl ForegroundProfile {
                 .min(limits.frame_bytes);
             let settled = metadata.checked_add(allowance(frame)?)?;
             let headroom = tile_request.checked_add(settled)?.max(other_peak);
-            let minimum_resident = settled.max(other_retained);
+            let minimum_resident = sc_view::client::Client::maximum_retained_tile_credit(limits, n)
+                .ok()?
+                .max(other_retained);
             if headroom.checked_add(minimum_resident)? > pool {
                 return None;
             }
@@ -475,6 +477,8 @@ struct TileScheduler {
     authority: DisplayRequest,
     capacity: usize,
     wanted: Vec<TileKey>,
+    roots: Vec<TileKey>,
+    splits: std::collections::HashSet<TileKey>,
     pending: Option<TileKey>,
     cache: TileCache,
     terminal: std::collections::HashSet<TileKey>,
@@ -543,6 +547,8 @@ impl StableTiles {
             authority,
             capacity: regions,
             wanted: Vec::new(),
+            roots: Vec::new(),
+            splits: std::collections::HashSet::new(),
             pending: None,
             cache: TileCache::new(authority, cache_capacity),
             terminal: std::collections::HashSet::new(),
@@ -650,7 +656,7 @@ impl StableTiles {
             self.max_records,
             self.scheduler.capacity,
         )?;
-        if self.scheduler.wanted == keys && !self.interest_rejected {
+        if self.scheduler.roots == keys && !self.interest_rejected {
             return Ok(());
         }
         #[cfg(feature = "review-metrics")]
@@ -819,7 +825,7 @@ impl StableTiles {
     }
     fn rebuild_cover(&mut self) -> Result<(), GridError> {
         let fallback = self.displayed.then_some(self.cover.as_ref()).flatten();
-        let (cover, detail_complete, full, _) = compose_cover(
+        let proposal = compose_cover(
             &mut self.scheduler.cache,
             self.authority,
             &self.scheduler.wanted,
@@ -828,11 +834,18 @@ impl StableTiles {
             self.cover_capacity,
             !self.displayed,
             fallback,
-        )?;
+        );
+        if matches!(proposal, Err(GridError::Capacity)) {
+            self.incomplete = true;
+        }
+        let (cover, detail_complete, full, _) = proposal?;
         self.source_partial = cover_has_source_gaps(&cover);
         self.cover = Some(cover);
         self.detail_complete = detail_complete;
         self.current_ready = full;
+        if full && detail_complete && !self.interest_rejected {
+            self.incomplete = false;
+        }
         Ok(())
     }
     pub(super) fn failed(&mut self, request: sc_view::RequestId) {
@@ -852,6 +865,15 @@ impl StableTiles {
         protect_wanted: bool,
     ) -> bool {
         let wanted = &self.scheduler.wanted;
+        let mut protected = std::collections::HashSet::new();
+        if protected.try_reserve(wanted.len()).is_err() {
+            return false;
+        }
+        for key in wanted.iter().filter(|key| key.lod >= 2) {
+            if let Some(scene) = self.scheduler.cache.entries.peek(key) {
+                protected.insert(scene.owner_id());
+            }
+        }
         let victim = self
             .scheduler
             .cache
@@ -860,6 +882,7 @@ impl StableTiles {
             .rev()
             .find_map(|(key, scene)| {
                 (Some(*key) != exclude
+                    && !protected.contains(&scene.owner_id())
                     && (!protect_wanted || !wanted.contains(key))
                     && client.tile_has_reclaimable_credit(scene.tile_handle_mut()))
                 .then_some(*key)
@@ -900,7 +923,7 @@ impl StableTiles {
         let proposal = if self.interest_rejected {
             None
         } else {
-            compose_cover(
+            match compose_cover(
                 &mut self.scheduler.cache,
                 self.authority,
                 &self.scheduler.wanted,
@@ -909,8 +932,14 @@ impl StableTiles {
                 self.cover_capacity,
                 !self.displayed,
                 self.displayed.then_some(self.cover.as_ref()).flatten(),
-            )
-            .ok()
+            ) {
+                Ok(cover) => Some(cover),
+                Err(GridError::Incomplete) => None,
+                Err(_) => {
+                    self.incomplete = true;
+                    None
+                }
+            }
         };
         let mut display_copy = proposal
             .as_ref()
@@ -938,6 +967,7 @@ impl StableTiles {
                             client,
                             request,
                             &mut self.scheduler.cache,
+                            &self.scheduler.wanted,
                             &mut self.cover,
                             display,
                             representative,
@@ -964,6 +994,9 @@ impl StableTiles {
             self.cover = Some(cover);
             self.detail_complete = detail_complete;
             self.current_ready = full;
+            if full && detail_complete && !self.interest_rejected {
+                self.incomplete = false;
+            }
             if let Some((display, _)) = displayed {
                 *display = display_copy.take();
             }
@@ -994,10 +1027,10 @@ impl StableTiles {
                 .find(|item| item.layer == key.layer),
         );
         if coverage.completeness == Completeness::CapPartial {
-            self.scheduler.fail(key, WorkFailure::Incomplete);
-            self.incomplete = true;
             drop(scene);
             let _ = client.finish_tile_pooled(request);
+            self.scheduler.capped(key);
+            self.incomplete |= self.scheduler.terminal.contains(&key);
             return None;
         }
         Some(scene)
@@ -1062,6 +1095,33 @@ fn restore_slot(
         }
     }
 }
+fn retirement_ranks(
+    cache: &TileCache,
+    retained: &std::collections::HashSet<sc_render::SceneOwnerId>,
+    wanted: &[TileKey],
+) -> Result<std::collections::HashMap<sc_render::SceneOwnerId, usize>, GridError> {
+    let mut protected = std::collections::HashSet::new();
+    protected
+        .try_reserve(wanted.len())
+        .map_err(|_| GridError::Capacity)?;
+    for key in wanted.iter().filter(|key| key.lod >= 2) {
+        if let Some(scene) = cache.entries.peek(key) {
+            protected.insert(scene.owner_id());
+        }
+    }
+    let mut ranks = std::collections::HashMap::new();
+    ranks
+        .try_reserve(cache.entries.len())
+        .map_err(|_| GridError::Capacity)?;
+    for (_, scene) in cache.entries.iter().rev() {
+        let owner = scene.owner_id();
+        if !retained.contains(&owner) && !protected.contains(&owner) {
+            let rank = ranks.len();
+            ranks.entry(owner).or_insert(rank);
+        }
+    }
+    Ok(ranks)
+}
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -1071,13 +1131,14 @@ fn settle_replacing_internal_aliases(
     client: &mut sc_view::client::Client,
     request: sc_view::RequestId,
     cache: &mut TileCache,
+    wanted: &[TileKey],
     internal: &mut Option<sc_render::SceneCover>,
     display: &mut Option<sc_render::SceneCover>,
     representative: &mut Option<Scene>,
     proposal: &sc_render::SceneCover,
     placeholder: &Scene,
 ) -> bool {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
     let key = placeholder.key();
     if proposal.view_key() != key
         || internal
@@ -1103,17 +1164,9 @@ fn settle_replacing_internal_aliases(
             .map(|region| region.scene.owner_id()),
     );
     retained.insert(placeholder.owner_id());
-    let mut ranks = HashMap::new();
-    if ranks.try_reserve(cache.entries.len()).is_err() {
+    let Ok(ranks) = retirement_ranks(cache, &retained, wanted) else {
         return false;
-    }
-    for (_, scene) in cache.entries.iter().rev() {
-        let owner = scene.owner_id();
-        if !retained.contains(&owner) {
-            let rank = ranks.len();
-            ranks.entry(owner).or_insert(rank);
-        }
-    }
+    };
     if ranks.is_empty() {
         return false;
     }
@@ -1262,6 +1315,10 @@ fn compose_cover(
     let mut detail_complete = true;
     let mut full = true;
     let mut pin_exact = false;
+    let mut deferred_layers = Vec::new();
+    deferred_layers
+        .try_reserve_exact(layers.len())
+        .map_err(|_| GridError::Capacity)?;
     for &layer in layers {
         let desired = if layer == LayerKind::Labels { 3 } else { 2 };
         let template = keys
@@ -1269,11 +1326,24 @@ fn compose_cover(
             .copied()
             .find(|key| key.layer == layer && key.lod == desired)
             .ok_or(GridError::InvalidBounds)?;
-        let layer_cover = compose_layer(cache, authority, template, cells, capacity)?;
+        let mut layer_cells = Vec::new();
+        layer_cells
+            .try_reserve_exact(keys.len())
+            .map_err(|_| GridError::Capacity)?;
+        layer_cells.extend(
+            keys.iter()
+                .filter(|key| key.layer == layer && key.lod == desired)
+                .map(|key| key.cell),
+        );
+        let mixed_levels = layer_cells.iter().any(|cell| cell.level != cells[0].level);
+        let layer_cover = compose_layer(cache, authority, template, &layer_cells, capacity)?;
+        if fallback.is_some() && mixed_levels && layer_cover.regions.len() != layer_cells.len() {
+            deferred_layers.push(layer);
+        }
         if layer == LayerKind::Pins {
             pin_exact = layer_cover.detail_complete;
         }
-        if layer != LayerKind::Labels && layer_cover.regions.len() != cells.len() {
+        if layer != LayerKind::Labels && layer_cover.regions.len() != layer_cells.len() {
             full = false;
             if require_full {
                 return Err(GridError::Incomplete);
@@ -1290,6 +1360,9 @@ fn compose_cover(
         detail_complete &= layer_cover.detail_complete;
         regions.extend(layer_cover.regions);
     }
+    // Replace each layer independently. A partial child partition keeps its
+    // old layer, without preventing completed geometry in other layers.
+    regions.retain(|region| !deferred_layers.contains(&region.layer));
     let new_count = regions.len();
     if let Some(old) = fallback {
         retain_fallback_regions(
@@ -1483,9 +1556,8 @@ fn compose_layer(
     unique
         .try_reserve(cells.len())
         .map_err(|_| GridError::Capacity)?;
-    let level = cells.first().map(|cell| cell.level);
     for cell in cells {
-        if Some(cell.level) != level || !unique.insert(*cell) {
+        if !unique.insert(*cell) {
             return Err(GridError::InvalidBounds);
         }
         TileGrid::bounds(*cell)?;
@@ -1586,15 +1658,36 @@ impl TileScheduler {
                 .peekable();
             return exact.peek().is_some() && exact.all(exact_present);
         }
-        let mut exact = *key;
-        exact.lod = 2;
-        exact_present(&exact)
+        let mut descendants = self
+            .wanted
+            .iter()
+            .filter(|candidate| {
+                if candidate.lod != 2
+                    || candidate.layer != key.layer
+                    || candidate.view != key.view
+                    || candidate.grid != key.grid
+                    || candidate.bounds != key.bounds
+                    || candidate.max_records != key.max_records
+                {
+                    return false;
+                }
+                let Some(shift) = key.cell.level.checked_sub(candidate.cell.level) else {
+                    return false;
+                };
+                let factor = 1_i64 << shift;
+                candidate.cell.x.div_euclid(factor) == key.cell.x
+                    && candidate.cell.y.div_euclid(factor) == key.cell.y
+            })
+            .peekable();
+        descendants.peek().is_some() && descendants.all(exact_present)
     }
     fn new(authority: DisplayRequest, capacity: std::num::NonZeroUsize) -> Self {
         Self {
             authority,
             capacity: capacity.get(),
             wanted: Vec::new(),
+            roots: Vec::new(),
+            splits: std::collections::HashSet::new(),
             pending: None,
             cache: TileCache::new(authority, capacity),
             terminal: std::collections::HashSet::new(),
@@ -1609,11 +1702,29 @@ impl TileScheduler {
             return Err(GridError::InvalidBounds);
         }
         let mut keep = std::collections::HashSet::new();
-        keep.try_reserve(keys.len())
+        keep.try_reserve(self.capacity)
             .map_err(|_| GridError::Capacity)?;
-        keep.extend(keys.iter().copied());
+        let mut roots = Vec::new();
+        roots
+            .try_reserve_exact(keys.len())
+            .map_err(|_| GridError::Capacity)?;
+        roots.extend_from_slice(&keys);
+        let previous = std::mem::replace(&mut self.wanted, keys);
+        let mut index = 0;
+        while index < self.wanted.len() {
+            let key = self.wanted[index];
+            if self.splits.contains(&key) {
+                if let Err(error) = self.replace_with_children(index) {
+                    self.wanted = previous;
+                    return Err(error);
+                }
+                continue;
+            }
+            index += 1;
+        }
+        keep.extend(self.wanted.iter().copied());
         self.terminal.retain(|key| keep.contains(key));
-        self.wanted = keys;
+        self.roots = roots;
         Ok(())
     }
     fn next(&mut self) -> Option<TileKey> {
@@ -1638,6 +1749,60 @@ impl TileScheduler {
         }
         self.pending = None;
         self.cache.insert(key, scene);
+        true
+    }
+    fn replace_with_children(&mut self, index: usize) -> Result<(), GridError> {
+        let key = self.wanted[index];
+        let level = key.cell.level.checked_sub(1).ok_or(GridError::Capacity)?;
+        let x = key.cell.x.checked_mul(2).ok_or(GridError::Capacity)?;
+        let y = key.cell.y.checked_mul(2).ok_or(GridError::Capacity)?;
+        let mut children = Vec::new();
+        children
+            .try_reserve_exact(4)
+            .map_err(|_| GridError::Capacity)?;
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let cell = GridCell {
+                    level,
+                    x: x.checked_add(dx).ok_or(GridError::Capacity)?,
+                    y: y.checked_add(dy).ok_or(GridError::Capacity)?,
+                };
+                if TileGrid::bounds(cell).is_ok() {
+                    children.push(TileKey { cell, ..key });
+                }
+            }
+        }
+        if children.is_empty()
+            || self
+                .wanted
+                .len()
+                .checked_sub(1)
+                .and_then(|n| n.checked_add(children.len()))
+                .is_none_or(|n| n > self.capacity)
+        {
+            return Err(GridError::Capacity);
+        }
+        self.wanted
+            .try_reserve(children.len().saturating_sub(1))
+            .map_err(|_| GridError::Capacity)?;
+        self.wanted.splice(index..=index, children);
+        Ok(())
+    }
+    fn capped(&mut self, key: TileKey) -> bool {
+        if self.pending != Some(key) {
+            return false;
+        }
+        let Some(index) = self.wanted.iter().position(|candidate| *candidate == key) else {
+            self.pending = None;
+            return false;
+        };
+        if key.lod < 2 || self.replace_with_children(index).is_err() {
+            return self.fail(key, WorkFailure::Incomplete);
+        }
+        self.pending = None;
+        if self.splits.len() < self.capacity && self.splits.try_reserve(1).is_ok() {
+            self.splits.insert(key);
+        }
         true
     }
     fn fail(&mut self, key: TileKey, failure: WorkFailure) -> bool {
@@ -2099,6 +2264,466 @@ mod tests {
     }
 
     #[test]
+    fn capped_exact_parent_schedules_stable_children() {
+        let parent = key(-1);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(16).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        let children: Vec<_> = [(-2, 0), (-1, 0), (-2, 1), (-1, 1)]
+            .into_iter()
+            .map(|(x, y)| TileKey {
+                cell: GridCell { level: 2, x, y },
+                ..parent
+            })
+            .collect();
+        assert_eq!(
+            scheduler.wanted, children,
+            "a truncated exact parent must be replaced by its disjoint children"
+        );
+        assert_eq!(scheduler.next(), Some(children[0]));
+    }
+
+    #[test]
+    fn refined_interest_reuses_split_and_rejects_capacity_exhaustion() {
+        let parent = key(-1);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(4).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        let leaves = scheduler.wanted.clone();
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.wanted, leaves);
+        let child = scheduler.next().unwrap();
+        assert!(scheduler.capped(child));
+        assert!(scheduler.terminal.contains(&child));
+        assert_eq!(scheduler.wanted, leaves);
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert!(
+            scheduler.terminal.contains(&child),
+            "reconstructed leaves retain terminal outcomes"
+        );
+        assert_ne!(scheduler.next(), Some(child));
+    }
+    #[test]
+    fn complete_exact_cover_clears_superseded_coarse_failure() {
+        let parent = key(0);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let mut coarse = parent;
+        coarse.lod = 1;
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+        scheduler.set_visible(vec![coarse, parent]).unwrap();
+        scheduler.terminal.insert(coarse);
+        scheduler.cache.insert(parent, scene);
+        let mut stable = StableTiles {
+            authority,
+            scheduler,
+            cells: vec![parent.cell],
+            layers: vec![LayerKind::Instances],
+            cover: None,
+            detail_complete: false,
+            incomplete: true,
+            source_partial: false,
+            current_ready: false,
+            displayed: false,
+            interest_rejected: false,
+            pending: None,
+            max_records: parent.max_records,
+            cover_capacity: 8,
+            requests: 0,
+            evictions: 0,
+            retirements: 0,
+            interest_generation: 1,
+            #[cfg(feature = "review-metrics")]
+            review: None,
+        };
+        stable.rebuild_cover().unwrap();
+        assert!(stable.detail_complete);
+        assert!(
+            !stable.incomplete,
+            "a superseded coarse failure cannot mark complete exact coverage incomplete"
+        );
+    }
+    #[test]
+    fn cover_capacity_failure_preserves_cover_and_reports_incomplete() {
+        let parent = key(0);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let bounds = TileGrid::bounds(parent.cell).unwrap();
+        let old = sc_render::SceneCover::new(
+            authority.key,
+            vec![sc_render::CoverRegion {
+                scene: scene.clone(),
+                layer: LayerKind::Instances,
+                clip: sc_render::Rect {
+                    x: f64::from(bounds.lo.x),
+                    y: f64::from(bounds.lo.y),
+                    width: f64::from(bounds.hi.x - bounds.lo.x),
+                    height: f64::from(bounds.hi.y - bounds.lo.y),
+                },
+            }],
+        )
+        .unwrap();
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        for child in scheduler.wanted.iter().copied() {
+            scheduler.cache.insert(child, scene.clone());
+        }
+        let mut stable = StableTiles {
+            authority,
+            scheduler,
+            cells: vec![parent.cell],
+            layers: vec![LayerKind::Instances],
+            cover: Some(old.clone()),
+            detail_complete: false,
+            incomplete: false,
+            source_partial: false,
+            current_ready: true,
+            displayed: true,
+            interest_rejected: false,
+            pending: None,
+            max_records: parent.max_records,
+            cover_capacity: 1,
+            requests: 0,
+            evictions: 0,
+            retirements: 0,
+            interest_generation: 1,
+            #[cfg(feature = "review-metrics")]
+            review: None,
+        };
+        assert_eq!(stable.rebuild_cover(), Err(GridError::Capacity));
+        assert!(stable.incomplete, "cover capacity refusal must be visible");
+        assert_eq!(
+            stable.cover.as_ref().unwrap().regions()[0].clip,
+            old.regions()[0].clip
+        );
+    }
+    #[test]
+    fn remembered_split_capacity_refusal_preserves_previous_interest() {
+        let parent = key(0);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(4).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        let old_wanted = scheduler.wanted.clone();
+        let old_roots = scheduler.roots.clone();
+        assert_eq!(
+            scheduler.set_visible(vec![parent, key(2)]),
+            Err(GridError::Capacity)
+        );
+        assert_eq!(scheduler.wanted, old_wanted);
+        assert_eq!(scheduler.roots, old_roots);
+        assert_eq!(scheduler.next(), Some(old_wanted[0]));
+    }
+    #[test]
+    fn split_clips_domain_edges_and_stops_at_finest_level() {
+        let mut parent = key(0);
+        parent.cell = GridCell {
+            level: 32,
+            x: 0,
+            y: 0,
+        };
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        assert_eq!(scheduler.wanted.len(), 1);
+        assert_eq!(
+            scheduler.wanted[0].cell,
+            GridCell {
+                level: 31,
+                x: 0,
+                y: 0
+            }
+        );
+        assert_eq!(
+            TileGrid::bounds(scheduler.wanted[0].cell),
+            TileGrid::bounds(parent.cell)
+        );
+        let mut finest = parent;
+        finest.cell = GridCell {
+            level: 0,
+            x: -1,
+            y: 0,
+        };
+        scheduler.set_visible(vec![finest]).unwrap();
+        assert_eq!(scheduler.next(), Some(finest));
+        assert!(scheduler.capped(finest));
+        assert!(scheduler.terminal.contains(&finest));
+        assert_eq!(scheduler.next(), None);
+    }
+    #[test]
+    fn late_cap_does_not_split_new_interest() {
+        let parent = key(-1);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        let next = key(2);
+        scheduler.set_visible(vec![next]).unwrap();
+        assert!(!scheduler.capped(parent));
+        assert_eq!(scheduler.wanted, vec![next]);
+        assert_eq!(scheduler.next(), Some(next));
+    }
+    #[test]
+    fn refined_pins_promote_only_when_every_leaf_is_complete() {
+        let mut parent = key(0);
+        parent.layer = LayerKind::Pins;
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let coarse = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let exact = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        let leaves = scheduler.wanted.clone();
+        let mut ancestor = parent;
+        ancestor.lod = 1;
+        scheduler.cache.insert(ancestor, coarse.clone());
+        for child in &leaves[..3] {
+            scheduler.cache.insert(*child, exact.clone());
+        }
+        let cells: Vec<_> = leaves.iter().map(|key| key.cell).collect();
+        let staged = compose_layer(&mut scheduler.cache, authority, parent, &cells, 8).unwrap();
+        assert!(!staged.detail_complete);
+        assert!(
+            staged
+                .regions
+                .iter()
+                .all(|region| std::ptr::eq(region.scene.metadata(), coarse.metadata()))
+        );
+        scheduler.cache.insert(leaves[3], exact.clone());
+        let promoted = compose_layer(&mut scheduler.cache, authority, parent, &cells, 8).unwrap();
+        assert!(promoted.detail_complete);
+        assert!(
+            promoted
+                .regions
+                .iter()
+                .all(|region| std::ptr::eq(region.scene.metadata(), exact.metadata()))
+        );
+        sc_render::SceneCover::new(authority.key, promoted.regions).unwrap();
+    }
+    #[test]
+    fn pending_refined_labels_do_not_block_complete_instance_cover() {
+        let parent = key(0);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let bounds = TileGrid::bounds(parent.cell).unwrap();
+        let old = sc_render::SceneCover::new(
+            authority.key,
+            vec![sc_render::CoverRegion {
+                scene: scene.clone(),
+                layer: LayerKind::Instances,
+                clip: sc_render::Rect {
+                    x: f64::from(bounds.lo.x),
+                    y: f64::from(bounds.lo.y),
+                    width: f64::from(bounds.hi.x - bounds.lo.x),
+                    height: f64::from(bounds.hi.y - bounds.lo.y),
+                },
+            }],
+        )
+        .unwrap();
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(16).unwrap());
+        let mut labels = parent;
+        labels.layer = LayerKind::Labels;
+        labels.lod = 3;
+        scheduler.set_visible(vec![parent, labels]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        for child in scheduler
+            .wanted
+            .iter()
+            .copied()
+            .filter(|key| key.layer == LayerKind::Instances)
+        {
+            scheduler.cache.insert(child, scene.clone());
+        }
+        let (cover, complete, full, _) = compose_cover(
+            &mut scheduler.cache,
+            authority,
+            &scheduler.wanted,
+            &[parent.cell],
+            &[LayerKind::Instances, LayerKind::Labels],
+            16,
+            false,
+            Some(&old),
+        )
+        .unwrap();
+        assert!(full);
+        assert!(!complete);
+        assert_eq!(
+            cover
+                .regions()
+                .iter()
+                .filter(|region| region.layer == LayerKind::Instances)
+                .count(),
+            4
+        );
+    }
+    #[test]
+    fn mixed_level_exact_leaves_compose_disjoint_coverage() {
+        let parent = key(0);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(16).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        let first = scheduler.next().unwrap();
+        assert!(scheduler.capped(first));
+        for key in scheduler.wanted.iter().copied() {
+            scheduler.cache.insert(key, scene.clone());
+        }
+        let cover = compose_layer(
+            &mut scheduler.cache,
+            authority,
+            parent,
+            &scheduler
+                .wanted
+                .iter()
+                .map(|key| key.cell)
+                .collect::<Vec<_>>(),
+            16,
+        )
+        .unwrap();
+        assert!(cover.detail_complete);
+        assert_eq!(cover.regions.len(), 7);
+        sc_render::SceneCover::new(authority.key, cover.regions).unwrap();
+    }
+    #[test]
+    fn escrow_does_not_retire_wanted_pin_children() {
+        let mut child = key(0);
+        child.layer = LayerKind::Pins;
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: child.view,
+        };
+        let scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let mut cache = TileCache::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+        cache.insert(child, scene.clone());
+        let candidates =
+            retirement_ranks(&cache, &std::collections::HashSet::new(), &[child]).unwrap();
+        assert!(
+            !candidates.contains_key(&scene.owner_id()),
+            "an exact pin child awaiting coherent layer promotion must not be retired"
+        );
+    }
+    #[test]
+    fn coarse_root_is_fulfilled_by_exact_refined_descendants() {
+        let parent = key(0);
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: parent.view,
+        };
+        let scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let mut coarse = parent;
+        coarse.lod = 1;
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+        scheduler.set_visible(vec![parent]).unwrap();
+        assert_eq!(scheduler.next(), Some(parent));
+        assert!(scheduler.capped(parent));
+        for child in scheduler.wanted.iter().copied() {
+            scheduler.cache.insert(child, scene.clone());
+        }
+        assert!(
+            scheduler.fulfilled(&coarse),
+            "complete exact child partition supersedes its aggregate parent"
+        );
+    }
+    #[test]
     fn tile_key_distinguishes_source_and_output_profile() {
         let base = key(0);
         let mut variants = Vec::new();
@@ -2175,20 +2800,43 @@ mod tests {
     }
 
     #[test]
+    fn profile_reserves_decode_peak_separately_from_retained_tile() {
+        let limits = sc_view::limits::Limits::default();
+        let pool = 77_420_000;
+        let profile = ForegroundProfile::derive(&limits, pool, 569_120, 48_805_006, 16_781_312)
+            .expect("retained tile capacity fits alongside the unchanged decode peak");
+        assert!(profile.max_records > 0);
+        let frame = (64 + u64::from(profile.max_records) * 32 + limits.tile_label_bytes)
+            .min(limits.frame_bytes);
+        let peak = 569_120 + 16 * limits.json_bytes + 4096 + 16 * frame + 4096;
+        assert!(
+            profile.headroom >= peak,
+            "full metadata and binary peak remain prepaid"
+        );
+        assert_eq!(profile.resident + profile.headroom, pool);
+    }
+    #[test]
     fn foreground_profile_selects_largest_provably_fitting_record_cap() {
         let limits = sc_view::limits::Limits::default();
         let p = 100 * 1024 * 1024;
         let profile =
             ForegroundProfile::derive(&limits, p, 8192, 50 * 1024 * 1024, 16 * 1024 * 1024)
                 .unwrap();
-        assert_eq!(
-            profile,
-            ForegroundProfile {
-                resident: 52_424_704,
-                headroom: 52_432_896,
-                max_records: 36_838
-            }
-        );
+        let next = profile.max_records.saturating_add(1);
+        assert!(profile.max_records > 0);
+        if u64::from(next) <= limits.tile_records {
+            let frame =
+                (64 + 32 * u64::from(next) + limits.tile_label_bytes).min(limits.frame_bytes);
+            let peak = 8192 + 16 * limits.json_bytes + 4096 + 16 * frame + 4096;
+            let headroom = peak.max(50 * 1024 * 1024);
+            let retained = sc_view::client::Client::maximum_retained_tile_credit(&limits, next)
+                .unwrap()
+                .max(16 * 1024 * 1024);
+            assert!(
+                headroom + retained > p,
+                "the next record limit must not fit"
+            );
+        }
         assert_eq!(profile.resident + profile.headroom, p);
         assert_eq!(
             ForegroundProfile::derive(&limits, 1, 8192, 50 * 1024 * 1024, 16 * 1024 * 1024),

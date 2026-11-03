@@ -123,9 +123,10 @@ impl CaptureProbe {
         &mut self,
         app: &mut sc_ui::Workstation,
         ctx: &egui::Context,
+        elapsed_ns: u128,
     ) -> Result<Option<serde_json::Value>, String> {
         match self {
-            Self::Click(probe) => probe.poll(app, ctx),
+            Self::Click(probe) => probe.poll(app, ctx, elapsed_ns),
             Self::Console(probe) => probe.poll(app, ctx),
             Self::Maintained(probe) => probe.poll(app),
             Self::Source(probe) => probe.poll(app),
@@ -469,10 +470,14 @@ impl eframe::App for Review {
         if let Some(local) = self.app.local_for_review()
             && let Some(error) = coverage::refusal(local)
         {
+            let probe = self
+                .probe
+                .as_ref()
+                .map(|probe| probe.failure_metadata(&ctx));
             if let Ok(file) = File::create(self.path.with_extension("failure.json")) {
                 let _ = serde_json::to_writer_pretty(
                     file,
-                    &serde_json::json!({"error":error,"cover":coverage::evidence(local)}),
+                    &serde_json::json!({"error":error,"review_elapsed_ns":self.started.elapsed().as_nanos(),"raw_input_frames":self.frames,"probe":probe,"cover":coverage::evidence(local)}),
                 );
             }
             if let Ok(mut outcome) = self.outcome.lock() {
@@ -493,7 +498,7 @@ impl eframe::App for Review {
                 return;
             }
             if let Some(probe) = &mut self.probe {
-                match probe.poll(&mut self.app, &ctx) {
+                match probe.poll(&mut self.app, &ctx, self.started.elapsed().as_nanos()) {
                     Ok(Some(metadata)) => {
                         source = metadata;
                         true
@@ -501,7 +506,7 @@ impl eframe::App for Review {
                     Ok(None) => false,
                     Err(error) => {
                         if let Some(probe) = &self.probe {
-                            let failure = serde_json::json!({"error":error,"probe":probe.failure_metadata(&ctx),"viewport":ctx.content_rect()});
+                            let failure = serde_json::json!({"error":error,"review_elapsed_ns":self.started.elapsed().as_nanos(),"raw_input_frames":self.frames,"probe":probe.failure_metadata(&ctx),"viewport":ctx.content_rect()});
                             if let Ok(file) = File::create(self.path.with_extension("failure.json"))
                             {
                                 let _ = serde_json::to_writer_pretty(file, &failure);
@@ -671,8 +676,8 @@ impl eframe::App for Review {
                     _ => serde_json::Value::Null,
                 };
                 let open_error = self.app.local_error().map(str::to_owned);
-                let local=self.app.local_for_review().map(|local|serde_json::json!({"ready":local.ready(),"settled":local.review_view_settled(),"scale":local.viewport.scale(),"visible_bounds_xywh":local.canvas.map(|canvas|{let bounds=local.viewport.visible_bounds(canvas);[bounds.x,bounds.y,bounds.width,bounds.height]}),"input_frame":self.input_frame,"last_input_frame":self.inputs.iter().map(Input::frame).max(),"status":local.status,"disconnected":local.disconnected,"displayed":local.displayed_key(),"observed":local.observed_status(),"selected":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"full_bounds":local.inspection.full_bounds,"rows":local.inspection.rows.as_ref().map(|page|page.data.iter().take(16).collect::<Vec<_>>())}));
-                let failure = serde_json::json!({"error":error,"probe":probe,"open_error":open_error,"local":local,"viewport":ctx.content_rect()});
+                let local=self.app.local_for_review().map(|local|serde_json::json!({"ready":local.ready(),"settled":local.review_view_settled(),"cover":coverage::evidence(local),"scale":local.viewport.scale(),"visible_bounds_xywh":local.canvas.map(|canvas|{let bounds=local.viewport.visible_bounds(canvas);[bounds.x,bounds.y,bounds.width,bounds.height]}),"input_frame":self.input_frame,"last_input_frame":self.inputs.iter().map(Input::frame).max(),"status":local.status,"disconnected":local.disconnected,"displayed":local.displayed_key(),"observed":local.observed_status(),"selected":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"full_bounds":local.inspection.full_bounds,"rows":local.inspection.rows.as_ref().map(|page|page.data.iter().take(16).collect::<Vec<_>>())}));
+                let failure = serde_json::json!({"error":error,"review_elapsed_ns":self.started.elapsed().as_nanos(),"raw_input_frames":self.frames,"probe":probe,"open_error":open_error,"local":local,"viewport":ctx.content_rect()});
                 if let Ok(file) = File::create(self.path.with_extension("failure.json")) {
                     let _ = serde_json::to_writer_pretty(file, &failure);
                 }

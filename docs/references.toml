@@ -638,6 +638,10 @@ url = "https://raw.githubusercontent.com/jeromefroe/lru-rs/master/CHANGELOG.md"
 title = "MapLibre Style Specification: raster tileSize"
 url = "https://raw.githubusercontent.com/maplibre/maplibre-style-spec/main/src/reference/v8.json"
 
+[maplibre-tile-lifecycle]
+title = "Life of a Tile"
+url = "https://github.com/maplibre/maplibre-gl-js/blob/main/developer-guides/life-of-a-tile.md"
+
 [json-rpc-2]
 authors = ["JSON-RPC Working Group"]
 title = "JSON-RPC 2.0 Specification"

@@ -464,7 +464,7 @@ impl ResponseDecoder {
     fn frame_inner(
         &mut self,
         frame: Frame,
-        credit: Credit,
+        mut credit: Credit,
     ) -> Result<Option<DecodedResponse>, ViewError> {
         let id = RequestId(frame.request_id);
         if id.0 == 0 {
@@ -502,7 +502,25 @@ impl ResponseDecoder {
             if tile.records.iter().any(|r| !query.layers.contains(r.layer)) {
                 return Err(invalid("tile contains an unrequested layer"));
             }
-            // Metadata remains charged through its own handle, retained alongside geometry.
+            let record_bytes =
+                std::alloc::Layout::array::<crate::tile::TileRecord>(tile.records.capacity())
+                    .map_err(|_| invalid("retained tile record allocation overflow"))?
+                    .size();
+            let retained = crate::cache::encoded_owner_bytes::<TileReply>()
+                .checked_add(record_bytes)
+                .and_then(|n| n.checked_add(tile.label_pool.capacity()))
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(|| invalid("retained tile allocation overflow"))?;
+            if retained > super::maximum_binary_tile_credit(&self.limits, query.max_records)? {
+                return Err(ViewError::new(
+                    ErrorKind::ResourceExhausted,
+                    "decoded tile exceeds retained capacity certificate",
+                ));
+            }
+            // The frame and decoder temporaries no longer own live backing before
+            // returning unused peak credit. Metadata keeps its separate credit.
+            drop(frame);
+            credit.shrink_to(retained)?;
             let reply = ViewReply::Tile(ReplyHandle::new(
                 TileReply {
                     metadata: metadata.clone(),
@@ -884,6 +902,118 @@ pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
 #[cfg(test)]
 mod raw_owner_tests {
     use super::*;
+    #[test]
+    fn tile_peak_is_prepaid_but_retained_credit_tracks_live_allocations() {
+        use crate::request::{LayerKind, TileBounds, TileQuery};
+        use crate::tile::{RecordValue, Tile, TileRecord};
+        let limits = Limits::default();
+        let key = ViewKey {
+            session: crate::SessionId([4; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let request = Request::TileQuery(TileQuery {
+            lease: crate::LeaseId(1),
+            key,
+            rect: sc_core::geom::Rect::new(
+                sc_core::geom::Point { x: 0, y: 0 },
+                sc_core::geom::Point { x: 100, y: 100 },
+            ),
+            lod: 2,
+            bounds: TileBounds::Source,
+            layers: vec![LayerKind::Instances],
+            max_records: 4097,
+        });
+        let metadata = crate::response::QueryResult {
+            key,
+            data: TileMetadata {
+                tile_id: 42,
+                unavailable_layers: vec![],
+            },
+            truncated: false,
+            next: None,
+        };
+        let metadata_payload =
+            serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":metadata}))
+                .unwrap();
+        let metadata_charge = 16 * metadata_payload.len() as u64 + 4096;
+        let metadata_frame = crate::frame::encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 2,
+                payload: metadata_payload,
+            },
+            &limits,
+        )
+        .unwrap();
+        let record = TileRecord {
+            layer: LayerKind::Instances,
+            object: Some(crate::ObjectId {
+                kind: crate::ObjectKind::Instance,
+                raw: 7,
+            }),
+            coordinates: [1, 2, 9, 10],
+            value: RecordValue::Rectangle,
+        };
+        let tile = Tile {
+            key,
+            tile_id: 42,
+            lod: 2,
+            records: vec![record; 4097],
+            label_pool: vec![],
+        };
+        let payload = crate::tile::encode_tile(&tile, &limits).unwrap();
+        let peak = 16 * payload.len() as u64 + 4096;
+        let frame = crate::frame::encode_frame(
+            &Frame {
+                kind: FrameKind::Tile,
+                request_id: 2,
+                payload,
+            },
+            &limits,
+        )
+        .unwrap();
+        let short = Budget::new(metadata_charge + peak - 1);
+        let mut decoder = ResponseDecoder::with_budget(limits.clone(), short.clone());
+        decoder.expect(RequestId(2), &request).unwrap();
+        assert!(decoder.feed(&metadata_frame).unwrap().is_empty());
+        assert_eq!(
+            decoder.feed(&frame).unwrap_err().kind,
+            ErrorKind::ResourceExhausted
+        );
+        drop(decoder);
+        assert_eq!(short.used(), 0);
+        let budget = Budget::new(metadata_charge + peak);
+        let mut decoder = ResponseDecoder::with_budget(limits, budget.clone());
+        decoder.expect(RequestId(2), &request).unwrap();
+        assert!(decoder.feed(&metadata_frame).unwrap().is_empty());
+        let events = decoder.feed(&frame).unwrap();
+        let Ok(ViewReply::Tile(reply)) = &events[0].1 else {
+            panic!("expected tile reply")
+        };
+        assert!(
+            reply.tile.records.capacity() > reply.tile.records.len(),
+            "fixture crosses record Vec growth boundary"
+        );
+        let retained = crate::cache::encoded_owner_bytes::<TileReply>() as u64
+            + (reply.tile.records.capacity() * std::mem::size_of::<TileRecord>()) as u64
+            + reply.tile.label_pool.capacity() as u64;
+        assert_eq!(
+            budget.used(),
+            metadata_charge + retained,
+            "settled tile retains only actual live allocation capacities"
+        );
+        let alias = reply.clone();
+        let metadata_alias = reply.metadata.clone();
+        drop(events);
+        assert_eq!(budget.used(), metadata_charge + retained);
+        drop(alias);
+        assert_eq!(budget.used(), metadata_charge);
+        drop(metadata_alias);
+        assert_eq!(budget.used(), 0);
+    }
     #[test]
     fn action_terminal_uses_raw_response_allowance_for_undo_and_redo() {
         let limits = Limits::default();

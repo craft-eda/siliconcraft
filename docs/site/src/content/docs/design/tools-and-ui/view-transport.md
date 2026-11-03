@@ -70,6 +70,17 @@ no crate. Reconsider this choice if supported platforms or the transport loop
 change, or a measured workload shows that bounded notification traffic is too
 costly.
 
+A Mac M1 regression sets the fallback interval to two seconds, waits for the
+worker to enter its idle poll, then submits a status request. With notifications
+disabled, the request misses the 500 ms delivery bound; with notifications
+enabled, the complete witness takes 14 ms. A single 1200 by 720 native Ibex
+probe observes the first `Session::ready` transition at 2.725 seconds, compared
+with 23.623 seconds for the same probe without command notifications. Both use
+the default limits and checkpoint SHA-256
+`66c5cfa83e5ac5994466303c01eb666cfaddb49fc29cd651991f8c78ce62658c`.
+This transition measures initial readiness, not complete geometry, frame rate
+or repeated-run performance.
+
 The first typed response is hello with request ID one. Ordinary queries are refused until the caller polls a successful handshake. Resolved caller limits are restricted by the server's advertised limits. `submit` and `prefetch` borrow requests. The caller keeps its string, vector and opaque JSON map backing; the client retains only prepaid framed bytes and a fixed-size response expectation. Serialization storage and temporary overlap are admitted before allocation. Object-valued command parameters keep their exact wire representation. Requests have canonical JSON-RPC envelopes and increasing nonzero decimal-string IDs. Ordinary queue insertion and ID allocation share a short lock acquired only with `try_lock` on the caller. Cancellation immediately records local suppression in an atomic flag; one reserved control request uses its own byte allowance and is serialized after every older ordinary request.
 
 Response decoding selects the expected typed family from the outstanding request. It rejects duplicate or unknown envelope fields, malformed or unknown IDs, unexpected success families and key mismatches. A tile reply owns both its validated metadata and binary geometry. Neither half becomes displayable or cacheable alone. The decoder checks matching request, full key, tile ID, level of detail, requested layers and record limit. EOF between the halves is a parse error. Typed errors retain their code, kind, message, session, key and retry data, including a null-ID failure before hello.
@@ -136,6 +147,20 @@ Two fixed caller mirrors gain authority only from correlated acquired replies; t
 Both held leases renew within ordinary capacity, including a retiring lease awaiting release admission. The earliest due conservative deadline wins, with stable slot order on ties. One non-Retired renewal is active globally; each lease retains its own renewal occupancy until its terminal reply. Retired internal flights keep decoder correlation, ordinary admission and byte credit, while allowing another lease's renewal only when ordinary capacity permits. At capacity one, a retained renewal may cause another lease to expire without disconnecting healthy session or engine transport. A late reply cannot revive expiry, clear another active renewal or mutate a reused record. Transient renewal and release refusal preserve ownership and retry with the supplied delay, or the smaller resolved refresh and renewal interval. Only cancellation uses reserved control credit. Acquisition and renewal deadlines begin at request admission, including queue time; response latency and cloned Lease metadata never extend them. The native GUI consumes these scopes for status-polled canonical handover; a notification stream remains unavailable.
 
 The default cache allowance is 128 MiB, with at most eight ordinary requests, eight tile requests and two speculative tile requests. Explicit lower limits apply. A conservative credit ledger covers owned wire buffers, pending frame bytes, pair metadata, decoded results, cache storage and bounded queue bookkeeping. Fixed admission includes the actual Client/Shared layouts, their two records/mirrors/signals, Arc headers and per-request Command/Pending/Flight layouts before allocation, beside the existing queue/tree and synchronization allowances. Request encoding reserves eight bounded serialized lengths plus 2,048 bytes before constructing its wire buffers and expectation. Before retaining a response payload, decoding reserves sixteen payload lengths plus 4,096 bytes for the raw buffer, typed allocations and scratch. Immutable success and failure handles retain their allowance until the actual final owner drops, including caller-held handles after FIFO cache eviction, view invalidation or worker exit. `ClientError` exposes the original typed `ViewError` fields through its charged handle; small synchronous admission errors remain plain `ViewError`. Disconnection uses prepaid terminal-error credit. This is a requested-allocation bound, not process RSS. Fixed thread/runtime stacks are runtime baseline. Saturated byte credit produces an explicit resource error. Ordinary work cannot consume the prepaid cancellation allowance: sixteen times `12 * string_bytes + 2048`, plus 12,288 bytes for its request and partial output ownership. Renewal and deferred release prepay an allowance of the same size from ordinary credit. Child ledgers keep that parent reservation through their final caller-held error. Ordinary, terminal and control credit share the configured total cache cap.
+
+Binary tile handles retain a smaller allowance after successful decoding. The
+decoder keeps the full peak reservation through parsing and correlation checks,
+destroys the raw frame, then refunds the unused part of its unique credit.
+Retained binary credit covers the immutable owner and both Arc headers, record
+vector capacity times the record layout, and label vector capacity. Metadata
+keeps its independent JSON allowance. Clones preserve both owners' last-drop
+rules. Capacity checks enforce the bound used by the foreground profile; an
+unusual allocation exceeding that bound gives an explicit resource error.
+The profile separates this retained bound from decoding peak headroom. Its
+minimum tile charge also bounds the number of cache entries and their prepaid
+bookkeeping. This uses the existing ledger and standard allocation layouts
+[@rust-vec-layout], without another cache or allocation dependency. Reconsider
+the bound when the decoded record layout or ownership changes.
 
 Standard bounded channels, `try_lock` and atomic flags meet this single-worker ownership boundary without another dependency. The maintained bounded-channel alternative and its ownership limitation are documented in the [view protocol](/design/tools-and-ui/view-protocol/) [@crossbeam-channel]. Existing rustix supplies safe nonblocking descriptor flags and polling [@rustix-115]. Reconsider a transport framework if it preserves caller nonblocking behavior, exact tile pairing, reserved cancellation and charged external ownership with less code.
 

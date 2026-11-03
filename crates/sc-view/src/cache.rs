@@ -86,6 +86,17 @@ impl Credit {
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
     }
+    pub(crate) fn shrink_to(&mut self, retained: u64) -> Result<(), ViewError> {
+        let refund = self.bytes.checked_sub(retained).ok_or_else(|| {
+            ViewError::new(
+                ErrorKind::ResourceExhausted,
+                "retained allocation exceeds prepaid credit",
+            )
+        })?;
+        self.bytes = retained;
+        self.budget.used.fetch_sub(refund, Ordering::AcqRel);
+        Ok(())
+    }
 }
 impl Drop for Credit {
     fn drop(&mut self) {
@@ -425,6 +436,25 @@ impl TileTransaction {
 #[allow(clippy::unwrap_used, reason = "test fixtures")]
 mod tests {
     use super::*;
+    #[test]
+    fn unique_credit_shrinks_without_rehoming_or_early_refund() {
+        let root = Budget::new(1_000);
+        let pool = root.partition(600).unwrap();
+        let mut credit = pool.reserve(400).unwrap();
+        credit.shrink_to(400).unwrap();
+        assert_eq!(pool.used(), 400);
+        credit.shrink_to(125).unwrap();
+        assert_eq!(pool.used(), 125);
+        assert_eq!(root.used(), 600, "partition backing remains reserved");
+        let error = credit.shrink_to(126).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(error.message, "retained allocation exceeds prepaid credit");
+        assert_eq!(pool.used(), 125);
+        drop(credit);
+        assert_eq!(pool.used(), 0);
+        drop(pool);
+        assert_eq!(root.used(), 0);
+    }
     #[test]
     fn foreground_resident_credit_never_spends_replacement_headroom() {
         let root = Budget::new(100_000);

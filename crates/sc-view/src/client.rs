@@ -463,7 +463,49 @@ impl ClientShutdown {
             .map_err(|_| "local client worker panicked".to_string())
     }
 }
+fn maximum_binary_tile_credit(limits: &Limits, max_records: u32) -> Result<u64, ViewError> {
+    let records = if max_records == 0 {
+        0
+    } else {
+        u64::from(max_records)
+            .checked_mul(2)
+            .ok_or_else(|| crate::invalid("tile retained bound overflow"))?
+            .max(4)
+    };
+    let record_bytes = records
+        .checked_mul(std::mem::size_of::<crate::tile::TileRecord>() as u64)
+        .ok_or_else(|| crate::invalid("tile retained bound overflow"))?;
+    let labels = limits
+        .tile_label_bytes
+        .min(limits.frame_bytes.saturating_sub(64))
+        .checked_mul(2)
+        .ok_or_else(|| crate::invalid("tile retained bound overflow"))?;
+    (crate::cache::encoded_owner_bytes::<TileReply>() as u64)
+        .checked_add(record_bytes)
+        .and_then(|n| n.checked_add(labels))
+        .ok_or_else(|| crate::invalid("tile retained bound overflow"))
+}
 impl Client {
+    /// Upper bound for one validated tile and its independently retained metadata.
+    ///
+    /// # Errors
+    /// Rejects arithmetic overflow in the negotiated allocation limits.
+    pub fn maximum_retained_tile_credit(
+        limits: &Limits,
+        max_records: u32,
+    ) -> Result<u64, ViewError> {
+        limits
+            .json_bytes
+            .checked_mul(16)
+            .and_then(|n| n.checked_add(4096))
+            .and_then(|n| n.checked_add(maximum_binary_tile_credit(limits, max_records).ok()?))
+            .ok_or_else(|| crate::invalid("tile retained bound overflow"))
+    }
+    /// Minimum credit retained by one independently decoded tile and its metadata.
+    #[must_use]
+    pub const fn minimum_retained_tile_credit() -> u64 {
+        4096 + crate::cache::encoded_owner_bytes::<TileReply>() as u64
+    }
     /// Transfer completion ownership without waiting or doing I/O.
     /// The owner must call `finish` outside the active UI loop, even on unwind.
     /// Returns `None` if completion ownership has already been transferred.

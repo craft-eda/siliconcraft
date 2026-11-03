@@ -218,6 +218,21 @@ impl WheelInput {
     }
 }
 
+#[derive(Default, serde::Serialize)]
+struct Timing {
+    first_poll: Option<Value>,
+    first_ready: Option<Value>,
+    fit_requested: Option<Value>,
+    first_settled: Option<Value>,
+    latest_query_count_change: Option<Value>,
+    latest_pending_id_change: Option<Value>,
+    latest_poll: Option<Value>,
+    #[serde(skip)]
+    query_count: Option<u64>,
+    #[serde(skip)]
+    pending_id: Option<Option<sc_view::RequestId>>,
+}
+
 pub struct ClickProbe {
     expected: PropertyPage,
     bounds: [i32; 4],
@@ -242,6 +257,7 @@ pub struct ClickProbe {
     accepted_coverage: Option<Value>,
     settled_camera: Option<Value>,
     empty_before: Option<Value>,
+    timing: Timing,
 }
 fn require(condition: bool, message: &str) -> Result<(), String> {
     if condition {
@@ -348,7 +364,41 @@ impl ClickProbe {
         super::pixels::OutlineCheck::from_bounds(session, content, bounds)
     }
     pub fn failure_metadata(&self) -> Value {
-        json!({"source":self.metadata,"phase":format!("{:?}",self.phase),"snapshots":self.snapshots,"clicks":self.click_evidence,"clear":self.clear_evidence,"pending_frames":self.pending_frames,"expected":self.expected.object,"bounds":self.bounds,"initial_scope":self.initial_scope,"accepted_scope":self.settled_scope,"canvas":self.canvas,"input":self.click.as_ref().map(|c|json!({"phase":c.phase,"point":c.point,"press_frame":c.press_frame,"release_frame":c.release_frame}))})
+        json!({"source":self.metadata,"phase":format!("{:?}",self.phase),"fitted":self.fitted,"settled_frames":self.settled_frames,"timing":self.timing,"timing_semantics":"elapsed_ns shares the wrapper capture deadline origin; fixed UI observations are not service timestamps; pending-ID age includes queue/transport and is not proof of a service soft-deadline violation","snapshots":self.snapshots,"clicks":self.click_evidence,"clear":self.clear_evidence,"pending_frames":self.pending_frames,"expected":self.expected.object,"bounds":self.bounds,"initial_scope":self.initial_scope,"accepted_scope":self.settled_scope,"canvas":self.canvas,"input":self.click.as_ref().map(|c|json!({"phase":c.phase,"point":c.point,"press_frame":c.press_frame,"release_frame":c.release_frame}))})
+    }
+    fn observe_timing(
+        &mut self,
+        session: Option<&sc_ui::Session>,
+        ctx: &egui::Context,
+        elapsed_ns: u128,
+    ) {
+        let coverage = session.and_then(sc_ui::Session::review_coverage);
+        let point = json!({"elapsed_ns":elapsed_ns,"egui_frame":ctx.cumulative_frame_nr(),
+            "phase":format!("{:?}",self.phase),"fitted":self.fitted,"settled_frames":self.settled_frames,
+            "scope":session.and_then(super::coverage::scope),
+            "coverage":coverage.map(|c|json!({"interest_generation":c.interest_generation,
+                "tile_requests_revision_total":c.tile_requests,"pending":c.pending,"current_ready":c.current_ready,
+                "settled":c.settled,"detail_complete":c.detail_complete,"resource_incomplete":c.resource_incomplete}))});
+        self.timing.first_poll.get_or_insert_with(|| point.clone());
+        if session.is_some_and(sc_ui::Session::ready) {
+            self.timing.first_ready.get_or_insert_with(|| point.clone());
+        }
+        if session.is_some_and(sc_ui::Session::review_view_settled) {
+            self.timing
+                .first_settled
+                .get_or_insert_with(|| point.clone());
+        }
+        if let Some(coverage) = coverage {
+            if self.timing.query_count != Some(coverage.tile_requests) {
+                self.timing.query_count = Some(coverage.tile_requests);
+                self.timing.latest_query_count_change = Some(point.clone());
+            }
+            if self.timing.pending_id != Some(coverage.pending) {
+                self.timing.pending_id = Some(coverage.pending);
+                self.timing.latest_pending_id_change = Some(point.clone());
+            }
+        }
+        self.timing.latest_poll = Some(point);
     }
     pub fn new(expected: PropertyPage, bounds: [i32; 4], die: [i32; 4], metadata: Value) -> Self {
         Self {
@@ -375,6 +425,7 @@ impl ClickProbe {
             accepted_coverage: None,
             settled_camera: None,
             empty_before: None,
+            timing: Timing::default(),
         }
     }
     pub fn with_second(mut self, page: PropertyPage, bounds: [i32; 4]) -> Result<Self, String> {
@@ -561,7 +612,9 @@ impl ClickProbe {
         &mut self,
         app: &mut sc_ui::Workstation,
         ctx: &egui::Context,
+        elapsed_ns: u128,
     ) -> Result<Option<Value>, String> {
+        self.observe_timing(None, ctx, elapsed_ns);
         if let Some(error) = app.local_error() {
             return Err(error.to_owned());
         }
@@ -570,6 +623,7 @@ impl ClickProbe {
         let Some(session) = app.local_for_review() else {
             return Ok(None);
         };
+        self.observe_timing(Some(session), ctx, elapsed_ns);
         if session.disconnected {
             return Err(session.status.clone());
         }
@@ -633,6 +687,8 @@ impl ClickProbe {
             });
             session.fit_pending = true;
             self.fitted = true;
+            self.observe_timing(Some(session), ctx, elapsed_ns);
+            self.timing.fit_requested = self.timing.latest_poll.clone();
             return Ok(None);
         }
         if self.click.is_none() {

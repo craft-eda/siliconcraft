@@ -54,6 +54,124 @@ fn measure_metric_refusal(
     );
 }
 
+#[cfg(unix)]
+#[allow(clippy::unwrap_used, reason = "trusted allocation fixture setup")]
+fn measure_retained_tile(limits: &Limits) {
+    use sc_view::{
+        ObjectId, ObjectKind, RequestId, SessionId, ViewKey,
+        client::{ResponseDecoder, ViewReply},
+        frame::{Frame, FrameKind, encode_frame},
+        request::{LayerKind, Request, TileBounds, TileQuery},
+        response::{QueryResult, TileMetadata},
+        tile::{RecordValue, Tile, TileRecord, encode_tile},
+    };
+    let key = ViewKey {
+        session: SessionId([9; 16]),
+        design: 1,
+        generation: 0,
+        epoch: 1,
+        revision: 0,
+    };
+    let request = Request::TileQuery(TileQuery {
+        lease: sc_view::LeaseId(1),
+        key,
+        rect: sc_core::geom::Rect::new(
+            sc_core::geom::Point { x: 0, y: 0 },
+            sc_core::geom::Point { x: 100, y: 100 },
+        ),
+        lod: 2,
+        bounds: TileBounds::Source,
+        layers: vec![LayerKind::Instances],
+        max_records: 4097,
+    });
+    let metadata = QueryResult {
+        key,
+        data: TileMetadata {
+            tile_id: 42,
+            unavailable_layers: vec![],
+        },
+        truncated: false,
+        next: None,
+    };
+    let payload =
+        serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":metadata}))
+            .unwrap();
+    let metadata_bytes = payload.len();
+    let metadata_frame = encode_frame(
+        &Frame {
+            kind: FrameKind::Json,
+            request_id: 2,
+            payload,
+        },
+        limits,
+    )
+    .unwrap();
+    let record = TileRecord {
+        layer: LayerKind::Instances,
+        object: Some(ObjectId {
+            kind: ObjectKind::Instance,
+            raw: 7,
+        }),
+        coordinates: [1, 2, 9, 10],
+        value: RecordValue::Rectangle,
+    };
+    let tile = Tile {
+        key,
+        tile_id: 42,
+        lod: 2,
+        records: vec![record; 4097],
+        label_pool: vec![],
+    };
+    let payload = encode_tile(&tile, limits).unwrap();
+    let payload_bytes = payload.len();
+    let tile_frame = encode_frame(
+        &Frame {
+            kind: FrameKind::Tile,
+            request_id: 2,
+            payload,
+        },
+        limits,
+    )
+    .unwrap();
+    let ((live, records_bytes), measured) = sc_alloc_probe::measure_peak(|| {
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder.expect(RequestId(2), &request).unwrap();
+        assert!(decoder.feed(&metadata_frame).unwrap().is_empty());
+        let events = decoder.feed(&tile_frame).unwrap();
+        let Ok(ViewReply::Tile(reply)) = &events[0].1 else {
+            panic!("expected tile response")
+        };
+        assert_eq!(reply.tile.records.len(), 4097);
+        assert!(
+            reply.tile.records.capacity() > reply.tile.records.len(),
+            "fixture crosses Vec growth boundary"
+        );
+        let records_bytes = reply.tile.records.capacity() * std::mem::size_of::<TileRecord>();
+        drop(decoder);
+        let live = sc_alloc_probe::current_live_bytes().unwrap();
+        assert!(
+            live >= records_bytes,
+            "live backing must include all allocated record capacity"
+        );
+        assert!(
+            live <= records_bytes + metadata_bytes * 16 + 16_384,
+            "unexpected retained backing: live={live} records={records_bytes}"
+        );
+        drop(events);
+        (live, records_bytes)
+    });
+    assert!(measured.valid, "{measured:?}");
+    assert_eq!(measured.live_bytes, 0);
+    assert!(
+        measured.peak_bytes < payload_bytes * 16 + metadata_bytes * 16 + 32_768,
+        "{measured:?}"
+    );
+    eprintln!(
+        "retained tile payload={payload_bytes} records={records_bytes} live={live} peak={}",
+        measured.peak_bytes
+    );
+}
+
 // One test in this binary: allocation counters are global to the process.
 #[test]
 #[allow(
@@ -62,6 +180,8 @@ fn measure_metric_refusal(
 )]
 fn hostile_inputs_and_completed_batches_have_bounded_allocations() {
     let limits = Limits::default();
+    #[cfg(unix)]
+    measure_retained_tile(&limits);
     let oversized = *b"SCVW\x01\0\0\0\x02\0\0\0\xff\xff\xff\xff\0\0\0\0\0\0\0\0";
     let mut decoder = FrameDecoder::new(&limits);
     ALLOC.reset();

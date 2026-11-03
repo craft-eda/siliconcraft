@@ -129,6 +129,38 @@ camera movement within the same cell cover keeps tile keys, while scale selects
 detail. Keys include the view authority, cell, layer, bounds mode, detail and
 record cap.
 
+A truncated exact or label tile splits into its nonempty aligned children.
+Each layer has a disjoint leaf cover, bounded by the admitted request and cover
+capacity and the grid's finest level. Complete cached children and bounded split
+hints survive overlapping interests. A refused refinement preserves the prior
+cover and reports incomplete geometry; it does not increase the record cap or
+memory limit. Coarse or older coverage remains visible while children load.
+Labels can remain pending without blocking complete selectable geometry.
+Current exact leaves remain resident while their layer waits for completion,
+including leaves not yet visible. Reclamation protects their shared owners
+through all cache aliases. Otherwise, admitting the next leaf can evict the
+previous one and cause repeated requests. Complete exact descendants also
+satisfy their coarse ancestor's demand. If the remaining protected owners do
+not fit, the cover remains visible and the request ends as incomplete.
+The parent/child fallback follows the published MapLibre tile lifecycle
+[@maplibre-tile-lifecycle]. The existing grid, standard containers and `lru`
+provide these operations without another spatial-index dependency.
+
+The 1200 by 720 Ibex native click-and-zoom check uses checkpoint SHA-256
+`66c5cfa83e5ac5994466303c01eb666cfaddb49fc29cd651991f8c78ce62658c`.
+With default limits, the admitted profile permits 41,171 records per tile.
+The wide cover completes with 280,065 distinct visible records, including 22
+exact Pins regions refined below the root grid level. This is evidence for
+bounded subdivision rather than treating a capped parent as final coverage.
+Reconsider the refinement policy if measured request traffic or retained memory
+outweighs the benefit; capacity exhaustion remains explicit.
+The complete trace submits 156 tile queries. It verifies source
+instances 0 and 7009, their full bounds and properties, and an empty marquee
+between the close and wide clicks. The checkpoint hash is unchanged after
+normal service shutdown. This is a correctness witness, not a repeated latency
+or bandwidth measurement; source-unavailable geometry remains explicitly
+separate from delivery completeness.
+
 The bounded `lru` 0.18.5 cache reuses resident tiles. Its MIT licence and Rust
 1.85 minimum version fit the workspace. Version 0.18.5 is maintained, with
 0.19.0 as the latest listed release; its API supplies item-count LRU ordering.
