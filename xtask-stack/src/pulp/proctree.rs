@@ -269,7 +269,14 @@ pub(crate) fn measure_tree(mut cmd: Command, log: &Path, lim: Limits) -> Result<
         clippy::cast_precision_loss,
         reason = "seconds and microseconds of a CPU time"
     )]
-    let secs = |t: nix::sys::time::TimeVal| t.tv_sec() as f64 + t.tv_usec() as f64 / 1e6;
+    let secs = |t: nix::sys::time::TimeVal| {
+        // Darwin's microseconds field is i32; Linux's is i64.
+        #[cfg(target_os = "macos")]
+        let micros = f64::from(t.tv_usec());
+        #[cfg(not(target_os = "macos"))]
+        let micros = t.tv_usec() as f64;
+        t.tv_sec() as f64 + micros / 1e6
+    };
     Ok(Measured {
         killed,
         exit_code,
