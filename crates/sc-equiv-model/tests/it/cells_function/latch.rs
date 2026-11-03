@@ -30,7 +30,7 @@ fn the_latch_of_dlxtn_is_a_model_latch() {
     let m = functional_module(lib, "sky130_fd_sc_hd__dlxtn_1")
         .unwrap()
         .unwrap();
-    assert!(m.regs.is_empty());
+    assert_eq!(m.regs.len(), 0);
     assert_eq!(m.latches.len(), 1);
     let l = &m.latches[0];
     assert_eq!(l.name.to_string(), "IQ");
