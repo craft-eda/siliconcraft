@@ -7,7 +7,8 @@
 //! `SC_IBEX_DIR` as the run directory (default a temporary one), `SC_IBEX_SIM_SCOPE`
 //! (`latches`, `cones`, the default, or `nodes`) and `SC_IBEX_SIM_ROUNDS` (default 64) for the
 //! simulation candidates, `SC_IBEX_ENGINE` (`induct`, the default, `ric3` or `both`) for the
-//! engine of the proof, and prints the phase times,
+//! engine of the proof, `SC_IBEX_CHECKER` (`own`, the default, or `certifaiger`, the unmodified
+//! reference, for the cross-check) for the certificate checker, and prints the phase times,
 //! the peak memory, the sizes of the models, the candidates, the lemmas and the verdict. It needs
 //! `SC_SKY130_HD` (`nix develop`). Run it with
 //! `cargo nextest run -p sc-app equiv::ibex_smoke --run-ignored only --no-capture`.
@@ -28,6 +29,22 @@ use sc_equiv::search::sim::SimScope;
 use sc_kernel::Job;
 
 use super::meter::JobMeter;
+
+/// The checker named by `SC_IBEX_CHECKER`; the own split checker when it is unset.
+fn checker_from(name: Option<&str>) -> sc_equiv::run::Checker {
+    name.map_or(sc_equiv::run::Checker::Own, |c| {
+        sc_equiv::run::Checker::from_name(c).expect("SC_IBEX_CHECKER")
+    })
+}
+
+#[test]
+fn ibex_checker_defaults_to_own() {
+    assert_eq!(checker_from(None), sc_equiv::run::Checker::Own);
+    assert_eq!(
+        checker_from(Some("certifaiger")),
+        sc_equiv::run::Checker::Certifaiger
+    );
+}
 use super::runner::ProcessRunner;
 
 /// The runner without a tool manifest: every tool is unavailable (`EQV0008`).
@@ -95,9 +112,7 @@ fn ibex_small_smoke() {
         engine: env("SC_IBEX_ENGINE").map_or(Engine::Induct, |e| {
             Engine::from_name(&e).expect("SC_IBEX_ENGINE")
         }),
-        checker: env("SC_IBEX_CHECKER").map_or(sc_equiv::run::Checker::Certifaiger, |c| {
-            sc_equiv::run::Checker::from_name(&c).expect("SC_IBEX_CHECKER")
-        }),
+        checker: checker_from(env("SC_IBEX_CHECKER").as_deref()),
     };
     let runner: Box<dyn Runner> = match ProcessRunner::from_env(Job::default()) {
         Ok(r) => Box::new(r),
