@@ -1,0 +1,12 @@
+---
+title: Corpus synthesis
+description: Synthesis results of the PULP benchmark corpus on sky130 per run.
+sidebar:
+  order: 2
+---
+
+import BenchTarget from "../../../components/BenchTarget.astro";
+
+The [benchmark corpus](/design/frontend-and-synthesis/benchmark-corpus/) synthesised to sky130 by `sc-synth-sky130`: cells, flip-flops, area, wall and CPU time, peak memory and the equivalence verdict per design. A row that is not proved equivalent is marked.
+
+<BenchTarget suite="corpus/pulp" target="sc-synth-sky130" />

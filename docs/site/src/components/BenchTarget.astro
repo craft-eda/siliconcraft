@@ -1,0 +1,176 @@
+---
+// One benchmark target (a suite and a target of `benchmarks.json`): the latest run, a static
+// table of its values per design, the changed list, the other hosts and the trend charts. The
+// table and the lists are plain HTML; the charts are an enhancement (`BenchTrends.tsx`).
+import BenchTrends from "./BenchTrends.tsx";
+import {
+  type Change,
+  type Run,
+  getTarget,
+  hostRuns,
+  loadBenchmarks,
+  isMarked,
+  latestRun,
+  num,
+  okCount,
+  otherHostRuns,
+  shortHash,
+  stampText,
+  trendData,
+} from "../lib/benchmarks.ts";
+
+interface Props {
+  suite: string;
+  target: string;
+}
+const { suite, target } = Astro.props;
+const t = getTarget(suite, target);
+const th = loadBenchmarks().thresholds;
+const latest = latestRun(t);
+const synth = t.kind === "synth";
+const rows = [...latest.rows].sort((a, b) => a.design_id.localeCompare(b.design_id));
+const byId = new Map<string, Run>(t.runs.map((r) => [r.id, r]));
+const runText = (id?: string): string => {
+  const r = id === undefined ? undefined : byId.get(id);
+  return r ? `${shortHash(r.commit)} (${stampText(r.date)})` : (id ?? "");
+};
+const markText = (r: Run): string => (isMarked(r) ? r.marks.map((m) => m.replaceAll("_", " ")).join(", ") : "none");
+
+const pct = (c: Change): string =>
+  c.pct === undefined ? "" : `${c.pct >= 0 ? "+" : ""}${c.pct.toFixed(1)} %`;
+function changeText(c: Change): string {
+  switch (c.kind) {
+    case "newly_ok":
+      return `now ok (was ${c.from_status ?? "absent"})`;
+    case "newly_failing":
+      return `now ${c.to_status ?? "failing"} (was ${c.from_status ?? "absent"})`;
+    case "area":
+      return `area ${num(c.from, 1)} to ${num(c.to, 1)} um^2 (${pct(c)})`;
+    case "cpu":
+      return `CPU time ${num(c.from, 1)} to ${num(c.to, 1)} s (${pct(c)})`;
+    case "equiv":
+      return `equivalence ${c.from_status ?? "absent"} to ${c.to_status ?? "absent"}`;
+  }
+}
+const others = otherHostRuns(t);
+const trended = hostRuns(t).length;
+const data = trendData(t);
+---
+
+<section class="bench-target">
+  <p>
+    Latest run: <code>{shortHash(latest.commit)}</code>, {stampText(latest.date)}, load {latest.load === undefined ? "not recorded" : num(latest.load, 2)} on {latest.cores} cores
+    (host <code>{latest.host_id}</code>). Marks: {markText(latest)}. {okCount(latest)} of {latest.rows.length} designs ok.
+  </p>
+
+  <div class="bench-scroll">
+    <table class="bench-table">
+      <thead>
+        <tr>
+          <th scope="col">Design</th>
+          <th scope="col">Status</th>
+          {synth ? <th scope="col">Failed step</th> : null}
+          <th scope="col">Error</th>
+          {synth ? (
+            <>
+              <th scope="col" class="num">Cells</th>
+              <th scope="col" class="num">Flip-flops</th>
+              <th scope="col" class="num">Area (um^2)</th>
+            </>
+          ) : (
+            <>
+              <th scope="col" class="num">Word ops</th>
+              <th scope="col" class="num">Registers</th>
+            </>
+          )}
+          <th scope="col" class="num">Wall (s)</th>
+          {synth ? <th scope="col" class="num">CPU (s)</th> : null}
+          <th scope="col" class="num">Peak (MiB)</th>
+          {synth ? <th scope="col">Equivalence</th> : null}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr class={r.status === "ok" ? undefined : "bench-fail"}>
+            <th scope="row"><code>{r.design_id}</code></th>
+            <td>{r.status}</td>
+            {synth ? <td>{r.failed_step ?? ""}</td> : null}
+            <td>{r.error_code ? <code>{r.error_code}</code> : ""}</td>
+            {synth ? (
+              <>
+                <td class="num">{num(r.cells)}</td>
+                <td class="num">{num(r.flops)}</td>
+                <td class="num">{num(r.area_um2, 1)}</td>
+              </>
+            ) : (
+              <>
+                <td class="num">{num(r.ops)}</td>
+                <td class="num">{num(r.registers)}</td>
+              </>
+            )}
+            <td class="num">{num(r.wall_s, 1)}</td>
+            {synth ? <td class="num">{num(r.cpu_s, 1)}</td> : null}
+            <td class="num">{num(r.max_rss_mib)}</td>
+            {synth ? (
+              <td>
+                {r.marks.includes("not_proved_equivalent") ? (
+                  <span class="bench-bad">&#9670; not proved{r.equiv ? ` (${r.equiv})` : ""}</span>
+                ) : (
+                  r.equiv ?? ""
+                )}
+              </td>
+            ) : null}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="changed">Changed since the previous run</h2>
+  {
+    t.changed.from && t.changed.to ? (
+      <p>
+        Between {runText(t.changed.from)} and {runText(t.changed.to)}: the clean runs on main from the host of the latest run. A design is listed when it
+        became ok or failing, when its area moved by more than {num(th.area_pct, 1)} %, when its CPU time moved by more than {num(th.cpu_pct)} % (only when both runs started with a
+        load below {num(th.quiet_load_per_core, 2)} per core), or when its equivalence verdict changed.
+      </p>
+    ) : (
+      <p>Fewer than two clean runs on main from this host: nothing to compare.</p>
+    )
+  }
+  {
+    t.changed.items.length > 0 ? (
+      <ul>
+        {t.changed.items.map((c) => (
+          <li>
+            <code>{c.design_id}</code>: {changeText(c)}
+          </li>
+        ))}
+      </ul>
+    ) : t.changed.from ? (
+      <p>No design changed.</p>
+    ) : null
+  }
+
+  <h2 id="trends">Trends</h2>
+  <p>
+    {trended} runs from host <code>{t.host_id}</code>, oldest first. The table above has the latest values; each chart follows one metric over the runs.
+  </p>
+  <BenchTrends data={data} client:only="react" />
+  <noscript><p>The charts need JavaScript. The table above has the latest values and the lists have the changes.</p></noscript>
+  {
+    others.length > 0 ? (
+      <>
+        <h2 id="other-hosts">Runs from other hosts</h2>
+        <p>These runs are listed but not drawn in the trends.</p>
+        <ul>
+          {others.map((r) => (
+            <li>
+              <code>{shortHash(r.commit)}</code>, {stampText(r.date)}, host <code>{r.host_id}</code>, {okCount(r)} of {r.rows.length} designs ok
+            </li>
+          ))}
+        </ul>
+      </>
+    ) : null
+  }
+</section>

@@ -1,0 +1,65 @@
+---
+// The overview of the benchmark pages: one card per suite and target with the latest run (short
+// commit, date from the run stamp, load), designs ok / total and a small trend of the ok count
+// over the runs of the target's host. Plain HTML and SVG; no script.
+import { hostRuns, latestRun, loadBenchmarks, num, okCount, shortHash, stampText } from "../lib/benchmarks.ts";
+
+const data = loadBenchmarks();
+const cards = Object.entries(data.suites).flatMap(([suite, s]) =>
+  Object.entries(s.targets).map(([name, t]) => ({ suite, name, t })),
+);
+
+const W = 160;
+const H = 36;
+const PAD = 4;
+/** Points of the sparkline: the ok count of each run of the host, scaled to the largest total. */
+function spark(runs: ReturnType<typeof hostRuns>) {
+  const top = Math.max(1, ...runs.map((r) => r.rows.length));
+  const step = runs.length > 1 ? (W - 2 * PAD) / (runs.length - 1) : 0;
+  return runs.map((r, i) => ({
+    x: runs.length > 1 ? PAD + i * step : W / 2,
+    y: H - PAD - ((H - 2 * PAD) * okCount(r)) / top,
+    marked: r.marks.length > 0,
+    label: `${shortHash(r.commit)}, ${stampText(r.date)}: ${okCount(r)} of ${r.rows.length} ok`,
+  }));
+}
+---
+
+<ul class="bench-cards">
+  {
+    cards.map(({ suite, name, t }) => {
+      const latest = latestRun(t);
+      const pts = spark(hostRuns(t));
+      const clean = pts.filter((p) => !p.marked);
+      const href = `/benchmarks/${suite.split("/")[0]}-${t.kind}/`;
+      return (
+        <li class="bench-card">
+          <h3>
+            <a href={href}>{suite} / {name}</a>
+          </h3>
+          <p class="bench-big">
+            {okCount(latest)} <span>of {latest.rows.length} designs ok</span>
+          </p>
+          <svg viewBox={`0 0 ${W} ${H}`} class="bench-spark" role="img" aria-label={`Designs ok over ${pts.length} runs: ${pts.map((p) => p.label).join("; ")}`}>
+            {clean.length > 1 ? <polyline class="bench-spark-line" points={clean.map((p) => `${p.x},${p.y}`).join(" ")} /> : null}
+            {pts.map((p) => (
+              <circle class={p.marked ? "bench-spark-pt bench-spark-hollow" : "bench-spark-pt"} cx={p.x} cy={p.y} r="2.4">
+                <title>{p.label}</title>
+              </circle>
+            ))}
+          </svg>
+          <dl>
+            <dt>Latest run</dt>
+            <dd><code>{shortHash(latest.commit)}</code>, {stampText(latest.date)}</dd>
+            <dt>Load</dt>
+            <dd>{latest.load === undefined ? "not recorded" : num(latest.load, 2)} on {latest.cores} cores</dd>
+            <dt>Runs</dt>
+            <dd>{t.runs.length}</dd>
+            <dt>Changed</dt>
+            <dd>{t.changed.items.length} since the previous clean run</dd>
+          </dl>
+        </li>
+      );
+    })
+  }
+</ul>

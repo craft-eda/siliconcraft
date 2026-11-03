@@ -28,7 +28,7 @@ export default defineConfig({
       title: "SiliconCraft",
       // Fails the build on a broken internal link or anchor.
       plugins: [starlightLinksValidator()],
-      customCss: ["./src/styles/coverage.css", "./src/styles/site.css"],
+      customCss: ["./src/styles/coverage.css", "./src/styles/site.css", "./src/styles/benchmarks.css"],
       components: {
         TwoColumnContent: "./src/components/TwoColumnContent.astro",
       },
@@ -77,6 +77,7 @@ export default defineConfig({
                 "design/tools-and-ui/view-protocol",
                 "design/tools-and-ui/view-transport",
                 "design/tools-and-ui/view-geometry",
+                "design/tools-and-ui/benchmark-charts",
               ],
             },
             {
@@ -204,6 +205,7 @@ export default defineConfig({
             },
           ],
         },
+        { label: "Benchmarks", items: [{ autogenerate: { directory: "benchmarks" } }] },
         { label: "Coverage", items: [{ autogenerate: { directory: "coverage" } }] },
         { label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
         { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },

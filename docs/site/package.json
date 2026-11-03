@@ -18,6 +18,8 @@
     "mermaid": "11.17.2",
     "react": "19.2.8",
     "react-dom": "19.2.8",
+    "react-is": "19.2.8",
+    "recharts": "3.10.1",
     "smol-toml": "1.9.1",
     "starlight-links-validator": "0.27.0"
   },

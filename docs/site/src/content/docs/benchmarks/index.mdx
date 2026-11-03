@@ -1,0 +1,14 @@
+---
+title: Benchmarks
+description: The recorded benchmark runs, latest values and trends per suite.
+sidebar:
+  order: 0
+---
+
+import BenchOverview from "../../../components/BenchOverview.astro";
+
+Each card is one suite and target: the latest recorded run, how many designs finished, and the trend of that count over the runs of the host that made the latest run. A hollow point is a run that is off main or dirty. Runs are recorded by hand from a clean checkout of a commit on main; dates come from the stamp of the result file.
+
+<BenchOverview />
+
+The charts use Recharts, chosen in [Benchmark charts](/design/tools-and-ui/benchmark-charts/).

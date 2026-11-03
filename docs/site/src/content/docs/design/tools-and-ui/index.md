@@ -24,3 +24,4 @@ flowchart TD
 6. [Native workstation](/design/tools-and-ui/native-workstation/): shared native chrome and fixture layout and timing views.
 7. [View protocol](/design/tools-and-ui/view-protocol/): bounded wire types, exact view identities and snapshot leases.
 8. [View geometry](/design/tools-and-ui/view-geometry/): real geometry, spatial accounting and bounded tile queries.
+9. [Benchmark charts](/design/tools-and-ui/benchmark-charts/): the chart library of the benchmark pages and how the pages degrade without JavaScript.

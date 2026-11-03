@@ -1,0 +1,191 @@
+/* The benchmark pages: the latest-values table, the overview cards and the trend charts. Colours
+   come from Starlight's theme variables; the line colours have a lightness per theme. Nothing
+   here animates. */
+
+:root {
+  --bench-l: 38%;
+  --bench-s: 70%;
+}
+:root[data-theme="light"] {
+  --bench-l: 38%;
+}
+:root:not([data-theme="light"]) {
+  --bench-l: 66%;
+}
+
+/* Table */
+.bench-scroll {
+  overflow-x: auto;
+}
+.bench-table {
+  width: 100%;
+  font-size: var(--sl-text-sm);
+}
+.bench-table th,
+.bench-table td {
+  padding: 0.25rem 0.6rem;
+  white-space: nowrap;
+}
+.bench-table .num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.bench-table tr.bench-fail {
+  background: var(--sl-color-accent-low);
+}
+.bench-bad {
+  color: var(--sl-color-orange);
+}
+
+/* Overview cards */
+.bench-cards {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  gap: 1rem;
+}
+.bench-card {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: var(--sl-color-bg-nav);
+  margin: 0;
+}
+.bench-card h3 {
+  margin: 0 0 0.25rem;
+  font-size: var(--sl-text-base);
+}
+.bench-big {
+  margin: 0;
+  font-size: var(--sl-text-2xl);
+  font-weight: 600;
+}
+.bench-big span {
+  font-size: var(--sl-text-sm);
+  font-weight: 400;
+  color: var(--sl-color-gray-2);
+}
+.bench-card dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.1rem 0.75rem;
+  margin: 0.5rem 0 0;
+  font-size: var(--sl-text-sm);
+}
+.bench-card dt {
+  color: var(--sl-color-gray-3);
+}
+.bench-card dl > * {
+  margin: 0 !important;
+}
+.bench-card dd {
+  margin: 0;
+}
+.bench-spark {
+  width: 100%;
+  max-width: 10rem;
+  height: auto;
+  display: block;
+  margin-top: 0.25rem;
+}
+.bench-spark-line {
+  fill: none;
+  stroke: var(--sl-color-accent);
+  stroke-width: 1.5;
+}
+.bench-spark-pt {
+  fill: var(--sl-color-accent);
+  stroke: var(--sl-color-accent);
+  stroke-width: 1.5;
+}
+.bench-spark-hollow {
+  fill: var(--sl-color-bg);
+}
+
+/* Charts */
+.bench-picker {
+  margin: 0.5rem 0;
+}
+.bench-picker select {
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-text);
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.25rem;
+  padding: 0.2rem 0.4rem;
+}
+.bench-legend {
+  font-size: var(--sl-text-sm);
+  color: var(--sl-color-gray-2);
+}
+.bench-chart {
+  margin: 1rem 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.bench-chart figcaption {
+  font-weight: 600;
+  font-size: var(--sl-text-sm);
+}
+.bench-chart .recharts-wrapper {
+  max-width: 100%;
+}
+.bench-svg {
+  max-width: 100%;
+  height: auto;
+}
+.bench-grid line {
+  stroke: var(--sl-color-gray-5);
+}
+.bench-axis line,
+.bench-axis path {
+  stroke: var(--sl-color-gray-4);
+}
+.bench-axis text,
+.bench-tick {
+  fill: var(--sl-color-gray-2);
+  font-size: 11px;
+}
+.bench-tick-marked {
+  font-style: italic;
+}
+.bench-cursor {
+  stroke: var(--sl-color-gray-4);
+}
+.bench-line {
+  fill: none;
+  stroke: hsl(var(--h) var(--bench-s) var(--bench-l));
+  stroke-width: 1.5;
+}
+.bench-pt {
+  fill: hsl(var(--h) var(--bench-s) var(--bench-l));
+  stroke: hsl(var(--h) var(--bench-s) var(--bench-l));
+  stroke-width: 1.5;
+}
+.bench-pt-hollow {
+  fill: var(--sl-color-bg);
+}
+.bench-tooltip {
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-text);
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.375rem;
+  padding: 0.4rem 0.6rem;
+  font-size: var(--sl-text-xs);
+  max-width: 22rem;
+}
+.bench-tooltip ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.25rem 0 0;
+}
+.bench-tooltip li {
+  margin: 0;
+}
+.bench-swatch {
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-inline-end: 0.35rem;
+  background: hsl(var(--h) var(--bench-s) var(--bench-l));
+}
