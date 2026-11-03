@@ -9,7 +9,8 @@
 //! witness ([`crate::witness`]) goes to the certificate check, which decides.
 //!
 //! Items of the loop, all in the same guarded form `excuse | relation`:
-//! - the candidate lemmas (excused by `first` or an x rail);
+//! - the candidate lemmas (excused by `first`, an x rail, or the `!g` of an excused
+//!   equality `!g | a == b`);
 //! - the bad properties of the AIG as `!bad` (never excused), so a bad that survives is
 //!   proved. Only `Aig::bads` count; the outputs are not properties here;
 //! - for each latch with a constant reset value, `first -> latch == reset value`. They say
@@ -200,6 +201,9 @@ fn items(aig: &Aig, rails: &RailMap, first: Lit, cands: &[Candidate]) -> Vec<Ite
         excuse.extend(lemma.guards);
         let rel = match lemma.relation {
             Candidate::Equal(a, b) => Rel::Equal(a, b),
+            Candidate::EqualWhen(..) => {
+                unreachable!("`lemma` gives an `EqualWhen` as `Equal` with its excuse as a guard")
+            }
             Candidate::Inverse(a, b) => Rel::Inverse(a, b),
             Candidate::Const(a, v) => Rel::Holds(if v { a } else { !a }),
         };

@@ -42,7 +42,8 @@ pub const MAX_X_GROUPS: usize = 16;
 /// A node with x lanes needs at least this many valid lane samples to propose a lemma.
 const MIN_VALID_LANES: u64 = 64;
 
-/// A guessed relation between two literals of the AIG. Literals are positive variables.
+/// A guessed relation between literals of the AIG. Literals are positive variables, except
+/// in an [`Candidate::EqualWhen`] that `prune::Reduced::lemma_back` maps to model literals.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Candidate {
     /// The two literals always have the same value.
@@ -51,43 +52,61 @@ pub enum Candidate {
     Inverse(Lit, Lit),
     /// The literal always has this value.
     Const(Lit, bool),
+    /// `EqualWhen(a, b, g)`: `a` and `b` have the same value wherever `g` is 1, the lemma
+    /// `!g | a == b` (an equality excused by a register literal, `crate::excused`).
+    EqualWhen(Lit, Lit, Lit),
 }
 
 /// The literals of a guarded lemma. The lemma is the clause
 /// `first | guards[0] | guards[1] | .. | relation`: the reset step, an x literal of a gold
-/// value literal involved, or the relation itself.
+/// value literal involved, the excuse `!g` of an [`Candidate::EqualWhen`], or the relation
+/// itself.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LemmaLits {
     /// The literal that is 1 in the reset step.
     pub first: Lit,
-    /// The x literals of the gold value literals the relation involves; empty when it
-    /// involves none.
+    /// The x literals of the gold value literals the candidate involves, then for an
+    /// [`Candidate::EqualWhen`] its excuse `!g`; empty when there are none.
     pub guards: Vec<Lit>,
-    /// The relation that holds outside the excused cases.
+    /// The relation that holds outside the excused cases: `Equal`, `Inverse` or `Const`
+    /// (an `EqualWhen` gives `Equal`, its excuse is among the guards).
     pub relation: Candidate,
 }
 
 impl Candidate {
+    /// The literals the candidate names.
+    #[must_use]
+    pub fn lits(&self) -> Vec<Lit> {
+        match *self {
+            Candidate::Equal(a, b) | Candidate::Inverse(a, b) => vec![a, b],
+            Candidate::Const(a, _) => vec![a],
+            Candidate::EqualWhen(a, b, g) => vec![a, b, g],
+        }
+    }
+
     /// The guarded lemma of this candidate: the x literal of every literal with an entry in
-    /// `rails` becomes a guard.
+    /// `rails` becomes a guard, and the excuse `!g` of an `EqualWhen` follows them.
     #[must_use]
     pub fn lemma(&self, rails: &RailMap, first: Lit) -> LemmaLits {
-        let lits: &[Lit] = match self {
-            Candidate::Equal(a, b) | Candidate::Inverse(a, b) => &[*a, *b],
-            Candidate::Const(a, _) => &[*a],
-        };
         let mut guards = Vec::new();
-        for &l in lits {
+        for l in self.lits() {
             if let Some(x) = rails.get(l)
                 && !guards.contains(&x)
             {
                 guards.push(x);
             }
         }
+        let relation = match *self {
+            Candidate::EqualWhen(a, b, g) => {
+                guards.push(!g);
+                Candidate::Equal(a, b)
+            }
+            c => c,
+        };
         LemmaLits {
             first,
             guards,
-            relation: *self,
+            relation,
         }
     }
 }
@@ -183,13 +202,20 @@ pub(crate) fn round_seed(seed: u64, round: u32) -> u64 {
     Rng::new(seed, "equiv-search.sim", TaskKey(u64::from(round))).next_u64()
 }
 
-/// Runs all rounds and calls `sink` on every sampled step (step 1 and later).
-pub(crate) fn sample(aig: &Aig, rounds: u32, steps: u32, seed: u64, mut sink: impl FnMut(&[u64])) {
+/// Runs all rounds and calls `sink(last, values)` on every sampled step (step 1 and later);
+/// `last` is set on the last step of a round.
+pub(crate) fn sample(
+    aig: &Aig,
+    rounds: u32,
+    steps: u32,
+    seed: u64,
+    mut sink: impl FnMut(bool, &[u64]),
+) {
     for r in 0..rounds {
         let stim = Stimulus::new(aig, round_seed(seed, r), steps as usize);
         simulate(aig, &stim, |t, vals| {
             if t >= 1 {
-                sink(vals);
+                sink(t + 1 == steps as usize, vals);
             }
         });
     }
@@ -303,7 +329,7 @@ fn search(
     let mut flip = vec![false; n];
     let mut x_lanes = vec![false; n];
     let mut first = true;
-    sample(aig, rounds, steps, seed, |vals| {
+    sample(aig, rounds, steps, seed, |_, vals| {
         for v in 0..n {
             if v != 0 && !in_scope(v) {
                 continue;
@@ -357,7 +383,7 @@ fn search(
         let mut heq = vec![0u64; n];
         let mut hinv = vec![0u64; n];
         let mut valid_lanes = 0u64;
-        sample(aig, rounds, steps, seed, |vals| {
+        sample(aig, rounds, steps, seed, |_, vals| {
             let valid = !word(vals, *rail);
             valid_lanes += u64::from(valid.count_ones());
             for &l in &leaders {
@@ -444,7 +470,7 @@ mod tests {
             Candidate::Equal(x, y) | Candidate::Inverse(x, y) => {
                 (*x, *y) == (a, b) || (*x, *y) == (b, a)
             }
-            Candidate::Const(..) => false,
+            Candidate::Const(..) | Candidate::EqualWhen(..) => false,
         })
     }
 
@@ -531,10 +557,7 @@ mod tests {
         let qb = counter(&mut b, en, "b", true);
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let is_latch = |l: Lit| matches!(aig.node(l.var()), Some(Node::Latch(_)));
-        let lits = |c: &Candidate| match *c {
-            Candidate::Equal(a, b) | Candidate::Inverse(a, b) => vec![a, b],
-            Candidate::Const(a, _) => vec![a],
-        };
+        let lits = Candidate::lits;
         let all = candidates_in(&aig, &RailMap::new(), 2, 8, 5, SimScope::Nodes);
         let latches = candidates_in(&aig, &RailMap::new(), 2, 8, 5, SimScope::Latches);
         assert_eq!(all, candidates(&aig, &RailMap::new(), 2, 8, 5));
@@ -575,10 +598,7 @@ mod tests {
         b.set_next(la, g1);
         b.set_next(lb, g2);
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
-        let lits = |c: &Candidate| match *c {
-            Candidate::Equal(a, b) | Candidate::Inverse(a, b) => vec![a.var(), b.var()],
-            Candidate::Const(a, _) => vec![a.var()],
-        };
+        let lits = |c: &Candidate| c.lits().iter().map(|l| l.var()).collect::<Vec<_>>();
         let touches = |cs: &[Candidate], v: u32| cs.iter().any(|c| lits(c).contains(&v));
         let all = candidates_in(&aig, &RailMap::new(), 2, 8, 5, SimScope::Nodes);
         let cones = candidates_in(&aig, &RailMap::new(), 2, 8, 5, SimScope::Cones);

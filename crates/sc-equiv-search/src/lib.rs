@@ -1,6 +1,7 @@
 //! The untrusted search: engines, candidate lemmas, the witness and bounded model checking.
 
 pub mod bmc;
+pub mod excused;
 pub mod induct;
 pub mod names;
 pub mod prune;

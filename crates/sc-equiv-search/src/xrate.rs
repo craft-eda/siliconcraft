@@ -25,7 +25,7 @@ pub fn x_rate(cover: &Aig, rounds: u32, steps: u32, seed: u64) -> Vec<(u64, u64)
     let targets: Vec<_> = cover.bads().iter().map(|(_, l)| *l).collect();
     let mut zeros = vec![0u64; targets.len()];
     let mut total = 0u64;
-    sample(cover, rounds, steps, seed, |vals| {
+    sample(cover, rounds, steps, seed, |_, vals| {
         total += 64;
         for (z, l) in zeros.iter_mut().zip(&targets) {
             *z += u64::from((!word(vals, *l)).count_ones());

@@ -63,7 +63,7 @@ fn start_pairs(m: &Miter) -> Vec<StartPair> {
         let (g, i, inverted) = match c {
             Candidate::Equal(g, i) => (g, i, false),
             Candidate::Inverse(g, i) => (g, i, true),
-            Candidate::Const(..) => continue,
+            Candidate::Const(..) | Candidate::EqualWhen(..) => continue,
         };
         let (Some(&(Side::Gold, gold)), Some(&(Side::Impl, imp))) =
             (m.reg_bits.get(&g), m.reg_bits.get(&i))
@@ -296,7 +296,7 @@ pub fn analyse(
                 cand: Some(*c),
                 lits,
                 relation: match *c {
-                    Candidate::Equal(a, b) => Rel::Equal(a, b),
+                    Candidate::Equal(a, b) | Candidate::EqualWhen(a, b, _) => Rel::Equal(a, b),
                     Candidate::Inverse(a, b) => Rel::Inverse(a, b),
                     Candidate::Const(a, v) => Rel::Const(a, v),
                 },

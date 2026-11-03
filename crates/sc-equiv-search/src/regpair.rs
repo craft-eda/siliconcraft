@@ -223,13 +223,16 @@ pub struct Seeds {
     pub x_zeros: usize,
     /// The simulation candidates that relate two register bits.
     pub reg_classes: usize,
+    /// The equalities of two free-start register bits excused by a register literal
+    /// ([`crate::excused`]).
+    pub excused: usize,
     /// The simulation constants that guard the x sources ([`x_guards`]).
     pub x_guards: usize,
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
     /// How many of `candidates` come first: the name and register pairs, the x latches of the
-    /// paired gold bits at 0, the simulation classes of two register bits and the x guards. The
-    /// other simulation candidates follow.
+    /// paired gold bits at 0, the simulation classes of two register bits, the excused
+    /// equalities and the x guards. The other simulation candidates follow.
     pub paired: usize,
     /// The simulation candidates without repeats among themselves (a repeat of a pair stays).
     pub simulated: Vec<Candidate>,
@@ -237,7 +240,9 @@ pub struct Seeds {
 
 /// The candidate lemma set that `induct` starts from: the exact name pairs, the register
 /// pairs by name (the polarity from the name table), the x latch of each paired gold bit at 0,
-/// the simulation classes of two register bits, the x guards, then the other simulation candidates. Duplicates are dropped
+/// the simulation classes of two register bits, the excused equalities of two free-start
+/// register bits ([`crate::excused`]), the x guards, then the other simulation candidates.
+/// Duplicates are dropped
 /// (the first occurrence stays), so the order is deterministic. `sim` is the rounds, steps and
 /// seed of the simulation candidates.
 #[must_use]
@@ -274,7 +279,7 @@ pub fn seeds(
             Candidate::Equal(g, _) | Candidate::Inverse(g, _) => {
                 rails.get(Lit::new(g.var(), false))
             }
-            Candidate::Const(..) => None,
+            Candidate::Const(..) | Candidate::EqualWhen(..) => None,
         })
         .filter(|x| !x.is_negated() && matches!(aig.node(x.var()), Some(Node::Latch(_))))
         .map(|x| Candidate::Const(x, false))
@@ -293,7 +298,7 @@ pub fn seeds(
             Candidate::Equal(a, b) | Candidate::Inverse(a, b) => {
                 regs_of.contains(&a.var()) && regs_of.contains(&b.var())
             }
-            Candidate::Const(..) => false,
+            Candidate::Const(..) | Candidate::EqualWhen(..) => false,
         })
         .collect();
     // The simulation constants of the gates that make x where no x latch is 1 (an index read
@@ -305,6 +310,9 @@ pub fn seeds(
     if x_guards.len() > x_zeros.len() {
         x_guards.clear();
     }
+    // Two free-start register bits loaded together under a valid bit are equal only where it
+    // is 1, and a pair may be inductive only together with that.
+    let excused = crate::excused::excused_equalities(aig, names, rails, sim.0, sim.1, sim.2);
     let (n_x_zeros, n_reg_classes) = (x_zeros.len(), reg_classes.len());
     let mut seen = std::collections::HashSet::new();
     let mut candidates: Vec<Candidate> = by_name
@@ -312,6 +320,7 @@ pub fn seeds(
         .chain(regs.candidates)
         .chain(x_zeros)
         .chain(reg_classes)
+        .chain(excused.iter().copied())
         .chain(x_guards.iter().copied())
         .filter(|c| seen.insert(*c))
         .collect();
@@ -326,6 +335,7 @@ pub fn seeds(
         sim: n_sim,
         x_zeros: n_x_zeros,
         reg_classes: n_reg_classes,
+        excused: excused.len(),
         x_guards: x_guards.len(),
         reg_stats: regs.stats,
         paired,
@@ -717,6 +727,61 @@ mod tests {
             names.insert(id, side, name);
         }
         (aig, rails, names, first, dxl, out_of_range)
+    }
+
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the latches of a small design"
+    )]
+    fn copies_loaded_under_a_valid_bit_need_the_excused_equality() {
+        // Gold reads its copy `b`, impl its `a_reg`; both start free and are loaded from the
+        // same input when the valid bits are set. `a == b` is false after reset, so no
+        // `Equal` candidate says it; `!v | a == b` and `!v | a == a_reg` are inductive.
+        let (aig, names, first, [v, _, a, b, ar]) = crate::excused::tests::valid_pipe();
+        let rails = RailMap::new();
+        let s = seeds(&aig, &names, &rails, (8, 16, 7), SimScope::Cones);
+        let paired = &s.candidates[..s.paired];
+        let ab = Candidate::EqualWhen(a, b, v);
+        let aar = Candidate::EqualWhen(a, ar, v);
+        assert!(paired.contains(&ab) && paired.contains(&aar), "{paired:?}");
+        assert_eq!(s.excused, 4);
+        assert!(!s.simulated.contains(&Candidate::Equal(a, b)));
+        let budget = SearchBudget {
+            conflicts: None,
+            time: Duration::from_secs(10),
+            rounds: 50,
+        };
+        let out = induct(&aig, &rails, first, paired.to_vec(), &budget);
+        assert_eq!(out.stopped, None);
+        assert_eq!(out.proves, vec![0]);
+        assert!(
+            out.lemmas.contains(&ab) && out.lemmas.contains(&aar),
+            "{:?}",
+            out.lemmas
+        );
+        // The witness gives each lemma a bad `!first & v & a != b`: none fires on simulated
+        // traces, where the copies differ before the first load.
+        let w = crate::witness::witness(&aig, &out.lemmas, &rails, first, &out.proves)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let stim = crate::sim::Stimulus::new(&w, 3, 16);
+        for lane in 0..64 {
+            let ev = sc_equiv_aig::eval(&w, &stim.lane_trace(&w, lane));
+            for t in 0..16 {
+                for (name, bad) in w.bads() {
+                    assert!(!ev.value(t, *bad), "{name} at step {t}, lane {lane}");
+                }
+            }
+        }
+        // Without them the bad is not proved: a state with `v` set and `b != a_reg` steps to
+        // a difference.
+        let without: Vec<Candidate> = paired
+            .iter()
+            .copied()
+            .filter(|c| !matches!(c, Candidate::EqualWhen(..)))
+            .collect();
+        let out = induct(&aig, &rails, first, without, &budget);
+        assert_eq!(out.proves, Vec::<u32>::new());
     }
 
     #[test]

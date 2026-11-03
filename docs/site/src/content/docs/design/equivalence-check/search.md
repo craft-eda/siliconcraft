@@ -47,7 +47,7 @@ The rule. Both sides drop backslash quotes and split the trailing integer indice
 
 `RegPairStats` counts `paired`, `unmatched_gold`, `unmatched_impl`, `ambiguous_*` and the unreadable names; the counts add up (`readable gold = paired + ambiguous_gold + unmatched_gold`, likewise for flops).
 
-`seed_candidates` is the set that `induct` starts from: the exact name pairs, then the register pairs, then `gx == 0` for the x latch of each paired gold bit, then the simulation candidates that relate two register bits, then the x guards, then the other simulation candidates, without duplicates, in that order. The netlist run passes the set (`seeds`) to `induct_staged`; everything before the other simulation candidates is the paired loop.
+`seed_candidates` is the set that `induct` starts from: the exact name pairs, then the register pairs, then `gx == 0` for the x latch of each paired gold bit, then the simulation candidates that relate two register bits, then the excused equalities, then the x guards, then the other simulation candidates, without duplicates, in that order. The netlist run passes the set (`seeds`) to `induct_staged`; everything before the other simulation candidates is the paired loop.
 
 The x guards (`x_guards`) are the simulation constants that keep the x latches at 0. Every x rail is structurally 0 when the x rails it reads are, so with every x latch at 0 the next state of an x latch is a function of the x sources alone (an index compared with the size of its array, the select of an x constant, a `unique case` with no matching item) and of the value logic that gates them. In a state that the reset reaches it is 0, but not in every state: `gx == 0` is inductive only together with the invariant that keeps the source off, such as `index < size` for an array of 72 entries read through a 7-bit pointer that wraps at 71. That invariant is a gate of the AIG, and simulation from reset sees it constant. The walk starts at the next state of each x latch, skips what is constant once every x latch is 0, keeps each gate that the simulation holds as a constant and stops at a gate it does not, and below a constant gate follows only the inputs that explain it (one 0 input of an AND at 0, both inputs of an AND at 1), so the value logic that gates a source stays out. Of the walked gates it keeps the sources: a gate whose constant follows from walked gates below it (an AND at 0 with a walked input at 0, an AND at 1 whose inputs are walked at 1 or constant 1) holds whenever they do, so it adds no strength and is dropped. These are the x rails between a source and the x latches, a separate gate for every register bit the x reaches. These are the internal-signal constants of signal correspondence [@vaneijk00; @mishchenko08], restricted to the cones of the x sources so that the paired loop stays small. A guard that is false is dropped like any candidate. One pass over the AIG, one over the cones and one over the walked gates. When the walk gives more guards than there are `gx == 0` candidates it has crossed value cones, and the paired loop goes without the guards.
 
@@ -58,6 +58,29 @@ The x guards (`x_guards`) are the simulation constants that keep the x latches a
 | ibex-small, with guards | 2,003 | 86 | 31 lemmas, 2,390 of 6,566 items dropped in round 1 (962 out of conflicts) | 168 of 428, 1,268 s, 536 MiB |
 
 On spi_host the 72-entry TX FIFO is read through a 7-bit pointer; a step from a state with the pointer at 96 reads x, the `gx == 0` lemmas behind it fall, their open x guards stop the merges of the speculative reduction, the pointer pairs run out of conflicts, and the pairs fall with them. The guard `pointer < 72` keeps them. On ibex the x sources are the `unique case` selects of the decoder; the walk reaches 22,425 gates, almost all of them the x rails that carry the x of a select to each bit of the register file, the CSRs and the fetch addresses, and 86 of them are sources. With all walked gates as guards the paired loop stops on its budget after 2 rounds.
+
+### Excused equalities
+
+Decision. The paired loop also gets the candidate kind `EqualWhen(a, b, g)`, the lemma `!g | a == b` (`excused_equalities`): two free-start register bits are equal wherever the register literal `g` is 1. In the induction it is an `Equal` item with `!g` as one more excuse, and the witness gives it the bad `!first & g & a != b` with the x guards of `a`, `b` and `g`, so the certificate checks it like any lemma. Two register bits without a reset that are loaded together under a valid bit, such as the replicated `instr_rdata_id_o` and `instr_rdata_alu_id_o` of ibex with `g = instr_valid_id_q`, start at their own free values (rule "free start" on the semantics page): `a == b` is false before the first load, so no `Equal` candidate says it, while `!g | a == b` is inductive because every load that sets `g` writes both. It is a guarded form of the register correspondence of [@vaneijk00].
+
+Random simulation from reset rarely completes such a load (on ibex-small `instr_valid_id_q` is 1 in 944 of 61,440 sampled lanes), so the two bits disagree in most lanes of every step. The search therefore starts from the guards, and uses the simulation of the other candidates (same rounds, steps and seed) three more times:
+
+1. Roles. A free-start bit is a register value latch of the name table whose value in step 1, after the reset step, is not the same in every lane. A guard is a register value latch that is 0 in every lane of step 1 and 1 in at least 64 sampled lanes. At most `MAX_GUARD_CANDIDATES` (256) guards are taken, most often 1 first, and at most `MAX_FREE_BITS` (8,192) free-start bits.
+2. Classes. Each free-start bit gets one signature per guard: a hash of its values in the lanes where the guard is 1, a gold bit masked by its x literal. Bits with equal signatures under a guard form a class, and each member pairs with the class leader (the first in name table order). A class of bits that are 0 wherever the guard is 1 is skipped.
+3. Check. A pair and a guard become a candidate when the two bits are equal in every lane where the guard is 1 and differ in some lane (both x literals 0). A pair that never differs is an `Equal` candidate already. Each pair keeps its first `MAX_GUARDS` (2) guards, and at most `MAX_CANDIDATES` (4,096) candidates are kept, in pair order.
+
+The order of the paired loop is the register classes, then the excused equalities, then the x guards. A wrong guess costs a lemma that the induction drops.
+
+Evidence, engine `both`, the same host back to back (load average 17 to 38):
+
+| ibex-small | excused candidates | paired items | round 1 dropped (counterexamples, out of conflicts) | lemmas | proved outputs | induction | total | peak RSS |
+|---|---|---|---|---|---|---|---|---|
+| without | 0 | 6,566 | 2,390 (1,421, 962) | 31 | 168 of 428 | 608 s | 1,338 s | 440 MiB |
+| with | 576 | 7,142 | 1,533 (415, 960) | 2,067 | 168 of 428 | 363 s | 1,287 s | 359 MiB |
+
+Among its 576 candidates on ibex-small (most of them pairs of fetch address and pc bits) are the 17 bits of `instr_rdata_id_o` and `instr_rdata_alu_id_o` that differ after reset in simulation, each against both copies and both valid bits (gold and impl `instr_valid_id_q`): the same invariant that cleared the counterexamples to induction of the x lemmas when it was added by hand. The proved outputs stay at 168: the register file pairs still run out of conflicts in round 1, because the write data cone differs between gold and the netlist and the paired loop has no internal equalities for it. On spi_host.default the search gives no candidate (it has no copies loaded under a valid bit): 52 of 52 outputs equivalent with the certificate accepted, 10,423 lemmas as before, 322 s with 244 MiB at a load average of 43 (the certificate check took 269 s of it).
+
+What would change it: a design whose copies are loaded under different enables that only together imply the equality (a guard that is a gate, not a register literal), copies that are inverted against each other (the search compares equal values only), or a guard that is not cleared by the reset step or is 1 more rarely than the 256 most frequent guards.
 
 Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops_are_named_after_their_nets`): the netlist has 1951 flops (1668 `dfrtp`, 10 `dfstp`, 273 `edfxtp`), all with an anonymous instance name (`_23823_`) and a named Q net. All 1951 Q nets are well formed (1920 indexed bits, 31 scalars) and all are distinct, so none is ambiguous; none ends in `_reg`, so on this netlist the pairs come from the net names (the `_reg` form is kept for netlists whose flops carry the register name). No flop is read through an inverted output (no `Q_N` pin is connected). These counts are read from the netlist text; the encoding of the whole netlist is refused today (`EQV0320`, 119 nodes in a combinational loop), so the model-side naming has not run on it, and the gold register mapping of ibex does not exist yet, so the number of pairs is not measured. The test skips with that message and asserts the counts once the encoding passes.
 
@@ -71,6 +94,7 @@ Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops
 | Tseitin | linear in the cone | one literal per variable and frame |
 | Name pairs | linear in the table | one map entry per name |
 | Register pairs | linear in the table; the net names of flops: one sort of the named net bits and at most three passes over the nodes | one map entry per name |
+| Excused equalities | three more simulations, `MAX_GUARD_CANDIDATES * MAX_FREE_BITS` signature steps and `MAX_CANDIDATES` checks per sampled step, a sort of the free-start bits per guard | one word per register latch and at most `MAX_GUARD_CANDIDATES * MAX_FREE_BITS` signatures (16 MiB) |
 
 ## Limits
 
@@ -78,6 +102,7 @@ Measurement on the ibex-small netlist (`SC_IBEX_NETLIST`, test `ibex_small_flops
 - A masked candidate is a hash match, so a collision gives a false candidate that SAT refutes.
 - A node with x lanes is paired with one leader only (the lowest variable with the same masked values), and never with another node that has x lanes.
 - A latch of the name table pairs only by the exact declared bit name.
+- An excused equality has a register literal that the reset step clears as its guard, relates two bits that are equal wherever it is 1 with both x literals 0, and compares equal values only.
 
 ## Zero latches and the search AIG
 

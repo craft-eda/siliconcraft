@@ -333,7 +333,8 @@ impl Reduced {
     }
 
     /// A candidate of the search AIG in model literals (positive, with the polarity moved into
-    /// the relation). `None` when it names no variable.
+    /// the relation; an `EqualWhen` keeps the literals the map gives, negated or constant).
+    /// `None` when it names no variable or says nothing.
     #[must_use]
     pub fn lemma_back(&self, c: Candidate) -> Option<Candidate> {
         let m = |l: Lit| through(&self.back, l);
@@ -360,6 +361,19 @@ impl Reduced {
                     )),
                     (false, false) if inv => Some(Candidate::Inverse(pa, pb)),
                     (false, false) => Some(Candidate::Equal(pa, pb)),
+                }
+            }
+            // The literals keep the polarity the map gives them. A guard that is 0 leaves
+            // nothing to say, and so does `a == b` when both are the same literal.
+            Candidate::EqualWhen(x, y, when) => {
+                let (x, y, when) = (m(x), m(y), m(when));
+                if when == Lit::FALSE || x == y {
+                    None
+                } else if x == !y {
+                    // `!when | x == !x`: `when` is 0.
+                    (!when.is_const()).then(|| Candidate::Const(when.positive(), when.is_negated()))
+                } else {
+                    Some(Candidate::EqualWhen(x, y, when))
                 }
             }
         }
@@ -725,6 +739,21 @@ mod tests {
         assert_eq!(
             red.lemma_back(Candidate::Inverse(Lit::FALSE, rq)),
             Some(Candidate::Const(lq, true))
+        );
+        // An excused equality keeps the polarity of each literal; a guard at 0 or one literal
+        // on both sides says nothing, opposite literals say the guard is 0.
+        assert_eq!(
+            red.lemma_back(Candidate::EqualWhen(rq, !ri, ri)),
+            Some(Candidate::EqualWhen(lq, !i, i))
+        );
+        assert_eq!(
+            red.lemma_back(Candidate::EqualWhen(rq, ri, Lit::FALSE)),
+            None
+        );
+        assert_eq!(red.lemma_back(Candidate::EqualWhen(rq, rq, ri)), None);
+        assert_eq!(
+            red.lemma_back(Candidate::EqualWhen(rq, !rq, !ri)),
+            Some(Candidate::Const(i, true))
         );
     }
 }

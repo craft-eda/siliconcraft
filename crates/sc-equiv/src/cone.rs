@@ -110,17 +110,14 @@ pub(crate) fn lemmas(
     let mut out = Vec::new();
     let mut new_rails = RailMap::new();
     for c in lemmas {
-        let lits: &[Lit] = match c {
-            Candidate::Equal(a, b) | Candidate::Inverse(a, b) => &[*a, *b],
-            Candidate::Const(a, _) => &[*a],
-        };
+        let lits = c.lits();
         let all_in = lits
             .iter()
             .all(|&l| cut.lit(l).is_some() && rails.get(l).is_none_or(|x| cut.lit(x).is_some()));
         if !all_in {
             continue;
         }
-        for &l in lits {
+        for &l in &lits {
             if let (Some(x), Some(nl)) = (rails.get(l), cut.lit(l))
                 && let Some(nx) = cut.lit(x)
             {
@@ -132,6 +129,7 @@ pub(crate) fn lemmas(
             Candidate::Equal(a, b) => Candidate::Equal(m(a), m(b)),
             Candidate::Inverse(a, b) => Candidate::Inverse(m(a), m(b)),
             Candidate::Const(a, v) => Candidate::Const(m(a), v),
+            Candidate::EqualWhen(a, b, g) => Candidate::EqualWhen(m(a), m(b), m(g)),
         });
     }
     (out, new_rails)

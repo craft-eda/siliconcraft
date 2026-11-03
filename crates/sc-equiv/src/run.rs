@@ -1276,7 +1276,7 @@ fn start_pairs(m: &Miter) -> Vec<StartPair> {
         let (g, i, inverted) = match c {
             Candidate::Equal(g, i) => (g, i, false),
             Candidate::Inverse(g, i) => (g, i, true),
-            Candidate::Const(..) => continue,
+            Candidate::Const(..) | Candidate::EqualWhen(..) => continue,
         };
         let (Some(&(Side::Gold, gold)), Some(&(Side::Impl, imp))) =
             (m.reg_bits.get(&g), m.reg_bits.get(&i))
@@ -1346,6 +1346,7 @@ fn lemma_candidates(
             ("candidates-sim", s.sim),
             ("candidates-x-zero", s.x_zeros),
             ("candidates-register-classes", s.reg_classes),
+            ("candidates-excused", s.excused),
             ("candidates-x-guards", s.x_guards),
             ("register-pairs", s.reg_stats.paired),
             ("register-unmatched-gold", s.reg_stats.unmatched_gold),
