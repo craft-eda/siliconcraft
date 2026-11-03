@@ -299,9 +299,8 @@ pub fn seeds(
     // The simulation constants of the gates that make x where no x latch is 1 (an index read
     // out of its range, an x constant chosen by a select): `gx == 0` is inductive only
     // together with them.
-    // More guards than `gx == 0` lemmas means the walk crossed value cones (the select
-    // conditions of ibex, 22,425 gates for 2,003 x lemmas, which the paired loop cannot finish
-    // within its budget); then the paired loop goes without them.
+    // More guards than `gx == 0` lemmas means the walk crossed value cones, which the paired
+    // loop may not finish within its budget; then the paired loop goes without them.
     let mut x_guards = x_guards(aig, rails, &simulated);
     if x_guards.len() > x_zeros.len() {
         x_guards.clear();
@@ -344,11 +343,13 @@ pub fn seeds(
 /// constant once every x latch is 0, keeps each gate that `simulated` holds as a constant and
 /// stops at a gate it does not; below a constant gate it follows only the inputs that explain
 /// the constant (one 0 input of an AND at 0, both inputs of an AND at 1), so the value logic
-/// that gates a source stays out. A
+/// that gates a source stays out. Of the walked gates it keeps the sources: a gate whose
+/// constant follows from walked gates below it (the x rails between a source and the x latches)
+/// is dropped, since it holds whenever they do. A
 /// guard such as `index < size` is inductive with the counter that steps the index, and with
 /// it `gx == 0`; a guard that is false is dropped by the induction like any candidate. In walk
-/// order, without repeats. One pass over the AIG for the constants and one over the cones:
-/// `O(size)`.
+/// order, without repeats. One pass over the AIG for the constants, one over the cones and one
+/// over the walked gates: `O(size)`.
 #[must_use]
 pub fn x_guards(aig: &Aig, rails: &RailMap, simulated: &[Candidate]) -> Vec<Candidate> {
     let n = aig.num_vars() as usize + 1;
@@ -421,6 +422,36 @@ pub fn x_guards(aig: &Aig, rails: &RailMap, simulated: &[Candidate]) -> Vec<Cand
             }
         }
     }
+    // Keep the sources: a gate whose constant follows from walked gates below it (an AND at 0
+    // with a walked input at 0, an AND at 1 whose open inputs are walked at 1) holds once
+    // they do, so it adds no strength. These are the x rails between a source and the x
+    // latches, one per register bit (ibex: 22,425 walked gates, 86 sources).
+    let mut walked = vec![false; n];
+    for c in &out {
+        if let Candidate::Const(l, _) = *c {
+            walked[l.var() as usize] = true;
+        }
+    }
+    let below = |input: Lit, want: bool| {
+        lit(&val, input) == Some(want)
+            || (walked[input.var() as usize] && lit(&sim, input) == Some(want))
+    };
+    out.retain(|cand| {
+        let Candidate::Const(gate, one) = *cand else {
+            return true;
+        };
+        let Some(Node::And(left, right)) = aig.node(gate.var()) else {
+            return true;
+        };
+        let implied = if one {
+            below(left, true) && below(right, true)
+        } else {
+            // A walked gate has no input at 0 once every x latch is 0, so `below` sees only
+            // walked inputs here.
+            below(left, false) || below(right, false)
+        };
+        !implied
+    });
     out
 }
 
@@ -724,7 +755,8 @@ mod tests {
             x_guards(&aig, &rails, &sim),
             vec![Candidate::Const(out_of_range, false)]
         );
-        // With the read gated by `inc` the guard is the gate `p == 3` below the gate of `inc`.
+        // With the read gated by `inc` the guard is the gate `p == 3` below the gate of `inc`;
+        // the gate of `inc` follows from it and is not kept.
         let mut b = Aig::builder();
         let f = b.latch("first", Init::One);
         b.set_next(f, Lit::FALSE);
@@ -763,14 +795,79 @@ mod tests {
         assert!(sim.contains(&Candidate::Const(pr, false)), "{sim:?}");
         assert_eq!(
             x_guards(&aig, &rails, &sim),
-            vec![
-                Candidate::Const(gated, false),
-                Candidate::Const(both, false)
-            ]
+            vec![Candidate::Const(both, false)]
         );
-        // No pair, so no `gx == 0`: two guards are more than the x lemmas they would serve.
+        // No pair, so no `gx == 0`: one guard is more than the x lemmas it would serve.
         let s = seeds(&aig, &NameTable::new(), &rails, (8, 16, 7), SimScope::Cones);
         assert_eq!((s.x_zeros, s.x_guards), (0, 0));
+    }
+
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the latches of a small design"
+    )]
+    fn a_select_guard_keeps_many_x_bits_without_their_x_rails() {
+        // A `unique case` on a state whose two items `p` and `q` are never both 1: `p & q`
+        // gives x. The x reaches eight registers, each through gates of its own; the guard is
+        // the select condition, not the x rails between it and the registers.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let inc = b.input("inc");
+        let p = b.latch("p", Init::Zero);
+        let q = b.latch("q", Init::Zero);
+        let (pl, ql) = (b.latch_lit(p), b.latch_lit(q));
+        // p and q count 00, 10, 01, 00: never both 1, inductively.
+        let np = b_and(&mut b, inc, !pl, !ql);
+        b.set_next(p, np);
+        b.set_next(q, pl);
+        let both = b.and(pl, ql);
+        let mut rails = RailMap::new();
+        let mut names = NameTable::new();
+        let mut zeros = Vec::new();
+        let mut bad = Lit::FALSE;
+        for i in 0..8 {
+            let din = b.input(format!("din{i}"));
+            let hold = b.input(format!("hold{i}"));
+            let d = b.latch(format!("d[{i}]"), Init::Zero);
+            let dx = b.latch(format!("dx[{i}]"), Init::Zero);
+            let e = b.latch(format!("d_reg[{i}]"), Init::Zero);
+            let (dl, dxl, el) = (b.latch_lit(d), b.latch_lit(dx), b.latch_lit(e));
+            b.set_next(d, din);
+            b.set_next(e, din);
+            // The x rail of bit i: the select x where `din` is 1, or the old x where `hold` is.
+            let born = b.and(both, din);
+            let kept = b.and(dxl, hold);
+            let next = !b.and(!born, !kept);
+            b.set_next(dx, next);
+            let same = !b.and(dl, !el);
+            let other = !b.and(!dl, el);
+            let differ = !b.and(same, other);
+            let miss = b.and(!dxl, differ);
+            bad = !b.and(!bad, !miss);
+            rails.insert(dl, dxl);
+            names.insert(d, G, format!("d[{i}]"));
+            names.insert(e, I, format!("d_reg[{i}]"));
+            zeros.push(Candidate::Const(dxl, false));
+        }
+        b.bad("out", bad);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let s = seeds(&aig, &names, &rails, (8, 16, 7), SimScope::Cones);
+        let guard = Candidate::Const(both, false);
+        let paired = &s.candidates[..s.paired];
+        assert_eq!((s.x_zeros, s.x_guards), (8, 1));
+        assert!(paired.contains(&guard), "{paired:?}");
+        let budget = SearchBudget {
+            conflicts: None,
+            time: Duration::from_secs(10),
+            rounds: 50,
+        };
+        let out = induct(&aig, &rails, first, paired.to_vec(), &budget);
+        for z in zeros.iter().chain([&guard]) {
+            assert!(out.lemmas.contains(z), "{z:?} not in {:?}", out.lemmas);
+        }
     }
 
     fn b_and(b: &mut sc_equiv_aig::AigBuilder, x: Lit, y: Lit, z: Lit) -> Lit {
