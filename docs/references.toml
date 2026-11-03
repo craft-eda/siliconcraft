@@ -419,6 +419,11 @@ volume = "2(3)"
 pages = "202-211"
 year = 1983
 
+[opensta-variables]
+title = "Variables"
+publisher = "OpenSTA documentation"
+url = "https://opensta.readthedocs.io/en/latest/Variables/"
+
 [bc09]
 authors = ["J. Bhasker", "R. Chadha"]
 title = "Static Timing Analysis for Nanometer Designs: A Practical Approach"

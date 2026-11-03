@@ -708,7 +708,7 @@ fn checkpoint_roundtrip(constrained: bool) {
     let before = std::fs::read(&path).unwrap();
     let timing_path = directory.path().join("timing.json");
     if constrained {
-        std::fs::write(&timing_path,br#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap();
+        std::fs::write(&timing_path,br#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"timing.preset_clear_arcs":false,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap();
     }
     let executable = Path::new(env!("CARGO_BIN_EXE_sc"));
     let mut command = Command::new(executable);

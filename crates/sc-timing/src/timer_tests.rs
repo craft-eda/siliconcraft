@@ -266,9 +266,9 @@ fn tie_hi() -> sc_db::library::Master {
     master("TIEHI", vec![hi], vec![])
 }
 
-/// A flop with an asynchronous reset: `CK` (0), `D` (1), `Q` (2), `RB` (3), with recovery
-/// and removal checks on `RB` and a minimum pulse width check on `CK`, none of which the timer
-/// does.
+/// A flop with an asynchronous reset: `CK` (0), `D` (1), `Q` (2), `RB` (3), with a clear arc
+/// from `RB` to `Q` (the clock-to-output tables), recovery and removal checks on `RB` and a
+/// minimum pulse width check on `CK`, none of which the timer does.
 fn flop_reset() -> sc_db::library::Master {
     use sc_db::library::PinDirection::{Input, Output};
     master(
@@ -283,6 +283,7 @@ fn flop_reset() -> sc_db::library::Master {
             arc(0, 2, ArcKind::RisingEdge, Sense::Non, ckq_tables()),
             arc(0, 1, ArcKind::SetupRising, Sense::Non, setup_tables()),
             arc(0, 1, ArcKind::HoldRising, Sense::Non, hold_tables()),
+            arc(3, 2, ArcKind::Clear, Sense::Positive, ckq_tables()),
             arc(0, 3, ArcKind::RecoveryRising, Sense::Non, setup_tables()),
             arc(0, 3, ArcKind::RemovalRising, Sense::Non, hold_tables()),
             arc(0, 0, ArcKind::MinPulseWidth, Sense::Non, hold_tables()),

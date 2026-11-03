@@ -47,6 +47,8 @@ pub const LOOKUP_BUDGET: Code = Code::error("TIM0107");
 pub const NO_LIBRARY: Code = Code::error("TIM0108");
 /// A cell arc has a model that gives no delay without a library.
 pub const ARC_MODEL_BAD: Code = Code::error("TIM0109");
+/// Asynchronous preset and clear arcs are left out of the graph.
+pub const PRESET_CLEAR_OFF: Code = Code::note("TIM0110");
 
 /// A constraint query or name resolves to nothing.
 pub const QUERY_EMPTY: Code = Code::error("TIM0201");
@@ -853,6 +855,16 @@ pub const CODES: &[CodeInfo] = &[
                       gives the number of arcs. Severity: error.",
     },
     CodeInfo {
+        code: PRESET_CLEAR_OFF,
+        summary: "asynchronous preset and clear arcs not timed",
+        explanation: "The design has cell arcs from an asynchronous preset or clear pin to an \
+                      output. With `timing.preset_clear_arcs` false (the default, as in the \
+                      documented default of OpenSTA) they are left out of the graph, so no path \
+                      goes through them; a reset path ends at the preset or clear pin. Set the \
+                      knob to time them as delay arcs. The message gives the count and names \
+                      the first arc. Severity: note.",
+    },
+    CodeInfo {
         code: NO_LAUNCH,
         summary: "endpoints not timed: no launch reaches them",
         explanation: "These endpoints have a capture clock, but no startpoint with a clock \
@@ -1086,19 +1098,19 @@ mod tests {
             seen.into_iter().collect::<Vec<_>>(),
             [
                 "TIM0001", "TIM0003", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
-                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0201", "TIM0202", "TIM0204",
-                "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211", "TIM0212",
-                "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218", "TIM0219",
-                "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252", "TIM0253",
-                "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271", "TIM0272",
-                "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278", "TIM0279",
-                "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303", "TIM0304",
-                "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0401", "TIM0403",
-                "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410",
-                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
-                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0601", "TIM0602",
-                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702",
-                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707"
+                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0110", "TIM0201", "TIM0202",
+                "TIM0204", "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211",
+                "TIM0212", "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218",
+                "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252",
+                "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271",
+                "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
+                "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303",
+                "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0401",
+                "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409",
+                "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
+                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0601",
+                "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0701",
+                "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707"
             ]
         );
     }

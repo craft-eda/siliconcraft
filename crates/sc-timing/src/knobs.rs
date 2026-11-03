@@ -36,6 +36,11 @@ sc_api::knobs! {
         /// The wire model: `none` has no wire, `steiner` builds Steiner trees with unit RC and
         /// needs a placed design.
         wire: String = "none", one_of("none", "steiner"), proposed, experimental, semantic;
+        /// Whether the asynchronous preset and clear arcs of cells (a reset pin to the output
+        /// of a register) are delay arcs of the graph. Off, as in the documented default of
+        /// OpenSTA (`sta_preset_clear_arcs_enabled`, default 0): the arcs are left out
+        /// (`TIM0110`) and a reset path ends at the reset pin.
+        preset_clear_arcs: bool = false, any, literature("OpenSTA documentation, Variables, sta_preset_clear_arcs_enabled, default 0"), experimental, semantic;
         /// The most paths a path query returns for one endpoint. A path is the worst path of one
         /// launch tag and one edge at the endpoint, so the number cannot exceed what the endpoint
         /// has. Fixed by convention, not measured.

@@ -132,11 +132,14 @@ The ledger and evidence must be revisited if prefix ownership, source numbering,
 
 | Kind | Arcs | In the levels |
 |---|---|---|
-| `Cell` | combinational, clear, preset and three-state arcs | yes |
+| `Cell` | combinational and three-state arcs, and clear and preset arcs with `timing.preset_clear_arcs` | yes |
 | `Cell`, cut | clock to output of a register, and every combinational (data to output) arc of a latch | no: the output pin starts a path at level 0 |
 | `Check` | setup and hold | no |
 | `Net` | driver to sink | yes |
 | not in the graph | recovery, removal, minimum pulse width and non-sequential arcs (`TIM0304`) | |
+| not in the graph | clear and preset arcs with `timing.preset_clear_arcs` false, the default (`TIM0110`) | |
+
+**Preset and clear arcs.** By default the arcs from an asynchronous preset or clear pin to the output of a register are not in the graph, so no path goes through them and a reset path ends at the reset pin. This is the documented default of OpenSTA, whose `sta_preset_clear_arcs_enabled` is 0 [@opensta-variables]: the reference timer of the correlation does not search these paths either. With them, the critical path of a design is often the path from a reset synchroniser through the clear arc of every register it resets, a path that sign-off checks as recovery and removal, not as setup. `timing.preset_clear_arcs` makes them delay arcs. Recovery and removal checks end at the reset pin and do not need the arcs. What would change it: a reference timer or flow that times paths through a reset pin to a data endpoint by default.
 
 Vertices are numbered by level, then by source pin ID, so a level is a contiguous range (`level_start`) and the numbering does not depend on the thread count. Each range ends with `ceil(len * timing.level_spare)` spare slots (`Graph::free`), which hold no pin; a topology edit gives a new vertex a spare slot of its level (see [Incremental timing](/design/timing/incremental-timing/)). The level of each vertex is in `Graph::vlevel`; a vertex whose level is not that of its range (added without a spare slot, past the last range, or moved by an edit) is in the overflow list of its level (`Graph::overflow`), and a pass runs a level as its range and then its overflow list (`Graph::level_verts`). The order of a graph as built is `Graph::key`, the level then the source pin; `Graph::canonical` gives the live vertices in that order whatever the layout. Fan-in and fan-out are stored as CSR with the rows an edit replaced kept apart (`graph::Rows`), each in source order: the arcs of the cell of the vertex in `.sclib` order, then its net arcs by the source pin of the sink, which in a graph as built is arc ID order. The `ArcTable` has `from`, `to`, `kind`, `disabled` and `cut`; the model of a cell or check arc is in `Graph::models`. The net table has the driver vertex, the sink vertices in the order of `Graph::key` (ascending vertex order in a graph as built) and whether the net is a constant.
 

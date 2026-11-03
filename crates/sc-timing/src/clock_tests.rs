@@ -15,9 +15,11 @@ use crate::checks::EndKind;
 use crate::codes::{
     CHECK_NOT_DONE, CLOCK_AT_DATA, CLOCK_NON_UNATE, COMMON_PERIOD_LONG, GEN_MASTER_UNCLEAR,
     GEN_SOURCE_BOTH, GEN_SOURCE_OPPOSITE, GEN_SOURCE_UNREACHED, GEN_TOO_FINE, GROUPS_ONLY,
-    INVARIANT, NO_LAUNCH, RELATION_TOO_FINE, TIED_ONLY, UNCONSTRAINED,
+    INVARIANT, NO_LAUNCH, PRESET_CLEAR_OFF, RELATION_TOO_FINE, TIED_ONLY, UNCONSTRAINED,
 };
 use crate::graph::ArcKind;
+use crate::knobs::TimingKnobs;
+use crate::prop::tags::Origin;
 use crate::timer::Timer;
 use crate::timer::tests::{
     HEAD, SC, at, ckq_d, ckq_s, close, close2, design, design_db, hold, inv_d, inv_s, knobs, late,
@@ -674,6 +676,84 @@ fn const_net_disables_arcs() {
 
 /// Pins with recovery, removal or minimum pulse width checks are listed as not checked, one
 /// note per kind with its issue; they are not endpoints and never pass.
+/// `rb -> u_r/RB -> (clear arc) -> u_r/Q -> dout`: the clear arc is not in the graph by
+/// default (`TIM0110`), so `Q` has only the clock launch; with `timing.preset_clear_arcs` the
+/// reset path from the port is timed through it.
+fn reset_flop() -> sc_db::Snapshot {
+    design(
+        &[(
+            "u_r",
+            "DFFR",
+            &[
+                ("CK", "n_clk"),
+                ("D", "n_din"),
+                ("RB", "n_rb"),
+                ("Q", "n_o"),
+            ],
+        )],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("din", PortDir::Input, "n_din"),
+            ("rb", PortDir::Input, "n_rb"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    )
+}
+
+const RESET_SDC: &str = "set_input_delay 100 -clock clk [get_ports {din rb}]\n\
+                         set_output_delay 50 -clock clk [get_ports dout]\n";
+
+#[test]
+fn preset_clear_arcs_are_off_by_default_tim0110() {
+    let snap = reset_flop();
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{RESET_SDC}"));
+    let d = only(&diags, PRESET_CLEAR_OFF.as_str());
+    assert_eq!(d.severity(), Severity::Note);
+    assert_eq!(
+        d.message,
+        "1 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` \
+         is false; first: `u_r/RB` to `u_r/Q`"
+    );
+    let (rb, q) = (at(&mut t, "u_r/RB"), at(&mut t, "u_r/Q"));
+    assert_eq!(t.graph().fanout.row(rb.0 as usize), &[]);
+    // Only the clock launch reaches `Q`.
+    let arr = t.arrival(q, SC).unwrap();
+    assert_eq!(arr.len(), 1, "{arr:?}");
+    let tag = t.tags().unwrap().get(arr[0].0).unwrap();
+    assert_eq!(tag.from, Origin::Internal);
+    close2(
+        arr[0].1[El::Late.idx()],
+        [ckq_d(true, 0.0, 0.0), ckq_d(false, 0.0, 0.0)],
+    );
+}
+
+#[test]
+fn preset_clear_arcs_knob_times_the_reset_path() {
+    let snap = reset_flop();
+    let k = TimingKnobs {
+        preset_clear_arcs: true,
+        ..knobs()
+    };
+    let (mut t, diags) = timer_with(&snap, &format!("{HEAD}{RESET_SDC}"), &k).unwrap();
+    assert!(!codes(&diags).contains(&"TIM0110"), "{diags:?}");
+    let q = at(&mut t, "u_r/Q");
+    let arr = t.arrival(q, SC).unwrap();
+    assert_eq!(arr.len(), 2, "{arr:?}");
+    let port = arr
+        .iter()
+        .find(|(id, _)| t.tags().unwrap().get(*id).unwrap().from == Origin::Port)
+        .unwrap();
+    // The clear arc is positive unate with the clock-to-output tables, from the port at 100
+    // with slew 0 into no load.
+    close2(
+        port.1[El::Late.idx()],
+        [
+            100.0 + ckq_d(true, 0.0, 0.0),
+            100.0 + ckq_d(false, 0.0, 0.0),
+        ],
+    );
+}
+
 #[test]
 fn recovery_endpoint_unchecked_tim0509() {
     let snap = design(

@@ -16,7 +16,7 @@ use super::level::levelise;
 use super::loops::break_loops;
 use super::{ArcKind, ArcTable, Graph, NO_PIN, NONE, NetTable, Rows};
 use crate::build::checkpoint;
-use crate::codes::{FLOATING_NET, INVARIANT};
+use crate::codes::{FLOATING_NET, INVARIANT, PRESET_CLEAR_OFF};
 use crate::delay::{ArcModel, PackedLib};
 use crate::source::{CellModel, GraphInput, Names, SrcPin};
 use crate::types::{ArcId, NetIdx};
@@ -58,11 +58,14 @@ enum Role {
     Check,
     /// An arc kind that M1a does not time (`TIM0304`).
     Skip,
+    /// An asynchronous preset or clear arc with `timing.preset_clear_arcs` off (`TIM0110`).
+    Async,
 }
 
-fn role(kind: LibArcKind, latch: bool) -> Role {
+fn role(kind: LibArcKind, latch: bool, preset_clear: bool) -> Role {
     match kind {
         LibArcKind::Combinational if latch => Role::Launch,
+        LibArcKind::Clear | LibArcKind::Preset if !preset_clear => Role::Async,
         LibArcKind::Combinational
         | LibArcKind::Clear
         | LibArcKind::Preset
@@ -84,8 +87,8 @@ fn role(kind: LibArcKind, latch: bool) -> Role {
 }
 
 impl Graph {
-    /// Builds the graph of `input` with no spare slots: [`Graph::build_with`] with a spare
-    /// fraction of 0.
+    /// Builds the graph of `input` with no spare slots and without the preset and clear arcs:
+    /// [`Graph::build_with`] with a spare fraction of 0 and `preset_clear` false.
     ///
     /// # Errors
     /// As [`Graph::build_with`].
@@ -95,11 +98,13 @@ impl Graph {
         job: &Job,
         names: &dyn Names,
     ) -> Result<(Graph, Vec<Diagnostic>), Diagnostic> {
-        Graph::build_with(input, lib, job, names, 0.0)
+        Graph::build_with(input, lib, job, names, 0.0, false)
     }
 
     /// Builds the graph of `input`, each level range followed by `ceil(len * spare)` spare
-    /// slots (`timing.level_spare`).
+    /// slots (`timing.level_spare`). The asynchronous preset and clear arcs are delay arcs when
+    /// `preset_clear` is set (`timing.preset_clear_arcs`) and left out otherwise, with one
+    /// folded `TIM0110`.
     ///
     /// The diagnostics are `TIM0103` for each loop that was broken and one folded `TIM0105`
     /// for nets with sinks and no driver. A cell arc whose pins are not both in the graph (a pin
@@ -120,6 +125,7 @@ impl Graph {
         job: &Job,
         names: &dyn Names,
         spare: f64,
+        preset_clear: bool,
     ) -> Result<(Graph, Vec<Diagnostic>), Diagnostic> {
         let n = input.pins.len();
         let mut diags = Vec::new();
@@ -172,6 +178,8 @@ impl Graph {
         // Cell arcs.
         let mut arcs = ArcTable::default();
         let mut models: Vec<ArcModel> = Vec::new();
+        // The preset and clear arcs left out: their count and the first one.
+        let mut async_out: (usize, Option<(u32, u32)>) = (0, None);
         let push = |arcs: &mut ArcTable, f: u32, t: u32, kind: ArcKind, cut: bool| {
             arcs.from.push(f);
             arcs.to.push(t);
@@ -196,11 +204,16 @@ impl Graph {
                             continue;
                         };
                         let m = to_u32(models.len(), "arc models")?;
-                        match role(ar.kind, rec.latch) {
+                        match role(ar.kind, rec.latch, preset_clear) {
                             Role::Delay => push(&mut arcs, f, t, ArcKind::Cell(m), false),
                             Role::Launch => push(&mut arcs, f, t, ArcKind::Cell(m), true),
                             Role::Check => push(&mut arcs, f, t, ArcKind::Check(m), false),
                             Role::Skip => continue,
+                            Role::Async => {
+                                async_out.0 += 1;
+                                async_out.1.get_or_insert((f, t));
+                                continue;
+                            }
                         }
                         models.push(ArcModel::Lib(a));
                     }
@@ -219,6 +232,17 @@ impl Graph {
             }
         }
         job.charge(arcs.len() as u64)?;
+        if let (n, Some((f, t))) = async_out {
+            diags.push(Diagnostic::new(
+                PRESET_CLEAR_OFF,
+                format!(
+                    "{n} asynchronous preset and clear arcs are not timed because \
+                     `timing.preset_clear_arcs` is false; first: `{}` to `{}`",
+                    names.pin(input.pins[f as usize].id),
+                    names.pin(input.pins[t as usize].id)
+                ),
+            ));
+        }
 
         // Net arcs.
         let mut floating = Vec::new();

@@ -58,6 +58,7 @@ pub struct FrozenTimingConfig {
     pub level_spare: f64,
     pub overflow_rebuild: f64,
     pub cone_limit: i64,
+    pub preset_clear_arcs: bool,
     pub wire_layers: i64,
     pub backend: FrozenTimingBackend,
     pub digest: Digest32,
@@ -95,6 +96,7 @@ impl FrozenTimingConfig {
             level_spare: t.level_spare,
             overflow_rebuild: t.overflow_rebuild,
             cone_limit: t.cone_limit,
+            preset_clear_arcs: t.preset_clear_arcs,
             wire_layers: config.wire().layers,
             backend: FrozenTimingBackend::Cpu,
             digest: config.digest(),
@@ -201,7 +203,7 @@ impl ResolvedTimingConfig {
 mod tests {
     use super::*;
     fn fields() -> BTreeMap<String, KnobValue> {
-        serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap()
+        serde_json::from_str(r#"{"timing.grain":4,"timing.delay_calc":"estimate","timing.pd_degree":11,"timing.pd_alpha":0.45,"timing.net_model":"ceff","timing.ceff_iterations":8,"timing.wire":"none","timing.paths_per_endpoint":1,"timing.latch_iterations":16,"timing.exc_states":65536,"timing.check_full":false,"timing.gain_target":4.0,"timing.level_spare":0.125,"timing.overflow_rebuild":0.01,"timing.cone_limit":10000,"timing.preset_clear_arcs":false,"wire.layers":0,"kernel.backend.sta":"cpu"}"#).unwrap()
     }
     #[test]
     #[allow(
@@ -263,6 +265,10 @@ mod tests {
                     KnobValue::Float(f.overflow_rebuild),
                 ),
                 ("timing.cone_limit", KnobValue::Int(f.cone_limit)),
+                (
+                    "timing.preset_clear_arcs",
+                    KnobValue::Bool(f.preset_clear_arcs),
+                ),
                 ("wire.layers", KnobValue::Int(f.wire_layers)),
                 (
                     "kernel.backend.sta",
@@ -298,6 +304,7 @@ mod tests {
                     ("timing.level_spare", KnobValue::Float(0.3)),
                     ("timing.overflow_rebuild", KnobValue::Float(0.04)),
                     ("timing.cone_limit", KnobValue::Int(20001)),
+                    ("timing.preset_clear_arcs", KnobValue::Bool(true)),
                     ("wire.layers", KnobValue::Int(3)),
                 ] {
                     input.insert(name.into(), value);

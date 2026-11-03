@@ -274,7 +274,14 @@ impl Timer {
             lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
         }
         let input = src.input(&lib, job)?;
-        let (graph, gd) = Graph::build_with(&input, &lib, job, src.names(), knobs.level_spare)?;
+        let (graph, gd) = Graph::build_with(
+            &input,
+            &lib,
+            job,
+            src.names(),
+            knobs.level_spare,
+            knobs.preset_clear_arcs,
+        )?;
         diags.extend(gd);
         let lines = graph
             .models
