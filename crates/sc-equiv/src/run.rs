@@ -137,6 +137,8 @@ pub struct FrontendJob {
     pub sim_scope: SimScope,
     /// The engine of the proof (`equiv.engine`).
     pub engine: Engine,
+    /// The certificate checker (`equiv.checker`).
+    pub checker: Checker,
 }
 
 /// The phases of a run, in the order they begin. A run opens `read` first and then, as far as
@@ -181,6 +183,37 @@ impl Engine {
     }
 }
 
+/// The certificate checker that decides a proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checker {
+    /// The pinned certifaiger, unmodified (the reference).
+    Certifaiger,
+    /// The own split checker of `sc-equiv-cert`, with the `CaDiCaL` and lrat-trim of the
+    /// pinned certifaiger.
+    Own,
+}
+
+impl Checker {
+    /// The value of the knob `equiv.checker`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Certifaiger => "certifaiger",
+            Self::Own => "own",
+        }
+    }
+
+    /// The checker of a knob value, `None` for an unknown one.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "certifaiger" => Some(Self::Certifaiger),
+            "own" => Some(Self::Own),
+            _ => None,
+        }
+    }
+}
+
 /// The inputs of one run in netlist mode: the gold RTL against a gate-level netlist.
 #[derive(Debug, Clone)]
 pub struct NetlistJob {
@@ -219,6 +252,8 @@ pub struct NetlistJob {
     pub sim_scope: SimScope,
     /// The engine of the proof (`equiv.engine`).
     pub engine: Engine,
+    /// The certificate checker (`equiv.checker`).
+    pub checker: Checker,
 }
 
 /// The implementation input of a run.
@@ -249,6 +284,7 @@ struct Params<'a> {
     unroll_cap: u32,
     sim_scope: SimScope,
     engine: Engine,
+    checker: Checker,
 }
 
 impl<'a> Params<'a> {
@@ -271,6 +307,7 @@ impl<'a> Params<'a> {
             unroll_cap: j.unroll_cap,
             sim_scope: j.sim_scope,
             engine: j.engine,
+            checker: j.checker,
         }
     }
 
@@ -293,6 +330,7 @@ impl<'a> Params<'a> {
             unroll_cap: j.unroll_cap,
             sim_scope: j.sim_scope,
             engine: j.engine,
+            checker: j.checker,
         }
     }
 }
@@ -1591,15 +1629,25 @@ fn certify(cx: &Ctx<'_>, st: &mut State, model: &Path, witness: &Path, log: &Pat
         }
     };
     if !st.tools.contains(&tool) {
-        st.tools.push(tool);
+        st.tools.push(tool.clone());
     }
     let limits = Limits {
         time: cx.remaining(),
         memory_bytes: cx.p.budget.memory_bytes,
     };
-    let res = check(cx.runner, model, witness, log, &limits);
+    let res = match cx.p.checker {
+        Checker::Certifaiger => check(cx.runner, model, witness, log, &limits).map(|_| ()),
+        Checker::Own => crate::cert::check_own(
+            &tool.path,
+            model,
+            witness,
+            log,
+            &limits,
+            cx.p.budget.jobs.get(),
+        ),
+    };
     match res {
-        Ok(_) => true,
+        Ok(()) => true,
         Err(d) => {
             if is_defect(&d) {
                 st.internal_errors += 1;

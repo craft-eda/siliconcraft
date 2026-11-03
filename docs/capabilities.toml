@@ -526,6 +526,16 @@ note = "`sc equiv netlist` maps the RTL from slang's own AST and reads the netli
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
+name = "Split certificate checker"
+need = "Certificate checks that scale to millions of latches"
+reference = "none"
+status = "in-progress"
+issues = [579, 605]
+own = true
+note = "`sc-equiv-cert` checks the obligations of certifaiger split per claim, with its own AIGER reader and CaDiCaL with lrat-trim as processes; `equiv.checker = own` selects it, certifaiger stays the default. It agrees with certifaiger on every pair of the repository and on seeded wrong certificates. The cut-point sweep is not done"
+
+[[capability]]
+area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Differential fuzzing of the synthesis flow"
 need = "Random-design regression"
 reference = "none"

@@ -38,6 +38,8 @@ pub const EQV0016: Code = Code::note("EQV0016");
 pub const EQV0017: Code = Code::note("EQV0017");
 /// The requested tree memory limit is not supported on this platform.
 pub const EQV0018: Code = Code::error("EQV0018");
+/// The own certificate checker cannot read the model.
+pub const EQV0019: Code = Code::error("EQV0019");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -178,6 +180,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The platform cannot enforce the requested process tree memory limit. \
                       Run the check on Linux. Severity: error.",
     },
+    CodeInfo {
+        code: EQV0019,
+        summary: "model not read by the own checker",
+        explanation: "The own certificate checker (`equiv.checker = own`) did not read the \
+                      model of the certificate: it has a section the checker refuses \
+                      (constraint, justice, fairness), a reset function, or it is not in the \
+                      reencoded form. The message names the reason. This is an internal \
+                      error of the model writer, never a difference in the design. Report it \
+                      with the run directory. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -206,7 +218,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 18);
+        assert_eq!(seen.len(), 19);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -226,6 +238,7 @@ mod tests {
             (EQV0016, Severity::Note),
             (EQV0017, Severity::Note),
             (EQV0018, Severity::Error),
+            (EQV0019, Severity::Error),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

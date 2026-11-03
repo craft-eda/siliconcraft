@@ -8,6 +8,7 @@
 
 mod agree;
 mod judge;
+mod measure;
 mod own;
 mod reader;
 

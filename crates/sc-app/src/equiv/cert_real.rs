@@ -202,6 +202,16 @@ fn run_case_with(
     word: &str,
     engine: sc_equiv::run::Engine,
 ) -> (sc_equiv::run::Report, tempfile::TempDir) {
+    run_case_checked(case, word, engine, sc_equiv::run::Checker::Certifaiger)
+}
+
+/// [`run_case_with`] with the certificate checker `checker`.
+fn run_case_checked(
+    case: &str,
+    word: &str,
+    engine: sc_equiv::run::Engine,
+    checker: sc_equiv::run::Checker,
+) -> (sc_equiv::run::Report, tempfile::TempDir) {
     use sc_equiv::budget::Budget;
     use sc_equiv::model::ir::{Edge, Level};
     use sc_equiv::model::seq::ClockSpec;
@@ -237,6 +247,7 @@ fn run_case_with(
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
         sim_scope: sc_equiv::search::sim::SimScope::Nodes,
         engine,
+        checker,
     };
     let r = run_frontend(
         &job,
@@ -311,6 +322,31 @@ fn count(r: &sc_equiv::run::Report, name: &str) -> Option<u64> {
         .iter()
         .find(|(n, _)| n == name)
         .map(|(_, v)| *v)
+}
+
+/// The own checker (`equiv.checker = own`) decides the certificates of both engines on the
+/// same miter as certifaiger does: accepted, with its log.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn own_checker_accepts_the_certificates_of_both_engines() {
+    use sc_equiv::run::{Checker, Engine};
+    for (engine, log) in [
+        (Engine::Induct, "checker.log"),
+        (Engine::Ric3, "ric3-checker.log"),
+    ] {
+        let (r, dir) = run_case_checked("run_valid_data", VALID_DATA, engine, Checker::Own);
+        assert_eq!(
+            r.verdict.status(),
+            sc_equiv::verdict::RunStatus::Equivalent,
+            "{engine:?} {:?}",
+            r.diagnostics
+        );
+        let text = std::fs::read_to_string(dir.path().join("equiv/cert").join(log)).unwrap();
+        assert!(
+            text.starts_with("checker: own\noutcome: accepted\n"),
+            "{engine:?} {text}"
+        );
+    }
 }
 
 /// The engine `ric3` on a miter with uninitialised latches: rIC3 proves every bad in one run
@@ -438,6 +474,7 @@ fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
         sim_scope: sc_equiv::search::sim::SimScope::Nodes,
         engine: sc_equiv::run::Engine::Induct,
+        checker: sc_equiv::run::Checker::Certifaiger,
     }
 }
 

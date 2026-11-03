@@ -17,7 +17,7 @@ use sc_equiv_cert::solver::ProcessSolver;
 
 use crate::{fixture, repo};
 
-fn check_script() -> PathBuf {
+pub fn check_script() -> PathBuf {
     let m = std::env::var("SC_EQUIV_TOOLS")
         .expect("SC_EQUIV_TOOLS is not set (run under `nix develop .#synth`)");
     let j: serde_json::Value = serde_json::from_slice(&std::fs::read(m).unwrap()).unwrap();

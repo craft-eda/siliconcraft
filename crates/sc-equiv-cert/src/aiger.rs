@@ -12,9 +12,9 @@
 //! - no constraint, justice or fairness section (refused);
 //! - the properties: the bad-state section, or the outputs when the file has no bad-state
 //!   section (old AIGER, the rule of the reference checker);
-//! - of the symbol table and the comments only the mapping marks of a witness: a `=` in the
-//!   name of an input or latch, or a `MAPPING ` comment, makes [`read`] report it so that the
-//!   caller can refuse it (the own checker uses the default mapping only).
+//! - of the symbol table and the comments only the mappings of a witness, read as the
+//!   reference checker reads them: a `=<n>` in the name of an input or latch, and a
+//!   `MAPPING <count>` comment with its lines `<witness literal> <model literal>`.
 //!
 //! Memory: eight bytes per gate and per latch, four per property. The reader never allocates
 //! by a count read from the file before the data is there: a vector grows only by values it
@@ -50,9 +50,14 @@ pub struct Aig {
     pub ands: Vec<[Lit; 2]>,
     /// The properties: the bad-state literals, or the outputs when there is no bad state.
     pub props: Vec<Lit>,
-    /// A `=` in the name of an input or latch, or a `MAPPING ` comment: a mapping that is
-    /// not the default one.
-    pub mapping_mark: bool,
+    /// The mapping of the symbol table, as the reference checker reads it: for each input
+    /// and then each latch whose name has a `=` followed (after white space) by a decimal
+    /// number, the pair (its literal, that number). Other names are ignored.
+    pub symbol_map: Vec<(Lit, Lit)>,
+    /// The mapping of the first comment that starts with `MAPPING `: `None` without one,
+    /// `Some(None)` when its count or one of its lines does not parse, else the pairs
+    /// (witness literal, model literal) of the lines that follow it.
+    pub comment_map: Option<Option<Vec<(Lit, Lit)>>>,
 }
 
 impl Aig {
@@ -459,14 +464,51 @@ fn read_ands<R: BufRead>(
     Ok(())
 }
 
-/// The symbol table and the comments: only the mapping marks are kept.
+/// The number at the start of `t` after white space, and the rest, as `std::from_chars` of
+/// the reference checker reads it: decimal digits only, no sign, no overflow.
+fn parse_num(t: &[u8]) -> Option<(u32, &[u8])> {
+    let start = t
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\x0c' | b'\n' | b'\r' | b'\t' | b'\x0b'))?;
+    let t = &t[start..];
+    let digits = t.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let v: u32 = std::str::from_utf8(&t[..digits]).ok()?.parse().ok()?;
+    Some((v, &t[digits..]))
+}
+
+/// The symbol table and the comments: only the mappings are kept.
 fn read_tail<R: BufRead>(s: &mut Src<R>, aig: &mut Aig, mapped: u32) -> Result<(), ReadError> {
     let mut buf = Vec::new();
     let mut comments = false;
+    // The lines still owed to a `MAPPING` comment.
+    let mut owed: u32 = 0;
+    let mut named: Vec<(u32, Lit)> = Vec::new();
+    // Every input and latch that has a symbol, to refuse a second symbol for one.
+    let mut all: Vec<u32> = Vec::new();
     while s.line_into(&mut buf, 4096)? {
         if comments {
-            if buf.starts_with(b"MAPPING ") {
-                aig.mapping_mark = true;
+            if owed > 0 {
+                owed -= 1;
+                let pair = parse_num(&buf).and_then(|(w, rest)| Some((w, parse_num(rest)?.0)));
+                match (pair, &mut aig.comment_map) {
+                    (Some(p), Some(Some(v))) => v.push(p),
+                    (None, m) => {
+                        *m = Some(None);
+                        owed = 0;
+                    }
+                    _ => {}
+                }
+            } else if aig.comment_map.is_none() && buf.starts_with(b"MAPPING ") {
+                match parse_num(&buf[8..]) {
+                    Some((n, _)) => {
+                        aig.comment_map = Some(Some(Vec::new()));
+                        owed = n;
+                    }
+                    None => aig.comment_map = Some(None),
+                }
             }
             continue;
         }
@@ -489,13 +531,28 @@ fn read_tail<R: BufRead>(s: &mut Src<R>, aig: &mut Aig, mapped: u32) -> Result<(
                 if u64::from(base) + u64::from(idx) >= u64::from(mapped) {
                     return Err(bad(format!("line {}: symbol index out of range", s.line)));
                 }
-                if buf.get(at + 1..).is_some_and(|n| n.contains(&b'=')) {
-                    aig.mapping_mark = true;
+                let var = 1 + base + idx;
+                all.push(var);
+                let name = buf.get(at + 1..).unwrap_or_default();
+                if let Some(eq) = name.iter().position(|&x| x == b'=') {
+                    if let Some((n, _)) = parse_num(&name[eq + 1..]) {
+                        named.push((var, n));
+                    }
                 }
             }
             Some(b'o' | b'b' | b'j' | b'f') => {}
             _ => return Err(bad(format!("line {}: not a symbol or comment", s.line))),
         }
     }
+    if owed > 0 {
+        // The comment section ended before every line of the mapping.
+        aig.comment_map = Some(None);
+    }
+    all.sort_unstable();
+    if all.windows(2).any(|p| p[0] == p[1]) {
+        return Err(bad("a second symbol for one input or latch"));
+    }
+    named.sort_unstable();
+    aig.symbol_map = named.into_iter().map(|(v, n)| (2 * v, n)).collect();
     Ok(())
 }

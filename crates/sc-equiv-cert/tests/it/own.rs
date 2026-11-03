@@ -132,13 +132,51 @@ fn dropped_lemmas_are_rejected() {
 }
 
 #[test]
-fn a_mapping_is_refused() {
+fn mappings_that_are_not_input_or_latch_pairs_are_refused() {
     let m = load(&fixture("model.aag"));
-    let mut w = load(&fixture("witness.aag"));
-    w.mapping_mark = true;
+    let w = load(&fixture("witness.aag"));
+    // A gate, a negated literal, a literal mapped twice, and a malformed comment.
+    for pairs in [vec![(6, 4)], vec![(5, 4)], vec![(4, 4), (2, 4)]] {
+        let mut x = w.clone();
+        x.comment_map = Some(Some(pairs.clone()));
+        assert_eq!(
+            check(&m, &x, &Dpll::default(), &Options::default()),
+            Err(CheckError::Mapping),
+            "{pairs:?}"
+        );
+    }
+    let mut x = w.clone();
+    x.comment_map = Some(None);
     assert_eq!(
-        check(&m, &w, &Dpll::default(), &Options::default()),
+        check(&m, &x, &Dpll::default(), &Options::default()),
         Err(CheckError::Mapping)
+    );
+}
+
+/// A mapping replaces the default one: the witness latch mapped to the model input makes
+/// `Transition` fail; mapped to the model latch the pair is accepted; an empty `MAPPING`
+/// shares nothing, so the witness invariant alone must imply the model property.
+#[test]
+fn mappings_replace_the_default() {
+    let m = load(&fixture("model.aag"));
+    let w = load(&fixture("witness.aag"));
+    let run = |pairs: Vec<(u32, u32)>| {
+        let mut x = w.clone();
+        x.comment_map = Some(Some(pairs));
+        check(&m, &x, &Dpll::default(), &Options::default())
+            .unwrap()
+            .failed_kinds()
+    };
+    assert_eq!(run(vec![(2, 2), (4, 4)]), vec![]);
+    assert_eq!(run(vec![(4, 2), (2, 4)]).first(), Some(&Kind::Reset));
+    assert!(run(vec![(4, 2), (2, 4)]).contains(&Kind::Transition));
+    assert_eq!(run(vec![]), vec![Kind::Safety]);
+    let mut x = w.clone();
+    x.symbol_map = vec![(2, 2), (4, 4)];
+    assert!(
+        check(&m, &x, &Dpll::default(), &Options::default())
+            .unwrap()
+            .accepted()
     );
 }
 

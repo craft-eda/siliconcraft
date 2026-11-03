@@ -91,7 +91,7 @@ fn reads_the_witness_fixture() {
     assert_eq!(a.ands, vec![[4, 2]]);
     // No bad-state section: the outputs are the properties.
     assert_eq!(a.props, vec![4]);
-    assert!(!a.mapping_mark);
+    assert!(a.symbol_map.is_empty() && a.comment_map.is_none());
 }
 
 #[test]
@@ -168,13 +168,23 @@ fn refuses_reset_functions_and_order() {
 }
 
 #[test]
-fn reports_mapping_marks() {
-    let a = rd(b"aag 1 1 0 0 0\n2\ni0 x=2\n").unwrap();
-    assert!(a.mapping_mark);
-    let a = rd(b"aag 1 1 0 0 0\n2\nc\nMAPPING 1\n2 2\n").unwrap();
-    assert!(a.mapping_mark);
+fn reads_mappings_as_the_reference_checker() {
+    // `=` then white space and digits; trailing text after the digits is ignored, a name
+    // without digits after `=` is no mapping.
+    let a = rd(b"aag 2 2 0 0 0\n2\n4\ni0 x= 12y\ni1 z=q\n").unwrap();
+    assert_eq!(a.symbol_map, vec![(2, 12)]);
+    let a = rd(b"aag 1 1 0 0 0\n2\nc\nother\nMAPPING 2\n2 4\n 6\t8 x\nMAPPING 1\n9 9\n").unwrap();
+    assert_eq!(a.comment_map, Some(Some(vec![(2, 4), (6, 8)])));
+    // A count without lines, or a line that does not parse, is malformed.
+    let a = rd(b"aag 1 1 0 0 0\n2\nc\nMAPPING 2\n2 4\n").unwrap();
+    assert_eq!(a.comment_map, Some(None));
+    let a = rd(b"aag 1 1 0 0 0\n2\nc\nMAPPING 1\n2 x\n").unwrap();
+    assert_eq!(a.comment_map, Some(None));
+    // `MAPPING` without the space is no mapping comment.
     let a = rd(b"aag 1 1 0 0 0\n2\ni0 x\nc\nMAPPING\n").unwrap();
-    assert!(!a.mapping_mark);
+    assert!(a.symbol_map.is_empty() && a.comment_map.is_none());
+    // Two symbols for one input.
+    assert!(rd(b"aag 1 1 0 0 0\n2\ni0 x\ni0 y\n").is_err());
 }
 
 #[test]

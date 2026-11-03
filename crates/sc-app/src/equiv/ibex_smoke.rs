@@ -95,6 +95,9 @@ fn ibex_small_smoke() {
         engine: env("SC_IBEX_ENGINE").map_or(Engine::Induct, |e| {
             Engine::from_name(&e).expect("SC_IBEX_ENGINE")
         }),
+        checker: env("SC_IBEX_CHECKER").map_or(sc_equiv::run::Checker::Certifaiger, |c| {
+            sc_equiv::run::Checker::from_name(&c).expect("SC_IBEX_CHECKER")
+        }),
     };
     let runner: Box<dyn Runner> = match ProcessRunner::from_env(Job::default()) {
         Ok(r) => Box::new(r),

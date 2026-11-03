@@ -13,7 +13,7 @@ use sc_api::knob::{KnobDef, KnobValue, KnobValues, Knobs};
 use sc_equiv::budget::Budget;
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::Engine;
+use sc_equiv::run::{Checker, Engine};
 
 use crate::codes::{EQUIV_CLOCK_BAD, EQUIV_CLOCK_MISSING, EQUIV_KNOB_DEFAULT};
 
@@ -60,6 +60,10 @@ sc_api::knobs! {
         /// rIC3). Every engine is untrusted: certifaiger decides a proof, the trace check a
         /// difference.
         engine: String = "induct", one_of("induct", "ric3", "both"), proposed, experimental, semantic;
+        /// The certificate checker that decides a proof: `certifaiger` (the pinned reference,
+        /// unmodified) or `own` (the split checker of `sc-equiv-cert`, with the same solver and
+        /// proof checker).
+        checker: String = "certifaiger", one_of("certifaiger", "own"), proposed, experimental, semantic;
     }
 }
 
@@ -86,6 +90,8 @@ pub struct Settings {
     pub reset_steps: u32,
     /// The engine of the proof.
     pub engine: Engine,
+    /// The certificate checker.
+    pub checker: Checker,
 }
 
 /// Reads the knobs `equiv.*` and checks them.
@@ -137,6 +143,8 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         reset_steps: u32::try_from(k.reset_steps).unwrap_or(u32::MAX),
         // The knob accepts the three names only (`one_of`).
         engine: Engine::from_name(&k.engine).unwrap_or(Engine::Induct),
+        // The knob accepts the two names only (`one_of`).
+        checker: Checker::from_name(&k.checker).unwrap_or(Checker::Certifaiger),
     })
 }
 

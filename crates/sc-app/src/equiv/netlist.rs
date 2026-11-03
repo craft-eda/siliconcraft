@@ -216,6 +216,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
         // the induction of the register pairs.
         sim_scope: SimScope::Cones,
         engine: set.engine,
+        checker: set.checker,
     };
     check(ctx, p, &job, runner.as_ref())
 }

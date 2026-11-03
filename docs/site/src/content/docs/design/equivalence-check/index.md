@@ -149,7 +149,7 @@ The searches share the time of the run: the induction of step 3 may take three f
 
 ## Engines
 
-The engine is the knob `equiv.engine` (field `engine` of the job). Every engine is untrusted: certifaiger decides a proof, the trace check and the gold start check decide a difference.
+The engine is the knob `equiv.engine` (field `engine` of the job). Every engine is untrusted: certifaiger decides a proof, the trace check and the gold start check decide a difference. The knob `equiv.checker` (field `checker`) picks the certificate checker: `certifaiger` (the default) or `own`, the split checker of `sc-equiv-cert` (see [Certificates and traces](/design/equivalence-check/certificates/#the-own-split-checker)).
 
 - `induct`: the induction of step 3 on all candidate lemmas.
 - `ric3`: no induction; the pinned rIC3 [@ric3-cav25] runs on `model.aig`.

@@ -2,10 +2,11 @@
 //!
 //! It decides the obligations of the reference checker certifaiger \[@certifaiger-repo\]
 //! \[@yu-cav21\] for a model and a witness without constraint, justice and fairness sections,
-//! split per claim. The witness maps to the model by the default mapping of the reference
-//! checker: its first inputs and latches are the model's, in order (a witness with another
-//! mapping is refused). With `K` the shared latches and both circuits evaluated at the shared
-//! inputs and latches:
+//! split per claim. The witness maps to the model as in the reference checker: by its
+//! `MAPPING` comment, else by the `=<n>` names of its inputs and latches, else its first
+//! inputs and latches are the model's, in order. A pair that is not a positive input or latch
+//! literal of each side, or a literal mapped twice, is refused. With `K` the shared witness
+//! latches and both circuits evaluated at the shared inputs and latches:
 //!
 //! | Obligation | Claim | How |
 //! |---|---|---|
@@ -166,7 +167,9 @@ pub enum CheckError {
     Model(ReadError),
     /// The witness is not read.
     Witness(ReadError),
-    /// The witness names a mapping other than the default one.
+    /// The witness names a mapping the checker does not read: a malformed `MAPPING`
+    /// comment, or a pair that is not a positive input or latch literal of each side, or a
+    /// literal mapped twice.
     Mapping,
     /// A SAT call gave no answer.
     Solve(SolveError),
@@ -181,7 +184,8 @@ impl std::fmt::Display for CheckError {
             Self::Witness(e) => write!(f, "witness: {e}"),
             Self::Mapping => write!(
                 f,
-                "witness: a mapping other than the default one (a `=` symbol or a MAPPING comment)"
+                "witness: a mapping the checker does not read (a malformed MAPPING comment, a \
+                 pair that is not an input or latch of each side, or a literal mapped twice)"
             ),
             Self::Solve(e) => write!(f, "{e}"),
             Self::Cancelled => write!(f, "cancelled"),
@@ -215,28 +219,82 @@ pub fn check_files(
 struct Pair<'a> {
     w: &'a Aig,
     m: &'a Aig,
-    shared_inputs: u32,
-    shared_latches: u32,
+    /// For each model input and latch (variable `v` at `v - 1`), the witness variable it
+    /// shares, or 0.
+    m_to_w: Vec<u32>,
+    /// For each witness latch, the model variable it shares, or 0.
+    partner: Vec<u32>,
 }
 
 const W: u8 = 0;
 const M: u8 = 1;
 
-impl Pair<'_> {
+impl<'a> Pair<'a> {
     fn aig(&self, c: u8) -> &Aig {
         if c == W { self.w } else { self.m }
     }
 
     /// The canonical variable of a model variable: a shared input or latch is the witness's.
     fn canon(&self, c: u8, v: u32) -> (u8, u32) {
-        if c == M {
-            match self.m.kind(v) {
-                Node::Input(i) if i < self.shared_inputs => return (W, 1 + i),
-                Node::Latch(j) if j < self.shared_latches => return (W, self.w.first_latch() + j),
-                _ => {}
+        if c == M && v > 0 {
+            if let Some(&wv) = self.m_to_w.get(v as usize - 1) {
+                if wv != 0 {
+                    return (W, wv);
+                }
             }
         }
         (c, v)
+    }
+
+    /// The model latch shared with witness latch `j`, if the partner is a latch.
+    fn model_latch(&self, j: usize) -> Option<&crate::aiger::Latch> {
+        match self.m.kind(self.partner[j]) {
+            Node::Latch(k) if self.partner[j] != 0 => self.m.latches.get(k as usize),
+            _ => None,
+        }
+    }
+
+    /// The pairs (witness literal, model literal) of the shared inputs and latches, by the
+    /// rules of the reference checker: the `MAPPING` comment, else the `=` symbols, else the
+    /// first inputs and latches in order. A pair must name an input or latch of each side,
+    /// positive, each at most once; anything else is refused.
+    fn new(w: &'a Aig, m: &'a Aig) -> Result<Self, CheckError> {
+        let pairs: Vec<(Lit, Lit)> = match &w.comment_map {
+            Some(Some(v)) => v.clone(),
+            Some(None) => return Err(CheckError::Mapping),
+            None if !w.symbol_map.is_empty() => w.symbol_map.clone(),
+            None => {
+                let mut v = Vec::new();
+                for i in 0..w.inputs.min(m.inputs) {
+                    v.push((2 * (1 + i), 2 * (1 + i)));
+                }
+                for j in 0..w.latch_count().min(m.latch_count()) {
+                    v.push((2 * (w.first_latch() + j), 2 * (m.first_latch() + j)));
+                }
+                v
+            }
+        };
+        let mut m_to_w = vec![0u32; (m.first_and() - 1) as usize];
+        let mut partner = vec![0u32; w.latches.len()];
+        let mut w_used: FxSet<u32> = FxSet::default();
+        for (wl, ml) in pairs {
+            let (wv, mv) = (wl >> 1, ml >> 1);
+            let w_ok = wl & 1 == 0 && wv > 0 && wv < w.first_and();
+            let m_ok = ml & 1 == 0 && mv > 0 && mv < m.first_and();
+            if !w_ok || !m_ok || !w_used.insert(wv) || m_to_w[mv as usize - 1] != 0 {
+                return Err(CheckError::Mapping);
+            }
+            m_to_w[mv as usize - 1] = wv;
+            if let Node::Latch(j) = w.kind(wv) {
+                partner[j as usize] = mv;
+            }
+        }
+        Ok(Self {
+            w,
+            m,
+            m_to_w,
+            partner,
+        })
     }
 }
 
@@ -378,9 +436,6 @@ struct Enc<'a> {
     reset: bool,
     map: FxMap<u64, i32>,
     cnf: Cnf,
-    /// Witness leaf variables at the first step met so far.
-    leaves: FxSet<u32>,
-    track: bool,
 }
 
 const TRUE: i32 = 1;
@@ -401,8 +456,6 @@ impl<'a> Enc<'a> {
             reset,
             map: FxMap::default(),
             cnf,
-            leaves: FxSet::default(),
-            track: true,
         }
     }
 
@@ -460,7 +513,7 @@ impl<'a> Enc<'a> {
         let p = self.p;
         match p.aig(c).kind(v) {
             Node::Const => Some(-TRUE),
-            Node::Input(_) => Some(self.fresh_leaf(c, frame, v)),
+            Node::Input(_) => Some(self.fresh()),
             Node::Latch(j) if frame == 0 => {
                 if c == W && self.reset {
                     let r = p.w.latches[j as usize].reset;
@@ -468,17 +521,10 @@ impl<'a> Enc<'a> {
                         return Some(if r == 1 { TRUE } else { -TRUE });
                     }
                 }
-                Some(self.fresh_leaf(c, frame, v))
+                Some(self.fresh())
             }
             _ => None,
         }
-    }
-
-    fn fresh_leaf(&mut self, c: u8, frame: u8, v: u32) -> i32 {
-        if self.track && c == W && frame == 0 {
-            self.leaves.insert(v);
-        }
-        self.fresh()
     }
 
     /// The operands of a non-leaf: gate operands at the same step, or the next state at the
@@ -569,6 +615,60 @@ fn same_structure(p: &Pair<'_>, lw: Lit, lm: Lit) -> bool {
     true
 }
 
+/// The roots of a claim: the literals whose cones it reads, with circuit and step.
+fn roots(p: &Pair<'_>, kind: Kind, claim: u32) -> [(u8, u8, Lit); 2] {
+    let i = claim as usize;
+    match kind {
+        Kind::Transition => [
+            (W, 0, p.w.latches[i].next),
+            (M, 0, p.model_latch(i).map_or(0, |l| l.next)),
+        ],
+        Kind::Safety => [(M, 0, p.m.props[i]), (M, 0, 0)],
+        Kind::Base => [(W, 0, p.w.props[i]), (W, 0, 0)],
+        Kind::Inductive => [(W, 1, p.w.props[i]), (W, 0, 0)],
+        Kind::Reset => [(W, 0, 0), (W, 0, 0)],
+    }
+}
+
+/// Calls `f` with every canonical leaf (input or latch at the first step) that the cones of
+/// `roots` read, through the next state of a latch at step 1. `seen` is the visited set of
+/// the caller, kept across calls on purpose (a leaf is reported once).
+fn walk_leaves(
+    p: &Pair<'_>,
+    roots: &[(u8, u8, Lit)],
+    seen: &mut FxSet<u64>,
+    mut f: impl FnMut(u8, u32),
+) {
+    let mut stack: Vec<(u8, u8, u32)> = roots.iter().map(|&(c, fr, l)| (c, fr, l >> 1)).collect();
+    while let Some((c, fr, v)) = stack.pop() {
+        let (c, v) = p.canon(c, v);
+        if v == 0 || !seen.insert(key(c, fr, v)) {
+            continue;
+        }
+        let a = p.aig(c);
+        match a.kind(v) {
+            Node::And(k) => {
+                let [x, y] = a.ands[k as usize];
+                stack.push((c, fr, x >> 1));
+                stack.push((c, fr, y >> 1));
+            }
+            Node::Latch(j) if fr == 1 => stack.push((c, 0, a.latches[j as usize].next >> 1)),
+            _ => f(c, v),
+        }
+    }
+}
+
+/// The smallest leaf that a claim reads, the key of the chunk planner. `u64::MAX` for a
+/// claim that reads no leaf.
+fn group_key(p: &Pair<'_>, kind: Kind, claim: u32, seen: &mut FxSet<u64>) -> u64 {
+    seen.clear();
+    let mut best = u64::MAX;
+    walk_leaves(p, &roots(p, kind, claim), seen, |c, v| {
+        best = best.min(key(c, 0, v));
+    });
+    best
+}
+
 /// A chunk of claims of one obligation.
 struct Unit {
     kind: Kind,
@@ -592,25 +692,17 @@ impl Ctx<'_> {
     ) -> Result<Answer, SolveError> {
         let p = &self.p;
         let mut e = Enc::new(p, kind == Kind::Base);
-        let mut viol = Vec::with_capacity(claims.len());
-        for &i in claims {
-            let x = match kind {
-                Kind::Transition => {
-                    let j = i as usize;
-                    let a = e.lit(W, 0, p.w.latches[j].next);
-                    let b = e.lit(M, 0, p.m.latches[j].next);
-                    e.xor(a, b)
-                }
-                Kind::Safety => e.lit(M, 0, p.m.props[i as usize]),
-                Kind::Base => e.lit(W, 0, p.w.props[i as usize]),
-                Kind::Inductive => e.lit(W, 1, p.w.props[i as usize]),
-                Kind::Reset => -TRUE,
-            };
-            viol.push(x);
-        }
         if matches!(kind, Kind::Safety | Kind::Inductive) {
-            e.track = false;
-            let t = std::mem::take(&mut e.leaves);
+            // The support of the claims: the witness leaves at the first step they read.
+            let mut seen = FxSet::default();
+            let mut t: FxSet<u32> = FxSet::default();
+            for &c in claims {
+                walk_leaves(p, &roots(p, kind, c), &mut seen, |lc, v| {
+                    if lc == W {
+                        t.insert(v);
+                    }
+                });
+            }
             let h = match hyp {
                 Hyp::Cut => self.sup.cut(&t),
                 Hyp::Closure => self.sup.closure(&t),
@@ -619,6 +711,22 @@ impl Ctx<'_> {
                 let x = e.lit(W, 0, p.w.props[k as usize]);
                 e.cnf.clause(&[-x]);
             }
+        }
+        let mut viol = Vec::with_capacity(claims.len());
+        for &i in claims {
+            let x = match kind {
+                Kind::Transition => {
+                    let j = i as usize;
+                    let a = e.lit(W, 0, p.w.latches[j].next);
+                    let b = e.lit(M, 0, p.model_latch(j).map_or(0, |l| l.next));
+                    e.xor(a, b)
+                }
+                Kind::Safety => e.lit(M, 0, p.m.props[i as usize]),
+                Kind::Base => e.lit(W, 0, p.w.props[i as usize]),
+                Kind::Inductive => e.lit(W, 1, p.w.props[i as usize]),
+                Kind::Reset => -TRUE,
+            };
+            viol.push(x);
         }
         viol.retain(|&x| x != -TRUE);
         if viol.is_empty() {
@@ -724,52 +832,74 @@ pub fn check(
     solver: &dyn Solver,
     opts: &Options<'_>,
 ) -> Result<Report, CheckError> {
-    if w.mapping_mark {
-        return Err(CheckError::Mapping);
-    }
-    let p = Pair {
-        w,
-        m,
-        shared_inputs: w.inputs.min(m.inputs),
-        shared_latches: w.latch_count().min(m.latch_count()),
-    };
+    let p = Pair::new(w, m)?;
     let mut stats = Stats::default();
     let mut failed = Vec::new();
+    // The shared witness latches, by index: the claims of `Reset` and `Transition`.
+    let shared: Vec<u32> = (0..w.latch_count())
+        .filter(|&j| p.partner[j as usize] != 0)
+        .collect();
 
-    // Reset: constants only. The model's shared latches are distinct variables, so its
-    // reset is satisfiable; a witness reset constant must be forced by the model's.
-    for j in 0..p.shared_latches {
+    // Reset: constants only. The shared variables are distinct, so the model's reset of its
+    // shared latches is satisfiable; a constant witness reset must be forced by a model
+    // latch with the same constant (a shared model input forces nothing).
+    for &j in &shared {
         let rw = w.latches[j as usize].reset;
-        let rm = m.latches[j as usize].reset;
-        if rw < 2 && rm != rw {
+        let rm = p.model_latch(j as usize).map(|l| l.reset);
+        if rw < 2 && rm != Some(rw) {
             failed.push(Claim {
                 kind: Kind::Reset,
                 index: j,
             });
         }
     }
-    stats.claims[0] = u64::from(p.shared_latches);
+    stats.claims[0] = shared.len() as u64;
 
     let mut units = Vec::new();
     let chunk = opts.chunk.max(1);
-    let plan = |kind: Kind, claims: Vec<u32>, units: &mut Vec<Unit>| {
-        for c in claims.chunks(chunk) {
-            units.push(Unit {
-                kind,
-                claims: c.to_vec(),
-            });
+    let mut seen: FxSet<u64> = FxSet::default();
+    let mut plan = |kind: Kind, claims: Vec<u32>, units: &mut Vec<Unit>| {
+        // Claims in input order; a run of claims that read the same smallest leaf is not
+        // split at the chunk size (up to four chunks): the product bits of one multiplier
+        // share their operands and are cheap only in one CNF.
+        let keyed: Vec<(u64, u32)> = claims
+            .into_iter()
+            .map(|c| (group_key(&p, kind, c, &mut seen), c))
+            .collect();
+        let mut cur: Vec<u32> = Vec::new();
+        let mut last = None;
+        for (k, c) in keyed {
+            if cur.len() >= 4 * chunk || (cur.len() >= chunk && last != Some(k)) {
+                units.push(Unit {
+                    kind,
+                    claims: std::mem::take(&mut cur),
+                });
+            }
+            cur.push(c);
+            last = Some(k);
+        }
+        if !cur.is_empty() {
+            units.push(Unit { kind, claims: cur });
         }
     };
     let mut trans = Vec::new();
-    for j in 0..p.shared_latches {
-        let (a, b) = (w.latches[j as usize].next, m.latches[j as usize].next);
+    for &j in &shared {
+        let a = w.latches[j as usize].next;
+        let Some(b) = p.model_latch(j as usize).map(|l| l.next) else {
+            // Shared with a model input: its next value is free, the claim fails.
+            failed.push(Claim {
+                kind: Kind::Transition,
+                index: j,
+            });
+            continue;
+        };
         if opts.structural && same_structure(&p, a, b) {
             stats.structural += 1;
         } else {
             trans.push(j);
         }
     }
-    stats.claims[1] = u64::from(p.shared_latches);
+    stats.claims[1] = shared.len() as u64;
     plan(Kind::Transition, trans, &mut units);
     let n_mp = u32::try_from(m.props.len()).unwrap_or(u32::MAX);
     let n_wp = u32::try_from(w.props.len()).unwrap_or(u32::MAX);

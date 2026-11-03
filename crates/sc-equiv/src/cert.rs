@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{EQV0006, EQV0009, EQV0010, EQV0013, EQV0014, EQV0015};
+use crate::codes::{EQV0006, EQV0009, EQV0010, EQV0013, EQV0014, EQV0015, EQV0019};
 use crate::runner::{Capture, Invocation, Limits, Runner, StopReason, Tool};
 
 pub use sc_equiv_cert as checker;
@@ -216,4 +216,147 @@ pub fn check(
             format!("the certificate checker output is not recognised: {why}"),
         )),
     }
+}
+
+/// Checks `witness` against `model` with the own split checker of `sc-equiv-cert`
+/// (`equiv.checker = own`), on `threads` workers, with the `CaDiCaL` and lrat-trim next to the
+/// pinned certifaiger script `check_script`, and writes the checker log to `log`.
+///
+/// The log has the line `checker: own`, the outcome, and one line per obligation with its
+/// claims and failed claims. The work files (a CNF and a proof pipe per worker) are in a fresh
+/// directory `checker-tmp` next to the log, removed after the run. Cost: the check of
+/// `sc_equiv_cert::check`.
+///
+/// # Errors
+///
+/// - `EQV0006` when the checker rejects the certificate or refuses the witness.
+/// - `EQV0019` when it cannot read the model.
+/// - `EQV0009` when a solver or proof checker process fails.
+/// - `EQV0010` when the time limit passes.
+/// - `EQV0013` when the log or the temporary directory cannot be written.
+pub fn check_own(
+    check_script: &Path,
+    model: &Path,
+    witness: &Path,
+    log: &Path,
+    limits: &Limits,
+    threads: usize,
+) -> Result<(), Diagnostic> {
+    use std::fmt::Write as _;
+
+    use sc_equiv_cert::check::{Kind, Options, check_files};
+    use sc_equiv_cert::solver::ProcessSolver;
+
+    let cert_dir = log
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_owned);
+    let tmp = cert_dir.join(TMP_DIR);
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| io_diag("create", &tmp, &e))?;
+    let _guard = TmpDir(tmp.clone());
+    let mut solver = ProcessSolver::beside(check_script, tmp);
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the deadline only stops the check, it never reaches a verdict"
+    )]
+    let now = std::time::Instant::now();
+    solver.deadline = Some(now + limits.time);
+    let opts = Options {
+        threads,
+        ..Options::default()
+    };
+    let res = check_files(model, witness, &solver, &opts);
+    let (line, out) = own_outcome(&res, limits);
+    let mut text = format!("checker: own\n{line}");
+    if let Ok(r) = &res {
+        for (i, k) in [
+            Kind::Reset,
+            Kind::Transition,
+            Kind::Safety,
+            Kind::Base,
+            Kind::Inductive,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let failed = r.failed.iter().filter(|c| c.kind == k).count();
+            let _ = writeln!(
+                text,
+                "{}: claims {}, failed {failed}",
+                k.name(),
+                r.stats.claims[i]
+            );
+        }
+    }
+    std::fs::write(log, text).map_err(|e| io_diag("write the checker log", log, &e))?;
+    out
+}
+
+/// The outcome line of the own checker's log and the result for the run.
+fn own_outcome(
+    res: &Result<sc_equiv_cert::check::Report, sc_equiv_cert::check::CheckError>,
+    limits: &Limits,
+) -> (String, Result<(), Diagnostic>) {
+    use sc_equiv_cert::check::CheckError;
+    use sc_equiv_cert::solver::SolveError;
+    let line;
+    let out = match res {
+        Ok(r) if r.accepted() => {
+            line = "outcome: accepted\n".to_owned();
+            Ok(())
+        }
+        Ok(r) => {
+            let names: Vec<&str> = r.failed_kinds().iter().map(|k| k.name()).collect();
+            line = format!(
+                "outcome: rejected, failed: {}\n",
+                names.join(", ")
+            );
+            Err(Diagnostic::new(
+                EQV0006,
+                format!(
+                    "the own certificate checker rejected the certificate: {} failed",
+                    names.join(", ")
+                ),
+            ))
+        }
+        Err(CheckError::Model(e)) => {
+            line = format!("outcome: model not read: {e}\n");
+            Err(Diagnostic::new(
+                EQV0019,
+                format!("the own certificate checker cannot read the model: {e}"),
+            ))
+        }
+        Err(e @ (CheckError::Witness(_) | CheckError::Mapping)) => {
+            line = format!("outcome: refused: {e}\n");
+            Err(Diagnostic::new(
+                EQV0006,
+                format!("the own certificate checker refused the witness: {e}"),
+            ))
+        }
+        Err(CheckError::Solve(SolveError::Stopped)) => {
+            line = "outcome: stopped at the time limit\n".to_owned();
+            Err(Diagnostic::new(
+                EQV0010,
+                format!(
+                    "the own certificate checker was stopped at the time limit of {:?}",
+                    limits.time
+                ),
+            ))
+        }
+        Err(CheckError::Solve(SolveError::Tool(w))) => {
+            line = format!("outcome: tool failure: {w}\n");
+            Err(Diagnostic::new(
+                EQV0009,
+                format!("a tool of the own certificate checker failed: {w}"),
+            ))
+        }
+        Err(e) => {
+            line = format!("outcome: {e}\n");
+            Err(Diagnostic::new(
+                EQV0015,
+                "the own certificate checker was cancelled".to_owned(),
+            ))
+        }
+    };
+    (line, out)
 }
