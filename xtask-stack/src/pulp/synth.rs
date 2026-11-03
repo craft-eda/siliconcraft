@@ -882,8 +882,11 @@ fn run_timing(
         .map_err(anyhow::Error::from)
         .and_then(|t| timing::with_period(&t, timing::CLOCK_PERIOD))
         .and_then(|t| {
-            std::fs::write(work.join("timing.sdc"), timing::without_driving_cells(&t))
-                .map_err(anyhow::Error::from)
+            std::fs::write(
+                work.join("timing.sdc"),
+                timing::without_driving_cells(&timing::with_zero_io_delays(&t)),
+            )
+            .map_err(anyhow::Error::from)
         });
     if let Err(e) = timed {
         fail(&mut rows, "timing", Status::Error, format!("{e:#}"));

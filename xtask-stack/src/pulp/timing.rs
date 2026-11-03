@@ -3,11 +3,12 @@
 //!
 //! The netlist is timed once, with no wires (`timing.wire = none`) and the clocks of the
 //! constraint file of the variant set to [`CLOCK_PERIOD`], which is so large that no check
-//! fails. The input and output delays stay as the file defines them (absolute numbers; the
-//! corpus files are written in ps and are read here in the ns of the library, so an input delay of
-//! 100 is 100 ns and dominates paths that start at an input). The columns are the path with the
-//! worst setup slack, its arrival time (including the time of its launch edge, so a path launched
-//! on a falling edge or from a latch adds that time), start and end (pin names of our timer,
+//! fails. The input and output delays are set to 0 (the corpus files are written in ps and are
+//! read here in the ns of the library, so their 100 would dominate every path from or to a port).
+//! The arrival is then the pure logic delay of the critical path (register to register, port to
+//! register, register to port, port to port), the shortest clock period of the area-only flow.
+//! The columns are the path with the worst setup slack, its delay from the launch edge (the time
+//! of the launch edge itself is not counted), start and end (pin names of our timer,
 //! instance or port names of `OpenSTA`) and the number of endpoints with a setup slack. WNS, TNS
 //! and violators belong to the flows that set a period.
 
@@ -20,15 +21,14 @@ use serde::{Deserialize, Serialize};
 pub(crate) const CLOCK_PERIOD: f64 = 1_000_000.0;
 
 /// What the delay of the critical path includes, recorded in every row.
-pub(crate) const CONSTRAINTS: &str = "clock periods set to the recorded period, input and output \
-delays as the constraint file defines them (absolute); set_driving_cell lines removed \
-(the ASAP7 cells are not in the sky130 library)";
+pub(crate) const CONSTRAINTS: &str = "clock periods set to the recorded period, io delays 0, \
+set_driving_cell lines removed (the ASAP7 cells are not in the sky130 library)";
 
 /// The columns of one timer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModeTiming {
-    /// The arrival time (ns) at the endpoint of the path with the worst setup slack.
+    /// The delay (ns) from the launch edge to the endpoint of the path with the worst setup slack.
     pub critical_path_ns: f64,
     pub startpoint: Option<String>,
     pub endpoint: Option<String>,
@@ -115,6 +115,35 @@ pub(crate) fn with_period(sdc: &str, period: f64) -> Result<String> {
     Ok(out)
 }
 
+/// The constraint text with the value of every `set_input_delay` and `set_output_delay` set to 0.
+/// The corpus files are written in ps and are read in the ns of the library, so their delays
+/// would dominate every path from or to a port.
+pub(crate) fn with_zero_io_delays(sdc: &str) -> String {
+    let mut out = String::new();
+    for l in sdc.lines() {
+        let t = l.trim_start();
+        if t.starts_with("set_input_delay") || t.starts_with("set_output_delay") {
+            let mut done = false;
+            let parts: Vec<&str> = l
+                .split(' ')
+                .map(|w| {
+                    if !done && number(w).is_some() {
+                        done = true;
+                        "0"
+                    } else {
+                        w
+                    }
+                })
+                .collect();
+            out += &parts.join(" ");
+        } else {
+            out += l;
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// The constraint text without its `set_driving_cell` lines. Both timers refuse a library
 /// cell that the library does not have (the ASAP7 cells of the corpus files are not in sky130:
 /// `TIM0205` for ours), so neither times a driving cell.
@@ -180,7 +209,10 @@ pub(crate) fn parse_mode(summary: &str, paths: &str) -> Result<ModeTiming> {
         .context("no `Timed: setup` line in summary.txt")?;
     let v: serde_json::Value = serde_json::from_str(paths).context("paths.json")?;
     let first = v["setup"].get(0).context("no setup path in paths.json")?;
-    let arrival = first["arrival"].as_f64().context("path without arrival")?;
+    // The delay from the launch edge: a path launched on the falling edge does not add the half
+    // period.
+    let arrival = first["arrival"].as_f64().context("path without arrival")?
+        - first["launch"]["clock_time"].as_f64().unwrap_or(0.0);
     Ok(ModeTiming {
         critical_path_ns: arrival / 1000.0,
         startpoint: first["points"][0]["name"].as_str().map(str::to_owned),
@@ -209,15 +241,19 @@ pub(crate) fn parse_sta(text: &str) -> Result<ModeTiming> {
         .nth(1)
         .and_then(|t| t.split("CRITICAL_END").next())
         .context("no critical path block")?;
-    let (mut start, mut end, mut arrival) = (None, None, None);
+    let (mut start, mut end, mut arrival, mut launch) = (None, None, None, None);
     let mut best: Option<(f64, Option<String>, Option<String>, f64)> = None;
     for l in block.lines() {
         let t = l.trim();
         if let Some(x) = t.strip_prefix("Startpoint:") {
             start = x.split_whitespace().next().map(str::to_owned);
             arrival = None;
+            launch = None;
         } else if let Some(x) = t.strip_prefix("Endpoint:") {
             end = x.split_whitespace().next().map(str::to_owned);
+        } else if launch.is_none() && t.contains("clock ") && t.ends_with("edge)") {
+            // `<delay> <time> clock <name> (rise edge)`: the time of the launch edge.
+            launch = t.split_whitespace().next().and_then(number);
         } else if t.ends_with("data arrival time") {
             // The first line is the launch side; the required side repeats it negated.
             if arrival.is_none() {
@@ -228,7 +264,7 @@ pub(crate) fn parse_sta(text: &str) -> Result<ModeTiming> {
             if let (Some(s), Some(a)) = (slack, arrival)
                 && best.as_ref().is_none_or(|b| s < b.0)
             {
-                best = Some((s, start.clone(), end.clone(), a));
+                best = Some((s, start.clone(), end.clone(), a - launch.unwrap_or(0.0)));
             }
         }
     }
@@ -265,6 +301,12 @@ mod tests {
         assert!(t.contains("set_input_delay 100 -clock c"), "{t}");
         assert!(t.contains("-period $clk_period"), "{t}");
         assert_eq!(
+            with_zero_io_delays(
+                "set_input_delay 100 -clock c d\nset_output_delay  2.5 -clock c [x]\nset_load 1.0 q\n"
+            ),
+            "set_input_delay 0 -clock c d\nset_output_delay  0 -clock c [x]\nset_load 1.0 q\n"
+        );
+        assert_eq!(
             without_driving_cells("a\nset_driving_cell -lib_cell X \\\n  -pin Y d\nb\n"),
             "a\nb\n"
         );
@@ -275,9 +317,9 @@ mod tests {
     #[test]
     fn a_mode_is_read_from_the_report_files() {
         let summary = "Endpoints: 9\nTimed: setup 7, hold 5\n";
-        let paths = r#"{"setup":[{"endpoint":"u/q/D","arrival":1234.5,"points":[{"name":"clk_i"}]}],"hold":[]}"#;
+        let paths = r#"{"setup":[{"endpoint":"u/q/D","arrival":1234.5,"launch":{"clock_time":234.5},"points":[{"name":"clk_i"}]}],"hold":[]}"#;
         let m = parse_mode(summary, paths).unwrap();
-        assert!((m.critical_path_ns - 1.2345).abs() < 1e-12);
+        assert!((m.critical_path_ns - 1.0).abs() < 1e-12);
         assert_eq!(m.startpoint.as_deref(), Some("clk_i"));
         assert_eq!(m.endpoint.as_deref(), Some("u/q/D"));
         assert_eq!(m.timed_endpoints, 7);
@@ -287,9 +329,9 @@ mod tests {
     #[test]
     fn the_opensta_output_gives_the_path_with_the_least_slack() {
         let text = "worst slack max 1.0\nworst slack min 0.5\ntns max 0.0\nENDPOINTS 3\n\
-            CRITICAL_BEGIN\nStartpoint: a (input port)\nEndpoint: b (output port)\n\
+            CRITICAL_BEGIN\nStartpoint: a (input port)\n0.0 0.0 clock c (rise edge)\nEndpoint: b (output port)\n\
             3.0 data arrival time\n-3.0 data arrival time\n9.0 slack (MET)\n\
-            Startpoint: c (flop)\nEndpoint: d (flop)\n5.5 data arrival time\n-5.5 data arrival time\n2.0 slack (MET)\n\
+            Startpoint: c (flop)\n10.0 10.0 clock c (fall edge)\nEndpoint: d (flop)\n15.5 data arrival time\n-15.5 data arrival time\n2.0 slack (MET)\n\
             CRITICAL_END\n";
         let m = parse_sta(text).unwrap();
         assert_eq!(m.startpoint.as_deref(), Some("c"));
