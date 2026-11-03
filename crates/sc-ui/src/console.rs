@@ -47,7 +47,7 @@ fn arc_layout<T>() -> Result<Layout, ViewError> {
         .map_err(|_| exhausted())
 }
 fn credit_layout(client: &Client, layout: Layout) -> Result<CallerCredit, ViewError> {
-    client.reserve_caller_bytes(u64::try_from(layout.size()).map_err(|_| exhausted())?)
+    client.reserve_foreground_resident_bytes(u64::try_from(layout.size()).map_err(|_| exhausted())?)
 }
 
 pub(crate) struct Text {
@@ -393,7 +393,78 @@ pub(crate) struct Console {
     failed: bool,
     catalog_failed: bool,
 }
+/// Fixed, already charged owners for an opening session. No parser is started
+/// until the preceding session's parser has retired.
+pub(crate) struct PreparedConsole {
+    editor: Text,
+    editor_retention: EditorRetention,
+    mailbox: Arc<Mailbox>,
+    incarnation: u64,
+    session: SessionId,
+    capacity: usize,
+}
+impl PreparedConsole {
+    pub(crate) fn start(
+        self,
+        workers: &crate::SessionWorkers,
+    ) -> Result<Console, (Self, ViewError)> {
+        let worker =
+            match workers.start_console(|| ConsoleWorker::start_prepared(self.mailbox.clone())) {
+                Ok(worker) => worker,
+                Err(error) => return Err((self, error)),
+            };
+        Ok(Console {
+            editor: self.editor,
+            presentation: Presentation::Fixed("Discovering registry commands…"),
+            last_identity: None,
+            editor_retention: self.editor_retention,
+            mailbox: self.mailbox,
+            wake: worker.wake.clone(),
+            catalog: None,
+            building: Some(Catalog::new()),
+            discovery: None,
+            description: None,
+            catalog_reply: None,
+            description_reply: None,
+            terminal: None,
+            active: None,
+            operation_request: None,
+            incarnation: self.incarnation,
+            sequence: 0,
+            session: self.session,
+            capacity: self.capacity,
+            ended: false,
+            failed: false,
+            catalog_failed: false,
+        })
+    }
+}
 impl Console {
+    pub(crate) fn prepare(
+        client: &Client,
+        session: SessionId,
+    ) -> Result<PreparedConsole, ViewError> {
+        let incarnation = INCARNATION
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
+            .map_err(|_| exhausted())?;
+        let limits = client.negotiated_limits()?;
+        let capacity =
+            usize::try_from(limits.json_bytes.min(limits.frame_bytes)).map_err(|_| exhausted())?;
+        let editor = Text::new(client.reserve_caller_buffer(capacity)?);
+        let editor_retention = EditorRetention {
+            context: None,
+            _credit: client.reserve_caller_bytes(EditorRetention::bytes(capacity)?)?,
+        };
+        let mailbox = ConsoleWorker::prepare(client)?;
+        Ok(PreparedConsole {
+            editor,
+            editor_retention,
+            mailbox,
+            incarnation,
+            session,
+            capacity,
+        })
+    }
     pub(crate) fn start(
         client: &Client,
         session: SessionId,
@@ -483,8 +554,8 @@ impl Console {
         if !matches!(*slot, Stage::Idle) {
             return Err(busy());
         }
-        let replacement = Text::new(client.reserve_caller_buffer(self.capacity)?);
-        let completion = client.reserve_caller_buffer(self.capacity)?;
+        let replacement = Text::new(client.reserve_command_buffer(self.capacity)?);
+        let completion = client.reserve_command_buffer(self.capacity)?;
         let sequence = self.sequence.checked_add(1).ok_or_else(exhausted)?;
         let identity = Identity {
             incarnation: self.incarnation,
@@ -697,6 +768,7 @@ impl Console {
                 cursor,
             })) {
                 Ok(request) => self.discovery = Some(request),
+                Err(error) if error.kind == ErrorKind::Busy => {}
                 Err(error) => {
                     self.catalog_failure();
                     self.show_error(None, &error);
@@ -757,6 +829,9 @@ impl Console {
                         self.description = Some((request, identity, index, intent));
                         self.operation_request = Some(request);
                         *slot = Stage::Waiting(job, index, intent);
+                    }
+                    Err(error) if error.kind == ErrorKind::Busy => {
+                        *slot = Stage::Selected(job, index, intent);
                     }
                     Err(error) => {
                         let completion = job.completion;

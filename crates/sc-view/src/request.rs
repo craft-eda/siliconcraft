@@ -118,7 +118,7 @@ lease_request!(RenewLease);
 lease_request!(ReleaseLease);
 
 /// Explicit wire values shared with the binary tile codec.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u16)]
 pub enum LayerKind {
@@ -166,6 +166,14 @@ fn strict_rect<'de, D: Deserializer<'de>>(d: D) -> Result<CoreRect, D::Error> {
     })
 }
 
+/// Geometry bounds returned by a tile query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TileBounds {
+    Clipped,
+    Source,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TileQuery {
@@ -174,6 +182,7 @@ pub struct TileQuery {
     #[serde(deserialize_with = "strict_rect")]
     pub rect: CoreRect,
     pub lod: u8,
+    pub bounds: TileBounds,
     #[serde(deserialize_with = "bounded_layers")]
     pub layers: Vec<LayerKind>,
     pub max_records: u32,

@@ -520,7 +520,7 @@ fn readonly_stream_tile_uses_canonical_codec_and_correlated_metadata() {
         &mut s,
         3,
         "tile_query",
-        &json!({"lease":lease["lease"],"key":lease["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"layers":["die"],"max_records":8}),
+        &json!({"lease":lease["lease"],"key":lease["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"bounds":"clipped","layers":["die"],"max_records":8}),
     );
     let meta = reply(&mut s, 3);
     let binary = frame(&mut s);

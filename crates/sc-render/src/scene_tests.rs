@@ -60,6 +60,7 @@ fn decoder(tile: &Tile) -> ResponseDecoder {
         .expect(
             RequestId(1),
             &Request::TileQuery(TileQuery {
+                bounds: sc_view::request::TileBounds::Clipped,
                 key: tile.key,
                 lease: LeaseId(1),
                 rect: sc_core::geom::Rect::new(
@@ -123,6 +124,687 @@ fn reply(tile: Tile) -> ReplyHandle<TileReply> {
         panic!("tile response")
     };
     value
+}
+
+#[test]
+fn cover_marquee_deduplicates_across_tiles_in_source_order() {
+    use crate::{CoverRegion, SceneCover};
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![
+            record(Some(2), [4, 1, 16, 9]),
+            record(Some(7), [6, 2, 18, 8]),
+        ])),
+    )
+    .unwrap();
+    let region = |x| CoverRegion {
+        scene: scene.clone(),
+        clip: Rect {
+            x,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        },
+        layer: LayerKind::Instances,
+    };
+    let cover = SceneCover::new(key(), vec![region(10.0), region(0.0)]).unwrap();
+    let visible = SceneVisibility::default();
+    let area = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 20.0,
+        height: 10.0,
+    };
+    assert_eq!(
+        cover.pick_many(area, &visible),
+        vec![
+            ObjectRef {
+                key: key(),
+                object: object(2)
+            },
+            ObjectRef {
+                key: key(),
+                object: object(7)
+            },
+        ]
+    );
+    assert_eq!(
+        cover.pick([10.0, 5.0], 0.0, &visible),
+        Some(ObjectRef {
+            key: key(),
+            object: object(7),
+        })
+    );
+    assert_eq!(
+        cover.pick_many(
+            Rect {
+                x: f64::NAN,
+                ..area
+            },
+            &visible
+        ),
+        []
+    );
+    assert_eq!(cover.pick([f64::NAN, 5.0], 0.0, &visible), None);
+}
+
+#[test]
+fn cover_paints_full_bounds_under_partition_clips_and_one_selection_outline() {
+    use crate::{CoverRegion, SceneCover};
+    let scene = Scene::from_tile(key(), reply(tile(vec![record(Some(2), [4, 1, 10, 9])]))).unwrap();
+    let cover = SceneCover::new(
+        key(),
+        vec![CoverRegion {
+            scene,
+            layer: LayerKind::Instances,
+            clip: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        }],
+    )
+    .unwrap();
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(1.5);
+    let mut viewport = Viewport::physical();
+    viewport.pan(egui::vec2(20.25, 180.25));
+    viewport.zoom_at(2.5, egui::pos2(20.25, 180.25));
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            crate::draw_scene_cover(
+                ui,
+                &cover,
+                &mut viewport,
+                &[ObjectRef {
+                    key: key(),
+                    object: object(2),
+                }],
+                &SceneVisibility::default(),
+                crate::CanvasTool::Select,
+            );
+        },
+    );
+    let source: Vec<_> = output
+        .shapes
+        .iter()
+        .filter(|shape| {
+            matches!(
+                &shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::CELL
+            )
+        })
+        .collect();
+    let selected: Vec<_> = output.shapes.iter().filter(|shape| matches!(
+        &shape.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::SELECTED
+    )).collect();
+    assert_eq!(source.len(), 1);
+    let egui::Shape::Rect(rect) = &source[0].shape else {
+        unreachable!()
+    };
+    let edge = viewport.world_to_screen([10.0, 5.0]).x;
+    assert_eq!(rect.rect.right(), edge);
+    assert_eq!(source[0].clip_rect.right(), edge);
+    assert_eq!(selected.len(), 1);
+    let egui::Shape::Rect(highlight) = &selected[0].shape else {
+        unreachable!()
+    };
+    assert!(highlight.rect.right() > edge);
+    assert!(selected[0].clip_rect.right() > edge);
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn cover_rejects_mixed_view_keys() {
+    let mut other = tile(vec![]);
+    other.key.epoch += 1;
+    let other_key = other.key;
+    let scene = Scene::from_tile(other_key, reply(other)).unwrap();
+    let result = crate::SceneCover::new(
+        key(),
+        vec![crate::CoverRegion {
+            scene,
+            clip: Rect {
+                x: -10.0,
+                y: -10.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            layer: LayerKind::Instances,
+        }],
+    );
+    assert!(
+        matches!(result, Err(SceneError::WrongKey { expected, actual }) if expected == key() && actual == other_key)
+    );
+}
+
+#[test]
+fn retirement_restoration_rejects_different_owners_and_cover_keys() {
+    let first = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
+    let second = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
+    let second_handle = second.clone().into_retirement().0;
+    let (handle, restore) = first.into_retirement();
+    let Err((restore, returned)) = restore.restore(second_handle) else {
+        panic!("different tile owner was accepted")
+    };
+    drop(returned);
+    let first = match restore.restore(handle) {
+        Ok(scene) => scene,
+        Err(_) => panic!("original owner was refused"),
+    };
+    let mut other = tile(vec![]);
+    other.key.epoch += 1;
+    let other_scene = Scene::from_tile(other.key, reply(other)).unwrap();
+    let cover = crate::SceneCover::new(
+        key(),
+        vec![crate::CoverRegion {
+            scene: first.clone(),
+            clip: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            layer: LayerKind::Instances,
+        }],
+    )
+    .unwrap();
+    let mut parts = cover.into_parts();
+    *parts.scenes_mut().next().unwrap() = other_scene;
+    let Err(mut parts) = parts.restore() else {
+        panic!("different view was accepted")
+    };
+    *parts.scenes_mut().next().unwrap() = first;
+    assert!(parts.restore().is_ok());
+}
+
+#[test]
+fn cover_requires_finite_positive_disjoint_same_layer_regions() {
+    let scene = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
+    let region = |clip, layer| crate::CoverRegion {
+        scene: scene.clone(),
+        clip,
+        layer,
+    };
+    let base = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+    };
+    for invalid in [
+        Rect {
+            x: f64::NAN,
+            ..base
+        },
+        Rect {
+            y: f64::INFINITY,
+            ..base
+        },
+        Rect {
+            x: f64::MAX,
+            width: f64::MAX,
+            ..base
+        },
+        Rect { width: 0.0, ..base },
+        Rect {
+            height: -1.0,
+            ..base
+        },
+    ] {
+        assert!(matches!(
+            crate::SceneCover::new(key(), vec![region(invalid, LayerKind::Instances)]),
+            Err(SceneError::InvalidCoverRegion { index: 0 })
+        ));
+    }
+    for overlap in [base, Rect { x: 9.0, ..base }] {
+        assert!(matches!(
+            crate::SceneCover::new(
+                key(),
+                vec![
+                    region(base, LayerKind::Instances),
+                    region(overlap, LayerKind::Instances)
+                ]
+            ),
+            Err(SceneError::OverlappingCoverRegions { .. })
+        ));
+    }
+    assert!(
+        crate::SceneCover::new(
+            key(),
+            vec![
+                region(base, LayerKind::Instances),
+                region(Rect { x: 10.0, ..base }, LayerKind::Instances),
+                region(base, LayerKind::Pins),
+            ]
+        )
+        .is_ok()
+    );
+    // A child replaces the center of its parent using disjoint masks.
+    let masks = [
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 4.0,
+        },
+        Rect {
+            x: 0.0,
+            y: 6.0,
+            width: 10.0,
+            height: 4.0,
+        },
+        Rect {
+            x: 0.0,
+            y: 4.0,
+            width: 4.0,
+            height: 2.0,
+        },
+        Rect {
+            x: 6.0,
+            y: 4.0,
+            width: 4.0,
+            height: 2.0,
+        },
+        Rect {
+            x: 4.0,
+            y: 4.0,
+            width: 2.0,
+            height: 2.0,
+        },
+    ];
+    assert!(
+        crate::SceneCover::new(
+            key(),
+            masks
+                .into_iter()
+                .map(|clip| region(clip, LayerKind::Instances))
+                .collect()
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn cover_cell_pin_preference_searches_past_non_instance_candidates() {
+    let actual = record(Some(1), [0, 0, 10, 10]);
+    let mut non_instance = record(None, [0, 0, 10, 10]);
+    non_instance.object = Some(ObjectId {
+        kind: ObjectKind::Pin,
+        raw: 8,
+    });
+    let mut pin = non_instance.clone();
+    pin.layer = LayerKind::Pins;
+    pin.object = Some(ObjectId {
+        kind: ObjectKind::Pin,
+        raw: 7,
+    });
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![
+            actual.clone(),
+            non_instance.clone(),
+            pin.clone(),
+        ])),
+    )
+    .unwrap();
+    let region = |layer| crate::CoverRegion {
+        scene: scene.clone(),
+        layer,
+        clip: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        },
+    };
+    let cover = crate::SceneCover::new(
+        key(),
+        vec![region(LayerKind::Instances), region(LayerKind::Pins)],
+    )
+    .unwrap();
+    assert_eq!(
+        cover.pick([5.0, 5.0], 0.0, &SceneVisibility::default()),
+        Some(ObjectRef {
+            key: key(),
+            object: object(1)
+        })
+    );
+    let mut hidden = SceneVisibility::default();
+    hidden.set(LayerKind::Instances, false);
+    assert_eq!(
+        cover.pick([5.0, 5.0], 0.0, &hidden).unwrap().object,
+        pin.object.unwrap()
+    );
+    let scene = Scene::from_tile(key(), reply(tile(vec![non_instance, pin.clone()]))).unwrap();
+    let regions = [LayerKind::Instances, LayerKind::Pins]
+        .into_iter()
+        .map(|layer| crate::CoverRegion {
+            scene: scene.clone(),
+            layer,
+            clip: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        })
+        .collect();
+    let cover = crate::SceneCover::new(key(), regions).unwrap();
+    assert_eq!(
+        cover
+            .pick([5.0, 5.0], 0.0, &SceneVisibility::default())
+            .unwrap()
+            .object,
+        pin.object.unwrap()
+    );
+    let mut io = pin;
+    io.object = Some(ObjectId {
+        kind: ObjectKind::IoPin,
+        raw: 9,
+    });
+    let scene = Scene::from_tile(key(), reply(tile(vec![actual, io.clone()]))).unwrap();
+    let regions = [LayerKind::Instances, LayerKind::Pins]
+        .into_iter()
+        .map(|layer| crate::CoverRegion {
+            scene: scene.clone(),
+            layer,
+            clip: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+        })
+        .collect();
+    let cover = crate::SceneCover::new(key(), regions).unwrap();
+    assert_eq!(
+        cover
+            .pick([5.0, 5.0], 0.0, &SceneVisibility::default())
+            .unwrap()
+            .object,
+        io.object.unwrap()
+    );
+}
+
+#[test]
+fn cover_cell_pin_preference_preserves_region_source_order() {
+    let mut pin = record(None, [0, 0, 10, 10]);
+    pin.layer = LayerKind::Pins;
+    pin.object = Some(ObjectId {
+        kind: ObjectKind::Pin,
+        raw: 7,
+    });
+    let scene = Scene::from_tile(
+        key(),
+        reply(tile(vec![
+            record(Some(9), [0, 0, 10, 10]),
+            record(Some(1), [0, 0, 10, 10]),
+            pin,
+        ])),
+    )
+    .unwrap();
+    let cover = crate::SceneCover::new(
+        key(),
+        [LayerKind::Instances, LayerKind::Pins]
+            .into_iter()
+            .map(|layer| crate::CoverRegion {
+                scene: scene.clone(),
+                layer,
+                clip: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+            })
+            .collect(),
+    )
+    .unwrap();
+    let visible = SceneVisibility::default();
+    assert_eq!(
+        scene.pick([5.0, 5.0], 0.0, &visible).unwrap().object,
+        object(1)
+    );
+    assert_eq!(
+        cover.pick([5.0, 5.0], 0.0, &visible).unwrap().object,
+        object(1)
+    );
+}
+
+#[test]
+fn cover_point_hits_match_untiled_scene_at_shared_and_exterior_edges() {
+    let records = vec![
+        record(Some(1), [-10, -10, 0, 0]),
+        record(Some(2), [0, 0, 10, 10]),
+    ];
+    let full = Scene::from_tile(key(), reply(tile(records.clone()))).unwrap();
+    let left = Scene::from_tile(key(), reply(tile(vec![records[0].clone()]))).unwrap();
+    let right = Scene::from_tile(key(), reply(tile(vec![records[1].clone()]))).unwrap();
+    let cover = crate::SceneCover::new(
+        key(),
+        vec![
+            crate::CoverRegion {
+                scene: right,
+                layer: LayerKind::Instances,
+                clip: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+            },
+            crate::CoverRegion {
+                scene: left,
+                layer: LayerKind::Instances,
+                clip: Rect {
+                    x: -10.0,
+                    y: -10.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+            },
+        ],
+    )
+    .unwrap();
+    let visible = SceneVisibility::default();
+    for point in [
+        [0.0, -5.0],
+        [-5.0, 0.0],
+        [0.0, 0.0],
+        [-10.0, -10.0],
+        [10.0, 10.0],
+    ] {
+        assert_eq!(
+            cover.pick(point, 0.0, &visible),
+            full.pick(point, 0.0, &visible),
+            "{point:?}"
+        );
+    }
+}
+
+#[test]
+fn cover_point_hits_match_untiled_scene_at_signed_domain_extremes() {
+    for (lo, hi) in [(i32::MIN, i32::MIN + 10), (i32::MAX - 10, i32::MAX)] {
+        let source = record(Some(3), [lo, lo, hi, hi]);
+        let full = Scene::from_tile(key(), reply(tile(vec![source]))).unwrap();
+        let cover = crate::SceneCover::new(
+            key(),
+            vec![crate::CoverRegion {
+                scene: full.clone(),
+                layer: LayerKind::Instances,
+                clip: Rect {
+                    x: f64::from(lo),
+                    y: f64::from(lo),
+                    width: 10.0,
+                    height: 10.0,
+                },
+            }],
+        )
+        .unwrap();
+        for coordinate in [lo, hi] {
+            let point = [f64::from(coordinate); 2];
+            assert_eq!(
+                cover.pick(point, 0.0, &SceneVisibility::default()),
+                full.pick(point, 0.0, &SceneVisibility::default())
+            );
+        }
+    }
+}
+
+#[test]
+fn adjacent_cover_tiles_paint_shared_source_and_label_at_one_position() {
+    let mut label = record(Some(2), [0, 0, 100, 30]);
+    label.layer = LayerKind::Labels;
+    label.value = RecordValue::Label(0);
+    let mut tile = tile(vec![record(Some(2), [0, 0, 100, 30]), label]);
+    tile.label_pool = b"\x04\0cell".to_vec();
+    let scene = Scene::from_tile(key(), reply(tile)).unwrap();
+    let mut regions = Vec::new();
+    for layer in [LayerKind::Instances, LayerKind::Labels] {
+        for x in [0.0, 50.0] {
+            regions.push(crate::CoverRegion {
+                scene: scene.clone(),
+                layer,
+                clip: Rect {
+                    x,
+                    y: 0.0,
+                    width: 50.0,
+                    height: 30.0,
+                },
+            });
+        }
+    }
+    let cover = crate::SceneCover::new(key(), regions).unwrap();
+    let ctx = egui::Context::default();
+    let mut viewport = Viewport::physical();
+    viewport.pan(egui::vec2(20.25, 100.25));
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 400.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            crate::draw_scene_cover(
+                ui,
+                &cover,
+                &mut viewport,
+                &[],
+                &SceneVisibility::default(),
+                crate::CanvasTool::Select,
+            );
+        },
+    );
+    let rects: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::CELL => {
+                Some((shape.clip_rect, rect.rect))
+            }
+            _ => None,
+        })
+        .collect();
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "cell" => {
+                Some((shape.clip_rect, text.pos))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rects.len(), 2);
+    assert_eq!(rects[0].1, rects[1].1);
+    assert_eq!(rects[0].0.right(), rects[1].0.left());
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels[0].1, labels[1].1);
+    assert_eq!(labels[0].0.right(), labels[1].0.left());
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn cover_paints_only_same_key_inspection_overlay() {
+    let scene = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
+    let cover = crate::SceneCover::new(
+        key(),
+        vec![crate::CoverRegion {
+            scene,
+            clip: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            layer: LayerKind::Instances,
+        }],
+    )
+    .unwrap();
+    let geometry = sc_view::response::EndpointGeometry::Available {
+        source: ObjectId {
+            kind: ObjectKind::IoPin,
+            raw: 7,
+        },
+        bounds: [10, 20, 30, 40],
+        anchor: [10, 20],
+    };
+    let frame = |reference| {
+        let ctx = egui::Context::default();
+        let mut viewport = Viewport::physical();
+        viewport.pan(egui::vec2(20.0, 180.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                crate::draw_scene_cover_with_overlay(
+                    ui,
+                    &cover,
+                    &mut viewport,
+                    &[],
+                    &SceneVisibility::default(),
+                    crate::CanvasTool::Select,
+                    Some(crate::InspectionOverlay::Endpoint {
+                        object: reference,
+                        geometry,
+                    }),
+                );
+            },
+        );
+        let count = output
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape,
+            egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::MACRO)
+            })
+            .count();
+        output.drop_without_applying_deltas();
+        count
+    };
+    let reference = ObjectRef {
+        key: key(),
+        object: object(0),
+    };
+    assert_eq!(frame(reference), 1);
+    let mut stale = reference;
+    stale.key.epoch += 1;
+    assert_eq!(frame(stale), 0);
 }
 
 #[test]

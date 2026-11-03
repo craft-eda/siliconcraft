@@ -109,6 +109,7 @@ fn properties_reject_wrong_identity_and_inverted_source_bounds() {
 }
 fn query() -> Request {
     Request::TileQuery(TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: LeaseId(1),
         key: key(),
         rect: sc_core::geom::Rect {

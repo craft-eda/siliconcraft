@@ -599,6 +599,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
             assert!(client.view_is_valid(&old_display));
             let tile_request = |lease: &sc_view::response::Lease| {
                 Request::TileQuery(TileQuery {
+                    bounds: sc_view::request::TileBounds::Clipped,
                     lease: lease.lease,
                     key: lease.key,
                     rect: Rect::new(Point { x: -500, y: -500 }, Point { x: 1000, y: 1000 }),
@@ -770,6 +771,7 @@ fn checkpoint_roundtrip(constrained: bool) {
     let lease = (*lease).clone();
     let display = client.begin_view(lease.clone());
     let query = Request::TileQuery(TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.lease,
         key: lease.key,
         rect: Rect::new(Point { x: -500, y: -500 }, Point { x: 1000, y: 1000 }),

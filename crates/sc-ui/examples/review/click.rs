@@ -266,12 +266,7 @@ fn verify_empty_state(
     )
 }
 fn scope(session: &sc_ui::Session) -> Result<Value, String> {
-    let (view, request) = session
-        .review_view()
-        .ok_or("Click witness has no displayed authority")?;
-    Ok(
-        json!({"connection":view.connection,"lease":view.lease,"generation":view.generation,"key":view.key,"scene_request":request}),
-    )
+    super::coverage::scope(session).ok_or_else(|| "Click witness has no displayed authority".into())
 }
 fn verify_selection(
     expected: ObjectRef,
@@ -346,7 +341,8 @@ impl ClickProbe {
         };
         let bounds = self.verified_bounds(
             expected,
-            session.scene.as_ref().ok_or("Click scene unavailable")?,
+            super::coverage::object_scene(session, expected)
+                .ok_or("Click source region unavailable")?,
             session.inspection.full_bounds,
         )?;
         super::pixels::OutlineCheck::from_bounds(session, content, bounds)
@@ -394,11 +390,11 @@ impl ClickProbe {
         Ok(self)
     }
     fn snapshot(&self, session: &sc_ui::Session, phase: &str, frame: u64) -> Result<Value, String> {
-        let (desired, submitted, pending, lod) = session.review_view_request();
+        let (desired, submitted, pending, _) = session.review_view_request();
         Ok(
             json!({"phase":phase,"frame":frame,"camera":camera(session),"scope":scope(session)?,
             "accepted_query":self.accepted_coverage,"desired":desired,"submitted":submitted,"pending_tile":pending,
-            "tile":session.scene.as_ref().map(|s|json!({"metadata":s.metadata(),"records":s.records().len(),"lod":lod})),
+            "cover":super::coverage::evidence(session),
             "visibility":{"instances":session.visibility.show(LayerKind::Instances),"rows":session.visibility.show(LayerKind::Rows),
                 "labels":session.visibility.show(LayerKind::Labels),"pins":session.visibility.show(LayerKind::Pins),
                 "port_pins":session.visibility.port_pins,"cell_pins":session.visibility.cell_pins},
@@ -589,11 +585,7 @@ impl ClickProbe {
         if let Some(error) = &session.inspection.error {
             return Err(error.clone());
         }
-        let key = session
-            .scene
-            .as_ref()
-            .ok_or("Click scene unavailable")?
-            .key();
+        let key = super::coverage::key(session).ok_or("Click cover unavailable")?;
         if let Some(expected) = self.key {
             require(key == expected, "displayed source key changed")?;
         } else {
@@ -627,7 +619,7 @@ impl ClickProbe {
                 [die.x, die.y, die.x + die.width, die.y + die.height] == self.die.map(f64::from),
                 "native die differs from independent source",
             )?;
-            self.metadata["initial_scene"] = json!({"die":self.die,"scope":self.initial_scope,"records":session.scene.as_ref().map(|s|s.records().len()),"metadata":session.scene.as_ref().map(sc_render::Scene::metadata)});
+            self.metadata["initial_scene"] = json!({"die":self.die,"scope":self.initial_scope,"cover":super::coverage::evidence(session)});
             let [x, y, right, top] = self.bounds.map(f64::from);
             require(
                 right > x && top > y,
@@ -658,7 +650,8 @@ impl ClickProbe {
                 return Ok(None);
             }
             let canvas = session.canvas.ok_or("Click canvas unavailable")?;
-            let scene = session.scene.as_ref().ok_or("Click scene unavailable")?;
+            let scene = super::coverage::object_scene(session, expected)
+                .ok_or("Click source region unavailable")?;
             require(
                 scene.records().iter().any(|r| {
                     r.layer == LayerKind::Instances
@@ -731,11 +724,12 @@ impl ClickProbe {
                         4.0 / session.viewport.scale(),
                         &session.visibility
                     ))
-                    .or_else(|| session.scene.as_ref().and_then(|s| s.pick(
+                    .or_else(|| super::coverage::pick(
+                        session,
                         session.viewport.screen_to_world(click.point),
                         4.0 / session.viewport.scale(),
                         &session.visibility
-                    )))
+                    ))
             );
             self.click_evidence[index] = Some(released.clone());
             if self.phase == Phase::WideClick {
@@ -751,7 +745,8 @@ impl ClickProbe {
             &session.inspection.selected,
             session.inspection.properties.as_deref(),
             session.inspection.full_bounds,
-            session.scene.as_ref().ok_or("Click scene unavailable")?,
+            super::coverage::object_scene(session, expected)
+                .ok_or("Click source region unavailable")?,
         )? {
             return Ok(None);
         }
@@ -776,11 +771,12 @@ impl ClickProbe {
                     4.0 / session.viewport.scale(),
                     &session.visibility
                 ))
-                .or_else(|| session.scene.as_ref().and_then(|s| s.pick(
+                .or_else(|| super::coverage::pick(
+                    session,
                     session.viewport.screen_to_world(click.point),
                     4.0 / session.viewport.scale(),
                     &session.visibility
-                )))
+                ))
         );
         if self.phase == Phase::CloseClick && self.second.is_some() {
             self.click_evidence[0] = Some(metadata["click"].clone());

@@ -32,6 +32,49 @@ pub fn draw_scene(
     draw_scene_with_overlay(ui, scene, viewport, selected, visibility, tool, None)
 }
 
+/// Draw an ordered cover of same-view regions.
+pub fn draw_scene_cover(
+    ui: &mut Ui,
+    cover: &crate::SceneCover,
+    viewport: &mut Viewport,
+    selected: &[ObjectRef],
+    visibility: &SceneVisibility,
+    tool: CanvasTool,
+) -> SceneResponse {
+    draw_scene_inner(
+        ui,
+        None,
+        Some(cover),
+        viewport,
+        selected,
+        visibility,
+        tool,
+        None,
+    )
+}
+
+/// Draw a same-view inspection overlay above a covered scene.
+pub fn draw_scene_cover_with_overlay(
+    ui: &mut Ui,
+    cover: &crate::SceneCover,
+    viewport: &mut Viewport,
+    selected: &[ObjectRef],
+    visibility: &SceneVisibility,
+    tool: CanvasTool,
+    overlay: Option<InspectionOverlay<'_>>,
+) -> SceneResponse {
+    draw_scene_inner(
+        ui,
+        None,
+        Some(cover),
+        viewport,
+        selected,
+        visibility,
+        tool,
+        overlay,
+    )
+}
+
 /// Draw a same-view bounded inspection overlay above the viewport records.
 #[allow(
     clippy::too_many_lines,
@@ -46,7 +89,37 @@ pub fn draw_scene_with_overlay(
     tool: CanvasTool,
     overlay: Option<InspectionOverlay<'_>>,
 ) -> SceneResponse {
-    let overlay = overlay.filter(|overlay| overlay.key() == scene.key());
+    draw_scene_inner(
+        ui,
+        Some(scene),
+        None,
+        viewport,
+        selected,
+        visibility,
+        tool,
+        overlay,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one input frame serves both scene forms"
+)]
+fn draw_scene_inner(
+    ui: &mut Ui,
+    scene: Option<&Scene>,
+    cover: Option<&crate::SceneCover>,
+    viewport: &mut Viewport,
+    selected: &[ObjectRef],
+    visibility: &SceneVisibility,
+    tool: CanvasTool,
+    overlay: Option<InspectionOverlay<'_>>,
+) -> SceneResponse {
+    let key = scene
+        .map(Scene::key)
+        .or_else(|| cover.map(crate::SceneCover::key));
+    let overlay = overlay.filter(|overlay| Some(overlay.key()) == key);
     viewport.use_physical_coordinates();
     let (canvas, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let mut result = SceneResponse::default();
@@ -90,7 +163,10 @@ pub fn draw_scene_with_overlay(
             };
             match tool {
                 CanvasTool::Select => {
-                    let ids = scene.pick_many(area, visibility);
+                    let ids = scene.map_or_else(
+                        || cover.map_or_else(Vec::new, |cover| cover.pick_many(area, visibility)),
+                        |scene| scene.pick_many(area, visibility),
+                    );
                     result.clear_selection = ids.is_empty();
                     result.picked_many = Some(ids);
                 }
@@ -107,7 +183,16 @@ pub fn draw_scene_with_overlay(
                 CanvasTool::Select => {
                     result.picked = overlay
                         .and_then(|overlay| overlay.pick(world, 4.0 / viewport.scale(), visibility))
-                        .or_else(|| scene.pick(world, 4.0 / viewport.scale(), visibility));
+                        .or_else(|| {
+                            scene.and_then(|scene| {
+                                scene.pick(world, 4.0 / viewport.scale(), visibility)
+                            })
+                        })
+                        .or_else(|| {
+                            cover.and_then(|cover| {
+                                cover.pick(world, 4.0 / viewport.scale(), visibility)
+                            })
+                        });
                     result.clear_selection = result.picked.is_none();
                 }
                 CanvasTool::Zoom => viewport.zoom_at(1.5, pointer),
@@ -116,7 +201,11 @@ pub fn draw_scene_with_overlay(
         }
     }
     let painter = ui.painter_at(canvas);
-    paint_scene(&painter, scene, viewport, selected, visibility);
+    if let Some(scene) = scene {
+        paint_scene(&painter, scene, viewport, selected, visibility);
+    } else if let Some(cover) = cover {
+        paint_cover(&painter, cover, viewport, selected, visibility);
+    }
     if let Some(overlay) = overlay {
         paint_overlay(&painter, overlay, viewport, selected, visibility);
     }
@@ -208,6 +297,17 @@ fn paint_scene(
 ) {
     let canvas = painter.clip_rect();
     painter.rect_filled(canvas, 0.0, Color32::BLACK);
+    paint_scene_content(painter, scene, viewport, visibility);
+    paint_selection(painter, scene, viewport, selected, visibility);
+}
+
+fn paint_scene_content(
+    painter: &Painter,
+    scene: &Scene,
+    viewport: &Viewport,
+    visibility: &SceneVisibility,
+) {
+    let canvas = painter.clip_rect();
     for record in scene
         .paint_records()
         .filter(|record| visibility.show_source(record.layer, record.object))
@@ -263,6 +363,16 @@ fn paint_scene(
             RecordValue::Rectangle | RecordValue::Label(_) | RecordValue::Density(_) => {}
         }
     }
+}
+
+fn paint_selection(
+    painter: &Painter,
+    scene: &Scene,
+    viewport: &Viewport,
+    selected: &[ObjectRef],
+    visibility: &SceneVisibility,
+) {
+    let canvas = painter.clip_rect();
     if selected.is_empty() {
         return;
     }
@@ -295,6 +405,82 @@ fn paint_scene(
             let rect = screen_rect(viewport, record_bounds(record)).expand(3.0);
             if rect.intersects(canvas) {
                 painter.rect_stroke(rect, 0.0, Stroke::new(2.0, SELECTED), StrokeKind::Outside);
+            }
+        }
+    }
+}
+
+fn paint_cover(
+    painter: &Painter,
+    cover: &crate::SceneCover,
+    viewport: &Viewport,
+    selected: &[ObjectRef],
+    visibility: &SceneVisibility,
+) {
+    painter.rect_filled(painter.clip_rect(), 0.0, Color32::BLACK);
+    for layer in crate::scene::LAYERS {
+        if !visibility.show(layer) {
+            continue;
+        }
+        let mut only = *visibility;
+        for other in crate::scene::LAYERS {
+            only.set(other, other == layer && visibility.show(other));
+        }
+        for region in cover
+            .regions()
+            .iter()
+            .filter(|region| region.layer == layer)
+        {
+            let clip = screen_rect(viewport, region.clip).intersect(painter.clip_rect());
+            if clip.is_positive() {
+                paint_scene_content(
+                    &painter.with_clip_rect(clip),
+                    &region.scene,
+                    viewport,
+                    &only,
+                );
+            }
+        }
+    }
+    // Source bounds can extend outside a tile, including the expanded selection stroke.
+    // Draw each distinct source shape once on the canvas rather than clipping its highlight.
+    let mut seen = std::collections::BTreeSet::new();
+    for region in cover.regions() {
+        for record in region
+            .scene
+            .paint_records()
+            .filter(|record| record.layer == region.layer)
+        {
+            let Some(object) = record.object else {
+                continue;
+            };
+            if !visibility.show_source(record.layer, record.object)
+                || !selected.contains(&ObjectRef {
+                    key: cover.key(),
+                    object,
+                })
+                || matches!(
+                    record.value,
+                    RecordValue::Density(_) | RecordValue::Label(_)
+                )
+                || !seen.insert((record.layer, object, record.coordinates))
+            {
+                continue;
+            }
+            if matches!(record.value, RecordValue::LogicalSegment) {
+                let [x0, y0, x1, y1] = record.coordinates.map(f64::from);
+                painter.line_segment(
+                    [
+                        viewport.world_to_screen([x0, y0]),
+                        viewport.world_to_screen([x1, y1]),
+                    ],
+                    Stroke::new(2.0, SELECTED),
+                );
+            } else {
+                let rect = screen_rect(viewport, record_bounds(record)).expand(3.0);
+                if rect.intersects(painter.clip_rect()) {
+                    painter.rect_stroke(rect, 0.0, Stroke::new(2.0, SELECTED), StrokeKind::Outside);
+                }
             }
         }
     }

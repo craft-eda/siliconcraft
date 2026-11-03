@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+review-metrics = []
+
 [dependencies]
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core", features = ["serde"] }

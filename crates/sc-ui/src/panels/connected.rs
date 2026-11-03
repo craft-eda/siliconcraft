@@ -9,8 +9,8 @@ use sc_view::{
     ObjectRef,
     request::LayerKind,
     response::{
-        EndpointGeometry, JoinedNet, NetEndpoint, ObjectGeometry, ObjectPath, Property,
-        PropertyMaster,
+        EndpointGeometry, JoinedNet, LayerUnavailable, NetEndpoint, ObjectGeometry, ObjectPath,
+        Property, PropertyMaster,
     },
 };
 #[cfg(test)]
@@ -36,8 +36,18 @@ pub(super) fn body(
                 for message in diagnostics.iter().chain(&session.diagnostics) {
                     ui.label(message);
                 }
-                if let Some(scene) = &session.scene {
-                    for unavailable in &scene.metadata().data.unavailable_layers {
+                for layer in [
+                    LayerKind::Die,
+                    LayerKind::Core,
+                    LayerKind::Rows,
+                    LayerKind::Instances,
+                    LayerKind::Pins,
+                    LayerKind::Blockages,
+                    LayerKind::LogicalConnections,
+                    LayerKind::Labels,
+                    LayerKind::Density,
+                ] {
+                    if let Some(unavailable) = layer_unavailable(session, layer) {
                         ui.label(format!(
                             "{:?}: {}{}",
                             unavailable.layer,
@@ -66,6 +76,31 @@ pub(super) fn body(
         }
     }
 }
+fn layer_unavailable(session: &Session, layer: LayerKind) -> Option<&LayerUnavailable> {
+    if let Some(cover) = &session.cover {
+        return cover
+            .regions()
+            .iter()
+            .filter(|region| region.layer == layer)
+            .find_map(|region| {
+                region
+                    .scene
+                    .metadata()
+                    .data
+                    .unavailable_layers
+                    .iter()
+                    .find(|item| item.layer == layer)
+            });
+    }
+    session.scene.as_ref().and_then(|scene| {
+        scene
+            .metadata()
+            .data
+            .unavailable_layers
+            .iter()
+            .find(|item| item.layer == layer)
+    })
+}
 fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occlusion: f32) {
     let screen = ui.available_rect_before_wrap();
     session.canvas = Some(screen);
@@ -87,19 +122,32 @@ fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occl
         ui.weak(&session.status);
         return;
     };
-    let response = sc_render::draw_scene_with_overlay(
-        ui,
-        scene,
-        &mut session.viewport,
-        &session.inspection.selected,
-        &session.visibility,
-        match tool {
-            crate::app::Tool::Select => sc_render::CanvasTool::Select,
-            crate::app::Tool::Pan => sc_render::CanvasTool::Pan,
-            crate::app::Tool::Zoom => sc_render::CanvasTool::Zoom,
-        },
-        session.inspection.overlay(),
-    );
+    let canvas_tool = match tool {
+        crate::app::Tool::Select => sc_render::CanvasTool::Select,
+        crate::app::Tool::Pan => sc_render::CanvasTool::Pan,
+        crate::app::Tool::Zoom => sc_render::CanvasTool::Zoom,
+    };
+    let response = if let Some(cover) = &session.cover {
+        sc_render::draw_scene_cover_with_overlay(
+            ui,
+            cover,
+            &mut session.viewport,
+            &session.inspection.selected,
+            &session.visibility,
+            canvas_tool,
+            session.inspection.overlay(),
+        )
+    } else {
+        sc_render::draw_scene_with_overlay(
+            ui,
+            scene,
+            &mut session.viewport,
+            &session.inspection.selected,
+            &session.visibility,
+            canvas_tool,
+            session.inspection.overlay(),
+        )
+    };
     session.pointer = response.pointer;
     if let Some(message) = session.design_fit_message() {
         ui.painter().with_clip_rect(screen).text(
@@ -136,13 +184,7 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
         egui::Color32::CYAN,
         false,
     );
-    if let Some(unavailable) = session.scene.as_ref().and_then(|s| {
-        s.metadata()
-            .data
-            .unavailable_layers
-            .iter()
-            .find(|u| u.layer == LayerKind::Pins)
-    }) {
+    if let Some(unavailable) = layer_unavailable(session, LayerKind::Pins) {
         ui.weak(format!(
             "Pin geometry (shared source): {}{}",
             unavailable.reason,
@@ -190,13 +232,7 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
         let mut visible = session.visibility.show(layer);
         super::layer(ui, &mut visible, label, color, outline);
         session.visibility.set(layer, visible);
-        if let Some(unavailable) = session.scene.as_ref().and_then(|s| {
-            s.metadata()
-                .data
-                .unavailable_layers
-                .iter()
-                .find(|u| u.layer == layer)
-        }) {
+        if let Some(unavailable) = layer_unavailable(session, layer) {
             ui.weak(format!(
                 "{}{}",
                 unavailable.reason,
@@ -211,11 +247,7 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
     session.refresh_visible_layers();
     ui.separator();
     ui.weak("Routed geometry, timing overlays and quantitative density are unavailable.");
-    if session
-        .scene
-        .as_ref()
-        .is_some_and(|s| s.metadata().truncated)
-    {
+    if session.geometry_incomplete() {
         ui.label(
             "Some geometry is omitted at this view. Zooming in or hiding other categories can reveal it.",
         );

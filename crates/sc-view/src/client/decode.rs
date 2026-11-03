@@ -207,6 +207,10 @@ pub struct ResponseDecoder {
     raw_scratch: Option<Credit>,
     session: Option<crate::SessionId>,
     timing: Option<crate::timing::TimingCapability>,
+    #[cfg(feature = "review-metrics")]
+    review_tiles: u64,
+    #[cfg(feature = "review-metrics")]
+    review_decode_ns: u64,
 }
 impl ResponseDecoder {
     /// # Errors
@@ -229,7 +233,18 @@ impl ResponseDecoder {
             raw_scratch: None,
             session: None,
             timing: None,
+            #[cfg(feature = "review-metrics")]
+            review_tiles: 0,
+            #[cfg(feature = "review-metrics")]
+            review_decode_ns: 0,
         }
+    }
+    #[cfg(feature = "review-metrics")]
+    pub(super) fn take_review_counters(&mut self) -> (u64, u64) {
+        (
+            std::mem::take(&mut self.review_tiles),
+            std::mem::take(&mut self.review_decode_ns),
+        )
     }
     /// Register one expected response family before sending its request.
     /// # Errors
@@ -307,6 +322,23 @@ impl ResponseDecoder {
                     break;
                 }
                 let header = FrameHeader::decode(&self.header, &self.limits)?;
+                if header.kind == FrameKind::Tile
+                    && let Some(Expected {
+                        request: Expectation::TileQuery(query),
+                        ..
+                    }) = self.expected.get(&RequestId(header.request_id))
+                {
+                    // Even an unreferenced label pool is accepted by the codec, so
+                    // retain its full negotiated allowance for every tile profile.
+                    let max = u64::from(query.max_records)
+                        .checked_mul(32)
+                        .and_then(|records| records.checked_add(64))
+                        .and_then(|base| base.checked_add(self.limits.tile_label_bytes))
+                        .ok_or_else(|| invalid("tile query bound overflow"))?;
+                    if header.payload_bytes as u64 > max {
+                        return Err(invalid("tile payload exceeds query bound"));
+                    }
+                }
                 let raw = self
                     .expected
                     .get(&RequestId(header.request_id))
@@ -314,6 +346,8 @@ impl ResponseDecoder {
                         matches!(
                             expected.request,
                             Expectation::CommandRequest(_)
+                                | Expectation::Undo(_)
+                                | Expectation::Redo(_)
                                 | Expectation::RegistryDescribe { .. }
                                 | Expectation::ObservationsQuery(_)
                         )
@@ -400,11 +434,31 @@ impl ResponseDecoder {
         }
         Ok(out)
     }
+    fn frame(
+        &mut self,
+        frame: Frame,
+        credit: Credit,
+    ) -> Result<Option<DecodedResponse>, ViewError> {
+        #[cfg(feature = "review-metrics")]
+        let started = self
+            .expected
+            .get(&RequestId(frame.request_id))
+            .is_some_and(|expected| matches!(&expected.request, Expectation::TileQuery(_)))
+            .then(std::time::Instant::now);
+        let result = self.frame_inner(frame, credit);
+        #[cfg(feature = "review-metrics")]
+        if let Some(started) = started {
+            self.review_decode_ns = self
+                .review_decode_ns
+                .saturating_add(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        }
+        result
+    }
     #[allow(
         clippy::too_many_lines,
         reason = "closed typed response-family dispatch retains correlation and ownership at one boundary"
     )]
-    fn frame(
+    fn frame_inner(
         &mut self,
         frame: Frame,
         credit: Credit,
@@ -455,6 +509,10 @@ impl ResponseDecoder {
                 stamp,
             ));
             self.expected.remove(&id);
+            #[cfg(feature = "review-metrics")]
+            {
+                self.review_tiles = self.review_tiles.saturating_add(1);
+            }
             return Ok(Some((id, Ok(reply))));
         }
         if expected.metadata.is_some() {
@@ -823,6 +881,89 @@ pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
 #[cfg(test)]
 mod raw_owner_tests {
     use super::*;
+    #[test]
+    fn action_terminal_uses_raw_response_allowance_for_undo_and_redo() {
+        let limits = Limits::default();
+        let view = ViewKey {
+            session: crate::SessionId([4; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let expected = crate::CommandStateKey { view, revision: 4 };
+        for request in [
+            Request::Undo(crate::request::Undo { expected }),
+            Request::Redo(crate::request::Redo { expected }),
+        ] {
+            let payload =
+                serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{
+                    "key":view,"command_state":{"view":view,"revision":5},"outcome":"accepted",
+                    "recovery":"not_needed","readiness":"ready","publication":"closed",
+                    "report":{"availability":"unavailable","reason":"resource_exhausted"}
+                }}))
+                .unwrap();
+            let owner = crate::cache::encoded_owner_bytes::<RawCommandResponse>() as u64;
+            let raw_peak = 6 * payload.len() as u64 + owner + 4096;
+            let budget = Budget::new(raw_peak);
+            let mut decoder = ResponseDecoder::with_budget(limits.clone(), budget.clone());
+            decoder.session = Some(view.session);
+            decoder.expect(RequestId(2), &request).unwrap();
+            let wire = crate::frame::encode_frame(
+                &Frame {
+                    kind: FrameKind::Json,
+                    request_id: 2,
+                    payload,
+                },
+                &limits,
+            )
+            .unwrap();
+            let result = decoder.feed(&wire).unwrap();
+            assert!(matches!(&result[0].1, Ok(ViewReply::Command(_))));
+            drop(result);
+            assert_eq!(budget.used(), 0);
+        }
+    }
+    #[test]
+    fn tile_header_exceeding_query_record_bound_is_rejected_before_reservation() {
+        let limits = Limits {
+            tile_label_bytes: 1,
+            ..Limits::default()
+        };
+        let budget = Budget::new(limits.cache_bytes);
+        let key = ViewKey {
+            session: crate::SessionId([4; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let request = Request::TileQuery(crate::request::TileQuery {
+            lease: crate::LeaseId(1),
+            key,
+            rect: sc_core::geom::Rect::new(
+                sc_core::geom::Point { x: 0, y: 0 },
+                sc_core::geom::Point { x: 10, y: 10 },
+            ),
+            lod: 2,
+            bounds: crate::request::TileBounds::Source,
+            layers: vec![crate::request::LayerKind::Instances],
+            max_records: 1,
+        });
+        let mut decoder = ResponseDecoder::with_budget(limits.clone(), Arc::clone(&budget));
+        decoder.expect(RequestId(2), &request).unwrap();
+        let header = FrameHeader {
+            kind: FrameKind::Tile,
+            request_id: 2,
+            payload_bytes: 98,
+        }
+        .encode(&limits)
+        .unwrap();
+        let error = decoder.feed(&header).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        assert_eq!(error.message, "tile payload exceeds query bound");
+        assert_eq!(budget.used(), 0);
+    }
     #[test]
     fn action_terminals_require_exact_accepted_and_rejected_revisions() {
         let limits = Limits::default();

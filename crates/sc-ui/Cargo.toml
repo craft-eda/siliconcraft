@@ -9,9 +9,13 @@ rust-version = "1.95"
 [lints]
 workspace = true
 
+[features]
+review-metrics = ["sc-view/review-metrics"]
+
 [dependencies]
 egui.workspace = true
 eframe.workspace = true
+lru = "=0.18.5"
 serde.workspace = true
 serde_json.workspace = true
 sc-api = { path = "../sc-api", features = ["command_line"] }

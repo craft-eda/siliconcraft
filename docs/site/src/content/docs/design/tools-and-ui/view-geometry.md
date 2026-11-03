@@ -20,7 +20,9 @@ The binary tile format is unchanged. A typed `QueryResult<TileMetadata>` accompa
 
 ## Selection and detail
 
-All emitted rectangles are clipped to the request rectangle; touching half-open edges emit nothing. A bounded maximum heap selects the smallest identities across all matching candidates, so a record limit does not select the first leaves encountered in the tree. Ordering is layer, object kind and raw ID, shape ordinal, then coordinates. Query traversal and heap draining check work and cancellation explicitly. No input-sized sorting call hides traversal work.
+Each request selects `clipped` or `source` bounds. Individual records in `clipped` mode use their intersection with the request rectangle; `source` mode retains the original bounds of each intersecting record. Touching half-open edges emit nothing. Overview envelopes remain clipped in either mode. A bounded maximum heap selects the smallest identities across all matching candidates, so a record limit does not select the first leaves encountered in the tree. Ordering is layer, object kind and raw ID, shape ordinal, then coordinates. Query traversal and heap draining check work and cancellation explicitly. No input-sized sorting call hides traversal work.
+
+Source mode preserves the full geometry of intersecting individual detail records across tile edges. It does not change physical source availability, and it does not disable record-cap truncation; those remain separate response states.
 
 Level of detail is application policy:
 

@@ -293,7 +293,7 @@ fn served_checkpoint_keeps_real_source_identity_and_read_only_errors() {
         &mut stream,
         5,
         "tile_query",
-        json!({"lease":lease["result"]["lease"],"key":lease["result"]["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":3,"layers":["die","blockages"],"max_records":8}),
+        json!({"lease":lease["result"]["lease"],"key":lease["result"]["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":3,"bounds":"clipped","layers":["die","blockages"],"max_records":8}),
     );
     assert_eq!(metadata["result"]["key"], lease["result"]["key"]);
     let mut header = [0; 24];

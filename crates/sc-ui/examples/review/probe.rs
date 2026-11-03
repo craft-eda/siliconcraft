@@ -46,14 +46,13 @@ impl LocalProbe {
                     "failed open must retain the coherent selected design",
                 )?;
                 require(
-                    local.scene.as_ref().map(sc_render::Scene::key) == self.previous.map(|o| o.key),
+                    super::coverage::key(local) == self.previous.map(|o| o.key),
                     "failed open changed displayed identity",
                 )?;
                 local.disconnect();
                 require(
                     local.disconnected
-                        && local.scene.as_ref().map(sc_render::Scene::key)
-                            == self.previous.map(|o| o.key),
+                        && super::coverage::key(local) == self.previous.map(|o| o.key),
                     "disconnect must retain explicit stale geometry",
                 )?;
                 app.open_checkpoint(
@@ -75,7 +74,7 @@ impl LocalProbe {
             return Err(local.status.clone());
         }
         if self.phase == 2 {
-            if local.scene.as_ref().map(sc_render::Scene::key) == self.previous.map(|o| o.key) {
+            if super::coverage::key(local) == self.previous.map(|o| o.key) {
                 return Ok(None);
             }
             require(
@@ -115,7 +114,7 @@ impl LocalProbe {
         {
             return Ok(None);
         }
-        metadata["lifecycle"] = serde_json::json!({"failed_open_code":"DB0101","previous_selection":self.previous,"reopened_view":local.scene.as_ref().map(sc_render::Scene::key),"old_reference_rejected":true,"disconnect_retained_stale_scene":true,"previous_server_reaped":true});
+        metadata["lifecycle"] = serde_json::json!({"failed_open_code":"DB0101","previous_selection":self.previous,"reopened_view":super::coverage::key(local),"old_reference_rejected":true,"disconnect_retained_stale_scene":true,"previous_server_reaped":true});
         self.metadata = Some(metadata);
         self.phase = 4;
         Ok(self.metadata.clone())
@@ -199,9 +198,11 @@ impl Probe {
                         == [0.0, 0.0, 29900.0, 10880.0],
                     "die bounds",
                 )?;
-                let scene = session.scene.as_ref().ok_or("Missing real scene")?;
-                let label_count = scene
-                    .records()
+                if !session.review_view_settled() {
+                    return Ok(None);
+                }
+                let records = super::coverage::records(session);
+                let label_count = records
                     .iter()
                     .filter(|r| r.layer == LayerKind::Labels)
                     .count();
@@ -209,7 +210,7 @@ impl Probe {
                     label_count == 20,
                     &format!(
                         "expected 20 real instance labels, received {label_count}; metadata {:?}",
-                        scene.metadata()
+                        super::coverage::evidence(session)
                     ),
                 )?;
                 require(
@@ -221,8 +222,7 @@ impl Probe {
                     (ObjectKind::Instance, 20),
                     (ObjectKind::IoPin, 10),
                 ] {
-                    let objects: BTreeSet<_> = scene
-                        .records()
+                    let objects: BTreeSet<_> = records
                         .iter()
                         .filter_map(|r| r.object)
                         .filter(|id| id.kind == kind)
@@ -233,12 +233,29 @@ impl Probe {
                     )?;
                 }
                 require(
-                    scene
-                        .metadata()
-                        .data
-                        .unavailable_layers
-                        .iter()
-                        .any(|u| u.layer == LayerKind::Core && !u.partial),
+                    session.review_cover().map_or_else(
+                        || {
+                            session.scene.as_ref().is_some_and(|scene| {
+                                scene
+                                    .metadata()
+                                    .data
+                                    .unavailable_layers
+                                    .iter()
+                                    .any(|u| u.layer == LayerKind::Core && !u.partial)
+                            })
+                        },
+                        |cover| {
+                            cover.regions().iter().any(|region| {
+                                region
+                                    .scene
+                                    .metadata()
+                                    .data
+                                    .unavailable_layers
+                                    .iter()
+                                    .any(|u| u.layer == LayerKind::Core && !u.partial)
+                            })
+                        },
+                    ),
                     "core must be explicitly unavailable",
                 )?;
                 session.browse(sc_ui::Browse::Search("f0".into()));
@@ -290,9 +307,12 @@ impl Probe {
                     session.browse(sc_ui::Browse::Search("b0".into()));
                     self.phase = 3;
                 } else {
-                    let scene = session.scene.as_ref().ok_or("Missing real scene")?;
+                    if !session.review_view_settled() {
+                        return Ok(None);
+                    }
+                    let records = super::coverage::records(session);
                     require(
-                        scene.records().iter().any(|r| {
+                        records.iter().any(|r| {
                             r.object == Some(reference.object)
                                 && r.layer == LayerKind::Instances
                                 && r.coordinates == bounds
@@ -314,11 +334,12 @@ impl Probe {
                     }
                     let point = [1150.0, 1360.0];
                     require(
-                        scene.pick(point, 0.0, &visibility) == Some(reference),
+                        super::coverage::pick(session, point, 0.0, &visibility) == Some(reference),
                         "real canvas pick linkage",
                     )?;
                     require(
-                        scene.pick_many(
+                        super::coverage::pick_many(
+                            session,
                             sc_render::Rect {
                                 x: 460.0,
                                 y: 0.0,
@@ -331,7 +352,7 @@ impl Probe {
                     )?;
                     visibility.set(LayerKind::Instances, false);
                     require(
-                        scene.pick(point, 0.0, &visibility).is_none(),
+                        super::coverage::pick(session, point, 0.0, &visibility).is_none(),
                         "hidden instances must not pick",
                     )?;
                     let canvas = session.canvas.ok_or("Native canvas unavailable")?;
@@ -476,12 +497,9 @@ impl Probe {
                     return Err("First CLK geometry unavailable".into());
                 };
                 require(
-                    session.scene.as_ref().is_some_and(|scene| {
-                        scene
-                            .records()
-                            .iter()
-                            .any(|r| r.object == Some(source) && r.coordinates == bounds)
-                    }),
+                    super::coverage::records(session)
+                        .iter()
+                        .any(|r| r.object == Some(source) && r.coordinates == bounds),
                     "actual tile agrees with net endpoint geometry source",
                 )?;
                 let overlay = session.inspection.overlay().ok_or("No net overlay")?;

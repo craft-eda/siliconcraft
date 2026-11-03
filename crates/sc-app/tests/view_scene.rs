@@ -136,6 +136,7 @@ fn tile_clips_geometry_and_omits_offscreen_blockages() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(20, 30, 100, 100),
@@ -190,6 +191,7 @@ fn tile_signals_truncation_when_many_visible_records_exceed_the_limit() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 100, 100),
@@ -399,6 +401,7 @@ fn layer_filtering_recovers_exact_pins_before_the_shared_record_cap() {
         let job = Job::new(None);
         let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
         let mut query = TileQuery {
+            bounds: sc_view::request::TileBounds::Clipped,
             lease: lease.id,
             key: lease.key,
             rect: rect(0, 0, 120, 40),
@@ -525,6 +528,7 @@ fn tiles_use_instance_and_pin_geometry_for_all_orientations() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 200, 40),
@@ -657,6 +661,7 @@ fn physical_io_tiles_keep_ids_and_oriented_offsets_through_clipping() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let mut query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 200, 40),
@@ -759,6 +764,7 @@ fn physical_io_tiles_report_exact_omissions_and_ignore_deleted_shapes() {
                 assert_eq!(job.progress().done, 4);
             }
             let query = TileQuery {
+                bounds: sc_view::request::TileBounds::Clipped,
                 lease: lease.id,
                 key: lease.key,
                 rect: rect(0, 0, 200, 40),
@@ -829,6 +835,7 @@ fn physical_io_tiles_charge_visits_and_release_failed_build_credit() {
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).unwrap();
     let indexed = budget.available_bytes();
     let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 200, 40),
@@ -901,6 +908,7 @@ fn missing_core_is_reported_without_hiding_the_die() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 100, 100),
@@ -955,6 +963,7 @@ fn cancelled_build_and_query_release_reservations() {
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     assert!(budget.available_bytes() < available);
     let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(200, 200, 300, 300),
@@ -993,6 +1002,7 @@ fn retained_index_rejects_released_lease() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 10, 10),
@@ -1101,6 +1111,7 @@ fn full_signed_coordinate_range_is_queryable() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX),
@@ -1185,6 +1196,7 @@ fn labels_are_bounded_utf8_and_output_credit_outlives_index() {
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let indexed = budget.available_bytes();
     let q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 200, 40),
@@ -1219,6 +1231,7 @@ fn lod_aggregates_are_nonselectable_and_explicitly_hide_labels() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let mut q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 200, 40),
@@ -1287,6 +1300,7 @@ fn omissions_distinguish_valid_empty_partial_and_unavailable_layers() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 200, 40),
@@ -1358,6 +1372,7 @@ fn work_is_charged_for_rejected_nodes_and_failed_build_releases_credit() {
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &Job::new(None)).unwrap();
     let indexed = budget.available_bytes();
     let mut q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(10000, 10000, 11000, 11000),
@@ -1452,6 +1467,7 @@ fn row_extents_use_oriented_real_sites_counts_and_vertical_steps() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 100, 100),
@@ -1500,6 +1516,7 @@ fn retained_scene_checks_expiry_disconnect_and_complete_generation_key() {
         let job = Job::new(None);
         let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
         let mut q = TileQuery {
+            bounds: sc_view::request::TileBounds::Clipped,
             lease: lease.id,
             key: lease.key,
             rect: rect(0, 0, 200, 40),
@@ -1531,6 +1548,7 @@ fn query_limits_refuse_long_labels_and_bound_small_frames() {
     let job = Job::new(None);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 200, 40),
@@ -1582,6 +1600,7 @@ fn removed_instance_is_absent_from_new_view_and_old_index_rejects_new_key() {
     let _new_view = catalog.get(new_lease.id, new_lease.key).unwrap();
     let index = SceneIndex::build(&catalog, new_lease.id, new_lease.key, &limits, &job).unwrap();
     let mut q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: new_lease.id,
         key: new_lease.key,
         rect: rect(0, 0, 200, 40),
@@ -1627,6 +1646,7 @@ fn absent_library_and_pin_shapes_have_explicit_availability() {
     let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         rect: rect(0, 0, 200, 40),
@@ -1660,6 +1680,7 @@ fn absent_library_and_pin_shapes_have_explicit_availability() {
     let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
     let q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.id,
         key: lease.key,
         layers: vec![LayerKind::Pins],

@@ -1,6 +1,132 @@
 use super::*;
 use sc_view::ObjectKind;
 
+#[test]
+fn source_bounds_crossing_tiles_preserve_full_geometry() {
+    use super::output::{Selection, select};
+    use sc_view::request::TileBounds;
+    let limits = Limits::default();
+    let config = super::super::ViewConfig {
+        handoff_slots: 2,
+        anchors: 4,
+        poll_interval: std::time::Duration::from_millis(1),
+    };
+    let (catalog, _publisher) = ViewCatalog::new(
+        &limits,
+        config,
+        std::sync::Arc::new(super::super::SystemClock::default()),
+    )
+    .unwrap();
+    let budget = catalog.budget();
+    let key = ViewKey {
+        session: sc_view::SessionId([31; 16]),
+        design: 1,
+        generation: 0,
+        epoch: 1,
+        revision: 0,
+    };
+    let mut tree = RTree::<Leaf, Parameters>::new_with_params();
+    let original = Leaf {
+        layer: LayerKind::Blockages,
+        object: Some(ObjectId {
+            kind: ObjectKind::Blockage,
+            raw: 7,
+        }),
+        coordinates: [4, 1, 16, 9],
+        shape: 0,
+    };
+    tree.insert(original);
+    let label = Leaf {
+        layer: LayerKind::Labels,
+        object: original.object,
+        coordinates: original.coordinates,
+        shape: 0,
+    };
+    tree.insert(label);
+    let negative = Leaf {
+        coordinates: [-16, -9, -4, -1],
+        ..original
+    };
+    tree.insert(negative);
+    let index = SceneIndex {
+        tree,
+        key,
+        availability: geometry::Availability::default(),
+        budget: budget.clone(),
+        _credit: budget.reserve(0).unwrap(),
+    };
+    for (lo, hi) in [(0, 10), (10, 20)] {
+        let mut q = TileQuery {
+            lease: sc_view::LeaseId(1),
+            key,
+            rect: Rect::new(
+                sc_core::geom::Point { x: lo, y: 0 },
+                sc_core::geom::Point { x: hi, y: 10 },
+            ),
+            lod: 3,
+            bounds: TileBounds::Source,
+            layers: vec![LayerKind::Blockages, LayerKind::Labels],
+            max_records: 7,
+        };
+        let mut selected = Selection {
+            heap: std::collections::BinaryHeap::new(),
+            cap: 7,
+            truncated: false,
+        };
+        select(&index, &q, &Job::new(None), &mut selected).unwrap();
+        assert_eq!(selected.heap.into_sorted_vec(), vec![original, label]);
+        assert!(!selected.truncated);
+        let source_id = output::tile_id(&q);
+        q.bounds = TileBounds::Clipped;
+        assert_ne!(source_id, output::tile_id(&q));
+        let mut selected = Selection {
+            heap: std::collections::BinaryHeap::new(),
+            cap: 7,
+            truncated: false,
+        };
+        select(&index, &q, &Job::new(None), &mut selected).unwrap();
+        let mut clipped = original;
+        clipped.coordinates = [4.max(lo), 1, 16.min(hi), 9];
+        let mut clipped_label = label;
+        clipped_label.coordinates = clipped.coordinates;
+        assert_eq!(
+            selected.heap.into_sorted_vec(),
+            vec![clipped, clipped_label]
+        );
+        q.bounds = TileBounds::Source;
+        q.lod = 0;
+        let mut selected = Selection {
+            heap: std::collections::BinaryHeap::new(),
+            cap: 7,
+            truncated: false,
+        };
+        select(&index, &q, &Job::new(None), &mut selected).unwrap();
+        let aggregates = selected.heap.into_sorted_vec();
+        assert_eq!(aggregates.len(), 1);
+        assert_eq!(aggregates[0].coordinates, clipped.coordinates);
+        assert_eq!(aggregates[0].object, None);
+    }
+    let q = TileQuery {
+        lease: sc_view::LeaseId(1),
+        key,
+        rect: Rect::new(
+            sc_core::geom::Point { x: -10, y: -10 },
+            sc_core::geom::Point { x: 0, y: 0 },
+        ),
+        lod: 3,
+        bounds: TileBounds::Source,
+        layers: vec![LayerKind::Blockages],
+        max_records: 7,
+    };
+    let mut selected = Selection {
+        heap: std::collections::BinaryHeap::new(),
+        cap: 7,
+        truncated: false,
+    };
+    select(&index, &q, &Job::new(None), &mut selected).unwrap();
+    assert_eq!(selected.heap.into_sorted_vec(), vec![negative]);
+}
+
 #[allow(clippy::unwrap_used, reason = "fixture IDs are at most 1024")]
 fn leaf(raw: u32, pattern: u32) -> Leaf {
     let x = match pattern {
@@ -97,6 +223,7 @@ fn bounded_selection_is_independent_of_index_insertion_order() {
         revision: 0,
     };
     let q = TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: sc_view::LeaseId(1),
         key,
         rect: Rect::new(

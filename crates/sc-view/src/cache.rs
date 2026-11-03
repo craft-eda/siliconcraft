@@ -9,7 +9,7 @@ use std::{
     ops::Deref,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -20,6 +20,9 @@ pub(crate) struct Budget {
     _backing: Option<Credit>,
 }
 impl Budget {
+    pub(crate) const fn arc_layout_bytes() -> usize {
+        std::mem::size_of::<Budget>() + 2 * std::mem::size_of::<usize>()
+    }
     pub(crate) fn new(limit: u64) -> Arc<Self> {
         Arc::new(Self {
             used: AtomicU64::new(0),
@@ -38,6 +41,15 @@ impl Budget {
             _backing: Some(credit),
         }))
     }
+    pub(crate) fn partition_accounted(
+        self: &Arc<Self>,
+        usable: u64,
+    ) -> Result<Arc<Self>, ViewError> {
+        let overhead = u64::try_from(Self::arc_layout_bytes()).map_err(|_| exhausted())?;
+        let child = self.partition(usable.checked_add(overhead).ok_or_else(exhausted)?)?;
+        child.restrict(usable)?;
+        Ok(child)
+    }
     pub(crate) fn restrict(&self, limit: u64) -> Result<(), ViewError> {
         self.limit.fetch_min(limit, Ordering::AcqRel);
         if self.used() > limit {
@@ -47,10 +59,13 @@ impl Budget {
         }
     }
     pub(crate) fn reserve(self: &Arc<Self>, bytes: u64) -> Result<Credit, ViewError> {
+        self.reserve_with_limit(bytes, u64::MAX)
+    }
+    fn reserve_with_limit(self: &Arc<Self>, bytes: u64, cap: u64) -> Result<Credit, ViewError> {
         self.used
             .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
-                    .filter(|next| *next <= self.limit.load(Ordering::Acquire))
+                    .filter(|next| *next <= cap.min(self.limit.load(Ordering::Acquire)))
             })
             .map_err(|_| exhausted())?;
         Ok(Credit {
@@ -66,6 +81,11 @@ fn exhausted() -> ViewError {
 pub(crate) struct Credit {
     budget: Arc<Budget>,
     bytes: u64,
+}
+impl Credit {
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
 }
 impl Drop for Credit {
     fn drop(&mut self) {
@@ -119,6 +139,145 @@ impl<T> ReplyHandle<T> {
     pub(crate) fn stamp(&self) -> Stamp {
         self.0.stamp
     }
+}
+impl ReplyHandle<crate::client::TileReply> {
+    /// Credit guaranteed to be released if this uniquely held handle is dropped.
+    /// The caller must own and drop the enclosing value, without cloning or exposing
+    /// the handle or metadata between this check and that drop.
+    #[must_use]
+    pub(crate) fn guaranteed_reclaimable_bytes(&mut self, pool: &Arc<Budget>) -> u64 {
+        if Arc::strong_count(&self.0) != 1 {
+            return 0;
+        }
+        let tile = if Arc::strong_count(&self.0._credit) == 1
+            && Arc::ptr_eq(&self.0._credit.budget, pool)
+        {
+            self.0._credit.bytes
+        } else {
+            0
+        };
+        let metadata = &self.0.value.metadata;
+        let metadata = if Arc::strong_count(&metadata.0) == 1
+            && Arc::strong_count(&metadata.0._credit) == 1
+            && Arc::ptr_eq(&metadata.0._credit.budget, pool)
+        {
+            metadata.0._credit.bytes
+        } else {
+            0
+        };
+        tile.saturating_add(metadata)
+    }
+}
+pub(crate) fn retirement_scratch_bytes(count: usize) -> Option<u64> {
+    use std::alloc::Layout;
+    let pairs = Layout::array::<(usize, usize)>(count)
+        .ok()?
+        .size()
+        .checked_mul(2)?;
+    let credits = Layout::array::<(usize, bool, usize)>(count.checked_mul(2)?)
+        .ok()?
+        .size();
+    u64::try_from(pairs.checked_add(credits)?).ok()
+}
+pub(crate) fn retirement_refund(
+    retired: &[ReplyHandle<crate::client::TileReply>],
+    pool: &Arc<Budget>,
+) -> Result<u64, ViewError> {
+    let count = retired.len();
+    let mut owners = Vec::new();
+    owners.try_reserve_exact(count).map_err(|_| exhausted())?;
+    if owners.capacity() != count {
+        return Err(exhausted());
+    }
+    owners.extend(
+        retired
+            .iter()
+            .enumerate()
+            .map(|(index, tile)| (Arc::as_ptr(&tile.0).addr(), index)),
+    );
+    owners.sort_unstable_by_key(|entry| entry.0);
+    let mut write = 0;
+    let mut at = 0;
+    while at < owners.len() {
+        let mut end = at + 1;
+        while end < owners.len() && owners[end].0 == owners[at].0 {
+            end += 1;
+        }
+        let index = owners[at].1;
+        if Arc::strong_count(&retired[index].0) == end - at {
+            owners[write] = owners[at];
+            write += 1;
+        }
+        at = end;
+    }
+    owners.truncate(write);
+    let mut metadata = Vec::new();
+    metadata.try_reserve_exact(count).map_err(|_| exhausted())?;
+    if metadata.capacity() != count {
+        return Err(exhausted());
+    }
+    metadata.extend(owners.iter().map(|&(_, index)| {
+        (
+            Arc::as_ptr(&retired[index].0.value.metadata.0).addr(),
+            index,
+        )
+    }));
+    metadata.sort_unstable_by_key(|entry| entry.0);
+    write = 0;
+    at = 0;
+    while at < metadata.len() {
+        let mut end = at + 1;
+        while end < metadata.len() && metadata[end].0 == metadata[at].0 {
+            end += 1;
+        }
+        let index = metadata[at].1;
+        if Arc::strong_count(&retired[index].0.value.metadata.0) == end - at {
+            metadata[write] = metadata[at];
+            write += 1;
+        }
+        at = end;
+    }
+    metadata.truncate(write);
+    let credit_count = count.checked_mul(2).ok_or_else(exhausted)?;
+    let mut credits = Vec::new();
+    credits
+        .try_reserve_exact(credit_count)
+        .map_err(|_| exhausted())?;
+    if credits.capacity() != credit_count {
+        return Err(exhausted());
+    }
+    credits.extend(
+        owners
+            .iter()
+            .map(|&(_, index)| (Arc::as_ptr(&retired[index].0._credit).addr(), false, index)),
+    );
+    credits.extend(metadata.iter().map(|&(_, index)| {
+        (
+            Arc::as_ptr(&retired[index].0.value.metadata.0._credit).addr(),
+            true,
+            index,
+        )
+    }));
+    credits.sort_unstable_by_key(|entry| entry.0);
+    let mut total = 0_u64;
+    at = 0;
+    while at < credits.len() {
+        let mut end = at + 1;
+        while end < credits.len() && credits[end].0 == credits[at].0 {
+            end += 1;
+        }
+        let (_, meta, index) = credits[at];
+        let credit = if meta {
+            &retired[index].0.value.metadata.0._credit
+        } else {
+            &retired[index].0._credit
+        };
+        if Arc::ptr_eq(&credit.budget, pool) && Arc::strong_count(credit) == end - at {
+            total = total.checked_add(credit.bytes).ok_or_else(exhausted)?;
+        }
+        at = end;
+    }
+    Ok(total)
 }
 impl std::fmt::Display for ReplyHandle<ViewError> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -174,10 +333,257 @@ impl ReplyCache {
     }
 }
 
+/// One connection-wide prepaid tile pool. Its backing includes both Arc layouts.
+pub(crate) struct TilePool {
+    gate: Arc<AtomicBool>,
+    budget: Arc<Budget>,
+    resident: u64,
+    replacement: u64,
+}
+pub(crate) struct TileTransaction {
+    gate: Arc<AtomicBool>,
+    _budget: Arc<Budget>,
+}
+impl Drop for TileTransaction {
+    fn drop(&mut self) {
+        self.gate.store(false, Ordering::Release);
+    }
+}
+impl TilePool {
+    pub(crate) fn reserve_resident(&self, bytes: u64) -> Result<Credit, ViewError> {
+        self.budget.reserve_with_limit(bytes, self.resident)
+    }
+    pub(crate) fn budget(&self) -> &Arc<Budget> {
+        &self.budget
+    }
+    pub(crate) fn busy(&self) -> bool {
+        self.gate.load(Ordering::Acquire)
+    }
+    pub(crate) fn resident_remaining(&self) -> u64 {
+        self.resident.saturating_sub(self.budget.used())
+    }
+    pub(crate) fn overhead() -> Result<u64, ViewError> {
+        let gate = std::alloc::Layout::new::<[usize; 2]>()
+            .extend(std::alloc::Layout::new::<AtomicBool>())
+            .map_err(|_| exhausted())?
+            .0
+            .pad_to_align()
+            .size();
+        Budget::arc_layout_bytes()
+            .checked_add(gate)
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(exhausted)
+    }
+    pub(crate) fn new(
+        root: &Arc<Budget>,
+        resident: u64,
+        replacement: u64,
+    ) -> Result<Self, ViewError> {
+        let usable = resident.checked_add(replacement).ok_or_else(exhausted)?;
+        let overhead = Self::overhead()?;
+        let backing = usable.checked_add(overhead).ok_or_else(exhausted)?;
+        let budget = root.partition(backing)?;
+        budget.restrict(usable)?;
+        Ok(Self {
+            budget,
+            resident,
+            replacement,
+            gate: Arc::new(AtomicBool::new(false)),
+        })
+    }
+    pub(crate) fn begin(&self) -> Result<TileTransaction, ViewError> {
+        self.gate
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| {
+                ViewError::new(ErrorKind::Busy, "foreground work is already in progress")
+            })?;
+        if self.budget.used() > self.resident {
+            self.gate.store(false, Ordering::Release);
+            return Err(exhausted());
+        }
+        Ok(TileTransaction {
+            gate: self.gate.clone(),
+            _budget: self.budget.clone(),
+        })
+    }
+    pub(crate) fn can_settle(&self, guaranteed_refund: u64) -> bool {
+        self.budget
+            .used()
+            .checked_sub(guaranteed_refund)
+            .is_some_and(|used| used <= self.resident)
+    }
+    pub(crate) fn replacement(&self) -> u64 {
+        self.replacement
+    }
+}
+impl TileTransaction {
+    pub(crate) fn budget(&self) -> &Arc<Budget> {
+        &self._budget
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test fixtures")]
 mod tests {
     use super::*;
+    #[test]
+    fn foreground_resident_credit_never_spends_replacement_headroom() {
+        let root = Budget::new(100_000);
+        let pool = TilePool::new(&root, 8_000, 4_000).unwrap();
+        let first = pool.reserve_resident(7_000).unwrap();
+        assert_eq!(pool.budget.used(), 7_000);
+        assert_eq!(
+            pool.reserve_resident(1_001).unwrap_err().kind,
+            ErrorKind::ResourceExhausted
+        );
+        let second = pool.reserve_resident(1_000).unwrap();
+        assert_eq!(pool.budget.used(), 8_000);
+        drop((first, second));
+        assert_eq!(pool.budget.used(), 0);
+    }
+    #[test]
+    fn tile_pool_backing_includes_padded_gate_arc_layout() {
+        let root = Budget::new(100_000);
+        let pool = TilePool::new(&root, 8_000, 4_000).unwrap();
+        let gate_layout = std::alloc::Layout::new::<[usize; 2]>()
+            .extend(std::alloc::Layout::new::<AtomicBool>())
+            .unwrap()
+            .0
+            .pad_to_align()
+            .size();
+        let expected = 12_000 + u64::try_from(Budget::arc_layout_bytes() + gate_layout).unwrap();
+        assert_eq!(root.used(), expected);
+        drop(pool);
+        assert_eq!(root.used(), 0);
+    }
+    #[test]
+    fn tile_refund_counts_only_independently_unique_tile_and_metadata_owners() {
+        use crate::{
+            client::TileReply,
+            identity::{SessionId, ViewKey},
+            response::{QueryResult, TileMetadata},
+            tile::Tile,
+        };
+        let budget = Budget::new(10_000);
+        let key = ViewKey {
+            session: SessionId([1; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 0,
+            revision: 0,
+        };
+        let metadata = ReplyHandle::new(
+            QueryResult {
+                key,
+                data: TileMetadata {
+                    tile_id: 1,
+                    unavailable_layers: vec![],
+                },
+                truncated: false,
+                next: None,
+            },
+            budget.reserve(1_200).unwrap(),
+            Stamp::default(),
+        );
+        let metadata_external = metadata.clone();
+        let mut tile = ReplyHandle::new(
+            TileReply {
+                metadata,
+                tile: Tile {
+                    key,
+                    tile_id: 1,
+                    lod: 2,
+                    records: vec![],
+                    label_pool: vec![],
+                },
+            },
+            budget.reserve(2_000).unwrap(),
+            Stamp::default(),
+        );
+        assert_eq!(tile.guaranteed_reclaimable_bytes(&budget), 2_000);
+        let alias = tile.clone();
+        assert_eq!(tile.guaranteed_reclaimable_bytes(&budget), 0);
+        drop(alias);
+        drop(metadata_external);
+        assert_eq!(tile.guaranteed_reclaimable_bytes(&budget), 3_200);
+        let unrelated = Budget::new(10_000);
+        assert_eq!(tile.guaranteed_reclaimable_bytes(&unrelated), 0);
+        assert_eq!(budget.used(), 3_200);
+        drop(tile);
+        assert_eq!(budget.used(), 0);
+        let foreign_metadata = ReplyHandle::new(
+            QueryResult {
+                key,
+                data: TileMetadata {
+                    tile_id: 2,
+                    unavailable_layers: vec![],
+                },
+                truncated: false,
+                next: None,
+            },
+            unrelated.reserve(1_200).unwrap(),
+            Stamp::default(),
+        );
+        let mut mixed = ReplyHandle::new(
+            TileReply {
+                metadata: foreign_metadata,
+                tile: Tile {
+                    key,
+                    tile_id: 2,
+                    lod: 2,
+                    records: vec![],
+                    label_pool: vec![],
+                },
+            },
+            budget.reserve(2_000).unwrap(),
+            Stamp::default(),
+        );
+        assert_eq!(mixed.guaranteed_reclaimable_bytes(&budget), 2_000);
+        assert_eq!(mixed.guaranteed_reclaimable_bytes(&unrelated), 1_200);
+        drop(mixed);
+        assert_eq!(budget.used(), 0);
+        assert_eq!(unrelated.used(), 0);
+    }
+    #[test]
+    fn tile_pool_keeps_one_shared_backing_and_replacement_headroom() {
+        let root = Budget::new(100_000);
+        let pool = TilePool::new(&root, 8_000, 4_000).unwrap();
+        let backing = root.used();
+        let first = Arc::new(pool.budget.reserve(4_000).unwrap());
+        let second = Arc::new(pool.budget.reserve(4_000).unwrap());
+        assert_eq!(pool.budget.used(), 8_000);
+        let transaction = pool.begin().unwrap();
+        let candidate = Arc::new(pool.budget.reserve(4_000).unwrap());
+        assert_eq!(pool.budget.used(), 12_000);
+        assert!(pool.begin().is_err());
+        drop(first);
+        assert_eq!(pool.budget.used(), 8_000);
+        drop(transaction);
+        assert!(pool.begin().is_ok());
+        assert_eq!(root.used(), backing);
+        drop(second);
+        drop(candidate);
+        drop(pool);
+        assert_eq!(root.used(), 0);
+    }
+
+    #[test]
+    fn tile_pool_pinned_owner_prevents_false_settlement_and_refund() {
+        let root = Budget::new(100_000);
+        let pool = TilePool::new(&root, 8_000, 4_000).unwrap();
+        let old = Arc::new(pool.budget.reserve(8_000).unwrap());
+        let external = old.clone();
+        let transaction = pool.begin().unwrap();
+        let candidate = Arc::new(pool.budget.reserve(4_000).unwrap());
+        drop(old);
+        assert!(!pool.can_settle(0));
+        drop(candidate);
+        drop(transaction);
+        assert_eq!(pool.budget.used(), 8_000);
+        assert!(pool.begin().is_ok());
+        drop(external);
+        assert_eq!(pool.budget.used(), 0);
+    }
     #[test]
     fn partition_credit_outlives_the_worker_when_a_failure_is_retained() {
         let budget = Budget::new(5000);

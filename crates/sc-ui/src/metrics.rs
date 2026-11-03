@@ -1,5 +1,6 @@
 //! One admitted projection of the retained final Console terminal.
 use sc_view::client::{CallerBuffer, CallerCredit, Client};
+use sc_view::error::{ErrorKind, ViewError};
 use serde::{
     Deserialize,
     de::{DeserializeSeed, Error as _, SeqAccess, Visitor},
@@ -36,25 +37,33 @@ impl Projection {
             total: self.total,
         }
     }
-    fn new(client: &Client, raw: &str) -> Option<Self> {
-        let limit = usize::try_from(client.negotiated_limits().ok()?.page_client_request).ok()?;
-        let layout = Layout::array::<Row>(limit).ok()?;
+    fn new(client: &Client, raw: &str) -> Result<Self, ViewError> {
+        let unavailable = || {
+            ViewError::new(
+                ErrorKind::ResourceExhausted,
+                "metrics projection unavailable",
+            )
+        };
+        let limit = usize::try_from(client.negotiated_limits()?.page_client_request)
+            .map_err(|_| unavailable())?;
+        let layout = Layout::array::<Row>(limit).map_err(|_| unavailable())?;
         // Admit every named owner before its allocation. Parser errors and
         // deserializers are destroyed inside parse, before this credit drops.
-        let _scratch = client
-            .reserve_caller_bytes(u64::try_from(scratch_bytes(raw.len())?).ok()?)
-            .ok()?;
-        let rows_credit = client
-            .reserve_caller_bytes(u64::try_from(layout.size()).ok()?)
-            .ok()?;
-        let mut arena = client.reserve_caller_buffer(raw.len()).ok()?;
+        let scratch = scratch_bytes(raw.len())
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(unavailable)?;
+        let _scratch = client.begin_foreground_local_work(scratch)?;
+        let rows_credit = client.reserve_foreground_resident_bytes(
+            u64::try_from(layout.size()).map_err(|_| unavailable())?,
+        )?;
+        let mut arena = client.reserve_foreground_resident_buffer(raw.len())?;
         let mut rows = Vec::new();
-        rows.try_reserve_exact(limit).ok()?;
+        rows.try_reserve_exact(limit).map_err(|_| unavailable())?;
         if rows.capacity() != limit {
-            return None;
+            return Err(unavailable());
         }
-        let total = parse(raw, arena.as_mut_slice(), &mut rows).ok()?;
-        Some(Self {
+        let total = parse(raw, arena.as_mut_slice(), &mut rows).map_err(|_| unavailable())?;
+        Ok(Self {
             rows,
             arena,
             total,
@@ -78,9 +87,15 @@ impl State {
         if !matches!(self, Self::Pending) {
             return;
         }
-        *self = raw.map_or(Self::ReportUnavailable, |raw| {
-            Projection::new(client, raw).map_or(Self::Unavailable, Self::Available)
-        });
+        let Some(raw) = raw else {
+            *self = Self::ReportUnavailable;
+            return;
+        };
+        match Projection::new(client, raw) {
+            Ok(projection) => *self = Self::Available(projection),
+            Err(error) if error.kind == ErrorKind::Busy => {}
+            Err(_) => *self = Self::Unavailable,
+        }
     }
 }
 
@@ -92,6 +107,18 @@ impl State {
 // formatting. This is requested JSON backing, not egui/GPU/allocator/RSS.
 pub(crate) fn scratch_bytes(bytes: usize) -> Option<usize> {
     bytes.checked_mul(7)?.checked_add(3 * 128 + 2 * 8 + 40)
+}
+pub(crate) fn max_projection_peak(limits: &sc_view::limits::Limits) -> Option<u64> {
+    let payload = usize::try_from(limits.json_bytes).ok()?;
+    let rows = Layout::array::<Row>(usize::try_from(limits.page_client_request).ok()?)
+        .ok()?
+        .size();
+    u64::try_from(
+        scratch_bytes(payload)?
+            .checked_add(rows)?
+            .checked_add(payload)?,
+    )
+    .ok()
 }
 
 #[derive(Deserialize)]

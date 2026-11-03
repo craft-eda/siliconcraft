@@ -133,6 +133,33 @@ impl CommandPreparation {
     }
 }
 impl Client {
+    fn owns_command_budget(&self, budget: &Arc<Budget>) -> bool {
+        Arc::ptr_eq(&self.budget, budget)
+            || self
+                .command_budget
+                .as_ref()
+                .is_some_and(|lane| Arc::ptr_eq(lane, budget))
+    }
+    /// Allocate a command preparation buffer from the protected lane when configured.
+    ///
+    /// # Errors
+    /// Refuses unavailable state, invalid layout, or exhausted protected capacity.
+    pub fn reserve_command_buffer(&self, capacity: usize) -> Result<CallerBuffer, ViewError> {
+        self.negotiated_limits()?;
+        std::alloc::Layout::array::<u8>(capacity)
+            .map_err(|_| exhausted("caller buffer capacity exceeds platform layout"))?;
+        let bytes = u64::try_from(capacity)
+            .map_err(|_| exhausted("caller buffer capacity exceeds byte credit"))?;
+        let budget = self.command_budget.as_ref().unwrap_or(&self.budget).clone();
+        let credit = CallerCredit {
+            _credit: budget.reserve(bytes)?,
+            budget,
+        };
+        Ok(CallerBuffer {
+            backing: vec![0; capacity].into_boxed_slice(),
+            credit,
+        })
+    }
     /// Actual negotiated minima after successful hello.
     /// # Errors
     /// Refuses before handshake and after close.
@@ -153,6 +180,38 @@ impl Client {
         Ok(CallerCredit {
             _credit: self.budget.reserve(bytes)?,
             budget: self.budget.clone(),
+        })
+    }
+    /// Admit retained GUI backing without spending foreground replacement headroom.
+    ///
+    /// # Errors
+    /// Refuses unavailable clients or insufficient resident capacity.
+    pub fn reserve_foreground_resident_bytes(&self, bytes: u64) -> Result<CallerCredit, ViewError> {
+        self.negotiated_limits()?;
+        if let Some(pool) = &self.tile_pool {
+            return Ok(CallerCredit {
+                _credit: pool.reserve_resident(bytes)?,
+                budget: pool.budget().clone(),
+            });
+        }
+        self.reserve_caller_bytes(bytes)
+    }
+    /// Allocate initialized caller backing charged to foreground resident credit.
+    ///
+    /// # Errors
+    /// Refuses an invalid layout or insufficient resident capacity.
+    pub fn reserve_foreground_resident_buffer(
+        &self,
+        capacity: usize,
+    ) -> Result<CallerBuffer, ViewError> {
+        std::alloc::Layout::array::<u8>(capacity)
+            .map_err(|_| exhausted("caller buffer capacity exceeds platform layout"))?;
+        let bytes = u64::try_from(capacity)
+            .map_err(|_| exhausted("caller buffer capacity exceeds byte credit"))?;
+        let credit = self.reserve_foreground_resident_bytes(bytes)?;
+        Ok(CallerBuffer {
+            backing: vec![0; capacity].into_boxed_slice(),
+            credit,
         })
     }
     /// Allocate exactly this many initialized bytes after layout and credit checks.
@@ -201,7 +260,7 @@ impl Client {
         expected: ViewKey,
         completion: CallerBuffer,
     ) -> Result<CommandPreparation, ViewError> {
-        if !Arc::ptr_eq(&self.budget, &completion.credit.budget) {
+        if !self.owns_command_budget(&completion.credit.budget) {
             return Err(crate::invalid("caller buffer belongs to another client"));
         }
         self.negotiated_limits()?;
@@ -230,7 +289,7 @@ impl Client {
         prepared: PreparedCommand,
     ) -> Result<RequestId, ViewError> {
         let PreparedCommand { preparation, len } = prepared;
-        if !Arc::ptr_eq(&self.budget, &preparation.buffer.credit.budget) {
+        if !self.owns_command_budget(&preparation.buffer.credit.budget) {
             return Err(ViewError::new(
                 ErrorKind::StaleView,
                 "prepared command binding is no longer displayed",
@@ -283,8 +342,15 @@ impl Client {
             .0
             .pad_to_align()
             .size();
+        let response_budget = self
+            .command_budget
+            .as_ref()
+            .map(|lane| lane.partition_accounted(worker::command_response_allowance(&self.limits)?))
+            .transpose()?;
         let credit = self
-            .budget
+            .command_budget
+            .as_ref()
+            .unwrap_or(&self.budget)
             .reserve((capacity + credit_owner_bytes) as u64)?;
         let mut wire = Vec::with_capacity(capacity);
         wire.extend_from_slice(&frame_header);
@@ -298,7 +364,7 @@ impl Client {
             id,
             expectation: decode::Expectation::CommandRequest(preparation.view.key),
             wire,
-            response_budget: None,
+            response_budget,
             stamp: Stamp {
                 connection: self.connection,
                 generation: 0,
@@ -317,6 +383,8 @@ impl Client {
                 prefetch: false,
                 release: false,
                 scope,
+                tile_transaction: None,
+                foreground_scratch: None,
             },
         );
         queue.next = next;

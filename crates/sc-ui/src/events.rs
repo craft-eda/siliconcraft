@@ -471,11 +471,21 @@ impl Events {
     fn bank_mut(&mut self) -> &mut Bank {
         &mut self.banks[self.active]
     }
+    #[cfg(test)]
     fn consume(
         &mut self,
         client: &Client,
         raw: &RawObservationPage,
         query: ObservationsQuery,
+    ) -> bool {
+        self.consume_with_request(client, raw, query, None)
+    }
+    fn consume_with_request(
+        &mut self,
+        client: &Client,
+        raw: &RawObservationPage,
+        query: ObservationsQuery,
+        request: Option<RequestId>,
     ) -> bool {
         let Some(bytes) = decode_credit(raw.raw().len(), query.limit as usize, self.bank().string)
             .and_then(|bytes| u64::try_from(bytes).ok())
@@ -484,8 +494,16 @@ impl Events {
         };
         #[cfg(test)]
         let before = client.retained_bytes();
-        let Ok(credit) = client.reserve_caller_bytes(bytes) else {
-            return false;
+        let credit = if client.foreground_pool_configured() {
+            if !request.is_some_and(|id| client.foreground_scratch_covers(id, bytes)) {
+                return false;
+            }
+            None
+        } else {
+            let Ok(credit) = client.reserve_caller_bytes(bytes) else {
+                return false;
+            };
+            Some(credit)
         };
         #[cfg(test)]
         {
@@ -494,7 +512,8 @@ impl Events {
         let decoded = raw.decode();
         #[cfg(test)]
         {
-            self.credit_held = client.retained_bytes() >= before + bytes
+            self.credit_held = (client.retained_bytes() >= before + bytes
+                || request.is_some_and(|id| client.foreground_scratch_covers(id, bytes)))
                 && sc_alloc_probe::current_live_bytes().is_some_and(|live| live > 0);
         }
         let result = match &decoded {
@@ -550,7 +569,7 @@ impl Events {
         self.pending = None;
         match reply {
             Ok(ViewReply::Observations(raw)) => {
-                if self.consume(client, &raw, pending.query) {
+                if self.consume_with_request(client, &raw, pending.query, Some(request)) {
                     self.issue = Issue::None;
                 } else {
                     self.issue = Issue::Fixed(DETAILS_UNAVAILABLE);
@@ -592,7 +611,22 @@ impl Events {
             after: self.after,
             limit: self.limit,
         };
-        match client.submit(&Request::ObservationsQuery(query)) {
+        let request = Request::ObservationsQuery(query);
+        let result = if client.foreground_pool_configured() {
+            let scratch = client.negotiated_limits().ok().and_then(max_decode_credit);
+            scratch.map_or_else(
+                || {
+                    Err(sc_view::error::ViewError::new(
+                        ErrorKind::ResourceExhausted,
+                        "observation scratch allowance overflow",
+                    ))
+                },
+                |bytes| client.submit_foreground(None, &request, bytes),
+            )
+        } else {
+            client.submit(&request)
+        };
+        match result {
             Ok(request) => {
                 self.pending = Some(Pending {
                     request,
@@ -668,6 +702,12 @@ impl Attachment {
             events.drive(client, now);
         }
     }
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        match self {
+            Self::Ready(events) if !events.stopped && events.pending.is_none() => Some(events.next),
+            _ => None,
+        }
+    }
     pub(crate) fn response(
         &mut self,
         client: &Client,
@@ -731,6 +771,19 @@ fn decode_credit(payload: usize, limit: usize, string: usize) -> Option<usize> {
         .checked_add(40 * CONTENT_BYTES)?
         .checked_add(growth(string.max(32))?.checked_mul(2)?)?
         .checked_add(error)
+}
+
+pub(crate) fn max_decode_credit(limits: &Limits) -> Option<u64> {
+    let (capacity, string, _) = capacity(limits)?;
+    let limit = usize::try_from(limits.page_client_request.min(limits.page_server_max))
+        .ok()?
+        .min(capacity);
+    u64::try_from(decode_credit(
+        usize::try_from(limits.json_bytes).ok()?,
+        limit,
+        string,
+    )?)
+    .ok()
 }
 
 #[cfg(test)]

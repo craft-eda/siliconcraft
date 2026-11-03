@@ -1581,6 +1581,7 @@ mod tests {
         let cached = catalog.scene(lease.id, lease.key, &limits, &job).unwrap();
         for lod in 0..=3 {
             let query = TileQuery {
+                bounds: sc_view::request::TileBounds::Clipped,
                 lease: lease.id,
                 key: lease.key,
                 rect: Rect::new(Point { x: 5, y: 5 }, Point { x: 80, y: 80 }),

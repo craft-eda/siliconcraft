@@ -622,6 +622,22 @@ url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc05
 title = "The Rust standard library: B-tree node implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/collections/btree/node.rs"
 
+[lru-0185]
+title = "lru 0.18.5"
+url = "https://docs.rs/crate/lru/0.18.5"
+
+[lru-0185-manifest]
+title = "lru 0.18.5 Cargo.toml"
+url = "https://docs.rs/crate/lru/0.18.5/source/Cargo.toml"
+
+[lru-changelog]
+title = "lru changelog"
+url = "https://raw.githubusercontent.com/jeromefroe/lru-rs/master/CHANGELOG.md"
+
+[maplibre-raster-tilesize]
+title = "MapLibre Style Specification: raster tileSize"
+url = "https://raw.githubusercontent.com/maplibre/maplibre-style-spec/main/src/reference/v8.json"
+
 [json-rpc-2]
 authors = ["JSON-RPC Working Group"]
 title = "JSON-RPC 2.0 Specification"

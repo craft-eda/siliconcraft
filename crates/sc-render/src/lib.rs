@@ -5,15 +5,22 @@ mod fixture;
 mod scene;
 mod viewport;
 #[cfg(unix)]
-pub use scene::{RecordError, Scene, SceneError, SceneVisibility};
+pub use scene::{RecordError, Scene, SceneError, SceneOwnerId, SceneRestore, SceneVisibility};
 #[cfg(unix)]
 mod inspection_overlay;
 #[cfg(unix)]
 mod scene_canvas;
 #[cfg(unix)]
+mod scene_cover;
+#[cfg(unix)]
 pub use inspection_overlay::InspectionOverlay;
 #[cfg(unix)]
-pub use scene_canvas::{SceneResponse, draw_scene, draw_scene_with_overlay};
+pub use scene_canvas::{
+    SceneResponse, draw_scene, draw_scene_cover, draw_scene_cover_with_overlay,
+    draw_scene_with_overlay,
+};
+#[cfg(unix)]
+pub use scene_cover::{CoverRegion, SceneCover, SceneCoverParts};
 
 pub use canvas::{
     CanvasResponse, CanvasTool, LayerVisibility, draw_canvas, draw_canvas_selection,

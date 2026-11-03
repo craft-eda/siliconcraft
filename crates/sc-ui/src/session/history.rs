@@ -17,6 +17,7 @@ pub(crate) struct History {
     pub pending: Option<(RequestId, DisplayRequest)>,
     pub completed: Option<RequestId>,
     pub refused: bool,
+    retry: Option<bool>,
     retired: Option<RequestId>,
 }
 impl History {
@@ -33,6 +34,7 @@ impl History {
         self.source = None;
         self.completed = None;
         self.refused = false;
+        self.retry = None;
     }
     fn install(
         &mut self,
@@ -56,6 +58,11 @@ impl History {
     }
 }
 impl Session {
+    pub(super) fn drive_history_retry(&mut self) {
+        if let Some(next) = self.history.retry {
+            self.request_history(next);
+        }
+    }
     pub(super) fn history_connection_changed(&mut self) {
         self.clear_history();
         self.history = History::default();
@@ -72,7 +79,11 @@ impl Session {
         if self.history.source.is_some() && self.history.source != self.display {
             self.clear_history();
         }
-        if self.history.result.is_none() && self.history.pending.is_none() && !self.history.refused
+        if let Some(next) = self.history.retry {
+            self.request_history(next);
+        } else if self.history.result.is_none()
+            && self.history.pending.is_none()
+            && !self.history.refused
         {
             self.request_history(false);
         }
@@ -114,11 +125,19 @@ impl Session {
                 self.history.source = Some(display);
                 self.history.pending = Some((id, display));
                 self.history.refused = false;
+                self.history.retry = None;
             }
             Err(error) if matches!(error.kind, ErrorKind::LeaseExpired | ErrorKind::StaleView) => {
                 self.expire_display("History publication is stale or expired.".into());
             }
-            Err(_) => self.history.refused = true,
+            Err(error) if error.kind == ErrorKind::Busy => {
+                self.history.retry = Some(next);
+                self.history.refused = false;
+            }
+            Err(_) => {
+                self.history.retry = None;
+                self.history.refused = true;
+            }
         }
     }
     pub(super) fn route_history(

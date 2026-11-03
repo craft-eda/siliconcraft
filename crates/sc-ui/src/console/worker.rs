@@ -6,6 +6,7 @@ use sc_view::{
     cache::ReplyHandle,
     client::{
         CallerBuffer, CallerCredit, Client, ClientError, CommandPreparation, PreparedCommand,
+        WakeNotifier,
     },
     error::{ErrorKind, ViewError},
     request::CommandRequest,
@@ -88,6 +89,7 @@ pub(super) struct Mailbox {
     pub stop: Arc<AtomicBool>,
     pub current: AtomicU64,
     pub failed: AtomicBool,
+    notifier: Option<WakeNotifier>,
     _owner: CallerCredit,
     _stop: Arc<CallerCredit>,
     #[cfg(test)]
@@ -101,6 +103,11 @@ impl Mailbox {
     pub fn current_matches(&self, identity: Option<Identity>) -> bool {
         identity.is_some_and(|identity| self.live(identity))
     }
+    fn notify(&self) {
+        if let Some(notifier) = &self.notifier {
+            notifier();
+        }
+    }
 }
 pub(crate) struct ConsoleWorker {
     pub(crate) stop: Arc<AtomicBool>,
@@ -109,7 +116,7 @@ pub(crate) struct ConsoleWorker {
     pub(crate) stop_credit: Option<Arc<CallerCredit>>,
 }
 impl ConsoleWorker {
-    pub(super) fn start(client: &Client) -> Result<(Self, Arc<Mailbox>), ViewError> {
+    pub(super) fn prepare(client: &Client) -> Result<Arc<Mailbox>, ViewError> {
         let owner = credit_layout(client, arc_layout::<Mailbox>()?)?;
         let stop_credit = client.reserve_caller_bytes(
             u64::try_from(
@@ -124,11 +131,15 @@ impl ConsoleWorker {
             stop: stop.clone(),
             current: AtomicU64::new(0),
             failed: AtomicBool::new(false),
+            notifier: client.wake_notifier(),
             _owner: owner,
             _stop: stop_credit.clone(),
             #[cfg(test)]
             gate: Mutex::new(None),
         });
+        Ok(mailbox)
+    }
+    pub(super) fn start_prepared(mailbox: Arc<Mailbox>) -> Result<Self, ViewError> {
         let worker = mailbox.clone();
         let thread = std::thread::Builder::new()
             .name("sc-console".into())
@@ -145,6 +156,9 @@ impl ConsoleWorker {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     *slot = Stage::Idle;
                 }
+                // This prompts a retirement check. The owner must still observe
+                // JoinHandle::is_finished before admitting another parser.
+                worker.notify();
             })
             .map_err(|_| {
                 error(
@@ -153,15 +167,17 @@ impl ConsoleWorker {
                 )
             })?;
         let wake = thread.thread().clone();
-        Ok((
-            Self {
-                stop,
-                thread: Some(thread),
-                wake,
-                stop_credit: Some(stop_credit),
-            },
-            mailbox,
-        ))
+        Ok(Self {
+            stop: mailbox.stop.clone(),
+            thread: Some(thread),
+            wake,
+            stop_credit: Some(mailbox._stop.clone()),
+        })
+    }
+    pub(super) fn start(client: &Client) -> Result<(Self, Arc<Mailbox>), ViewError> {
+        let mailbox = Self::prepare(client)?;
+        let worker = Self::start_prepared(mailbox.clone())?;
+        Ok((worker, mailbox))
     }
 }
 fn run(mailbox: &Mailbox) {
@@ -216,6 +232,8 @@ fn run(mailbox: &Mailbox) {
         } else {
             Stage::Idle
         };
+        drop(slot);
+        mailbox.notify();
     }
 }
 fn done(identity: Identity, output: Output) -> Stage {
@@ -479,4 +497,137 @@ fn resolve(mailbox: &Mailbox, job: Resolved) -> Stage {
         ),
     };
     done(job.identity, output)
+}
+
+#[cfg(test)]
+pub(crate) fn verify_wake_publication(client: &Client, expected: ViewKey) {
+    use std::{sync::mpsc, time::Duration};
+
+    // Removing either publication or exit notification must fail this witness.
+    // A callback also records whether the published slot can already be locked.
+    let (events, received) = mpsc::channel();
+    let mut mailbox = ConsoleWorker::prepare(client).unwrap();
+    let target = Arc::new(Mutex::new(None::<std::sync::Weak<Mailbox>>));
+    let callback_target = target.clone();
+    Arc::get_mut(&mut mailbox).unwrap().notifier = Some(Arc::new(move || {
+        let mailbox = callback_target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+        let state = match mailbox.stage.try_lock() {
+            Ok(slot) => match &*slot {
+                Stage::Done(Completion {
+                    output: Output::Text(text),
+                    ..
+                }) => ("done", Some(text.as_str().to_owned())),
+                Stage::Idle => ("idle", None),
+                _ => ("other", None),
+            },
+            Err(_) => ("locked", None),
+        };
+        events
+            .send((state, mailbox.failed.load(Ordering::Acquire)))
+            .unwrap();
+    }));
+    *target.lock().unwrap() = Some(Arc::downgrade(&mailbox));
+    let mut worker = ConsoleWorker::start_prepared(mailbox.clone()).unwrap();
+    let identity = Identity {
+        incarnation: 1,
+        operation: 1,
+        expected,
+    };
+    mailbox.current.store(identity.operation, Ordering::Release);
+    let mut input = Text::new(client.reserve_caller_buffer(32).unwrap());
+    assert!(input.set("knobs"));
+    let mut catalog = Catalog::new();
+    catalog.complete = true;
+    *mailbox.stage.lock().unwrap() = Stage::Classify(Job {
+        identity,
+        input,
+        completion: client.reserve_caller_buffer(256).unwrap(),
+        catalog: Arc::new(catalog),
+    });
+    worker.wake.unpark();
+    let published = received.recv_timeout(Duration::from_secs(5));
+    // Always release and join our own worker, including a missing-notify mutation.
+    worker.stop.store(true, Ordering::Release);
+    worker.wake.unpark();
+    worker.thread.take().unwrap().join().unwrap();
+    assert_eq!(
+        published.unwrap(),
+        (
+            (
+                "done",
+                Some("knobs is unavailable in the connected Console.".into())
+            ),
+            false
+        )
+    );
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (("idle", None), false)
+    );
+    assert!(
+        received.try_recv().is_err(),
+        "parked worker sent extra wakes"
+    );
+
+    verify_wake_failure(client, expected);
+}
+
+#[cfg(test)]
+fn verify_wake_failure(client: &Client, expected: ViewKey) {
+    use std::{sync::mpsc, time::Duration};
+    // An invalid internal catalog forces the real parser's unwind cleanup path.
+    // No input or panic payload may survive its failure publication.
+    let (events, received) = mpsc::channel();
+    let mut mailbox = ConsoleWorker::prepare(client).unwrap();
+    let target = Arc::new(Mutex::new(None::<std::sync::Weak<Mailbox>>));
+    let callback_target = target.clone();
+    Arc::get_mut(&mut mailbox).unwrap().notifier = Some(Arc::new(move || {
+        let mailbox = callback_target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+        events
+            .send((
+                mailbox
+                    .stage
+                    .try_lock()
+                    .is_ok_and(|slot| matches!(*slot, Stage::Idle)),
+                mailbox.failed.load(Ordering::Acquire),
+            ))
+            .unwrap();
+    }));
+    *target.lock().unwrap() = Some(Arc::downgrade(&mailbox));
+    let mut input = Text::new(client.reserve_caller_buffer(32).unwrap());
+    assert!(input.set("missing.synthetic"));
+    let mut catalog = Catalog::new();
+    catalog.complete = true;
+    catalog.rows.push(super::Row { page: 0, row: 0 });
+    let identity = Identity {
+        incarnation: 1,
+        operation: 1,
+        expected,
+    };
+    mailbox.current.store(identity.operation, Ordering::Release);
+    *mailbox.stage.lock().unwrap() = Stage::Classify(Job {
+        identity,
+        input,
+        completion: client.reserve_caller_buffer(256).unwrap(),
+        catalog: Arc::new(catalog),
+    });
+    let mut worker = ConsoleWorker::start_prepared(mailbox.clone()).unwrap();
+    worker.thread.take().unwrap().join().unwrap();
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (true, true)
+    );
+    assert!(received.try_recv().is_err(), "failure sent extra wakes");
 }

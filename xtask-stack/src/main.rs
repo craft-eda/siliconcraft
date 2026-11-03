@@ -79,6 +79,9 @@ enum Command {
         /// Optional JSON pointer and text events.
         #[arg(long)]
         input: Option<String>,
+        /// Enable review-only connection and cover counters.
+        #[arg(long, conflicts_with = "verify_existing")]
+        review_metrics: bool,
         #[arg(long, default_value = "default")]
         brightness: String,
         #[arg(long, default_value = "native")]
@@ -215,6 +218,7 @@ fn main() -> Result<()> {
             height,
             panel,
             input,
+            review_metrics,
             brightness,
             system_theme,
             settings,
@@ -259,13 +263,8 @@ fn main() -> Result<()> {
             let command_run_arg = review_path(command_run.as_deref(), "Work directory")?;
             let width_arg = width.to_string();
             let height_arg = height.to_string();
-            let mut review_args = vec![
-                "run",
-                "-p",
-                "sc-ui",
-                "--example",
-                "review",
-                "--",
+            let mut review_args = review_cargo_prefix(review_metrics);
+            review_args.extend([
                 output,
                 &width_arg,
                 &height_arg,
@@ -291,7 +290,7 @@ fn main() -> Result<()> {
                 &live_state,
                 if verify_console { "verify-console" } else { "" },
                 console_state.as_deref().unwrap_or(""),
-            ];
+            ]);
             if verify_click {
                 review_args.push(if verify_click_zoom {
                     "verify-click-zoom"
@@ -338,6 +337,14 @@ fn main() -> Result<()> {
         ),
         Command::Sram { action } => sram::run(&workspace_root(), &action),
     }
+}
+fn review_cargo_prefix<'a>(review_metrics: bool) -> Vec<&'a str> {
+    let mut args = vec!["run", "-p", "sc-ui"];
+    if review_metrics {
+        args.extend(["--features", "review-metrics"]);
+    }
+    args.extend(["--example", "review", "--"]);
+    args
 }
 
 fn validate_review_options(command: &Command) -> Result<()> {
@@ -396,6 +403,49 @@ fn xtask_dir() -> &'static std::path::Path {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_metrics_flag_selects_feature_before_example_arguments() {
+        let parsed = Cli::try_parse_from([
+            "xtask",
+            "ui-review",
+            "--output",
+            "/tmp/review.png",
+            "--review-metrics",
+        ])
+        .unwrap();
+        let Command::UiReview { review_metrics, .. } = parsed.command else {
+            panic!("wrong command")
+        };
+        assert!(review_metrics);
+        assert_eq!(
+            review_cargo_prefix(review_metrics),
+            [
+                "run",
+                "-p",
+                "sc-ui",
+                "--features",
+                "review-metrics",
+                "--example",
+                "review",
+                "--"
+            ]
+        );
+        assert_eq!(
+            review_cargo_prefix(false),
+            ["run", "-p", "sc-ui", "--example", "review", "--"]
+        );
+        assert!(
+            Cli::try_parse_from([
+                "xtask",
+                "ui-review",
+                "--output",
+                "/tmp/review.png",
+                "--review-metrics",
+                "--verify-existing"
+            ])
+            .is_err()
+        );
+    }
 
     #[test]
     fn native_review_click_requires_independent_source_and_matching_executable() {

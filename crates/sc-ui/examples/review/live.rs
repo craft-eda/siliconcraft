@@ -44,7 +44,7 @@ pub struct LiveProbe {
     phase: u8,
     before: BTreeMap<ObjectId, [i32; 4]>,
     previous: Option<ObjectRef>,
-    frozen: Option<sc_render::Scene>,
+    frozen: Option<Vec<sc_view::tile::TileRecord>>,
     expected: Option<Observation>,
     terminals: Vec<Value>,
     paused_key: Option<ViewKey>,
@@ -142,6 +142,7 @@ fn observe(client: &mut Client, key: ViewKey, terminal: Value) -> Result<Observa
     };
     let token = client.begin_view(lease.clone());
     let query = Request::TileQuery(TileQuery {
+        bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.lease,
         key,
         rect: sc_core::geom::Rect {
@@ -308,14 +309,15 @@ impl LiveProbe {
         }
     }
     fn snapshot(&self, session: &sc_ui::Session) -> Result<Value, String> {
-        let scene = session.scene.as_ref().ok_or("Missing displayed scene")?;
+        let records = super::coverage::records(session);
+        let key = super::coverage::key(session).ok_or("Missing displayed cover")?;
         let properties = session
             .inspection
             .properties
             .as_ref()
             .ok_or("Missing displayed properties")?;
         Ok(
-            json!({"source_checkpoint":session.checkpoint,"state":self.state,"initial_geometry":self.before.iter().map(|(id,bounds)|json!({"object":id,"bounds":bounds})).collect::<Vec<_>>(),"accepted_geometry":scene.records().iter().filter(|record|record.layer==LayerKind::Instances).filter_map(|record|record.object.map(|object|json!({"object":object,"bounds":record.coordinates}))).collect::<Vec<_>>(),"accepted_properties":properties.data,"key":scene.key(),"paused_key":self.paused_key,"latest_key":self.latest,"observed_status":session.observed_status(),"paused_coalesced":self.phase>=5,"refresh_counts":session.refresh_counts(),"terminals":self.terminals,"mode":"live","work":match session.local_mode(){sc_ui::LocalMode::Live{command_run}=>Some(command_run),sc_ui::LocalMode::CheckpointReadOnly=>None},"limits":session.local_limits()}),
+            json!({"source_checkpoint":session.checkpoint,"state":self.state,"initial_geometry":self.before.iter().map(|(id,bounds)|json!({"object":id,"bounds":bounds})).collect::<Vec<_>>(),"accepted_geometry":records.iter().filter(|record|record.layer==LayerKind::Instances).filter_map(|record|record.object.map(|object|json!({"object":object,"bounds":record.coordinates}))).collect::<Vec<_>>(),"accepted_properties":properties.data,"key":key,"cover":super::coverage::evidence(session),"paused_key":self.paused_key,"latest_key":self.latest,"observed_status":session.observed_status(),"paused_coalesced":self.phase>=5,"refresh_counts":session.refresh_counts(),"terminals":self.terminals,"mode":"live","work":match session.local_mode(){sc_ui::LocalMode::Live{command_run}=>Some(command_run),sc_ui::LocalMode::CheckpointReadOnly=>None},"limits":session.local_limits()}),
         )
     }
     #[allow(
@@ -353,7 +355,7 @@ impl LiveProbe {
         if self.phase == 7 {
             return Ok(self.metadata.clone());
         }
-        if !session.ready() {
+        if !session.ready() || !session.review_view_settled() {
             return Ok(None);
         }
         match self.phase {
@@ -372,11 +374,7 @@ impl LiveProbe {
                     .local_target()
                     .ok_or("Missing actual discovery target")?;
                 let limits = session.local_limits().clone();
-                self.before = session
-                    .scene
-                    .as_ref()
-                    .ok_or("Missing initial scene")?
-                    .records()
+                self.before = super::coverage::records(session)
                     .iter()
                     .filter(|record| record.layer == LayerKind::Instances)
                     .filter_map(|record| record.object.map(|object| (object, record.coordinates)))
@@ -468,11 +466,7 @@ impl LiveProbe {
                     properties.key == expected.key && properties.data == expected.properties,
                     "new-key GUI properties differ from service/source",
                 )?;
-                let geometry = session
-                    .scene
-                    .as_ref()
-                    .ok_or("Missing promoted scene")?
-                    .records()
+                let geometry = super::coverage::records(session)
                     .iter()
                     .filter(|record| record.layer == LayerKind::Instances)
                     .filter_map(|record| record.object.map(|id| (id, record.coordinates)))
@@ -485,7 +479,7 @@ impl LiveProbe {
                 self.paused_key = Some(expected.key);
                 self.latest = Some(expected.key);
                 self.paused_acquires = session.refresh_counts().0;
-                self.frozen.clone_from(&session.scene);
+                self.frozen = Some(super::coverage::records(session));
                 session.set_continuous_update(false);
                 self.send(Action::Current(expected.key))?;
                 self.expected = None;
@@ -517,8 +511,7 @@ impl LiveProbe {
                     "paused session acquired another view",
                 )?;
                 require(
-                    session.scene.as_ref().map(sc_render::Scene::records)
-                        == self.frozen.as_ref().map(sc_render::Scene::records),
+                    Some(super::coverage::records(session)).as_ref() == self.frozen.as_ref(),
                     "paused geometry changed",
                 )?;
                 if session.observed_status().and_then(|status| status.key) == self.latest {
@@ -582,9 +575,7 @@ impl LiveProbe {
                     properties.key == expected.key && properties.data == expected.properties,
                     "resumed GUI properties do not match latest source",
                 )?;
-                let scene = session.scene.as_ref().ok_or("Missing final scene")?;
-                let geometry = scene
-                    .records()
+                let geometry = super::coverage::records(session)
                     .iter()
                     .filter(|record| record.layer == LayerKind::Instances)
                     .filter_map(|record| record.object.map(|id| (id, record.coordinates)))

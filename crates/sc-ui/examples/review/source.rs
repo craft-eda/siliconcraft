@@ -31,11 +31,13 @@ pub(super) fn verify_properties(
         ),
     )?;
     require(
-        expected.properties == actual.properties,
+        expected.properties == actual.properties && expected.geometry == actual.geometry,
         &format!(
-            "source properties expected {}, actual {}",
+            "source properties expected {}, actual {}; geometry expected {:?}, actual {:?}",
             json!(expected.properties),
-            json!(actual.properties)
+            json!(actual.properties),
+            expected.geometry,
+            actual.geometry
         ),
     )
 }
@@ -258,11 +260,10 @@ impl SourceProbe {
         if let Some(error) = &session.inspection.error {
             return Err(error.clone());
         }
-        let key = session
-            .scene
-            .as_ref()
-            .ok_or("source scene unavailable")?
-            .key();
+        if !session.review_view_settled() {
+            return Ok(None);
+        }
+        let key = super::coverage::key(session).ok_or("source cover unavailable")?;
         if let Some(expected) = self.key {
             require(key == expected, "native source view identity changed")?;
         } else {
@@ -398,12 +399,9 @@ impl SourceProbe {
                 let bounds = self.expected.selected[self.index]
                     .bounds
                     .ok_or("placed source selection unavailable")?;
-                let scene = session
-                    .scene
-                    .as_ref()
-                    .ok_or("native source scene unavailable")?;
+                let records = super::coverage::records(session);
                 require(
-                    scene.records().iter().any(|r| {
+                    records.iter().any(|r| {
                         r.layer == LayerKind::Instances
                             && r.object == Some(page.data.object)
                             && r.coordinates == bounds
@@ -425,6 +423,18 @@ impl SourceProbe {
             .iter()
             .position(|s| s.bounds.is_some())
             .unwrap_or(0);
+        if let Some([x, y, right, top]) = self.expected.selected[self.index]
+            .bounds
+            .map(|bounds| bounds.map(f64::from))
+        {
+            session.fit_target = Some(sc_render::Rect {
+                x,
+                y,
+                width: right - x,
+                height: top - y,
+            });
+            session.fit_pending = true;
+        }
         if let Some(name) = self.expected.selected[self.index]
             .page
             .properties
@@ -466,6 +476,15 @@ mod tests {
         assert!(error.contains("source properties"));
         assert!(error.contains("source"));
         assert!(error.contains("wrong"));
+        wrong = expected.clone();
+        wrong.geometry = sc_view::response::ObjectGeometry::Available {
+            bounds: [0, 0, 11, 10],
+        };
+        assert!(
+            verify_properties(&expected, &wrong)
+                .unwrap_err()
+                .contains("source properties")
+        );
         wrong = expected.clone();
         wrong.object.raw = 5;
         assert!(

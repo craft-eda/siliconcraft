@@ -710,7 +710,7 @@ fn two_owned_socket_leases_keep_real_geometry_and_held_command_delivery_independ
         &mut socket,
         5,
         "tile_query",
-        json!({"lease":leases[0]["lease"],"key":key,"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"layers":["die"],"max_records":8}),
+        json!({"lease":leases[0]["lease"],"key":key,"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"bounds":"clipped","layers":["die"],"max_records":8}),
     );
     let metadata = reply(&mut socket, 5);
     assert_eq!(metadata["result"]["key"], key);

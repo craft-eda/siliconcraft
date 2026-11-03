@@ -6,7 +6,7 @@ use sc_kernel::Job;
 use sc_view::{
     error::ViewError,
     limits::Limits,
-    request::{LayerKind, TileQuery},
+    request::{LayerKind, TileBounds, TileQuery},
     response::{LayerUnavailable, QueryResult, TileMetadata},
     tile::{RecordValue, Tile, TileRecord},
 };
@@ -137,8 +137,10 @@ pub(super) fn select(
         let Some(clipped) = clip(leaf.coordinates, bounds) else {
             return Ok(());
         };
-        leaf.coordinates = clipped;
         if q.lod >= 2 {
+            if q.bounds == TileBounds::Clipped {
+                leaf.coordinates = clipped;
+            }
             selection.add(leaf);
         } else {
             aggregate(
@@ -246,7 +248,7 @@ fn output_bounds(q: &TileQuery, limits: &Limits) -> Result<OutputBounds, ViewErr
     Ok(OutputBounds { cap, pool, bytes })
 }
 
-fn tile_id(q: &TileQuery) -> u64 {
+pub(super) fn tile_id(q: &TileQuery) -> u64 {
     let mut hash = blake3::Hasher::new();
     hash.update(&q.key.session.0);
     hash.update(&q.key.design.to_le_bytes());
@@ -257,6 +259,10 @@ fn tile_id(q: &TileQuery) -> u64 {
         hash.update(&coordinate.to_le_bytes());
     }
     hash.update(&[q.lod]);
+    hash.update(&[match q.bounds {
+        TileBounds::Clipped => 0,
+        TileBounds::Source => 1,
+    }]);
     hash.update(&q.max_records.to_le_bytes());
     for layer in LAYERS {
         if q.layers.contains(&layer) {

@@ -8,7 +8,7 @@ mod prepared;
 mod worker;
 use crate::{
     RequestId, Validate, ViewKey,
-    cache::{Budget, ReplyCache, ReplyHandle, Stamp},
+    cache::{Budget, ReplyCache, ReplyHandle, Stamp, TilePool, TileTransaction},
     error::{ErrorKind, ViewError},
     limits::Limits,
     request::Request,
@@ -248,6 +248,13 @@ struct Pending {
     prefetch: bool,
     release: bool,
     scope: RequestScope,
+    tile_transaction: Option<TileTransaction>,
+    foreground_scratch: Option<crate::cache::Credit>,
+}
+struct ForegroundCompleted {
+    request: RequestId,
+    _transaction: TileTransaction,
+    scratch: Option<crate::cache::Credit>,
 }
 pub(super) struct Command {
     id: RequestId,
@@ -272,8 +279,76 @@ pub(super) struct Shared {
     signals: [LeaseSignal; 2],
     internal_ordinary: AtomicU64,
     live_renewal: AtomicU64,
+    lease_budget: Mutex<Option<Arc<Budget>>>,
     terminal: Arc<crate::cache::Credit>,
+    wake: Option<WakeNotifier>,
+    #[cfg(feature = "review-metrics")]
+    review: ReviewAtomic,
     _bookkeeping: Option<crate::cache::Credit>,
+}
+/// A bounded notification hook for queued client events.
+pub type WakeNotifier = Arc<dyn Fn() + Send + Sync>;
+/// Bounded, connection-wide proxy stream and successful tile decode counters.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReviewClientCounters {
+    pub stream_read_bytes: u64,
+    pub stream_written_bytes: u64,
+    pub decoded_tiles: u64,
+    pub tile_decode_ns: u64,
+    pub tile_requests: u64,
+    pub cover_prepare_ns: u64,
+    pub cache_hits: u64,
+}
+#[cfg(feature = "review-metrics")]
+#[derive(Default)]
+struct ReviewAtomic {
+    stream_read_bytes: AtomicU64,
+    stream_written_bytes: AtomicU64,
+    decoded_tiles: AtomicU64,
+    tile_decode_ns: AtomicU64,
+    tile_requests: AtomicU64,
+    cover_prepare_ns: AtomicU64,
+    cache_hits: AtomicU64,
+}
+#[cfg(feature = "review-metrics")]
+#[derive(Clone)]
+pub struct ReviewRecorder(Arc<Shared>);
+#[cfg(feature = "review-metrics")]
+pub struct ReviewTimer {
+    shared: Arc<Shared>,
+    started: Instant,
+}
+#[cfg(feature = "review-metrics")]
+impl Drop for ReviewTimer {
+    fn drop(&mut self) {
+        review_add(
+            &self.shared.review.cover_prepare_ns,
+            u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX),
+        );
+    }
+}
+#[cfg(feature = "review-metrics")]
+impl ReviewRecorder {
+    #[must_use]
+    pub fn cover_timer(&self) -> ReviewTimer {
+        ReviewTimer {
+            shared: self.0.clone(),
+            started: Instant::now(),
+        }
+    }
+    pub fn add_cache_hits(&self, hits: u64) {
+        review_add(&self.0.review.cache_hits, hits);
+    }
+}
+#[cfg(feature = "review-metrics")]
+#[allow(
+    deprecated,
+    reason = "fetch_update supports the declared Rust 1.95 MSRV"
+)]
+fn review_add(counter: &AtomicU64, value: u64) {
+    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        Some(old.saturating_add(value))
+    });
 }
 static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
 /// Caller state performs bounded bookkeeping and nonblocking queue operations only.
@@ -285,6 +360,9 @@ pub struct Client {
     limits: Limits,
     pending: BTreeMap<RequestId, Pending>,
     cache: ReplyCache,
+    tile_pool: Option<TilePool>,
+    tile_completed: Option<ForegroundCompleted>,
+    command_budget: Option<Arc<Budget>>,
     connection: u64,
     generation: u64,
     display: Option<DisplayRequest>,
@@ -324,6 +402,17 @@ impl Client {
     /// # Errors
     /// Rejects invalid limits, empty target paths, or a worker startup failure.
     pub fn connect_local(target: LocalTarget, limits: Limits) -> Result<Self, ViewError> {
+        Self::connect_local_with_wake(target, limits, None)
+    }
+    /// Connect with an optional callback invoked after an event is queued.
+    ///
+    /// # Errors
+    /// Rejects invalid limits, target paths, or worker startup failure.
+    pub fn connect_local_with_wake(
+        target: LocalTarget,
+        limits: Limits,
+        wake: Option<WakeNotifier>,
+    ) -> Result<Self, ViewError> {
         limits.validate_config()?;
         if target.executable.as_os_str().is_empty() || target.run.as_os_str().is_empty() {
             return Err(crate::invalid(
@@ -349,7 +438,11 @@ impl Client {
             signals: std::array::from_fn(|_| LeaseSignal::default()),
             internal_ordinary: AtomicU64::new(0),
             live_renewal: AtomicU64::new(0),
+            lease_budget: Mutex::new(None),
             terminal,
+            wake,
+            #[cfg(feature = "review-metrics")]
+            review: ReviewAtomic::default(),
             _bookkeeping: Some(bookkeeping),
         });
         let connection = next_connection(&CONNECTIONS)?;
@@ -359,14 +452,16 @@ impl Client {
         let worker = std::thread::Builder::new()
             .name("view-local-client".into())
             .spawn(move || {
-                worker::run(
-                    &target,
-                    worker_limits,
-                    &worker_budget,
-                    connection,
-                    &worker_shared,
-                    &tx,
-                );
+                worker::run_guarded(&worker_shared, &tx, connection, || {
+                    worker::run(
+                        &target,
+                        worker_limits,
+                        &worker_budget,
+                        connection,
+                        &worker_shared,
+                        &tx,
+                    )
+                });
             })
             .map_err(|e| {
                 ViewError::new(
@@ -382,6 +477,9 @@ impl Client {
             limits,
             pending: BTreeMap::new(),
             cache: ReplyCache::new(),
+            tile_pool: None,
+            tile_completed: None,
+            command_budget: None,
             connection,
             generation: 0,
             display: None,
@@ -390,9 +488,46 @@ impl Client {
             closed: false,
         })
     }
+    /// Clone the callback used for asynchronous delivery, if configured.
+    #[must_use]
+    pub fn wake_notifier(&self) -> Option<WakeNotifier> {
+        self.shared.wake.clone()
+    }
+    /// Snapshot review counters when built with `review-metrics`.
+    #[must_use]
+    pub fn review_counters(&self) -> Option<ReviewClientCounters> {
+        #[cfg(feature = "review-metrics")]
+        {
+            let stats = &self.shared.review;
+            return Some(ReviewClientCounters {
+                stream_read_bytes: stats.stream_read_bytes.load(Ordering::Relaxed),
+                stream_written_bytes: stats.stream_written_bytes.load(Ordering::Relaxed),
+                decoded_tiles: stats.decoded_tiles.load(Ordering::Relaxed),
+                tile_decode_ns: stats.tile_decode_ns.load(Ordering::Relaxed),
+                tile_requests: stats.tile_requests.load(Ordering::Relaxed),
+                cover_prepare_ns: stats.cover_prepare_ns.load(Ordering::Relaxed),
+                cache_hits: stats.cache_hits.load(Ordering::Relaxed),
+            });
+        }
+        #[cfg(not(feature = "review-metrics"))]
+        None
+    }
+    #[cfg(feature = "review-metrics")]
+    #[must_use]
+    pub fn review_recorder(&self) -> ReviewRecorder {
+        ReviewRecorder(self.shared.clone())
+    }
     /// # Errors
     /// Refuses pre-handshake, expired, invalid or over-budget requests immediately.
     pub fn submit(&mut self, request: &Request) -> Result<RequestId, ViewError> {
+        if self.tile_pool.is_some() && is_foreground(request) {
+            if matches!(request, Request::ObservationsQuery(_)) {
+                return Err(crate::invalid(
+                    "observations require prepaid projection scratch",
+                ));
+            }
+            return self.submit_foreground(None, request, 0);
+        }
         self.submit_class(request, false)
     }
     /// Marks tile work as speculative, under the separate prefetch cap.
@@ -402,10 +537,391 @@ impl Client {
         if !matches!(request, Request::TileQuery(_)) {
             return Err(crate::invalid("prefetch requires tile_query"));
         }
+        if self.tile_pool.is_some() {
+            return self.submit_foreground(None, request, 0);
+        }
         self.submit_class(request, true)
     }
+    /// Reserve one connection-wide pool for serialized tile work.
+    ///
+    /// # Errors
+    /// Refuses duplicate pools, overflow, or a backing that cannot be admitted.
+    pub fn configure_tile_pool(
+        &mut self,
+        resident: u64,
+        replacement: u64,
+    ) -> Result<(), ViewError> {
+        if self.tile_pool.is_some() {
+            return Err(crate::invalid("tile pool already configured"));
+        }
+        self.tile_pool = Some(TilePool::new(&self.budget, resident, replacement)?);
+        Ok(())
+    }
+    /// Prepay lease-operation and command-terminal capacity outside foreground work.
+    ///
+    /// # Errors
+    /// Refuses undersized, duplicate, unavailable or unadmittable lanes.
+    pub fn configure_protected_lanes(&mut self, lease: u64, command: u64) -> Result<(), ViewError> {
+        self.negotiated_limits()?;
+        if self.command_budget.is_some() {
+            return Err(crate::invalid("protected lanes already configured"));
+        }
+        let (lease_min, command_min) = self.protected_lane_minima()?;
+        if lease < lease_min || command < command_min {
+            return Err(ViewError::new(
+                ErrorKind::ResourceExhausted,
+                "protected lane allowance is insufficient",
+            ));
+        }
+        let lease_budget = self.budget.partition_accounted(lease)?;
+        let command_budget = self.budget.partition_accounted(command)?;
+        let mut slot = self
+            .shared
+            .lease_budget
+            .try_lock()
+            .map_err(|_| ViewError::new(ErrorKind::Busy, "lease lane is busy"))?;
+        if slot.is_some() {
+            return Err(crate::invalid("protected lanes already configured"));
+        }
+        *slot = Some(lease_budget);
+        self.command_budget = Some(command_budget);
+        Ok(())
+    }
+    /// Minimum usable bytes for the independently prepaid lease and command lanes.
+    ///
+    /// # Errors
+    /// Refuses pre-handshake use or overflowing configured limits.
+    pub fn protected_lane_minima(&self) -> Result<(u64, u64), ViewError> {
+        self.negotiated_limits()?;
+        let layout = u64::try_from(Budget::arc_layout_bytes())
+            .map_err(|_| crate::invalid("lane layout overflow"))?;
+        let lease_min = worker::lease_response_allowance(&self.limits)?
+            .checked_add(layout)
+            .ok_or_else(|| crate::invalid("lease lane allowance overflow"))?;
+        let command_min = worker::command_response_allowance(&self.limits)?
+            .checked_add(layout)
+            .and_then(|n| n.checked_mul(2))
+            .and_then(|n| n.checked_add(self.limits.json_bytes.checked_mul(3)?))
+            .and_then(|n| n.checked_add(2048 + crate::frame::HEADER_BYTES as u64))
+            .ok_or_else(|| crate::invalid("command lane allowance overflow"))?;
+        Ok((lease_min, command_min))
+    }
+    /// Submit one profile-bounded tile through the prepaid pool.
+    ///
+    /// # Errors
+    /// Refuses an invalid profile, insufficient replacement allowance, or an occupied gate.
+    pub fn submit_tile_pooled(
+        &mut self,
+        view: &DisplayRequest,
+        request: &Request,
+    ) -> Result<RequestId, ViewError> {
+        let Request::TileQuery(query) = request else {
+            return Err(crate::invalid("pooled request must be a tile query"));
+        };
+        request.validate(&self.limits)?;
+        let bytes = request_bytes(request, self.limits.json_bytes.saturating_sub(96))?;
+        let frame = u64::from(query.max_records)
+            .checked_mul(32)
+            .and_then(|n| n.checked_add(64))
+            .and_then(|n| n.checked_add(self.limits.tile_label_bytes))
+            .ok_or_else(|| crate::invalid("tile profile bound overflow"))?
+            .min(self.limits.frame_bytes);
+        let allowance = |n: u64| n.checked_mul(16).and_then(|n| n.checked_add(4096));
+        let need = bytes
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(2048))
+            .and_then(|n| n.checked_add(allowance(self.limits.json_bytes)?))
+            .and_then(|n| n.checked_add(allowance(frame)?))
+            .ok_or_else(|| crate::invalid("tile replacement allowance overflow"))?;
+        let pool = self
+            .tile_pool
+            .as_ref()
+            .ok_or_else(|| crate::invalid("tile pool is not configured"))?;
+        if need > pool.replacement() {
+            return Err(ViewError::new(
+                ErrorKind::ResourceExhausted,
+                "tile replacement allowance is insufficient",
+            ));
+        }
+        let transaction = pool.begin()?;
+        self.submit_scoped(Some(*view), request, false, Some(transaction), None)
+    }
+    /// Submit one short foreground request with optional prepaid caller scratch.
+    /// The scratch remains charged through terminal delivery and until settlement.
+    ///
+    /// # Errors
+    /// Rejects engine and lease-control requests, insufficient allowance, or a busy gate.
+    pub fn submit_foreground(
+        &mut self,
+        view: Option<&DisplayRequest>,
+        request: &Request,
+        scratch: u64,
+    ) -> Result<RequestId, ViewError> {
+        if matches!(request, Request::TileQuery(_)) {
+            if scratch != 0 {
+                return Err(crate::invalid("tile requests cannot prepay caller scratch"));
+            }
+            let view = view
+                .copied()
+                .or(self.display)
+                .ok_or_else(|| crate::invalid("tile request requires a view"))?;
+            return self.submit_tile_pooled(&view, request);
+        }
+        if matches!(
+            request,
+            Request::Hello(_)
+                | Request::RenewLease(_)
+                | Request::ReleaseLease(_)
+                | Request::CommandRequest(_)
+                | Request::Undo(_)
+                | Request::Redo(_)
+                | Request::CancelCommand(_)
+                | Request::CancelQuery(_)
+        ) {
+            return Err(crate::invalid(
+                "request is not a short foreground operation",
+            ));
+        }
+        request.validate(&self.limits)?;
+        let bytes = request_bytes(request, self.limits.json_bytes.saturating_sub(96))?;
+        let j = self.limits.json_bytes;
+        let response = match request {
+            Request::ObservationsQuery(_) => j
+                .checked_mul(6)
+                .and_then(|n| {
+                    n.checked_add(crate::cache::encoded_owner_bytes::<
+                        crate::observation::RawObservationPage,
+                    >() as u64)
+                })
+                .and_then(|n| n.checked_add(4096)),
+            Request::RegistryDescribe(_) => j
+                .checked_mul(6)
+                .and_then(|n| {
+                    n.checked_add(crate::cache::encoded_owner_bytes::<
+                        crate::response::RawRegistryDescription,
+                    >() as u64)
+                })
+                .and_then(|n| n.checked_add(4096)),
+            _ => j.checked_mul(16).and_then(|n| n.checked_add(4096)),
+        }
+        .ok_or_else(|| crate::invalid("foreground response allowance overflow"))?;
+        let identity = if let Request::RegistryDescribe(query) = request {
+            query.registry_id.len() as u64
+        } else {
+            0
+        };
+        let need = bytes
+            .checked_mul(8)
+            .and_then(|n| n.checked_add(2048))
+            .and_then(|n| n.checked_add(identity.checked_mul(2)?))
+            .and_then(|n| n.checked_add(response))
+            .and_then(|n| n.checked_add(scratch))
+            .ok_or_else(|| crate::invalid("foreground allowance overflow"))?;
+        let pool = self
+            .tile_pool
+            .as_ref()
+            .ok_or_else(|| crate::invalid("tile pool is not configured"))?;
+        if need > pool.replacement() {
+            return Err(ViewError::new(
+                ErrorKind::ResourceExhausted,
+                "foreground replacement allowance is insufficient",
+            ));
+        }
+        let transaction = pool.begin()?;
+        let credit = if scratch == 0 {
+            None
+        } else {
+            Some(transaction.budget().reserve(scratch)?)
+        };
+        self.submit_scoped(
+            view.copied().or(self.display),
+            request,
+            false,
+            Some(transaction),
+            credit,
+        )
+    }
+    /// Whether a completed foreground request still holds at least this much prepaid scratch.
+    #[must_use]
+    pub fn foreground_scratch_covers(&self, request: RequestId, bytes: u64) -> bool {
+        self.tile_completed.as_ref().is_some_and(|slot| {
+            slot.request == request
+                && slot
+                    .scratch
+                    .as_ref()
+                    .is_some_and(|credit| credit.bytes() >= bytes)
+        })
+    }
+    /// Whether the shared foreground admission pool has been installed.
+    #[must_use]
+    pub fn foreground_pool_configured(&self) -> bool {
+        self.tile_pool.is_some()
+    }
+    /// Whether foreground work or a terminal awaiting settlement owns the gate.
+    #[must_use]
+    pub fn foreground_busy(&self) -> bool {
+        self.tile_pool.as_ref().is_some_and(TilePool::busy)
+    }
+    /// Unused resident allowance, excluding replacement headroom.
+    #[must_use]
+    pub fn foreground_resident_remaining(&self) -> Option<u64> {
+        self.tile_pool.as_ref().map(TilePool::resident_remaining)
+    }
+    /// Whether dropping this exclusively held tile will refund this pool's credit.
+    /// The caller must not clone or expose the tile between this check and dropping it.
+    #[must_use]
+    pub fn tile_has_reclaimable_credit(&self, tile: &mut ReplyHandle<TileReply>) -> bool {
+        self.tile_pool
+            .as_ref()
+            .is_some_and(|pool| tile.guaranteed_reclaimable_bytes(pool.budget()) > 0)
+    }
+    /// Hold the foreground gate while performing bounded local scratch work.
+    ///
+    /// # Errors
+    /// Reports contention or insufficient scratch allowance.
+    pub fn begin_foreground_local_work(
+        &self,
+        bytes: u64,
+    ) -> Result<ForegroundLocalWork, ViewError> {
+        self.negotiated_limits()?;
+        if let Some(pool) = &self.tile_pool {
+            if bytes > pool.replacement() {
+                return Err(ViewError::new(
+                    ErrorKind::ResourceExhausted,
+                    "local scratch exceeds foreground headroom",
+                ));
+            }
+            let gate = pool.begin()?;
+            let scratch = gate.budget().reserve(bytes)?;
+            return Ok(ForegroundLocalWork {
+                _scratch: scratch,
+                _gate: Some(gate),
+            });
+        }
+        Ok(ForegroundLocalWork {
+            _scratch: self.budget.reserve(bytes)?,
+            _gate: None,
+        })
+    }
+    /// Release a terminal tile request after its response has been settled or dropped.
+    ///
+    /// # Errors
+    /// Refuses an unknown request or unsettled pool ownership.
+    pub fn finish_tile_pooled(&mut self, request: RequestId) -> Result<(), ViewError> {
+        if self
+            .tile_completed
+            .as_ref()
+            .is_none_or(|slot| slot.request != request)
+        {
+            return Err(crate::invalid("tile request is not awaiting settlement"));
+        }
+        self.cache.remove(request);
+        if let Some(slot) = self.tile_completed.as_mut() {
+            slot.scratch.take();
+        }
+        if !self
+            .tile_pool
+            .as_ref()
+            .is_some_and(|pool| pool.can_settle(0))
+        {
+            return Err(ViewError::new(
+                ErrorKind::ResourceExhausted,
+                "tile pool remains above resident allowance",
+            ));
+        }
+        self.tile_completed.take();
+        Ok(())
+    }
+    /// Retry a terminal foreground settlement after temporary response aliases drop.
+    ///
+    /// # Errors
+    /// Reports when externally retained owners still exceed the resident allowance.
+    pub fn retry_foreground_settlement(&mut self) -> Result<(), ViewError> {
+        match self.tile_completed.as_ref().map(|slot| slot.request) {
+            Some(request) => self.finish_tile_pooled(request),
+            None => Ok(()),
+        }
+    }
+    /// Settle a tile after retiring actual internally held tile owners.
+    ///
+    /// # Errors
+    /// Returns every retirement owner unchanged when settlement cannot be admitted.
+    pub fn finish_tile_with_retirements(
+        &mut self,
+        request: RequestId,
+        retired: Vec<ReplyHandle<TileReply>>,
+    ) -> Result<(), (Vec<ReplyHandle<TileReply>>, ViewError)> {
+        if self
+            .tile_completed
+            .as_ref()
+            .is_none_or(|slot| slot.request != request)
+        {
+            return Err((
+                retired,
+                crate::invalid("tile request is not awaiting settlement"),
+            ));
+        }
+        let Some(pool) = &self.tile_pool else {
+            return Err((retired, crate::invalid("tile pool is not configured")));
+        };
+        let Some(bytes) = crate::cache::retirement_scratch_bytes(retired.len()) else {
+            return Err((retired, crate::invalid("retirement scratch overflow")));
+        };
+        let scratch = match pool.budget().reserve(bytes) {
+            Ok(credit) => credit,
+            Err(error) => return Err((retired, error)),
+        };
+        let refund = match crate::cache::retirement_refund(&retired, pool.budget()) {
+            Ok(refund) => refund,
+            Err(error) => return Err((retired, error)),
+        };
+        let Some(refund_with_scratch) = refund.checked_add(bytes) else {
+            return Err((retired, crate::invalid("retirement refund overflow")));
+        };
+        if !pool.can_settle(refund_with_scratch) {
+            return Err((
+                retired,
+                ViewError::new(
+                    ErrorKind::ResourceExhausted,
+                    "tile pool remains above resident allowance",
+                ),
+            ));
+        }
+        self.cache.remove(request);
+        if let Some(slot) = self.tile_completed.as_mut() {
+            slot.scratch.take();
+        }
+        drop(retired);
+        drop(scratch);
+        // This is the commit point. The terminal gate and exclusive Client
+        // borrow prevent new pool allocations; the decoder retired this
+        // request before delivering its terminal. Other owners can only drop
+        // credits. The refund included only fully owned same-pool credits, so
+        // the preflight remains a conservative bound after these drops.
+        debug_assert!(pool.can_settle(0), "retirement preflight invariant");
+        self.tile_completed.take();
+        Ok(())
+    }
+    /// Check whether actual held tile aliases guarantee a refund in this pool.
+    /// Callers must not expose or clone the checked owners before settlement.
+    ///
+    /// # Errors
+    /// Refuses unavailable scratch or invalid accounting.
+    pub fn tile_retirements_reclaimable(
+        &self,
+        retired: &[ReplyHandle<TileReply>],
+    ) -> Result<bool, ViewError> {
+        let pool = self
+            .tile_pool
+            .as_ref()
+            .ok_or_else(|| crate::invalid("tile pool is not configured"))?;
+        let bytes = crate::cache::retirement_scratch_bytes(retired.len())
+            .ok_or_else(|| crate::invalid("retirement scratch overflow"))?;
+        let _scratch = pool.budget().reserve(bytes)?;
+        Ok(crate::cache::retirement_refund(retired, pool.budget())? > 0)
+    }
     fn submit_class(&mut self, request: &Request, prefetch: bool) -> Result<RequestId, ViewError> {
-        self.submit_scoped(self.display, request, prefetch)
+        self.submit_scoped(self.display, request, prefetch, None, None)
     }
     #[allow(
         clippy::too_many_lines,
@@ -416,6 +932,8 @@ impl Client {
         view: Option<DisplayRequest>,
         request: &Request,
         prefetch: bool,
+        tile_transaction: Option<TileTransaction>,
+        foreground_scratch: Option<crate::cache::Credit>,
     ) -> Result<RequestId, ViewError> {
         if self.closed || !self.ready {
             return Err(ViewError::new(
@@ -480,7 +998,73 @@ impl Client {
                 "client in-flight request limit reached",
             ));
         }
-        let credit = self.reserve_request(bytes, request)?;
+        let engine = matches!(
+            request,
+            Request::CommandRequest(_) | Request::Undo(_) | Request::Redo(_)
+        );
+        let lease_control = matches!(request, Request::RenewLease(_) | Request::ReleaseLease(_));
+        let lease_response_budget = if lease_control {
+            let lane = self
+                .shared
+                .lease_budget
+                .try_lock()
+                .map_err(|_| ViewError::new(ErrorKind::Busy, "lease lane is busy"))?
+                .clone();
+            let request_allowance = bytes
+                .checked_mul(8)
+                .and_then(|n| n.checked_add(2048))
+                .ok_or_else(|| crate::invalid("lease request allowance overflow"))?;
+            lane.map(|lane| {
+                let response = self
+                    .limits
+                    .json_bytes
+                    .checked_mul(16)
+                    .and_then(|n| n.checked_add(4096))
+                    .and_then(|n| n.checked_add(request_allowance))
+                    .ok_or_else(|| crate::invalid("lease response allowance overflow"))?;
+                lane.partition_accounted(response)
+            })
+            .transpose()?
+        } else {
+            None
+        };
+        let command_response_budget = if engine {
+            self.command_budget
+                .as_ref()
+                .map(|lane| {
+                    lane.partition_accounted(worker::command_response_allowance(&self.limits)?)
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let credit = if let Some(transaction) = tile_transaction.as_ref() {
+            let identity = if let Request::RegistryDescribe(query) = request {
+                query.registry_id.len() as u64
+            } else {
+                0
+            };
+            let bytes = bytes
+                .checked_mul(8)
+                .and_then(|n| n.checked_add(2048))
+                .and_then(|n| n.checked_add(identity))
+                .ok_or_else(|| crate::invalid("foreground request allowance overflow"))?;
+            transaction.budget().reserve(bytes)?
+        } else if let Some(lane) = lease_response_budget.as_ref() {
+            let bytes = bytes
+                .checked_mul(8)
+                .and_then(|n| n.checked_add(2048))
+                .ok_or_else(|| crate::invalid("lease request allowance overflow"))?;
+            lane.reserve(bytes)?
+        } else if engine && let Some(lane) = self.command_budget.as_ref() {
+            let bytes = bytes
+                .checked_mul(8)
+                .and_then(|n| n.checked_add(2048))
+                .ok_or_else(|| crate::invalid("command request allowance overflow"))?;
+            lane.reserve(bytes)?
+        } else {
+            self.reserve_request(bytes, request)?
+        };
         let mut queue = self
             .shared
             .queue
@@ -641,7 +1225,11 @@ impl Client {
             id,
             expectation: decode::Expectation::from_request(request),
             wire,
-            response_budget: None,
+            response_budget: tile_transaction
+                .as_ref()
+                .map(|transaction| transaction.budget().clone())
+                .or(command_response_budget)
+                .or(lease_response_budget),
             stamp: Stamp {
                 connection: self.connection,
                 generation: match scope {
@@ -656,6 +1244,10 @@ impl Client {
             started: at,
         };
         queue.commands.push_back(command);
+        #[cfg(feature = "review-metrics")]
+        if matches!(request, Request::TileQuery(_)) {
+            review_add(&self.shared.review.tile_requests, 1);
+        }
         self.pending.insert(
             id,
             Pending {
@@ -664,6 +1256,8 @@ impl Client {
                 prefetch,
                 release,
                 scope,
+                tile_transaction,
+                foreground_scratch,
             },
         );
         Ok(id)
@@ -864,7 +1458,10 @@ impl Client {
             )
             .with_key(key));
         }
-        self.submit_scoped(Some(*view), request, false)
+        if self.tile_pool.is_some() && is_foreground(request) {
+            return self.submit_foreground(Some(view), request, 0);
+        }
+        self.submit_scoped(Some(*view), request, false, None, None)
     }
     /// Promote a complete candidate and defer exact release of the previous display.
     /// # Errors
@@ -1028,7 +1625,7 @@ impl Client {
             };
             match &event {
                 ClientEvent::Response { request, reply } => {
-                    let pending = self.pending.remove(request);
+                    let mut pending = self.pending.remove(request);
                     if let Some(RequestScope::Acquire(acquisition)) =
                         pending.as_ref().map(|pending| pending.scope)
                     {
@@ -1108,6 +1705,16 @@ impl Client {
                     if cancelled && !command {
                         continue;
                     }
+                    if let Some(transaction) =
+                        pending.as_mut().and_then(|p| p.tile_transaction.take())
+                    {
+                        let scratch = pending.as_mut().and_then(|p| p.foreground_scratch.take());
+                        self.tile_completed = Some(ForegroundCompleted {
+                            request: *request,
+                            _transaction: transaction,
+                            scratch,
+                        });
+                    }
                     if let Ok(ViewReply::Hello(hello)) = reply {
                         if let Err(error) = self.limits.negotiate(&hello.limits) {
                             out.push(ClientEvent::Disconnected(terminal_error(
@@ -1142,6 +1749,10 @@ impl Client {
                     self.cache.clear();
                     self.display = None;
                     self.lease_records = [None, None];
+                    self.tile_completed = None;
+                    for pending in self.pending.values_mut() {
+                        pending.tile_transaction.take();
+                    }
                 }
             }
             out.push(event);
@@ -1174,11 +1785,50 @@ impl Client {
     pub fn retained_bytes(&self) -> u64 {
         self.budget.used()
     }
+    /// Whether all caller-submitted work has reached physical completion.
+    #[must_use]
+    pub fn foreground_install_ready(&self) -> bool {
+        self.pending.is_empty()
+    }
+    /// Root-ledger bytes needed in addition to the pool's usable bytes.
+    ///
+    /// # Errors
+    /// Refuses an unrepresentable allocation layout.
+    pub fn foreground_pool_overhead() -> Result<u64, ViewError> {
+        TilePool::overhead()
+    }
+    /// Scratch needed to validate a retirement bag with this many aliases.
+    ///
+    /// # Errors
+    /// Refuses an unrepresentable collection layout.
+    pub fn tile_retirement_scratch(count: usize) -> Result<u64, ViewError> {
+        crate::cache::retirement_scratch_bytes(count)
+            .ok_or_else(|| crate::invalid("retirement scratch overflow"))
+    }
 }
 impl Drop for Client {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
     }
+}
+/// Keeps admitted local scratch and the serialized foreground gate alive.
+pub struct ForegroundLocalWork {
+    // Return scratch credit before releasing the gate.
+    _scratch: crate::cache::Credit,
+    _gate: Option<TileTransaction>,
+}
+fn is_foreground(request: &Request) -> bool {
+    !matches!(
+        request,
+        Request::Hello(_)
+            | Request::RenewLease(_)
+            | Request::ReleaseLease(_)
+            | Request::CommandRequest(_)
+            | Request::Undo(_)
+            | Request::Redo(_)
+            | Request::CancelCommand(_)
+            | Request::CancelQuery(_)
+    )
 }
 pub(super) fn terminal_error(error: ViewError, shared: &Shared, connection: u64) -> ClientError {
     ReplyHandle::prepaid(
@@ -1243,6 +1893,7 @@ fn bookkeeping_bytes(limits: &Limits) -> Result<u64, ViewError> {
                 u64::try_from(
                     std::mem::size_of::<Shared>()
                         + std::mem::size_of::<Client>()
+                        + std::mem::size_of::<ResponseDecoder>()
                         + 4 * std::mem::size_of::<usize>(),
                 )
                 .ok()?,
@@ -1340,6 +1991,372 @@ mod tests {
         request::{AcquireLatest, PropertiesQuery},
         response::Property,
     };
+    #[test]
+    fn retirement_bag_refuses_external_tile_or_metadata_and_restores_owners() {
+        let (mut client, _) = fixture(Limits::default());
+        client.configure_tile_pool(10_000, 100_000).unwrap();
+        let pool = client.tile_pool.as_ref().unwrap().budget().clone();
+        let transaction = client.tile_pool.as_ref().unwrap().begin().unwrap();
+        let id = RequestId(123);
+        client.tile_completed = Some(ForegroundCompleted {
+            request: id,
+            _transaction: transaction,
+            scratch: None,
+        });
+        let metadata = ReplyHandle::new(
+            QueryResult {
+                key: key(),
+                data: TileMetadata {
+                    tile_id: 7,
+                    unavailable_layers: vec![],
+                },
+                truncated: false,
+                next: None,
+            },
+            pool.reserve(1_000).unwrap(),
+            Stamp::default(),
+        );
+        let tile = ReplyHandle::new(
+            TileReply {
+                metadata,
+                tile: crate::tile::Tile {
+                    key: key(),
+                    tile_id: 7,
+                    lod: 2,
+                    records: vec![],
+                    label_pool: vec![],
+                },
+            },
+            pool.reserve(8_000).unwrap(),
+            Stamp::default(),
+        );
+        let candidate = pool.reserve(9_500).unwrap();
+        let pinned = tile.clone();
+        let before = pool.used();
+        let (retired, error) = client
+            .finish_tile_with_retirements(id, vec![tile.clone(), tile])
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(retired.len(), 2);
+        assert!(std::ptr::eq(&*retired[0], &*retired[1]));
+        assert_eq!(pool.used(), before);
+        assert!(client.foreground_busy());
+        drop(pinned);
+        let external_metadata = retired[0].metadata.clone();
+        let (retired, error) = client
+            .finish_tile_with_retirements(id, retired)
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+        assert_eq!(pool.used(), before);
+        assert!(client.foreground_busy());
+        drop(external_metadata);
+        assert!(client.finish_tile_with_retirements(id, retired).is_ok());
+        assert!(!client.foreground_busy());
+        assert_eq!(pool.used(), 9_500);
+        drop(candidate);
+    }
+    #[test]
+    fn foreground_local_scratch_waits_for_gate_and_releases_it() {
+        let (mut client, tx) = fixture(Limits {
+            json_bytes: 1024,
+            frame_bytes: 65536,
+            tile_label_bytes: 1,
+            ..Limits::default()
+        });
+        client.configure_tile_pool(100_000, 100_000).unwrap();
+        let request = Request::SessionStatus(crate::request::SessionStatus {});
+        let id = client.submit_foreground(None, &request, 0).unwrap();
+        assert_eq!(
+            client
+                .begin_foreground_local_work(20_000)
+                .err()
+                .unwrap()
+                .kind,
+            ErrorKind::Busy
+        );
+        let error = terminal_error(
+            ViewError::new(ErrorKind::Unavailable, "status"),
+            &client.shared,
+            client.connection,
+        );
+        tx.send(ClientEvent::Response {
+            request: id,
+            reply: Err(error),
+        })
+        .unwrap();
+        drop(client.poll());
+        client.finish_tile_pooled(id).unwrap();
+        let guard = client.begin_foreground_local_work(20_000).unwrap();
+        assert_eq!(
+            client
+                .submit_foreground(None, &request, 0)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Busy
+        );
+        drop(guard);
+        assert!(client.submit_foreground(None, &request, 0).is_ok());
+    }
+    #[test]
+    fn command_lane_admits_a_new_command_with_a_retained_previous_terminal() {
+        let (mut client, _) = fixture(Limits::default());
+        begin(&mut client, lease(key()));
+        let before = client.retained_bytes();
+        assert_eq!(
+            client
+                .configure_protected_lanes(20_000_000, 10_000_000)
+                .unwrap_err()
+                .kind,
+            ErrorKind::ResourceExhausted
+        );
+        assert_eq!(client.retained_bytes(), before);
+        client
+            .configure_protected_lanes(20_000_000, 17_000_000)
+            .unwrap();
+        let lane = client.command_budget.as_ref().unwrap().clone();
+        let retained = lane
+            .partition_accounted(worker::command_response_allowance(&client.limits).unwrap())
+            .unwrap();
+        let request = Request::CommandRequest(crate::request::CommandRequest {
+            expected: key(),
+            registry_id: "db.stats".into(),
+            params: serde_json::json!({}),
+            knob_overrides: BTreeMap::new(),
+        });
+        assert!(client.submit(&request).is_ok());
+        drop(retained);
+    }
+    #[test]
+    fn foreground_gate_serializes_status_and_tile_work() {
+        use crate::request::{LayerKind, TileBounds, TileQuery};
+        use sc_core::geom::{Point, Rect};
+        let (mut client, tx) = fixture(Limits {
+            json_bytes: 1024,
+            frame_bytes: 65536,
+            tile_label_bytes: 1,
+            ..Limits::default()
+        });
+        let display = begin(&mut client, lease(key()));
+        client.configure_tile_pool(100_000, 100_000).unwrap();
+        let status = Request::SessionStatus(crate::request::SessionStatus {});
+        let first = client.submit_foreground(None, &status, 0).unwrap();
+        let query = Request::TileQuery(TileQuery {
+            lease: display.lease,
+            key: display.key,
+            rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+            lod: 2,
+            bounds: TileBounds::Source,
+            layers: vec![LayerKind::Instances],
+            max_records: 1,
+        });
+        assert_eq!(
+            client
+                .submit_tile_pooled(&display, &query)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Busy
+        );
+        let error = terminal_error(
+            ViewError::new(ErrorKind::Unavailable, "status"),
+            &client.shared,
+            client.connection,
+        );
+        tx.send(ClientEvent::Response {
+            request: first,
+            reply: Err(error),
+        })
+        .unwrap();
+        drop(client.poll());
+        assert_eq!(
+            client
+                .submit_tile_pooled(&display, &query)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Busy
+        );
+        client.finish_tile_pooled(first).unwrap();
+        assert!(client.submit_tile_pooled(&display, &query).is_ok());
+    }
+
+    #[test]
+    fn foreground_observation_scratch_is_prepaid_through_consumption() {
+        let (mut client, tx) = fixture(Limits {
+            json_bytes: 1024,
+            frame_bytes: 65536,
+            tile_label_bytes: 1,
+            ..Limits::default()
+        });
+        client.configure_tile_pool(100_000, 100_000).unwrap();
+        let request = Request::ObservationsQuery(crate::observation::ObservationsQuery {
+            session: key().session,
+            after: 0,
+            limit: 1,
+        });
+        let id = client.submit_foreground(None, &request, 5_000).unwrap();
+        assert_eq!(
+            client
+                .pending
+                .get(&id)
+                .unwrap()
+                .foreground_scratch
+                .as_ref()
+                .unwrap()
+                .bytes(),
+            5_000
+        );
+        assert!(!client.foreground_scratch_covers(id, 1));
+        let error = terminal_error(
+            ViewError::new(ErrorKind::Unavailable, "observations"),
+            &client.shared,
+            client.connection,
+        );
+        tx.send(ClientEvent::Response {
+            request: id,
+            reply: Err(error),
+        })
+        .unwrap();
+        drop(client.poll());
+        assert!(client.foreground_scratch_covers(id, 5_000));
+        assert!(!client.foreground_scratch_covers(id, 5_001));
+        client.finish_tile_pooled(id).unwrap();
+        assert!(!client.foreground_scratch_covers(id, 1));
+    }
+    #[test]
+    fn pooled_tile_cancel_keeps_gate_until_physical_terminal() {
+        use crate::request::{LayerKind, TileBounds, TileQuery};
+        use sc_core::geom::{Point, Rect};
+        let (mut client, tx) = fixture(Limits {
+            json_bytes: 1024,
+            frame_bytes: 65536,
+            tile_label_bytes: 1,
+            ..Limits::default()
+        });
+        let display = begin(&mut client, lease(key()));
+        client.configure_tile_pool(100_000, 100_000).unwrap();
+        let query = Request::TileQuery(TileQuery {
+            lease: display.lease,
+            key: display.key,
+            rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+            lod: 2,
+            bounds: TileBounds::Source,
+            layers: vec![LayerKind::Instances],
+            max_records: 1,
+        });
+        let first = client.submit_tile_pooled(&display, &query).unwrap();
+        let command = client
+            .shared
+            .queue
+            .lock()
+            .unwrap()
+            .commands
+            .pop_front()
+            .unwrap();
+        assert!(command.response_budget.is_some());
+        client.cancel(first);
+        assert_eq!(
+            client
+                .submit_tile_pooled(&display, &query)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Busy
+        );
+        let error = terminal_error(
+            ViewError::new(ErrorKind::Cancelled, "cancelled"),
+            &client.shared,
+            client.connection,
+        );
+        tx.send(ClientEvent::Response {
+            request: first,
+            reply: Err(error),
+        })
+        .unwrap();
+        assert!(client.poll().is_empty());
+        drop(command);
+        assert!(client.submit_tile_pooled(&display, &query).is_ok());
+    }
+
+    #[test]
+    fn pooled_tile_success_keeps_gate_until_explicit_settlement() {
+        use crate::request::{LayerKind, TileBounds, TileQuery};
+        use sc_core::geom::{Point, Rect};
+        let (mut client, tx) = fixture(Limits {
+            json_bytes: 1024,
+            frame_bytes: 65536,
+            tile_label_bytes: 1,
+            ..Limits::default()
+        });
+        let display = begin(&mut client, lease(key()));
+        client.configure_tile_pool(100_000, 100_000).unwrap();
+        let query = Request::TileQuery(TileQuery {
+            lease: display.lease,
+            key: display.key,
+            rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
+            lod: 2,
+            bounds: TileBounds::Source,
+            layers: vec![LayerKind::Instances],
+            max_records: 1,
+        });
+        let first = client.submit_tile_pooled(&display, &query).unwrap();
+        let command = client
+            .shared
+            .queue
+            .lock()
+            .unwrap()
+            .commands
+            .pop_front()
+            .unwrap();
+        let metadata = ReplyHandle::new(
+            QueryResult {
+                key: key(),
+                data: TileMetadata {
+                    tile_id: 11,
+                    unavailable_layers: vec![],
+                },
+                truncated: false,
+                next: None,
+            },
+            client.budget.reserve(4096).unwrap(),
+            Stamp::default(),
+        );
+        let result = ViewReply::Tile(ReplyHandle::new(
+            TileReply {
+                metadata,
+                tile: crate::tile::Tile {
+                    key: key(),
+                    tile_id: 11,
+                    lod: 2,
+                    records: vec![],
+                    label_pool: vec![],
+                },
+            },
+            client.budget.reserve(4096).unwrap(),
+            Stamp {
+                connection: display.connection,
+                generation: display.generation,
+                request: first.0,
+            },
+        ));
+        tx.send(ClientEvent::Response {
+            request: first,
+            reply: Ok(result),
+        })
+        .unwrap();
+        let events = client.poll();
+        assert_eq!(events.len(), 1);
+        assert!(client.cached(first).is_some());
+        assert_eq!(
+            client
+                .submit_tile_pooled(&display, &query)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Busy
+        );
+        drop(events);
+        client.finish_tile_pooled(first).unwrap();
+        assert!(client.cached(first).is_none());
+        drop(command);
+        assert!(client.submit_tile_pooled(&display, &query).is_ok());
+    }
     fn key() -> ViewKey {
         ViewKey {
             session: SessionId([1; 16]),
@@ -1376,8 +2393,12 @@ mod tests {
             signals: std::array::from_fn(|_| LeaseSignal::default()),
             internal_ordinary: AtomicU64::new(0),
             live_renewal: AtomicU64::new(0),
+            lease_budget: Mutex::new(None),
             _bookkeeping: None,
             terminal,
+            wake: None,
+            #[cfg(feature = "review-metrics")]
+            review: ReviewAtomic::default(),
         });
         (
             Client {
@@ -1388,6 +2409,9 @@ mod tests {
                 limits,
                 pending: BTreeMap::new(),
                 cache: ReplyCache::new(),
+                tile_pool: None,
+                tile_completed: None,
+                command_budget: None,
                 connection: 88,
                 generation: 0,
                 display: None,
@@ -2303,6 +3327,7 @@ mod tests {
         let (mut client, _) = fixture(limits);
         begin(&mut client, lease(key()));
         let request = Request::TileQuery(TileQuery {
+            bounds: crate::request::TileBounds::Clipped,
             lease: LeaseId(7),
             key: key(),
             rect: Rect::new(Point { x: -1, y: -1 }, Point { x: 1, y: 1 }),
@@ -2527,6 +3552,169 @@ mod worker_tests {
         io::{Read, Write},
         os::unix::net::UnixStream,
     };
+    #[test]
+    fn prepared_command_preserves_previous_terminal_through_next_submission() {
+        let (mut client, mut peer, done) = start(Limits::default());
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        handshake(&mut client, &mut peer);
+        let lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 60_000,
+            },
+        );
+        client.begin_view(lease);
+        client
+            .configure_protected_lanes(20_000_000, 17_000_000)
+            .unwrap();
+        let payload = crate::request::CommandRequest {
+            expected: key(),
+            registry_id: "db.stats".into(),
+            params: serde_json::json!({}),
+            knob_overrides: BTreeMap::new(),
+        };
+        let send = |client: &mut Client| {
+            let completion = client.reserve_command_buffer(1024 * 1024).unwrap();
+            let prepared = client
+                .command_preparation(key(), completion)
+                .unwrap()
+                .encode(&payload)
+                .unwrap();
+            client.submit_prepared_command(prepared).unwrap()
+        };
+        let first = send(&mut client);
+        assert_eq!(receive(&mut peer).0, first.0);
+        let result = serde_json::json!({"key":key(),"command_state":{"view":key(),"revision":0},"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[],"metrics":[]}}});
+        respond(&mut peer, first.0, &result);
+        let previous = completed(&mut client, first);
+        assert!(matches!(previous, ViewReply::Command(_)));
+        let replacement = client.reserve_command_buffer(1024 * 1024).unwrap();
+        let second = send(&mut client);
+        assert_eq!(receive(&mut peer).0, second.0);
+        assert!(matches!(previous, ViewReply::Command(_)));
+        respond(&mut peer, second.0, &result);
+        assert!(matches!(
+            completed(&mut client, second),
+            ViewReply::Command(_)
+        ));
+        drop(replacement);
+        drop(previous);
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
+    }
+    #[test]
+    fn protected_lease_lane_renews_when_root_credit_is_full() {
+        let (mut client, mut peer, done) = start(Limits::default());
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        handshake(&mut client, &mut peer);
+        let lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 60_000,
+            },
+        );
+        client.begin_view(lease);
+        client
+            .configure_protected_lanes(20_000_000, 17_000_000)
+            .unwrap();
+        let remaining = client.limits.cache_bytes - client.retained_bytes();
+        let held = client.budget.reserve(remaining).unwrap();
+        client.shared.leases.lock().unwrap().records[0]
+            .as_mut()
+            .unwrap()
+            .next_renew = Instant::now();
+        let (id, request) = receive(&mut peer);
+        assert_eq!(request["method"], "renew_lease");
+        respond(&mut peer, id, &());
+        drop(held);
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
+    }
+
+    #[test]
+    fn protected_command_terminal_arrives_when_root_credit_is_full() {
+        let (mut client, mut peer, done) = start(Limits::default());
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        handshake(&mut client, &mut peer);
+        let lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 60_000,
+            },
+        );
+        client.begin_view(lease);
+        client
+            .configure_protected_lanes(20_000_000, 17_000_000)
+            .unwrap();
+        let command = client
+            .submit(&Request::CommandRequest(crate::request::CommandRequest {
+                expected: key(),
+                registry_id: "db.stats".into(),
+                params: serde_json::json!({}),
+                knob_overrides: BTreeMap::new(),
+            }))
+            .unwrap();
+        assert_eq!(receive(&mut peer).0, command.0);
+        let remaining = client.limits.cache_bytes - client.retained_bytes();
+        let held = client.budget.reserve(remaining).unwrap();
+        respond(
+            &mut peer,
+            command.0,
+            &serde_json::json!({"key":key(),"command_state":{"view":key(),"revision":0},"outcome":"accepted","recovery":"not_needed","readiness":"ready","publication":"queued","report":{"availability":"available","data":{"output":{"modules":1},"diagnostics":[],"metrics":[]}}}),
+        );
+        let result = completed(&mut client, command);
+        assert!(matches!(result, ViewReply::Command(_)));
+        drop(held);
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
+    }
+    #[test]
+    fn protected_caller_release_completes_when_root_credit_is_full() {
+        let (mut client, mut peer, done) = start(Limits::default());
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        handshake(&mut client, &mut peer);
+        let lease = acquired(
+            &mut client,
+            &mut peer,
+            Lease {
+                lease: LeaseId(7),
+                key: key(),
+                idle_ms: 60_000,
+            },
+        );
+        client.begin_view(lease.clone());
+        client
+            .configure_protected_lanes(20_000_000, 17_000_000)
+            .unwrap();
+        let remaining = client.limits.cache_bytes - client.retained_bytes();
+        let held = client.budget.reserve(remaining).unwrap();
+        let release = client
+            .submit(&Request::ReleaseLease(crate::request::ReleaseLease {
+                lease: lease.lease,
+                key: lease.key,
+            }))
+            .unwrap();
+        let (id, request) = receive(&mut peer);
+        assert_eq!(id, release.0);
+        assert_eq!(request["method"], "release_lease");
+        respond(&mut peer, id, &());
+        assert!(matches!(
+            completed(&mut client, release),
+            ViewReply::Unit(_)
+        ));
+        drop(held);
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
+    }
     fn key() -> ViewKey {
         ViewKey {
             session: SessionId([2; 16]),
@@ -2595,8 +3783,12 @@ mod worker_tests {
             signals: std::array::from_fn(|_| LeaseSignal::default()),
             internal_ordinary: AtomicU64::new(0),
             live_renewal: AtomicU64::new(0),
+            lease_budget: Mutex::new(None),
             _bookkeeping: None,
             terminal,
+            wake: None,
+            #[cfg(feature = "review-metrics")]
+            review: ReviewAtomic::default(),
         });
         let ws = shared.clone();
         let wb = budget.clone();
@@ -2614,6 +3806,9 @@ mod worker_tests {
                 limits,
                 pending: BTreeMap::new(),
                 cache: ReplyCache::new(),
+                tile_pool: None,
+                tile_completed: None,
+                command_budget: None,
                 connection: 99,
                 generation: 0,
                 display: None,
@@ -2656,6 +3851,56 @@ mod worker_tests {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         }
+    }
+    #[cfg(feature = "review-metrics")]
+    #[test]
+    fn review_stream_bytes_count_actual_partial_proxy_io() {
+        let (mut client, mut peer, done) = start(Limits::default());
+        let mut header = [0_u8; 24];
+        peer.read_exact(&mut header).unwrap();
+        let parsed = crate::frame::FrameHeader::decode(&header, &Limits::default()).unwrap();
+        let mut request = vec![0; parsed.payload_bytes];
+        peer.read_exact(&mut request).unwrap();
+        let hello = HelloResponse {
+            version: crate::request::Version::CURRENT,
+            status: crate::response::SessionStatus::query_only(key().session, Some(key())),
+            limits: client.limits.clone(),
+            timing: crate::timing::TimingCapability {
+                configuration: None,
+                positive_analysis: false,
+            },
+        };
+        let payload =
+            serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"1","result":hello}))
+                .unwrap();
+        let frame = encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 1,
+                payload,
+            },
+            &Limits::default(),
+        )
+        .unwrap();
+        for chunk in frame.chunks(3) {
+            peer.write_all(chunk).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !client.ready {
+            client.poll();
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let stats = client.review_counters().unwrap();
+        assert_eq!(
+            stats.stream_written_bytes,
+            u64::try_from(24 + request.len()).unwrap()
+        );
+        assert_eq!(stats.stream_read_bytes, u64::try_from(frame.len()).unwrap());
+        assert_eq!(stats.tile_requests, 0);
+        assert_eq!(stats.decoded_tiles, 0);
+        drop(client);
+        assert!(done.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
     }
     fn completed(client: &mut Client, id: RequestId) -> ViewReply {
         let deadline = Instant::now() + Duration::from_secs(2);

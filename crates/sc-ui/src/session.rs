@@ -8,6 +8,7 @@ mod console_tests;
 mod fit_tests;
 #[cfg(test)]
 mod observation_tests;
+mod tiles;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -794,6 +795,16 @@ pub(crate) mod test_support {
         tile_id: u64,
         rect: CoreRect,
     ) -> sc_view::cache::ReplyHandle<sc_view::client::TileReply> {
+        decode_query_with_unavailable(key, records, truncated, tile_id, rect, vec![])
+    }
+    pub fn decode_query_with_unavailable(
+        key: sc_view::ViewKey,
+        records: Vec<sc_view::tile::TileRecord>,
+        truncated: bool,
+        tile_id: u64,
+        rect: CoreRect,
+        unavailable: Vec<sc_view::response::LayerUnavailable>,
+    ) -> sc_view::cache::ReplyHandle<sc_view::client::TileReply> {
         use sc_view::{
             client::ResponseDecoder,
             frame::{Frame, FrameKind, encode_frame},
@@ -806,6 +817,7 @@ pub(crate) mod test_support {
             .expect(
                 RequestId(1),
                 &Request::TileQuery(TileQuery {
+                    bounds: sc_view::request::TileBounds::Clipped,
                     lease: sc_view::LeaseId(1),
                     key,
                     rect,
@@ -819,7 +831,7 @@ pub(crate) mod test_support {
             key,
             data: TileMetadata {
                 tile_id,
-                unavailable_layers: vec![],
+                unavailable_layers: unavailable,
             },
             truncated,
             next: None,
@@ -862,8 +874,40 @@ pub(crate) mod test_support {
 }
 
 /// One fixed-checkpoint session. Its owner never blocks the UI on a process or file.
+#[derive(Clone, Copy, Debug)]
+pub struct ReviewCoverage {
+    pub display: DisplayRequest,
+    pub interest_generation: u64,
+    pub tile_requests: u64,
+    pub pending: Option<RequestId>,
+    pub requested: Option<CoreRect>,
+    pub current_ready: bool,
+    pub settled: bool,
+    pub detail_complete: bool,
+    pub resource_incomplete: bool,
+    pub source_partial: bool,
+    pub region_capacity: usize,
+    pub max_records_per_tile: u32,
+}
+/// Connection-wide counters for explicitly enabled review instrumentation.
+#[derive(Clone, Copy, Debug)]
+pub struct ReviewCounters {
+    pub connection: u64,
+    pub stream_read_bytes: u64,
+    pub stream_written_bytes: u64,
+    pub tile_requests: u64,
+    pub decoded_tiles: u64,
+    pub tile_decode_ns: u64,
+    pub cover_prepare_ns: u64,
+    pub cache_hits: u64,
+}
 pub struct Session {
     console: crate::console::Attachment,
+    prepared_console: Option<crate::console::PreparedConsole>,
+    stable_screen: Option<egui::Rect>,
+    stable_refused: bool,
+    stable: Option<tiles::StableTiles>,
+    foreground_turn: usize,
     pub(crate) events: crate::events::Attachment,
     pub(crate) history: history::History,
     managed: Managed,
@@ -885,6 +929,7 @@ pub struct Session {
     target: Option<sc_view::client::LocalTarget>,
     pub checkpoint: PathBuf,
     pub scene: Option<Scene>,
+    pub(crate) cover: Option<sc_render::SceneCover>,
     pub die: Option<Rect>,
     pub viewport: Viewport,
     pub visibility: SceneVisibility,
@@ -898,7 +943,29 @@ pub struct Session {
     pub diagnostics: Vec<String>,
     pub disconnected: bool,
 }
+fn foreground_order(start: usize) -> [usize; 9] {
+    std::array::from_fn(|offset| (start + offset) % 9)
+}
 impl Session {
+    pub(crate) fn begin_stable_opening(&mut self, screen: egui::Rect) -> Result<(), &'static str> {
+        if !screen.is_finite() || screen.width() <= 0.0 || screen.height() <= 0.0 {
+            return Err("window extent is unavailable");
+        }
+        if self.stable_screen.is_none() {
+            self.stable_screen = Some(screen);
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    fn stable_coverage_ready(&self) -> bool {
+        self.stable
+            .as_ref()
+            .is_some_and(|stable| stable.cover.is_some())
+            && self.inspection_available()
+    }
+    pub(crate) fn stable_cover(&self) -> Option<&sc_render::SceneCover> {
+        self.cover.as_ref()
+    }
     /// Open a session registered for cleanup after its enclosing event loop.
     /// # Errors
     /// Reports policy and worker startup errors, or an ended enclosing lifetime.
@@ -935,6 +1002,14 @@ impl Session {
         Option<RequestId>,
         Option<u8>,
     ) {
+        if let Some(stable) = &self.stable {
+            return (
+                self.wanted,
+                stable.current_ready.then_some(self.wanted).flatten(),
+                stable.pending.map(|(id, _)| id),
+                None,
+            );
+        }
         let lod = self.proof.as_ref().and_then(|(_, reply)| match reply {
             ViewReply::Tile(tile) => Some(tile.tile.lod),
             _ => None,
@@ -944,6 +1019,9 @@ impl Session {
     /// Whether the supplied scene matches the last requested canvas bounds.
     #[must_use]
     pub fn review_view_settled(&self) -> bool {
+        if let Some(stable) = &self.stable {
+            return self.ready() && !self.fit_pending && stable.settled();
+        }
         self.ready()
             && !self.fit_pending
             && self.tile_request.0.is_none()
@@ -955,12 +1033,72 @@ impl Session {
     #[must_use]
     pub fn review_measurement(&self, bounds: Rect) -> (bool, [bool; 9], Option<u64>) {
         (
-            self.wanted == Some(wire_rect(bounds)) && self.requested == self.wanted,
+            self.wanted == Some(wire_rect(bounds))
+                && self
+                    .stable
+                    .as_ref()
+                    .map_or(self.requested == self.wanted, |stable| stable.current_ready),
             VisibleLayers::from_visibility(&self.visibility).0,
             self.client
                 .as_ref()
                 .map(sc_view::client::Client::retained_bytes),
         )
+    }
+    /// Whole-cover authority, work state and source availability for maintained review.
+    #[must_use]
+    pub fn review_coverage(&self) -> Option<ReviewCoverage> {
+        let display = self.display?;
+        if let Some(stable) = &self.stable {
+            return Some(ReviewCoverage {
+                display,
+                interest_generation: stable.interest_generation(),
+                tile_requests: stable.request_count(),
+                pending: stable.pending.map(|(id, _)| id),
+                requested: self.wanted,
+                current_ready: stable.current_ready,
+                settled: stable.settled(),
+                detail_complete: stable.detail_complete,
+                resource_incomplete: stable.incomplete,
+                source_partial: stable.source_partial,
+                region_capacity: stable.region_capacity(),
+                max_records_per_tile: stable.record_limit(),
+            });
+        }
+        let scene = self.scene.as_ref()?;
+        Some(ReviewCoverage {
+            display,
+            interest_generation: 0,
+            tile_requests: u64::from(self.proof.is_some()),
+            pending: self.tile_request.0,
+            requested: self.requested,
+            current_ready: true,
+            settled: self.review_view_settled(),
+            detail_complete: !scene.metadata().truncated,
+            resource_incomplete: scene.metadata().truncated,
+            source_partial: !scene.metadata().data.unavailable_layers.is_empty(),
+            region_capacity: 1,
+            max_records_per_tile: u32::try_from(self.limits.tile_records).ok()?,
+        })
+    }
+    /// The current same-authority spatial cover, when stable tiles are active.
+    #[must_use]
+    pub fn review_cover(&self) -> Option<&sc_render::SceneCover> {
+        self.cover.as_ref()
+    }
+    /// Snapshot bounded connection counters when review instrumentation is enabled.
+    #[must_use]
+    pub fn review_counters(&self) -> Option<ReviewCounters> {
+        let counters = self.client.as_ref()?.review_counters()?;
+        Some(ReviewCounters {
+            connection: self.display?.connection,
+            stream_read_bytes: counters.stream_read_bytes,
+            stream_written_bytes: counters.stream_written_bytes,
+            tile_requests: counters.tile_requests,
+            decoded_tiles: counters.decoded_tiles,
+            tile_decode_ns: counters.tile_decode_ns,
+            cover_prepare_ns: counters.cover_prepare_ns,
+            cache_hits: counters.cache_hits,
+        })
     }
     /// Schedule a local checkpoint open without waiting for process or filesystem work.
     /// # Errors
@@ -985,10 +1123,17 @@ impl Session {
         options: LocalOpenOptions,
         workers: Option<&crate::SessionWorkers>,
     ) -> Result<Self, String> {
+        Self::open_configured_with_wake(options, workers, None)
+    }
+    pub(crate) fn open_configured_with_wake(
+        options: LocalOpenOptions,
+        workers: Option<&crate::SessionWorkers>,
+        wake: Option<sc_view::client::WakeNotifier>,
+    ) -> Result<Self, String> {
         let policy = options.resolve()?;
         let mode = options.mode.clone();
         let checkpoint = options.checkpoint.clone();
-        let start = || Managed::configured(options, policy.limits.clone());
+        let start = || Managed::configured_with_wake(options, policy.limits.clone(), wake);
         let managed = if let Some(workers) = workers {
             workers.start(start)?
         } else {
@@ -996,6 +1141,11 @@ impl Session {
         };
         Ok(Self {
             console: crate::console::Attachment::Initializing,
+            prepared_console: None,
+            stable_screen: None,
+            stable_refused: false,
+            stable: None,
+            foreground_turn: 0,
             events: crate::events::Attachment::Initializing,
             history: history::History::default(),
             managed,
@@ -1017,6 +1167,7 @@ impl Session {
             target: None,
             checkpoint,
             scene: None,
+            cover: None,
             die: None,
             viewport: Viewport::physical(),
             visibility: SceneVisibility::default(),
@@ -1033,7 +1184,11 @@ impl Session {
     }
     #[must_use]
     pub fn ready(&self) -> bool {
-        self.scene.is_some() && self.inspection_available()
+        (if self.stable_screen.is_some() {
+            self.stable_cover().is_some()
+        } else {
+            self.scene.is_some()
+        }) && self.inspection_available()
     }
     /// Retain the last coherent view while stopping unavailable local inspection actions.
     pub fn disconnect(&mut self) {
@@ -1066,6 +1221,13 @@ impl Session {
                     request,
                     reply: Err(error),
                 } => {
+                    if let Some(stable) = &mut self.stable
+                        && stable.owns(request)
+                    {
+                        stable.failed(request);
+                        self.status = format!("Geometry incomplete: {error}");
+                        continue;
+                    }
                     if self.route_consumers(request, Err(error.clone())) {
                         continue;
                     }
@@ -1106,6 +1268,7 @@ impl Session {
                 }
             }
         }
+        self.settle_foreground();
         if !self.disconnected
             && !self.live.expired
             && let (Some(client), Some(display)) = (&self.client, &self.display)
@@ -1115,7 +1278,15 @@ impl Session {
                 "Displayed lease expired; resume to reacquire accepted data.".into(),
             );
         }
-        if !self.disconnected {
+        self.start_stable_if_ready();
+        self.start_candidate_stable_if_ready();
+        let boot_wait = self.stable_screen.is_some()
+            && self.display.is_some()
+            && self.bounds_done
+            && self.stable.is_none()
+            || self.candidate_bootstrap_waiting();
+        let pooled = self.stable.is_some() || self.candidate_has_stable();
+        if !self.disconnected && !boot_wait && !pooled {
             if let Some(client) = &mut self.client {
                 self.events.drive(client, std::time::Instant::now());
             }
@@ -1124,14 +1295,124 @@ impl Session {
                 self.drive();
             }
         }
+        if !self.disconnected && pooled {
+            self.drive_foreground_fair();
+        }
         let displayed = self
             .inspection_available()
             .then(|| self.displayed_key())
             .flatten();
-        if let (crate::console::Attachment::Ready(console), Some(client)) =
-            (&mut self.console, &mut self.client)
+        if !pooled
+            && !boot_wait
+            && let (crate::console::Attachment::Ready(console), Some(client)) =
+                (&mut self.console, &mut self.client)
         {
             console.poll(client, displayed);
+        }
+    }
+    fn settle_foreground(&mut self) {
+        loop {
+            let Some(client) = &mut self.client else {
+                return;
+            };
+            if !client.foreground_pool_configured() || client.retry_foreground_settlement().is_ok()
+            {
+                return;
+            }
+            let reclaimed = self
+                .stable
+                .as_mut()
+                .is_some_and(|stable| stable.evict_reclaimable(client));
+            if !reclaimed && !self.evict_candidate_reclaimable() {
+                self.status = "Details incomplete: foreground memory is still retained.".into();
+                return;
+            }
+        }
+    }
+    fn start_stable_if_ready(&mut self) {
+        let (Some(screen), Some(display)) = (self.stable_screen, self.display) else {
+            return;
+        };
+        if self.stable.is_some()
+            || self.stable_refused
+            || !self.bounds_done
+            || !(self.prepared_console.is_some()
+                || matches!(self.console, crate::console::Attachment::Ready(_)))
+        {
+            return;
+        }
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        if !client.foreground_install_ready() {
+            return;
+        }
+        self.viewport.fit(
+            self.die
+                .unwrap_or_else(|| rect([i32::MIN, i32::MIN, i32::MAX, i32::MAX])),
+            screen,
+        );
+        let wanted = wire_rect(self.viewport.visible_bounds(screen));
+        match tiles::StableTiles::new(client, display, screen) {
+            Ok(mut stable) => {
+                if stable
+                    .interest(
+                        wanted,
+                        self.viewport.scale(),
+                        &self.visible_layers.query_layers(),
+                    )
+                    .is_ok()
+                {
+                    self.wanted = Some(wanted);
+                    self.stable = Some(stable);
+                } else {
+                    self.stable_refused = true;
+                    self.status = "Geometry unavailable: view exceeds admitted capacity.".into();
+                }
+            }
+            Err(_) => {
+                self.stable_refused = true;
+                self.status = "Geometry unavailable: insufficient admitted capacity.".into();
+            }
+        }
+    }
+    fn drive_foreground_fair(&mut self) {
+        let now = std::time::Instant::now();
+        for turn in foreground_order(self.foreground_turn) {
+            if self.client.as_ref().is_none_or(Client::foreground_busy) {
+                break;
+            }
+            match turn {
+                0 => {
+                    if let Some(client) = &mut self.client {
+                        self.events.drive(client, now);
+                    }
+                }
+                1 => self.drive_refresh_status(now),
+                2 => {
+                    if let (Some(stable), Some(client)) = (&mut self.stable, &mut self.client) {
+                        if let Err(error) = stable.submit_next(client)
+                            && error.kind != sc_view::error::ErrorKind::Busy
+                        {
+                            self.status = format!("Geometry incomplete: {error}");
+                        }
+                    }
+                }
+                3..=5 => self.drive_inspection(Some(turn - 3)),
+                6 => self.drive_history_retry(),
+                7 => {
+                    if let (crate::console::Attachment::Ready(console), Some(client)) =
+                        (&mut self.console, &mut self.client)
+                    {
+                        console.poll(client, self.display.map(|view| view.key));
+                    }
+                }
+                _ => self.drive_refresh_actions(now),
+            }
+            if self.client.as_ref().is_some_and(Client::foreground_busy) {
+                self.foreground_turn = (turn + 1) % 9;
+                break;
+            }
         }
     }
     fn route_consumers(
@@ -1165,17 +1446,46 @@ impl Session {
         request: RequestId,
         reply: Result<ViewReply, sc_view::client::ClientError>,
     ) -> bool {
-        if !self.events.owns(request) && !matches!(&reply, Ok(ViewReply::Observations(_))) {
+        let owned = self.events.owns(request);
+        if !owned && !matches!(&reply, Ok(ViewReply::Observations(_))) {
             return false;
         }
         if let Some(client) = &mut self.client {
             self.events.response(client, request, reply);
             client.release_completed(request);
+            if owned && client.foreground_pool_configured() {
+                let _ = client.finish_tile_pooled(request);
+            }
         }
         true
     }
     pub(crate) fn console_attachment(&mut self) -> &mut crate::console::Attachment {
         &mut self.console
+    }
+    pub(crate) fn prepare_console(&mut self) {
+        if self.prepared_console.is_some()
+            || !matches!(
+                self.console,
+                crate::console::Attachment::Initializing | crate::console::Attachment::Finishing
+            )
+        {
+            return;
+        }
+        let (Some(client), Some(view)) = (
+            &self.client,
+            self.display.or_else(|| self.candidate_token()),
+        ) else {
+            return;
+        };
+        if !client.view_is_valid(&view) {
+            return;
+        }
+        if let Ok(prepared) = crate::console::Console::prepare(client, view.key.session) {
+            self.prepared_console = Some(prepared);
+            if let Some(wake) = client.wake_notifier() {
+                wake();
+            }
+        }
     }
     pub(crate) fn attach_console(&mut self, workers: &crate::SessionWorkers) {
         use crate::console::{Attachment, Console};
@@ -1189,11 +1499,27 @@ impl Session {
         let Some(client) = &self.client else {
             return;
         };
-        let Some(key) = self.displayed_key().filter(|_| self.inspection_available()) else {
+        let Some(key) = self
+            .display
+            .as_ref()
+            .map(|display| display.key)
+            .filter(|_| self.inspection_available())
+        else {
             return;
         };
         if !workers.console_start_ready() {
             self.console = Attachment::Finishing;
+            return;
+        }
+        if let Some(prepared) = self.prepared_console.take() {
+            self.console = match prepared.start(workers) {
+                Ok(console) => Attachment::Ready(console),
+                Err((prepared, error)) if error.kind == sc_view::error::ErrorKind::Busy => {
+                    self.prepared_console = Some(prepared);
+                    Attachment::Finishing
+                }
+                Err(_) => Attachment::Unavailable,
+            };
             return;
         }
         self.console = match Console::start(client, key.session, workers) {
@@ -1229,6 +1555,7 @@ impl Session {
     }
     fn fail(&mut self, message: String) {
         self.clear_history();
+        self.prepared_console = None;
         self.events.disconnected();
         if let crate::console::Attachment::Ready(console) = &mut self.console {
             console.connection_ended();
@@ -1255,6 +1582,43 @@ impl Session {
                     .attach(client, hello.status, std::time::Instant::now());
             }
             self.observe(hello.status);
+            return;
+        }
+        if self.stable.as_ref().is_some_and(|stable| stable.owns(id)) {
+            let accepted = self.display.is_some_and(|display| {
+                self.client
+                    .as_ref()
+                    .is_some_and(|client| client.accept(&display, id, &reply))
+            });
+            if !accepted || !matches!(reply, ViewReply::Tile(_)) {
+                if let Some(stable) = &mut self.stable {
+                    stable.failed(id);
+                }
+                drop(reply);
+                if let Some(client) = &mut self.client {
+                    let _ = client.finish_tile_pooled(id);
+                }
+                self.status = "Geometry incomplete: stale tile response.".into();
+                return;
+            }
+            if let ViewReply::Tile(tile) = &reply
+                && let (Some(stable), Some(client)) = (&mut self.stable, &mut self.client)
+            {
+                let accepted = stable.complete(
+                    client,
+                    id,
+                    tile.clone(),
+                    None,
+                    Some((&mut self.cover, &mut self.scene)),
+                );
+                if self.scene.is_none() && self.cover.is_some() {
+                    self.scene = accepted;
+                    if self.scene.is_some() {
+                        stable.mark_displayed();
+                    }
+                }
+                self.status = stable.status().into();
+            }
             return;
         }
         if self.apply_refresh(id, &reply) {
@@ -1385,6 +1749,7 @@ impl Session {
             return None;
         }
         Some(TileQuery {
+            bounds: sc_view::request::TileBounds::Clipped,
             lease: lease.lease,
             key: lease.key,
             rect: self.wanted?,
@@ -1394,6 +1759,9 @@ impl Session {
         })
     }
     fn drive(&mut self) {
+        self.drive_inspection(None);
+    }
+    fn drive_inspection(&mut self, kind: Option<usize>) {
         if self.lease.is_none() {
             if self.is_live() {
                 return;
@@ -1410,6 +1778,7 @@ impl Session {
         let Some(lease) = lease else { return };
         if !self.bounds_done && self.bounds_request.is_none() {
             let query = Request::TileQuery(TileQuery {
+                bounds: sc_view::request::TileBounds::Clipped,
                 lease: lease.lease,
                 key: lease.key,
                 rect: domain(),
@@ -1420,7 +1789,12 @@ impl Session {
             self.bounds_request = self.submit(&query);
             return;
         }
-        if let Some(query) = self.next_tile_query(&lease) {
+        if self.stable_screen.is_some() && self.stable.is_none() {
+            return;
+        }
+        if self.stable.is_none()
+            && let Some(query) = self.next_tile_query(&lease)
+        {
             let bounds = query.rect;
             if let Some(id) = self.submit(&Request::TileQuery(query)) {
                 self.tile_request.replace(id);
@@ -1428,7 +1802,10 @@ impl Session {
                 self.requested_layers = self.visible_layers;
             }
         }
-        if self.inspection.need_rows && self.inspection.rows_request.is_none() {
+        if kind.is_none_or(|kind| kind == 0)
+            && self.inspection.need_rows
+            && self.inspection.rows_request.is_none()
+        {
             let limit = u32::try_from(self.limits.page_client_request).unwrap_or(256);
             let cursor = self.inspection.cursor.clone();
             let query = match &self.inspection.browse {
@@ -1452,7 +1829,8 @@ impl Session {
                 self.inspection.need_rows = false;
             }
         }
-        if self.inspection.need_properties
+        if kind.is_none_or(|kind| kind == 1)
+            && self.inspection.need_properties
             && self.inspection.property_request.is_none()
             && let Some(object) = self.inspection.selected.first().map(|o| o.object)
         {
@@ -1468,7 +1846,8 @@ impl Session {
                 self.inspection.need_properties = false;
             }
         }
-        if self.inspection.need_net
+        if kind.is_none_or(|kind| kind == 2)
+            && self.inspection.need_net
             && self.inspection.net_request.is_none()
             && let Some(net) = self.inspection.selected.first().map(|o| o.object)
         {
@@ -1511,10 +1890,55 @@ impl Session {
             }
         }
     }
+    pub(crate) fn geometry_incomplete(&self) -> bool {
+        self.stable.as_ref().map_or_else(
+            || {
+                self.scene
+                    .as_ref()
+                    .is_some_and(|scene| scene.metadata().truncated)
+            },
+            |stable| stable.incomplete,
+        )
+    }
     pub fn request_view(&mut self, bounds: Rect) {
+        if self.stable.is_some() && !self.inspection_available() {
+            return;
+        }
         self.refresh_visible_layers();
         let bounds = wire_rect(bounds);
+        let previous_interest = self
+            .stable
+            .as_ref()
+            .map(tiles::StableTiles::interest_generation);
+        if let Some(stable) = &mut self.stable
+            && stable
+                .interest(
+                    bounds,
+                    self.viewport.scale(),
+                    &self.visible_layers.query_layers(),
+                )
+                .is_err()
+        {
+            self.status = "Geometry incomplete: view exceeds admitted capacity.".into();
+        }
+        if let Some(stable) = &self.stable
+            && stable.cover.is_some()
+        {
+            self.cover = stable.cover.clone();
+            if stable.current_ready {
+                self.status = stable.status().into();
+            }
+        }
         if self.wanted == Some(bounds) {
+            if previous_interest
+                != self
+                    .stable
+                    .as_ref()
+                    .map(tiles::StableTiles::interest_generation)
+                && let Some(wake) = self.client.as_ref().and_then(Client::wake_notifier)
+            {
+                wake();
+            }
             return;
         }
         self.wanted = Some(bounds);
@@ -1525,6 +1949,9 @@ impl Session {
                 client.cancel(id);
             }
         }
+        if let Some(wake) = self.client.as_ref().and_then(Client::wake_notifier) {
+            wake();
+        }
     }
     /// Synchronize public paint visibility with the next bounded viewport request.
     pub fn refresh_visible_layers(&mut self) {
@@ -1533,6 +1960,24 @@ impl Session {
             return;
         }
         self.visible_layers = layers;
+        if self.stable.is_some() && !self.inspection_available() {
+            return;
+        }
+        if let (Some(stable), Some(wanted)) = (&mut self.stable, self.wanted)
+            && stable
+                .interest(wanted, self.viewport.scale(), &layers.query_layers())
+                .is_err()
+        {
+            self.status = "Geometry incomplete: visible layers exceed admitted capacity.".into();
+        }
+        if let Some(stable) = &self.stable
+            && stable.cover.is_some()
+        {
+            self.cover = stable.cover.clone();
+            if stable.current_ready {
+                self.status = stable.status().into();
+            }
+        }
         self.requested = None;
         self.invalidate_candidate_viewport();
         if let Some(id) = self.tile_request.0.take()
@@ -1546,6 +1991,9 @@ impl Session {
             } else {
                 self.status = "Loading visible geometry…".into();
             }
+        }
+        if let Some(wake) = self.client.as_ref().and_then(Client::wake_notifier) {
+            wake();
         }
     }
     pub fn select(&mut self, objects: Vec<ObjectRef>) {

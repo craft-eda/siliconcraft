@@ -30,6 +30,50 @@ use std::{
     time::{Duration, Instant},
 };
 struct Process(Child);
+pub(super) fn run_guarded(
+    shared: &Shared,
+    events: &SyncSender<ClientEvent>,
+    connection: u64,
+    run: impl FnOnce(),
+) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    if result.is_err() {
+        drop(result);
+        report_terminal(
+            shared,
+            events,
+            connection,
+            ViewError::new(ErrorKind::Unavailable, "local client worker failed"),
+        );
+    }
+}
+fn queue_event(
+    events: &SyncSender<ClientEvent>,
+    event: ClientEvent,
+    wake: Option<&super::WakeNotifier>,
+) -> Result<(), TrySendError<ClientEvent>> {
+    events.try_send(event)?;
+    if let Some(wake) = wake {
+        wake();
+    }
+    Ok(())
+}
+fn feed_with_review(
+    decoder: &mut ResponseDecoder,
+    bytes: &[u8],
+    shared: &Shared,
+) -> Result<Vec<super::DecodedResponse>, ViewError> {
+    let decoded = decoder.feed(bytes);
+    #[cfg(feature = "review-metrics")]
+    {
+        let (tiles, nanos) = decoder.take_review_counters();
+        super::review_add(&shared.review.decoded_tiles, tiles);
+        super::review_add(&shared.review.tile_decode_ns, nanos);
+    }
+    #[cfg(not(feature = "review-metrics"))]
+    let _ = shared;
+    decoded
+}
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -41,6 +85,207 @@ impl Drop for Process {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+    #[cfg(feature = "review-metrics")]
+    #[test]
+    fn review_times_failed_correlated_tile_metadata() {
+        let limits = Limits::default();
+        let key = crate::ViewKey {
+            session: crate::SessionId([3; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let query = crate::request::TileQuery {
+            bounds: crate::request::TileBounds::Clipped,
+            lease: crate::LeaseId(1),
+            key,
+            rect: sc_core::geom::Rect::new(
+                sc_core::geom::Point { x: 0, y: 0 },
+                sc_core::geom::Point { x: 10, y: 10 },
+            ),
+            lod: 2,
+            layers: vec![crate::request::LayerKind::Instances],
+            max_records: 1,
+        };
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder
+            .expect(RequestId(7), &Request::TileQuery(query))
+            .unwrap();
+        let payload = serde_json::to_vec(
+            &serde_json::json!({"jsonrpc":"2.0","id":"7","result":{"bad":true}}),
+        )
+        .unwrap();
+        let bytes = encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 7,
+                payload,
+            },
+            &limits,
+        )
+        .unwrap();
+        assert!(decoder.feed(&bytes).is_err());
+        let (tiles, nanos) = decoder.take_review_counters();
+        assert_eq!(tiles, 0);
+        assert!(nanos > 0);
+    }
+    #[cfg(feature = "review-metrics")]
+    #[test]
+    fn review_counts_valid_tile_before_malformed_frame_in_same_feed() {
+        let limits = Limits::default();
+        let (client, _) = crate::client::tests::fixture(limits.clone());
+        let key = crate::ViewKey {
+            session: crate::SessionId([3; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let query = crate::request::TileQuery {
+            bounds: crate::request::TileBounds::Clipped,
+            lease: crate::LeaseId(1),
+            key,
+            rect: sc_core::geom::Rect::new(
+                sc_core::geom::Point { x: 0, y: 0 },
+                sc_core::geom::Point { x: 10, y: 10 },
+            ),
+            lod: 2,
+            layers: vec![crate::request::LayerKind::Instances],
+            max_records: 1,
+        };
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder
+            .expect(RequestId(7), &Request::TileQuery(query))
+            .unwrap();
+        let metadata = crate::response::QueryResult {
+            key,
+            data: crate::response::TileMetadata {
+                tile_id: 42,
+                unavailable_layers: vec![],
+            },
+            truncated: false,
+            next: None,
+        };
+        let payload =
+            serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"7","result":metadata}))
+                .unwrap();
+        let mut bytes = encode_frame(
+            &Frame {
+                kind: FrameKind::Json,
+                request_id: 7,
+                payload,
+            },
+            &limits,
+        )
+        .unwrap();
+        let tile = crate::tile::Tile {
+            key,
+            tile_id: 42,
+            lod: 2,
+            records: vec![],
+            label_pool: vec![],
+        };
+        let payload = crate::tile::encode_tile(&tile, &limits).unwrap();
+        bytes.extend(
+            encode_frame(
+                &Frame {
+                    kind: FrameKind::Tile,
+                    request_id: 7,
+                    payload,
+                },
+                &limits,
+            )
+            .unwrap(),
+        );
+        bytes.extend([0_u8; 24]);
+        let error = feed_with_review(&mut decoder, &bytes, &client.shared).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        let counters = client.review_counters().unwrap();
+        assert_eq!(counters.decoded_tiles, 1);
+        assert!(counters.tile_decode_ns > 0);
+    }
+    #[test]
+    fn queued_client_events_wake_only_after_delivery() {
+        let (client, _) = crate::client::tests::fixture(Limits::default());
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = count.clone();
+        let wake: super::super::WakeNotifier = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let event = || {
+            ClientEvent::Disconnected(terminal_error(
+                unavailable("test disconnect"),
+                &client.shared,
+                client.connection,
+            ))
+        };
+        queue_event(&tx, event(), Some(&wake)).unwrap();
+        let deferred = match queue_event(&tx, event(), Some(&wake)) {
+            Err(TrySendError::Full(event)) => event,
+            _ => panic!("bounded queue must retain the second event"),
+        };
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        rx.recv().unwrap();
+        queue_event(&tx, deferred, Some(&wake)).unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn worker_panic_publishes_disconnect_and_wake() {
+        let (mut client, _) = crate::client::tests::fixture(Limits::default());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = count.clone();
+        Arc::get_mut(&mut client.shared).unwrap().wake = Some(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        run_guarded(&client.shared, &tx, client.connection, || {
+            panic!("private payload")
+        });
+        let ClientEvent::Disconnected(error) = rx.recv().unwrap() else {
+            panic!("expected disconnect")
+        };
+        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert!(error.message.contains("local client worker failed"));
+        assert!(!error.message.contains("private payload"));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn worker_panic_waits_for_full_event_queue_to_drain() {
+        let (mut client, _) = crate::client::tests::fixture(Limits::default());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = count.clone();
+        Arc::get_mut(&mut client.shared).unwrap().wake = Some(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        queue_event(
+            &tx,
+            ClientEvent::Disconnected(terminal_error(
+                unavailable("first"),
+                &client.shared,
+                client.connection,
+            )),
+            client.shared.wake.as_ref(),
+        )
+        .unwrap();
+        let shared = client.shared.clone();
+        let connection = client.connection;
+        let worker =
+            std::thread::spawn(move || run_guarded(&shared, &tx, connection, || panic!("private")));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(ClientEvent::Disconnected(_))
+        ));
+        let ClientEvent::Disconnected(error) = rx.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("expected terminal failure")
+        };
+        worker.join().unwrap();
+        assert_eq!(error.message, "local client worker failed");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
     #[test]
     fn client_drop_is_nonblocking_and_completion_waits_until_proxy_is_reaped() {
         let (mut client, _events) = crate::client::tests::fixture(Limits::default());
@@ -386,10 +631,21 @@ pub(super) fn run(
         let error = result
             .err()
             .unwrap_or_else(|| unavailable("local rpc-proxy closed stdout"));
+        report_terminal(shared, events, connection, error);
+    }
+}
+pub(super) fn report_terminal(
+    shared: &Shared,
+    events: &SyncSender<ClientEvent>,
+    connection: u64,
+    error: ViewError,
+) {
+    if !shared.stop.load(Ordering::Acquire) {
         let mut event = ClientEvent::Disconnected(terminal_error(error, shared, connection));
         loop {
-            match events.try_send(event) {
-                Ok(()) | Err(TrySendError::Disconnected(_)) => break,
+            match queue_event(events, event, shared.wake.as_ref()) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => break,
                 Err(TrySendError::Full(e)) => {
                     event = e;
                     if shared.stop.load(Ordering::Acquire) {
@@ -401,6 +657,37 @@ pub(super) fn run(
         }
     }
 }
+pub(super) fn control_allowance(limits: &Limits) -> Result<u64, ViewError> {
+    limits
+        .string_bytes
+        .checked_mul(12)
+        .and_then(|n| n.checked_add(2048))
+        .and_then(|n| n.checked_mul(16))
+        .and_then(|n| n.checked_add(12_288))
+        .ok_or_else(|| unavailable("control byte allowance overflow"))
+}
+
+pub(super) fn command_response_allowance(limits: &Limits) -> Result<u64, ViewError> {
+    limits
+        .json_bytes
+        .checked_mul(6)
+        .and_then(|n| {
+            n.checked_add(
+                crate::cache::encoded_owner_bytes::<crate::response::RawCommandResponse>() as u64,
+            )
+        })
+        .and_then(|n| n.checked_add(4096))
+        .ok_or_else(|| unavailable("command response allowance overflow"))
+}
+
+pub(super) fn lease_response_allowance(limits: &Limits) -> Result<u64, ViewError> {
+    limits
+        .json_bytes
+        .checked_mul(16)
+        .and_then(|n| n.checked_add(4096 + 4096))
+        .ok_or_else(|| unavailable("lease response allowance overflow"))
+}
+
 /// The sole transport loop. Generic descriptor streams allow stalled-peer tests
 /// without adding a second reader or a per-request thread.
 #[allow(
@@ -418,13 +705,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
 ) -> Result<(), ViewError> {
     // One reserved control path includes worst-case escaped typed errors, decode
     // storage, the command, and partial write storage. Ordinary work cannot spend it.
-    let control_bytes = limits
-        .string_bytes
-        .checked_mul(12)
-        .and_then(|n| n.checked_add(2048))
-        .and_then(|n| n.checked_mul(16))
-        .and_then(|n| n.checked_add(12_288))
-        .ok_or_else(|| unavailable("control byte allowance overflow"))?;
+    let control_bytes = control_allowance(&limits)?;
     let control_budget = budget.partition(control_bytes)?;
     let mut decoder = ResponseDecoder::with_budget(limits.clone(), budget.clone());
     let mut active = BTreeMap::<RequestId, Flight>::new();
@@ -447,6 +728,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
     let mut bytes = [0; 8192];
     while !shared.stop.load(Ordering::Acquire) {
         let at = Instant::now();
+        let mut lease_expired = false;
         {
             let mut ledger = shared
                 .leases
@@ -464,6 +746,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                 }
                 let renewal_timeout = active.values().any(|flight| flight.renewing() && !matches!(flight.deadline_kind, DeadlineKind::Retired) && matches!(flight.scope, RequestScope::Lease(target) if Some(target) == record.identity()) && at >= flight.deadline);
                 if at >= record.deadline || renewal_timeout {
+                    lease_expired |= record.valid;
                     expire_record(record, &mut active);
                     let _ = shared.live_renewal.compare_exchange(
                         record.acquisition,
@@ -474,6 +757,9 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                 }
                 shared.signals[slot].publish(record, shared.started);
             }
+        }
+        if lease_expired && let Some(wake) = &shared.wake {
+            wake();
         }
         if !ready && active.values().any(|flight| at >= flight.deadline) {
             return Err(ViewError::new(
@@ -489,7 +775,7 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
             }
         }
         while let Some(event) = staged.pop_front() {
-            match events.try_send(event) {
+            match queue_event(events, event, shared.wake.as_ref()) {
                 Ok(()) => (),
                 Err(TrySendError::Full(e)) => {
                     staged.push_front(e);
@@ -557,7 +843,16 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                     && queue.commands.is_empty()
                 {
                     let funding = if action.is_some() {
-                        budget.partition(control_bytes)
+                        shared
+                            .lease_budget
+                            .try_lock()
+                            .map_err(|_| unavailable("lease lane is busy"))
+                            .and_then(|lane| match lane.as_ref() {
+                                Some(lane) => {
+                                    lane.partition_accounted(lease_response_allowance(&limits)?)
+                                }
+                                None => budget.partition(control_bytes),
+                            })
                     } else {
                         Ok(control_budget.clone())
                     };
@@ -677,6 +972,11 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
             match input.write(&front.bytes[front.sent..]) {
                 Ok(0) => return Err(unavailable("local rpc-proxy closed stdin")),
                 Ok(n) => {
+                    #[cfg(feature = "review-metrics")]
+                    super::review_add(
+                        &shared.review.stream_written_bytes,
+                        u64::try_from(n).unwrap_or(u64::MAX),
+                    );
                     front.sent += n;
                     if front.sent == front.bytes.len() {
                         writes.pop_front();
@@ -695,7 +995,13 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                     return Err(unavailable("local rpc-proxy closed stdout"));
                 }
                 Ok(n) => {
-                    for (id, mut reply) in decoder.feed(&bytes[..n])? {
+                    #[cfg(feature = "review-metrics")]
+                    super::review_add(
+                        &shared.review.stream_read_bytes,
+                        u64::try_from(n).unwrap_or(u64::MAX),
+                    );
+                    let decoded = feed_with_review(&mut decoder, &bytes[..n], shared);
+                    for (id, mut reply) in decoded? {
                         let mut flight = active
                             .remove(&id)
                             .ok_or_else(|| unavailable("completed request was not active"))?;
@@ -865,6 +1171,11 @@ pub(super) fn service<I: Write + AsFd, O: Read + AsFd>(
                                     shared.signals[slot].incarnation.store(0, Ordering::Release);
                                 }
                             }
+                        }
+                        if (flight.renewing() || flight.releasing())
+                            && let Some(wake) = &shared.wake
+                        {
+                            wake();
                         }
                         if flight.internal() && !flight.control && ready {
                             shared.internal_ordinary.fetch_sub(1, Ordering::AcqRel);

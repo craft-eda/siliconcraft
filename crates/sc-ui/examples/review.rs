@@ -12,6 +12,8 @@ use std::{
 mod click;
 #[path = "review/console.rs"]
 mod console;
+#[path = "review/coverage.rs"]
+mod coverage;
 #[path = "review/live.rs"]
 mod live;
 #[path = "review/measure.rs"]
@@ -435,8 +437,17 @@ impl eframe::App for Review {
         }
         self.app.ui(ui, frame);
         if let Some(measurement) = &mut self.measurement {
-            if !measurement.after_paint(&mut self.app, &ctx) {
-                ctx.request_repaint_after(Duration::from_millis(32));
+            let Ok(raw_input_frames) = u64::try_from(self.frames) else {
+                if let Ok(mut outcome) = self.outcome.lock() {
+                    *outcome = Some(Err("Native review raw-input frame count exceeds u64".into()));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            };
+            if !measurement.after_paint(&mut self.app, &ctx, raw_input_frames) {
+                if let Some(delay) = measurement.next_repaint_after() {
+                    ctx.request_repaint_after(delay);
+                }
                 return;
             }
             let result = File::create(self.path.with_extension("measurement.json"))
@@ -454,6 +465,21 @@ impl eframe::App for Review {
             }
             self.measurement = None;
             self.started = Instant::now();
+        }
+        if let Some(local) = self.app.local_for_review()
+            && let Some(error) = coverage::refusal(local)
+        {
+            if let Ok(file) = File::create(self.path.with_extension("failure.json")) {
+                let _ = serde_json::to_writer_pretty(
+                    file,
+                    &serde_json::json!({"error":error,"cover":coverage::evidence(local)}),
+                );
+            }
+            if let Ok(mut outcome) = self.outcome.lock() {
+                *outcome = Some(Err(error.into()));
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
         }
         let mut source = serde_json::Value::Null;
         let ready = if self.local {
@@ -536,23 +562,20 @@ impl eframe::App for Review {
                         _ => pixels::OutlineCheck::from_session(local, ctx.content_rect()).ok(),
                     };
                 }
-                source["displayed"] = serde_json::json!({"key":local.scene.as_ref().map(sc_render::Scene::key),"selection":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"labels_visible":local.visibility.show(sc_view::request::LayerKind::Labels),"label_records":local.scene.as_ref().map(|s|s.records().iter().filter(|r|r.layer==sc_view::request::LayerKind::Labels).count())});
+                source["displayed"] = serde_json::json!({"key":coverage::key(local),"selection":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"labels_visible":local.visibility.show(sc_view::request::LayerKind::Labels),"label_records":coverage::records(local).iter().filter(|r|r.layer==sc_view::request::LayerKind::Labels).count()});
                 source["displayed"]["net"] = serde_json::json!(local.inspection.net.as_deref());
                 source["displayed"]["status"] = serde_json::json!(local.status);
-                source["displayed"]["viewport"] = serde_json::json!({"settled":local.review_view_settled(),"scale":local.viewport.scale(),"canvas":local.canvas,"visible_bounds_xywh":local.canvas.map(|canvas|{let bounds=local.viewport.visible_bounds(canvas);[bounds.x,bounds.y,bounds.width,bounds.height]}),"input_frame":self.input_frame,"last_input_frame":self.inputs.iter().map(Input::frame).max(),"records":local.scene.as_ref().map(|scene|scene.records().len()),"metadata":local.scene.as_ref().map(sc_render::Scene::metadata)});
-                source["displayed"]["scope"] = serde_json::json!(local.review_view().map(|(view,request)|serde_json::json!({"connection":view.connection,"lease":view.lease,"generation":view.generation,"key":view.key,"scene_request":request})));
+                source["displayed"]["viewport"] = serde_json::json!({"settled":local.review_view_settled(),"scale":local.viewport.scale(),"canvas":local.canvas,"visible_bounds_xywh":local.canvas.map(|canvas|{let bounds=local.viewport.visible_bounds(canvas);[bounds.x,bounds.y,bounds.width,bounds.height]}),"input_frame":self.input_frame,"last_input_frame":self.inputs.iter().map(Input::frame).max(),"cover":coverage::evidence(local)});
+                source["displayed"]["scope"] = serde_json::json!(coverage::scope(local));
                 source["displayed"]["logical_connections_visible"] = serde_json::json!(
                     local
                         .visibility
                         .show(sc_view::request::LayerKind::LogicalConnections)
                 );
-                if let Some(scene) = &local.scene {
-                    source["displayed"]["labels"]=serde_json::json!(scene.records().iter().filter_map(|record| {
-                        if let sc_view::tile::RecordValue::Label(offset)=record.value {Some(serde_json::json!({"text":scene.label(offset),"bounds":record.coordinates}))}else {None}
-                    }).take(20).collect::<Vec<_>>());
+                {
+                    source["displayed"]["labels"] = serde_json::json!(coverage::labels(local));
                     source["displayed"]["die_records"] = serde_json::json!(
-                        scene
-                            .records()
+                        coverage::records(local)
                             .iter()
                             .filter(|r| r.layer == sc_view::request::LayerKind::Die)
                             .map(|r| r.coordinates)
@@ -659,7 +682,7 @@ impl eframe::App for Review {
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        ctx.request_repaint_after(Duration::from_millis(32));
+        ctx.request_repaint_after(measure::HARNESS_POLL);
     }
 }
 

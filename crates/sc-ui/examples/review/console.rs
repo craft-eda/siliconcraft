@@ -1,5 +1,5 @@
 //! Native Console acceptance through the real widget's painted state and input hook.
-use sc_view::{ObjectRef, RequestId, ViewKey, request::LayerKind};
+use sc_view::{ObjectRef, ViewKey, request::LayerKind};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy)]
@@ -8,31 +8,33 @@ struct RowsView {
     settled: bool,
     rows: usize,
     die: usize,
-    request: Option<RequestId>,
+    request: Option<u64>,
     key: Option<ViewKey>,
 }
 impl RowsView {
     fn read(session: &sc_ui::Session) -> Self {
+        let records = super::coverage::records(session);
         let count = |layer| {
-            session.scene.as_ref().map_or(0, |scene| {
-                scene
-                    .records()
-                    .iter()
-                    .filter(|record| record.layer == layer)
-                    .count()
-            })
+            records
+                .iter()
+                .filter(|record| record.layer == layer)
+                .count()
         };
         Self {
             visible: session.visibility.show(LayerKind::Rows),
             settled: session.review_view_settled(),
             rows: count(LayerKind::Rows),
             die: count(LayerKind::Die),
-            request: session.review_view().map(|(_, request)| request),
+            request: session
+                .review_coverage()
+                .filter(|cover| cover.interest_generation != 0 || session.review_cover().is_some())
+                .map(|cover| cover.interest_generation)
+                .or_else(|| session.review_view().map(|(_, request)| request.0)),
             key: session.displayed_key(),
         }
     }
     fn evidence(self) -> Value {
-        json!({"rows_visible":self.visible,"viewport_settled":self.settled,"rows_records":self.rows,"die_records":self.die,"scene_request":self.request,"key":self.key})
+        json!({"rows_visible":self.visible,"viewport_settled":self.settled,"rows_records":self.rows,"die_records":self.die,"interest_generation":self.request,"key":self.key})
     }
 }
 #[derive(Default)]
@@ -85,7 +87,7 @@ pub struct ConsoleProbe {
     phase: u8,
     events: Vec<egui::Event>,
     initial: Option<ViewKey>,
-    frozen: Option<sc_render::Scene>,
+    frozen: Option<Vec<sc_view::tile::TileRecord>>,
     metadata: Option<Value>,
     editor: Option<egui::Pos2>,
     run: Option<egui::Pos2>,
@@ -187,7 +189,10 @@ impl ConsoleProbe {
         {
             return Ok(Some(metadata.clone()));
         }
-        let Some(session) = app.local_for_review().filter(|session| session.ready()) else {
+        let Some(session) = app
+            .local_for_review()
+            .filter(|session| session.ready() && session.review_view_settled())
+        else {
             return Ok(None);
         };
         let key = session
@@ -228,17 +233,11 @@ impl ConsoleProbe {
             }
             self.initial = Some(key);
             if self.state != "metrics-report" {
-                self.frozen.clone_from(&session.scene);
+                self.frozen = Some(super::coverage::records(session));
             }
-            let object = session
-                .scene
-                .as_ref()
-                .and_then(|scene| {
-                    scene
-                        .records()
-                        .iter()
-                        .find(|record| record.layer == LayerKind::Instances)
-                })
+            let object = super::coverage::records(session)
+                .iter()
+                .find(|record| record.layer == LayerKind::Instances)
                 .and_then(|record| record.object)
                 .ok_or("console capture requires a source instance")?;
             let selected = ObjectRef { key, object };
@@ -266,7 +265,7 @@ impl ConsoleProbe {
                         "Metrics visibility setup changed source authority or selection".into(),
                     );
                 }
-                self.frozen.clone_from(&session.scene);
+                self.frozen = Some(super::coverage::records(session));
             }
             let editor = labels
                 .iter()
@@ -355,7 +354,7 @@ impl ConsoleProbe {
             if !metrics_ready(&visible, identity) {
                 return Ok(None);
             }
-            metadata["metrics"] = json!({"painted":visible,"cells":cells,"visibility":visibility.evidence(),"displayed_geometry":session.scene.as_ref().map(|scene|scene.records().iter().filter(|record|record.layer==LayerKind::Instances).map(|record|json!({"object":record.object,"bounds":record.coordinates})).collect::<Vec<_>>())});
+            metadata["metrics"] = json!({"painted":visible,"cells":cells,"visibility":visibility.evidence(),"cover":super::coverage::evidence(session),"displayed_geometry":super::coverage::records(session).iter().filter(|record|record.layer==LayerKind::Instances).map(|record|json!({"object":record.object,"bounds":record.coordinates})).collect::<Vec<_>>()});
             self.metadata = Some(metadata.clone());
             return Ok(Some(metadata));
         }
@@ -438,8 +437,7 @@ impl ConsoleProbe {
         }
         if self.state == "paused" || self.state.starts_with("observations") {
             if key != initial
-                || session.scene.as_ref().map(sc_render::Scene::records)
-                    != self.frozen.as_ref().map(sc_render::Scene::records)
+                || Some(super::coverage::records(session)).as_ref() != self.frozen.as_ref()
             {
                 return Err("Console command moved paused geometry".into());
             }
@@ -449,11 +447,7 @@ impl ConsoleProbe {
                 return Ok(None);
             }
         }
-        let geometry = session
-            .scene
-            .as_ref()
-            .ok_or("console scene missing")?
-            .records()
+        let geometry = super::coverage::records(session)
             .iter()
             .filter(|record| record.layer == LayerKind::Instances)
             .map(|record| json!({"object":record.object,"bounds":record.coordinates}))
@@ -556,8 +550,7 @@ impl ConsoleProbe {
 
     fn check_metrics_geometry(&self, session: &sc_ui::Session, key: ViewKey) -> Result<(), String> {
         if Some(key) != self.initial
-            || session.scene.as_ref().map(sc_render::Scene::records)
-                != self.frozen.as_ref().map(sc_render::Scene::records)
+            || Some(super::coverage::records(session)).as_ref() != self.frozen.as_ref()
             || session.inspection.selected.as_slice() != self.selected.as_slice()
         {
             return Err("Metrics command changed initial display, scene or selection".into());
@@ -970,7 +963,7 @@ mod tests {
                     settled: step != 2,
                     rows: if step < 3 { 4 } else { 0 },
                     die: 1,
-                    request: Some(RequestId(if step < 3 { 1 } else { 2 })),
+                    request: Some(if step < 3 { 1 } else { 2 }),
                     key: None,
                 };
                 assert_eq!(
@@ -987,7 +980,7 @@ mod tests {
         assert_eq!(probe.rows_setup.press, Some(2));
         assert_eq!(probe.rows_setup.release, Some(3));
         assert_eq!(
-            probe.rows_setup.observed.as_ref().unwrap()["after"]["scene_request"],
+            probe.rows_setup.observed.as_ref().unwrap()["after"]["interest_generation"],
             2
         );
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

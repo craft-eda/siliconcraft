@@ -73,6 +73,8 @@ pub enum SceneError {
     WrongKey { expected: ViewKey, actual: ViewKey },
     WrongTile { metadata: u64, geometry: u64 },
     InvalidRecord { index: usize, reason: RecordError },
+    InvalidCoverRegion { index: usize },
+    OverlappingCoverRegions { first: usize, second: usize },
 }
 impl std::fmt::Display for SceneError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -81,6 +83,12 @@ impl std::fmt::Display for SceneError {
             Self::WrongTile { .. } => f.write_str("tile identity does not match metadata"),
             Self::InvalidRecord { index, reason } => {
                 write!(f, "tile record {index} is invalid: {reason:?}")
+            }
+            Self::InvalidCoverRegion { index } => {
+                write!(f, "cover region {index} has invalid bounds")
+            }
+            Self::OverlappingCoverRegions { first, second } => {
+                write!(f, "cover regions {first} and {second} overlap")
             }
         }
     }
@@ -95,7 +103,70 @@ pub struct Scene {
     density_unsupported: bool,
     layer_sorted: bool,
 }
+/// Opaque restoration data for a scene temporarily held by a tile transaction.
+pub struct SceneRestore {
+    owner: SceneOwnerId,
+    bounds: Option<Rect>,
+    density_unsupported: bool,
+    layer_sorted: bool,
+}
+/// Scoped identity of an immutable tile owner; this is not a persistent object ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SceneOwnerId(usize);
+impl SceneRestore {
+    /// Restore the exact scene around its original tile owner without allocation.
+    ///
+    /// # Errors
+    /// Returns the unchanged parts if a different tile owner is supplied.
+    pub fn restore(
+        self,
+        reply: ReplyHandle<TileReply>,
+    ) -> Result<Scene, (Self, ReplyHandle<TileReply>)> {
+        if SceneOwnerId(std::ptr::from_ref(&*reply).addr()) != self.owner {
+            return Err((self, reply));
+        }
+        Ok(Scene {
+            reply,
+            bounds: self.bounds,
+            density_unsupported: self.density_unsupported,
+            layer_sorted: self.layer_sorted,
+        })
+    }
+}
 impl Scene {
+    /// Identity used only to group aliases during one settlement transaction.
+    #[must_use]
+    pub fn owner_id(&self) -> SceneOwnerId {
+        SceneOwnerId(std::ptr::from_ref(&*self.reply).addr())
+    }
+    /// Move the tile owner out while retaining infallible restoration data.
+    #[must_use]
+    pub fn into_retirement(self) -> (ReplyHandle<TileReply>, SceneRestore) {
+        let owner = self.owner_id();
+        (
+            self.reply,
+            SceneRestore {
+                owner,
+                bounds: self.bounds,
+                density_unsupported: self.density_unsupported,
+                layer_sorted: self.layer_sorted,
+            },
+        )
+    }
+    /// Detail level of the source tile backing this scene.
+    #[must_use]
+    pub fn lod(&self) -> u8 {
+        self.reply.tile.lod
+    }
+    /// The independently owned query metadata backing this scene.
+    #[must_use]
+    pub fn metadata_handle(&self) -> &ReplyHandle<QueryResult<TileMetadata>> {
+        &self.reply.metadata
+    }
+    /// Exclusive access for proving ownership before evicting this scene.
+    pub fn tile_handle_mut(&mut self) -> &mut ReplyHandle<TileReply> {
+        &mut self.reply
+    }
     /// Accept one complete correlated tile for the expected displayed key.
     /// Rectangles are already oriented world DBU and are not transformed again.
     ///

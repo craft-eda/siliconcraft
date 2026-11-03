@@ -34,7 +34,15 @@ impl Managed {
     ) -> Result<Self, String> {
         Self::configured(LocalOpenOptions::checkpoint(checkpoint, executable), limits)
     }
+    #[cfg(test)]
     pub fn configured(options: LocalOpenOptions, limits: Limits) -> Result<Self, String> {
+        Self::configured_with_wake(options, limits, None)
+    }
+    pub fn configured_with_wake(
+        options: LocalOpenOptions,
+        limits: Limits,
+        wake: Option<sc_view::client::WakeNotifier>,
+    ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let finished = Arc::new(AtomicBool::new(false));
@@ -45,16 +53,15 @@ impl Managed {
         let worker = std::thread::Builder::new()
             .name("checkpoint-owner".into())
             .spawn(move || {
-                let result = run(&options, &limits, &worker_stop, &tx);
+                let result =
+                    guarded_run(|| run(&options, &limits, &worker_stop, &tx, wake.as_ref()));
                 if let Ok(exit) = &result {
                     *worker_exit
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(*exit);
                 }
                 worker_finished.store(true, Ordering::Release);
-                if let Err(error) = result {
-                    let _ = tx.try_send(ManagedEvent::Failed(error));
-                }
+                publish_failure(result, &tx, wake.as_ref(), &worker_stop);
             })
             .map_err(|e| format!("Cannot start checkpoint owner: {e}"))?;
         Ok(Self {
@@ -72,9 +79,105 @@ impl Managed {
         self.stop.store(true, Ordering::Release);
     }
 }
+fn guarded_run(run: impl FnOnce() -> Result<LocalExit, String>) -> Result<LocalExit, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or_else(|_| Err("Checkpoint owner failed".into()))
+}
+fn publish_failure(
+    result: Result<LocalExit, String>,
+    tx: &SyncSender<ManagedEvent>,
+    wake: Option<&sc_view::client::WakeNotifier>,
+    stop: &AtomicBool,
+) {
+    let Err(error) = result else { return };
+    let mut event = ManagedEvent::Failed(error);
+    loop {
+        match tx.try_send(event) {
+            Ok(()) => {
+                if let Some(wake) = wake {
+                    wake();
+                }
+                return;
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return,
+            Err(mpsc::TrySendError::Full(returned)) => {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                event = returned;
+                std::thread::yield_now();
+            }
+        }
+    }
+}
 impl Drop for Managed {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    #[test]
+    fn failed_opening_wakes_after_failure_is_queued() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let wake: sc_view::client::WakeNotifier = Arc::new(move || {
+            let _ = tx.try_send(());
+        });
+        let options = LocalOpenOptions::checkpoint("unused".into(), Some("/nonexistent/sc".into()));
+        let mut managed =
+            Managed::configured_with_wake(options, Limits::default(), Some(wake)).unwrap();
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("failed opening did not wake");
+        assert!(matches!(managed.poll(), Some(ManagedEvent::Failed(_))));
+        managed.worker.take().unwrap().join().unwrap();
+    }
+    #[test]
+    fn opening_panic_publishes_sanitized_failure_and_wake() {
+        let (events, received) = std::sync::mpsc::sync_channel(1);
+        let (wakes, wake_received) = std::sync::mpsc::sync_channel(1);
+        let wake: sc_view::client::WakeNotifier = Arc::new(move || {
+            let _ = wakes.try_send(());
+        });
+        publish_failure(
+            guarded_run(|| panic!("private payload")),
+            &events,
+            Some(&wake),
+            &AtomicBool::new(false),
+        );
+        wake_received.recv_timeout(Duration::from_secs(2)).unwrap();
+        let Some(ManagedEvent::Failed(message)) = received.try_recv().ok() else {
+            panic!("expected failure")
+        };
+        assert_eq!(message, "Checkpoint owner failed");
+    }
+    #[test]
+    fn opening_failure_waits_for_full_queue_to_drain() {
+        let (events, received) = std::sync::mpsc::sync_channel(1);
+        assert!(events.send(ManagedEvent::Failed("earlier".into())).is_ok());
+        let (wakes, wake_received) = std::sync::mpsc::sync_channel(1);
+        let wake: sc_view::client::WakeNotifier = Arc::new(move || {
+            let _ = wakes.try_send(());
+        });
+        let worker = std::thread::spawn(move || {
+            publish_failure(
+                guarded_run(|| panic!("private")),
+                &events,
+                Some(&wake),
+                &AtomicBool::new(false),
+            )
+        });
+        assert!(matches!(
+            received.recv_timeout(Duration::from_secs(2)),
+            Ok(ManagedEvent::Failed(_))
+        ));
+        wake_received.recv_timeout(Duration::from_secs(2)).unwrap();
+        let ManagedEvent::Failed(message) = received.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("expected failure")
+        };
+        worker.join().unwrap();
+        assert_eq!(message, "Checkpoint owner failed");
     }
 }
 struct Process(Child, bool);
@@ -158,6 +261,7 @@ fn run(
     limits: &Limits,
     stop: &AtomicBool,
     tx: &SyncSender<ManagedEvent>,
+    wake: Option<&sc_view::client::WakeNotifier>,
 ) -> Result<LocalExit, String> {
     let executable = options
         .executable
@@ -235,10 +339,14 @@ fn run(
                 run: directory.path().to_owned(),
             };
             let mut client =
-                Client::connect_local(target.clone(), limits.clone()).map_err(|e| e.to_string())?;
+                Client::connect_local_with_wake(target.clone(), limits.clone(), wake.cloned())
+                    .map_err(|e| e.to_string())?;
             proxy.0 = client.take_shutdown();
             tx.try_send(ManagedEvent::Started(Box::new(client), target))
                 .map_err(|_| "Checkpoint owner was closed".to_string())?;
+            if let Some(wake) = wake {
+                wake();
+            }
             connected = true;
         }
         if !connected && started.elapsed() > Duration::from_secs(15) {

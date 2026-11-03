@@ -251,6 +251,7 @@ pub struct Workstation {
     local: Option<crate::session::Session>,
     opening: Option<crate::session::Session>,
     workers: crate::SessionWorkers,
+    wake: Option<sc_view::client::WakeNotifier>,
     executable: Option<std::path::PathBuf>,
     open_path: String,
     open_live: bool,
@@ -319,7 +320,11 @@ impl Workstation {
     pub fn open_local(&mut self, options: crate::LocalOpenOptions) {
         self.open_error = None;
         self.opening = None;
-        match crate::session::Session::open_configured(options, Some(&self.workers)) {
+        match crate::session::Session::open_configured_with_wake(
+            options,
+            Some(&self.workers),
+            self.wake.clone(),
+        ) {
             Ok(session) => self.opening = Some(session),
             Err(error) => self.open_error = Some(error),
         }
@@ -372,12 +377,16 @@ impl Workstation {
         self.open_live = true;
         self.open_dialog = true;
     }
-    fn poll_local(&mut self) {
+    fn poll_local(&mut self, screen: egui::Rect) {
         if let Some(local) = &mut self.local {
             local.poll();
         }
         if let Some(opening) = &mut self.opening {
-            opening.poll();
+            if opening.begin_stable_opening(screen).is_ok() {
+                opening.poll();
+                opening.prepare_console();
+                opening.attach_console(&self.workers);
+            }
         }
         if self
             .opening
@@ -401,6 +410,8 @@ impl Workstation {
         theme::install_fonts(&cc.egui_ctx);
         icons::install(&cc.egui_ctx);
         let mut app = Self::from_saved(saved);
+        let context = cc.egui_ctx.clone();
+        app.wake = Some(std::sync::Arc::new(move || context.request_repaint()));
         theme::apply(&cc.egui_ctx, app.brightness);
         app.native_menu = menu::install_native(&cc.egui_ctx, &app.workspace, app.brightness);
         if cfg!(target_os = "macos") && app.native_menu.is_none() {
@@ -426,6 +437,7 @@ impl Workstation {
             local: None,
             opening: None,
             workers: crate::SessionWorkers::default(),
+            wake: None,
             executable: None,
             open_path: String::new(),
             open_live: false,
@@ -535,9 +547,18 @@ impl eframe::App for Workstation {
     )]
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll_local();
+        self.poll_local(ui.available_rect_before_wrap());
         if self.local.is_some() || self.opening.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+            let now = std::time::Instant::now();
+            let deadline = self
+                .local
+                .iter()
+                .chain(self.opening.iter())
+                .filter_map(|session| session.next_repaint_deadline(now))
+                .min();
+            if let Some(when) = deadline {
+                ctx.request_repaint_after(when.saturating_duration_since(now));
+            }
         }
         if self.open_dialog {
             let mut open = true;

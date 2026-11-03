@@ -168,7 +168,7 @@ fn key_json() -> serde_json::Value {
 
 fn tile_json() -> serde_json::Value {
     json!({"lease":1,"key":key_json(),"rect":{"lo":{"x":0,"y":0},
-        "hi":{"x":100,"y":100}},"lod":0,"layers":["instances"],"max_records":256})
+        "hi":{"x":100,"y":100}},"lod":0,"bounds":"clipped","layers":["instances"],"max_records":256})
 }
 
 fn invalid<T: serde::de::DeserializeOwned + Validate>(wire: &serde_json::Value, detail: &str) {
@@ -217,8 +217,12 @@ fn identity_rejects_unknown_and_missing_fields_and_kinds() {
 fn tile_rejects_invalid_rect_lod_layers_and_limits() -> Result<(), Box<dyn std::error::Error>> {
     let tile = decode_params::<TileQuery>(&tile_json().to_string())?;
     assert_eq!(tile.rect.hi.x, 100);
+    let mut missing = tile_json();
+    missing.as_object_mut().unwrap().remove("bounds");
+    invalid::<TileQuery>(&missing, "bounds");
     for (field, value, detail) in [
         ("lod", json!(4), "lod"),
+        ("bounds", json!("future"), "future"),
         ("layers", json!(["instances", "instances"]), "layers"),
         ("layers", json!(["future_layer"]), "future_layer"),
         ("max_records", json!(0), "max_records"),

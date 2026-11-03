@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+fn availability_comes_from_each_visible_cover_layer() {
+    let mut session = crate::session::test_support::connected_session();
+    let key = crate::session::test_support::key();
+    let rect = sc_core::geom::Rect::new(
+        sc_core::geom::Point { x: 0, y: 0 },
+        sc_core::geom::Point { x: 100, y: 100 },
+    );
+    let pin_scene = sc_render::Scene::from_tile(
+        key,
+        crate::session::test_support::decode_query_with_unavailable(
+            key,
+            vec![],
+            false,
+            3,
+            rect,
+            vec![LayerUnavailable {
+                layer: LayerKind::Pins,
+                reason: "pin source unavailable".into(),
+                partial: true,
+            }],
+        ),
+    )
+    .unwrap();
+    let clip = sc_render::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    };
+    session.cover = Some(
+        sc_render::SceneCover::new(
+            key,
+            vec![
+                sc_render::CoverRegion {
+                    scene: session.scene.as_ref().unwrap().clone(),
+                    layer: LayerKind::Instances,
+                    clip,
+                },
+                sc_render::CoverRegion {
+                    scene: pin_scene,
+                    layer: LayerKind::Pins,
+                    clip,
+                },
+            ],
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        layer_unavailable(&session, LayerKind::Pins).unwrap().reason,
+        "pin source unavailable"
+    );
+    assert!(
+        layer_unavailable(&session, LayerKind::Pins)
+            .unwrap()
+            .partial
+    );
+    assert!(layer_unavailable(&session, LayerKind::Instances).is_none());
+}
+
+#[test]
 fn placement_rows_checkbox_refreshes_source_layers_after_native_press_release() {
     let mut session = crate::session::test_support::connected_session();
     session.request_view(sc_render::Rect {

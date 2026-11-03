@@ -35,6 +35,7 @@ struct Candidate {
     requested_layers: VisibleLayers,
     scene: Option<Scene>,
     proof: Option<(RequestId, ViewReply)>,
+    stable: Option<super::tiles::StableTiles>,
     retry: Instant,
 }
 impl Candidate {
@@ -51,6 +52,7 @@ impl Candidate {
             return None;
         }
         Some(TileQuery {
+            bounds: sc_view::request::TileBounds::Clipped,
             lease: self.lease.lease,
             key: self.token.key,
             rect,
@@ -81,6 +83,10 @@ impl Candidate {
     ) -> bool {
         self.bounds_done
             && self.scene.is_some()
+            && self
+                .stable
+                .as_ref()
+                .is_none_or(|stable| stable.current_ready)
             && self.requested == Some(wanted)
             && self.requested_layers == layers
             && continuous
@@ -126,6 +132,158 @@ impl Refresh {
     }
 }
 impl Session {
+    pub(crate) fn next_repaint_deadline(&self, now: Instant) -> Option<Instant> {
+        if self.disconnected {
+            return None;
+        }
+        let mut deadline = matches!(self.console, crate::console::Attachment::Finishing)
+            .then(|| now.checked_add(self.cadence()))
+            .flatten();
+        if self
+            .client
+            .as_ref()
+            .is_some_and(sc_view::client::Client::foreground_busy)
+        {
+            return deadline;
+        }
+        if let Some(next) = self.events.next_deadline() {
+            deadline = Some(deadline.map_or(next, |current| current.min(next)));
+        }
+        let mut add = |next: Instant| {
+            deadline = Some(deadline.map_or(next, |current| current.min(next)));
+        };
+        if self.is_live() {
+            if self.live.status_request.is_none() {
+                add(self.live.next_status);
+            }
+            if self.live.release_request.is_none() {
+                if self.live.unwanted.is_some() {
+                    add(self.live.next_acquire);
+                } else if self.acquiring.is_none()
+                    && !self.live.expired
+                    && self.live.candidate.is_none()
+                    && self.live.continuous
+                    && self
+                        .live
+                        .observed
+                        .and_then(|status| status.key)
+                        .is_some_and(|key| key.revision == 0 && Some(key) != self.displayed_key())
+                {
+                    add(self.live.next_acquire);
+                }
+            }
+            if let Some(candidate) = &self.live.candidate
+                && candidate.retry > now
+                && candidate.bounds_request.is_none()
+                && candidate.tile.0.is_none()
+                && candidate
+                    .stable
+                    .as_ref()
+                    .is_none_or(|stable| stable.pending.is_none())
+            {
+                add(candidate.retry);
+            }
+        }
+        deadline
+    }
+    pub(super) fn candidate_token(&self) -> Option<DisplayRequest> {
+        self.live
+            .candidate
+            .as_ref()
+            .map(|candidate| candidate.token)
+    }
+    #[cfg(test)]
+    pub(super) fn candidate_progress(&self) -> String {
+        self.live.candidate.as_ref().map_or_else(|| format!("no candidate; intent={:?} acquiring={:?} observed={:?} status_request={:?}",
+            self.live.intent, self.acquiring, self.live.observed.and_then(|status| status.key), self.live.status_request), |candidate| {
+            format!("candidate={} bounds={} bounds_request={:?} requested={:?} scene={} retry={:?} stable={}",
+                candidate.token.generation, candidate.bounds_done, candidate.bounds_request, candidate.requested,
+                candidate.scene.is_some(), candidate.retry,
+                candidate.stable.as_ref().map_or_else(|| "none".into(), super::tiles::StableTiles::progress))
+        })
+    }
+    pub(super) fn candidate_has_stable(&self) -> bool {
+        self.live
+            .candidate
+            .as_ref()
+            .is_some_and(|candidate| candidate.stable.is_some())
+    }
+    pub(super) fn evict_candidate_reclaimable(&mut self) -> bool {
+        match (&mut self.live.candidate, &self.client) {
+            (Some(candidate), Some(client)) => candidate
+                .stable
+                .as_mut()
+                .is_some_and(|stable| stable.evict_reclaimable(client)),
+            _ => false,
+        }
+    }
+    pub(super) fn candidate_bootstrap_waiting(&self) -> bool {
+        self.stable_screen.is_some()
+            && self
+                .live
+                .candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.bounds_done && candidate.stable.is_none())
+    }
+    pub(super) fn start_candidate_stable_if_ready(&mut self) {
+        let (Some(screen), Some(candidate)) = (self.stable_screen, self.live.candidate.as_ref())
+        else {
+            return;
+        };
+        if !candidate.bounds_done || candidate.stable.is_some() || self.stable_refused {
+            return;
+        }
+        let token = candidate.token;
+        let die = candidate
+            .die
+            .unwrap_or_else(|| rect([i32::MIN, i32::MIN, i32::MAX, i32::MAX]));
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        if self.stable.is_none()
+            && (!(self.prepared_console.is_some()
+                || matches!(self.console, crate::console::Attachment::Ready(_)))
+                || !client.foreground_install_ready())
+        {
+            return;
+        }
+        if self.stable.is_none() {
+            self.viewport.fit(die, screen);
+        }
+        let wanted = self
+            .wanted
+            .unwrap_or_else(|| wire_rect(self.viewport.visible_bounds(screen)));
+        let result = if let Some(current) = &self.stable {
+            Ok(current.sibling(token))
+        } else {
+            super::tiles::StableTiles::new(client, token, screen)
+        };
+        match result {
+            Ok(mut stable) => {
+                if stable
+                    .interest(
+                        wanted,
+                        self.viewport.scale(),
+                        &self.visible_layers.query_layers(),
+                    )
+                    .is_ok()
+                {
+                    self.wanted = Some(wanted);
+                    if let Some(candidate) = &mut self.live.candidate {
+                        candidate.stable = Some(stable);
+                    }
+                } else {
+                    self.stable_refused = true;
+                    self.live.issue =
+                        Some("Update unavailable: view exceeds admitted capacity".into());
+                }
+            }
+            Err(_) => {
+                self.stable_refused = true;
+                self.live.issue = Some("Update unavailable: insufficient admitted capacity".into());
+            }
+        }
+    }
     #[must_use]
     pub fn is_live(&self) -> bool {
         matches!(self.mode, LocalMode::Live { .. })
@@ -319,8 +477,24 @@ impl Session {
             return true;
         }
         if self.live.candidate.as_ref().is_some_and(|candidate| {
-            candidate.bounds_request == Some(id) || candidate.tile.0 == Some(id)
+            candidate
+                .stable
+                .as_ref()
+                .is_some_and(|stable| stable.owns(id))
+                || candidate.bounds_request == Some(id)
+                || candidate.tile.0 == Some(id)
         }) {
+            if let Some(stable) = self
+                .live
+                .candidate
+                .as_mut()
+                .and_then(|candidate| candidate.stable.as_mut())
+                && stable.owns(id)
+            {
+                stable.failed(id);
+                self.live.issue = Some(format!("Update incomplete: {error}"));
+                return true;
+            }
             self.abandon_candidate();
             self.live.issue = Some(format!("Update unavailable: {error}"));
             self.refresh_text();
@@ -383,6 +557,7 @@ impl Session {
                                 requested_layers: self.visible_layers,
                                 scene: None,
                                 proof: None,
+                                stable: None,
                                 retry: Instant::now(),
                             });
                             self.live.issue = None;
@@ -400,7 +575,11 @@ impl Session {
         let Some(candidate) = self.live.candidate.as_mut() else {
             return false;
         };
-        if candidate.bounds_request != Some(id) && candidate.tile.0 != Some(id) {
+        let stable_owned = candidate
+            .stable
+            .as_ref()
+            .is_some_and(|stable| stable.owns(id));
+        if candidate.bounds_request != Some(id) && candidate.tile.0 != Some(id) && !stable_owned {
             return false;
         }
         if !self
@@ -411,6 +590,16 @@ impl Session {
             return true;
         }
         if let ViewReply::Tile(tile) = reply {
+            if stable_owned {
+                if let (Some(stable), Some(client)) = (&mut candidate.stable, &mut self.client) {
+                    let scene =
+                        stable.complete(client, id, tile.clone(), self.stable.as_mut(), None);
+                    if candidate.scene.is_none() && stable.cover.is_some() {
+                        candidate.scene = scene;
+                    }
+                }
+                return true;
+            }
             if let Some(client) = self.client.as_mut() {
                 client.release_completed(id);
             }
@@ -443,19 +632,35 @@ impl Session {
         true
     }
     pub(super) fn drive_refresh(&mut self, now: Instant) {
+        self.drive_refresh_status(now);
+        self.drive_refresh_actions(now);
+    }
+    pub(super) fn drive_refresh_status(&mut self, now: Instant) {
         if !self.is_live() {
             return;
         }
         let cadence = self.cadence();
         if now >= self.live.next_status && self.live.status_request.is_none() {
-            self.live.next_status = now + cadence;
             if let Some(client) = self.client.as_mut() {
                 match client.submit(&Request::SessionStatus(sc_view::request::SessionStatus {})) {
-                    Ok(id) => self.live.status_request = Some(id),
-                    Err(error) => self.live.issue = Some(format!("Status unavailable: {error}")),
+                    Ok(id) => {
+                        self.live.status_request = Some(id);
+                        self.live.next_status = now + cadence;
+                    }
+                    Err(error) if error.kind == ErrorKind::Busy => {}
+                    Err(error) => {
+                        self.live.next_status = now + cadence;
+                        self.live.issue = Some(format!("Status unavailable: {error}"));
+                    }
                 }
             }
         }
+    }
+    pub(super) fn drive_refresh_actions(&mut self, now: Instant) {
+        if !self.is_live() {
+            return;
+        }
+        let cadence = self.cadence();
         if self.live.release_request.is_none()
             && now >= self.live.next_acquire
             && let Some(lease) = self.live.unwanted.clone()
@@ -482,18 +687,23 @@ impl Session {
         if self.acquiring.is_none()
             && let Some(key) = self.live.acquisition_due(now, displayed)
         {
-            self.live.next_acquire = now + cadence;
             if displayed.is_some() && self.limits.lease_per_client < 2 {
+                self.live.next_acquire = now + cadence;
                 self.live.issue = Some("Update unavailable: selected lease_per_client=1 preserves displayed inspection".into());
             } else if let Some(client) = self.client.as_mut() {
                 match client.submit(&Request::AcquireLatest(AcquireLatest {})) {
                     Ok(id) => {
+                        self.live.next_acquire = now + cadence;
                         self.acquiring = Some(id);
                         self.live.intent = Some(key);
                         self.live.acquisitions = self.live.acquisitions.saturating_add(1);
                         self.live.issue = None;
                     }
-                    Err(error) => self.live.issue = Some(format!("Update unavailable: {error}")),
+                    Err(error) if error.kind == ErrorKind::Busy => {}
+                    Err(error) => {
+                        self.live.next_acquire = now + cadence;
+                        self.live.issue = Some(format!("Update unavailable: {error}"));
+                    }
                 }
             }
         }
@@ -504,7 +714,7 @@ impl Session {
         clippy::too_many_lines,
         reason = "one staging transaction checks complete die, scene, intent and scope before atomic promotion"
     )]
-    fn drive_candidate(&mut self, now: Instant) {
+    pub(super) fn drive_candidate(&mut self, now: Instant) {
         let wanted = self.wanted;
         let layers = self.visible_layers;
         let Some(candidate) = self.live.candidate.as_mut() else {
@@ -523,10 +733,36 @@ impl Session {
             return;
         }
         let rect = wanted.unwrap_or_else(|| candidate.die.map_or_else(domain, wire_rect));
-        let query = if !candidate.bounds_done && candidate.bounds_request.is_none() {
+        if candidate.bounds_done && self.stable_screen.is_some() && candidate.stable.is_none() {
+            return;
+        }
+        let stable_mode = candidate.stable.is_some();
+        if let (Some(stable), Some(client)) = (&mut candidate.stable, &mut self.client) {
+            if stable
+                .interest(rect, self.viewport.scale(), &layers.query_layers())
+                .is_err()
+            {
+                self.live.issue = Some("Update incomplete: view exceeds admitted capacity".into());
+                return;
+            }
+            candidate.requested = Some(rect);
+            candidate.requested_layers = layers;
+            if candidate.scene.is_none() && stable.current_ready {
+                candidate.scene = stable.representative();
+            }
+            if let Err(error) = stable.submit_next(client)
+                && error.kind != ErrorKind::Busy
+            {
+                self.live.issue = Some(format!("Update incomplete: {error}"));
+            }
+        }
+        let query = if stable_mode {
+            None
+        } else if !candidate.bounds_done && candidate.bounds_request.is_none() {
             Some((
                 true,
                 TileQuery {
+                    bounds: sc_view::request::TileBounds::Clipped,
                     lease: candidate.lease.lease,
                     key: candidate.token.key,
                     rect: domain(),
@@ -549,7 +785,9 @@ impl Session {
             } else {
                 candidate.record_tile_submission(result, rect, layers)
             };
-            if let Err(error) = result {
+            if let Err(error) = result
+                && error.kind != ErrorKind::Busy
+            {
                 candidate.retry = now + Duration::from_millis(self.limits.refresh_ms);
                 self.live.issue = Some(format!("Update unavailable: {error}"));
             }
@@ -560,11 +798,12 @@ impl Session {
             self.live.observed.and_then(|status| status.key),
             self.live.continuous,
             self.live.expired,
-        ) && candidate.proof.as_ref().is_some_and(|(id, reply)| {
-            self.client
-                .as_ref()
-                .is_some_and(|client| client.accept(&candidate.token, *id, reply))
-        });
+        ) && (candidate.stable.is_some()
+            || candidate.proof.as_ref().is_some_and(|(id, reply)| {
+                self.client
+                    .as_ref()
+                    .is_some_and(|client| client.accept(&candidate.token, *id, reply))
+            }));
         if !complete {
             return;
         }
@@ -575,9 +814,15 @@ impl Session {
             self.live.issue = Some(error.to_string());
             return;
         }
-        let Some(candidate) = self.live.candidate.take() else {
+        let Some(mut candidate) = self.live.candidate.take() else {
             return;
         };
+        if let (Some(old), Some(next)) = (&mut self.stable, &mut candidate.stable) {
+            old.transfer_bookkeeping_to(next);
+        }
+        if let Some(next) = &mut candidate.stable {
+            next.mark_displayed();
+        }
         let initial = self.scene.is_none();
         self.clear_inspection();
         self.display = Some(token);
@@ -585,6 +830,13 @@ impl Session {
         self.die = candidate.die;
         self.bounds_done = true;
         self.scene = candidate.scene;
+        self.cover = candidate
+            .stable
+            .as_ref()
+            .and_then(|stable| stable.cover.clone());
+        if candidate.stable.is_some() {
+            self.stable = candidate.stable;
+        }
         self.proof = candidate.proof;
         self.requested = candidate.requested;
         self.requested_layers = candidate.requested_layers;
@@ -634,16 +886,27 @@ impl Session {
             self.status.push_str(issue);
         }
         if let Some(scene) = &self.scene {
-            if self.tile_request.0.is_some()
-                || self.wanted != self.requested
-                || self.requested_layers != self.visible_layers
-            {
-                self.status.push_str(" · geometry pending");
-            }
-            if scene.metadata().truncated {
-                self.status.push_str(" · geometry truncated");
-            } else if !scene.metadata().data.unavailable_layers.is_empty() {
-                self.status.push_str(" · some layers unavailable");
+            if let Some(stable) = &self.stable {
+                if stable.incomplete {
+                    self.status.push_str(" · geometry incomplete");
+                } else if !stable.settled() {
+                    self.status.push_str(" · geometry pending");
+                }
+                if stable.source_partial {
+                    self.status.push_str(" · some layers unavailable");
+                }
+            } else {
+                if self.tile_request.0.is_some()
+                    || self.wanted != self.requested
+                    || self.requested_layers != self.visible_layers
+                {
+                    self.status.push_str(" · geometry pending");
+                }
+                if scene.metadata().truncated {
+                    self.status.push_str(" · geometry truncated");
+                } else if !scene.metadata().data.unavailable_layers.is_empty() {
+                    self.status.push_str(" · some layers unavailable");
+                }
             }
         }
     }
@@ -652,6 +915,55 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repaint_deadline_tracks_due_status_without_polling_pending_request() {
+        let mut session = crate::session::test_support::live_status_session();
+        let now = Instant::now();
+        session.live.next_status = now + Duration::from_millis(25);
+        session.live.observed = None;
+        assert_eq!(
+            session.next_repaint_deadline(now),
+            Some(session.live.next_status)
+        );
+        session.live.status_request = Some(RequestId(99));
+        assert_eq!(session.next_repaint_deadline(now), None);
+        session.console = crate::console::Attachment::Finishing;
+        assert_eq!(
+            session.next_repaint_deadline(now),
+            Some(now + session.cadence())
+        );
+        session.console = crate::console::Attachment::Initializing;
+        session.disconnected = true;
+        session.live.status_request = None;
+        assert_eq!(session.next_repaint_deadline(now), None);
+    }
+    #[test]
+    fn terminal_candidate_does_not_spin_and_expired_release_keeps_deadline() {
+        let mut session = crate::session::test_support::live_status_session();
+        let now = Instant::now();
+        session.live.status_request = Some(RequestId(99));
+        session.stable_screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        ));
+        let mut candidate = completed_candidate();
+        candidate.retry = now - Duration::from_millis(1);
+        session.live.candidate = Some(candidate);
+        assert_eq!(session.next_repaint_deadline(now), None);
+        session.live.candidate.as_mut().unwrap().retry = now + Duration::from_millis(40);
+        assert_eq!(
+            session.next_repaint_deadline(now),
+            Some(now + Duration::from_millis(40))
+        );
+        session.live.candidate = None;
+        session.live.expired = true;
+        session.live.unwanted = session.lease.clone();
+        session.live.next_acquire = now + Duration::from_millis(20);
+        assert_eq!(
+            session.next_repaint_deadline(now),
+            Some(session.live.next_acquire)
+        );
+    }
     fn assert_layer_refresh_pending_until_matching_tile(continuous: bool) {
         let mut session = crate::session::test_support::live_status_session();
         session.fit_pending = false;
@@ -802,6 +1114,7 @@ mod tests {
                 serde_json::from_value(lease["result"]["key"].clone()).unwrap();
             let lease = sc_view::LeaseId(lease["result"]["lease"].as_u64().unwrap());
             let query = TileQuery {
+                bounds: sc_view::request::TileBounds::Clipped,
                 lease,
                 key,
                 rect: super::super::wire_rect(super::super::rect([0, 0, 508_300, 511_360])),
@@ -907,6 +1220,7 @@ mod tests {
                 serde_json::from_value(lease["result"]["key"].clone()).unwrap();
             let lease = sc_view::LeaseId(lease["result"]["lease"].as_u64().unwrap());
             let query = TileQuery {
+                bounds: sc_view::request::TileBounds::Clipped,
                 lease,
                 key,
                 rect: super::super::wire_rect(super::super::rect([0, 0, 508_300, 511_360])),
@@ -1197,6 +1511,7 @@ mod tests {
             requested_layers: layers,
             scene: Some(Scene::from_tile(key, tile.clone()).unwrap()),
             proof: Some((RequestId(1), ViewReply::Tile(tile))),
+            stable: None,
             retry: Instant::now(),
         }
     }

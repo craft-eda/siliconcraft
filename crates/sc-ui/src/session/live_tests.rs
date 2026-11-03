@@ -2,6 +2,140 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[test]
+fn continuously_due_status_cannot_starve_acquisition_turn() {
+    let mut start = 0;
+    let mut observed = Vec::new();
+    for _ in 0..12 {
+        let turn = super::foreground_order(start)
+            .into_iter()
+            .find(|turn| *turn == 1 || *turn == 8)
+            .unwrap();
+        observed.push(turn);
+        start = (turn + 1) % 9;
+    }
+    assert_eq!(observed, [1, 8, 1, 8, 1, 8, 1, 8, 1, 8, 1, 8]);
+}
+
+#[test]
+fn continuously_due_foreground_classes_each_get_a_turn() {
+    let mut start = 0;
+    let mut observed = Vec::new();
+    for _ in 0..18 {
+        let turn = super::foreground_order(start)[0];
+        observed.push(turn);
+        start = (turn + 1) % 9;
+    }
+    assert_eq!(
+        observed,
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8]
+    );
+}
+
+#[test]
+#[ignore = "requires SC_UI_LIVE_CHECKPOINT, SC_UI_LIVE_SC and persistent SC_UI_LIVE_WORK_ROOT"]
+fn stable_live_cover_promotes_only_after_candidate_coverage() {
+    let input = |name| {
+        PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("explicit {name} required")))
+    };
+    crate::with_local_shutdown(|workers| {
+        let mut session = Session::open_configured(
+            LocalOpenOptions {
+                checkpoint: input("SC_UI_LIVE_CHECKPOINT"),
+                executable: Some(input("SC_UI_LIVE_SC")),
+                mode: LocalMode::Live {
+                    command_run: input("SC_UI_LIVE_WORK_ROOT")
+                        .join(format!("stable-live-{}", std::process::id())),
+                },
+                limits: LimitConfig {
+                    refresh_ms: Some(5),
+                    ..LimitConfig::default()
+                },
+            },
+            Some(&workers),
+        )
+        .unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        session.begin_stable_opening(screen).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while !session.stable_coverage_ready() {
+            session.poll();
+            session.prepare_console();
+            session.attach_console(&workers);
+            assert!(!session.stable_refused, "{}", session.status);
+            assert!(!session.disconnected, "{}", session.status);
+            assert!(
+                Instant::now() < deadline,
+                "live stable opening did not complete: {}",
+                session.status
+            );
+            std::thread::yield_now();
+        }
+        let stable = session.stable.as_mut().unwrap();
+        let prior_incomplete = stable.incomplete;
+        let prior_source_partial = stable.source_partial;
+        stable.incomplete = true;
+        stable.source_partial = true;
+        session.requested = None;
+        session.refresh_text();
+        assert!(
+            session.status.contains("geometry incomplete"),
+            "{}",
+            session.status
+        );
+        assert!(
+            session.status.contains("some layers unavailable"),
+            "{}",
+            session.status
+        );
+        assert!(
+            !session.status.contains("geometry pending"),
+            "{}",
+            session.status
+        );
+        let stable = session.stable.as_mut().unwrap();
+        stable.incomplete = prior_incomplete;
+        stable.source_partial = prior_source_partial;
+        let old = session.displayed_key().unwrap();
+        let target = session.local_target().unwrap();
+        let mut peer = Client::connect_local(target, session.limits.clone()).unwrap();
+        let completion = peer.take_shutdown().unwrap();
+        assert!(matches!(
+            peer_reply(&mut peer, RequestId(1)),
+            ViewReply::Hello(_)
+        ));
+        let accepted = mutate(&mut peer, old);
+        assert_ne!(accepted, old);
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while session.displayed_key() != Some(accepted) {
+            session.poll();
+            assert!(
+                session.stable_coverage_ready(),
+                "incumbent cover disappeared during staging"
+            );
+            let displayed = session.displayed_key();
+            assert!(displayed == Some(old) || displayed == Some(accepted));
+            assert_eq!(
+                session.stable_cover().map(sc_render::SceneCover::view_key),
+                displayed,
+                "cover and displayed authority must switch together"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "stable candidate did not promote: {}; gate={} turn={} {}",
+                session.status,
+                session.client.as_ref().is_some_and(Client::foreground_busy),
+                session.foreground_turn,
+                session.candidate_progress()
+            );
+            std::thread::yield_now();
+        }
+        assert!(session.stable_coverage_ready());
+        drop(peer);
+        completion.finish().unwrap();
+    });
+}
+
+#[test]
 #[ignore = "requires SC_UI_LIVE_CHECKPOINT, SC_UI_LIVE_SC and persistent SC_UI_LIVE_WORK_ROOT"]
 fn repeated_live_viewport_tiles_release_replaced_reply_credit() {
     let input = |name| {

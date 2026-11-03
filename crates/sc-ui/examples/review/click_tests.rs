@@ -33,6 +33,102 @@ fn scene() -> sc_render::Scene {
 fn scene_with_bounds(instance_bounds: [i32; 4]) -> sc_render::Scene {
     scene_with_obstruction(instance_bounds, [70, 10, 90, 90])
 }
+
+#[test]
+fn whole_cover_records_include_each_region_once_and_drop_unowned_backing() {
+    use sc_render::{CoverRegion, Rect, SceneCover};
+    let left = scene_with_bounds([10, 10, 90, 90]);
+    let right = scene_with_bounds([110, 10, 190, 90]);
+    let clip = |x| Rect {
+        x,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    };
+    let cover = SceneCover::new(
+        key(),
+        vec![
+            CoverRegion {
+                scene: left.clone(),
+                clip: clip(0.0),
+                layer: LayerKind::Instances,
+            },
+            CoverRegion {
+                scene: right,
+                clip: clip(100.0),
+                layer: LayerKind::Instances,
+            },
+            // This scene contains instance records, but owns only the Pins layer.
+            CoverRegion {
+                scene: left,
+                clip: clip(0.0),
+                layer: LayerKind::Pins,
+            },
+        ],
+    )
+    .unwrap();
+    let records = super::super::coverage::cover_records(&cover);
+    let instances = records
+        .iter()
+        .filter(|record| record.layer == LayerKind::Instances)
+        .collect::<Vec<_>>();
+    assert_eq!(instances.len(), 2);
+    assert!(
+        instances
+            .iter()
+            .any(|record| record.coordinates == [10, 10, 90, 90])
+    );
+    assert!(
+        instances
+            .iter()
+            .any(|record| record.coordinates == [110, 10, 190, 90])
+    );
+}
+
+#[test]
+fn whole_cover_counts_crossing_source_body_once_and_rejects_outside_clip() {
+    use sc_render::{CoverRegion, Rect, SceneCover};
+    let crossing = scene_with_bounds([10, 10, 90, 90]);
+    let cover = SceneCover::new(
+        key(),
+        vec![
+            CoverRegion {
+                scene: crossing.clone(),
+                clip: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 50.0,
+                    height: 100.0,
+                },
+                layer: LayerKind::Instances,
+            },
+            CoverRegion {
+                scene: crossing.clone(),
+                clip: Rect {
+                    x: 50.0,
+                    y: 0.0,
+                    width: 50.0,
+                    height: 100.0,
+                },
+                layer: LayerKind::Instances,
+            },
+            CoverRegion {
+                scene: crossing,
+                clip: Rect {
+                    x: 100.0,
+                    y: 0.0,
+                    width: 50.0,
+                    height: 100.0,
+                },
+                layer: LayerKind::Instances,
+            },
+        ],
+    )
+    .unwrap();
+    let records = super::super::coverage::cover_records(&cover);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].coordinates, [10, 10, 90, 90]);
+}
 fn scene_with_obstruction(instance_bounds: [i32; 4], obstruction: [i32; 4]) -> sc_render::Scene {
     let limits = Limits::default();
     let rect = sc_core::geom::Rect::new(
@@ -44,6 +140,7 @@ fn scene_with_obstruction(instance_bounds: [i32; 4], obstruction: [i32; 4]) -> s
         .expect(
             RequestId(1),
             &Request::TileQuery(TileQuery {
+                bounds: sc_view::request::TileBounds::Clipped,
                 lease: LeaseId(1),
                 key: key(),
                 rect,

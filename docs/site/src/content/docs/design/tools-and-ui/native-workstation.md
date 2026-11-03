@@ -117,16 +117,46 @@ LOD 2 tile over the full i32 domain supplies exact fit-design bounds, or explici
 unavailability. A missing die never triggers a fit of the returned scene envelope,
 including when that scene is nonempty or truncated. The canvas and status state
 that design fit is unavailable. Fit design preserves the stale/disconnected
-status while displaying that hint. Ordinary geometry requests use the visible viewport and LOD 3.
-One desired viewport and effective layer filter replace superseded pending requests.
-Layer-control edits and the start of each session poll synchronize the filter,
-including direct public visibility edits. Complete correlated
-tiles are validated by the client and renderer before promotion; scene data
-is retained through charged handles. Completed viewport replies lose their
-client-cache owner before acceptance, including stale replies. Scene and proof
-handles keep the displayed tile charged until replacement. A failed open keeps the displayed scene.
-Disconnect or lease expiry keeps explicitly stale geometry with inspection
-actions disabled. The displayed lease renews through sc-view. There is no remote GUI target.
+status while displaying that hint. Stable viewport coverage begins with coarse
+LOD 1, refines to exact geometry at camera-selected LOD 2, and requests labels
+at LOD 3. Coverage uses a design-origin-aligned grid
+with a power-of-two DBU span chosen so cells project to at least 512 logical
+points. This is an application target, not a circuit-specific published
+optimum; the 512-pixel
+raster tile setting in MapLibre is only a separate-domain reference point
+[@maplibre-raster-tilesize]. Grid origin and requested detail are independent:
+camera movement within the same cell cover keeps tile keys, while scale selects
+detail. Keys include the view authority, cell, layer, bounds mode, detail and
+record cap.
+
+The bounded `lru` 0.18.5 cache reuses resident tiles. Its MIT licence and Rust
+1.85 minimum version fit the workspace. Version 0.18.5 is maintained, with
+0.19.0 as the latest listed release; its API supplies item-count LRU ordering.
+Application admission accounts for actual bytes and last-owner lifetime
+[@lru-0185] [@lru-0185-manifest] [@lru-changelog]. Same-view tiles compose
+into one clipped `SceneCover`. Exact Pins become visible together
+only when their requested detail is complete. Pool credits remain charged while
+tile data is owned by cache entries, scenes or covers. The existing binary tile
+codec and egui-wgpu renderer remain in use. Viewport and effective layer changes
+replace superseded pending tile interest. Layer-control edits and the start of
+each session poll synchronize the filter, including direct public visibility
+edits. Worker completions notify egui after events are queued. After polling, the
+workstation schedules the earliest session status, acquisition, observation,
+opening or retry deadline. Console parser retirement retains a narrow
+negotiated-cadence retry. The unconditional 32 ms repaint loop is removed; no
+idle CPU or wakeup-rate measurement is available. Complete correlated tiles are validated by the client and
+renderer before promotion. Completed viewport replies lose their client-cache
+owner before acceptance, including stale replies. A failed open keeps the
+displayed scene. Disconnect or lease expiry keeps explicitly stale geometry
+with inspection actions disabled. The displayed lease renews through sc-view.
+There is no remote GUI target.
+
+The maintained A→B→A revisit test on checkpoint SHA-256
+`3d3c52559b27de3619afb4c4d65ba5b27a5b15b9af7f79634462672b18f4162a` records zero
+additional tile queries and zero additional wire tile decodes when returning
+to A. This is a result for that tested path. It does not measure latency, CPU,
+RSS, frame rate, network bandwidth or GPU work. Native performance and idle
+repaint measurements are not available.
 
 ### Persistent local live view
 
@@ -151,8 +181,10 @@ separate; publication readiness alone cannot promote geometry. Cadence ticks coa
 changes into one acquisition and one candidate. Policy 1, global, publication and
 byte refusals preserve valid old inspection; retries wait until another tick.
 
-A candidate owns full-domain Die-only bounds or explicit absence and one complete
-visible LOD 3 scene through credited reply handles. Full token, request, viewport, layer filter
+A candidate owns full-domain Die-only bounds or explicit absence and a complete
+visible cover through credited reply handles. It starts with coarse LOD 1,
+refines to exact geometry at camera-selected LOD 2, and adds labels at LOD 3.
+Full token, request, viewport, layer filter
 and observed-key checks precede promotion. Token, die, scene and proof swap in one
 poll before painting. Selection, hierarchy, properties, net page, endpoint, cursors
 and fit targets clear together; fresh browsing uses the new key. Pause retires a
