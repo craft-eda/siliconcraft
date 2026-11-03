@@ -7,7 +7,7 @@
 //! [`splice_job`] builds an AIG of the same shape in the module, points the uses of each
 //! output literal at the new logic and removes the old logic that nothing reads any more.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::DpRegionId;
@@ -68,7 +68,7 @@ fn validate(ir: &BitIr, job: &JobSpec) -> Result<(), Diagnostic> {
         return Err(not_exportable(format!("{m} is not a live module")));
     }
     let count = ir.node_count();
-    let mut seen_in = vec![false; count as usize];
+    let mut seen_in: HashSet<u32> = HashSet::new();
     for &l in &job.inputs {
         let node = l.node();
         if node.raw() == 0
@@ -80,13 +80,13 @@ fn validate(ir: &BitIr, job: &JobSpec) -> Result<(), Diagnostic> {
                 "job input {node} is the constant, not live or not in {m}"
             )));
         }
-        if std::mem::replace(&mut seen_in[node.raw() as usize], true) {
+        if !seen_in.insert(node.raw()) {
             return Err(not_exportable(format!(
                 "{node} is listed twice in the job inputs"
             )));
         }
     }
-    let mut is_out = vec![false; count as usize];
+    let mut is_out: HashSet<u32> = HashSet::new();
     for &l in &job.outputs {
         let node = l.node();
         if node.raw() != 0
@@ -96,21 +96,21 @@ fn validate(ir: &BitIr, job: &JobSpec) -> Result<(), Diagnostic> {
                 "job output {node} is not live or not in {m}"
             )));
         }
-        is_out[node.raw() as usize] = true;
+        is_out.insert(node.raw());
     }
     // The logic below an input must not hold an output.
-    let mut seen = vec![false; count as usize];
+    let mut seen: HashSet<u32> = HashSet::new();
     for &l in &job.inputs {
         let mut stack = vec![l.node()];
         let mut first = true;
         while let Some(n) = stack.pop() {
-            if !first && is_out[n.raw() as usize] && !seen_in[n.raw() as usize] {
+            if !first && is_out.contains(&n.raw()) && !seen_in.contains(&n.raw()) {
                 return Err(not_exportable(format!(
                     "job input {} reads the job output {n}; the splice would make a loop",
                     l.node()
                 )));
             }
-            if !first && std::mem::replace(&mut seen[n.raw() as usize], true) {
+            if !first && !seen.insert(n.raw()) {
                 continue;
             }
             first = false;
@@ -176,19 +176,14 @@ pub fn export_job(ir: &BitIr, job: &JobSpec) -> Result<(Aig, Vec<u8>), Diagnosti
 /// The `and` and `xor` nodes of module `m` between the literals `roots` and the nodes of
 /// `stop`, children before users.
 fn cone(ir: &BitIr, m: BModuleId, roots: &[Lit], stop: &[Lit]) -> Vec<NodeId> {
-    let mut seen = vec![false; ir.node_count() as usize];
-    for l in stop {
-        if let Some(s) = seen.get_mut(l.node().raw() as usize) {
-            *s = true;
-        }
-    }
+    // Membership only, never iterated: the cost follows the cone, not the design.
+    let mut seen: HashSet<u32> = stop.iter().map(|l| l.node().raw()).collect();
     let mut order = Vec::new();
     for root in roots {
         let r = root.node();
-        if r.raw() >= ir.node_count() || seen[r.raw() as usize] {
+        if r.raw() >= ir.node_count() || !seen.insert(r.raw()) {
             continue;
         }
-        seen[r.raw() as usize] = true;
         let mut stack = vec![(r, 0usize)];
         while let Some(&(n, next)) = stack.last() {
             let gate = ir.is_alive(n)
@@ -199,8 +194,7 @@ fn cone(ir: &BitIr, m: BModuleId, roots: &[Lit], stop: &[Lit]) -> Vec<NodeId> {
                     top.1 += 1;
                 }
                 let child = ir.fanins(n)[next].node();
-                if child.raw() < ir.node_count() && !seen[child.raw() as usize] {
-                    seen[child.raw() as usize] = true;
+                if child.raw() < ir.node_count() && seen.insert(child.raw()) {
                     stack.push((child, 0));
                 }
             } else {
