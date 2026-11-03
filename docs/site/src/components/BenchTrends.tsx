@@ -11,8 +11,8 @@
 // Data shapes: `values[metric][design][run]` is a number, or null when the design did not produce
 // the metric in that run. The page builds it from `benchmarks.json` (`trendData` of the page).
 
-import { useId, useState } from "react";
-import { CartesianGrid, Line, LineChart, Tooltip, XAxis, YAxis } from "recharts";
+import { useId, useRef, useState } from "react";
+import { Brush, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 
 export interface TrendRun {
   hash: string;
@@ -55,24 +55,60 @@ interface DotProps {
   index?: number;
 }
 
+/** What the pointer or focus is on: a design and a run (an index into `TrendData.runs`) and the
+ *  point position in pixels inside the plot. */
+interface Hot {
+  d: number;
+  i: number;
+  x: number;
+  y: number;
+}
+
+type Pick = (d: number, i: number, el: Element) => void;
+
 /** A point: circle, or diamond when the row is not proved equivalent; hollow when the run is
- *  marked. */
-function makeDot(d: number, hollow: boolean) {
+ *  marked. An invisible larger circle is the hit area. `focusable`: a tab stop (only when one
+ *  design is shown, so the chart is not hundreds of tab stops). */
+function makeDot(
+  d: number,
+  hollow: boolean,
+  pick: Pick,
+  clear: () => void,
+  focusable: boolean,
+  label: (d: number, i: number) => string,
+) {
   return function Dot(p: DotProps) {
     const { cx, cy, payload, index } = p;
     if (cx === undefined || cy === undefined || !payload) return <g key={`e${index}`} />;
+    const i = payload.x as number;
     const bad = payload[`p${d}`] === true;
-    const cls = `bench-pt${hollow ? " bench-pt-hollow" : ""}`;
+    const cls = `bench-pt bench-dd bench-d-${d}${hollow ? " bench-pt-hollow" : ""}`;
     const style = { "--h": hue(d) } as React.CSSProperties;
-    return bad ? (
-      <path
+    const on = (e: { currentTarget: Element }) => pick(d, i, e.currentTarget);
+    return (
+      <g
         key={`d${index}`}
-        className={cls}
-        style={style}
-        d={`M${cx} ${cy - 4.5}L${cx + 4.5} ${cy}L${cx} ${cy + 4.5}L${cx - 4.5} ${cy}Z`}
-      />
-    ) : (
-      <circle key={`d${index}`} className={cls} style={style} cx={cx} cy={cy} r={3.2} />
+        className="bench-hit"
+        tabIndex={focusable ? 0 : undefined}
+        role="img"
+        aria-label={label(d, i)}
+        onMouseEnter={on}
+        onFocus={on}
+        onClick={on}
+        onMouseLeave={clear}
+        onBlur={clear}
+      >
+        <circle cx={cx} cy={cy} r={8} className="bench-hitarea" />
+        {bad ? (
+          <path
+            className={cls}
+            style={style}
+            d={`M${cx} ${cy - 4.5}L${cx + 4.5} ${cy}L${cx} ${cy + 4.5}L${cx - 4.5} ${cy}Z`}
+          />
+        ) : (
+          <circle className={cls} style={style} cx={cx} cy={cy} r={3.2} />
+        )}
+      </g>
     );
   };
 }
@@ -90,46 +126,46 @@ function Tick(props: { x?: number; y?: number; payload?: { value: number }; runs
   );
 }
 
-function ChartTooltip(props: {
-  active?: boolean;
-  label?: number;
-  payload?: { dataKey?: string; value?: number }[];
-  data: TrendData;
-  metric: TrendMetric;
-}) {
-  const { active, label, payload, data, metric } = props;
-  if (!active || label === undefined || !payload?.length) return null;
-  const run = data.runs[label];
-  if (!run) return null;
-  const items = payload
-    .filter((p) => p.value !== undefined && p.value !== null)
-    .map((p) => {
-      const d = Number(String(p.dataKey).slice(1));
-      return { d, name: data.designs[d] ?? "", value: p.value as number, bad: data.notProved[d]?.[label] };
-    })
-    .sort((a, b) => b.value - a.value);
+/** The tooltip of one point: only that design's value at that run. Placed over the chart
+ *  (absolute), so showing it moves nothing. */
+function PointTip({ hot, data, metric, width }: { hot: Hot; data: TrendData; metric: TrendMetric; width: number }) {
+  const run = data.runs[hot.i];
+  const v = data.values[metric.key]?.[hot.d]?.[hot.i];
+  if (!run || v === undefined || v === null) return null;
+  const marks = [...run.marks, ...(data.notProved[hot.d]?.[hot.i] ? ["not_proved_equivalent"] : [])];
+  const left = Math.min(Math.max(hot.x, 110), Math.max(width - 110, 110));
+  const below = hot.y < 100;
   return (
-    <div className="bench-tooltip">
+    <div
+      className="bench-tooltip"
+      role="tooltip"
+      style={{
+        left,
+        top: hot.y,
+        transform: below ? "translate(-50%, 12px)" : "translate(-50%, calc(-100% - 12px))",
+      }}
+    >
       <strong>
-        {run.hash} {run.text}
+        <span className="bench-swatch" style={{ "--h": hue(hot.d) } as React.CSSProperties} />
+        {data.designs[hot.d]}
       </strong>
-      {run.marks.length > 0 && <div>Marked: {run.marks.join(", ").replaceAll("_", " ")}</div>}
-      <ul>
-        {items.slice(0, 12).map((it) => (
-          <li key={it.d}>
-            <span className="bench-swatch" style={{ "--h": hue(it.d) } as React.CSSProperties} />
-            {it.name}: {full.format(it.value)} {metric.unit}
-            {it.bad ? " (not proved equivalent)" : ""}
-          </li>
-        ))}
-        {items.length > 12 && <li>and {items.length - 12} more</li>}
-      </ul>
+      <div>
+        {full.format(v)} {metric.unit}
+      </div>
+      <div>
+        {run.hash} {run.text}
+      </div>
+      {marks.length > 0 && <div>{marks.join(", ").replaceAll("_", " ")}</div>}
     </div>
   );
 }
 
 function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMetric; only: number | null }) {
   const series = data.values[metric.key] ?? [];
+  const last = Math.max(data.runs.length - 1, 0);
+  const [range, setRange] = useState<[number, number]>([0, last]);
+  const [hot, setHot] = useState<Hot | null>(null);
+  const plot = useRef<HTMLDivElement>(null);
   const shown = data.designs.map((_, d) => d).filter((d) => only === null || d === only);
   const rows = data.runs.map((run, i) => {
     const row: Record<string, number | boolean | null> = { x: i };
@@ -149,75 +185,110 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   const title = `${metric.label}${metric.unit ? ` (${metric.unit})` : ""}`;
   const id = useId();
   const labelId = `${id}-label`;
+  const lo = Math.min(range[0], last);
+  const hi = Math.min(range[1], last);
+  const zoomed = lo !== 0 || hi !== last;
+  const ticks = data.runs.map((_, i) => i).filter((i) => i >= lo && i <= hi);
+  const pick: Pick = (d, i, el) => {
+    const f = plot.current?.getBoundingClientRect();
+    if (!f) return;
+    const r = el.getBoundingClientRect();
+    setHot({ d, i, x: r.left - f.left + r.width / 2, y: r.top - f.top + r.height / 2 });
+  };
+  const clear = () => setHot(null);
+  const label = (d: number, i: number) => {
+    const v = series[d]?.[i];
+    const run = data.runs[i];
+    const val = v === null || v === undefined ? "no value" : `${full.format(v)} ${metric.unit}`;
+    return `${data.designs[d]}, ${val}, ${run?.hash} ${run?.day}`;
+  };
   return (
     <figure className="bench-chart" aria-labelledby={labelId}>
-      <figcaption id={labelId}>{title}</figcaption>
-      <LineChart
-        width={W}
-        height={H}
-        data={rows}
-        margin={MARGIN}
-        className="bench-svg"
-        accessibilityLayer={false}
-      >
-        <CartesianGrid className="bench-grid" vertical={false} />
-        <XAxis
-          dataKey="x"
-          type="number"
-          domain={[-0.3, Math.max(data.runs.length - 1, 0) + 0.3]}
-          ticks={data.runs.map((_, i) => i)}
-          height={74}
-          tickLine={false}
-          interval={0}
-          tick={(p: object) => <Tick {...(p as { x: number; y: number; payload: { value: number } })} runs={data.runs} />}
-          className="bench-axis"
-        />
-        <YAxis
-          width={56}
-          scale={log ? "log" : "linear"}
-          domain={log ? ["auto", "auto"] : [0, "auto"]}
-          tickFormatter={(v: number) => compact.format(v)}
-          tickLine={false}
-          className="bench-axis"
-        />
-        <Tooltip
-          isAnimationActive={false}
-          cursor={{ className: "bench-cursor" }}
-          content={(p) => (
-            <ChartTooltip
-              active={p.active}
-              label={p.label as number | undefined}
-              payload={p.payload as { dataKey?: string; value?: number }[]}
-              data={data}
-              metric={metric}
+      <figcaption id={labelId}>
+        {title}
+        <button
+          type="button"
+          className="bench-reset"
+          onClick={() => setRange([0, last])}
+          disabled={!zoomed}
+        >
+          Reset zoom
+        </button>
+      </figcaption>
+      <div className="bench-plot" ref={plot}>
+        {hot && <style>{`.bench-plot .bench-dd:not(.bench-d-${hot.d}){opacity:.15}`}</style>}
+        <LineChart
+          width={W}
+          height={H}
+          data={rows}
+          margin={MARGIN}
+          className="bench-svg"
+          accessibilityLayer={false}
+        >
+          <CartesianGrid className="bench-grid" vertical={false} />
+          <XAxis
+            dataKey="x"
+            type="number"
+            allowDataOverflow
+            domain={[lo - 0.3, hi + 0.3]}
+            ticks={ticks}
+            height={74}
+            tickLine={false}
+            interval={0}
+            tick={(p: object) => (
+              <Tick {...(p as { x: number; y: number; payload: { value: number } })} runs={data.runs} />
+            )}
+            className="bench-axis"
+          />
+          <YAxis
+            width={56}
+            scale={log ? "log" : "linear"}
+            domain={log ? ["auto", "auto"] : [0, "auto"]}
+            tickFormatter={(v: number) => compact.format(v)}
+            tickLine={false}
+            className="bench-axis"
+          />
+          {shown.map((d) => (
+            <Line
+              key={`c${d}`}
+              dataKey={`c${d}`}
+              type="linear"
+              className={`bench-line bench-dd bench-d-${d}`}
+              style={{ stroke: `hsl(${hue(d)} var(--bench-s) var(--bench-l))`, strokeWidth: 1.5 }}
+              connectNulls
+              isAnimationActive={false}
+              dot={makeDot(d, false, pick, clear, only !== null, label)}
+              activeDot={false}
+            />
+          ))}
+          {shown.map((d) => (
+            <Line
+              key={`m${d}`}
+              dataKey={`m${d}`}
+              type="linear"
+              stroke="none"
+              isAnimationActive={false}
+              dot={makeDot(d, true, pick, clear, only !== null, label)}
+              activeDot={false}
+            />
+          ))}
+          {data.runs.length > 1 && (
+            <Brush
+              dataKey="x"
+              height={26}
+              travellerWidth={10}
+              startIndex={lo}
+              endIndex={hi}
+              tickFormatter={(i: number) => data.runs[i]?.hash ?? ""}
+              onChange={(r) => {                if (r.startIndex !== undefined && r.endIndex !== undefined)
+                  setRange([r.startIndex, r.endIndex]);
+              }}
+              className="bench-brush"
             />
           )}
-        />
-        {shown.map((d) => (
-          <Line
-            key={`c${d}`}
-            dataKey={`c${d}`}
-            type="linear"
-            className="bench-line"
-            style={{ stroke: `hsl(${hue(d)} var(--bench-s) var(--bench-l))`, strokeWidth: 1.5 }}
-            connectNulls
-            isAnimationActive={false}
-            dot={makeDot(d, false)}
-            activeDot={false}
-          />
-        ))}
-        {shown.map((d) => (
-          <Line
-            key={`m${d}`}
-            dataKey={`m${d}`}
-            type="linear"
-            stroke="none"
-            isAnimationActive={false}
-            dot={makeDot(d, true)}
-            activeDot={false}
-          />
-        ))}
-      </LineChart>
+        </LineChart>
+        {hot && <PointTip hot={hot} data={data} metric={metric} width={plot.current?.clientWidth ?? W} />}
+      </div>
     </figure>
   );
 }
@@ -244,7 +315,9 @@ export default function BenchTrends({ data }: { data: TrendData }) {
       </div>
       <p className="bench-legend">
         Solid points are clean runs on main and joined by lines. Hollow points are runs that are off
-        main or dirty; they stand alone. A diamond is a row that is not proved equivalent.
+        main or dirty; they stand alone. A diamond is a row that is not proved equivalent. Hover or
+        tap a point for its value; pick one design to reach the points with the keyboard. Drag the
+        handles under a chart (arrow keys work on a focused handle) to zoom to a range of runs.
       </p>
       {data.metrics.map((m) => (
         <MetricChart key={m.key} data={data} metric={m} only={only} />

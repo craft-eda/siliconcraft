@@ -115,6 +115,54 @@
   font-size: var(--sl-text-sm);
   color: var(--sl-color-gray-2);
 }
+.bench-plot {
+  position: relative;
+  width: max-content;
+  max-width: 100%;
+}
+.bench-hitarea {
+  fill: transparent;
+}
+.bench-hit:focus {
+  outline: none;
+}
+.bench-hit:focus-visible .bench-pt {
+  stroke: var(--sl-color-text);
+  stroke-width: 2.5;
+}
+.bench-reset {
+  margin-inline-start: 1rem;
+  font-size: var(--sl-text-xs);
+  font-weight: 400;
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-text);
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.5rem;
+  cursor: pointer;
+}
+.bench-reset:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.bench-reset:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+}
+.bench-brush rect {
+  fill: var(--sl-color-bg-nav);
+  stroke: var(--sl-color-gray-4);
+}
+.bench-brush .recharts-brush-slide {
+  fill: var(--sl-color-gray-5);
+  fill-opacity: 0.5;
+}
+.bench-brush .recharts-brush-traveller rect {
+  fill: var(--sl-color-gray-3);
+}
+.bench-brush text {
+  fill: var(--sl-color-gray-2);
+  font-size: 10px;
+}
 .bench-chart {
   margin: 1rem 0;
   max-width: 100%;
@@ -170,6 +218,10 @@
   padding: 0.4rem 0.6rem;
   font-size: var(--sl-text-xs);
   max-width: 22rem;
+  position: absolute;
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 2;
 }
 .bench-tooltip ul {
   list-style: none;
@@ -185,4 +237,7 @@
   height: 0.6rem;
   margin-inline-end: 0.35rem;
   background: hsl(var(--h) var(--bench-s) var(--bench-l));
+}
+.bench-tooltip > * {
+  margin: 0;
 }

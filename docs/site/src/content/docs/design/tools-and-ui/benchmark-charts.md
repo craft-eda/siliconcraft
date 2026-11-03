@@ -10,7 +10,8 @@ The overview cards use a hand-drawn SVG polyline in an Astro component (about 20
 
 How the pages use the library:
 
-- One chart per metric, one line per design, one point per run. The axis label of a point is the short commit hash and the day from the stamp of the result file; the tooltip has the hash, the date, the marks and the values.
+- One chart per metric, one line per design, one point per run. The axis label of a point is the short commit hash and the day from the stamp of the result file; there is no legend. Hovering, focusing or tapping a point dims the other designs and shows a tooltip with that point only (design, value with unit, hash, date, marks). The tooltip is placed over the chart, so nothing moves. With one design picked, every point is a tab stop; with all designs shown the picker is the keyboard path (hundreds of tab stops would not help).
+- A Recharts `Brush` under each chart picks a range of runs (drag the handles, or arrow keys on a focused handle); the axes rescale to the range and a "Reset zoom" button restores all runs.
 - A run that is off main or dirty is not part of any line: its points are hollow and stand alone. A row that is not proved equivalent is a diamond.
 - A log axis shows all designs at once (sizes span five orders of magnitude); a design picker switches to one design on a linear axis.
 - Colours are CSS custom properties (`src/styles/benchmarks.css`) with a lightness per theme, so both themes work without redrawing. Nothing animates (`isAnimationActive` is off), so reduced motion is respected.
