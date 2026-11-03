@@ -191,11 +191,31 @@ fn dadda_bk_equals_the_array_and_the_product_on_every_input_to_8x8() {
             }
         }
     }
+    // A square and the product with the complement: the folds `a & a` and `a & !a` of the
+    // partial products.
+    for w in 1..=8usize {
+        for invert in [false, true] {
+            let mut b = AigBuilder::new();
+            let a = operand(&mut b, "a", w, Shape::Plain);
+            let c: Vec<Lit> = a.iter().map(|&l| if invert { !l } else { l }).collect();
+            let dadda = blast_mul(&mut b, &a, &c, MulArch::DaddaBk);
+            let array = blast_mul(&mut b, &a, &c, MulArch::Array);
+            let t = Both {
+                aig: b.finish().unwrap(),
+                a,
+                b: c,
+                dadda,
+                array,
+            };
+            exhaustive(&t, w);
+            cases += 1;
+        }
+    }
     assert!(cases > 1000, "{cases}");
 }
 
 #[test]
-fn dadda_bk_equals_the_array_on_random_patterns_at_17_and_32_bits() {
+fn dadda_bk_equals_the_array_on_random_patterns_to_64_bits() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let cases = [
         (17, Shape::Plain, Shape::Plain),
