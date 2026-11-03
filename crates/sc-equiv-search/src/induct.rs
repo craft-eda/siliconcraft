@@ -123,6 +123,10 @@ pub struct RoundLog {
     pub settled: u64,
     /// The calls of the sweep of the reduced model.
     pub sweep_calls: u64,
+    /// Of the merges, those under a guard (an x rail): `e ? k : p` for `e | k == p`.
+    pub guarded: u64,
+    /// The solvers of the item calls (a group of items whose cones meet).
+    pub groups: u64,
     /// The nodes the sweep merged.
     pub merges: u64,
     /// The wall time of building and sweeping the reduced models in milliseconds (part of
@@ -482,7 +486,11 @@ pub fn induct_staged(
         ..*budget
     };
     let mut last = induct_with(aig, rails, first, merge(seeds, simulated), &rest, check);
-    if last.stopped.is_some() && one.stopped.is_none() {
+    // Each finished fixed point is inductive by itself: keep the one that proves more (the
+    // second on a tie), and the first when the second stops.
+    let first_better =
+        last.stopped.is_some() || (last.stopped.is_none() && one.proves.len() > last.proves.len());
+    if first_better && one.stopped.is_none() {
         last = first_result(std::mem::take(&mut last.log), last.rounds, last.drops);
     }
     Staged {
@@ -563,7 +571,7 @@ fn fixed_point(
     let lanes_on = !matches!(check, StepCheck::Each { lanes: false, .. });
     if let StepCheck::Each { conflicts, .. } = check
         && reduce
-        && let Some(cx) = step::Ctx::new(aig, &items, first)
+        && let Some(cx) = step::Ctx::new(aig, &items, first, rails)
     {
         reduced_rounds(&cx, run, conflicts, lanes_on, &mut alive, out)?;
         return Ok(read_off(&items, &alive));
@@ -2118,5 +2126,341 @@ mod tests {
         let r = induct_with(&aig, &rails, first, c, &budget(), UNLIMITED);
         assert_eq!(r.stopped, None);
         assert_eq!(r.lemmas, vec![gi]);
+    }
+
+    /// The default conflict limit of a step call (`sc-equiv`).
+    const DEFAULT: StepCheck = StepCheck::Each {
+        conflicts: 1000,
+        lanes: true,
+    };
+
+    /// Registers of a datapath miter: gold value bits with one x latch per register (the
+    /// gold value is 0 where the loaded data is x, as the dual-rail encoding does), impl bits
+    /// that load the data alone. Each register loads the inputs `d` when its own input `ld`
+    /// is set.
+    struct Regs {
+        gold: Vec<Vec<Lit>>,
+        x: Vec<Lit>,
+        imp: Vec<Vec<Lit>>,
+    }
+
+    fn regs(b: &mut AigBuilder, rails: &mut RailMap, n: usize, w: usize) -> Regs {
+        let d: Vec<Lit> = (0..w).map(|k| b.input(format!("d{k}"))).collect();
+        let xd = b.input("xd");
+        let mut r = Regs {
+            gold: Vec::new(),
+            x: Vec::new(),
+            imp: Vec::new(),
+        };
+        for j in 0..n {
+            let ld = b.input(format!("ld{j}"));
+            let xid = b.latch(format!("x{j}"), Init::Zero);
+            let x = b.latch_lit(xid);
+            let nx = mux(b, ld, xd, x);
+            b.set_next(xid, nx);
+            let (mut gold, mut imp) = (Vec::new(), Vec::new());
+            for (k, &dk) in d.iter().enumerate() {
+                let gid = b.latch(format!("g{j}_{k}"), Init::Zero);
+                let iid = b.latch(format!("i{j}_{k}"), Init::Zero);
+                let (g, i) = (b.latch_lit(gid), b.latch_lit(iid));
+                let dg = b.and(dk, !xd);
+                let ng = mux(b, ld, dg, g);
+                let ni = mux(b, ld, dk, i);
+                b.set_next(gid, ng);
+                b.set_next(iid, ni);
+                rails.insert(g, x);
+                gold.push(g);
+                imp.push(i);
+            }
+            r.gold.push(gold);
+            r.x.push(x);
+            r.imp.push(imp);
+        }
+        r
+    }
+
+    fn mux(b: &mut AigBuilder, s: Lit, t: Lit, e: Lit) -> Lit {
+        let p = b.and(s, t);
+        let q = b.and(!s, e);
+        !b.and(!p, !q)
+    }
+
+    fn or(b: &mut AigBuilder, x: Lit, y: Lit) -> Lit {
+        !b.and(!x, !y)
+    }
+
+    /// The sum of a ripple-carry adder.
+    fn ripple(b: &mut AigBuilder, x: &[Lit], y: &[Lit]) -> Vec<Lit> {
+        let mut c = Lit::FALSE;
+        let mut s = Vec::new();
+        for (&xk, &yk) in x.iter().zip(y) {
+            let (sk, ck) = full_adder(b, xk, yk, c);
+            s.push(sk);
+            c = ck;
+        }
+        s
+    }
+
+    /// The sum of a Kogge-Stone parallel prefix adder.
+    fn prefix(b: &mut AigBuilder, x: &[Lit], y: &[Lit]) -> Vec<Lit> {
+        let p: Vec<Lit> = x.iter().zip(y).map(|(&a, &c)| xor2(b, a, c)).collect();
+        let mut gg: Vec<Lit> = x.iter().zip(y).map(|(&a, &c)| b.and(a, c)).collect();
+        let mut pp = p.clone();
+        let mut d = 1;
+        while d < x.len() {
+            let (g0, p0) = (gg.clone(), pp.clone());
+            for i in d..x.len() {
+                let t = b.and(p0[i], g0[i - d]);
+                gg[i] = or(b, g0[i], t);
+                pp[i] = b.and(p0[i], p0[i - d]);
+            }
+            d *= 2;
+        }
+        (0..x.len())
+            .map(|i| {
+                if i == 0 {
+                    p[0]
+                } else {
+                    xor2(b, p[i], gg[i - 1])
+                }
+            })
+            .collect()
+    }
+
+    /// `regs[addr]` as a tree of 2:1 muxes, by the address bits from the lowest (`low`) or
+    /// the highest.
+    fn tree(b: &mut AigBuilder, addr: &[Lit], regs: &[Lit], low: bool) -> Lit {
+        if regs.len() == 1 {
+            return regs[0];
+        }
+        let half = regs.len() / 2;
+        if low {
+            let even: Vec<Lit> = regs.iter().copied().step_by(2).collect();
+            let odd: Vec<Lit> = regs.iter().copied().skip(1).step_by(2).collect();
+            let (e, o) = (
+                tree(b, &addr[1..], &even, true),
+                tree(b, &addr[1..], &odd, true),
+            );
+            mux(b, addr[0], o, e)
+        } else {
+            let top = addr.len() - 1;
+            let lo = tree(b, &addr[..top], &regs[..half], false);
+            let hi = tree(b, &addr[..top], &regs[half..], false);
+            mux(b, addr[top], hi, lo)
+        }
+    }
+
+    /// The pair candidates of the registers.
+    fn reg_pairs(r: &Regs) -> Vec<Candidate> {
+        r.gold
+            .iter()
+            .flatten()
+            .zip(r.imp.iter().flatten())
+            .map(|(&g, &i)| Candidate::Equal(g, i))
+            .collect()
+    }
+
+    /// A ripple-carry adder in gold and a Kogge-Stone adder in the netlist on two registers
+    /// of `w` bits, the bads `!x & (sum_g != sum_i)` per bit (`x` the x rail of the sum: the
+    /// or of the operand rails).
+    fn adder_miter(w: usize) -> (Aig, Lit, RailMap, Vec<Candidate>) {
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let mut rails = RailMap::new();
+        let r = regs(&mut b, &mut rails, 2, w);
+        let sg = ripple(&mut b, &r.gold[0], &r.gold[1]);
+        let si = prefix(&mut b, &r.imp[0], &r.imp[1]);
+        let x = or(&mut b, r.x[0], r.x[1]);
+        for (k, (&g, &i)) in sg.iter().zip(&si).enumerate() {
+            rails.insert(g, x);
+            let d = xor1(&mut b, g, i);
+            let bad = b.and(!x, d);
+            b.bad(format!("s{k}"), bad);
+        }
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let c = reg_pairs(&r);
+        (aig, first, rails, c)
+    }
+
+    /// A register file of `n` registers of `w` bits read at a registered address: gold reads
+    /// through a mux tree by the lowest address bit first, the netlist by the highest first.
+    /// The bads `!x & (read_g != read_i)` per bit, `x` the x rail of the read (the address x
+    /// or the x of the register read).
+    fn mux_miter(n: usize, w: usize) -> (Aig, Lit, RailMap, Vec<Candidate>) {
+        let bits = n.trailing_zeros() as usize;
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let mut rails = RailMap::new();
+        let r = regs(&mut b, &mut rails, n, w);
+        // The address register: gold bits with an x latch, impl bits.
+        let xa = b.input("xa");
+        let axid = b.latch("ax", Init::Zero);
+        let ax = b.latch_lit(axid);
+        b.set_next(axid, xa);
+        let (mut ag, mut ai) = (Vec::new(), Vec::new());
+        let mut c = reg_pairs(&r);
+        for k in 0..bits {
+            let a = b.input(format!("a{k}"));
+            let (gid, iid) = (
+                b.latch(format!("ag{k}"), Init::Zero),
+                b.latch(format!("ai{k}"), Init::Zero),
+            );
+            let (g, i) = (b.latch_lit(gid), b.latch_lit(iid));
+            let na = b.and(a, !xa);
+            b.set_next(gid, na);
+            b.set_next(iid, a);
+            rails.insert(g, ax);
+            c.push(Candidate::Equal(g, i));
+            ag.push(g);
+            ai.push(i);
+        }
+        let rx = tree(&mut b, &ag, &r.x, true);
+        let x = or(&mut b, ax, rx);
+        for k in 0..w {
+            let col_g: Vec<Lit> = r.gold.iter().map(|reg| reg[k]).collect();
+            let col_i: Vec<Lit> = r.imp.iter().map(|reg| reg[k]).collect();
+            let g = tree(&mut b, &ag, &col_g, true);
+            let i = tree(&mut b, &ai, &col_i, false);
+            rails.insert(g, x);
+            let d = xor1(&mut b, g, i);
+            let bad = b.and(!x, d);
+            b.bad(format!("r{k}"), bad);
+        }
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        (aig, first, rails, c)
+    }
+
+    fn proves_all(aig: &Aig, first: Lit, rails: &RailMap, c: Vec<Candidate>, check: StepCheck) {
+        let r = induct_with(aig, rails, first, c, &budget(), check);
+        assert_eq!(r.stopped, None);
+        let exhausted: u64 = r.log.iter().map(|l| l.exhausted).sum();
+        assert_eq!(
+            (r.proves.len(), exhausted),
+            (aig.bads().len(), 0),
+            "{:?}",
+            r.log
+        );
+        // A plain query on the whole witness is the hard miter again; the certificate
+        // decides. Here the witness is simulated, and the small sizes of
+        // `the_datapath_miters_keep_the_plain_fixed_point` check it is inductive.
+        never_bad(&wit(aig, &r, rails, first), &[]);
+    }
+
+    /// The register file of [`mux_miter`] read at two registered addresses into the adders of
+    /// [`adder_miter`], as the ALU adder of a processor reads its register file: the bads
+    /// `!x & (sum_g != sum_i)` per bit.
+    fn read_add_miter(n: usize, w: usize) -> (Aig, Lit, RailMap, Vec<Candidate>) {
+        read_add_miter_with(n, w, false)
+    }
+
+    /// [`read_add_miter`], with the top bit of the first read of the netlist (and so the top
+    /// sum bit) wrong when the low six bits (or all, if fewer) of both reads are 1
+    /// (`broken`). The wrong read agrees with gold in almost every lane.
+    fn read_add_miter_with(
+        n: usize,
+        w: usize,
+        broken: bool,
+    ) -> (Aig, Lit, RailMap, Vec<Candidate>) {
+        let bits = n.trailing_zeros() as usize;
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let mut rails = RailMap::new();
+        let r = regs(&mut b, &mut rails, n, w);
+        let mut c = reg_pairs(&r);
+        let xa = b.input("xa");
+        let mut ports = Vec::new();
+        for p in 0..2 {
+            let axid = b.latch(format!("ax{p}"), Init::Zero);
+            let ax = b.latch_lit(axid);
+            b.set_next(axid, xa);
+            let (mut ag, mut ai) = (Vec::new(), Vec::new());
+            for k in 0..bits {
+                let a = b.input(format!("a{p}_{k}"));
+                let (gid, iid) = (
+                    b.latch(format!("ag{p}_{k}"), Init::Zero),
+                    b.latch(format!("ai{p}_{k}"), Init::Zero),
+                );
+                let (g, i) = (b.latch_lit(gid), b.latch_lit(iid));
+                let na = b.and(a, !xa);
+                b.set_next(gid, na);
+                b.set_next(iid, a);
+                rails.insert(g, ax);
+                c.push(Candidate::Equal(g, i));
+                ag.push(g);
+                ai.push(i);
+            }
+            let rx = tree(&mut b, &ag, &r.x, true);
+            let x = or(&mut b, ax, rx);
+            let (mut vg, mut vi) = (Vec::new(), Vec::new());
+            for k in 0..w {
+                let col_g: Vec<Lit> = r.gold.iter().map(|reg| reg[k]).collect();
+                let col_i: Vec<Lit> = r.imp.iter().map(|reg| reg[k]).collect();
+                let g = tree(&mut b, &ag, &col_g, true);
+                rails.insert(g, x);
+                vg.push(g);
+                vi.push(tree(&mut b, &ai, &col_i, false));
+            }
+            ports.push((vg, vi, x));
+        }
+        let sg = ripple(&mut b, &ports[0].0, &ports[1].0);
+        if broken {
+            let mut rare = Lit::TRUE;
+            for k in 0..w.min(6) {
+                rare = b.and(rare, ports[0].1[k]);
+                rare = b.and(rare, ports[1].1[k]);
+            }
+            let top = ports[0].1[w - 1];
+            ports[0].1[w - 1] = xor1(&mut b, top, rare);
+        }
+        let si = prefix(&mut b, &ports[0].1, &ports[1].1);
+        let x = or(&mut b, ports[0].2, ports[1].2);
+        for (k, (&g, &i)) in sg.iter().zip(&si).enumerate() {
+            rails.insert(g, x);
+            let d = xor1(&mut b, g, i);
+            let bad = b.and(!x, d);
+            b.bad(format!("s{k}"), bad);
+        }
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        (aig, first, rails, c)
+    }
+
+    #[test]
+    fn a_register_file_read_into_two_adders_proves_at_the_default_limit() {
+        let (aig, first, rails, c) = read_add_miter(32, 32);
+        proves_all(&aig, first, &rails, c, DEFAULT);
+    }
+
+    #[test]
+    fn a_wrong_sum_bit_behind_the_register_file_is_not_proved() {
+        let (aig, first, rails, c) = read_add_miter_with(32, 32, true);
+        let r = induct_with(&aig, &rails, first, c, &budget(), DEFAULT);
+        assert_eq!(r.stopped, None);
+        assert!(!r.proves.contains(&31), "{:?}", r.proves);
+        assert!(r.proves.len() >= 31, "{:?}", r.log);
+    }
+
+    #[test]
+    fn the_datapath_miters_keep_the_plain_fixed_point() {
+        for (aig, first, rails, c) in [
+            adder_miter(4),
+            mux_miter(4, 2),
+            read_add_miter(4, 3),
+            read_add_miter_with(4, 3, true),
+        ] {
+            let plain = induct_plain(&aig, &rails, first, &c, UNLIMITED);
+            let red = induct_with(&aig, &rails, first, c.clone(), &budget(), UNLIMITED);
+            assert_eq!((&plain.lemmas, &plain.proves), (&red.lemmas, &red.proves));
+            if red.proves.len() < aig.bads().len() {
+                assert_eq!(red.proves, vec![0, 1], "only the broken bit is open");
+                continue;
+            }
+            assert!(is_inductive(&wit(&aig, &red, &rails, first)));
+        }
     }
 }

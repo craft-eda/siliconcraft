@@ -51,7 +51,7 @@
 use std::collections::HashMap;
 
 use sc_equiv_aig::aig::Node;
-use sc_equiv_aig::{Aig, Init, Lit};
+use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_sat::{BatSolver, Lit as SLit, Model, SatResult, SatSolver};
 
 use super::{Induction, Item, Lanes, Rel, RoundLog, Run, StepCheck};
@@ -73,6 +73,16 @@ const RECYCLE_VARS: u32 = 5000;
 /// ibex-small, see the design page).
 const SWEEP_SHARE: u64 = 10;
 const RECYCLE_CALLS: u64 = 100;
+/// The words of the sweep in which every x latch is 0: there a gold value with its x rail at
+/// 0 is compared with its partner.
+const XFREE_WORDS: usize = 2;
+/// The guarded search: per guard, the nodes that agree with a node it guards wherever it is 0.
+/// The guards that get a pass of the guarded search per round, the most used first.
+const GUARD_PASSES: usize = 256;
+/// The lanes a guard must leave at 0 for its pass.
+const GUARD_LANES: u32 = 32;
+/// The variables of a step solver after which the next item starts a new one.
+const GROUP_VARS: u32 = 200_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Leaf {
@@ -169,6 +179,13 @@ impl Graph {
         self.and(a ^ 1, b ^ 1) ^ 1
     }
 
+    /// `s ? t : e`.
+    fn mux(&mut self, s: G, t: G, e: G) -> G {
+        let p = self.and(s, t);
+        let q = self.and(s ^ 1, e);
+        self.or(p, q)
+    }
+
     /// `a == b`.
     fn eq(&mut self, a: G, b: G) -> G {
         let p = self.and(a, b ^ 1);
@@ -263,6 +280,8 @@ pub(super) struct SweepLog {
     pub cex: u64,
     /// The conflicts of its calls.
     pub conflicts: u64,
+    /// The merges of a node into a mux of its guard (an equality where the guard is 0).
+    pub guarded: u64,
 }
 
 /// The sweep of one model `r` into a swept copy `out`.
@@ -287,17 +306,56 @@ struct Sweep<'r> {
     since_recycle: u64,
     conflicts: u64,
     log: SweepLog,
+    /// Per node of `r`, the guard of its guarded merges (a literal of `r`, `NONE`: none).
+    guard: Vec<G>,
+    /// Per node of `r`, whether its guard is its own x rail (a gold value of the design).
+    own_rail: Vec<bool>,
+    /// The conflict limit of an item call, which a pair under an own x rail gets.
+    item_conflicts: u64,
+    /// The pairs of the guarded search ([`Sweep::guarded_pairs`]), by their later node,
+    /// descending, so the next one is last.
+    pairs: Vec<Pair>,
+}
+
+/// A pair of the guarded search: `later` and `earlier` (nodes of `r`) agree, complemented
+/// when `inv`, wherever the guard `e` (a literal of `r`) is 0.
+#[derive(Clone, Copy)]
+struct Pair {
+    later: u32,
+    earlier: u32,
+    inv: bool,
+    e: G,
+    /// Whether `e` is the x rail of the gold node itself, not one taken from its fanout.
+    own: bool,
 }
 
 impl<'r> Sweep<'r> {
-    fn new(r: &'r Graph, conflicts: u64) -> Sweep<'r> {
+    /// The sweep of `r`. `force` holds, per node, the value of an x latch leaf in the words
+    /// below [`XFREE_WORDS`] (the literal of the x rail 0 there); `own` the guard of a gold
+    /// value node, its x rail.
+    fn new(
+        r: &'r Graph,
+        conflicts: u64,
+        item_conflicts: u64,
+        force: &[Option<bool>],
+        own: &[G],
+    ) -> Sweep<'r> {
         let n = r.nodes.len();
         let mut words = vec![vec![0u64; n]; RANDOM_WORDS];
         for (w, col) in words.iter_mut().enumerate() {
             for k in 0..n {
                 let v = match r.nodes[k] {
                     GNode::Zero => 0,
-                    GNode::Leaf(leaf) => leaf_word(leaf, w),
+                    GNode::Leaf(leaf) => match force.get(k).copied().flatten() {
+                        Some(v) if w < XFREE_WORDS => {
+                            if v {
+                                !0
+                            } else {
+                                0
+                            }
+                        }
+                        _ => leaf_word(leaf, w),
+                    },
                     GNode::And(a, b) => wlit(col, a) & wlit(col, b),
                 };
                 col[k] = v;
@@ -318,7 +376,14 @@ impl<'r> Sweep<'r> {
             since_recycle: 0,
             conflicts,
             log: SweepLog::default(),
+            guard: guards(r, own),
+            own_rail: (0..n)
+                .map(|k| own.get(k).is_some_and(|&e| e != NONE))
+                .collect(),
+            item_conflicts,
+            pairs: Vec::new(),
         };
+        s.pairs = s.guarded_pairs();
         s.map[0] = G0;
         // Classes by the words, complemented so that bit 0 of word 0 is 0.
         let mut by_key: HashMap<Vec<u64>, u32> = HashMap::new();
@@ -424,7 +489,15 @@ impl<'r> Sweep<'r> {
 
     /// Whether `x == y` in `out`: `Some(true)` equal, `Some(false)` a difference (kept as a
     /// counterexample), `None` out of conflicts.
-    fn prove(&mut self, run: &Run, x: G, y: G) -> Result<Option<bool>, SearchStop> {
+    /// With a guard `e` (not `NONE`) the call is under `e == 0`: `Some(true)` is `e | x == y`.
+    fn prove(
+        &mut self,
+        run: &Run,
+        x: G,
+        y: G,
+        e: G,
+        conflicts: u64,
+    ) -> Result<Option<bool>, SearchStop> {
         if self.solver.num_vars() > RECYCLE_VARS && self.since_recycle >= RECYCLE_CALLS {
             self.solver = BatSolver::new();
             self.enc = Tseitin::new();
@@ -433,16 +506,19 @@ impl<'r> Sweep<'r> {
         self.since_recycle += 1;
         let sx = self.enc.lit(&self.out.nodes, &mut self.solver, x);
         let sy = self.enc.lit(&self.out.nodes, &mut self.solver, y);
+        let se = (e != NONE).then(|| self.enc.lit(&self.out.nodes, &mut self.solver, e));
         let d = SLit::pos(self.solver.new_var());
         self.solver.add_clause(&[!d, sx, sy]);
         self.solver.add_clause(&[!d, !sx, !sy]);
+        let mut assume = vec![d];
+        assume.extend(se.map(|v| !v));
         self.log.calls += 1;
         let check = StepCheck::Each {
-            conflicts: self.conflicts,
+            conflicts,
             lanes: false,
         };
         let c0 = self.solver.stats().conflicts;
-        let r = run.solve_within(&mut self.solver, &[d], check)?;
+        let r = run.solve_within(&mut self.solver, &assume, check)?;
         self.log.conflicts += self.solver.stats().conflicts - c0;
         // The difference literal is used once.
         self.solver.add_clause(&[!d]);
@@ -467,7 +543,12 @@ impl<'r> Sweep<'r> {
                 GNode::And(a, b) => {
                     let (ma, mb) = (self.tr(a), self.tr(b));
                     let own = self.out.and(ma, mb);
-                    self.against_class(run, k, own)?
+                    let g = self.against_class(run, k, own)?;
+                    if g == own {
+                        self.against_guarded(run, k, own)?
+                    } else {
+                        g
+                    }
                 }
             };
             self.map[k] = g;
@@ -490,17 +571,156 @@ impl<'r> Sweep<'r> {
         if target == own {
             return Ok(own);
         }
-        if self.prove(run, own, target)? == Some(true) {
+        if self.prove(run, own, target, NONE, self.conflicts)? == Some(true) {
             self.log.merges += 1;
             return Ok(target);
         }
         Ok(own)
     }
 
+    /// The pairs of the guarded search. Each node with a guard `e` made before it (a gold
+    /// node and its x rail) is looked up among the nodes without a guard by its words where
+    /// `e` is 0, one pass per guard: the [`GUARD_PASSES`] guards of the most nodes (then the
+    /// lowest literal), each with at least [`GUARD_LANES`] lanes at 0. The first node of a
+    /// key (the lowest) is the partner. Cost `O(GUARD_PASSES * n)` time, `O(n)` memory.
+    fn guarded_pairs(&self) -> Vec<Pair> {
+        let n = self.r.nodes.len();
+        let mut by_guard: HashMap<G, Vec<u32>> = HashMap::new();
+        let mut partners: Vec<u32> = Vec::new();
+        for k in 1..n {
+            let e = self.guard[k];
+            let id = u32::try_from(k).unwrap_or(NONE);
+            if e == NONE {
+                partners.push(id);
+            } else if node(e) != 0 && node(e) < k && matches!(self.r.nodes[k], GNode::And(..)) {
+                by_guard.entry(e).or_default().push(id);
+            }
+        }
+        let mut guards: Vec<(G, Vec<u32>)> = by_guard.into_iter().collect();
+        guards.sort_unstable_by(|x, y| y.1.len().cmp(&x.1.len()).then(x.0.cmp(&y.0)));
+        let mut out = Vec::new();
+        let mut table: HashMap<[u64; RANDOM_WORDS], u32> = HashMap::new();
+        for (e, golds) in guards.into_iter().take(GUARD_PASSES) {
+            let mut mask = [0u64; RANDOM_WORDS];
+            for (w, m) in mask.iter_mut().enumerate() {
+                *m = !wlit(&self.words[w], e);
+            }
+            if mask.iter().map(|m| m.count_ones()).sum::<u32>() < GUARD_LANES {
+                continue;
+            }
+            // The first lane where `e` is 0: a key is complemented to be 0 there.
+            let Some((w0, l0)) = mask
+                .iter()
+                .enumerate()
+                .find(|(_, m)| **m != 0)
+                .map(|(w, m)| (w, m.trailing_zeros()))
+            else {
+                continue;
+            };
+            let key = |k: usize| -> ([u64; RANDOM_WORDS], bool) {
+                let inv = (self.words[w0][k] >> l0) & 1 == 1;
+                let flip = if inv { !0u64 } else { 0 };
+                let mut out = [0u64; RANDOM_WORDS];
+                for (w, o) in out.iter_mut().enumerate() {
+                    *o = (self.words[w][k] ^ flip) & mask[w];
+                }
+                (out, inv)
+            };
+            table.clear();
+            for &p in &partners {
+                let (kp, _) = key(p as usize);
+                if kp != [0; RANDOM_WORDS] {
+                    table.entry(kp).or_insert(p);
+                }
+            }
+            for k in golds {
+                let (kk, ik) = key(k as usize);
+                let Some(&p) = table.get(&kk) else {
+                    continue;
+                };
+                let ip = (self.words[w0][p as usize] >> l0) & 1 == 1;
+                out.push(Pair {
+                    later: k.max(p),
+                    earlier: k.min(p),
+                    inv: ik != ip,
+                    e,
+                    own: self.own_rail[k as usize],
+                });
+            }
+        }
+        out.sort_unstable_by_key(|x| std::cmp::Reverse((x.later, x.earlier, x.e)));
+        out
+    }
+
+    /// The guarded merge of node `k` (made as `own`, not merged by its class): for each pair
+    /// whose later node is `k`, a call under `e == 0`; when it shows `e | k == p`, `k`
+    /// becomes `e ? k : p`, an equality of the logic alone.
+    fn against_guarded(&mut self, run: &Run, k: usize, own: G) -> Result<G, SearchStop> {
+        let mut result = own;
+        while let Some(&pair) = self.pairs.last() {
+            if pair.later as usize > k {
+                break;
+            }
+            self.pairs.pop();
+            if pair.later as usize != k || result != own {
+                continue;
+            }
+            let target = self.map[pair.earlier as usize] ^ u32::from(pair.inv);
+            let ge = self.tr(pair.e);
+            if ge == G1 || node(target) == node(own) {
+                continue;
+            }
+            let limit = if pair.own {
+                self.item_conflicts
+            } else {
+                self.conflicts
+            };
+            let rr = self.prove(run, own, target, ge, limit)?;
+            if rr == Some(true) {
+                self.log.guarded += 1;
+                result = self.out.mux(ge, own, target);
+            }
+        }
+        Ok(result)
+    }
+
     /// The literal of `out` for literal `g` of `r`.
     fn tr(&self, g: G) -> G {
         self.map[node(g)] ^ u32::from(neg(g))
     }
+}
+
+/// The guard of each node of `r`: its own (`own`, the x rail of a gold value node), else the
+/// guard every node it feeds has, if they all have the same one. In an adder of gold the
+/// carries feed only the sum, so they take the x rail of the sum. A guard only chooses
+/// which pairs the sweep tries; every merge is proved.
+fn guards(r: &Graph, own: &[G]) -> Vec<G> {
+    const MIXED: G = NONE - 1;
+    let n = r.nodes.len();
+    let mut from_fanout = vec![NONE; n];
+    let mut out = vec![NONE; n];
+    for k in (1..n).rev() {
+        let o = own.get(k).copied().unwrap_or(NONE);
+        let gk = if o != NONE {
+            o
+        } else if from_fanout[k] == MIXED {
+            NONE
+        } else {
+            from_fanout[k]
+        };
+        out[k] = gk;
+        if let GNode::And(a, b) = r.nodes[k] {
+            for c in [node(a), node(b)] {
+                let f = &mut from_fanout[c];
+                *f = if gk == NONE || (*f != NONE && *f != gk) {
+                    MIXED
+                } else {
+                    gk
+                };
+            }
+        }
+    }
+    out
 }
 
 /// A union-find with parity over the constant (0) and the latches (`1 + index`).
@@ -568,12 +788,16 @@ pub(super) struct Ctx<'a> {
     pub first: u32,
     /// Per AIG variable, the latch index plus 1, or 0.
     pub latch_of: Vec<u32>,
+    /// Per AIG variable, the x rail of the gold value it is (`Lit::FALSE`: none).
+    rail_of: Vec<Lit>,
+    /// The x rails that are latch literals, each once, in literal order.
+    x_latches: Vec<Lit>,
 }
 
 impl<'a> Ctx<'a> {
     /// The context when `first` is a reset marker (a latch literal with reset value 1 and
     /// next state 0), else `None`: then the plain encoding is used.
-    pub fn new(aig: &'a Aig, items: &'a [Item], first: Lit) -> Option<Ctx<'a>> {
+    pub fn new(aig: &'a Aig, items: &'a [Item], first: Lit, rails: &RailMap) -> Option<Ctx<'a>> {
         if first.is_negated() || first.is_const() {
             return None;
         }
@@ -586,11 +810,25 @@ impl<'a> Ctx<'a> {
                 marker = Some(k);
             }
         }
+        let mut rail_of = vec![Lit::FALSE; latch_of.len()];
+        let mut x_latches = Vec::new();
+        for (v, x) in rails.iter() {
+            if let Some(r) = rail_of.get_mut(v.var() as usize) {
+                *r = x;
+            }
+            if latch_of.get(x.var() as usize).is_some_and(|&k| k > 0) {
+                x_latches.push(x);
+            }
+        }
+        x_latches.sort_unstable();
+        x_latches.dedup();
         Some(Ctx {
             aig,
             items,
             first: marker?,
             latch_of,
+            rail_of,
+            x_latches,
         })
     }
 
@@ -615,8 +853,13 @@ struct Model2<'c, 'a> {
     /// Per AIG variable, its literal at frame 0 and 1 (`NONE` until made).
     f0: Vec<G>,
     f1: Vec<G>,
-    /// Per class root (latch index plus 1), its leaf.
+    /// Per class root (latch index plus 1), its leaf, or the mux that stands for it
+    /// ([`reparam`]).
     leaf_of: HashMap<u32, G>,
+    /// Per AIG variable, bit `f` set once its x rail at frame `f` was asked for.
+    asked: Vec<u8>,
+    /// Per node of `g`, the x rail of the gold value it is (`NONE`: none).
+    own: Vec<G>,
 }
 
 impl Model2<'_, '_> {
@@ -654,7 +897,26 @@ impl Model2<'_, '_> {
                 stack.pop();
                 continue;
             }
-            let out = match self.cx.aig.node(v) {
+            // The x rail of a gold value is made before the value, so that a merge of the
+            // value under its rail can use it. A rail that needs the value (none should)
+            // comes after it and is not used.
+            let node_v = self.cx.aig.node(v);
+            let x = self.cx.rail_of[v as usize];
+            let railed = !x.is_const()
+                && match node_v {
+                    Some(Node::And(..)) => true,
+                    Some(Node::Latch(_)) => f == 1,
+                    _ => false,
+                };
+            if railed {
+                let bit = 1u8 << f;
+                if table[x.var() as usize] == NONE && self.asked[v as usize] & bit == 0 {
+                    self.asked[v as usize] |= bit;
+                    stack.push((f, x.var()));
+                    continue;
+                }
+            }
+            let out = match node_v {
                 None => Some(G0),
                 Some(Node::Input(i)) => {
                     let i = u32::try_from(i).unwrap_or(u32::MAX);
@@ -703,6 +965,20 @@ impl Model2<'_, '_> {
                     self.f1[v as usize] = g;
                 }
                 stack.pop();
+                let tx = if f == 0 { &self.f0 } else { &self.f1 }[x.var() as usize];
+                if railed && tx != NONE {
+                    let e = tx ^ u32::from(x.is_negated());
+                    let k = node(g);
+                    if self.own.len() < self.g.nodes.len() {
+                        self.own.resize(self.g.nodes.len(), NONE);
+                    }
+                    if matches!(self.g.nodes[k], GNode::And(..))
+                        && node(e) < k
+                        && self.own[k] == NONE
+                    {
+                        self.own[k] = e;
+                    }
+                }
             }
         }
         let t = if frame == 0 { &self.f0 } else { &self.f1 };
@@ -798,6 +1074,68 @@ fn merge(cx: &Ctx<'_>, alive: &[bool], classes: &mut Classes) -> Vec<bool> {
     }
 }
 
+/// A frame-0 hypothesis `e | a == b` on latches, made structural: the class root of `b`
+/// stands for `e ? b' : a` with `b'` its own free leaf ([`reparam`]).
+struct Sub {
+    root: u32,
+    a: Lit,
+    /// The complement of the target against `a` (the relation and the parities of `b`).
+    flip: bool,
+    excuse: Vec<Lit>,
+}
+
+/// The hypotheses of the step case that become structural, as a register correspondence
+/// with an excuse: `e | a == b` on latches holds in exactly the frame-0 states that the
+/// substitution `b := e ? b' : a` (`b'` free) gives, when `b` is not read by `a` or `e`.
+/// So the substitution narrows nothing and loses nothing, and the hypothesis is settled.
+/// A root is substituted once and never read by another substitution (the roots read and
+/// the roots substituted are disjoint), so the substitutions do not chain. In item order.
+fn reparam(cx: &Ctx<'_>, alive: &[bool], settled: &mut [bool], classes: &mut Classes) -> Vec<Sub> {
+    let roots = cx.aig.latches().len() + 1;
+    let (mut sub, mut read) = (vec![false; roots], vec![false; roots]);
+    let mut out = Vec::new();
+    for (i, item) in cx.items.iter().enumerate() {
+        if !alive[i] || settled[i] {
+            continue;
+        }
+        let (a, b, inv) = match item.rel {
+            Rel::Equal(a, b) => (a, b, false),
+            Rel::Inverse(a, b) => (a, b, true),
+            Rel::Holds(_) => continue,
+        };
+        let (Some((ca, _)), Some((cb, nb))) = (cx.class_of(a), cx.class_of(b)) else {
+            continue;
+        };
+        let (ra, _) = classes.find(ca);
+        let (rb, pb) = classes.find(cb);
+        let mut reads = vec![ra];
+        let mut ok = rb != 0;
+        for &e in &item.excuse {
+            match cx.class_of(e) {
+                Some((c, _)) => reads.push(classes.find(c).0),
+                None => ok = false,
+            }
+        }
+        let rb_u = rb as usize;
+        ok = ok && !sub[rb_u] && !read[rb_u] && reads.iter().all(|&r| r != rb && !sub[r as usize]);
+        if !ok {
+            continue;
+        }
+        sub[rb_u] = true;
+        for r in reads {
+            read[r as usize] = true;
+        }
+        settled[i] = true;
+        out.push(Sub {
+            root: rb,
+            a,
+            flip: inv ^ pb ^ nb,
+            excuse: item.excuse.clone(),
+        });
+    }
+    out
+}
+
 /// One round in `mode`: builds the round's model from the items live now, sweeps it, checks
 /// each live item at frame 1 and drops the ones that fail (or whose call runs out). Adds to
 /// `log`.
@@ -822,9 +1160,13 @@ pub(super) fn run_round(
     let n = cx.items.len();
     let vars = aig.num_vars() as usize + 1;
     let mut classes = Classes::new(aig.latches().len());
-    let settled = match mode {
+    let mut settled = match mode {
         Mode::Reset => vec![true; n],
         Mode::Step => merge(cx, alive, &mut classes),
+    };
+    let subs = match mode {
+        Mode::Reset => Vec::new(),
+        Mode::Step => reparam(cx, alive, &mut settled, &mut classes),
     };
     let mut m = Model2 {
         cx,
@@ -834,7 +1176,20 @@ pub(super) fn run_round(
         f0: vec![NONE; vars],
         f1: vec![NONE; vars],
         leaf_of: HashMap::new(),
+        asked: vec![0; vars],
+        own: Vec::new(),
     };
+    for sub in &subs {
+        let mut e = G0;
+        for &x in &sub.excuse {
+            let gx = m.lit(0, x);
+            e = m.g.or(e, gx);
+        }
+        let target = m.lit(0, sub.a) ^ u32::from(sub.flip);
+        let free = m.g.leaf(Leaf::Latch(sub.root - 1));
+        let base = m.g.mux(e, free, target);
+        m.leaf_of.insert(sub.root, base);
+    }
     // The frame-0 hypotheses that are not merged, and the violations at frame 1.
     let mut hyps: Vec<G> = Vec::new();
     for (i, item) in cx.items.iter().enumerate() {
@@ -857,12 +1212,31 @@ pub(super) fn run_round(
         .map(|(_, v)| m.lit(0, Lit::new(v, false)))
         .collect();
 
-    let mut sweep = Sweep::new(&m.g, (conflicts / SWEEP_SHARE).max(1));
+    // The x latch leaves, 0 in the words of the sweep below `XFREE_WORDS`.
+    let mut force = vec![None; m.g.nodes.len()];
+    for &x in &cx.x_latches {
+        let k = cx.latch_of[x.var() as usize] - 1;
+        let (root, p) = m.classes.find(k + 1);
+        if let Some(&leaf) = m.leaf_of.get(&root)
+            && root != 0
+            && matches!(m.g.nodes[node(leaf)], GNode::Leaf(_))
+        {
+            force[node(leaf)] = Some(neg(leaf) ^ p ^ x.is_negated());
+        }
+    }
+    let mut sweep = Sweep::new(
+        &m.g,
+        (conflicts / SWEEP_SHARE).max(1),
+        conflicts,
+        &force,
+        &m.own,
+    );
     let swept = sweep.run(run);
     log.sweep_ms +=
         u64::try_from(run.start.elapsed().saturating_sub(started).as_millis()).unwrap_or(u64::MAX);
     log.sweep_calls += sweep.log.calls;
-    log.merges += sweep.log.merges;
+    log.merges += sweep.log.merges + sweep.log.guarded;
+    log.guarded += sweep.log.guarded;
     log.conflicts += sweep.log.conflicts;
     swept?;
     let hyps: Vec<G> = hyps
@@ -908,7 +1282,17 @@ pub(super) fn run_round(
         conflicts,
         lanes: false,
     };
+    // The calls of the round in item order on shared solvers: an item whose cone meets the
+    // cones already in the solver joins it (so the learned clauses and the encoding of a
+    // shared fanin, the 32 bits of one adder, serve every call), any other item starts a new
+    // one, and so does every item once the solver has `GROUP_VARS` variables. A solver
+    // holds at most `GROUP_VARS` variables plus one cone and its hypotheses.
     let mut seen = vec![false; nodes];
+    let mut s = BatSolver::new();
+    let mut t = Tseitin::new();
+    let mut added = vec![false; nodes];
+    let mut added_list: Vec<u32> = Vec::new();
+    let mut used = false;
     for (i, v) in viol {
         if !alive[i] {
             continue;
@@ -938,22 +1322,39 @@ pub(super) fn run_round(
                 stack.push(node(b));
             }
         }
+        let shares = visited
+            .iter()
+            .any(|&k| t.lits.get(k).is_some_and(Option::is_some));
         for k in visited {
             seen[k] = false;
         }
-        let mut s = BatSolver::new();
-        let mut t = Tseitin::new();
-        for r in &roots {
-            for &h in by_comp.get(r).map_or(&[][..], Vec::as_slice) {
+        if used && (!shares || s.num_vars() > GROUP_VARS) {
+            s = BatSolver::new();
+            t = Tseitin::new();
+            for r in added_list.drain(..) {
+                added[r as usize] = false;
+            }
+        }
+        if !used || !shares || s.num_vars() == 0 {
+            log.groups += 1;
+        }
+        used = true;
+        for &r in &roots {
+            if std::mem::replace(&mut added[r as usize], true) {
+                continue;
+            }
+            added_list.push(r);
+            for &h in by_comp.get(&r).map_or(&[][..], Vec::as_slice) {
                 let sh = t.lit(&g.nodes, &mut s, h);
                 s.add_clause(&[sh]);
             }
         }
         let sv = t.lit(&g.nodes, &mut s, v);
+        let c0 = s.stats().conflicts;
         let res = run.solve_within(&mut s, &[sv], check);
         log.calls += 1;
         log.assumed += 1;
-        log.conflicts += s.stats().conflicts;
+        log.conflicts += s.stats().conflicts - c0;
         match res? {
             SatResult::Unsat(_) => {}
             SatResult::Sat(model) => {
