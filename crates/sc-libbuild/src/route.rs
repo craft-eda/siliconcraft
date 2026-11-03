@@ -10,8 +10,8 @@ use sc_core::geom::{Dbu, Point, Rect};
 use sc_core::id::LayerId;
 use sc_core::units::DbuPerMicron;
 use sc_db::library::{
-    Direction, Layer, LayerKind, LayerRules, RouteRules, Shape, ViaDef, ViaParams, ViaRule,
-    ViaRuleLayer,
+    Direction, Layer, LayerKind, LayerRules, RouteRules, Shape, SpacingTable, ViaDef, ViaParams,
+    ViaRule, ViaRuleLayer,
 };
 use sc_io::Span;
 use sc_io::lef::{Lef, Via, ViaGen};
@@ -47,6 +47,33 @@ fn conv(dbu: DbuPerMicron, v: f64, file: &str, span: Span, what: &str, ctx: &mut
             0
         }
     }
+}
+
+/// A width or run length of a `PARALLELRUNLENGTH` table, on the DBU grid. A row or column
+/// applies when the width or run length is greater than the value (LEF/DEF 6.0 p374 and p377,
+/// "Parallel Run Length Spacing Tables"), and every length of the library is a whole number of
+/// DBU, so `x > v` is the same test as `x > floor(v)` in DBU: the floor is exact. A value that
+/// is already whole, or is not finite (checked later), is kept.
+fn threshold(dbu: DbuPerMicron, v: f64) -> f64 {
+    on_grid(dbu, v, f64::floor)
+}
+
+/// `v` moved to the DBU grid by `round` (`floor` or `ceil`), in microns; a value that is
+/// already whole or is not finite is kept.
+fn on_grid(dbu: DbuPerMicron, v: f64, round: fn(f64) -> f64) -> f64 {
+    if !v.is_finite() || dbu.to_dbu(v).is_ok() {
+        return v;
+    }
+    let scale = f64::from(dbu.get());
+    round(v * scale) / scale
+}
+
+/// The `WIDTH minWidth TO maxWidth` range of a via rule layer on the DBU grid. The rule is for
+/// widths `>= minWidth` and `<= maxWidth` (LEF/DEF 6.0 p105, "Via Rule Generate"), and
+/// every width is a whole number of DBU, so the ceiling of the minimum and the floor of the
+/// maximum give the same widths.
+fn width_range(dbu: DbuPerMicron, (lo, hi): (f64, f64)) -> (f64, f64) {
+    (on_grid(dbu, lo, f64::ceil), on_grid(dbu, hi, f64::floor))
 }
 
 /// Replaces `-0.0` with `0.0`.
@@ -162,11 +189,20 @@ fn layer_rules(t: &Tech<'_>, l: &sc_io::lef::Layer, ctx: &mut Ctx) -> LayerRules
         t.need_layer(name, &owner, l.span, ctx);
     }
     let what = format!("{owner} rule");
-    let mut rules = l
-        .rules
-        .map(&mut |v| t.d(v, l.span, &what, ctx), &mut |name: &String| {
-            t.layer(name).unwrap_or(LayerId::new(0))
-        });
+    let mut src = l.rules.clone();
+    for table in &mut src.spacing_tables {
+        if let SpacingTable::ParallelRunLength {
+            lengths, widths, ..
+        } = table
+        {
+            for v in lengths.iter_mut().chain(widths.iter_mut()) {
+                *v = threshold(t.dbu, *v);
+            }
+        }
+    }
+    let mut rules = src.map(&mut |v| t.d(v, l.span, &what, ctx), &mut |name: &String| {
+        t.layer(name).unwrap_or(LayerId::new(0))
+    });
     rules.area_um2 = rules.area_um2.map(clean);
     rules.max_density_pct = rules.max_density_pct.map(clean);
     rules.min_density_pct = rules.min_density_pct.map(clean);
@@ -478,6 +514,7 @@ fn via_rule(
             direction,
             width: l
                 .width
+                .map(|w| width_range(t.dbu, w))
                 .map(|(a, b)| (t.d(a, l.span, &what, ctx), t.d(b, l.span, &what, ctx))),
             enclosure: l
                 .enclosure
@@ -692,6 +729,35 @@ END LIBRARY
         );
         assert_eq!(rr.layers[0].spacing[0].min, 200);
         assert_eq!(rr.layers[0].area_um2, Some(0.05));
+    }
+
+    #[test]
+    fn parallel_run_length_thresholds_take_the_floor() {
+        // The form of the ASAP7 tech LEF: thresholds just below a grid point.
+        let src = TECH.replace(
+            "SPACING 0.2 ; AREA 0.05 ;",
+            "SPACINGTABLE PARALLELRUNLENGTH 0.0 0.39975\n  WIDTH 0.0 0.2 0.2\n  \
+             WIDTH 0.05975 0.2 0.3 ; AREA 0.05 ;",
+        );
+        let (rr, d) = run(&src);
+        assert!(!has(&d, "LB0002", ""), "{d:?}");
+        let [
+            SpacingTable::ParallelRunLength {
+                lengths,
+                widths,
+                spacing,
+            },
+        ] = &rr.layers[0].spacing_tables[..]
+        else {
+            panic!("{:?}", rr.layers[0].spacing_tables);
+        };
+        assert_eq!(lengths, &[0, 399]);
+        assert_eq!(widths, &[0, 59]);
+        assert_eq!(spacing, &[200, 200, 200, 300]);
+        // A spacing is not a threshold: off the grid it is still LB0002.
+        let bad = src.replace("0.2 0.3 ;", "0.2 0.3005 ;");
+        let (_, d) = run(&bad);
+        assert!(has(&d, "LB0002", "layer m1 rule"), "{d:?}");
     }
 
     #[test]

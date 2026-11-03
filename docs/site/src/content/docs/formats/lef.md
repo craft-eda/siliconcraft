@@ -5,7 +5,11 @@ description: The LEF reader.
 
 ## Read and written
 
-`lib.build` reads one technology LEF and the cell LEFs of the library. Their physical data goes into the compiled library (`.sclib`). Nothing writes LEF. See [sc-libbuild](/crates/sc-libbuild/).
+`lib.build` reads one technology LEF and the cell LEFs of the library. Their physical data goes into the compiled library (`.sclib`). Nothing writes LEF. See [sc-libbuild](/crates/sc-libbuild/). The sites are those of the technology LEF, then those of the cell LEF files; a site name defined twice is `LB0073`.
+
+## Keywords
+
+Keywords are case insensitive [@lefdef60, p. 7]: a statement keyword, the words after a block name (`DEFAULT` of a `VIA`, `GENERATE` and `DEFAULT` of a `VIARULE`) and `END LIBRARY` are read in any case, so `VIA VIA12 Default` of the ASAP7 technology LEF is a default via. Names stay case sensitive, and the name after `END` must match its block exactly. A keyword inside a statement (such as `DIRECTION horizontal`) is still compared in upper case and gives a diagnostic in another case.
 
 ## Pin and obstruction polygons
 
@@ -21,6 +25,8 @@ The technology LEF also gives the routing data of the library (`Library.route`),
 - **Layer rules**: `SPACING` with every clause of the routing and cut layer forms, including the 5.8 length threshold forms [@lefdef58, p. 318], `SPACINGTABLE` (`PARALLELRUNLENGTH`, `TWOWIDTHS`, `INFLUENCE` and the cut layer `ORTHOGONAL`), `AREA`, `MINWIDTH`, `MAXWIDTH`, `MINSTEP`, `MINENCLOSEDAREA`, cut `ENCLOSURE`, the layer `MANUFACTURINGGRID` and the density rules. Another spacing table form is an unknown construct (`LEF0004`) and its statement is dropped.
 
 The router does not honour every rule; the rules stay data in the library. `sc_db::library::unhonoured_rule_warnings` returns a warning (`DB0038`) for each layer and each stored rule that the rule checker of the routing design does not cover: `MAXWIDTH`, the density rules, the spacing clauses `SAMENET`, `NOTCHLENGTH`, `ENDOFNOTCHWIDTH`, `LENGTHTHRESHOLD` and `RANGE` with `INFLUENCE`, and the `TWOWIDTHS`, `INFLUENCE` and `ORTHOGONAL` spacing tables. Antenna rules, `MINIMUMCUT`, `MINSIZE`, `PROTRUSIONWIDTH`, `ARRAYSPACING`, `PREFERENCLOSURE`, `WIREEXTENSION`, non-default rules, the diagonal rules and the current density rules are ignored with a note. A mask (`RECT MASK`, `POLYGON MASK` in a via, pin or obstruction) is an error.
+
+Lengths become DBU and must be whole, except two kinds of bound whose test the reference states. A width or run length of a `PARALLELRUNLENGTH` table applies to objects greater than it [@lefdef60, p. 374], and every length of the library is a whole number of DBU, so the value is stored as its floor: the same objects pass the test. The ASAP7 technology LEF writes these values a quarter DBU below a grid point (`0.39975` at 1000 DBU per micron becomes 399). The `WIDTH minWidth TO maxWidth` range of a via rule layer is for widths from `minWidth` to `maxWidth`, both included [@lefdef60, p. 105], so the minimum is stored as its ceiling and the maximum as its floor (ASAP7 `0.2335 TO 0.2345` becomes 234 to 234). Every other length off the grid is `LB0002`.
 
 On the sky130 technology LEF the build stores 25 fixed vias, 25 generate rules and the rules of each layer, with no unknown construct.
 

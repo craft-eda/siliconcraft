@@ -15,6 +15,18 @@ pub fn sky130_hd() -> PathBuf {
     }
 }
 
+/// The directory of the ASAP7 RVT TT kit (`nix/asap7.nix`): the five Liberty files, the 1x
+/// tech LEF and the 1x cell LEF.
+///
+/// Panics when `SC_ASAP7` is not set.
+#[must_use]
+pub fn asap7() -> PathBuf {
+    match std::env::var_os("SC_ASAP7") {
+        Some(p) => PathBuf::from(p),
+        None => panic!("SC_ASAP7 is not set; run inside nix develop"),
+    }
+}
+
 /// The directory of the efabless sky130 SRAM macros (`nix/sky130-sram.nix`): `<macro>.lef`
 /// and `<macro>_TT_1p8V_25C.lib` for each of the three macros.
 ///

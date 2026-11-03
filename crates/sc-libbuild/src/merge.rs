@@ -33,8 +33,9 @@ fn lef_direction(p: &sc_io::lef::Pin) -> Option<&'static str> {
 /// (duplicate Liberty cell), `LB0012` (LEF-only macros, folded), `LB0038` (the LEF
 /// `DIRECTION` and the Liberty `direction` of a pin disagree) and `LB0042` (a `pg_pin` without
 /// a LEF `POWER` or `GROUND` pin). Liberty pins with `direction : internal` are left out.
-pub(crate) fn check(lib: (&str, &Library), lefs: &[(&str, &Lef)], ctx: &mut Ctx) {
-    let (lib_file, lib) = lib;
+/// `libs` are the Liberty files of one build in order: a cell in two of them is `LB0005`, and a
+/// macro is LEF-only when no file has its cell.
+pub(crate) fn check(libs: &[(&str, &Library)], lefs: &[(&str, &Lef)], ctx: &mut Ctx) {
     let mut macros: HashMap<&str, (&str, &Macro)> = HashMap::new();
     for &(file, lef) in lefs {
         for m in &lef.macros {
@@ -42,23 +43,25 @@ pub(crate) fn check(lib: (&str, &Library), lefs: &[(&str, &Lef)], ctx: &mut Ctx)
         }
     }
     let mut seen: HashSet<&str> = HashSet::new();
-    for cell in &lib.cells {
-        if !seen.insert(cell.name.as_str()) {
-            ctx.push(
-                Diagnostic::new(LB0005, format!("duplicate cell `{}`", cell.name))
+    for &(lib_file, lib) in libs {
+        for cell in &lib.cells {
+            if !seen.insert(cell.name.as_str()) {
+                ctx.push(
+                    Diagnostic::new(LB0005, format!("duplicate cell `{}`", cell.name))
+                        .at(cell.span.loc(lib_file)),
+                );
+                continue;
+            }
+            match macros.get(cell.name.as_str()) {
+                Some(&(lef_file, m)) => pins(cell, lib_file, m, lef_file, ctx),
+                None => ctx.push(
+                    Diagnostic::new(
+                        LB0003,
+                        format!("Liberty cell `{}` has no LEF macro", cell.name),
+                    )
                     .at(cell.span.loc(lib_file)),
-            );
-            continue;
-        }
-        match macros.get(cell.name.as_str()) {
-            Some(&(lef_file, m)) => pins(cell, lib_file, m, lef_file, ctx),
-            None => ctx.push(
-                Diagnostic::new(
-                    LB0003,
-                    format!("Liberty cell `{}` has no LEF macro", cell.name),
-                )
-                .at(cell.span.loc(lib_file)),
-            ),
+                ),
+            }
         }
     }
     let mut counted: HashSet<&str> = HashSet::new();
@@ -184,7 +187,7 @@ mod tests {
         let l = liberty(lib);
         let f = lef(lef_src);
         let mut ctx = Ctx::new();
-        check(("t.lib", &l), &[("c.lef", &f)], &mut ctx);
+        check(&[("t.lib", &l)], &[("c.lef", &f)], &mut ctx);
         ctx.finish()
     }
 
@@ -302,7 +305,7 @@ mod tests {
         let cells = lef(fill);
         let tech = lef(TECH);
         let mut ctx = Ctx::new();
-        check(("t.lib", &lib), &[("c.lef", &cells)], &mut ctx);
+        check(&[("t.lib", &lib)], &[("c.lef", &cells)], &mut ctx);
         let (dbu, _, layers, sites) = physical::tech(&tech, "t.tlef", &mut ctx).unwrap();
         let masters = physical::masters(&[("c.lef", &cells)], dbu, &layers, &sites, &mut ctx);
         let d = ctx.finish();
@@ -340,7 +343,7 @@ mod tests {
         let mut ctx = Ctx::new();
         let (dbu, _, layers, sites) = physical::tech(&tech, "tech.lef", &mut ctx).unwrap();
         let masters = physical::masters(&lefs, dbu, &layers, &sites, &mut ctx);
-        check(("sky.lib", &lib), &lefs, &mut ctx);
+        check(&[("sky.lib", &lib)], &lefs, &mut ctx);
         let d = ctx.finish();
         assert_eq!(masters.len(), 437);
         let li1 = layers.iter().find(|l| l.name == "li1").unwrap();

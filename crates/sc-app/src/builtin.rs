@@ -8,7 +8,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_db::checkpoint::{CheckpointError, migrate};
 use sc_kernel::Ctx;
-use sc_libbuild::{LibFitKnobs, build_files};
+use sc_libbuild::{LibFitKnobs, build_files_multi};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -247,6 +247,11 @@ impl Command<Ctx> for MigrateCmd {
 pub struct LibBuildParams {
     /// The Liberty file.
     pub liberty: String,
+    /// Further Liberty files of the same corner, built into the same library after `liberty`
+    /// (a kit that ships its cells in several files). They must have the units and thresholds
+    /// of `liberty`.
+    #[serde(default)]
+    pub extra_liberty: Vec<String>,
     /// The technology LEF file.
     pub tech_lef: String,
     /// The cell LEF files.
@@ -309,10 +314,10 @@ impl Command<Ctx> for LibBuildCmd {
             CommandKind::Query,
             Stability::Experimental,
             &["lib.fit"],
-            &["liberty", "tech_lef", "cell_lefs"],
+            &["liberty", "extra_liberty", "tech_lef", "cell_lefs"],
         )
         .with_description(
-            "Builds a compiled library (a `.sclib` file) from a Liberty file, a technology LEF file and the cell LEF files. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
+            "Builds a compiled library (a `.sclib` file) from a Liberty file (or several of one corner, with `extra_liberty`), a technology LEF file and the cell LEF files. A cell LEF file may define the sites its macros use. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
             Run it once per library and corner, then load the result with `lib.load`. The output file is deterministic: the same inputs and the same tool version give the same bytes. The result reports the digest of the library, which is its identity.\n\n\
             It writes a file and changes no design state. Notes about Liberty and LEF settings that the reader ignores go to standard error.",
         )
@@ -320,15 +325,17 @@ impl Command<Ctx> for LibBuildCmd {
             Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
         ]})
         .with_see_also(&["lib.load"])
-        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012"])
+        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0074"])
         .with_outputs(&["out"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: LibBuildParams) -> Result<LibBuilt, Diagnostic> {
         let knobs = LibFitKnobs::from_values(&ctx.env.knobs)?.fit_knobs();
         let cells: Vec<PathBuf> = p.cell_lefs.iter().map(PathBuf::from).collect();
-        let built = build_files(
+        let more: Vec<PathBuf> = p.extra_liberty.iter().map(PathBuf::from).collect();
+        let built = build_files_multi(
             Path::new(&p.liberty),
+            &more,
             Path::new(&p.tech_lef),
             &cells,
             Path::new(&p.out),
@@ -679,7 +686,7 @@ mod tests {
         let reg = standard();
         let m = reg.command("lib.build").unwrap().meta();
         assert_eq!(m.knobs, ["lib.fit"]);
-        assert_eq!(m.inputs, ["liberty", "tech_lef", "cell_lefs"]);
+        assert_eq!(m.inputs, ["liberty", "extra_liberty", "tech_lef", "cell_lefs"]);
         assert_eq!(m.outputs, ["out"]);
         assert!(m.requires.is_empty() && m.provides.is_empty() && m.invalidates.is_empty());
         assert!(reg.knob("lib.fit.gain_min").is_some());

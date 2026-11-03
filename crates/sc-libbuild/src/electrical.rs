@@ -2559,7 +2559,7 @@ pub(crate) mod tests {
             let mut ctx = Ctx::new();
             let (dbu, _, layers, sites) = physical::tech(&tech_lef, "tech.lef", &mut ctx).unwrap();
             let mut masters = physical::masters(&lefs, dbu, &layers, &sites, &mut ctx);
-            crate::merge::check(("sky.lib", &lib), &lefs, &mut ctx);
+            crate::merge::check(&[("sky.lib", &lib)], &lefs, &mut ctx);
             let u = units::from_liberty(&lib, "sky.lib", &mut ctx).unwrap();
             let t = library_thresholds(&lib, "sky.lib", &mut ctx);
             apply(&lib, "sky.lib", u, &t, &mut masters, &mut ctx);

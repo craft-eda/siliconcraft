@@ -1,0 +1,156 @@
+//! The lib build on the ASAP7 RVT TT kit, read as published (needs `SC_ASAP7`): the five
+//! Liberty files in one library with the 1x tech LEF and the 1x cell LEF, the way
+//! `bench corpus synth --kit asap7` builds it.
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::sync::OnceLock;
+
+use sc_api::diag::Severity;
+use sc_db::library::{GateEdge, GateTest, SeqKind, SpacingTable};
+use sc_libbuild::{Built, FitKnobs, LibInputs, SourceFile, build_multi};
+
+const TECH: &str = "asap7_tech_1x_201209.lef";
+const CELLS: &str = "asap7sc7p5t_28_R_1x_220121a.lef";
+const SEQ: &str = "asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib";
+const GROUPS: [&str; 5] = [
+    "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
+    "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",
+    "asap7sc7p5t_AO_RVT_TT_nldm_211120.lib",
+    "asap7sc7p5t_OA_RVT_TT_nldm_211120.lib",
+    SEQ,
+];
+
+fn file(name: &str) -> SourceFile {
+    let path = sc_io::testdata::asap7().join(name);
+    SourceFile {
+        bytes: std::fs::read(&path).unwrap(),
+        path: path.display().to_string(),
+    }
+}
+
+fn inputs(liberty: &str) -> LibInputs {
+    LibInputs {
+        liberty: file(liberty),
+        tech_lef: file(TECH),
+        cell_lefs: vec![file(CELLS)],
+    }
+}
+
+/// The five groups in one library.
+fn seq() -> &'static Built {
+    static B: OnceLock<Built> = OnceLock::new();
+    B.get_or_init(|| {
+        let more: Vec<SourceFile> = GROUPS[1..].iter().map(|g| file(g)).collect();
+        build_multi(&inputs(GROUPS[0]), &more, &FitKnobs::default(), "test").unwrap()
+    })
+}
+
+#[test]
+fn the_five_groups_build_one_library_without_an_error() {
+    let b = seq();
+    let errors: Vec<_> = b
+        .diags
+        .iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    // 37 + 56 + 42 + 34 + 33 Liberty cells; the cell LEF has its tap and filler cells too.
+    let lib = &b.library;
+    assert_eq!(lib.masters.iter().filter(|m| m.has_liberty).count(), 202);
+    assert!(
+        // The `library` group name of the INVBUF file, not its file name.
+        lib.name
+            .starts_with("asap7sc7p5t_INVBUF_RVT_TT_nldm_211120+"),
+        "{}",
+        lib.name
+    );
+    assert_eq!(lib.name.matches('+').count(), 4);
+    // The macros that only a later file has are not LEF-only.
+    let lef_only = b
+        .diags
+        .iter()
+        .find(|d| d.code().as_str() == "LB0012")
+        .map_or(0, |d| d.payload["count"].as_u64().unwrap());
+    assert_eq!(
+        lef_only,
+        u64::try_from(lib.masters.len()).unwrap() - 202,
+        "{:?}",
+        b.diags
+    );
+}
+
+#[test]
+fn a_file_with_other_units_is_lb0074() {
+    let hd = sc_io::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+    let other = SourceFile {
+        bytes: std::fs::read(&hd).unwrap(),
+        path: hd.display().to_string(),
+    };
+    let err = build_multi(&inputs(SEQ), &[other], &FitKnobs::default(), "test").unwrap_err();
+    let d = err.iter().find(|d| d.code().as_str() == "LB0074").unwrap();
+    assert!(
+        d.message.contains("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+        "{}",
+        d.message
+    );
+}
+
+#[test]
+fn the_site_comes_from_the_cell_lef() {
+    let lib = &seq().library;
+    let s = lib
+        .sites
+        .iter()
+        .position(|s| s.name == "asap7sc7p5t")
+        .unwrap();
+    assert_eq!(lib.sites[s].size, sc_core::geom::Point { x: 54, y: 270 });
+    let dff = lib
+        .masters
+        .iter()
+        .find(|m| m.name == "DFFHQNx1_ASAP7_75t_R")
+        .unwrap();
+    assert_eq!(dff.site.map(sc_core::id::SiteId::index), Some(s));
+}
+
+#[test]
+fn the_integrated_clock_gate_is_stored_with_its_test_pin() {
+    let lib = &seq().library;
+    let icg = lib
+        .masters
+        .iter()
+        .find(|m| m.name == "ICGx1_ASAP7_75t_R")
+        .unwrap();
+    let s = icg.seq.as_ref().unwrap();
+    assert_eq!(s.kind, SeqKind::ClockGate);
+    let cg = s.clock_gate.as_ref().unwrap();
+    // `latch_posedge_precontrol`, pins CLK, ENA, GCLK and SE.
+    assert!(cg.latch_based);
+    assert_eq!(
+        (cg.edge, cg.test),
+        (GateEdge::Rising, GateTest::BeforeLatch)
+    );
+    let pin = |i: u16| icg.pins[usize::from(i)].name.as_str();
+    assert_eq!(
+        (pin(cg.clock), pin(cg.enable), pin(cg.out)),
+        ("CLK", "ENA", "GCLK")
+    );
+    assert_eq!(cg.test_pin.map(pin), Some("SE"));
+}
+
+#[test]
+fn the_parallel_run_length_thresholds_are_on_the_grid() {
+    // M8 of the tech LEF: `PARALLELRUNLENGTH 0.0 0.39975 1.19975 1.79975` and widths
+    // `0.05975 ...`, a quarter DBU below a grid point; a run or width above the value is one
+    // above its floor.
+    let lib = &seq().library;
+    let m8 = lib.layers.iter().position(|l| l.name == "M8").unwrap();
+    let tables = &lib.route.layers[m8].spacing_tables;
+    let Some(SpacingTable::ParallelRunLength {
+        lengths, widths, ..
+    }) = tables.first()
+    else {
+        panic!("{tables:?}");
+    };
+    assert_eq!(lengths, &[0, 399, 1199, 1799]);
+    assert_eq!(widths[..2], [0, 59]);
+}

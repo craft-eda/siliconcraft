@@ -240,6 +240,13 @@ pub const LB0071: Code = Code::error("LB0071");
 /// points.
 pub const LB0072: Code = Code::error("LB0072");
 
+/// A site of a cell LEF has the name of a site that the technology LEF or another cell LEF
+/// already defines.
+pub const LB0073: Code = Code::error("LB0073");
+
+/// A further Liberty file of a build has other units or library thresholds than the first.
+pub const LB0074: Code = Code::error("LB0074");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -814,6 +821,25 @@ pub const CODES: &[CodeInfo] = &[
                       outline. The message names the macro, the pin or obstruction and the \
                       layer. Severity: error.",
     },
+    CodeInfo {
+        code: LB0073,
+        summary: "site defined twice",
+        explanation: "A `SITE` of a cell LEF file has the name of a site that the technology LEF \
+                      or another cell LEF file already defines. A library may take its sites \
+                      from the technology LEF and from the cell LEF files, but each name once, \
+                      so a macro that names the site has one size and class. The message names \
+                      the site. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0074,
+        summary: "Liberty files of one build disagree on units",
+        explanation: "A build from several Liberty files of one corner (`lib.build` with \
+                      `extra_liberty`) takes the units and the library thresholds of the first \
+                      file for the library, so every further file must have the same time, \
+                      capacitance, resistance and area units and the same thresholds and slew \
+                      derate. The message names the file that differs and the first file. \
+                      Build such files into separate libraries. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -829,8 +855,8 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0072 with no gap.
-        assert_eq!(CODES.len(), 72);
+        // LB0001 to LB0074 with no gap.
+        assert_eq!(CODES.len(), 74);
         for n in 1..=72 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),

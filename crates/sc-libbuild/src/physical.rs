@@ -20,7 +20,7 @@ use sc_io::lef::{Lef, Macro, Pin, Stmts};
 
 use crate::codes::{
     LB0002, LB0005, LB0006, LB0007, LB0011, LB0013, LB0016, LB0018, LB0019, LB0020, LB0037, LB0041,
-    LB0060, LB0072,
+    LB0060, LB0072, LB0073,
 };
 use crate::ctx::Ctx;
 
@@ -554,6 +554,30 @@ fn pin_use(p: &Pin, macro_name: &str, file: &str, ctx: &mut Ctx) -> PinUse {
     }
 }
 
+/// Adds the sites of the cell LEF files after those of the technology LEF, in file order. A
+/// cell LEF may define the site its macros use (the ASAP7 cell LEF does); a name defined twice
+/// is `LB0073`.
+pub(crate) fn cell_sites(
+    lefs: &[(&str, &Lef)],
+    dbu: DbuPerMicron,
+    sites: &mut Vec<Site>,
+    ctx: &mut Ctx,
+) {
+    for &(file, lef) in lefs {
+        for s in &lef.sites {
+            if sites.iter().any(|t| t.name == s.name) {
+                ctx.emit(
+                    LB0073,
+                    format!("site `{}` is defined twice", s.name),
+                    Some(s.span.loc(file)),
+                );
+                continue;
+            }
+            sites.push(site(s, dbu, file, ctx));
+        }
+    }
+}
+
 /// Builds the geometry of every macro of the cell LEF files, sorted by name.
 ///
 /// Electrical fields keep their defaults. Each cell LEF's own `DATABASE MICRONS` must divide
@@ -977,6 +1001,33 @@ END met2
         let src = "MACRO m\n CLASS CORE ;\n SIZE 1 BY 2 ;\n SITE nope ;\n PIN A\n DIRECTION INPUT ;\n USE SIGNAL ;\n PORT\n LAYER nolayer ;\n RECT 0 0 1 1 ;\n END\n END A\nEND m\n";
         let (_, d) = build(src);
         assert_eq!(codes(&d), ["LB0013", "LB0013"]);
+    }
+
+    #[test]
+    fn a_cell_lef_may_define_its_site() {
+        let (dbu, layers, mut sites) = tech_parts();
+        let n = sites.len();
+        let src = format!(
+            "SITE cellsite\n CLASS CORE ;\n SIZE 0.054 BY 0.27 ;\nEND cellsite\n{}",
+            macro_lef("").replace("SITE unit", "SITE cellsite")
+        );
+        let l = lef(&src);
+        let mut ctx = Ctx::new();
+        cell_sites(&[("c.lef", &l)], dbu, &mut sites, &mut ctx);
+        let m = masters(&[("c.lef", &l)], dbu, &layers, &sites, &mut ctx);
+        assert_eq!(ctx.finish(), Vec::new());
+        assert_eq!(sites.len(), n + 1);
+        assert_eq!(sites[n].name, "cellsite");
+        assert_eq!(sites[n].size, Point { x: 54, y: 270 });
+        assert_eq!(m[0].site, Some(SiteId::new(u32::try_from(n).unwrap())));
+        // The name of a site of the technology LEF again is LB0073.
+        let again = lef("SITE unit\n CLASS CORE ;\n SIZE 1 BY 1 ;\nEND unit\n");
+        let mut ctx = Ctx::new();
+        cell_sites(&[("c.lef", &again)], dbu, &mut sites, &mut ctx);
+        let d = ctx.finish();
+        assert_eq!(codes(&d), ["LB0073"]);
+        assert!(d[0].message.contains("site `unit`"), "{}", d[0].message);
+        assert_eq!(sites.len(), n + 1);
     }
 
     fn span_text<'a>(d: &Diagnostic, src: &'a str) -> &'a str {

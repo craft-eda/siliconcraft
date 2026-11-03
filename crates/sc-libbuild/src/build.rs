@@ -66,13 +66,15 @@ fn cell_lefs_by_digest(inputs: &LibInputs) -> Vec<(&SourceFile, [u8; 32])> {
     v
 }
 
-/// Hashes the inputs in order: Liberty, technology LEF, cell LEFs sorted by digest, then the
+/// Hashes the inputs in order: the Liberty files in the order given, technology LEF, cell LEFs sorted by digest, then the
 /// fit knob bytes and the tool build id. This is the build cache key.
-fn hash(inputs: &LibInputs, knobs: &FitKnobs, tool_version: &str) -> [u8; 32] {
-    let mut list: Vec<(InputRole, &[u8])> = vec![
-        (InputRole::Liberty, &inputs.liberty.bytes),
-        (InputRole::TechLef, &inputs.tech_lef.bytes),
-    ];
+fn hash(inputs: &LibInputs, more: &[SourceFile], knobs: &FitKnobs, tool_version: &str) -> [u8; 32] {
+    let mut list: Vec<(InputRole, &[u8])> = vec![(InputRole::Liberty, &inputs.liberty.bytes)];
+    list.extend(
+        more.iter()
+            .map(|f| (InputRole::Liberty, f.bytes.as_slice())),
+    );
+    list.push((InputRole::TechLef, &inputs.tech_lef.bytes));
     list.extend(
         cell_lefs_by_digest(inputs)
             .into_iter()
@@ -186,13 +188,36 @@ pub fn build_with(
     knobs: &FitKnobs,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
-    let input_hash = hash(inputs, knobs, tool_version);
+    build_multi(inputs, &[], knobs, tool_version)
+}
+
+/// Builds one compiled library from several Liberty files of one corner: `inputs.liberty` and
+/// then `more`, in that order (a kit that ships its cells in groups, such as ASAP7). Each file
+/// is read on its own and its cells are applied to the masters with its own units and
+/// thresholds; the files must agree on the units and the library thresholds (`LB0074`), and a
+/// cell in two files is `LB0005`. The library name is the names of the files joined by `+`.
+/// With `more` empty it is [`build_with`], with the same input hash and the same library.
+///
+/// # Errors
+///
+/// See [`build_with`].
+pub fn build_multi(
+    inputs: &LibInputs,
+    more: &[SourceFile],
+    knobs: &FitKnobs,
+    tool_version: &str,
+) -> Result<Built, Vec<Diagnostic>> {
+    let input_hash = hash(inputs, more, knobs, tool_version);
     let mut ctx = Ctx::new();
     if !knobs.check(&mut ctx) {
         return Err(ctx.finish());
     }
 
-    let liberty = sc_io::liberty::read(&inputs.liberty.bytes, &inputs.liberty.path);
+    let lib_files: Vec<&SourceFile> = std::iter::once(&inputs.liberty).chain(more).collect();
+    let libertys: Vec<_> = lib_files
+        .iter()
+        .map(|f| sc_io::liberty::read(&f.bytes, &f.path))
+        .collect();
     let tech = sc_io::lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
     let cells: Vec<_> = inputs
         .cell_lefs
@@ -202,21 +227,29 @@ pub fn build_with(
 
     // Reader diagnostics, in input-file order. Any reader error ends the build here.
     let mut reader = Vec::new();
-    let liberty = take(liberty, &mut reader);
+    let libertys: Vec<_> = libertys.into_iter().map(|r| take(r, &mut reader)).collect();
     let tech = take(tech, &mut reader);
     let cells: Vec<_> = cells.into_iter().map(|r| take(r, &mut reader)).collect();
     for d in fold_reader(reader) {
         ctx.push(d);
     }
-    let (Some(liberty), Some(tech)) = (liberty, tech) else {
+    let Some(tech) = tech else {
         return Err(ctx.finish());
     };
+    if libertys.iter().any(Option::is_none) {
+        return Err(ctx.finish());
+    }
+    let libertys: Vec<_> = libertys.into_iter().flatten().collect();
     if cells.iter().any(Option::is_none) {
         return Err(ctx.finish());
     }
     let cells: Vec<_> = cells.into_iter().flatten().collect();
 
-    let lib_path = inputs.liberty.path.as_str();
+    let libs: Vec<(&str, &sc_io::liberty::Library)> = lib_files
+        .iter()
+        .map(|f| f.path.as_str())
+        .zip(&libertys)
+        .collect();
     let lefs: Vec<(&str, &sc_io::lef::Lef)> = inputs
         .cell_lefs
         .iter()
@@ -224,19 +257,12 @@ pub fn build_with(
         .zip(&cells)
         .collect();
 
-    let library = import(
-        &liberty,
-        lib_path,
-        &tech,
-        &inputs.tech_lef.path,
-        &lefs,
-        knobs,
-        &mut ctx,
-    )
-    .map(|(mut library, summary)| {
-        library.inputs = digests(inputs);
-        (library, summary)
-    });
+    let library = import(&libs, &tech, &inputs.tech_lef.path, &lefs, knobs, &mut ctx).map(
+        |(mut library, summary)| {
+            library.inputs = digests(inputs, more);
+            (library, summary)
+        },
+    );
     let Some((library, fit_summary)) = library else {
         return Err(ctx.finish());
     };
@@ -246,7 +272,9 @@ pub fn build_with(
 
     let meta = Meta {
         tool_version: tool_version.to_owned(),
-        input_paths: std::iter::once(&inputs.liberty)
+        input_paths: lib_files
+            .iter()
+            .copied()
             .chain(std::iter::once(&inputs.tech_lef))
             .chain(&inputs.cell_lefs)
             .map(|f| f.path.clone())
@@ -283,15 +311,14 @@ pub fn build_with(
     })
 }
 
-fn digests(inputs: &LibInputs) -> Vec<InputDigest> {
+fn digests(inputs: &LibInputs, more: &[SourceFile]) -> Vec<InputDigest> {
     let one = |role, bytes: &[u8]| InputDigest {
         role,
         blake3: *blake3::hash(bytes).as_bytes(),
     };
-    let mut out = vec![
-        one(InputRole::Liberty, &inputs.liberty.bytes),
-        one(InputRole::TechLef, &inputs.tech_lef.bytes),
-    ];
+    let mut out = vec![one(InputRole::Liberty, &inputs.liberty.bytes)];
+    out.extend(more.iter().map(|f| one(InputRole::Liberty, &f.bytes)));
+    out.push(one(InputRole::TechLef, &inputs.tech_lef.bytes));
     out.extend(
         cell_lefs_by_digest(inputs)
             .into_iter()
@@ -305,17 +332,22 @@ fn digests(inputs: &LibInputs) -> Vec<InputDigest> {
 
 /// Runs the import steps on read files. `None` when a step cannot continue.
 fn import(
-    liberty: &sc_io::liberty::Library,
-    lib_path: &str,
+    libs: &[(&str, &sc_io::liberty::Library)],
     tech_lef: &sc_io::lef::Lef,
     tech_path: &str,
     lefs: &[(&str, &sc_io::lef::Lef)],
     knobs: &FitKnobs,
     ctx: &mut Ctx,
 ) -> Option<(Library, FitSummary)> {
-    let (expanded, bus_orders) = crate::bus::expand(liberty, lib_path, ctx);
-    let liberty = &*expanded;
-    let (dbu, grid, layers, sites) = physical::tech(tech_lef, tech_path, ctx)?;
+    let expanded: Vec<_> = libs
+        .iter()
+        .map(|&(path, lib)| (path, crate::bus::expand(lib, path, ctx)))
+        .collect();
+    let libs: Vec<(&str, &sc_io::liberty::Library)> =
+        expanded.iter().map(|(p, (l, _))| (*p, &**l)).collect();
+    let (lib_path, liberty) = *libs.first()?;
+    let (dbu, grid, layers, mut sites) = physical::tech(tech_lef, tech_path, ctx)?;
+    physical::cell_sites(lefs, dbu, &mut sites, ctx);
     let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
     for (path, lef) in lefs {
         for (n, kind) in [(lef.vias.len(), "VIA"), (lef.via_rules.len(), "VIARULE")] {
@@ -330,14 +362,39 @@ fn import(
         }
     }
     let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
-    merge::check((lib_path, liberty), lefs, ctx);
+    merge::check(&libs, lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
-    electrical::apply(liberty, lib_path, u, &thresholds, &mut masters, ctx);
-    crate::bus::attach(&bus_orders, &mut masters);
+    for (i, &(path, lib)) in libs.iter().enumerate() {
+        let (lu, lt) = if i == 0 {
+            (u, thresholds)
+        } else {
+            let lu = units::from_liberty(lib, path, ctx)?;
+            let lt = units::thresholds(lib, path, ctx)?;
+            if lu != u || lt != thresholds {
+                ctx.emit(
+                    crate::codes::LB0074,
+                    format!(
+                        "{path}: the units or library thresholds differ from those of {lib_path}"
+                    ),
+                    Some(lib.span.loc(path)),
+                );
+                return None;
+            }
+            (lu, lt)
+        };
+        electrical::apply(lib, path, lu, &lt, &mut masters, ctx);
+    }
+    for (_, (_, orders)) in &expanded {
+        crate::bus::attach(orders, &mut masters);
+    }
     let mut library = Library {
         route,
-        name: liberty.name.clone(),
+        name: libs
+            .iter()
+            .map(|(_, l)| l.name.as_str())
+            .collect::<Vec<_>>()
+            .join("+"),
         dbu_per_micron: dbu.get(),
         manufacturing_grid: grid,
         delay: DelayKind::Liberty,
@@ -387,6 +444,23 @@ pub fn build_files(
     knobs: &FitKnobs,
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
+    build_files_multi(liberty, &[], tech_lef, cell_lefs, out, knobs, tool_version)
+}
+
+/// [`build_files`] with further Liberty files of the same corner (see [`build_multi`]).
+///
+/// # Errors
+///
+/// As [`build_files`].
+pub fn build_files_multi(
+    liberty: &Path,
+    more_liberty: &[PathBuf],
+    tech_lef: &Path,
+    cell_lefs: &[PathBuf],
+    out: &Path,
+    knobs: &FitKnobs,
+    tool_version: &str,
+) -> Result<Built, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let mut read = |p: &Path| match source(p) {
         Ok(s) => Some(s),
@@ -396,17 +470,19 @@ pub fn build_files(
         }
     };
     let liberty = read(liberty);
+    let more: Vec<Option<SourceFile>> = more_liberty.iter().map(|p| read(p)).collect();
     let tech_lef = read(tech_lef);
     let cell_lefs: Vec<Option<SourceFile>> = cell_lefs.iter().map(|p| read(p)).collect();
     let (Some(liberty), Some(tech_lef), true) = (liberty, tech_lef, errors.is_empty()) else {
         return Err(errors);
     };
+    let more: Vec<SourceFile> = more.into_iter().flatten().collect();
     let inputs = LibInputs {
         liberty,
         tech_lef,
         cell_lefs: cell_lefs.into_iter().flatten().collect(),
     };
-    let built = build_with(&inputs, knobs, tool_version)?;
+    let built = build_multi(&inputs, &more, knobs, tool_version)?;
     format::write_file(out, &built.bytes).map_err(|e| vec![io_error(out, "write", &e)])?;
     Ok(built)
 }
@@ -438,9 +514,9 @@ mod tests {
     #[test]
     fn knobs_change_input_hash() {
         let i = dummy_inputs();
-        let base = hash(&i, &FitKnobs::default(), "v");
-        assert_eq!(base, hash(&i, &FitKnobs::default(), "v"));
-        assert_ne!(base, hash(&i, &FitKnobs::default(), "w"));
+        let base = hash(&i, &[], &FitKnobs::default(), "v");
+        assert_eq!(base, hash(&i, &[], &FitKnobs::default(), "v"));
+        assert_ne!(base, hash(&i, &[], &FitKnobs::default(), "w"));
         for k in [
             FitKnobs {
                 slew_hi: 9.0,
@@ -451,7 +527,7 @@ mod tests {
                 ..FitKnobs::default()
             },
         ] {
-            assert_ne!(base, hash(&i, &k, "v"), "{k:?}");
+            assert_ne!(base, hash(&i, &[], &k, "v"), "{k:?}");
         }
     }
 
@@ -462,14 +538,14 @@ mod tests {
             path: "y".into(),
             bytes: b"cell two".to_vec(),
         });
-        let base = hash(&i, &FitKnobs::default(), "v");
+        let base = hash(&i, &[], &FitKnobs::default(), "v");
         let mut swapped = i.clone();
         swapped.cell_lefs.reverse();
-        assert_eq!(base, hash(&swapped, &FitKnobs::default(), "v"));
-        assert_eq!(digests(&i), digests(&swapped));
+        assert_eq!(base, hash(&swapped, &[], &FitKnobs::default(), "v"));
+        assert_eq!(digests(&i, &[]), digests(&swapped, &[]));
         let mut other = i.clone();
         other.cell_lefs[1].bytes = b"cell three".to_vec();
-        assert_ne!(base, hash(&other, &FitKnobs::default(), "v"));
+        assert_ne!(base, hash(&other, &[], &FitKnobs::default(), "v"));
     }
 
     #[test]

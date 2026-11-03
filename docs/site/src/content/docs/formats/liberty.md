@@ -5,7 +5,7 @@ description: The Liberty reader.
 
 ## Read and written
 
-`lib.build` reads one Liberty file, together with the LEF files, and compiles them into a library (`.sclib`). Nothing writes Liberty. See [sc-libbuild](/crates/sc-libbuild/) and the [`.sclib` format](/reference/sclib/).
+`lib.build` reads one Liberty file, or several of one corner with the same units (`extra_liberty`, see [library sets](/design/library-and-delay/library-sets/)), together with the LEF files, and compiles them into a library (`.sclib`). Nothing writes Liberty. See [sc-libbuild](/crates/sc-libbuild/) and the [`.sclib` format](/reference/sclib/).
 
 ## Round trip
 

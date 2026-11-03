@@ -16,6 +16,8 @@
     {
       packages = forAllSystems (pkgs: {
         sky130-hd = pkgs.callPackage ./nix/sky130.nix { };
+        # The ASAP7 RVT TT standard cells: Liberty, cell LEF and tech LEF.
+        asap7 = pkgs.callPackage ./nix/asap7.nix { };
         sky130-sram = pkgs.callPackage ./nix/sky130-sram.nix { };
         limbo-src = pkgs.callPackage ./nix/limbo-src.nix { };
         limbo-bookshelf-dump = pkgs.callPackage ./nix/limbo-bookshelf-dump {
@@ -102,6 +104,8 @@
           ] ++ nativeLibraries;
           # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
+          # The ASAP7 RVT TT Liberty files, the tech LEF and the cell LEF (`nix/asap7.nix`).
+          SC_ASAP7 = self.packages.${pkgs.stdenv.hostPlatform.system}.asap7;
           # The efabless sky130 SRAM macros (LEF, Liberty, logs): the data behind the abstract
           # SRAM views.
           SC_SKY130_SRAM = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-sram;
