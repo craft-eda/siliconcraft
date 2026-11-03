@@ -38,9 +38,10 @@ sc_api::knobs! {
         time_s: i64 = 600, range(1, 604_800), proposed, experimental, semantic;
         /// The memory of the run, in MiB, for the processes it starts.
         memory_mb: i64 = 8192, range(64, 16_777_216), proposed, experimental, semantic;
-        /// The worker threads of the budget of the run. The searches are single threaded and the
-        /// verdict does not depend on it.
-        jobs: i64 = 1, range(1, 4096), proposed, experimental, non_semantic;
+        /// The worker threads of the budget of the run; 0 is the available parallelism. The
+        /// searches are single threaded; the own certificate checker (`checker`) uses them all.
+        /// The verdict does not depend on it.
+        jobs: i64 = 0, range(0, 4096), proposed, experimental, non_semantic;
         /// The simulation rounds of the candidate lemmas and of the x rate.
         sim_rounds: i64 = 8, range(1, 1_000_000), proposed, experimental, semantic;
         /// The seed of the random streams of the simulation.
@@ -123,7 +124,10 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
             (port.clone(), level)
         })
         .collect();
-    let jobs = usize::try_from(k.jobs).unwrap_or(1);
+    let jobs = match usize::try_from(k.jobs).unwrap_or(0) {
+        0 => sc_kernel::threads(),
+        n => n,
+    };
     let budget = Budget {
         time: Duration::from_secs(u64::try_from(k.time_s).unwrap_or(1)),
         memory_bytes: u64::try_from(k.memory_mb)
@@ -285,6 +289,17 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "the expected core count")]
+    fn jobs_default_is_the_available_parallelism() {
+        let want = std::thread::available_parallelism().unwrap().get();
+        let s = settings(&with_clock(&["none"])).unwrap();
+        assert_eq!(s.budget.jobs.get(), want);
+        let mut v = with_clock(&["none"]);
+        v.insert("equiv.jobs".into(), KnobValue::Int(1));
+        assert_eq!(settings(&v).unwrap().budget.jobs.get(), 1);
     }
 
     #[test]

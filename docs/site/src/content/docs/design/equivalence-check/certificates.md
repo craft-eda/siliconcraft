@@ -168,7 +168,7 @@ Extensions beyond certifaiger, trusted logic outside any machine proof (their wr
 - Structural shortcut: a `Transition` claim whose two next-state cones are the same gates, operand for operand, over the same shared variables holds without SAT.
 - Constants are folded while encoding (`x & 0 = 0`, `x & 1 = x`, `x & x = x`, `x & !x = 0`); a chunk whose violations all fold to 0 holds without SAT.
 
-Work runs on `equiv.jobs` threads; each unit's result goes to its own slot, so the failed claims and the log are the same at every thread count. Memory: the two circuits (eight bytes per gate and per latch, four per property), the support index of the witness properties (four bytes per property and support variable, twice), and per worker the CNF of one chunk.
+Work runs on `equiv.jobs` threads (0, the default, is the available parallelism); each unit's result goes to its own slot, so the failed claims and the log are the same at every thread count. Memory: the two circuits (eight bytes per gate and per latch, four per property), the support index of the witness properties (four bytes per property and support variable, twice), and per worker the CNF of one chunk.
 
 ### Its AIGER reader
 
