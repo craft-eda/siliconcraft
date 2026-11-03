@@ -689,10 +689,13 @@ impl Db {
     pub(crate) fn commit_group(
         &mut self,
         label: &str,
-        ops: Vec<crate::journal::Op>,
+        mut ops: Vec<crate::journal::Op>,
         mut design: Design,
         nested: NestedCertificate,
     ) -> Change {
+        // The group keeps the operations until a step boundary; drop the spare room of the
+        // vector, which can be as large as the operations themselves.
+        ops.shrink_to_fit();
         let before = self.snapshot().design;
         design.names = self.names.clone();
         let epoch = self.next_epoch();

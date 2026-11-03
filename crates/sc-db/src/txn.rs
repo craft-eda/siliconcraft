@@ -731,9 +731,9 @@ impl<'a> Txn<'a> {
             self.design.modules.kill(m);
         }
         self.ops.push(Op::DeleteModules {
-            modules: gone,
-            insts,
-            nets,
+            modules: Box::new(gone),
+            insts: Box::new(insts),
+            nets: Box::new(nets),
         });
         Ok(())
     }
@@ -793,8 +793,8 @@ impl<'a> Txn<'a> {
         let id = self.design.rows.push(n, s, origin, orient, count, step);
         self.db.hwm.rows = id.raw() + 1;
         self.ops.push(Op::AddRow {
-            name: name.to_owned(),
-            site: site.to_owned(),
+            name: Box::new(name.to_owned()),
+            site: Box::new(site.to_owned()),
             origin,
             orient,
             count,
@@ -1215,7 +1215,11 @@ impl<'a> Txn<'a> {
             .extensions
             .insert(name, certify_extension(value.as_ref(), self.nested.limit));
         let prev = self.design.extensions.insert(name, Arc::clone(&value));
-        self.ops.push(Op::SetExtension { name, value, prev });
+        self.ops.push(Op::SetExtension {
+            name,
+            value,
+            prev: prev.map(Box::new),
+        });
     }
 
     /// Removes the value of an extension. Does nothing when the design has none.
@@ -1345,7 +1349,10 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.segs.push(&seg);
         self.db.hwm.segs = id.raw() + 1;
-        self.ops.push(Op::AddSeg { seg, id });
+        self.ops.push(Op::AddSeg {
+            seg: Box::new(seg),
+            id,
+        });
         Ok(id)
     }
 
@@ -1688,10 +1695,10 @@ impl<'a> Txn<'a> {
         let t = &self.design.insts;
         let (x, y, orient, status) = (t.x.clone(), t.y.clone(), t.orient.clone(), t.status.clone());
         self.ops.push(Op::ReplacePlaceColumns {
-            x,
-            y,
-            orient,
-            status,
+            x: Box::new(x),
+            y: Box::new(y),
+            orient: Box::new(orient),
+            status: Box::new(status),
         });
         Ok(())
     }

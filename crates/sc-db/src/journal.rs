@@ -15,6 +15,9 @@ use crate::libset::LibSet;
 use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, RegionKind, TrackDir};
 
 /// One successful [`Txn`](crate::Txn) call with its arguments and results.
+///
+/// A transaction holds one per call, so a flatten or a netlist read holds one per pin and
+/// connection: the rare large fields are boxed to keep an operation at 48 bytes.
 #[derive(Clone, Debug)]
 pub enum Op {
     /// `add_module`.
@@ -173,9 +176,9 @@ pub enum Op {
     /// `add_row`.
     AddRow {
         /// The row name text.
-        name: String,
+        name: Box<String>,
         /// The site name text.
-        site: String,
+        site: Box<String>,
         /// The origin of the first site.
         origin: Point,
         /// The orientation.
@@ -260,11 +263,11 @@ pub enum Op {
     /// `delete_modules`.
     DeleteModules {
         /// The modules, sorted.
-        modules: Vec<ModuleId>,
+        modules: Box<Vec<ModuleId>>,
         /// The live instances the call deleted, in ascending order.
-        insts: Vec<InstId>,
+        insts: Box<Vec<InstId>>,
         /// The live nets the call deleted, in ascending order.
-        nets: Vec<NetId>,
+        nets: Box<Vec<NetId>>,
     },
     /// `delete_blockage`.
     DeleteBlockage {
@@ -352,7 +355,7 @@ pub enum Op {
     /// `add_seg`.
     AddSeg {
         /// The values of the segment.
-        seg: crate::route_tables::Seg,
+        seg: Box<crate::route_tables::Seg>,
         /// The new segment.
         id: SegId,
     },
@@ -417,7 +420,7 @@ pub enum Op {
         /// The value now.
         value: Arc<dyn Extension>,
         /// The value before, or `None` when the design had none.
-        prev: Option<Arc<dyn Extension>>,
+        prev: Option<Box<Arc<dyn Extension>>>,
     },
     /// `remove_extension`.
     RemoveExtension {
@@ -429,15 +432,20 @@ pub enum Op {
     /// `replace_place_columns`.
     ReplacePlaceColumns {
         /// New x column.
-        x: Column<Dbu>,
+        x: Box<Column<Dbu>>,
         /// New y column.
-        y: Column<Dbu>,
+        y: Box<Column<Dbu>>,
         /// New orientation column.
-        orient: Column<Orient>,
+        orient: Box<Column<Orient>>,
         /// New status column.
-        status: Column<PlaceStatus>,
+        status: Box<Column<PlaceStatus>>,
     },
 }
+
+const _: () = assert!(
+    std::mem::size_of::<Op>() <= 48,
+    "box the large fields of `Op`"
+);
 
 /// The records changed by a group, sorted and deduplicated.
 #[allow(
@@ -590,8 +598,8 @@ impl Group {
                     d.insts.extend(insts);
                 }
                 Op::DeleteModules { insts, nets, .. } => {
-                    d.insts.extend(insts);
-                    d.nets.extend(nets);
+                    d.insts.extend(insts.iter());
+                    d.nets.extend(nets.iter());
                 }
                 Op::AddInst { id, .. } => d.insts.push(*id),
                 Op::AddNet { id, .. } => d.nets.push(*id),
@@ -932,8 +940,8 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::AddRow {
-                    name: name.clone(),
-                    site: name.clone(),
+                    name: Box::new(name.clone()),
+                    site: Box::new(name.clone()),
                     origin: point,
                     orient: Orient::N,
                     count: 1,
@@ -1070,7 +1078,7 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::AddSeg {
-                    seg: crate::Seg::wire(n, layer, point, point, 1),
+                    seg: Box::new(crate::Seg::wire(n, layer, point, point, 1)),
                     id: seg,
                 },
                 d!(nets: vec![n]),
@@ -1098,10 +1106,10 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::ReplacePlaceColumns {
-                    x: Column::new(),
-                    y: Column::new(),
-                    orient: Column::new(),
-                    status: Column::new(),
+                    x: Box::default(),
+                    y: Box::default(),
+                    orient: Box::default(),
+                    status: Box::default(),
                 },
                 d!(all_placement: true),
             ),
