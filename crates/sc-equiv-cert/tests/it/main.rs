@@ -12,7 +12,7 @@ mod measure;
 mod own;
 mod reader;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
@@ -20,17 +20,21 @@ use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
 /// A file of the repository, by its path from the repository root.
 #[must_use]
 pub fn repo(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(path)
+    manifest_dir().join("../..").join(path)
 }
 
 /// A fixture of this crate.
 #[must_use]
 pub fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
+    manifest_dir().join("tests/fixtures").join(name)
+}
+
+/// The crate folder, read at run time: a test binary cloned into another worktree keeps the
+/// folder it was compiled in.
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| {
+        panic!("CARGO_MANIFEST_DIR is not set: run the tests with cargo test or nextest")
+    }))
 }
 
 /// A small DPLL solver in process, for tests without the pinned tools. It counts its calls.
