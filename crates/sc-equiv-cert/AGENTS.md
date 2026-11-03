@@ -2,7 +2,13 @@
 
 ## Purpose
 
-Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of the pinned certificate checker. It raises no codes.
+Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of the pinned certificate checker certifaiger (`certifaiger`), and the own split checker (`aiger` reader, `check` obligations, `solver` with CaDiCaL and lrat-trim as processes). It raises no codes; `sc-equiv` maps its results.
+
+## Rules
+
+- certifaiger is the reference. The own checker must agree with it (verdict and failed checks) on every small model before it decides anything; `tests/it/agree.rs` runs both.
+- The reader never panics on file content and never allocates by a count read from the file.
+- Extensions beyond the reference checks (hypothesis cut, chunking, structural shortcut) are trusted logic: each needs a test that it cannot turn a rejection into an accept.
 
 ## Dependency rule
 
@@ -11,5 +17,6 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of
 
 ## Tests
 
-- `nix develop -c cargo nextest run -p sc-equiv-cert`
-- Design pages: `design/equivalence-check/index.md`.
+- `nix develop -c cargo nextest run -p sc-equiv-cert` (an in-process DPLL stands in for the solver).
+- `nix develop .#synth -c cargo nextest run -p sc-equiv-cert agree --run-ignored only`: agreement with the pinned certifaiger, real tools.
+- Design pages: `design/equivalence-check/index.md`, `design/equivalence-check/certificates.md`.

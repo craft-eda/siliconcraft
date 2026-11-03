@@ -1,0 +1,202 @@
+//! Agreement of the own checker with the pinned certifaiger, both with the real tools
+//! (`CaDiCaL`, lrat-trim).
+//!
+//! These tests need the tool manifest of `nix develop .#synth` (`SC_EQUIV_TOOLS`), so they are
+//! `#[ignore]`. Run them with
+//! `nix develop .#synth -c cargo nextest run -p sc-equiv-cert agree --run-ignored only`.
+//! They fail when the manifest is missing.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use sc_equiv_cert::aiger::{Aig, read};
+use sc_equiv_cert::certifaiger::{CertOutcome, EXPECT, invocation, judge};
+use sc_equiv_cert::check::{Options, check_files};
+use sc_equiv_cert::solver::ProcessSolver;
+
+use crate::{fixture, repo};
+
+fn check_script() -> PathBuf {
+    let m = std::env::var("SC_EQUIV_TOOLS")
+        .expect("SC_EQUIV_TOOLS is not set (run under `nix develop .#synth`)");
+    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(m).unwrap()).unwrap();
+    PathBuf::from(j["tools"]["certifaiger"]["path"].as_str().unwrap())
+}
+
+/// The verdict as a list of failed obligation names; `None` for a refusal or another outcome.
+fn reference(model: &Path, witness: &Path, tmp: &Path) -> Option<Vec<String>> {
+    let (args, expect) = invocation(model, witness);
+    let out = Command::new(check_script())
+        .args(args)
+        .env_clear()
+        .env("TMPDIR", tmp)
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    match judge(&expect, out.status.code(), &out.stdout, &out.stderr).outcome {
+        CertOutcome::Accepted => Some(Vec::new()),
+        CertOutcome::Rejected { failed } => {
+            Some(failed.iter().map(|o| o.name().to_owned()).collect())
+        }
+        other => {
+            let _ = EXPECT;
+            eprintln!("certifaiger: {other:?}");
+            None
+        }
+    }
+}
+
+fn ours(model: &Path, witness: &Path, tmp: &Path, threads: usize) -> Option<Vec<String>> {
+    let solver = ProcessSolver::beside(&check_script(), tmp.to_owned());
+    let o = Options {
+        threads,
+        ..Options::default()
+    };
+    match check_files(model, witness, &solver, &o) {
+        Ok(r) => Some(
+            r.failed_kinds()
+                .iter()
+                .map(|k| k.name().to_owned())
+                .collect(),
+        ),
+        Err(e) => {
+            eprintln!("own: {e}");
+            None
+        }
+    }
+}
+
+/// Writes a circuit in ASCII form with its properties as bad states.
+fn write_aag(a: &Aig, p: &Path) {
+    let (i, l) = (a.inputs, a.latch_count());
+    let mut s = format!(
+        "aag {} {i} {l} 0 {} {}\n",
+        a.maxvar(),
+        a.and_count(),
+        a.props.len()
+    );
+    for k in 0..i {
+        writeln!(s, "{}", 2 * (k + 1)).unwrap();
+    }
+    for (k, x) in a.latches.iter().enumerate() {
+        let k = u32::try_from(k).unwrap();
+        writeln!(s, "{} {} {}", 2 * (i + 1 + k), x.next, x.reset).unwrap();
+    }
+    for b in &a.props {
+        writeln!(s, "{b}").unwrap();
+    }
+    for (k, [x, y]) in a.ands.iter().enumerate() {
+        let k = u32::try_from(k).unwrap();
+        writeln!(s, "{} {x} {y}", 2 * (i + l + 1 + k)).unwrap();
+    }
+    std::fs::write(p, s).unwrap();
+}
+
+fn load(p: &Path) -> Aig {
+    read(std::fs::read(p).unwrap().as_slice()).unwrap()
+}
+
+/// The pairs of the repository: the fixtures of this crate, of the search, and of the nix
+/// install check.
+fn pairs() -> Vec<(PathBuf, PathBuf)> {
+    let mut v: Vec<(PathBuf, PathBuf)> = [
+        ("model.aag", "witness.aag"),
+        ("comb-model.aag", "comb-witness.aag"),
+        ("model.aag", "forged.aag"),
+        ("model.aag", "transition.aag"),
+        ("model.aag", "base.aag"),
+        ("model.aag", "several.aag"),
+        ("ind-model.aag", "ind-witness.aag"),
+    ]
+    .iter()
+    .map(|(m, w)| (fixture(m), fixture(w)))
+    .collect();
+    let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+    for n in ["two_counters", "x_miter"] {
+        v.push((
+            d.join(format!("{n}.model.aag")),
+            d.join(format!("{n}.witness.aag")),
+        ));
+    }
+    let n = repo("nix/certifaiger-test");
+    v.push((n.join("model.aag"), n.join("witness.aag")));
+    v.push((n.join("model.aag"), n.join("forged.aag")));
+    v.push((n.join("comb-model.aag"), n.join("comb-witness.aag")));
+    v
+}
+
+fn agree(model: &Path, witness: &Path, tmp: &Path) -> Vec<String> {
+    let r = reference(model, witness, tmp).expect("certifaiger decides");
+    for threads in [1, 4] {
+        let o = ours(model, witness, tmp, threads).expect("own checker decides");
+        assert_eq!(
+            r,
+            o,
+            "{} {} threads {threads}",
+            model.display(),
+            witness.display()
+        );
+    }
+    r
+}
+
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn every_pair_of_the_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut rejected = 0;
+    for (m, w) in pairs() {
+        if !agree(&m, &w, tmp.path()).is_empty() {
+            rejected += 1;
+        }
+    }
+    assert_eq!(rejected, 6);
+}
+
+/// Seeded wrong certificates of the search fixtures: every lemma dropped in turn, every
+/// witness latch with a negated next state, every constant witness reset flipped.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn seeded_wrong_certificates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+    let mut rejected = [0u32; 3];
+    let mut total = [0u32; 3];
+    for name in ["two_counters", "x_miter"] {
+        let m = d.join(format!("{name}.model.aag"));
+        let w = load(&d.join(format!("{name}.witness.aag")));
+        let n_model = load(&m).props.len();
+        let mut mutants: Vec<(usize, Aig)> = Vec::new();
+        // Lemmas come after the model's bads in the witness.
+        for k in n_model..w.props.len() {
+            let mut x = w.clone();
+            x.props.remove(k);
+            mutants.push((0, x));
+        }
+        for j in 0..w.latches.len() {
+            let mut x = w.clone();
+            x.latches[j].next ^= 1;
+            mutants.push((1, x));
+            if w.latches[j].reset < 2 {
+                let mut y = w.clone();
+                y.latches[j].reset ^= 1;
+                mutants.push((2, y));
+            }
+        }
+        for (i, (kind, x)) in mutants.iter().enumerate() {
+            let p = tmp.path().join(format!("{name}-{i}.aag"));
+            write_aag(x, &p);
+            total[*kind] += 1;
+            if !agree(&m, &p, tmp.path()).is_empty() {
+                rejected[*kind] += 1;
+            }
+        }
+    }
+    eprintln!("rejected {rejected:?} of {total:?} (dropped lemma, wrong latch, flipped reset)");
+    // Every negated next state and every flipped reset is wrong; some dropped lemmas are not
+    // needed, but some are.
+    assert_eq!(rejected[1], total[1]);
+    assert_eq!(rejected[2], total[2]);
+    assert!(rejected[0] > 0);
+}

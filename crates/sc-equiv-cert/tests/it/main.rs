@@ -1,0 +1,114 @@
+//! Integration tests of `sc-equiv-cert`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::many_single_char_names,
+    reason = "test code"
+)]
+
+mod agree;
+mod judge;
+mod own;
+mod reader;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
+
+/// A file of the repository, by its path from the repository root.
+#[must_use]
+pub fn repo(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path)
+}
+
+/// A fixture of this crate.
+#[must_use]
+pub fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// A small DPLL solver in process, for tests without the pinned tools. It counts its calls.
+#[derive(Default)]
+pub struct Dpll {
+    pub calls: AtomicU64,
+}
+
+fn dpll(clauses: &[Vec<i32>], assign: &mut Vec<i8>) -> bool {
+    // Unit propagation to a fixed point.
+    let mut trail = Vec::new();
+    loop {
+        let mut changed = false;
+        for c in clauses {
+            let mut free = None;
+            let mut n_free = 0;
+            let mut sat = false;
+            for &l in c {
+                let v = assign[l.unsigned_abs() as usize];
+                let want = if l > 0 { 1 } else { -1 };
+                if v == want {
+                    sat = true;
+                    break;
+                }
+                if v == 0 {
+                    n_free += 1;
+                    free = Some(l);
+                }
+            }
+            if sat {
+                continue;
+            }
+            if n_free == 0 {
+                for v in trail {
+                    assign[v] = 0;
+                }
+                return false;
+            }
+            if n_free == 1 {
+                let l = free.unwrap();
+                assign[l.unsigned_abs() as usize] = if l > 0 { 1 } else { -1 };
+                trail.push(l.unsigned_abs() as usize);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let Some(v) = (1..assign.len()).find(|&v| assign[v] == 0) else {
+        return true;
+    };
+    for val in [1, -1] {
+        assign[v] = val;
+        if dpll(clauses, assign) {
+            return true;
+        }
+    }
+    assign[v] = 0;
+    for v in trail {
+        assign[v] = 0;
+    }
+    false
+}
+
+impl Solver for Dpll {
+    fn solve(&self, cnf: &Cnf, _slot: usize) -> Result<Answer, SolveError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let clauses: Vec<Vec<i32>> = cnf
+            .lits
+            .split(|&l| l == 0)
+            .take(cnf.clauses as usize)
+            .map(<[i32]>::to_vec)
+            .collect();
+        let mut assign = vec![0i8; cnf.vars as usize + 1];
+        Ok(if dpll(&clauses, &mut assign) {
+            Answer::Sat
+        } else {
+            Answer::Unsat
+        })
+    }
+}
