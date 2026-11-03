@@ -142,3 +142,53 @@ Trial on generated miters of register-correspondence designs (gold and implement
 | 999,936 | 8.03 million / 9.53 million | front end only, 13.8 s | 13.1 s | 8.0 GB |
 
 At one million latches the front end alone (building the check circuit, 226 MB) needs 8.0 GB. The SAT phase was not run there. Extrapolating the two measured sizes (exponent about 1.5 for `Inductive` and 1.2 for `Transition`) gives about 6 hours for `Inductive` and 4 hours for `Transition`, one process each with memory well above 8 GB. This is an extrapolation, not a measurement. The time grows faster than the size: 10 times the latches cost 17 times the wall time. The time and memory limits of the `Runner` bound a run, and a stop is `EQV0010`. The test pairs of `nix/certifaiger-test` (three latches at most) take 0.6 s to 1.1 s, almost all of it process start.
+
+## The own split checker
+
+`sc_equiv_cert::check` decides the same obligations as certifaiger [@certifaiger-repo] [@yu-cav21] for a model and a witness without constraint, justice and fairness sections, split into one claim per latch or property. The knob `equiv.checker` selects it (`own`) or certifaiger (`certifaiger`, the default). It uses the `CaDiCaL` and lrat-trim of the pinned certifaiger (the links in its `bin/` directory), so both checkers trust the same solver and proof checker.
+
+The witness maps to the model by certifaiger's rules: its first `MAPPING <n>` comment and the `n` lines `<witness literal> <model literal>` after it, else the `=<n>` names of its inputs and latches, else its first inputs and latches are the model's, in order. A malformed `MAPPING` comment, a pair that is not a positive input or latch literal of each side, or a literal mapped twice is refused (`EQV0006`), and so is an intervention mapping (an `INTERVENTION ` comment or `<n>` in a name); certifaiger reads some of these differently, and the search never writes one. A property is a bad state, or an output of a file without bad states. With `K` the witness latches that the mapping shares:
+
+| Obligation | Claim | How |
+|---|---|---|
+| `Reset` | per latch of `K`: a constant witness reset is the reset of the model latch it shares (a shared model input forces nothing) | constants, no SAT |
+| `Transition` | per latch of `K`: its next state equals the next state of the model latch it shares, over the shared inputs and latches (shared with a model input: fails) | SAT, or the structural shortcut |
+| `Safety` | per model property: the witness properties imply it | SAT with the cut hypothesis |
+| `Base` | per witness property: it holds when every witness latch has its reset value | SAT |
+| `Inductive` | per witness property: it holds after one step from a state where every property holds | SAT with the cut hypothesis |
+
+Each obligation of certifaiger is an implication with one antecedent and a conjunction of the claims as consequent; the antecedents of `Reset` and `Transition` constrain distinct variables of `K` and are always satisfiable. So an obligation holds exactly when every claim holds. `Liveness`, `Decrease`, `Closure` and `Consistent` hold for a model without justice and fairness and are not checked. A claim counts as holding only when `CaDiCaL` answers unsatisfiable (exit 20) and lrat-trim verifies its LRAT proof (exit 20) [@lrat17] [@lrat-trim23], as in certifaiger's script. The proof goes through a named pipe from the solver to lrat-trim, so it is never held in memory or on disk.
+
+Extensions beyond certifaiger, trusted logic outside any machine proof (their written soundness proof is a later item):
+
+- Hypothesis cut: a `Safety` or `Inductive` claim assumes only the witness properties whose support (inputs and latches at the first step) lies inside the support of the claim. A smaller hypothesis can only make a claim fail. A claim that fails is checked again with the closure: every property connected to the claim through shared support. Only a failure there rejects.
+- Chunking: up to `chunk` claims (64) of one obligation in one CNF as the disjunction of their violations; a satisfiable chunk is checked again claim by claim. A run of claims in input order that read the same smallest leaf (the product bits of one multiplier) is not split, up to four chunks.
+- Structural shortcut: a `Transition` claim whose two next-state cones are the same gates, operand for operand, over the same shared variables holds without SAT.
+- Constants are folded while encoding (`x & 0 = 0`, `x & 1 = x`, `x & x = x`, `x & !x = 0`); a chunk whose violations all fold to 0 holds without SAT.
+
+Work runs on `equiv.jobs` threads; each unit's result goes to its own slot, so the failed claims and the log are the same at every thread count. Memory: the two circuits (eight bytes per gate and per latch, four per property), the support index of the witness properties (four bytes per property and support variable, twice), and per worker the CNF of one chunk.
+
+### Its AIGER reader
+
+`sc_equiv_cert::aiger::read` reads both forms of AIGER 1.9 [@aiger11] as the certificates use them. It refuses constraint, justice and fairness sections, a reset other than 0, 1 or the latch itself, and a file that is not reencoded (inputs, then latches, then gates numbered in order, `M = I + L + A`) or whose gates read a variable that is not smaller. Of the symbols and comments it keeps only the mappings. A symbol index is checked per kind, a second symbol for one index is refused, and a symbol or comment line is read whole or refused (longer than 64 KiB, or without a final newline), so no mapping is ever read from part of a line. It never panics on its input and allocates only for values it has read (a mutation test runs 20,000 mutated fixtures in both forms). The crate-first check: `flussab-aiger` (0BSD) is the writer of the models and the test reference reader of `sc-equiv-aig`, and the aiger C library is certifaiger's reader; the checker keeps its own reader (owner decision 20), so no defect of the writer's library or of certifaiger's reader is shared with the checker that is compared with certifaiger.
+
+### Agreement with certifaiger
+
+certifaiger is the reference. The test `agree` of `sc-equiv-cert` (real tools, `nix develop .#synth`) runs both on every pair of the repository (the fixtures of `sc-equiv-cert`, the certificates of `sc-equiv-search` and the pairs of `nix/certifaiger-test`, 13 pairs, 6 of them rejected) and on 30 seeded wrong certificates of the search fixtures (each lemma dropped in turn, each witness latch with a negated next state, each constant witness reset flipped). Both give the same verdict and the same failed checks, at 1 and 4 threads. The tests of the checker without the tools use an in-process DPLL solver and the verdicts certifaiger gave on the same pairs. Each check of the checker is proved by a mutation that one of these tests catches: ignoring `Reset`, dropping `Transition` by an always-true shortcut, dropping `Safety`, `Base` or `Inductive`, a closure or a chunk recheck that always holds.
+
+### Measurements
+
+The synthetic ladder of the trial above (same generator; the witness is the model circuit plus one equality per register pair), `chunk` 64, structural shortcut on, no cut-point sweep, on a shared 16-core host (load average 8 to 70 during the runs). Wall time, peak resident set of the checker process (the solver processes are not counted), and the bytes the checker holds for the two circuits and the support index against the two binary files:
+
+| Latches | Threads | Wall | Peak memory | Held / files | SAT calls | Verdict |
+|---|---|---|---|---|---|---|
+| 9,984 | 1 | 23.3 s | 7 MiB | 2.5 MB / 0.7 MB | 161 | accepted |
+| 9,984 | 16 | 9.9 s | 10 MiB | | 161 | accepted |
+| 99,968 | 1 | 96.6 s | 23 MiB | 20.8 MB / 7.3 MB | 1,611 | accepted |
+| 99,968 | 16 | 11.6 s | 46 MiB | | 1,611 | accepted |
+| 999,936 | 1 | 898.9 s | 198 MiB | 235 MB / 82 MB | 16,105 | accepted |
+| 999,936 | 16 | 117.4 s | 237 MiB | | 16,105 | accepted |
+
+Every Transition claim of the ladder takes the structural shortcut. The negative controls of the trial (a lemma replaced by an equality of unrelated registers, one model gate negated) are rejected at every size with the failed check named (`Inductive`, `Transition`). The wall time is dominated by the `Inductive` chunks of the 32x32 multiplier blocks (one chunk took 8 s to 69 s depending on how the product bits fell into chunks); the cut-point sweep of the trial, which removes that cost, is not built. The memory held is about 2.9 times the binary files (eight bytes per gate against about 2.5 in the file); the target of at most 2x is not met.
+
+Back to back on the same host, unmodified certifaiger took 32.5 s on the 9,984-latch pair (accepted) and 30.4 s on its `neg-lemma` control (`Inductive` failed, as the own checker reports). On the larger pairs it was not run again (the trial above: 890 s at 100k, the front end alone 8 GB at 1M).
