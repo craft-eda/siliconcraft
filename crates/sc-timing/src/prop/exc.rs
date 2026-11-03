@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use sc_api::diag::Diagnostic;
 
 use super::tags::{ExcState, Tag, TagTable};
-use super::{Arr, Env, VOut, merge_into};
+use super::{Arr, Env, LevelOut, VOut, merge_into};
 use crate::codes::EXC_STATES_OVER;
 use crate::cons::Resolved;
 use crate::cons::paths::Entry;
@@ -86,9 +86,9 @@ fn is_pending(s: ExcState) -> bool {
 }
 
 /// The entries of state `s` of the result `out`: a pending state of `out` or one of `tags`.
-fn entries<'a>(tags: &'a TagTable, out: &'a VOut, s: ExcState) -> &'a [Entry] {
+fn entries<'a>(tags: &'a TagTable, states: &'a [Vec<Entry>], s: ExcState) -> &'a [Entry] {
     if is_pending(s) {
-        out.states
+        states
             .get((s.0 & !PENDING) as usize)
             .map_or(&[], Vec::as_slice)
     } else {
@@ -147,7 +147,7 @@ pub(crate) fn settle(env: &Env<'_>, tags: &TagTable, out: &mut VOut, v: u32) {
         t.exc = if let Some(&s) = moved.get(&t.exc) {
             s
         } else {
-            let s = match x.step(&env.res.exceptions, entries(tags, out, t.exc), v) {
+            let s = match x.step(&env.res.exceptions, entries(tags, &out.states, t.exc), v) {
                 None => t.exc,
                 Some(e) => match tags.states().id_of(&e) {
                     Some(s) => s,
@@ -182,14 +182,14 @@ pub(crate) fn settle(env: &Env<'_>, tags: &TagTable, out: &mut VOut, v: u32) {
 /// `TIM0512` when the table would hold more than `limit` states (`timing.exc_states`).
 pub(crate) fn intern_states(
     tags: &mut TagTable,
-    outs: &mut [VOut],
+    outs: &mut [LevelOut],
     limit: usize,
 ) -> Result<(), Diagnostic> {
     let mut fresh: Vec<Vec<Entry>> = Vec::new();
     for o in outs.iter() {
         for (t, _) in &o.tags {
             if is_pending(t.exc) {
-                fresh.push(entries(tags, o, t.exc).to_vec());
+                fresh.push(entries(tags, &o.states, t.exc).to_vec());
             }
         }
     }
@@ -218,7 +218,7 @@ pub(crate) fn intern_states(
             .map(|(t, _)| {
                 if is_pending(t.exc) {
                     tags.states()
-                        .id_of(entries(tags, o, t.exc))
+                        .id_of(entries(tags, &o.states, t.exc))
                         .unwrap_or(ExcState::NONE)
                 } else {
                     t.exc

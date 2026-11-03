@@ -1233,3 +1233,51 @@ fn exception_clocks_may_be_generated() {
     close(a[0] - b[0], 2000.0);
     close(a[1] - b[1], 2000.0);
 }
+
+/// The forward pass gives the same bits whatever the number of vertices of a level it
+/// computes at once: one at a time and a whole level, with pending exception states in the
+/// level (a `-through` that a level moves on).
+#[test]
+fn forward_values_do_not_depend_on_the_piece_size() {
+    let snap = branches();
+    let (t, _) = timer(
+        &snap,
+        &format!(
+            "{HEAD}set_false_path -through [get_pins u_a1/Y] -through [get_pins u_a3/Y]\n\
+             set_multicycle_path 2 -setup -through [get_pins u_b/Y]\n"
+        ),
+    );
+    let job = sc_kernel::Job::new(None);
+    let run = |piece: usize| {
+        let mut vals = t.vals.clone();
+        let mut tags = crate::prop::tags::TagTable::new();
+        let out = crate::prop::fwd::forward_in_pieces(
+            &t.env(),
+            &mut vals,
+            &mut tags,
+            t.grain,
+            piece,
+            &job,
+        )
+        .unwrap();
+        let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let delays: Vec<u64> = out
+            .arc_delay
+            .iter()
+            .flat_map(|d| d.iter().flatten().flatten().map(|v| v.to_bits()))
+            .collect();
+        (
+            bits(&vals.slew),
+            bits(&vals.arrival),
+            vals.tag_slots.clone(),
+            vals.tag_lo.clone(),
+            vals.tag_hi.clone(),
+            delays,
+            tags.states().len(),
+        )
+    };
+    let whole = run(usize::MAX);
+    assert!(whole.6 > 1, "the level moves exception states on");
+    assert_eq!(run(1), whole);
+    assert_eq!(run(2), whole);
+}

@@ -4,7 +4,9 @@
 //! Timing Analysis Program", DAC 1982): the blocks are processed in level order, a block being
 //! in level k when the longest path back to a primary input has k blocks. The split of a level
 //! over threads and its barrier are the timer's own. The vertices of a level are computed in parallel by
-//! [`for_chunks_mut`], each into its own [`VOut`], reading only lower levels. At the barrier of
+//! [`for_chunks_mut`], each into its own [`VOut`], reading only lower levels, in pieces of
+//! `LEVEL_PIECE` vertices: the slews, arc delays and counts of a piece are stored at once, and
+//! its arrivals by tag wait for the barrier. At the barrier of
 //! the level the new tags are interned in sorted order, the per-vertex counts of tag slots are
 //! scanned into offsets (`exclusive_scan`) and the values are written in the order the level
 //! runs its vertices ([`Graph::level_verts`](crate::graph::Graph::level_verts)), so the arrays
@@ -37,7 +39,7 @@ use sc_kernel::{Job, exclusive_scan, for_chunks_mut};
 use super::exc;
 use super::tags::{ExcState, Origin, Tag, TagTable};
 use super::wire::NetWire;
-use super::{ArcDelay, Arr, Env, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
+use super::{ArcDelay, Arr, Env, LevelOut, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
 use crate::checks::{clock_arrival, first_edge, network_latency, source_latency};
 use crate::codes::INVARIANT;
 use crate::delay::{ArcOut, ArcRec, PinThr};
@@ -698,13 +700,24 @@ pub fn eval(
 /// The tags of a vertex result with their IDs, sorted by ID; `None` when a tag has no ID.
 #[must_use]
 pub fn id_row(tags: &TagTable, o: &VOut) -> Option<Vec<(TagId, Arr)>> {
-    let mut row = Vec::with_capacity(o.tags.len());
-    for (t, a) in &o.tags {
+    id_row_of(tags, &o.tags)
+}
+
+/// The tags `row` with their IDs, sorted by ID; `None` when a tag has no ID.
+fn id_row_of(tags: &TagTable, row_tags: &[(Tag, Arr)]) -> Option<Vec<(TagId, Arr)>> {
+    let mut row = Vec::with_capacity(row_tags.len());
+    for (t, a) in row_tags {
         row.push((tags.id_of(t)?, *a));
     }
     row.sort_by_key(|r| r.0);
     Some(row)
 }
+
+/// The vertices of a level computed at once by [`forward`]. Their whole records ([`VOut`]:
+/// arc delays, fallbacks) live for one piece; only the arrivals by tag and the pending states
+/// of each vertex wait for the barrier of the level. A constant, so the work split never
+/// depends on the thread count.
+const LEVEL_PIECE: usize = 1 << 16;
 
 /// Runs the forward pass over all levels.
 ///
@@ -719,6 +732,18 @@ pub fn forward(
     vals: &mut Values,
     tags: &mut TagTable,
     grain: usize,
+    job: &Job,
+) -> Result<FwdOut, Diagnostic> {
+    forward_in_pieces(env, vals, tags, grain, LEVEL_PIECE, job)
+}
+
+/// [`forward`] with `piece` vertices of a level computed at once.
+pub(crate) fn forward_in_pieces(
+    env: &Env<'_>,
+    vals: &mut Values,
+    tags: &mut TagTable,
+    grain: usize,
+    piece: usize,
     job: &Job,
 ) -> Result<FwdOut, Diagnostic> {
     let g = env.graph;
@@ -751,8 +776,37 @@ pub fn forward(
     for l in 0..g.levels() {
         let verts = g.level_verts(l);
         job.charge(verts.len() as u64)?;
-        let n = verts.len();
-        let mut outs = eval(env, vals, tags, &verts, grain);
+        // The results of a level are made in pieces of `piece` vertices: what does not
+        // depend on the tag IDs (slews, arc delays, counts) is stored at once, and only the
+        // arrivals by tag wait for the barrier. A vertex reads lower levels only, so the
+        // values do not depend on the piece size.
+        let mut outs: Vec<LevelOut> = Vec::with_capacity(verts.len());
+        for part in verts.chunks(piece.max(1)) {
+            for (k, mut o) in eval(env, vals, tags, part, grain).into_iter().enumerate() {
+                let v = part[k] as usize;
+                for el in El::ALL {
+                    for rf in Rf::ALL {
+                        vals.slew[Values::slew_ix(v, el, rf)] = o.slew[el.idx()][rf.idx()];
+                    }
+                }
+                for &(a, d) in &o.arcs {
+                    res.arc_delay[a as usize] = d;
+                }
+                res.clamped[v] = o.clamped;
+                res.clamped_ideal[v] = o.clamped_ideal;
+                res.dropped[v] = o.dropped_input;
+                if !o.fallbacks.is_empty() {
+                    res.fallbacks.insert(
+                        u32::try_from(v).unwrap_or(u32::MAX),
+                        std::mem::take(&mut o.fallbacks),
+                    );
+                }
+                outs.push(LevelOut {
+                    tags: std::mem::take(&mut o.tags),
+                    states: std::mem::take(&mut o.states),
+                });
+            }
+        }
         // The barrier. New exception states first, then new tags, each in sorted order.
         exc::intern_states(tags, &mut outs, env.exc_states)?;
         tags.intern_level(
@@ -760,45 +814,25 @@ pub fn forward(
                 .flat_map(|o| o.tags.iter().map(|t| t.0))
                 .collect(),
         );
-        let mut placed: Vec<Vec<(TagId, Arr)>> = Vec::with_capacity(n);
-        for o in &outs {
-            placed.push(
-                id_row(tags, o)
-                    .ok_or_else(|| Diagnostic::new(INVARIANT, "a tag of a level has no ID"))?,
-            );
-        }
-        let counts: Vec<u32> = placed
+        let counts: Vec<u32> = outs
             .iter()
-            .map(|r| u32::try_from(r.len()).unwrap_or(u32::MAX))
+            .map(|o| u32::try_from(o.tags.len()).unwrap_or(u32::MAX))
             .collect();
         let offs = exclusive_scan(&counts)
             .ok_or_else(|| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
         let base = u32::try_from(vals.tag_slots.len())
             .map_err(|_| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
-        for (i, (row, o)) in placed.iter().zip(outs).enumerate() {
+        for (i, o) in outs.into_iter().enumerate() {
+            let row = id_row_of(tags, &o.tags)
+                .ok_or_else(|| Diagnostic::new(INVARIANT, "a tag of a level has no ID"))?;
             let v = verts[i] as usize;
             vals.tag_lo[v] = base + offs[i];
             vals.tag_hi[v] = base + offs[i + 1];
             for (id, arr) in row {
-                vals.tag_slots.push(*id);
+                vals.tag_slots.push(id);
                 for e in arr {
-                    vals.arrival.extend_from_slice(e);
+                    vals.arrival.extend_from_slice(&e);
                 }
-            }
-            for el in El::ALL {
-                for rf in Rf::ALL {
-                    vals.slew[Values::slew_ix(v, el, rf)] = o.slew[el.idx()][rf.idx()];
-                }
-            }
-            for &(a, d) in &o.arcs {
-                res.arc_delay[a as usize] = d;
-            }
-            res.clamped[v] = o.clamped;
-            res.clamped_ideal[v] = o.clamped_ideal;
-            res.dropped[v] = o.dropped_input;
-            if !o.fallbacks.is_empty() {
-                res.fallbacks
-                    .insert(u32::try_from(v).unwrap_or(u32::MAX), o.fallbacks);
             }
         }
     }

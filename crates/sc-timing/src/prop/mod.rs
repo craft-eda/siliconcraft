@@ -137,6 +137,15 @@ pub struct VOut {
     pub states: Vec<Vec<crate::cons::paths::Entry>>,
 }
 
+/// The part of a [`VOut`] that waits for the barrier of its level in the forward pass: the
+/// arrivals by tag and the pending exception states they name.
+pub(crate) struct LevelOut {
+    /// The arrivals by tag.
+    pub(crate) tags: Vec<(tags::Tag, Arr)>,
+    /// The exception states of the tags that the tag table does not have yet (`prop::exc`).
+    pub(crate) states: Vec<Vec<crate::cons::paths::Entry>>,
+}
+
 impl VOut {
     /// An empty result: no tags, no slew.
     #[must_use]
