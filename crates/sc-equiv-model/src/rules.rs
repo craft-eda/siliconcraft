@@ -77,8 +77,9 @@ impl Rules {
 
     /// The same rules with `*` built in `arch`. The function of the model does not change.
     #[must_use]
-    pub fn with_mul(self, arch: MulArch) -> Rules {
-        Rules { mul: arch, ..self }
+    pub fn with_mul(mut self, arch: MulArch) -> Rules {
+        self.mul = arch;
+        self
     }
 
     /// The architecture of `*`.
