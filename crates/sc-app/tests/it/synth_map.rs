@@ -625,7 +625,7 @@ fn scoped(c: &mut Ctx, reg: &Registry, scope: &str, critical: &str) -> Result<Va
 }
 
 #[test]
-fn a_scoped_map_without_an_earlier_map_is_syn0416_and_changes_nothing() {
+fn a_scoped_map_without_an_earlier_map_is_syn0415_and_changes_nothing() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 10);
     let before = c.db.snapshot().epoch;

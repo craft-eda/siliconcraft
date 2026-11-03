@@ -514,12 +514,6 @@ pub fn splice(
             freed.insert(n.raw());
         }
     }
-    // A freed net that an output or a kept literal still names stays.
-    for o in outputs {
-        if let Some(n) = e.net(*o) {
-            freed.remove(&n.raw());
-        }
-    }
     let mut deleted = Vec::with_capacity(region.gates.len());
     for (_, i) in &region.gates {
         txn.delete_inst(*i).map_err(Diagnostic::from)?;

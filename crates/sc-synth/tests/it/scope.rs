@@ -46,7 +46,7 @@ fn each_selector_mode_picks_the_expected_gates() {
 }
 
 /// `y = (a & b) & (c ^ d)`, `z = y & e`, mapped as three gates: `g0` at `a & b`, `g1` at `y`
-/// (reading `a & b` and `c ^ d` as leaves... `c ^ d` inside it), `g2` at `z`.
+/// (covering `c ^ d`), `g2` at `z`.
 fn hand() -> (BitIr, ModuleNets, [Lit; 8]) {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
@@ -78,7 +78,7 @@ fn hand() -> (BitIr, ModuleNets, [Lit; 8]) {
 
 #[test]
 fn a_region_is_the_cover_of_its_gates_and_the_halo_adds_their_fanin_gates() {
-    let (ir, e, [a, b, c, d, i4, ab, cd, y]) = hand();
+    let (ir, e, [a, b, c, d, _, ab, cd, y]) = hand();
     let m = e.bit;
     let none = |_: InstId| false;
     // g1 alone: its nodes are y and c ^ d; its leaves the net of a & b and c, d.
@@ -95,7 +95,6 @@ fn a_region_is_the_cover_of_its_gates_and_the_halo_adds_their_fanin_gates() {
     let r = region(&ir, m, &e, &[(y, InstId::new(21))], 2, &|i| i.raw() == 20);
     assert_eq!(r.gates, vec![(y, InstId::new(21))]);
     assert_eq!(r.leaves, vec![c, d, ab]);
-    let _ = i4;
 }
 
 #[test]

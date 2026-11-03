@@ -327,8 +327,11 @@ fn run_scoped(
     }
     let _ = t.commit("synth.map");
     let after = ctx.db.snapshot();
-    let mut prov = scoped::provider(&ctx.env, &after, nets.clone())?;
-    let worst_after = scoped::worst_gate_slack(&mut prov, &nets, &ctx.env.job)?;
+    // The netlist is committed: a timer that fails now only leaves the slack out.
+    let worst_after = scoped::provider(&ctx.env, &after, nets.clone())
+        .and_then(|mut prov| scoped::worst_gate_slack(&mut prov, &nets, &ctx.env.job))
+        .ok()
+        .flatten();
     out.relaxed = Some(report.relaxed);
     out.scope = Some(ScopeOut {
         regions: report.regions,
