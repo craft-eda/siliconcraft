@@ -41,8 +41,8 @@ use super::expr::affine::affine;
 use super::expr::expr;
 use super::expr::support::{
     CaseKey, KConst, LoopBound, case_hit, case_key, case_range_hit, compound, const_cone, const_of,
-    const_slice, const_value, covers_all, emit_op, expr_kids, expr_node, expr_span, four_state_sel,
-    kval, loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
+    const_slice, const_value, covers_all, emit_op, expr_kids, expr_node, expr_span, kval,
+    loop_bound, packed_type, slice_value, static_hit, static_range_hit, sx, truth_value,
     value_width, xz_const,
 };
 use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
@@ -254,9 +254,6 @@ pub(crate) struct Done {
     pub outside_writes: Vec<(u32, Span)>,
     /// The writes of which only some bits were inside the variable: variable and place.
     pub partial_writes: Vec<(u32, Span, bool)>,
-    /// The `case` statements whose items cover every two-state value of a four-state selector
-    /// and that have no `default`: only an x or z selector takes their no-match path.
-    pub xz_cases: Vec<Span>,
     /// The loop iterations that were unrolled.
     pub iters: u64,
     /// The subroutine calls that were inlined.
@@ -671,7 +668,6 @@ pub(crate) struct Exec<'e> {
     outside_writes: Vec<(u32, Span)>,
     /// The writes of which only some bits were inside their variable.
     partial_writes: Vec<(u32, Span, bool)>,
-    xz_cases: Vec<Span>,
     iters: u64,
     calls: u64,
     limit: u64,
@@ -703,7 +699,6 @@ impl<'e> Exec<'e> {
             undef: Vec::new(),
             outside_writes: Vec::new(),
             partial_writes: Vec::new(),
-            xz_cases: Vec::new(),
             iters: 0,
             calls: 0,
             limit,
@@ -730,7 +725,6 @@ impl<'e> Exec<'e> {
             undef: self.undef,
             outside_writes: self.outside_writes,
             partial_writes: self.partial_writes,
-            xz_cases: self.xz_cases,
             iters: self.iters,
             calls: self.calls,
         }
@@ -2214,8 +2208,10 @@ impl<'e> Exec<'e> {
             hits.push(item_hit);
             bodies.push(it.body);
         }
-        // Items that match every two-state value leave a two-state selector no path that
-        // matches none (IEEE 1800-2023 12.5); a four-state one takes it only when it is x or z.
+        // Items that match every two-state value leave no path that matches none (IEEE
+        // 1800-2023 12.5): a four-state selector would take it only when it is x or z, and the
+        // lowering carries no x or z, which reads as a don't care (6.8, Table 6-7), so the
+        // selector holds a two-state value that an item matches.
         let all: Vec<u32> = items
             .iter()
             .flat_map(|it| it.matches.iter().copied())
@@ -2225,11 +2221,7 @@ impl<'e> Exec<'e> {
             .flat_map(|it| it.ranges.iter().cloned())
             .collect();
         let covered = covers_all(cx, *kind, *sel, (&all, &all_ranges))?;
-        let four = four_state_sel(cx, *sel)?;
-        if covered && four && default.is_none() {
-            self.xz_cases.push(*span);
-        }
-        let flags = (covered && !four, keys.is_some());
+        let flags = (covered, keys.is_some());
         self.select(cx, hits, bodies, *default, *check, span, flags)
     }
 
@@ -2862,7 +2854,7 @@ pub(crate) fn value(cx: &mut Cx<'_>, ext: &mut dyn Reads, layouts: &Layouts, e: 
     let v = ex.out.take();
     let done = ex.finish();
     cx.fold.peak_run(done.iters, done.calls);
-    super::proc::undefined_reads(cx, &done.undef, &done.xz_cases);
+    super::proc::undefined_reads(cx, &done.undef);
     super::proc::outside_writes(cx, &done.outside_writes, &done.partial_writes);
     v.ok_or_else(|| Diagnostic::new(RTL0252, "the expression gave no value"))
 }

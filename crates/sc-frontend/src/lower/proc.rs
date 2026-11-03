@@ -7,7 +7,8 @@
 //!
 //! - `always_comb`, and `always` with an implicit or a level-sensitive event list, are
 //!   combinational: a range that is not assigned on every path becomes a `latch` whose
-//!   enable is the condition under which it was assigned, with the warning `RTL0204`.
+//!   enable is the condition under which it was assigned, with the warning `RTL0204`; a latch
+//!   that nothing reads takes its assigned value with no warning (`Drivers::resolve`).
 //!   `always_latch` makes the same latches without the warning. A level-sensitive list that
 //!   misses a variable that the body reads gives `RTL0208`.
 //! - `always_ff`, and `always` with edge events, make registers. One event is the clock,
@@ -500,10 +501,8 @@ fn classify(cx: &Cx<'_>, p: &Proc) -> R<Mode> {
 // ----- lowering -----
 
 /// The warnings for reads of local variables that were not assigned: one per variable. A static
-/// variable of a subroutine is the error `RTL0258` instead; `xz_cases` are the `case`
-/// statements of the run whose only no-match path is an x or z selector, which the message
-/// names.
-pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef], xz_cases: &[Span]) {
+/// variable of a subroutine is the error `RTL0258` instead.
+pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef]) {
     let mut by_var: BTreeMap<u32, (Span, Vec<(u32, u32)>)> = BTreeMap::new();
     for u in undef {
         let e = by_var.entry(u.var).or_insert((u.span, Vec::new()));
@@ -519,16 +518,10 @@ pub(crate) fn undefined_reads(cx: &mut Cx<'_>, undef: &[Undef], xz_cases: &[Span
             .collect();
         // A static variable of a subroutine would read the value of an earlier call.
         if let Some(sub) = cx.md.subs.iter().find(|s| s.statics.contains(&var)) {
-            let xz = xz_cases.first().map_or_else(String::new, |c| {
-                format!(
-                    "; the path where the selector of the `case` at {} is x or z matches no item and leaves them unwritten",
-                    super::driver::at(cx, c)
-                )
-            });
             let d = Diagnostic::new(
                 RTL0258,
                 format!(
-                    "bits {} of `{name}`, a static variable of subroutine `{}`, are read before the call writes them, so they would hold the value of an earlier call (IEEE 1800-2023 13.3.2){xz}; declare the subroutine `automatic` or assign them first",
+                    "bits {} of `{name}`, a static variable of subroutine `{}`, are read before the call writes them, so they would hold the value of an earlier call (IEEE 1800-2023 13.3.2); declare the subroutine `automatic` or assign them first",
                     text.join(", "),
                     sub.name
                 ),
@@ -681,6 +674,9 @@ pub(crate) fn lower_proc(
     }
 }
 
+/// The latched bits of one variable, and each latch with the value where it is enabled.
+type Latched = (Vec<(u32, u32)>, Vec<(ValueId, ValueId)>);
+
 fn comb(
     cx: &mut Cx<'_>,
     d: &mut Drivers<'_>,
@@ -695,7 +691,7 @@ fn comb(
     ex.run(cx, p.body)?;
     let done = ex.finish();
     cx.fold.peak_run(done.iters, done.calls);
-    undefined_reads(cx, &done.undef, &done.xz_cases);
+    undefined_reads(cx, &done.undef);
     outside_writes(cx, &done.outside_writes, &done.partial_writes);
     if let Some(listed) = listed {
         let missing: Vec<u32> = done
@@ -719,7 +715,7 @@ fn comb(
             cx.diags.push(diag);
         }
     }
-    let mut latched: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+    let mut latched: BTreeMap<u32, Latched> = BTreeMap::new();
     for &(var, lo, hi) in ivs {
         // Neighbours that are assigned on the same paths are one range, so that bits written
         // one by one are one latch.
@@ -745,7 +741,7 @@ fn comb(
             } else {
                 let en = asg.unwrap_or(Cond::Never).value(cx, &span)?;
                 let name = seq_name(cx, d, var, a, b)?;
-                parts.push(op(
+                let q = op(
                     cx,
                     OpSpec::Latch {
                         name: &name,
@@ -753,15 +749,18 @@ fn comb(
                         d: v,
                     },
                     &span,
-                )?);
-                latched.entry(var).or_default().push((a, b));
+                )?;
+                parts.push(q);
+                let e = latched.entry(var).or_default();
+                e.0.push((a, b));
+                e.1.push((q, v));
             }
         }
         let whole = concat(cx, &parts, &span)?;
         d.drive(cx, var, lo, hi - lo, whole, &span)?;
     }
     if !latch_kind {
-        for (var, ranges) in latched {
+        for (var, (ranges, ops)) in latched {
             let name = var_name(cx, var);
             let text: Vec<String> = ranges
                 .iter()
@@ -779,7 +778,7 @@ fn comb(
                 "variable": name,
                 "ranges": ranges.iter().map(|r| [r.0, r.1]).collect::<Vec<_>>(),
             }));
-            cx.diags.push(diag);
+            d.latch(var, ranges, ops, diag);
         }
     }
     Ok(())
@@ -1203,7 +1202,7 @@ fn ff(
         ex.run(cx, rs)?;
         let done = ex.finish();
         cx.fold.peak_run(done.iters, done.calls);
-        undefined_reads(cx, &done.undef, &done.xz_cases);
+        undefined_reads(cx, &done.undef);
         outside_writes(cx, &done.outside_writes, &done.partial_writes);
         // Every variable that the procedure drives gets one constant on every path. The locals
         // of the branch (loop variables, temporaries) are no registers and are not checked.
@@ -1252,7 +1251,7 @@ fn ff(
             ex.run(cx, o)?;
             let done = ex.finish();
             cx.fold.peak_run(done.iters, done.calls);
-            undefined_reads(cx, &done.undef, &done.xz_cases);
+            undefined_reads(cx, &done.undef);
             outside_writes(cx, &done.outside_writes, &done.partial_writes);
             done.st.cur
         }

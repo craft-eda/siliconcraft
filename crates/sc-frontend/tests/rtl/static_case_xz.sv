@@ -1,5 +1,6 @@
-// The same decoder with a four-state selector and no `default`: an x or z selector matches no
-// item, which leaves the static result unwritten (IEEE 1800-2023 12.5, 13.3.2): RTL0258.
+// The decoder with a four-state selector and no `default`: the items cover every two-state
+// value and the lowering carries no x or z, so the static result is written on every path
+// (IEEE 1800-2023 12.5, 13.3.2) and the function lowers.
 module static_case_xz (
     input  logic [1:0] s,
     output logic [3:0] y

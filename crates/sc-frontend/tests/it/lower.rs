@@ -22,8 +22,9 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 182] = [
+const RECORDED: [&str; 184] = [
     "arrays",
+    "case_full_four_state",
     "case_inside_value_range",
     "case_xz_selector",
     "case_xz_wild",
@@ -108,6 +109,7 @@ const RECORDED: [&str; 182] = [
     "instance_array",
     "invalid_node",
     "latch",
+    "latch_unread",
     "library_cell",
     "library_params",
     "loop_dynamic_bound",
@@ -210,7 +212,7 @@ const RECORDED: [&str; 182] = [
 /// The recorded cases without a golden, with the first error code of their lowering, or
 /// `exchange:<name>` for a case whose exchange holds an error diagnostic, which the commands
 /// refuse before lowering; `<name>` is the slang name of the first one.
-const NO_GOLDEN: [(&str, &str); 75] = [
+const NO_GOLDEN: [(&str, &str); 74] = [
     ("clog2_runtime", "RTL0302"),
     ("const_xz", "RTL0201"),
     ("dpi", "RTL0302"),
@@ -261,7 +263,6 @@ const NO_GOLDEN: [(&str, &str); 75] = [
     ("recursive_instance", "exchange:MaxInstanceDepthExceeded"),
     ("redefinition", "exchange:Redefinition"),
     ("rom_param_big", "exchange:ConstEvalExceededMaxSize"),
-    ("static_case_xz", "RTL0258"),
     ("static_init", "RTL0302"),
     ("static_output_path", "RTL0258"),
     ("static_read_first", "RTL0258"),
@@ -601,25 +602,75 @@ fn a_write_in_a_dead_branch_of_a_constant_condition_drives_nothing() {
         "{w}"
     );
     // `sel && !Cfg.RVC` and `!(Cfg.RVC || sel)` are decided by the parameter (the RTL0204 check
-    // above fails for `dead_and` and `dead_or` otherwise); `v` is `a`.
+    // above fails for `dead_and` and `dead_or` otherwise, as `seen` reads them); `v` is `a`.
     assert!(output_is_input("cond_struct_param", "v", "a"), "{text}");
 }
 
+/// The latches of the lowered text of a recorded case, and its `RTL0204` messages.
+fn latches(case: &str) -> (Vec<String>, Vec<String>) {
+    let ex = recorded(case);
+    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap_or_else(|d| panic!("{d:#?}"));
+    let warned = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0204")
+        .map(|d| d.message.clone())
+        .collect();
+    let text = lowered_text(&ex, &[]);
+    let ops = text
+        .lines()
+        .filter(|l| l.contains("= latch "))
+        .map(str::to_owned)
+        .collect();
+    (ops, warned)
+}
+
+/// A case whose constant items cover every two-state value of a four-state selector, with no
+/// default, assigns on every path: the lowering carries no x or z, so the selector always
+/// matches an item (IEEE 1800-2023 12.5). Only `u`, whose items leave `2'b11` out, latches.
 #[test]
-fn static_reads_name_the_x_or_z_path_of_a_case_only_when_there_is_one() {
-    // A four-state selector whose items cover every two-state value: only x or z matches none.
-    let msg = |name: &str| {
-        let errs = lower(&recorded(name), &LowerOptions::defaults(), None).unwrap_err();
-        assert_eq!(errs.len(), 1, "{name}: {errs:#?}");
-        assert_eq!(errs[0].code().as_str(), "RTL0258");
-        errs[0].message.clone()
-    };
+fn a_case_that_covers_a_four_state_selector_has_no_latch() {
+    let (ops, warned) = latches("case_full_four_state");
     assert_eq!(
-        msg("static_case_xz"),
-        "bits [3:0] of `dec`, a static variable of subroutine `dec`, are read before the call writes them, so they would hold the value of an earlier call (IEEE 1800-2023 13.3.2); the path where the selector of the `case` at static_case_xz.sv:316..444 is x or z matches no item and leaves them unwritten; declare the subroutine `automatic` or assign them first"
+        warned,
+        [
+            "this combinational procedure does not assign bits [3:0] of `u` on every path, so they become a latch"
+        ]
     );
-    // A function without a `case` has no such path to name.
-    assert!(!msg("static_two_calls").contains("x or z"));
+    assert_eq!(ops.len(), 1, "{ops:#?}");
+}
+
+/// A static result that a decoder `case` on a four-state selector writes in every item is
+/// written on every path of the call, so the function lowers (no `RTL0258`).
+#[test]
+fn a_static_result_that_a_covering_case_writes_is_assigned() {
+    let ex = recorded("static_case_xz");
+    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert!(
+        l.diags.iter().all(|d| d.severity() != Severity::Error),
+        "{:#?}",
+        l.diags
+    );
+    lowered_text(&ex, &[]);
+}
+
+/// Bits that a combinational procedure leaves unassigned on some path are a latch only when
+/// something reads them: `mask` and the block variable `t` are read only after they are
+/// written, `ft_n` only under a dead branch, so only `held`, which `q` reads, and `part`, which
+/// the procedure reads on a path that does not write it, are latches.
+#[test]
+fn bits_that_nothing_reads_are_no_latch() {
+    let (ops, warned) = latches("latch_unread");
+    assert_eq!(
+        warned,
+        [
+            "this combinational procedure does not assign bits [3:0] of `held` on every path, so they become a latch",
+            "this combinational procedure does not assign bits [3:0] of `part` on every path, so they become a latch"
+        ]
+    );
+    assert_eq!(ops.len(), 2, "{ops:#?}");
+    assert!(ops[0].contains("held"), "{ops:#?}");
+    assert!(ops[1].contains("part"), "{ops:#?}");
 }
 
 #[test]

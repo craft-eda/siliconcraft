@@ -2,13 +2,22 @@ sc.word 1
 module "cond_struct_param" {
   %0 = input "a" : i4 loc "cond_struct_param.sv" 560..561
   %1 = input "sel" : i1 loc "cond_struct_param.sv" 586..589
-  %2 = not %0 : i4 loc "cond_struct_param.sv" 1129..1131
-  %3 = mux %1, %2, %0 : i4 loc "cond_struct_param.sv" 1115..1132
-  %4 = not %0 : i4 loc "cond_struct_param.sv" 1323..1325
-  %5 = xor %4, %0 : i4 loc "cond_struct_param.sv" 1422..1427
-  %6 = or %5, %0 : i4 loc "cond_struct_param.sv" 1478..1483
+  %2 = dontcare : i1 loc "cond_struct_param.sv" 1938..1943
+  %3 = dontcare : i1 loc "cond_struct_param.sv" 1945..1954
+  %4 = dontcare : i1 loc "cond_struct_param.sv" 1956..1965
+  %5 = dontcare : i1 loc "cond_struct_param.sv" 1967..1975
+  %6 = dontcare : i1 loc "cond_struct_param.sv" 1977..1985
+  %7 = dontcare : i1 loc "cond_struct_param.sv" 1987..1995
+  %8 = dontcare : i1 loc "cond_struct_param.sv" 1997..2004
+  %9 = concat %2, %3, %4, %5, %6, %7, %8 : i7 loc "cond_struct_param.sv" 1937..2005
+  %10 = not %0 : i4 loc "cond_struct_param.sv" 1158..1160
+  %11 = mux %1, %10, %0 : i4 loc "cond_struct_param.sv" 1144..1161
+  %12 = not %0 : i4 loc "cond_struct_param.sv" 1352..1354
+  %13 = xor %12, %0 : i4 loc "cond_struct_param.sv" 1451..1456
+  %14 = or %13, %0 : i4 loc "cond_struct_param.sv" 1507..1512
   output "y" %0 loc "cond_struct_param.sv" 614..615
-  output "z" %3 loc "cond_struct_param.sv" 640..641
-  output "w" %6 loc "cond_struct_param.sv" 666..667
+  output "z" %11 loc "cond_struct_param.sv" 640..641
+  output "w" %14 loc "cond_struct_param.sv" 666..667
   output "v" %0 loc "cond_struct_param.sv" 692..693
+  output "seen" %9 loc "cond_struct_param.sv" 718..722
 }

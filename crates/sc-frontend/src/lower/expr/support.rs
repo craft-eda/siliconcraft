@@ -712,7 +712,8 @@ pub(crate) fn static_range_hit(
 }
 
 /// Whether the items `matches` and the ranges `ranges` match every two-state value of the
-/// selector `sel`, so that a two-state selector always matches an item (IEEE 1800-2023 12.5).
+/// selector `sel`, so that the selector, which the lowering keeps two-state, always matches an
+/// item (IEEE 1800-2023 12.5).
 /// `false` when an item is not a constant, or when the selector is wider than 16 bits or the
 /// values times the items are above 2^22, which bounds the work. A range with a bound that has
 /// x or z bits matches nothing.
@@ -779,14 +780,6 @@ pub(crate) fn covers_all(
         }
     }
     Ok(true)
-}
-
-/// Whether the selector `sel` has a four-state type, so that it can be x or z.
-///
-/// # Errors
-/// A diagnostic when the exchange is malformed.
-pub(crate) fn four_state_sel(cx: &Cx<'_>, sel: u32) -> R<bool> {
-    Ok(ty_of(cx, sel)?.four)
 }
 
 /// The one-bit match of item `item` against the lowered selector `sel`, which is the value of

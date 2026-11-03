@@ -17,7 +17,8 @@ module cond_struct_param #(
     output logic [3:0] y,
     output logic [3:0] z,
     output logic [3:0] w,
-    output logic [3:0] v
+    output logic [3:0] v,
+    output logic [6:0] seen
 );
   logic taken, dead_else, dead_item, dead_sig, dead_def, dead_and, dead_or;
   logic [3:0] wide;
@@ -69,4 +70,6 @@ module cond_struct_param #(
     end
     if (!(Cfg.RVC || sel)) dead_or = sel;
   end
+  // The variables are read, so a latch of theirs would be kept with `RTL0204`.
+  assign seen = {taken, dead_else, dead_item, dead_sig, dead_def, dead_and, dead_or};
 endmodule

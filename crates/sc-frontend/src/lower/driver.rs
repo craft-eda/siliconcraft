@@ -223,6 +223,19 @@ pub(crate) struct Drivers<'a> {
     pub(super) folded: BTreeMap<ValueId, Bits>,
     /// The groups of continuous drivers of one constant that are merged (`RTL0265`).
     const_merges: Vec<ConstMerge>,
+    /// The latches of combinational procedures, decided in `resolve` (`Drivers::latch`).
+    latches: Vec<Latch>,
+}
+
+/// The latches that one combinational procedure infers for one variable, with their warning.
+struct Latch {
+    var: u32,
+    /// The latched bits, `lo..hi`.
+    ranges: Vec<(u32, u32)>,
+    /// Each latch: its value and the value that it takes where it is enabled.
+    ops: Vec<(ValueId, ValueId)>,
+    /// The warning `RTL0204`.
+    warning: Diagnostic,
 }
 
 /// Continuous drivers of one variable that write the same range with the same constant.
@@ -401,6 +414,7 @@ impl<'a> Drivers<'a> {
             merged_ops: Vec::new(),
             folded: BTreeMap::new(),
             const_merges: Vec::new(),
+            latches: Vec::new(),
         };
         let mut errors: Vec<Diagnostic> = Vec::new();
         // (variable, low, high, unit)
@@ -1706,12 +1720,66 @@ impl Drivers<'_> {
         Ok(ValueId::new(cx.ir.op_results(op).start))
     }
 
+    /// Records the latches `ops` (value, enabled value) that a combinational procedure infers
+    /// for bits `ranges` of `var`, and their warning `RTL0204`; `resolve` decides them.
+    pub(crate) fn latch(
+        &mut self,
+        var: u32,
+        ranges: Vec<(u32, u32)>,
+        ops: Vec<(ValueId, ValueId)>,
+        warning: Diagnostic,
+    ) {
+        self.latches.push(Latch {
+            var,
+            ranges,
+            ops,
+            warning,
+        });
+    }
+
+    /// Keeps the latches whose bits something reads, with their warning. A latch that nothing
+    /// reads holds a value that no one sees (every read of the variable, in the procedure
+    /// before it writes it, in another procedure, a continuous assignment, an instance
+    /// connection or an output port, takes a placeholder of its piece), so it takes the value
+    /// where it is enabled, as on the paths that assign the bits, and no warning.
+    fn decide_latches(&mut self, cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
+        let mut map: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+        let mut dead: Vec<OpId> = Vec::new();
+        for l in std::mem::take(&mut self.latches) {
+            // The pieces are sorted and disjoint: the ones that overlap `lo..hi` start at the
+            // first that ends above `lo`, so each range costs a search and its own pieces.
+            let read = self.vars[l.var as usize].as_ref().is_some_and(|st| {
+                l.ranges.iter().any(|&(lo, hi)| {
+                    let first = st.pieces.partition_point(|p| p.hi <= lo);
+                    st.pieces[first..]
+                        .iter()
+                        .take_while(|p| p.lo < hi)
+                        .any(|p| p.ph.is_some())
+                })
+            });
+            if read {
+                cx.diags.push(l.warning);
+                continue;
+            }
+            for (q, d) in l.ops {
+                map.insert(q, d);
+                dead.push(cx.ir.value_op(q));
+            }
+        }
+        if dead.is_empty() {
+            return Ok(());
+        }
+        cx.ir.replace_uses_map(&map)?;
+        cx.ir.kill_ops(&dead)
+    }
+
     /// Gives every placeholder the value of its driver and removes the placeholders.
     ///
     /// # Errors
     /// `RTL0217` for a chain of placeholders that comes back to itself, and the errors of the
     /// ops.
-    pub(crate) fn resolve(self, cx: &mut Cx<'_>) -> Result<bool, Vec<Diagnostic>> {
+    pub(crate) fn resolve(mut self, cx: &mut Cx<'_>) -> Result<bool, Vec<Diagnostic>> {
+        self.decide_latches(cx).map_err(|e| vec![e])?;
         let n = self.phs.len();
         self.merge_notes(cx);
         self.constant_warnings(cx);

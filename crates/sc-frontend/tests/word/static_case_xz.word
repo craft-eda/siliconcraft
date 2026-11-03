@@ -1,0 +1,19 @@
+sc.word 1
+module "static_case_xz" {
+  %0 = input "s" : i2 loc "static_case_xz.sv" 288..289
+  %1 = const 0x0 : i2 loc "static_case_xz.sv" 372..500
+  %2 = icmp eq %0, %1 : i1 loc "static_case_xz.sv" 372..500
+  %3 = const 0x1 : i2 loc "static_case_xz.sv" 372..500
+  %4 = icmp eq %0, %3 : i1 loc "static_case_xz.sv" 372..500
+  %5 = const 0x2 : i2 loc "static_case_xz.sv" 372..500
+  %6 = icmp eq %0, %5 : i1 loc "static_case_xz.sv" 372..500
+  %7 = const 0x1 : i4 loc "static_case_xz.sv" 399..406
+  %8 = const 0x2 : i4 loc "static_case_xz.sv" 426..433
+  %9 = const 0x4 : i4 loc "static_case_xz.sv" 453..460
+  %10 = const 0x8 : i4 loc "static_case_xz.sv" 480..487
+  %11 = or %2, %4 : i1 loc "static_case_xz.sv" 372..500
+  %12 = mux %2, %7, %8 : i4 loc "static_case_xz.sv" 372..500
+  %13 = mux %6, %9, %10 : i4 loc "static_case_xz.sv" 372..500
+  %14 = mux %11, %12, %13 : i4 loc "static_case_xz.sv" 372..500
+  output "y" %14 loc "static_case_xz.sv" 314..315
+}
