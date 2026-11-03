@@ -561,3 +561,233 @@ fn map_relax_is_accepted_and_keeps_the_misses() {
     // This design has one cone per output, so both variants give the same netlist; the
     // cover-level tests in sc-synth show the difference.
 }
+
+fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
+    c.env.knobs.insert(k.into(), v);
+}
+
+fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
+    c.env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .collect()
+}
+
+/// The live instances of the design: ID, name and master.
+fn insts(c: &Ctx) -> Vec<(u32, String, String)> {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .filter(|&i| *d.insts.alive.get(i))
+        .map(|i| {
+            let master = match *d.insts.master.get(i) {
+                sc_db::MasterRef::LibCell(l) => d.libs.as_deref().unwrap().master(l).name.clone(),
+                sc_db::MasterRef::Module(m) => format!("module {}", m.raw()),
+            };
+            (i, c.db.name(*d.insts.name.get(i)).to_owned(), master)
+        })
+        .collect()
+}
+
+/// The gates of the stored literal table: (root literal, instance).
+fn gates(c: &Ctx) -> Vec<(u32, u32)> {
+    c.db.snapshot()
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets()
+        .modules
+        .iter()
+        .flat_map(|m| m.gates.iter().map(|(l, i)| (l.raw(), i.raw())))
+        .collect()
+}
+
+/// `synth.map` with `map.scope` and `map.critical` set; `percent_cells:<p>` sets
+/// `map.critical_percent` too.
+fn scoped(c: &mut Ctx, reg: &Registry, scope: &str, critical: &str) -> Result<Value, Diagnostic> {
+    knob(c, "map.scope", KnobValue::Str(scope.into()));
+    let mode = match critical.split_once(':') {
+        Some((m, p)) => {
+            knob(
+                c,
+                "map.critical_percent",
+                KnobValue::Float(p.parse().unwrap()),
+            );
+            m
+        }
+        None => critical,
+    };
+    knob(c, "map.critical", KnobValue::Str(mode.into()));
+    call(reg, c)
+}
+
+#[test]
+fn a_scoped_map_without_an_earlier_map_is_syn0416_and_changes_nothing() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 10);
+    let before = c.db.snapshot().epoch;
+    let err = scoped(&mut c, &reg, "critical", "slack").unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0415");
+    assert!(
+        err.message.contains("map.scope = critical"),
+        "{}",
+        err.message
+    );
+    assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn a_critical_map_with_nothing_critical_keeps_the_epoch_and_says_so() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1_000_000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    let before = c.db.snapshot().epoch;
+    let netlist = insts(&c);
+    objective(&mut c, "delay");
+    let out = scoped(&mut c, &reg, "critical", "slack").unwrap();
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(insts(&c), netlist);
+    assert_eq!(out["scope"]["replaced"], 0, "{out}");
+    let notes: Vec<Diagnostic> = emitted(&mut c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == "SYN0414")
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0]
+            .message
+            .contains("map.scope = critical with map.critical = slack: no gate is in the scope"),
+        "{}",
+        notes[0].message
+    );
+}
+
+#[test]
+fn a_critical_splice_keeps_the_instances_outside_and_reads_back() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 10);
+    call(&reg, &mut c).unwrap();
+    let before_insts = insts(&c);
+    let before_gates = gates(&c);
+    let before = c.db.snapshot().epoch;
+    objective(&mut c, "delay");
+    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
+    // The worst 30 % of the gates, no halo: some gates stay outside. The self-check (read
+    // back and proved against the Bit IR) is on.
+    let out = scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap();
+    assert_ne!(c.db.snapshot().epoch, before);
+    let replaced = usize::try_from(out["scope"]["replaced"].as_u64().unwrap()).unwrap();
+    assert!(replaced >= 1 && replaced < before_gates.len(), "{out}");
+    let after_gates = gates(&c);
+    let kept: Vec<u32> = before_gates
+        .iter()
+        .filter(|g| after_gates.iter().any(|a| a.1 == g.1))
+        .map(|g| g.1)
+        .collect();
+    assert_eq!(kept.len() + replaced, before_gates.len());
+    let after_insts = insts(&c);
+    // Every instance that was not replaced keeps its ID, name and master.
+    for i in &before_insts {
+        if kept.contains(&i.0) || !before_gates.iter().any(|g| g.1 == i.0) {
+            assert!(after_insts.contains(i), "{i:?} lost");
+        } else {
+            assert!(!after_insts.iter().any(|a| a.0 == i.0), "{i:?} not deleted");
+        }
+    }
+    // New gates continue the names of the module.
+    let old_names: Vec<&String> = before_insts.iter().map(|i| &i.1).collect();
+    for a in &after_insts {
+        if !before_insts.iter().any(|b| b.0 == a.0) {
+            assert!(a.1.starts_with('g') && !old_names.contains(&&a.1), "{a:?}");
+        }
+    }
+    // The map record names every gate of the literal table.
+    let snap = c.db.snapshot();
+    let rec = snap
+        .design
+        .ext::<sc_synth::MapRecord>(&sc_synth::MAP_RECORD)
+        .unwrap();
+    for (_, i) in &after_gates {
+        assert!(
+            rec.cell(sc_core::id::InstId::new(*i)).is_some(),
+            "gate {i} has no record row"
+        );
+    }
+    c.db.undo().unwrap();
+    assert_eq!(insts(&c), before_insts, "undo brings the area netlist back");
+}
+
+#[test]
+fn critical_then_noncritical_reads_back_and_a_resized_gate_stays() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 10);
+    call(&reg, &mut c).unwrap();
+    objective(&mut c, "delay");
+    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
+    scoped(&mut c, &reg, "critical", "percent_cells:30").unwrap();
+    // Resize one gate by hand: another drive strength of the same cell.
+    let snap = c.db.snapshot();
+    let libs = snap.design.libs.as_deref().unwrap();
+    let (inst, new_cell) = gates(&c)
+        .iter()
+        .find_map(|&(_, i)| {
+            let sc_db::MasterRef::LibCell(cur) = *snap.design.insts.master.get(i) else {
+                return None;
+            };
+            let m = libs.master(cur);
+            let base = m.name.rsplit_once('_')?.0;
+            (0..libs.cell_count()).find_map(|k| {
+                let l = sc_core::id::LibCellId::new(k);
+                let o = libs.master(l);
+                (l != cur
+                    && o.name.rsplit_once('_').map(|x| x.0) == Some(base)
+                    && o.pins
+                        .iter()
+                        .map(|p| &p.name)
+                        .eq(m.pins.iter().map(|p| &p.name)))
+                .then_some((i, l))
+            })
+        })
+        .unwrap();
+    let mut t = c.db.begin();
+    t.set_master(
+        sc_core::id::InstId::new(inst),
+        sc_db::MasterRef::LibCell(new_cell),
+    )
+    .unwrap();
+    let _ = t.commit("size");
+    let sized = insts(&c).into_iter().find(|i| i.0 == inst).unwrap();
+    objective(&mut c, "area");
+    let out = scoped(&mut c, &reg, "noncritical", "percent_cells:30").unwrap();
+    assert!(out["scope"]["excluded"].as_u64().unwrap() >= 1, "{out}");
+    assert!(
+        insts(&c).contains(&sized),
+        "the resized gate {sized:?} was remapped"
+    );
+}
+
+#[test]
+fn a_scoped_map_is_the_same_at_any_thread_count() {
+    let reg = registry();
+    let run = || {
+        let mut c = timed_ctx(&reg, 10);
+        call(&reg, &mut c).unwrap();
+        objective(&mut c, "delay");
+        let out = scoped(&mut c, &reg, "critical", "slack").unwrap();
+        objective(&mut c, "area");
+        let out2 = scoped(&mut c, &reg, "noncritical", "slack").unwrap();
+        (out.to_string(), out2.to_string(), insts(&c), gates(&c))
+    };
+    let first = sc_kernel::pool(1).unwrap().install(run);
+    for threads in [8, 16] {
+        assert_eq!(
+            sc_kernel::pool(threads).unwrap().install(run),
+            first,
+            "{threads} threads"
+        );
+    }
+}

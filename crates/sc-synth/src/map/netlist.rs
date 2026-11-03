@@ -68,6 +68,8 @@ pub struct NetlistStats {
     pub notes: Vec<Diagnostic>,
     /// The net of each literal and the gate of each cover root, per module.
     pub lit_nets: LitNets,
+    /// The map record: each gate instance written and its cell, in write order.
+    pub record: Vec<(InstId, LibCellId)>,
 }
 
 impl NetlistStats {
@@ -247,7 +249,7 @@ fn tri_of(ir: &BitIr, m: BModuleId, t: TriId, libs: &LibSet) -> Result<TriShape,
 
 /// The input pins of a combinational cell in ascending pin order, the order of `Gate::inputs`,
 /// and its output pin.
-fn gate_pins(m: &Master) -> Option<(Vec<u16>, u16)> {
+pub(super) fn gate_pins(m: &Master) -> Option<(Vec<u16>, u16)> {
     let (out, mut ins) = comb_pins(m)?;
     ins.sort_unstable();
     Some((ins, out))
@@ -923,6 +925,7 @@ impl Mw<'_> {
             let region = self.ir.node_dp_region(g.root.node());
             let inst = self.add_cell(txn, &format!("g{k}"), false, g.cell, region, stats)?;
             self.gate_insts.push((g.root, inst));
+            stats.record.push((inst, g.cell));
             stats.gates += 1;
             for (pin, lit) in ins.iter().zip(&g.inputs) {
                 let what = format!("gate g{k} pin {pin}");

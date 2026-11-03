@@ -76,6 +76,26 @@ sc_api::knobs! {
         /// `per_output` each to its own best arrival; `worst` every output of the module to at
         /// least the worst best arrival of the module when one output misses.
         relax: String = "per_output", one_of("per_output", "worst"), proposed, experimental, semantic;
+        /// What the map covers: `all` the whole Bit IR, written as a new netlist; `critical`
+        /// the gates of an earlier map that `map.critical` picks, plus `map.scope_halo` levels
+        /// of their fan-in gates; `noncritical` the other gates, without those that another
+        /// step changed. A scoped map covers its region under the provider's times and splices
+        /// it into the netlist.
+        scope: String = "all", one_of("all", "critical", "noncritical"), proposed, experimental, semantic;
+        /// The critical-set selector: `slack` takes the gates whose slack is below
+        /// `map.critical_slack`; `wns_range` those whose slack is at most the worst slack plus
+        /// `map.critical_range` times its magnitude; `percent_cells` the `map.critical_percent`
+        /// percent of gates with the worst slack, ties by instance ID.
+        critical: String = "slack", one_of("slack", "wns_range", "percent_cells"), literature("Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network"), experimental, semantic;
+        /// The slack in ps below which `map.critical = slack` takes a gate.
+        critical_slack: f64 = 0.0, any, proposed, experimental, semantic;
+        /// The window of `map.critical = wns_range`, as a multiple of the magnitude of the
+        /// worst slack.
+        critical_range: f64 = 0.1, range(0.0, 100.0), proposed, experimental, semantic;
+        /// The share in percent of the gates that `map.critical = percent_cells` takes.
+        critical_percent: f64 = 10.0, range(0.0, 100.0), proposed, experimental, semantic;
+        /// The levels of fan-in gates added to the critical gates of `map.scope = critical`.
+        scope_halo: i64 = 1, range(0, 8), literature("Singh, Wang, Brayton and Sangiovanni-Vincentelli, 1988, the epsilon-critical network"), experimental, semantic;
     }
 }
 

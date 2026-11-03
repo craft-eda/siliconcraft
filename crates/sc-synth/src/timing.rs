@@ -228,6 +228,23 @@ pub trait TimingProvider {
     /// As [`TimingProvider::bounds`].
     fn slack(&mut self, m: BModuleId, lits: &[Lit], job: &Job) -> Result<Vec<f64>, Diagnostic>;
 
+    /// The times of a region of module `m` that a scoped map replaces, made of the gate
+    /// instances `gates` (ascending): for each literal of `inputs` the arrival at the driver
+    /// pin of its net (NaN where none reaches it); for each literal of `outputs` the earliest
+    /// required time over the sinks of its net outside the region (infinite without one) and
+    /// the load of those sinks in fF. The result lists the literals in the order given.
+    ///
+    /// # Errors
+    /// As [`TimingProvider::bounds`].
+    fn times(
+        &mut self,
+        m: BModuleId,
+        gates: &[InstId],
+        inputs: &[Lit],
+        outputs: &[Lit],
+        job: &Job,
+    ) -> Result<Bounds, Diagnostic>;
+
     /// The times of datapath region `r`, from the region tags on instances.
     ///
     /// # Errors

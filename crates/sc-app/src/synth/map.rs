@@ -20,9 +20,9 @@ use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0005, SYN0412, SYN0506, SYN0507};
 use sc_synth::timing::wire_model;
 use sc_synth::{
-    CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, MapKnobs, MapOpts,
-    MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets, SynthKnobs, TimingProvider,
-    WireModel, check_netlist_with, map_design_timed,
+    CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, MAP_RECORD, MapKnobs,
+    MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets, SynthKnobs,
+    TimingProvider, WireModel, check_netlist_with, map_design_timed,
 };
 use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::provider::{NetlistTiming, ProviderOpts};
 use super::rtl::contract;
+use super::scoped;
 use crate::builtin::fail;
 use crate::registry::Registry;
 
@@ -54,19 +55,25 @@ pub struct Mapping {
     /// The total area of the library cells, in square microns.
     pub area_um2: f64,
     /// The area of the flops, latches and clock gates, in square microns.
-    pub seq_area_um2: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq_area_um2: Option<f64>,
     /// The number of combinational cells, inverters included.
     pub gates: u32,
     /// The number of flops.
-    pub flops: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flops: Option<u32>,
     /// The number of latches.
-    pub latches: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latches: Option<u32>,
     /// The number of clock gates.
-    pub clock_gates: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_gates: Option<u32>,
     /// The number of library cells that the RTL instantiates.
-    pub fixed_cells: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_cells: Option<u32>,
     /// The number of tri-state cells.
-    pub tri_cells: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tri_cells: Option<u32>,
     /// The number of instances of modules.
     pub instances: u32,
     /// The number of instances of each library cell, by cell name.
@@ -79,6 +86,30 @@ pub struct Mapping {
     /// under the mapper's delay model, in ps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worst_arrival_ps: Option<f64>,
+    /// With `map.scope = critical` or `noncritical`: what the scoped map did. The counts of
+    /// sequential, fixed and tri-state cells above are absent then: the splice does not change
+    /// them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeOut>,
+}
+
+/// What a scoped map did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ScopeOut {
+    /// The modules with a non-empty region.
+    pub regions: u32,
+    /// The gates the regions replaced.
+    pub replaced: u32,
+    /// The gates the splices made.
+    pub created: u32,
+    /// The gates that another step changed, kept out of the scope.
+    pub excluded: u32,
+    /// The worst slack of a gate before the map, in ps, under the provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worst_slack_before_ps: Option<f64>,
+    /// The worst slack of a gate after the splice, in ps, under a refreshed provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worst_slack_after_ps: Option<f64>,
 }
 
 struct MapCmd;
@@ -160,17 +191,176 @@ fn clear_netlist(t: &mut Txn<'_>) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+/// The options of the read-back.
+fn check_opts(ctx: &Ctx, check: &CheckKnobs, sat: &SatKnobs) -> CheckOpts {
+    CheckOpts {
+        sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
+        budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+        escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
+        members: MEMBER_TRIES,
+        local: check.local_match,
+        seed: ctx.env.rng(TaskKey(0)).next_u64(),
+    }
+}
+
+/// The counts of the netlist in `d`: modules, library cells, their area and names, module
+/// instances, and the gates of the map record.
+fn netlist_counts(d: &sc_db::Design, record: &MapRecord) -> Mapping {
+    let mut out = Mapping {
+        modules: 0,
+        cells: 0,
+        area_um2: 0.0,
+        seq_area_um2: None,
+        gates: 0,
+        flops: None,
+        latches: None,
+        clock_gates: None,
+        fixed_cells: None,
+        tri_cells: None,
+        instances: 0,
+        by_cell: BTreeMap::new(),
+        relaxed: None,
+        worst_arrival_ps: None,
+        scope: None,
+    };
+    out.modules = u32::try_from(
+        (0..d.modules.len())
+            .filter(|&i| *d.modules.alive.get(i))
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    for i in 0..d.insts.len() {
+        if !*d.insts.alive.get(i) {
+            continue;
+        }
+        match *d.insts.master.get(i) {
+            sc_db::MasterRef::Module(_) => out.instances += 1,
+            sc_db::MasterRef::LibCell(c) => {
+                let Some(libs) = d.libs.as_deref() else {
+                    continue;
+                };
+                let m = libs.master(c);
+                out.cells += 1;
+                out.area_um2 += m.area_um2.unwrap_or(0.0);
+                *out.by_cell.entry(m.name.clone()).or_default() += 1;
+                if record.cell(sc_core::id::InstId::new(i)) == Some(c) {
+                    out.gates += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `synth.map` with `map.scope = critical | noncritical`.
+fn run_scoped(
+    ctx: &mut Ctx,
+    snap: &sc_db::Snapshot,
+    bit: &BitIr,
+    lib: &MatchLib,
+    map: &MapKnobs,
+    opts: MapOpts,
+    checks: Option<&CheckOpts>,
+) -> Result<Mapping, Diagnostic> {
+    let bounds = ctx.env.live.phase("bounds");
+    let mut t = ctx.db.begin();
+    let planned = match scoped::plan(&ctx.env, snap, &mut t, bit, lib, map, opts) {
+        Ok(p) => p,
+        Err(diags) => {
+            drop(t);
+            return Err(fail(ctx, diags, "mapping the scope"));
+        }
+    };
+    drop(bounds);
+    let (nets, map_record, report) = match planned {
+        scoped::Planned::Noop(note) => {
+            // No change: the transaction is dropped, so the epoch stays.
+            drop(t);
+            ctx.env.emit(note);
+            let record = snap
+                .design
+                .ext::<MapRecord>(&MAP_RECORD)
+                .cloned()
+                .unwrap_or_default();
+            let mut out = netlist_counts(&snap.design, &record);
+            out.scope = Some(ScopeOut {
+                regions: 0,
+                replaced: 0,
+                created: 0,
+                excluded: 0,
+                worst_slack_before_ps: None,
+                worst_slack_after_ps: None,
+            });
+            return Ok(out);
+        }
+        scoped::Planned::Spliced(n, r, rep) => (n, r, rep),
+    };
+    let _check = ctx.env.live.phase("check");
+    if let Some(o) = checks {
+        let charged = ctx.env.job.charge(
+            u64::from(bit.node_count())
+                .max(1)
+                .saturating_mul(u64::from(o.sim_words)),
+        );
+        if let Err(e) = charged {
+            drop(t);
+            return Err(e);
+        }
+        if let Err(diags) =
+            check_netlist_with(bit, t.design(), Some(&nets), o, &ctx.env.job, &|d, n| {
+                ctx.env.live.progress(d, n);
+            })
+        {
+            drop(t);
+            return Err(fail(ctx, diags, "checking the netlist"));
+        }
+    } else {
+        ctx.env.emit(Diagnostic::new(
+            SYN0005,
+            "pass synth.map was not compared with its input",
+        ));
+    }
+    let mut out = netlist_counts(t.design(), &map_record);
+    if let Err(e) = scoped::store(&mut t, &nets, map_record) {
+        drop(t);
+        return Err(e);
+    }
+    let _ = t.commit("synth.map");
+    let after = ctx.db.snapshot();
+    let mut prov = scoped::provider(&ctx.env, &after, nets.clone())?;
+    let worst_after = scoped::worst_gate_slack(&mut prov, &nets, &ctx.env.job)?;
+    out.relaxed = Some(report.relaxed);
+    out.scope = Some(ScopeOut {
+        regions: report.regions,
+        replaced: report.replaced,
+        created: report.created,
+        excluded: report.excluded,
+        worst_slack_before_ps: report.worst_slack_before_ps,
+        worst_slack_after_ps: worst_after,
+    });
+    record(ctx, &out);
+    for (name, v) in [
+        ("replaced", f64::from(report.replaced)),
+        ("created", f64::from(report.created)),
+    ] {
+        ctx.env
+            .events
+            .metric(None, &format!("synth.map.scope.{name}"), v);
+    }
+    if let Some(w) = worst_after {
+        ctx.env
+            .events
+            .metric(None, "synth.map.scope.worst_slack_after_ps", w);
+    }
+    Ok(out)
+}
+
 /// Records the counts as metrics.
 fn record(ctx: &mut Ctx, out: &Mapping) {
     for (name, v) in [
         ("modules", out.modules),
         ("cells", out.cells),
         ("gates", out.gates),
-        ("flops", out.flops),
-        ("latches", out.latches),
-        ("clock_gates", out.clock_gates),
-        ("fixed_cells", out.fixed_cells),
-        ("tri_cells", out.tri_cells),
         ("instances", out.instances),
     ] {
         ctx.env
@@ -178,10 +368,22 @@ fn record(ctx: &mut Ctx, out: &Mapping) {
             .metric(None, &format!("synth.map.{name}"), f64::from(v));
     }
     for (name, v) in [
-        ("area_um2", out.area_um2),
-        ("seq_area_um2", out.seq_area_um2),
+        ("flops", out.flops),
+        ("latches", out.latches),
+        ("clock_gates", out.clock_gates),
+        ("fixed_cells", out.fixed_cells),
+        ("tri_cells", out.tri_cells),
     ] {
-        ctx.env.events.metric(None, &format!("synth.map.{name}"), v);
+        let Some(v) = v else { continue };
+        ctx.env
+            .events
+            .metric(None, &format!("synth.map.{name}"), f64::from(v));
+    }
+    ctx.env
+        .events
+        .metric(None, "synth.map.area_um2", out.area_um2);
+    if let Some(v) = out.seq_area_um2 {
+        ctx.env.events.metric(None, "synth.map.seq_area_um2", v);
     }
 }
 
@@ -204,6 +406,7 @@ impl Command<Ctx> for MapCmd {
             Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its port, or after its element, or `<instance>_<pin>`, or `n<k>` for gate `k`; port names are never taken by another net. A port with one bit that is bit 0 is a scalar port. The module that no other module instantiates is the top; with several such modules the top stays unset and the warning `SYN0513` names them. The self-check below needs a top, so with several such modules the command fails with `SYN0518` while `synth.self_check` is on, and succeeds with `SYN0513` and no top when it is off.\n\n\
             With `synth.self_check` on, which is the default, the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call, paired by name (`sc_bit::name_key`). An output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). A register is compared by its next-state value. A difference is `CHK0001` naming `synth.map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0525`; a cell kept as it is, an instance or the ports of a module that differ from the Bit IR are `SYN0526` to `SYN0528`. An output the solver does not decide within these budgets is `SYN0529`: the netlist is not committed. This is a check of our own work; sign-off is the external checker.\n\n\
             With `map.objective = delay` the command maps again over the netlist of an earlier area map (`SYN0412` without one). It times that netlist with the timing provider (`synth.provider.delay`, `synth.provider.wire` and the timer knobs) and reads the arrival at the inputs and the required time at the outputs of each module. Each cover then chooses per node the cell of least arrival, with the delay of each pin of a cell as its fitted line at the target gain `map.gain` and, with `map.fanout_term`, the delay of an ideal buffer tree on a node whose structural load exceeds that gain; outputs that miss their required time are held to their delay-optimal arrival (note `SYN0410`), or with `map.relax = worst` every output of the module is held to at least the latest delay-optimal arrival of the module when one output misses. The area-flow pass and the two exact-area passes then choose only cells that keep every node within its required time, checked after each pass (`SYN0411`). The new netlist replaces the old one in one transaction, with the same names for the same signals. The output adds the relaxed outputs and the latest arrival under the mapper's model.\n\n\
+            With `map.scope = critical` or `noncritical` the command remaps part of the netlist of an earlier map in place (`SYN0415` without its literal table and map record). It times the netlist with the timing provider and takes the slack of each gate at its output. The selector `map.critical` picks the critical gates: `slack` those below `map.critical_slack` ps, `wns_range` those within `map.critical_range` times the worst slack of it, `percent_cells` the `map.critical_percent` percent with the worst slack. `critical` remaps those gates plus `map.scope_halo` levels of the gates that feed them; `noncritical` remaps the other gates. A gate that another step changed is never remapped: one whose master differs from the cell the map placed, one the map did not place, a buffer and a gate on the net of a buffer. The region is the logic those gates cover; it is covered for delay and then for area under the arrival at its inputs and the required time at its outputs from the provider, and spliced in one transaction: its gates are deleted, the nets read outside keep their IDs, new gates continue the names `g<k>` of the module, and every other instance keeps its ID and name. A scope with no gate changes nothing, keeps the epoch and says so in the note `SYN0414`. The self-check reads the whole netlist back. The output adds the gates replaced and made and the worst gate slack before and after; the counts of flops, latches, clock gates, fixed and tri-state cells are absent, as the splice does not change them.\n\n\
             The command fails on any error and leaves the design as it was. It does not change the Bit IR.",
         )
         .with_examples(const { &[
@@ -246,7 +449,7 @@ command = "synth.map"
         .with_see_also(&["synth.logic_opt", "synth.insert_ties", "io.read_sdc"])
         .with_diagnostics(&[
             "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
-            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0501", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
+            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0414", "SYN0415", "SYN0416", "SYN0501", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
             "SYN0005", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
@@ -309,6 +512,10 @@ command = "synth.map"
                 .expect("map.priority_cuts is in 1..=64"),
             node_limit: MAX_NODES,
         };
+        if map.scope != "all" {
+            let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
+            return run_scoped(ctx, &snap, bit, &lib, &map, opts, checks.as_ref());
+        }
         let inputs = if map.objective == "delay" {
             let _bounds = ctx.env.live.phase("bounds");
             Some(delay_inputs(ctx, &snap, bit, libs, &lib, &map)?)
@@ -393,13 +600,13 @@ command = "synth.map"
             modules: s.modules,
             cells: s.cells(),
             area_um2: s.area_um2,
-            seq_area_um2: s.seq_area_um2,
+            seq_area_um2: Some(s.seq_area_um2),
             gates: s.gates,
-            flops: s.flops,
-            latches: s.latches,
-            clock_gates: s.clock_gates,
-            fixed_cells: s.fixed_cells,
-            tri_cells: s.tri_cells,
+            flops: Some(s.flops),
+            latches: Some(s.latches),
+            clock_gates: Some(s.clock_gates),
+            fixed_cells: Some(s.fixed_cells),
+            tri_cells: Some(s.tri_cells),
             instances: s.instances,
             by_cell: s.by_cell.clone(),
             relaxed: inputs
@@ -418,9 +625,13 @@ command = "synth.map"
                     .unwrap_or(0) as f64
                     / 1000.0
             }),
+            scope: None,
         };
         // The literal table, for the hints of `synth.check` and later readers.
-        if let Err(e) = t.set_extension(Arc::new(StoredLitNets::new(&s.lit_nets))) {
+        if let Err(e) = t
+            .set_extension(Arc::new(StoredLitNets::new(&s.lit_nets)))
+            .and_then(|()| t.set_extension(Arc::new(MapRecord::new(&s.record))))
+        {
             drop(t);
             return Err(Diagnostic::from(e));
         }

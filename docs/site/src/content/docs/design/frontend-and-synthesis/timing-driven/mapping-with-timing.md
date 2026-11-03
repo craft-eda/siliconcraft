@@ -112,11 +112,11 @@ One selector picks the critical gates for the scope and for the slack classes of
 
 | Mode | Picks |
 |---|---|
-| `slack:<fs>` (default) | Gates whose output slack is below `<fs>`; without a value, below `map.critical_slack` |
-| `wns_range:<r>` | Gates whose slack is within `r` times the WNS |
-| `percent_cells:<p>` | The `p` percent of gates with the worst slack, ties by gate ID |
+| `slack` (default) | Gates whose output slack is below `map.critical_slack` |
+| `wns_range` | Gates whose slack is at most `WNS + r * abs(WNS)`, `r` = `map.critical_range` |
+| `percent_cells` | The `map.critical_percent` percent of gates with the worst slack (rounded up), ties by instance ID |
 
-The slack of a gate is the provider's slack at its cover root.
+The slack of a gate is the provider's slack at its cover root; the WNS is the worst gate slack of the design. A gate without a finite slack is never picked by `slack` or `wns_range`.
 
 ### Scope and splice
 
@@ -124,9 +124,10 @@ The slack of a gate is the provider's slack at its cover root.
 
 - **`critical`.** The region is the gates the selector picks plus `map.scope_halo` levels of their fan-in gates (default 1), so the cover can restructure: the epsilon-critical network of [@singh88]. The region is the Bit IR nodes those gates cover. Its leaves are cut points or roots of gates outside it (fixed, arrival from the provider); its roots read from outside are demanded (required time from the provider). The provider gives arrival and required time per literal at its driver pin.
 - **`noncritical`.** The rest, mapped for area under the required times of the critical part. Gates that buffering or sizing touched are excluded: a gate whose master differs from its map record, a gate without a map record, every buffer, and every gate that drives or reads a buffer net. The region's boundary then sits at those gates, so the remap does not undo sizing or buffering. After the splice the provider is refreshed and the worst slack before and after is reported.
-- **Splice.** One transaction: the region's instances are deleted, the new gates and internal nets written by the same writer, boundary nets keep their IDs, new gates continue the module's names, and the literal table is updated. Instances outside the scope keep their IDs, names and positions.
-- **Map record.** The splice records for each instance it creates "placed by map as cell X" in a netlist side table. The noncritical exclusions read it, and candidates can be (class, size) pairs on the same table.
-- **No-op.** With `objective = delay` and an empty critical set the command changes nothing, keeps the database epoch and says so in a note.
+- **Region cover.** The region is copied into a scratch Bit IR of its own: one input per leaf, one output per region root whose net is read outside the region (a pin of another instance or a port). A leaf on the net of a region root (a wire of the earlier cover) reads that root. A gate rooted at a cut point (an inverter on it) makes the cut point a leaf. The copy is covered by the delay passes and the area passes under required times, with leaf arrivals, output required times and the load of the sinks outside the region from the provider (`times`). Every table is sized by the region. Both scopes cover this way; `map.objective` does not change a scoped map.
+- **Splice.** One transaction: the region's instances are deleted, the new gates written with the master pins of the writer, output nets keep their IDs, the nets of the other replaced roots carry new internal signals before new nets are made, new gates and nets continue the module's names `g<k>` and `n<k>`, and the literal table is updated. Instances outside the scope keep their IDs, names and positions. Covers run one task per region; splices run in module order, so the netlist is the same at any thread count.
+- **Map record.** Every map records for each gate instance it creates "placed by map as cell X" in the design extension `map_record`; the splice updates it. The noncritical exclusions read it, and candidates can be (class, size) pairs on the same table.
+- **No-op.** A scope without gates in any module changes nothing, keeps the database epoch and says so in the note `SYN0414`.
 
 The flow maps critical logic for delay, then buffers and sizes, then remaps the non-critical logic for area. Remapping under required times of only the logic that needs it follows [@mishchenko07b].
 
@@ -139,6 +140,8 @@ The netlist keeps the modules of the Bit IR, and a module instantiated several t
 - splice: the same cover into every copy;
 - self-check: one copy is read back against the Bit IR module, every other copy is compared with that copy by structural identity of the spliced region (same masters and connections in the same order);
 - noncritical exclusions are taken per copy and applied to all.
+
+The scoped map built today reaches the copy the literal table names; the other copies keep their earlier cover, which the read-back checks like any module.
 
 ### Boundaries
 
@@ -154,7 +157,7 @@ Each node and phase keeps up to K non-dominated (arrival, area flow) candidates 
 
 ### Self-check
 
-The read-back runs on every module whose netlist or Bit IR changed since its last passing read-back. A stamp per netlist module (a hash of its instances, masters and connections, and a hash of its Bit IR module) is stored when the read-back passes; a module whose hashes equal the stamp is not checked again. The verdict stays external: the equivalence oracle and OpenSTA.
+The read-back runs on every module whose netlist or Bit IR changed since its last passing read-back. A stamp per netlist module (a hash of its instances, masters and connections, and a hash of its Bit IR module) is stored when the read-back passes; a module whose hashes equal the stamp is not checked again. The scoped map built today has no stamp and reads back the whole netlist. The verdict stays external: the equivalence oracle and OpenSTA.
 
 ### Scale
 
@@ -170,7 +173,9 @@ One task per module, results in module order. Pass D, the backward pass and reco
 | `map.library_view` | every usable cell | |
 | `map.scope` | `all` | |
 | `map.critical` | `slack` | [@singh88]; measured |
-| `map.critical_slack` | as `logic_opt.critical_slack` | measured |
+| `map.critical_slack` | 0 ps | proposed; X5 measures |
+| `map.critical_range` | 0.1 | proposed; X5 measures |
+| `map.critical_percent` | 10 | proposed; X5 measures |
 | `map.scope_halo` | 1 | [@singh88]; measured |
 | `map.covers` | 1 | [@chaudhary95]; measured |
 | `map.weights` | measured | [@kudva02] |

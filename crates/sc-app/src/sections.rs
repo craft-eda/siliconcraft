@@ -26,6 +26,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_word::WORD,
         &sc_word::WORD_GOLDEN,
         &sc_synth::LIT_NETS,
+        &sc_synth::MAP_RECORD,
     ] {
         reg.register(def)
             .expect("the extension definitions of this build are valid");
@@ -54,6 +55,7 @@ mod tests {
                 "bit",
                 "hier",
                 "lit_nets",
+                "map_record",
                 "pdn",
                 "rtl",
                 "slang.bundle",

@@ -14,6 +14,7 @@ pub mod cuts;
 pub mod delay;
 pub mod import;
 pub mod netlist;
+pub mod scope;
 pub mod seq;
 
 pub use cover::{
@@ -26,6 +27,10 @@ pub use cuts::{
 pub use delay::{CellLine, FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
 pub use import::{check_netlist, check_netlist_with, import};
 pub use netlist::{NetlistStats, demand_caps, reg_name, scalar_ports, uninstantiated, write};
+pub use scope::{
+    Critical, Region, RegionCover, RegionRun, Spliced, cover_region, is_buffer, next_names, region,
+    splice,
+};
 pub use seq::{
     BuildCounts, DFF_NODES, DemandSink, GATE_NODES, PinBind, Priced, SeqBinding, SeqMap,
     SeqPending, carriers, map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,
@@ -257,7 +262,23 @@ pub fn map_design_timed(
 
 /// `SYN0410` for module `m` when its cover relaxed outputs: their count and the missed output
 /// whose delay-optimal arrival is latest, with its required time.
-fn relax_note(ir: &BitIr, m: BModuleId, t: &CoverTiming) -> Option<Diagnostic> {
+/// The working copy of `ir` that the cover of every module reads: `ir` with the logic of the
+/// sequential mapping added, as [`map_design_timed`] makes it. The literal table of a map
+/// names literals of this copy.
+///
+/// # Errors
+/// The errors of the sequential mapping.
+pub fn seq_work(ir: &BitIr, lib: &MatchLib, opts: &MapOpts) -> Result<BitIr, Vec<Diagnostic>> {
+    let mut work = ir.clone();
+    let modules = ir.modules();
+    let (_, early) = map_seq_windows(&mut work, &modules, lib, *opts, &|_, _| {}, 1)?;
+    if let Some(e) = early {
+        return Err(e);
+    }
+    Ok(work)
+}
+
+pub(crate) fn relax_note(ir: &BitIr, m: BModuleId, t: &CoverTiming) -> Option<Diagnostic> {
     if t.relaxed == 0 {
         return None;
     }

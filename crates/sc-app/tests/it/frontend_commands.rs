@@ -1207,6 +1207,7 @@ fn section_registry_has_rtl() {
             "bit",
             "hier",
             "lit_nets",
+            "map_record",
             "pdn",
             "rtl",
             "slang.bundle",

@@ -10,6 +10,7 @@ mod map;
 pub mod provider;
 mod remove_unread;
 mod rtl;
+mod scoped;
 mod tie;
 
 /// Adds the synthesis commands to `reg`.

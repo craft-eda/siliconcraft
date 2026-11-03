@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use sc_bit::{BModuleId, Lit};
-use sc_core::id::{DpRegionId, InstId, ModuleId, NetId};
+use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId};
 use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::{Column, ExtReader, Extension, ExtensionDef};
 
@@ -243,6 +243,141 @@ impl Extension for StoredLitNets {
                 && same(&self.nets_net, &o.nets_net)
                 && same(&self.gates_lit, &o.gates_lit)
                 && same(&self.gates_inst, &o.gates_inst)
+        })
+    }
+
+    fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+        None
+    }
+
+    fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn dp_region_tag_end(&self) -> u32 {
+        0
+    }
+}
+
+/// The map record: the cell `synth.map` placed for each gate instance it created, stored in
+/// the design under the extension `map_record`.
+pub static MAP_RECORD: ExtensionDef = ExtensionDef {
+    name: "map_record",
+    about: "The map record: for each gate instance that `synth.map` created, the library cell \
+            it placed. A scoped map reads it to tell the gates that another step changed.",
+    sections: &[
+        sd(
+            "map_record.cell",
+            ElemKind::U32,
+            "The library cell placed for each row.",
+        ),
+        sd(
+            "map_record.inst",
+            ElemKind::U32,
+            "The gate instance of each row; strictly ascending.",
+        ),
+    ],
+    load: load_record,
+};
+
+/// The map record: "placed by map as cell X" per gate instance, ascending by instance.
+///
+/// A command that edits the netlist afterwards does not update it: an instance whose master
+/// differs from its row, or an instance without a row, was changed or made by another step.
+#[derive(Clone, Debug, Default)]
+pub struct MapRecord {
+    inst: Column<u32>,
+    cell: Column<u32>,
+}
+
+impl MapRecord {
+    /// The record of `rows`, in any order; of two rows of one instance the later one wins.
+    #[must_use]
+    pub fn new(rows: &[(InstId, LibCellId)]) -> MapRecord {
+        let mut sorted: Vec<(u32, u32)> = rows.iter().map(|(i, c)| (i.raw(), c.raw())).collect();
+        sorted.sort_by_key(|r| r.0);
+        let mut s = MapRecord::default();
+        for (k, &(i, c)) in sorted.iter().enumerate() {
+            if sorted.get(k + 1).is_some_and(|n| n.0 == i) {
+                continue;
+            }
+            s.inst.push(i);
+            s.cell.push(c);
+        }
+        s
+    }
+
+    /// The cell placed for instance `i`, if the record has a row for it.
+    #[must_use]
+    pub fn cell(&self, i: InstId) -> Option<LibCellId> {
+        let (mut lo, mut hi) = (0u32, self.inst.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.inst.get(mid).cmp(&i.raw()) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(LibCellId::new(*self.cell.get(mid))),
+            }
+        }
+        None
+    }
+
+    /// The rows, ascending by instance.
+    #[must_use]
+    pub fn rows(&self) -> Vec<(InstId, LibCellId)> {
+        self.inst
+            .iter()
+            .zip(self.cell.iter())
+            .map(|(i, c)| (InstId::new(*i), LibCellId::new(*c)))
+            .collect()
+    }
+
+    /// This record without the rows of `removed` and with the rows of `added`.
+    #[must_use]
+    pub fn edited(&self, removed: &[InstId], added: &[(InstId, LibCellId)]) -> MapRecord {
+        let gone: std::collections::BTreeSet<u32> = removed.iter().map(|i| i.raw()).collect();
+        let mut rows: Vec<(InstId, LibCellId)> = self
+            .rows()
+            .into_iter()
+            .filter(|(i, _)| !gone.contains(&i.raw()))
+            .collect();
+        rows.extend_from_slice(added);
+        MapRecord::new(&rows)
+    }
+}
+
+fn load_record(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+    let s = MapRecord {
+        inst: r.column("map_record.inst", Some::<u32>)?,
+        cell: r.column("map_record.cell", Some::<u32>)?,
+    };
+    r.same_len(&[
+        ("map_record.inst", s.inst.len()),
+        ("map_record.cell", s.cell.len()),
+    ])?;
+    if (1..s.inst.len()).any(|k| s.inst.get(k - 1) >= s.inst.get(k)) {
+        return Err(r.malformed("map_record.inst", "the instances do not ascend strictly"));
+    }
+    Ok(Arc::new(s))
+}
+
+impl Extension for MapRecord {
+    fn def(&self) -> &'static ExtensionDef {
+        &MAP_RECORD
+    }
+
+    fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+        Ok(vec![
+            RawSection::pod("map_record.cell", ElemKind::U32, &self.cell),
+            RawSection::pod("map_record.inst", ElemKind::U32, &self.inst),
+        ])
+    }
+
+    fn content_eq(&self, other: &dyn Extension) -> bool {
+        other.downcast_ref::<MapRecord>().is_some_and(|o| {
+            self.inst.len() == o.inst.len()
+                && self.inst.iter().eq(o.inst.iter())
+                && self.cell.iter().eq(o.cell.iter())
         })
     }
 

@@ -105,6 +105,12 @@ pub const SYN0411: Code = Code::error("SYN0411");
 pub const SYN0412: Code = Code::error("SYN0412");
 /// A delay cover cannot implement a node because the model has no delay for the cells.
 pub const SYN0413: Code = Code::error("SYN0413");
+/// A scoped map whose regions are all empty changes nothing.
+pub const SYN0414: Code = Code::note("SYN0414");
+/// A scoped map without the netlist, literal table or map record of an earlier map.
+pub const SYN0415: Code = Code::error("SYN0415");
+/// The cover of a region does not fit the netlist around it.
+pub const SYN0416: Code = Code::error("SYN0416");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -463,6 +469,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0413,
         summary: "a delay cover without a delay for the cells it needs",
         explanation: "With `map.objective = delay`, a cell is a candidate only when the delay model gives a delay for every arc from its inputs to its output; the default model reads the fitted line or the delay table of the cell at the target gain. The area cover implements an output of the module, but no candidate with a delay does: the cells that would implement it have an input pin without a combinational arc in the library. The message names the module, the literal and the count of such cells; the payload lists them. Load a library whose cells have their timing arcs, or map with `map.objective = area`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0414,
+        summary: "a scoped map with nothing to remap",
+        explanation: "With `map.scope = critical` or `noncritical`, the selector `map.critical` picked no gate for the scope in any module (for `critical`: no gate has a slack the selector takes; for `noncritical`: every gate is critical or excluded). The command changes nothing and keeps the database epoch. The message names the scope and the selector; the payload counts the gates. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0415,
+        summary: "a scoped map without an earlier map",
+        explanation: "`synth.map` with `map.scope = critical` or `noncritical` remaps part of the netlist of an earlier `synth.map` in place. It reads the literal table (`lit_nets`) and the map record (`map_record`) that map stored, and the design holds no netlist or lacks one of them. Run `synth.map` with `map.scope = all` first. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0416,
+        summary: "a region cover that does not fit its netlist",
+        explanation: "A scoped map covers a region of a module apart and splices the cells into the netlist: each literal a new cell reads must have a net (a leaf of the region or a new cell), and each region output read from outside must be driven by a cell of its own. One of them is not. This is a fault of the mapper, not of the design; the netlist is not changed. The message names the module and the literal. Severity: error.",
     },
     CodeInfo {
         code: SYN0501,

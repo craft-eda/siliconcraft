@@ -1,0 +1,647 @@
+//! Scoped maps (`map.scope`): the critical-set selector, the region of a scope, the cover of
+//! a region and its splice into the netlist.
+//!
+//! A region is a set of gates of one module of an earlier map, taken from the literal table
+//! (`ModuleNets`). Its nodes are the Bit IR nodes those gates cover: from each root down to the
+//! first node that has a net (a leaf: a cut point or the root or wire of a gate outside). The
+//! region is copied into a scratch Bit IR of its own (one input per leaf, one output per root
+//! read from outside), covered there by `cover_timed` and written back in place of its gates.
+//! Every table of a region is sized by the region, never by the module or the design.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
+use sc_core::names::NameLookup;
+use sc_db::library::{Function, Master};
+use sc_db::{Design, LibSet, MasterRef, Txn};
+
+use super::MapOpts;
+use super::cover::{CoverTiming, Gate, Relax, Timed, cover_timed};
+use super::cuts::{CutRank, CutTimes, enumerate_timed};
+use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
+use super::netlist::gate_pins;
+use crate::codes::SYN0416;
+use crate::matchlib::{MatchLib, comb_pins};
+use crate::timing::{ModuleNets, WireModel};
+
+/// The critical-set selector (`map.critical`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Critical {
+    /// Gates whose slack is below the threshold in fs (`None`: below no finite slack).
+    Slack(Option<Fs>),
+    /// Gates whose slack is at most `wns + r * |wns|`.
+    WnsRange(f64),
+    /// The `p` percent of gates with the worst slack, ties by gate instance ID.
+    PercentCells(f64),
+}
+
+impl Critical {
+    /// The selector of the knob values: `mode` is `map.critical`, `slack_ps`
+    /// `map.critical_slack`, `range` `map.critical_range` and `percent`
+    /// `map.critical_percent`; `None` for an unknown mode.
+    #[must_use]
+    pub fn from_knobs(mode: &str, slack_ps: f64, range: f64, percent: f64) -> Option<Critical> {
+        match mode {
+            "slack" => Some(Critical::Slack(super::delay::fs_of_ps(slack_ps))),
+            "wns_range" => Some(Critical::WnsRange(range)),
+            "percent_cells" => Some(Critical::PercentCells(percent)),
+            _ => None,
+        }
+    }
+
+    /// Which gates are critical. `slack_ps` is the slack of each gate in ps (NaN or infinite:
+    /// never picked by `slack` or `wns_range`), `ids` the instance ID of each gate,
+    /// The WNS is the least finite slack.
+    #[must_use]
+    pub fn pick(&self, slack_ps: &[f64], ids: &[u32]) -> Vec<bool> {
+        let fs = |s: f64| super::delay::fs_of_ps(s).unwrap_or(FS_INF);
+        let finite = |s: f64| s.is_finite();
+        match *self {
+            Critical::Slack(t) => slack_ps
+                .iter()
+                .map(|&s| finite(s) && t.is_some_and(|t| fs(s) < t))
+                .collect(),
+            Critical::WnsRange(r) => {
+                let wns = slack_ps
+                    .iter()
+                    .copied()
+                    .filter(|s| finite(*s))
+                    .min_by(f64::total_cmp);
+                let Some(wns) = wns else {
+                    return vec![false; slack_ps.len()];
+                };
+                let bound = wns + r * wns.abs();
+                slack_ps.iter().map(|&s| finite(s) && s <= bound).collect()
+            }
+            Critical::PercentCells(p) => {
+                let mut order: Vec<usize> = (0..slack_ps.len()).collect();
+                let key = |s: f64| if s.is_nan() { f64::INFINITY } else { s };
+                order.sort_by(|&a, &b| {
+                    key(slack_ps[a])
+                        .total_cmp(&key(slack_ps[b]))
+                        .then(ids[a].cmp(&ids[b]))
+                });
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_precision_loss,
+                    reason = "p is in 0..=100, so the count is in 0..=len"
+                )]
+                let n = ((p / 100.0) * slack_ps.len() as f64).ceil() as usize;
+                let mut out = vec![false; slack_ps.len()];
+                for &i in order.iter().take(n.min(slack_ps.len())) {
+                    out[i] = true;
+                }
+                out
+            }
+        }
+    }
+}
+
+/// Whether `m` is a buffer: one input, one output that copies it.
+#[must_use]
+pub fn is_buffer(m: &Master) -> bool {
+    let Some((out, ins)) = comb_pins(m) else {
+        return false;
+    };
+    ins.len() == 1
+        && matches!(
+            m.pins.get(usize::from(out)).and_then(|p| p.function.as_ref()),
+            Some(Function::TruthTable { vars, bits }) if vars.len() == 1 && bits & 3 == 2
+        )
+}
+
+/// The region of a scoped map in one module.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Region {
+    /// The gates the region replaces, ascending by root literal.
+    pub gates: Vec<(Lit, InstId)>,
+    /// The Bit IR nodes the region covers, ascending.
+    pub nodes: Vec<NodeId>,
+    /// The leaves: per node outside the region that a region node reads, the literal of it
+    /// that has a net (the positive one when both have), ascending.
+    pub leaves: Vec<Lit>,
+}
+
+/// Whether node `n` has a net in `e` (either literal), and the literal that has it.
+fn net_lit(e: &ModuleNets, n: NodeId) -> Option<Lit> {
+    let p = Lit::new(n, false);
+    if e.net(p).is_some() {
+        return Some(p);
+    }
+    let c = p.not();
+    e.net(c).map(|_| c)
+}
+
+/// The gates of `e` rooted at node `n` (both literals).
+fn gates_at(e: &ModuleNets, n: NodeId) -> impl Iterator<Item = (Lit, InstId)> + '_ {
+    [false, true].into_iter().filter_map(move |c| {
+        let l = Lit::new(n, c);
+        e.gates
+            .binary_search_by_key(&l.raw(), |g| g.0.raw())
+            .ok()
+            .map(|i| e.gates[i])
+    })
+}
+
+/// The region of `roots` (gates of `e`, module `m` of `ir`), grown by `halo` levels of fan-in
+/// gates: each level adds the gates rooted at the leaves of the region so far. A gate for
+/// which `excluded` holds is never added; the caller leaves excluded gates out of `roots`.
+#[must_use]
+pub fn region(
+    ir: &BitIr,
+    m: BModuleId,
+    e: &ModuleNets,
+    roots: &[(Lit, InstId)],
+    halo: u32,
+    excluded: &dyn Fn(InstId) -> bool,
+) -> Region {
+    let mut gates: BTreeMap<u32, InstId> = roots.iter().map(|(l, i)| (l.raw(), *i)).collect();
+    let mut level = 0;
+    loop {
+        let (nodes, leaves) = walk(ir, m, e, &gates);
+        if level == halo {
+            return Region {
+                gates: gates.iter().map(|(&l, &i)| (Lit::from_raw(l), i)).collect(),
+                nodes: nodes.into_iter().map(NodeId::new).collect(),
+                leaves: leaves.into_iter().map(Lit::from_raw).collect(),
+            };
+        }
+        let before = gates.len();
+        for &l in &leaves {
+            for (g, i) in gates_at(e, Lit::from_raw(l).node()) {
+                if !excluded(i) {
+                    gates.insert(g.raw(), i);
+                }
+            }
+        }
+        level += 1;
+        if gates.len() == before {
+            level = halo;
+        }
+    }
+}
+
+/// The nodes and leaves of the region of `gates` (by root literal).
+fn walk(
+    ir: &BitIr,
+    m: BModuleId,
+    e: &ModuleNets,
+    gates: &BTreeMap<u32, InstId>,
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
+    let is_logic = |c: NodeId| {
+        matches!(ir.node_kind(c), NodeKind::And | NodeKind::Xor) && ir.node_module(c) == Some(m)
+    };
+    let mut leaves: BTreeSet<u32> = BTreeSet::new();
+    // A gate rooted at a cut point is an inverter on it: the cut point is a leaf.
+    let mut roots: BTreeSet<u32> = BTreeSet::new();
+    for &l in gates.keys() {
+        let n = Lit::from_raw(l).node();
+        if is_logic(n) {
+            roots.insert(n.raw());
+        } else {
+            leaves.insert(net_lit(e, n).unwrap_or(Lit::new(n, false)).raw());
+        }
+    }
+    let mut nodes: BTreeSet<u32> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = roots.iter().map(|&n| NodeId::new(n)).collect();
+    for &n in &roots {
+        nodes.insert(n);
+    }
+    while let Some(n) = stack.pop() {
+        for f in ir.fanins(n) {
+            let c = f.node();
+            if c.raw() == 0 || nodes.contains(&c.raw()) {
+                continue;
+            }
+            let logic = is_logic(c);
+            match net_lit(e, c) {
+                Some(l) if !roots.contains(&c.raw()) => {
+                    leaves.insert(l.raw());
+                }
+                _ if !logic => {
+                    // A cut point without a net: the splice reports it.
+                    leaves.insert(Lit::new(c, false).raw());
+                }
+                _ => {
+                    nodes.insert(c.raw());
+                    stack.push(c);
+                }
+            }
+        }
+    }
+    (nodes, leaves)
+}
+
+/// What [`cover_region`] reads besides the region and the library.
+#[derive(Clone, Copy)]
+pub struct RegionRun<'a> {
+    /// The delay of a match.
+    pub model: &'a dyn MatchDelay,
+    /// The wire model of the structural load.
+    pub wire: &'a dyn WireModel,
+    /// The cut ranking.
+    pub rank: CutRank,
+    /// How missed outputs are relaxed.
+    pub relax: Relax,
+}
+
+/// The cover of a region, in the literals of its module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionCover {
+    /// The cells, in the order of the scratch cover. A root is a literal of the module.
+    pub gates: Vec<Gate>,
+    /// The wires of the cover inside the region (literal, literal of its driver).
+    pub wires: Vec<(Lit, Lit)>,
+    /// The area of the cells.
+    pub area: f64,
+    /// The times of the cover.
+    pub timing: Option<CoverTiming>,
+}
+
+/// Covers `region` of module `m` for the literals `outputs` (ascending; region roots read
+/// from outside), with `times` keyed by literals of the module: the arrival of each leaf and
+/// the required time and outside load of each output.
+///
+/// # Errors
+/// The errors of [`cover_timed`]; `SYN0416` when an output is a wire or a constant of the
+/// region cover, so no new gate drives its net.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    reason = "the parts of one region map, in the order they are built"
+)]
+pub fn cover_region(
+    ir: &BitIr,
+    m: BModuleId,
+    e: &ModuleNets,
+    region: &Region,
+    outputs: &[Lit],
+    times: &ModuleTimes,
+    lib: &MatchLib,
+    opts: &MapOpts,
+    run: &RegionRun<'_>,
+) -> Result<RegionCover, Diagnostic> {
+    let err =
+        |what: String| Diagnostic::new(SYN0416, format!("module `{}`: {what}", ir.module_name(m)));
+    // The net of each region root literal, so that a leaf on that net (a wire of the earlier
+    // cover to the root) reads the new root instead of a net the splice frees.
+    let root_net: BTreeMap<u32, Lit> = region
+        .gates
+        .iter()
+        .filter_map(|(l, _)| e.net(*l).map(|n| (n.raw(), *l)))
+        .collect();
+    let mut sub = BitIr::new();
+    let sm = sub.add_module("region");
+    // By node of the module: the scratch literal of its positive literal.
+    let mut map: BTreeMap<u32, Lit> = BTreeMap::new();
+    let mut alias: BTreeMap<u32, Lit> = BTreeMap::new();
+    let mut back: Vec<Lit> = vec![Lit::FALSE];
+    let mut st = ModuleTimes::default();
+    let mut bit = 0u32;
+    for &l in &region.leaves {
+        if let Some(r) = e.net(l).and_then(|n| root_net.get(&n.raw())) {
+            // l is carried by the net of root r: l equals r.
+            alias.insert(l.node().raw(), if l.is_compl() { r.not() } else { *r });
+            continue;
+        }
+        let x = sub.add_input(sm, "l", bit).map_err(|d| err(d.message))?;
+        bit += 1;
+        push_back(&mut back, x, l);
+        map.insert(l.node().raw(), if l.is_compl() { x.not() } else { x });
+        if let Some(a) = times.arrival(l) {
+            st.inputs.push((x, a));
+        }
+    }
+    for &n in &region.nodes {
+        let [a, b] = ir.fanins(n);
+        let (Some(x), Some(y)) = (lit_of(&map, &alias, a), lit_of(&map, &alias, b)) else {
+            return Err(err(format!(
+                "node {} of the region reads a node that is neither in the region nor a leaf with a net",
+                n.raw()
+            )));
+        };
+        let s = match ir.node_kind(n) {
+            NodeKind::Xor => sub.xor(sm, x, y, None),
+            _ => sub.and(sm, x, y, None),
+        }
+        .map_err(|d| err(d.message))?;
+        push_back(&mut back, s, Lit::new(n, false));
+        map.insert(n.raw(), s);
+    }
+    let mut demands = Vec::with_capacity(outputs.len());
+    let mut caps = Vec::with_capacity(outputs.len());
+    for (k, &o) in outputs.iter().enumerate() {
+        let Some(x) = lit_of(&map, &alias, o) else {
+            return Err(err(format!(
+                "output literal {} is not in the region",
+                o.raw()
+            )));
+        };
+        sub.add_output(sm, "o", u32::try_from(k).unwrap_or(u32::MAX), x)
+            .map_err(|d| err(d.message))?;
+        demands.push(x);
+        caps.push(times.load(o).unwrap_or(run.model.c_ref_ff()));
+        let r = times.required(o);
+        if r != FS_INF {
+            st.outputs.push((x, r));
+        }
+        if let Some(c) = times.load(o) {
+            st.loads.push((x, c));
+        }
+    }
+    st.inputs.sort_by_key(|e| e.0.raw());
+    st.outputs.sort_by_key(|e| e.0.raw());
+    st.outputs.dedup_by_key(|e| e.0.raw());
+    st.loads.sort_by_key(|e| e.0.raw());
+    st.loads.dedup_by_key(|e| e.0.raw());
+    let nodes = sub.nodes_of(sm);
+    let cuts = enumerate_timed(
+        &sub,
+        sm,
+        &nodes,
+        opts.cut_size,
+        opts.priority_cuts,
+        lib,
+        &CutTimes {
+            model: run.model,
+            wire: run.wire,
+            times: &st,
+            demands: &demands,
+            sink_caps: Some(&caps),
+            rank: run.rank,
+        },
+    );
+    let timed = Timed {
+        model: run.model,
+        wire: run.wire,
+        times: &st,
+        sink_caps: Some(&caps),
+        relax: run.relax,
+    };
+    let cover = cover_timed(&sub, sm, &cuts, lib, 2, &demands, &timed).map_err(|mut d| {
+        d.message = format!("region of module `{}`: {}", ir.module_name(m), d.message);
+        d
+    })?;
+    let t = |x: Lit| {
+        let b = back[x.node().index()];
+        if x.is_compl() { b.not() } else { b }
+    };
+    for (&o, &x) in outputs.iter().zip(&demands) {
+        if cover.driver(x) != x || !cover.gates.iter().any(|g| g.root == x) {
+            return Err(err(format!(
+                "output literal {} of the region has no gate of its own in the region cover (scratch literal {}, driver {}, input {})",
+                o.raw(),
+                x.raw(),
+                cover.driver(x).raw(),
+                sub.node_kind(x.node()) == NodeKind::Input
+            )));
+        }
+    }
+    Ok(RegionCover {
+        gates: cover
+            .gates
+            .iter()
+            .map(|g| Gate {
+                root: t(g.root),
+                cell: g.cell,
+                inputs: g.inputs.iter().map(|&x| t(x)).collect(),
+            })
+            .collect(),
+        wires: cover.wires.iter().map(|&(x, y)| (t(x), t(y))).collect(),
+        area: cover.area,
+        timing: cover.timing,
+    })
+}
+
+/// The scratch literal of module literal `l`: through the node map, or through the root a
+/// leaf is an alias of.
+fn lit_of(map: &BTreeMap<u32, Lit>, alias: &BTreeMap<u32, Lit>, l: Lit) -> Option<Lit> {
+    if l.node().raw() == 0 {
+        return Some(l);
+    }
+    let n = l.node().raw();
+    let x = if let Some(x) = map.get(&n) {
+        *x
+    } else {
+        let r = alias.get(&n)?;
+        let y = *map.get(&r.node().raw())?;
+        if r.is_compl() { y.not() } else { y }
+    };
+    Some(if l.is_compl() { x.not() } else { x })
+}
+
+/// Records that scratch literal `x` is module literal `l`.
+fn push_back(back: &mut Vec<Lit>, x: Lit, l: Lit) {
+    let i = x.node().index();
+    if back.len() <= i {
+        back.resize(i + 1, Lit::FALSE);
+    }
+    back[i] = if x.is_compl() { l.not() } else { l };
+}
+
+/// The next free index `k` of the names `g<k>` and `n<k>` of each module: one more than the
+/// largest such name of a live instance or net of the module. One pass over the design.
+#[must_use]
+pub fn next_names(d: &Design) -> BTreeMap<u32, u32> {
+    let mut out: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut see = |m: ModuleId, name: &str, p: char| {
+        if let Some(k) = name.strip_prefix(p).and_then(|r| r.parse::<u32>().ok()) {
+            let e = out.entry(m.raw()).or_insert(0);
+            *e = (*e).max(k.saturating_add(1));
+        }
+    };
+    for i in 0..d.insts.len() {
+        if *d.insts.alive.get(i) {
+            see(*d.insts.parent.get(i), d.name(*d.insts.name.get(i)), 'g');
+        }
+    }
+    for n in 0..d.nets.len() {
+        if d.nets.is_alive(NetId::new(n)) {
+            see(*d.nets.parent.get(n), d.name(*d.nets.name.get(n)), 'n');
+        }
+    }
+    out
+}
+
+/// What [`splice`] made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spliced {
+    /// The literal table of the module after the splice.
+    pub nets: ModuleNets,
+    /// The instances made and their cells, in cover order.
+    pub created: Vec<(InstId, LibCellId)>,
+    /// The instances deleted, ascending by root literal.
+    pub deleted: Vec<InstId>,
+}
+
+/// Replaces the gates of `region` in netlist module `e.module` by the cells of `cover`, in
+/// one transaction: the region's instances are deleted, the outputs keep their nets (and IDs),
+/// the nets of the other region roots are reused for new internal signals, new gates and nets
+/// continue the names of the module from `next`, and the literal table is updated. Instances
+/// outside the region are not touched.
+///
+/// # Errors
+/// `SYN0416` when a literal the cover reads has no net; the errors of the transaction.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    reason = "the parts of one splice, in the order they are made"
+)]
+pub fn splice(
+    ir: &BitIr,
+    txn: &mut Txn<'_>,
+    libs: &LibSet,
+    e: &ModuleNets,
+    region: &Region,
+    outputs: &[Lit],
+    cover: &RegionCover,
+    next: &mut u32,
+) -> Result<Spliced, Diagnostic> {
+    let dm = e.module;
+    let err = |what: String| Diagnostic::new(SYN0416, format!("module {}: {what}", dm.raw()));
+    let outs: BTreeSet<u32> = outputs.iter().map(|l| l.raw()).collect();
+    let mut freed: BTreeSet<u32> = BTreeSet::new();
+    for (l, _) in &region.gates {
+        if !outs.contains(&l.raw())
+            && let Some(n) = e.net(*l)
+        {
+            freed.insert(n.raw());
+        }
+    }
+    // A freed net that an output or a kept literal still names stays.
+    for o in outputs {
+        if let Some(n) = e.net(*o) {
+            freed.remove(&n.raw());
+        }
+    }
+    let mut deleted = Vec::with_capacity(region.gates.len());
+    for (_, i) in &region.gates {
+        txn.delete_inst(*i).map_err(Diagnostic::from)?;
+        deleted.push(*i);
+    }
+    let mut spare: Vec<u32> = freed.iter().copied().collect();
+    spare.reverse();
+    let mut new_net: BTreeMap<u32, NetId> = BTreeMap::new();
+    for g in &cover.gates {
+        let n = if outs.contains(&g.root.raw()) {
+            e.net(g.root)
+                .ok_or_else(|| err(format!("output literal {} has no net", g.root.raw())))?
+        } else if let Some(n) = spare.pop() {
+            NetId::new(n)
+        } else {
+            let n = txn
+                .add_net(&format!("n{next}"), dm)
+                .map_err(Diagnostic::from)?;
+            *next += 1;
+            n
+        };
+        new_net.insert(g.root.raw(), n);
+    }
+    let mut created = Vec::with_capacity(cover.gates.len());
+    for g in &cover.gates {
+        let master = libs.master(g.cell);
+        let Some((ins, out)) = gate_pins(master) else {
+            return Err(err(format!(
+                "cell {} is no combinational cell",
+                master.name
+            )));
+        };
+        if ins.len() != g.inputs.len() {
+            return Err(err(format!(
+                "a gate has {} inputs and cell {} has {} input pins",
+                g.inputs.len(),
+                master.name,
+                ins.len()
+            )));
+        }
+        let inst = txn
+            .add_inst(&format!("g{next}"), dm, MasterRef::LibCell(g.cell))
+            .map_err(Diagnostic::from)?;
+        *next += 1;
+        txn.set_inst_dp_region(inst, ir.node_dp_region(g.root.node()))
+            .map_err(Diagnostic::from)?;
+        for (pin, lit) in ins.iter().zip(&g.inputs) {
+            let net = if lit.node().raw() == 0 {
+                txn.add_const_net(dm, lit.is_compl())
+                    .map_err(Diagnostic::from)?
+            } else if let Some(n) = new_net.get(&lit.raw()) {
+                *n
+            } else {
+                e.net(*lit)
+                    .filter(|n| !freed.contains(&n.raw()))
+                    .ok_or_else(|| {
+                        err(format!(
+                            "the region cover reads literal {}, which has no net",
+                            lit.raw()
+                        ))
+                    })?
+            };
+            connect(txn, inst, master, *pin, net)?;
+        }
+        connect(txn, inst, master, out, new_net[&g.root.raw()])?;
+        created.push((inst, g.cell));
+    }
+    // The literal table: the rows of freed nets and deleted gates go, the new roots and the
+    // wires of the region cover come.
+    let mut nets: BTreeMap<u32, NetId> = e
+        .nets
+        .iter()
+        .filter(|(_, n)| !freed.contains(&n.raw()))
+        .map(|(l, n)| (l.raw(), *n))
+        .collect();
+    for (&l, &n) in &new_net {
+        nets.entry(l).or_insert(n);
+    }
+    for &(x, y) in &cover.wires {
+        if let Some(&n) = new_net.get(&y.raw()) {
+            nets.entry(x.raw()).or_insert(n);
+        }
+    }
+    let gone: BTreeSet<u32> = deleted.iter().map(|i| i.raw()).collect();
+    let mut gates: BTreeMap<u32, InstId> = e
+        .gates
+        .iter()
+        .filter(|(_, i)| !gone.contains(&i.raw()))
+        .map(|(l, i)| (l.raw(), *i))
+        .collect();
+    for (g, (inst, _)) in cover.gates.iter().zip(&created) {
+        gates.entry(g.root.raw()).or_insert(*inst);
+    }
+    Ok(Spliced {
+        nets: ModuleNets {
+            bit: e.bit,
+            module: dm,
+            nets: nets
+                .into_iter()
+                .map(|(l, n)| (Lit::from_raw(l), n))
+                .collect(),
+            gates: gates
+                .into_iter()
+                .map(|(l, i)| (Lit::from_raw(l), i))
+                .collect(),
+        },
+        created,
+        deleted,
+    })
+}
+
+fn connect(
+    txn: &mut Txn<'_>,
+    inst: InstId,
+    master: &Master,
+    idx: u16,
+    net: NetId,
+) -> Result<(), Diagnostic> {
+    let pin = master.pins.get(usize::from(idx)).ok_or_else(|| {
+        Diagnostic::new(SYN0416, format!("cell {} has no pin {idx}", master.name))
+    })?;
+    let p = txn.add_pin(inst, &pin.name).map_err(Diagnostic::from)?;
+    txn.connect(p, Some(net)).map_err(Diagnostic::from)?;
+    Ok(())
+}

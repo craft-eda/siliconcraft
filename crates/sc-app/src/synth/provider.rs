@@ -444,6 +444,59 @@ impl TimingProvider for NetlistTiming {
         Ok(out)
     }
 
+    fn times(
+        &mut self,
+        m: BModuleId,
+        gates: &[InstId],
+        inputs: &[Lit],
+        outputs: &[Lit],
+        job: &Job,
+    ) -> Result<Bounds, Diagnostic> {
+        let e = self.module(m)?.clone();
+        let region: BTreeSet<u32> = gates.iter().map(|i| i.raw()).collect();
+        let mut arrival = Vec::with_capacity(inputs.len());
+        for &l in inputs {
+            job.check()?;
+            let Some(net) = e.net(l) else {
+                arrival.push(f64::NAN);
+                continue;
+            };
+            let f = self.flat(net)? as usize;
+            let driver = self.timer.graph().nets.driver[f];
+            arrival.push(if driver == NONE {
+                f64::NAN
+            } else {
+                self.arrival(driver)?
+            });
+        }
+        let (mut required, mut load) = (Vec::new(), Vec::new());
+        for &l in outputs {
+            job.check()?;
+            let Some(net) = e.net(l) else {
+                required.push(f64::INFINITY);
+                load.push(0.0);
+                continue;
+            };
+            let f = self.flat(net)? as usize;
+            let driver = self.timer.graph().nets.driver[f];
+            let (sinks, _) = self.cut_sinks(&e, &region, net, f, driver);
+            let mut req = f64::INFINITY;
+            for &v in &sinks {
+                req = req.min(self.required(v)?.0);
+            }
+            required.push(req);
+            load.push(self.timer.sinks_load_ff(&sinks));
+        }
+        Ok(Bounds {
+            scenarios: 1,
+            inputs: inputs.to_vec(),
+            arrival,
+            outputs: outputs.to_vec(),
+            required,
+            load,
+        })
+    }
+
     fn region_bounds(&mut self, r: DpRegionId, job: &Job) -> Result<RegionBounds, Diagnostic> {
         let insts: Vec<u32> = self.tables.region_insts.get(r.raw()).collect();
         let in_region = |t: &Tables, s: SrcPin| {
