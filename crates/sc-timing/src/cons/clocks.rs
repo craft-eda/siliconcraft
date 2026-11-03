@@ -108,7 +108,7 @@ pub struct ClockNet {
     /// register outputs between its pins and its first clock pins (its pins and the buffers
     /// between), which carry the data that the register launches with its master.
     pub launches: BitSet,
-    /// The vertices of the ideal data networks of `set_ideal_network` ([`super::ideal`]).
+    /// The vertices of the ideal data networks of `set_ideal_network` (module `cons::ideal`).
     /// An arc with both ends in the set has delay 0 and slew 0, and its net has no wire model;
     /// a net with an ideal driver must be skipped by design-rule checks and by the cap of
     /// high-fanout nets (neither exists in the timer yet; they call `in_ideal_net`).
