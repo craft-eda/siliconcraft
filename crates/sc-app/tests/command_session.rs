@@ -883,6 +883,7 @@ fn cancel_command_requests_engine_recovery_and_disconnect_keeps_real_status() {
         }
         drop(socket);
         let mut id = 3;
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             send(&mut observer, id, "session_status", json!({}));
             let status = reply(&mut observer, id);
@@ -890,8 +891,13 @@ fn cancel_command_requests_engine_recovery_and_disconnect_keeps_real_status() {
                 assert_ne!(status["result"]["readiness"], "invalid_current");
                 break;
             }
+            assert_eq!(status["result"]["activity"], "busy", "{status}");
+            assert!(
+                Instant::now() < deadline,
+                "command did not finish after release (disconnect={disconnect}): {status}"
+            );
             id += 1;
-            assert!(id < 100, "command did not finish after release");
+            std::thread::yield_now();
         }
         assert!(
             !fixture
