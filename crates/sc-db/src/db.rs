@@ -605,6 +605,7 @@ impl Db {
             d.all_placement |= x.all_placement;
             d.floorplan |= x.floorplan;
             d.constraints |= x.constraints;
+            d.netlist |= x.netlist;
         }
         d.insts.sort_unstable();
         d.insts.dedup();
@@ -1507,7 +1508,7 @@ mod tests {
         let ops = &db.history().last().unwrap().ops;
         assert!(matches!(
             ops.as_slice(),
-            [Op::DeleteInst { inst, .. }, Op::AddModule { name, .. }] if *inst == i && name == "later"
+            [Op::DeleteInst { inst, .. }, Op::AddModule { name, .. }] if *inst == i && db.name(*name) == "later"
         ));
     }
 

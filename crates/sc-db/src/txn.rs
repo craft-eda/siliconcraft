@@ -21,7 +21,7 @@ use crate::design::Design;
 use crate::dp_region::{dissolved_note, merged_note};
 use crate::error::{DbError, ShapeRule};
 use crate::ext::{Extension, ExtensionDef};
-use crate::journal::Op;
+use crate::journal::{Bulk, Op};
 use crate::libset::LibSet;
 use crate::route_tables::{RouteRule, Seg, Via, ViaDef, ViaDefParams, ViaRef};
 use crate::tables::{
@@ -40,6 +40,8 @@ pub struct Txn<'a> {
     design: Design,
     nested: NestedCertificate,
     ops: Vec<Op>,
+    /// The counted netlist calls of a bulk transaction ([`Txn::bulk`]), `None` otherwise.
+    bulk: Option<Bulk>,
     /// The constant nets of the design, keyed by module and value. Filled by one pass over
     /// the nets on the first `add_const_net` call, then kept up to date by that method.
     const_nets: HashMap<(ModuleId, bool), NetId>,
@@ -88,6 +90,7 @@ impl<'a> Txn<'a> {
             design,
             nested,
             ops: Vec::new(),
+            bulk: None,
             const_nets: HashMap::new(),
             const_indexed: false,
             guard_off: false,
@@ -257,10 +260,7 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.modules.push(n);
         self.db.hwm.modules = id.raw() + 1;
-        self.ops.push(Op::AddModule {
-            name: name.to_owned(),
-            id,
-        });
+        self.log_netlist(|b| b.modules += 1, || Op::AddModule { name: n, id });
         id
     }
 
@@ -289,12 +289,15 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.insts.push(n, parent, master);
         self.db.hwm.insts = id.raw() + 1;
-        self.ops.push(Op::AddInst {
-            name: name.to_owned(),
-            parent,
-            master,
-            id,
-        });
+        self.log_netlist(
+            |b| b.insts += 1,
+            || Op::AddInst {
+                name: n,
+                parent,
+                master,
+                id,
+            },
+        );
         Ok(id)
     }
 
@@ -317,7 +320,7 @@ impl<'a> Txn<'a> {
         self.guard_inst(inst)?;
         let prev = *self.design.insts.master.get(inst.raw());
         self.design.insts.master.set(inst.raw(), master);
-        self.ops.push(Op::SetMaster { inst, master, prev });
+        self.log_netlist(|b| b.edits += 1, || Op::SetMaster { inst, master, prev });
         Ok(())
     }
 
@@ -354,12 +357,15 @@ impl<'a> Txn<'a> {
                 .entry((parent, name == "<const1>"))
                 .or_insert(id);
         }
-        self.ops.push(Op::AddNet {
-            name: name.to_owned(),
-            bit,
-            parent,
-            id,
-        });
+        self.log_netlist(
+            |b| b.nets += 1,
+            || Op::AddNet {
+                name: n,
+                bit,
+                parent,
+                id,
+            },
+        );
         Ok(id)
     }
 
@@ -423,7 +429,7 @@ impl<'a> Txn<'a> {
         self.guard_module(*self.design.nets.parent.get(net.raw()))?;
         let prev = self.design.nets.constant_of(net);
         self.design.nets.constant.set(net.raw(), value);
-        self.ops.push(Op::SetNetConstant { net, value, prev });
+        self.log_netlist(|b| b.edits += 1, || Op::SetNetConstant { net, value, prev });
         Ok(())
     }
 
@@ -460,12 +466,15 @@ impl<'a> Txn<'a> {
         self.design.pins.prev_in_inst.set(id.raw(), head);
         self.design.insts.last_pin.set(inst.raw(), id.raw());
         self.db.hwm.pins = id.raw() + 1;
-        self.ops.push(Op::AddPin {
-            inst,
-            port: port.to_owned(),
-            bit,
-            id,
-        });
+        self.log_netlist(
+            |b| b.pins += 1,
+            || Op::AddPin {
+                inst,
+                port: n,
+                bit,
+                id,
+            },
+        );
         Ok(id)
     }
 
@@ -482,12 +491,15 @@ impl<'a> Txn<'a> {
         let inst = *self.design.pins.inst.get(pin.raw());
         self.guard_inst(inst)?;
         self.design.pins.net.set(pin.raw(), net);
-        self.ops.push(Op::Connect {
-            pin,
-            inst,
-            net,
-            prev,
-        });
+        self.log_netlist(
+            |b| b.connects += 1,
+            || Op::Connect {
+                pin,
+                inst,
+                net,
+                prev,
+            },
+        );
         Ok(())
     }
 
@@ -531,7 +543,7 @@ impl<'a> Txn<'a> {
         nets.sort_unstable();
         nets.dedup();
         self.design.insts.kill(inst);
-        self.ops.push(Op::DeleteInst { inst, nets });
+        self.log_netlist(|b| b.edits += 1, || Op::DeleteInst { inst, nets });
         Ok(())
     }
 
@@ -556,13 +568,16 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.ports.push(module, n, bit, dir, None);
         self.db.hwm.ports = id.raw() + 1;
-        self.ops.push(Op::AddPort {
-            module,
-            name: name.to_owned(),
-            bit,
-            dir,
-            id,
-        });
+        self.log_netlist(
+            |b| b.ports += 1,
+            || Op::AddPort {
+                module,
+                name: n,
+                bit,
+                dir,
+                id,
+            },
+        );
         Ok(id)
     }
 
@@ -589,7 +604,7 @@ impl<'a> Txn<'a> {
             .ports
             .net
             .set(port.raw(), net.map_or(u32::MAX, NetId::raw));
-        self.ops.push(Op::ConnectPort { port, net, prev });
+        self.log_netlist(|b| b.connects += 1, || Op::ConnectPort { port, net, prev });
         Ok(())
     }
 
@@ -633,14 +648,17 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.buses.push(module, n, msb, lsb, kind);
         self.db.hwm.buses = id.raw() + 1;
-        self.ops.push(Op::AddBus {
-            module,
-            name: name.to_owned(),
-            msb,
-            lsb,
-            kind,
-            id,
-        });
+        self.log_netlist(
+            |b| b.ports += 1,
+            || Op::AddBus {
+                module,
+                name: n,
+                msb,
+                lsb,
+                kind,
+                id,
+            },
+        );
         Ok(id)
     }
 
@@ -793,8 +811,8 @@ impl<'a> Txn<'a> {
         let id = self.design.rows.push(n, s, origin, orient, count, step);
         self.db.hwm.rows = id.raw() + 1;
         self.ops.push(Op::AddRow {
-            name: Box::new(name.to_owned()),
-            site: Box::new(site.to_owned()),
+            name: n,
+            site: s,
             origin,
             orient,
             count,
@@ -1016,11 +1034,7 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.regions.push(n, kind);
         self.db.hwm.regions = id.raw() + 1;
-        self.ops.push(Op::AddRegion {
-            name: name.to_owned(),
-            kind,
-            id,
-        });
+        self.ops.push(Op::AddRegion { name: n, kind, id });
         id
     }
 
@@ -1082,7 +1096,7 @@ impl<'a> Txn<'a> {
         let id = self.design.groups.push(n, region);
         self.db.hwm.groups = id.raw() + 1;
         self.ops.push(Op::AddGroup {
-            name: name.to_owned(),
+            name: n,
             region,
             id,
         });
@@ -1135,10 +1149,7 @@ impl<'a> Txn<'a> {
         }
         let id = self.design.dp_regions.push(n);
         self.db.hwm.dp_regions = id.raw() + 1;
-        self.ops.push(Op::AddDpRegion {
-            name: name.to_owned(),
-            id,
-        });
+        self.ops.push(Op::AddDpRegion { name: n, id });
         id
     }
 
@@ -1703,9 +1714,30 @@ impl<'a> Txn<'a> {
         Ok(())
     }
 
+    /// Makes this a bulk transaction: from now on the netlist calls listed at [`Bulk`] are
+    /// counted into one [`Op::Bulk`], logged at the commit, instead of one operation each.
+    /// The dirty set of the group then marks the whole netlist (`netlist`, `topology`,
+    /// `names` and `all_placement` of [`Dirty`](crate::journal::Dirty)). Undo and redo are
+    /// unchanged: they install the design before or after the group. For steps that
+    /// rebuild most of a design: a netlist read, `flatten` and `uniquify`.
+    pub fn bulk(&mut self) {
+        self.bulk.get_or_insert_with(Bulk::default);
+    }
+
+    /// Logs `op`, or counts it with `count` in a bulk transaction.
+    fn log_netlist(&mut self, count: fn(&mut Bulk), op: impl FnOnce() -> Op) {
+        match &mut self.bulk {
+            Some(b) => count(b),
+            None => self.ops.push(op()),
+        }
+    }
+
     /// Publishes the changes as one journal group at a new epoch.
     #[must_use]
-    pub fn commit(self, label: &str) -> Change {
+    pub fn commit(mut self, label: &str) -> Change {
+        if let Some(b) = self.bulk.take() {
+            self.ops.push(Op::Bulk(Box::new(b)));
+        }
         self.db
             .commit_group(label, self.ops, self.design, self.nested)
     }
@@ -2032,6 +2064,64 @@ mod tests {
         let n1 = t.add_net_bit("n", Some(1), top).unwrap();
         let _ = t.commit("logic");
         (top, n0, n1)
+    }
+
+    /// A bulk transaction counts its netlist calls into one operation at the end and keeps
+    /// the other calls; its dirty set is the whole netlist with no instance or net listed;
+    /// undo and redo install the designs before and after.
+    #[test]
+    fn a_bulk_transaction_logs_one_counted_operation() {
+        use crate::journal::Bulk;
+        let mut db = Db::new();
+        let (top, n0, _) = logic(&mut db);
+        let before = db.snapshot();
+        let mut t = db.begin();
+        t.bulk();
+        let sub = t.add_module("sub");
+        let u0 = t.add_inst("u0", top, MasterRef::Module(sub)).unwrap();
+        let pin = t.add_pin(u0, "a").unwrap();
+        t.connect(pin, Some(n0)).unwrap();
+        t.add_net("n2", top).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let change = t.commit("bulk");
+        let want = Bulk {
+            modules: 1,
+            insts: 1,
+            nets: 1,
+            pins: 1,
+            connects: 1,
+            ..Bulk::default()
+        };
+        let g = db.history().last().unwrap();
+        let [Op::SetTop { .. }, Op::Bulk(bulk)] = g.ops.as_slice() else {
+            panic!("{:?}", g.ops);
+        };
+        assert_eq!(**bulk, want);
+        assert_eq!(
+            bulk.summary(),
+            "1 modules, 1 instances, 1 nets, 1 pins, 1 connections"
+        );
+        let dirty = &change.dirty;
+        assert!(
+            dirty.netlist && dirty.topology && dirty.names && dirty.all_placement,
+            "{dirty:?}"
+        );
+        assert!(dirty.insts.is_empty() && dirty.nets.is_empty(), "{dirty:?}");
+        assert!(db.changes_since(before.epoch).unwrap().netlist);
+        let after = db.snapshot();
+        db.undo().unwrap();
+        assert!(db.snapshot().design.content_eq(&before.design));
+        db.redo().unwrap();
+        assert!(db.snapshot().design.content_eq(&after.design));
+        // The same calls outside a bulk transaction are one operation each.
+        let mut t = db.begin();
+        t.add_net("n3", top).unwrap();
+        let change = t.commit("one");
+        assert!(!change.dirty.netlist);
+        assert!(matches!(
+            db.history().last().unwrap().ops.as_slice(),
+            [Op::AddNet { .. }]
+        ));
     }
 
     fn code<E: Into<Diagnostic>>(e: E) -> Code {
@@ -3169,6 +3259,7 @@ mod tests {
                 all_placement: true,
                 floorplan: true,
                 constraints: true,
+                netlist: false,
             };
             let change = t.commit("everything");
             assert_eq!(change.dirty, expected);

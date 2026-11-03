@@ -30,6 +30,7 @@ use crate::txn::Txn;
 /// # Errors
 /// [`DbError::NoTop`] when the design has no top module.
 pub fn uniquify(txn: &mut Txn) -> Result<u32, DbError> {
+    txn.bulk();
     let d0 = txn.design().clone();
     let top = d0.top.ok_or(DbError::NoTop)?;
     let mut names = HashSet::new();

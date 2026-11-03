@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{
-    BlockageId, BusId, DpRegionId, Epoch, GroupId, InstId, IoPinId, LayerId, ModuleId, NetId,
-    PinId, PortId, RegionId, RowId, SegId, TrackId,
+    BlockageId, BusId, DpRegionId, Epoch, GroupId, InstId, IoPinId, LayerId, ModuleId, NameId,
+    NetId, PinId, PortId, RegionId, RowId, SegId, TrackId,
 };
 
 use crate::column::Column;
@@ -22,15 +22,15 @@ use crate::tables::{BlockageKind, BusKind, MasterRef, PlaceStatus, PortDir, Regi
 pub enum Op {
     /// `add_module`.
     AddModule {
-        /// The name text.
-        name: String,
+        /// The name.
+        name: NameId,
         /// The new module.
         id: ModuleId,
     },
     /// `add_inst`.
     AddInst {
-        /// The name text.
-        name: String,
+        /// The name.
+        name: NameId,
         /// The parent module.
         parent: ModuleId,
         /// The master.
@@ -41,8 +41,8 @@ pub enum Op {
     /// `add_net` and `add_net_bit`. `add_const_net` logs it, then `SetNetConstant`, when it
     /// makes the net.
     AddNet {
-        /// The name text.
-        name: String,
+        /// The name.
+        name: NameId,
         /// The bit index, or `None` for a scalar.
         bit: Option<i32>,
         /// The parent module.
@@ -54,8 +54,8 @@ pub enum Op {
     AddPin {
         /// The instance.
         inst: InstId,
-        /// The port name text.
-        port: String,
+        /// The port name.
+        port: NameId,
         /// The bit of the vector port, or `None`.
         bit: Option<i32>,
         /// The new pin.
@@ -112,8 +112,8 @@ pub enum Op {
     AddPort {
         /// The module.
         module: ModuleId,
-        /// The name text.
-        name: String,
+        /// The name.
+        name: NameId,
         /// The bit of a vector port, or `None`.
         bit: Option<i32>,
         /// The direction.
@@ -143,8 +143,8 @@ pub enum Op {
     AddBus {
         /// The module.
         module: ModuleId,
-        /// The name text.
-        name: String,
+        /// The name.
+        name: NameId,
         /// The index written first.
         msb: i32,
         /// The index written last.
@@ -175,10 +175,10 @@ pub enum Op {
     },
     /// `add_row`.
     AddRow {
-        /// The row name text.
-        name: Box<String>,
-        /// The site name text.
-        site: Box<String>,
+        /// The row name.
+        name: NameId,
+        /// The site name.
+        site: NameId,
         /// The origin of the first site.
         origin: Point,
         /// The orientation.
@@ -276,8 +276,8 @@ pub enum Op {
     },
     /// `add_region`.
     AddRegion {
-        /// The name text.
-        name: String,
+        /// The name.
+        name: NameId,
         /// What the region is for.
         kind: RegionKind,
         /// The new region.
@@ -299,8 +299,8 @@ pub enum Op {
     },
     /// `add_group`.
     AddGroup {
-        /// The name text.
-        name: String,
+        /// The name.
+        name: NameId,
         /// The region the group is bound to.
         region: Option<RegionId>,
         /// The new group.
@@ -324,8 +324,8 @@ pub enum Op {
     },
     /// `add_dp_region`.
     AddDpRegion {
-        /// The name text.
-        name: String,
+        /// The name.
+        name: NameId,
         /// The new region.
         id: DpRegionId,
     },
@@ -440,6 +440,59 @@ pub enum Op {
         /// New status column.
         status: Box<Column<PlaceStatus>>,
     },
+    /// The netlist calls of a bulk transaction ([`Txn::bulk`](crate::Txn::bulk)): counted,
+    /// not listed. It marks the whole netlist dirty.
+    Bulk(Box<Bulk>),
+}
+
+/// The netlist calls that a bulk transaction counted instead of logging one by one.
+///
+/// `add_module`, `add_inst`, `add_net` and `add_net_bit`, `add_pin` and `add_pin_bit`,
+/// `connect`, `add_port`, `connect_port`, `add_bus`, `set_master`, `set_net_constant` and
+/// `delete_inst`. The other calls of the transaction keep their own operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bulk {
+    /// Modules added.
+    pub modules: u64,
+    /// Instances added.
+    pub insts: u64,
+    /// Nets added.
+    pub nets: u64,
+    /// Pins added.
+    pub pins: u64,
+    /// `connect` and `connect_port` calls.
+    pub connects: u64,
+    /// Ports and buses added.
+    pub ports: u64,
+    /// `set_master`, `set_net_constant` and `delete_inst` calls.
+    pub edits: u64,
+}
+
+impl Bulk {
+    /// One line for a history view, such as `1325736 instances, 10285796 pins`; counts of
+    /// zero are left out.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let parts = [
+            (self.modules, "modules"),
+            (self.insts, "instances"),
+            (self.nets, "nets"),
+            (self.pins, "pins"),
+            (self.connects, "connections"),
+            (self.ports, "ports and buses"),
+            (self.edits, "edits"),
+        ];
+        let words: Vec<String> = parts
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect();
+        if words.is_empty() {
+            "no netlist calls".to_owned()
+        } else {
+            words.join(", ")
+        }
+    }
 }
 
 const _: () = assert!(
@@ -477,6 +530,9 @@ pub struct Dirty {
     pub floorplan: bool,
     /// True when constraint commands were added.
     pub constraints: bool,
+    /// True when any instance, net, pin, port or module may have changed: a bulk
+    /// transaction ([`Op::Bulk`]) leaves `insts` and `nets` without its own changes.
+    pub netlist: bool,
 }
 
 /// The operations of one committed transaction. Undo and redo apply it as a unit.
@@ -484,7 +540,8 @@ pub struct Dirty {
 pub struct Group {
     /// The label given at commit.
     pub label: String,
-    /// The successful calls, in order.
+    /// The successful calls, in order; in a bulk transaction the netlist calls are one
+    /// [`Op::Bulk`] at the end.
     pub ops: Vec<Op>,
     /// The design before the group.
     pub before: Design,
@@ -527,7 +584,9 @@ impl Group {
                     | Op::SetInstDpRegion { .. }
                     | Op::DissolveDpRegion { .. }
                     | Op::MergeDpRegions { .. }
+                    | Op::Bulk(_)
             );
+            d.netlist |= matches!(op, Op::Bulk(_));
             d.names |= matches!(
                 op,
                 Op::AddModule { .. }
@@ -548,6 +607,7 @@ impl Group {
                     | Op::AddDpRegion { .. }
                     | Op::DissolveDpRegion { .. }
                     | Op::MergeDpRegions { .. }
+                    | Op::Bulk(_)
             );
             d.library |= matches!(op, Op::SetLibs { .. });
             match op {
@@ -621,7 +681,7 @@ impl Group {
                 Op::SetExtension { name, .. } | Op::RemoveExtension { name, .. } => {
                     d.extensions.push(*name);
                 }
-                Op::ReplacePlaceColumns { .. } => d.all_placement = true,
+                Op::ReplacePlaceColumns { .. } | Op::Bulk(_) => d.all_placement = true,
             }
         }
         // Only operations that alter an instance's footprint need spatial coverage.
@@ -631,7 +691,7 @@ impl Group {
                 Op::DeleteInst { inst, .. }
                 | Op::Place { inst, .. }
                 | Op::SetMaster { inst, .. } => self.add_instance_bounds(*inst, &mut d),
-                Op::ReplacePlaceColumns { .. } => {
+                Op::ReplacePlaceColumns { .. } | Op::Bulk(_) => {
                     d.all_placement = true;
                     for i in 0..self.before.insts.len().max(self.after.insts.len()) {
                         self.add_instance_bounds(InstId::new(i), &mut d);
@@ -802,25 +862,22 @@ pub(crate) mod invalidation_tests {
         let point = Point { x: 1, y: 2 };
         let rect = Rect::new(point, Point { x: 3, y: 4 });
         let master = MasterRef::Module(m);
-        let name = String::from("x");
+        let name = sc_core::id::NameId::new(0);
         let ext: Arc<dyn Extension> = Arc::new(TestExtension);
         let libs = Arc::new(LibSet {
-            corner: name.clone(),
+            corner: "x".to_owned(),
             libs: vec![],
         });
         let base = Design::default();
         macro_rules! d { ($($field:ident: $value:expr),* $(,)?) => { Dirty { $($field: $value,)* ..Dirty::default() } }; }
         let cases = vec![
             (
-                Op::AddModule {
-                    name: name.clone(),
-                    id: m,
-                },
+                Op::AddModule { name, id: m },
                 d!(topology: true, names: true),
             ),
             (
                 Op::AddInst {
-                    name: name.clone(),
+                    name,
                     parent: m,
                     master,
                     id: i,
@@ -829,7 +886,7 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::AddNet {
-                    name: name.clone(),
+                    name,
                     bit: None,
                     parent: m,
                     id: n,
@@ -839,7 +896,7 @@ pub(crate) mod invalidation_tests {
             (
                 Op::AddPin {
                     inst: i,
-                    port: name.clone(),
+                    port: name,
                     bit: None,
                     id: p,
                 },
@@ -889,7 +946,7 @@ pub(crate) mod invalidation_tests {
             (
                 Op::AddPort {
                     module: m,
-                    name: name.clone(),
+                    name,
                     bit: None,
                     dir: PortDir::Input,
                     id: port,
@@ -915,7 +972,7 @@ pub(crate) mod invalidation_tests {
             (
                 Op::AddBus {
                     module: m,
-                    name: name.clone(),
+                    name,
                     msb: 1,
                     lsb: 0,
                     kind: BusKind::Port,
@@ -940,8 +997,8 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::AddRow {
-                    name: Box::new(name.clone()),
-                    site: Box::new(name.clone()),
+                    name,
+                    site: name,
                     origin: point,
                     orient: Orient::N,
                     count: 1,
@@ -1007,7 +1064,7 @@ pub(crate) mod invalidation_tests {
             (Op::DeleteBlockage { blockage: block }, d!(floorplan: true)),
             (
                 Op::AddRegion {
-                    name: name.clone(),
+                    name,
                     kind: RegionKind::Fence,
                     id: region,
                 },
@@ -1026,7 +1083,7 @@ pub(crate) mod invalidation_tests {
             ),
             (
                 Op::AddGroup {
-                    name: name.clone(),
+                    name,
                     region: None,
                     id: group,
                 },
@@ -1048,10 +1105,7 @@ pub(crate) mod invalidation_tests {
                 d!(topology: true, names: true, insts: vec![i]),
             ),
             (
-                Op::AddDpRegion {
-                    name: name.clone(),
-                    id: dp,
-                },
+                Op::AddDpRegion { name, id: dp },
                 d!(topology: true, names: true, dp_regions: vec![dp]),
             ),
             (
@@ -1113,10 +1167,14 @@ pub(crate) mod invalidation_tests {
                 },
                 d!(all_placement: true),
             ),
+            (
+                Op::Bulk(Box::default()),
+                d!(topology: true, names: true, all_placement: true, netlist: true),
+            ),
         ];
         for (op, expected) in cases {
             let group = Group {
-                label: name.clone(),
+                label: "x".to_owned(),
                 ops: vec![op],
                 before: base.clone(),
                 after: base.clone(),

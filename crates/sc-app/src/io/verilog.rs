@@ -117,6 +117,7 @@ params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
             return Err(fail(ctx, diags, "reading Verilog"));
         }
         let mut t = ctx.db.begin();
+        t.bulk();
         match verilog::load(&netlists, p.top.as_deref(), &mut t) {
             Ok((s, d)) => {
                 diags.extend(d);

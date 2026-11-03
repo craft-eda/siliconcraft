@@ -60,10 +60,18 @@ pub(crate) fn net(db: &Db, p: PinId) -> NetId {
 /// Inserts the buffer `name` in front of the pins `sinks` (instance, pin): its input on their
 /// net, its output on a new net that they move to. One commit.
 pub(crate) fn insert_buffer(db: &mut Db, name: &str, sinks: &[(&str, &str)]) {
+    insert_buffer_in(db, name, sinks, false);
+}
+
+/// `insert_buffer`, in a bulk transaction when `bulk` is true.
+fn insert_buffer_in(db: &mut Db, name: &str, sinks: &[(&str, &str)], bulk: bool) {
     let buf = common::sky130().cell("sky130_fd_sc_hd__buf_1").unwrap();
     let pins: Vec<PinId> = sinks.iter().map(|&(i, p)| pin(db, i, p)).collect();
     let n = net(db, pins[0]);
     let mut x = db.begin();
+    if bulk {
+        x.bulk();
+    }
     let top = x.design().top.unwrap();
     let b = x.add_inst(name, top, MasterRef::LibCell(buf)).unwrap();
     let out = x.add_net(&format!("{name}_x"), top).unwrap();
@@ -125,6 +133,23 @@ const PINS: [&str; 4] = ["out0", "out1", "f1/D", "g3/A"];
 fn assert_fresh(t: &mut Timer, db: &Db) {
     let mut f = timer(db, &TimingKnobs::default());
     assert_eq!(slacks(t, &PINS), slacks(&mut f, &PINS));
+}
+
+/// A bulk transaction lists no instance or net, so the sync builds again: the same buffer
+/// that `buffer_insert_uses_spare_slot` patches in.
+#[test]
+fn a_bulk_transaction_rebuilds_the_topology() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    insert_buffer_in(&mut db, "b1", &[("g3", "A")], true);
+    t.sync(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_topology, s.topology),
+        (1, 1, 0),
+        "{s:?}"
+    );
+    assert_fresh(&mut t, &db);
 }
 
 /// The pins of a new buffer take the spare slots of their levels; the pins behind it, whose

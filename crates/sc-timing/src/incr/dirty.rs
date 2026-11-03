@@ -179,7 +179,8 @@ pub fn classify(old: &Design, new: &Design, d: &Dirty, lib: &PackedLib) -> Plan 
     if d.constraints || !Arc::ptr_eq(&old.constraints, &new.constraints) {
         return Plan::Rebuild(Rebuild::Constraints);
     }
-    if old.generation != new.generation
+    if d.netlist
+        || old.generation != new.generation
         || old.top != new.top
         || old.modules.len() != new.modules.len()
         || old.ports.len() != new.ports.len()

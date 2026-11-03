@@ -283,6 +283,7 @@ fn encode_err(e: impl std::fmt::Display) -> DbError {
     reason = "one pass per table, kept in order"
 )]
 pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
+    txn.bulk();
     let d = txn.design().clone();
     let top = d.top.ok_or(DbError::NoTop)?;
     let old = record_of(&d).cloned().unwrap_or_default();
@@ -1611,6 +1612,45 @@ mod tests {
         let r = flatten(&mut t)?;
         let _ = t.commit("flatten");
         Ok(r)
+    }
+
+    /// A flatten is a bulk transaction: one counted operation for its netlist calls, the
+    /// whole netlist dirty, and undo gives the hierarchical design back.
+    #[test]
+    fn flatten_logs_one_bulk_operation_and_undo_restores_the_hierarchy() {
+        use crate::journal::Op;
+        let mut db = build();
+        let hier = db.snapshot();
+        flatten_db(&mut db).unwrap();
+        let flat = db.snapshot();
+        let g = db.history().last().unwrap();
+        let bulks: Vec<_> = g
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Bulk(b) => Some(**b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bulks.len(), 1, "{:?}", g.ops);
+        assert!(bulks[0].insts > 0 && bulks[0].pins > 0, "{:?}", bulks[0]);
+        assert!(
+            !g.ops.iter().any(|op| matches!(
+                op,
+                Op::AddInst { .. } | Op::AddNet { .. } | Op::AddPin { .. } | Op::Connect { .. }
+            )),
+            "{:?}",
+            g.ops
+        );
+        let d = g.dirty();
+        assert!(
+            d.netlist && d.topology && d.names && d.all_placement,
+            "{d:?}"
+        );
+        db.undo().unwrap();
+        assert!(db.snapshot().design.content_eq(&hier.design));
+        db.redo().unwrap();
+        assert!(db.snapshot().design.content_eq(&flat.design));
     }
 
     fn rec(d: &Design) -> &HierRecord {
