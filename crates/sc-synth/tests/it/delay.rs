@@ -23,7 +23,7 @@ use sc_synth::codes::{SYN0411, SYN0413};
 use sc_synth::timing::NoWire;
 use sc_synth::{
     CellLine, Cover, CutRank, CutTimes, DontUse, FS_INF, Fs, MatchDelay, MatchLib, ModuleTimes,
-    Timed, cover, cover_timed, enumerate_priced, enumerate_timed,
+    Relax, Timed, cover, cover_timed, enumerate_priced, enumerate_timed,
 };
 
 // ---- a library of cells with lines ------------------------------------------------------------
@@ -208,6 +208,7 @@ fn timed_caps(
         wire: &NoWire,
         times,
         sink_caps,
+        relax: Relax::PerOutput,
     };
     cover_timed(ir, m, &cuts, &lib, 2, &demands, &t)
 }
@@ -344,6 +345,95 @@ fn an_output_that_pass_d_cannot_meet_is_relaxed_to_its_arrival() {
     assert_eq!(t.required, [(o, ps(60))]);
     assert_eq!(t.arrival, [(o, ps(60))]);
     assert_eq!(names(&libs, &run), ["AND2", "AND2", "AND2"]);
+}
+
+/// Two outputs: `o = (a & b) & (c & d)` and `p = a & b`. Pass D arrives at 60 ps and 30 ps.
+fn tree_and_pair() -> (BitIr, BModuleId, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let i = [0, 1, 2, 3].map(|k| ir.add_input(m, "i", k).unwrap());
+    let ab = ir.and(m, i[0], i[1], None).unwrap();
+    let cd = ir.and(m, i[2], i[3], None).unwrap();
+    let o = ir.and(m, ab, cd, None).unwrap();
+    ir.add_output(m, "o", 0, o).unwrap();
+    ir.add_output(m, "p", 0, ab).unwrap();
+    (ir, m, o, ab)
+}
+
+fn sorted(v: &[(Lit, Fs)]) -> Vec<(u32, Fs)> {
+    let mut v: Vec<_> = v.iter().map(|e| (e.0.raw(), e.1)).collect();
+    v.sort_unstable();
+    v
+}
+
+fn relaxed_cover(relax: Relax, mut req: Vec<(Lit, Fs)>) -> (Cover, LibSet) {
+    req.sort_by_key(|e| e.0.raw());
+    let (ir, m, _, _) = tree_and_pair();
+    let libs = lib_and4(0.0);
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let model = CellLine::new(&libs, &lib, 4.0, true);
+    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
+    let demands: Vec<Lit> = sc_check::comb_cut(&ir, m)
+        .outputs
+        .iter()
+        .map(|o| o.1)
+        .collect();
+    let times = ModuleTimes {
+        inputs: Vec::new(),
+        outputs: req,
+        missing: 0,
+        loads: Vec::new(),
+    };
+    let t = Timed {
+        model: &model,
+        wire: &NoWire,
+        times: &times,
+        sink_caps: None,
+        relax,
+    };
+    (cover_timed(&ir, m, &cuts, &lib, 2, &demands, &t).unwrap(), libs)
+}
+
+#[test]
+fn relaxing_every_output_to_the_worst_arrival_lets_the_met_output_slow_down() {
+    let (_, _, o, p) = tree_and_pair();
+    // `o` misses 50 ps (pass D gives 60 ps); `p` has 30 ps, which its AND2 meets exactly.
+    let req = vec![(o, ps(50)), (p, ps(30))];
+    let (per, libs) = relaxed_cover(Relax::PerOutput, req.clone());
+    let t = per.timing.as_ref().unwrap();
+    assert_eq!(t.relaxed, 1);
+    assert_eq!(sorted(&t.required), sorted(&[(o, ps(60)), (p, ps(30))]));
+    let (worst, _) = relaxed_cover(Relax::Worst, req);
+    let t = worst.timing.as_ref().unwrap();
+    // The count is of missed outputs; both outputs are now held to the worst arrival.
+    assert_eq!(t.relaxed, 1);
+    assert_eq!(sorted(&t.required), sorted(&[(o, ps(60)), (p, ps(60))]));
+    assert!(worst.area <= per.area, "{} {}", worst.area, per.area);
+    assert_eq!(names(&libs, &per), ["AND2", "AND2", "AND2"]);
+}
+
+#[test]
+fn relaxing_to_the_worst_arrival_does_nothing_when_every_output_is_met() {
+    let (_, _, o, p) = tree_and_pair();
+    let req = vec![(o, ps(90)), (p, ps(30))];
+    let (per, _) = relaxed_cover(Relax::PerOutput, req.clone());
+    let (worst, _) = relaxed_cover(Relax::Worst, req);
+    assert_eq!(per.gates, worst.gates);
+    assert_eq!(
+        sorted(&per.timing.unwrap().required),
+        sorted(&worst.timing.unwrap().required)
+    );
+}
+
+#[test]
+fn a_later_required_time_survives_the_worst_arrival_relaxation() {
+    let (_, _, o, p) = tree_and_pair();
+    let req = vec![(o, ps(50)), (p, ps(500))];
+    let (worst, _) = relaxed_cover(Relax::Worst, req);
+    assert_eq!(
+        sorted(&worst.timing.unwrap().required),
+        sorted(&[(o, ps(60)), (p, ps(500))])
+    );
 }
 
 #[test]
@@ -630,6 +720,7 @@ fn timed_on(
         wire: &NoWire,
         times,
         sink_caps: None,
+        relax: Relax::PerOutput,
     };
     cover_timed(ir, m, cuts, &lib, 2, &demands, &t).unwrap()
 }

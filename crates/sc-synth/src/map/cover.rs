@@ -110,6 +110,19 @@ pub struct Timed<'a> {
     /// The capacitance in fF of the sink of each demand, by position (`netlist::demand_caps`);
     /// `None` prices every demand at [`MatchDelay::c_ref_ff`].
     pub sink_caps: Option<&'a [f64]>,
+    /// How the outputs that pass D cannot meet are relaxed.
+    pub relax: Relax,
+}
+
+/// How [`cover_timed`] relaxes the outputs whose pass-D arrival misses their required time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Relax {
+    /// Each missed output is relaxed to its own pass-D arrival (`map.relax = per_output`).
+    #[default]
+    PerOutput,
+    /// When an output is missed, every output is relaxed to at least the worst pass-D arrival
+    /// of the module (`map.relax = worst`); an output with a later required time keeps it.
+    Worst,
 }
 
 impl Cover {
@@ -237,15 +250,21 @@ pub fn cover_timed(
     // Relax the demands that pass D cannot meet.
     let mut relaxed = 0;
     let mut required = Vec::with_capacity(demands.len());
+    let arrival = |d: &Lit| t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())];
+    let missed = demands
+        .iter()
+        .any(|d| arrival(d) > timed.times.required(*d));
+    let floor = match timed.relax {
+        Relax::Worst if missed => demands.iter().map(arrival).max().unwrap_or(0),
+        _ => 0,
+    };
     for d in demands {
-        let a = t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())];
+        let a = arrival(d);
         let r = timed.times.required(*d);
         if a > r {
             relaxed += 1;
-            required.push((*d, a));
-        } else {
-            required.push((*d, r));
         }
+        required.push((*d, r.max(a).max(floor)));
     }
     let mut worst = vec![st.worst(&t, demands)];
     st.backward(&mut t, &required);

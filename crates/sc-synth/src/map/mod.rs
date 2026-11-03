@@ -16,7 +16,9 @@ pub mod import;
 pub mod netlist;
 pub mod seq;
 
-pub use cover::{Cover, CoverTiming, Gate, Timed, cover, cover_demands, cover_passes, cover_timed};
+pub use cover::{
+    Cover, CoverTiming, Gate, Relax, Timed, cover, cover_demands, cover_passes, cover_timed,
+};
 pub use cuts::{
     Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
     enumerate_priced_nodes, enumerate_timed,
@@ -46,6 +48,8 @@ pub struct DelayRun<'a> {
     pub times: &'a [(BModuleId, ModuleTimes)],
     /// The ranking of the cuts.
     pub rank: CutRank,
+    /// How outputs that miss their required time are relaxed.
+    pub relax: Relax,
 }
 
 impl DelayRun<'_> {
@@ -208,6 +212,7 @@ pub fn map_design_timed(
                     wire: run.wire,
                     times: bounds,
                     sink_caps: Some(&caps),
+                    relax: run.relax,
                 };
                 cover_timed(work_ref, m, &cuts, lib, 2, &demands, &timed)?
             }

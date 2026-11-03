@@ -72,6 +72,10 @@ sc_api::knobs! {
         /// Whether a node whose load exceeds `map.gain` times the input capacitance of its cell
         /// pays for the ideal buffer tree that buffering will build.
         fanout_term: bool = true, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999; Rezvani and Pedram, 2003"), experimental, semantic;
+        /// How outputs that miss their required time are relaxed in the delay map:
+        /// `per_output` each to its own best arrival; `worst` every output of the module to at
+        /// least the worst best arrival of the module.
+        relax: String = "per_output", one_of("per_output", "worst"), proposed, experimental, semantic;
     }
 }
 

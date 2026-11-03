@@ -45,7 +45,7 @@ pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_with};
 pub use map::{
     BuildCounts, CellLine, Cover, CoverTiming, Cut, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES,
     DelayRun, FS_INF, Fs, GATE_NODES, Gate, MapOpts, Mapped, MatchDelay, ModuleTimes, NetlistStats,
-    PinBind, Priced, SeqBinding, SeqMap, SeqPending, Timed, carriers, check_netlist,
+    PinBind, Priced, Relax, SeqBinding, SeqMap, SeqPending, Timed, carriers, check_netlist,
     check_netlist_with, cover, cover_demands, cover_passes, cover_timed, cut_matches, enumerate,
     enumerate_priced, enumerate_timed, fs_of_ps, import, map_design, map_design_timed,
     map_design_with, map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within,

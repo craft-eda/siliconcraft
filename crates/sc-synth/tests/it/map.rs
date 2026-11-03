@@ -1458,7 +1458,7 @@ fn the_cuts_of_a_module_are_sized_by_the_module() {
 #[test]
 fn delay_map_is_deterministic() {
     use sc_synth::timing::NoWire;
-    use sc_synth::{CellLine, CutRank, DelayRun, ModuleTimes, map_design_timed};
+    use sc_synth::{CellLine, CutRank, DelayRun, ModuleTimes, Relax, map_design_timed};
     let model = CellLine::new(libs(), match_lib(), 4.0, true);
     for ir in [design(), two_ports_one_flop(), vector_instance_design()] {
         // Every module: inputs at 0 and outputs unconstrained.
@@ -1479,6 +1479,7 @@ fn delay_map_is_deterministic() {
                     wire: &NoWire,
                     times: &times,
                     rank,
+                    relax: Relax::PerOutput,
                 };
                 let out = map_design_timed(
                     &ir,
