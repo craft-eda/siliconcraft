@@ -6,7 +6,8 @@
 //! dropped from the batch. `cargo xtask ci` (affected mode) runs once over the stack. On a failure
 //! the batch is halved until the failing branches are found (the test-result cache makes the
 //! reruns cheap); they are dropped and the rest lands. If `origin/main` did not move, the head
-//! commit gets `[skip ci]` (the tree is the tested tree) and is pushed; otherwise the stack is
+//! commit gets `[skip ci]` (the tree is the tested tree; left out when the batch changes docs
+//! inputs, so the GitHub run publishes the docs site) and is pushed; otherwise the stack is
 //! rebuilt on the new `origin/main` and tested again, a bounded number of times.
 //!
 //! One merge runs at a time per repository. The run takes an exclusive `File::lock` on
@@ -25,11 +26,17 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
+use crate::affected;
+
 /// How often the stack is rebuilt because `origin/main` moved before the push.
 const MAX_RETRIES: usize = 3;
 
 /// The CI step: runs in the given worktree, returns whether the checks passed.
 pub type Ci<'a> = &'a mut dyn FnMut(&Path) -> Result<bool>;
+
+/// The docs-input check: given the stack's worktree and the files it changes against
+/// `origin/main`, returns whether they are inputs of the docs build.
+pub type DocsInputs<'a> = &'a mut dyn FnMut(&Path, &[String]) -> Result<bool>;
 
 /// What the command was asked to do.
 pub struct Options {
@@ -403,7 +410,7 @@ fn skip_ci_message(msg: &str) -> String {
 ///
 /// # Errors
 /// Git fails, CI cannot run, or `origin/main` keeps moving.
-pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
+pub fn merge(opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) -> Result<Report> {
     let repo = Git {
         dir: opts.repo.clone(),
     };
@@ -481,10 +488,11 @@ pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
         if opts.dry_run {
             break;
         }
-        if !publish(&wt, &base, &head_tree)? {
+        let skip_ci = !docs_changed(&wt, &base, docs)?;
+        if !publish(&wt, &base, &head_tree, skip_ci)? {
             continue;
         }
-        report.skip_ci = true;
+        report.skip_ci = skip_ci;
         report.pushed = Some(wt.rev("HEAD")?);
         break;
     }
@@ -501,21 +509,40 @@ pub fn merge(opts: &Options, ci: Ci<'_>) -> Result<Report> {
     Ok(report)
 }
 
-/// Amends the head commit with `[skip ci]` and pushes it. CI passed on exactly this tree and the
+/// Whether the stack changes docs inputs; if so, prints why `[skip ci]` is left out.
+fn docs_changed(wt: &Git, base: &str, docs: DocsInputs<'_>) -> Result<bool> {
+    let changed: Vec<String> = wt
+        .out(&["diff", "--name-only", "--no-renames", base, "HEAD"])?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let yes = docs(&wt.dir, &changed)?;
+    if yes {
+        eprintln!(
+            "merge: [skip ci] left out: the batch changes docs inputs, so the GitHub run publishes the docs site"
+        );
+    }
+    Ok(yes)
+}
+
+/// Amends the head commit with `[skip ci]` (unless `skip_ci` is false: the GitHub run then
+/// publishes the docs) and pushes it. CI passed on exactly this tree and the
 /// push fast-forwards an unchanged main, so the message may say so; the amend keeps the tree.
 /// Returns `false` when `origin/main` moved (the caller rebuilds the stack).
-fn publish(wt: &Git, base: &str, head_tree: &str) -> Result<bool> {
+fn publish(wt: &Git, base: &str, head_tree: &str, skip_ci: bool) -> Result<bool> {
     wt.out(&["fetch", "-q", "origin"])?;
     if wt.rev("origin/main")? != base {
         return Ok(false);
     }
-    let msg = wt.out(&["log", "-1", "--format=%B"])?;
-    let file = tempfile::NamedTempFile::new()?;
-    std::fs::write(file.path(), skip_ci_message(&msg))?;
-    let f = file.path().to_string_lossy();
-    wt.out(&["commit", "-q", "--amend", "--allow-empty", "-F", &f])?;
-    if wt.rev("HEAD^{tree}")? != head_tree {
-        bail!("the tree changed while amending the head commit");
+    if skip_ci {
+        let msg = wt.out(&["log", "-1", "--format=%B"])?;
+        let file = tempfile::NamedTempFile::new()?;
+        std::fs::write(file.path(), skip_ci_message(&msg))?;
+        let f = file.path().to_string_lossy();
+        wt.out(&["commit", "-q", "--amend", "--allow-empty", "-F", &f])?;
+        if wt.rev("HEAD^{tree}")? != head_tree {
+            bail!("the tree changed while amending the head commit");
+        }
     }
     if let Err(e) = wt.out(&["push", "-q", "origin", "HEAD:main"]) {
         eprintln!("merge: {e}");
@@ -598,6 +625,18 @@ fn real_ci(dir: &Path) -> Result<bool> {
     Ok(s.success())
 }
 
+/// The real docs-input check: the docs flag of the selection `cargo xtask ci` makes
+/// (`affected::select`) for the changed files, loaded in the stack's worktree.
+fn real_docs(dir: &Path, changed: &[String]) -> Result<bool> {
+    let prev = std::env::current_dir()?;
+    // The canonical path: `cargo metadata` reports paths under the resolved current directory.
+    let root = dir.canonicalize()?;
+    std::env::set_current_dir(&root)?;
+    let sel = affected::load(&root).map(|ws| affected::select(&ws, changed));
+    std::env::set_current_dir(prev)?;
+    Ok(sel?.docs)
+}
+
 /// `cargo xtask merge --status`: prints the holder of the merge lock, or `free`.
 ///
 /// # Errors
@@ -624,7 +663,7 @@ pub fn run(from: &Path, branches: Vec<String>, dry_run: bool, wait: bool) -> Res
         dry_run,
         wait,
     };
-    let r = merge(&opts, &mut real_ci)?;
+    let r = merge(&opts, &mut real_ci, &mut real_docs)?;
     for b in &r.landed {
         println!("{} {b}", if dry_run { "would land" } else { "landed" });
     }
@@ -701,7 +740,9 @@ mod tests {
         /// A branch from main with one commit that writes `content` to `file`.
         fn branch(&self, name: &str, file: &str, content: &str) {
             git(&self.work, &["checkout", "-q", "-b", name, "main"]);
-            std::fs::write(self.work.join(file), content).unwrap();
+            let path = self.work.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
             git(&self.work, &["add", "."]);
             git(
                 &self.work,
@@ -730,7 +771,12 @@ mod tests {
         f.branch("one", "a.txt", "1\n");
         f.branch("two", "b.txt", "2\n");
         f.branch("three", "c.txt", "3\n");
-        let r = merge(&f.opts(&["one", "two", "three"], false), &mut |_| Ok(true)).unwrap();
+        let r = merge(
+            &f.opts(&["one", "two", "three"], false),
+            &mut |_| Ok(true),
+            &mut |_, _| Ok(false),
+        )
+        .unwrap();
         assert_eq!(r.ci_runs, 1);
         assert_eq!(r.landed, ["one", "two", "three"]);
         assert_eq!(r.dropped.len(), 0);
@@ -752,7 +798,12 @@ mod tests {
         f.branch("one", "shared.txt", "one\n");
         f.branch("clash", "shared.txt", "clash\n");
         f.branch("two", "b.txt", "2\n");
-        let r = merge(&f.opts(&["one", "clash", "two"], false), &mut |_| Ok(true)).unwrap();
+        let r = merge(
+            &f.opts(&["one", "clash", "two"], false),
+            &mut |_| Ok(true),
+            &mut |_, _| Ok(false),
+        )
+        .unwrap();
         assert_eq!(r.landed, ["one", "two"]);
         assert_eq!(r.dropped.len(), 1);
         assert_eq!(r.dropped[0].0, "clash");
@@ -773,13 +824,46 @@ mod tests {
         f.branch("two", "c.txt", "2\n");
         let mut ci =
             |dir: &Path| Ok(std::fs::read_to_string(dir.join("b.txt")).unwrap() != "BAD\n");
-        let r = merge(&f.opts(&["one", "bad", "two"], false), &mut ci).unwrap();
+        let r = merge(
+            &f.opts(&["one", "bad", "two"], false),
+            &mut ci,
+            &mut |_, _| Ok(false),
+        )
+        .unwrap();
         assert_eq!(r.landed, ["one", "two"]);
         assert_eq!(r.dropped, [("bad".to_owned(), "ci failed".to_owned())]);
         assert!(r.ci_runs > 1);
         assert!(r.skip_ci);
         let log = f.remote_log();
         assert!(log.contains("feat: one") && log.contains("feat: two") && !log.contains("bad"));
+    }
+
+    #[test]
+    fn a_batch_with_docs_inputs_is_pushed_without_skip_ci() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        f.branch("page", "docs/page.md", "text\n");
+        let mut seen = Vec::new();
+        let mut docs = |_: &Path, files: &[String]| {
+            seen = files.to_vec();
+            Ok(files.iter().any(|p| p.starts_with("docs/")))
+        };
+        let r = merge(
+            &f.opts(&["one", "page"], false),
+            &mut |_| Ok(true),
+            &mut docs,
+        )
+        .unwrap();
+        assert_eq!(seen, ["a.txt", "docs/page.md"]);
+        assert!(!r.skip_ci);
+        assert_eq!(r.landed, ["one", "page"]);
+        let log = f.remote_log();
+        assert!(
+            log.starts_with("feat: page\nfeat: one\nbase") && !log.contains("skip ci"),
+            "{log}"
+        );
+        let head = git(&f.remote, &["rev-parse", "main"]);
+        assert_eq!(r.pushed.as_deref(), Some(head.as_str()));
     }
 
     #[test]
@@ -798,7 +882,7 @@ mod tests {
             }
             Ok(true)
         };
-        let r = merge(&f.opts(&["one"], false), &mut ci).unwrap();
+        let r = merge(&f.opts(&["one"], false), &mut ci, &mut |_, _| Ok(false)).unwrap();
         assert_eq!(r.ci_runs, 2);
         assert_eq!(r.landed, ["one"]);
         let log = f.remote_log();
@@ -819,7 +903,10 @@ mod tests {
             &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
         );
         git(&f.work, &["checkout", "-q", "main"]);
-        let r = merge(&f.opts(&["one"], false), &mut |_| Ok(true)).unwrap();
+        let r = merge(&f.opts(&["one"], false), &mut |_| Ok(true), &mut |_, _| {
+            Ok(false)
+        })
+        .unwrap();
         assert_eq!(r.landed.len(), 0);
         assert_eq!(
             r.dropped,
@@ -839,7 +926,10 @@ mod tests {
             &f.work,
             &["config", "sc.mergeWorktree", f.work.to_str().unwrap()],
         );
-        let e = merge(&f.opts(&["one"], false), &mut |_| Ok(true)).unwrap_err();
+        let e = merge(&f.opts(&["one"], false), &mut |_| Ok(true), &mut |_, _| {
+            Ok(false)
+        })
+        .unwrap_err();
         assert!(e.to_string().contains("main checkout"), "{e}");
         assert_eq!(git(&f.work, &["branch", "--show-current"]), "main");
     }
@@ -849,7 +939,10 @@ mod tests {
         let f = fixture();
         f.branch("one", "a.txt", "1\n");
         let before = git(&f.remote, &["rev-parse", "main"]);
-        let r = merge(&f.opts(&["one"], true), &mut |_| Ok(true)).unwrap();
+        let r = merge(&f.opts(&["one"], true), &mut |_| Ok(true), &mut |_, _| {
+            Ok(false)
+        })
+        .unwrap();
         assert_eq!(r.landed, ["one"]);
         assert!(r.pushed.is_none());
         assert_eq!(git(&f.remote, &["rev-parse", "main"]), before);
@@ -861,7 +954,10 @@ mod tests {
         f.branch("one", "a.txt", "1\n");
         std::fs::write(f.work.join("b.txt"), "local edit\n").unwrap();
         let before = git(&f.work, &["rev-parse", "HEAD"]);
-        merge(&f.opts(&["one"], false), &mut |_| Ok(true)).unwrap();
+        merge(&f.opts(&["one"], false), &mut |_| Ok(true), &mut |_, _| {
+            Ok(false)
+        })
+        .unwrap();
         assert_eq!(git(&f.work, &["rev-parse", "HEAD"]), before);
     }
 
@@ -869,7 +965,12 @@ mod tests {
     fn unknown_and_upstream_branches_are_dropped() {
         let f = fixture();
         git(&f.work, &["branch", "same", "main"]);
-        let r = merge(&f.opts(&["nope", "same"], false), &mut |_| Ok(true)).unwrap();
+        let r = merge(
+            &f.opts(&["nope", "same"], false),
+            &mut |_| Ok(true),
+            &mut |_, _| Ok(false),
+        )
+        .unwrap();
         assert_eq!(r.landed.len(), 0);
         assert_eq!(r.dropped.len(), 2);
         assert_eq!(r.ci_runs, 0);
@@ -930,7 +1031,10 @@ mod tests {
         let held = acquire(&git_dir, &branches(&["x", "y"]), true, &mut |_| {}).unwrap();
         let mut o = f.opts(&["one"], false);
         o.wait = false;
-        let e = merge(&o, &mut |_| panic!("ci must not run")).unwrap_err();
+        let e = merge(&o, &mut |_| panic!("ci must not run"), &mut |_, _| {
+            Ok(false)
+        })
+        .unwrap_err();
         let msg = e.to_string();
         assert!(msg.contains("already running"), "{msg}");
         assert!(msg.contains("x y"), "{msg}");
@@ -942,7 +1046,7 @@ mod tests {
         assert!(!f.root.join("mwt").exists());
         drop(held);
         // Once free, the same call lands the branch.
-        let r = merge(&o, &mut |_| Ok(true)).unwrap();
+        let r = merge(&o, &mut |_| Ok(true), &mut |_, _| Ok(false)).unwrap();
         assert_eq!(r.landed, ["one"]);
     }
 

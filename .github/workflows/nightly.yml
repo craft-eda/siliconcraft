@@ -30,6 +30,22 @@ jobs:
       # rustdoc reuses its output folder; start from an empty one (see ci.yml).
       - run: rm -rf "$CARGO_TARGET_DIR/doc"
       - run: nix develop -c cargo xtask ci --full --no-test-cache
+      - name: Upload documentation build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: documentation
+          path: docs/site/dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish-docs:
+    # Safety net: merges pushed with `[skip ci]` do not run the publish job of ci.yml, and
+    # this run builds the docs of the whole workspace.
+    needs: full-ci
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-docs.yml
 
   frontend-check:
     # The real slang worker: builds it in `.#synth` and compares its output with the fixtures.

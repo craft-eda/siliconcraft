@@ -48,7 +48,7 @@ Before a task is dispatched, its write-up says:
 ## Merging
 
 - While working, an agent runs the tests of the crates it touches (`nix develop -c cargo nextest run -p <crate>`). The gate is the CI run inside `cargo xtask merge`; the agent does not run `cargo xtask ci` before it.
-- A push to `main` whose exact tree passed `cargo xtask ci` locally gets `[skip ci]`. Agents never run `--full` when GitHub CI or the nightly run will.
+- A push to `main` whose exact tree passed `cargo xtask ci` locally gets `[skip ci]`, except a push that changes docs inputs (the docs selection of `cargo xtask ci`): its GitHub run publishes the docs site, and the nightly run publishes it too. Agents never run `--full` when GitHub CI or the nightly run will.
 - The implementer runs the one review round itself (a reviewer agent, fix, report the verdict) before handing back. The lead adds a second round only for soundness findings: a wrong verdict, a false pass, a crash.
 - Land finished branches as a train: `cargo xtask merge <a> <b> <c>` runs about one CI run for all of them and drops a branch that conflicts or fails. An agent working through small tickets lands 3 to 4 per train; the lead puts the branches of agents that finish together into one train. A finished branch does not wait for a train that is not ready.
 - Start `cargo xtask merge` as a background run and wait for its completion notice; it waits for a running merge by itself (`--no-wait` fails instead, `--status` shows the holder). Never wait for a merge with a `pgrep -f` loop: the pattern matches the loop's own command line.
