@@ -20,7 +20,7 @@ Layer 3, see `xtask/layers.toml`. Owns the core types of the timer (`types.rs`: 
 - One writer per vertex and per net cache.
 - Every endpoint the timer does not check is reported, never silently left out of WNS and TNS.
 - `Scenario(0)` is the only scenario.
-- A table lookup extrapolates linearly and never clips. The estimate clamps the gain to the fit range and marks the result `clamped`; the caller counts them for `TIM0303`, or for `TIM0309` when the query is a clock-to-output arc at an ideal clock pin.
+- A table lookup extrapolates linearly and never clips its inputs; a slew below 0 that an evaluation gives is set to 0 in `delay::finish`, the one exit of every arc evaluation, and a delay is never clamped. The estimate clamps the gain to the fit range and marks the result `clamped`; the caller counts them for `TIM0303`, or for `TIM0309` when the query is a clock-to-output arc at an ideal clock pin.
 - Gain mode (`timing.delay_calc = gain`) never clamps: the fit at the actual gain, and above `timing.gain_target` the fit at the target plus `k - 1` stages of the reference buffer (`PackedLib::gain`, set once by `Timer::with_source`; the smallest buffer by area, named by `TIM0307`; `TIM0308` is no buffer). It serves the timing provider of synthesis; the hand cases are in `delay/gain.rs`.
 - An arc without a usable fit reads its tables in estimate mode (`PackedLib::estimate_fallback_note`, `TIM0302`). `DelayCalc::arc` and `check` return `None` for an edge without a table: never invent a value.
 - The packed library is read-only after `PackedLib::build`; arcs keep `.sclib` order.

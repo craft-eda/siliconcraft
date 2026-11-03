@@ -71,13 +71,12 @@ impl DelayCalc for Estimate {
                 delay_args(in_slew, load_ff),
             ),
         };
-        let r = ArcOut {
+        let r = super::finish(ArcOut {
             delay: fit.delay_ps(h, in_slew),
             slew: slew_ps,
             clamped,
             gain_clamped,
-        };
-        super::note_negative(&r);
+        });
         Some(r)
     }
 

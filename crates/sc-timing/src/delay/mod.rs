@@ -57,18 +57,28 @@ pub struct ArcOut {
 static NEGATIVE: AtomicU64 = AtomicU64::new(0);
 
 /// Debug builds count the evaluations whose delay or slew came out negative, which a linear
-/// extrapolation of a table or a fit can give. The value is not clamped (spec section 4); the
-/// counter shows how often it happens. Always 0 in a release build. The count does not depend
-/// on the thread count.
+/// extrapolation of a table or a fit can give. A negative delay is kept (spec section 4); a
+/// negative slew is set to 0 by [`finish`]. The counter shows how often either happens. Always
+/// 0 in a release build. The count does not depend on the thread count.
 #[must_use]
 pub fn negative_results() -> u64 {
     NEGATIVE.load(Ordering::Relaxed)
 }
 
-fn note_negative(r: &ArcOut) {
+/// Every arc evaluation leaves through here: it counts a negative result (see
+/// [`negative_results`]) and sets a slew at or below 0 to 0. A slew is the time between two
+/// thresholds of one monotonic edge and cannot be negative; the linear extrapolation of a
+/// transition table far beyond its last load (a driver of thousands of sinks) gives one, which
+/// the next stage would read as a faster edge than a step and turn into a negative delay. The
+/// delay is kept as the line gives it. NaN stays NaN.
+fn finish(mut r: ArcOut) -> ArcOut {
     if cfg!(debug_assertions) && (r.delay < 0.0 || r.slew < 0.0) {
         NEGATIVE.fetch_add(1, Ordering::Relaxed);
     }
+    if r.slew <= 0.0 {
+        r.slew = 0.0;
+    }
+    r
 }
 
 /// A delay mode: the way an arc evaluation turns an input slew and a load into a delay and an
@@ -1127,6 +1137,40 @@ mod tests {
         if cfg!(debug_assertions) {
             assert!(negative_results() > before);
         }
+    }
+
+    #[test]
+    fn a_negative_extrapolated_slew_is_zero_and_the_delay_is_not_clamped() {
+        // Slew 10 at input slew 10 and 20 at 20: at input slew -100 the line gives -100 ps,
+        // which no edge has; the delay line goes on below 0.
+        let d = table(S, &[10.0, 20.0], L, &[1.0, 2.0], &[1.0, 1.0, 2.0, 2.0]);
+        let s = table(S, &[10.0, 20.0], L, &[1.0, 2.0], &[10.0, 10.0, 20.0, 20.0]);
+        let set = one(vec![master(
+            "NEGS",
+            a_y(1.0),
+            vec![arc(Sense::Non, None, nldm(d, s), None)],
+        )]);
+        let (p, _) = PackedLib::build(&set).unwrap();
+        let a = &p.arcs_of(id(&set, "NEGS"))[0];
+        let before = negative_results();
+        let r = calc(DelayMode::Correlate)
+            .arc(&p, a, -100.0, 1.5, Rf::Rise)
+            .unwrap();
+        assert!(near(r.delay, -10.0), "{r:?}");
+        assert_eq!(r.slew.to_bits(), 0.0f64.to_bits(), "{r:?}");
+        if cfg!(debug_assertions) {
+            assert!(negative_results() > before);
+        }
+        // Inside the table the slew is the table value.
+        let r = calc(DelayMode::Correlate)
+            .arc(&p, a, 15.0, 1.5, Rf::Rise)
+            .unwrap();
+        assert!(near(r.slew, 15.0), "{r:?}");
+        // Estimate mode reads the same tables where the arc has no fit.
+        let r = calc(DelayMode::Estimate)
+            .arc(&p, a, -100.0, 1.5, Rf::Rise)
+            .unwrap();
+        assert_eq!(r.slew.to_bits(), 0.0f64.to_bits(), "{r:?}");
     }
 
     #[test]

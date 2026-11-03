@@ -9,7 +9,7 @@ The timer reads cell delays from a packed library through one trait, `DelayCalc`
 | Mode | Cell delay and slew | Use |
 |---|---|---|
 | `estimate` | the fitted plane and slew line of the arc (see "Cell delay model"), with the gain clamped to the fit range | placement, synthesis and optimisation loops |
-| `correlate` | the NLDM tables: bilinear inside, linear extrapolation outside, never clipped | correlation and reports |
+| `correlate` | the NLDM tables: bilinear inside, linear extrapolation outside; only a negative slew is set to 0 | correlation and reports |
 | `gain` | the fitted plane at the actual gain, unclamped; above the target gain `timing.gain_target` the plane at the target plus an ideal tree of the reference buffer | timing a netlist before buffering (the `gain` mode of the synthesis provider) |
 
 ### Packed library
@@ -98,7 +98,7 @@ Gain mode times a netlist as if buffering had already run: the stage gain is hel
 
 ### Why the fit clamps and the tables extrapolate
 
-The fit has a measured error only on the region it was sampled on (gains 0.5 to 4.25, slews 0.25x to 8x the reference slew; see "Cell delay model"). The slew is clipped to the range by the fit itself; on sky130 the median error at 16x the reference slew is 47.7 ps. The gain is clamped because spec section 4 says so; on the pinned Ibex design the clamp makes `estimate` optimistic by a median of 674 ps (see "Measurement: the pinned designs"). A table is the reference data of the correlation. Clipping its input at the edge would give a constant delay where the table still has a slope, and the correlation would then measure the clip instead of the model. The linear continuation of the edge cell keeps the slope of the table.
+The fit has a measured error only on the region it was sampled on (gains 0.5 to 4.25, slews 0.25x to 8x the reference slew; see "Cell delay model"). The slew is clipped to the range by the fit itself; on sky130 the median error at 16x the reference slew is 47.7 ps. The gain is clamped because spec section 4 says so; on the pinned Ibex design the clamp makes `estimate` optimistic by a median of 674 ps (see "Measurement: the pinned designs"). A table is the reference data of the correlation. Clipping its input at the edge would give a constant delay where the table still has a slope, and the correlation would then measure the clip instead of the model. The linear continuation of the edge cell keeps the slope of the table. The one exception is a slew below 0, which every mode sets to 0 (`delay::finish`): a slew is the time between two thresholds of one edge and has no negative value, and the continuation of a transition table far beyond its last load gives one. On `snitch_cluster.minimal` of the PULP corpus (area-only netlist, no wires) a `clkinv_1` driving 432 sinks behind a 556 ns input slew got a slew of -512 ns, and the stages behind it a delay of -145 ns together; OpenSTA, which gives 0 there, and our timer with the 0 agree on that path. The delay is kept as the line gives it.
 
 ## Evidence
 
@@ -202,7 +202,7 @@ The default 8 is `proposed`: on these nets every solve is within 2e-5 ps of the 
 - the `Rd` fixed during the solve (eq. 22 at the total load) loses to an update with `Ceff` on the sink slews;
 - the driver slew under `ceff` is taken from the Thevenin ramp into the pi load instead of the table at `Ceff`, which the Ibex correlation points to;
 - the correlation shows a default other than `estimate` is better for the optimisation loops;
-- extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative results (`negative_results`) turn out to be frequent;
+- extrapolation far beyond a table shows errors that a clip or a quadratic continuation avoids, or negative delays (`negative_results`) turn out to be frequent;
 - a sizing loop needs gains beyond the fit range;
 - a netlist whose drivers stay in their gain range correlates below the shares of "Estimate mode: correlation with the tables";
 - derating or case analysis changes the merge of `when` arcs.

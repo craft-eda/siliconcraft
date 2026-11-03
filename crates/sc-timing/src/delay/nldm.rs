@@ -121,13 +121,12 @@ pub fn table_arc(
     let args = delay_args(in_slew, load_ff);
     let delay = lookup_vars(a.delay[out.idx()].as_ref()?, &lib.data, &args);
     let slew = lookup_vars(a.slew[out.idx()].as_ref()?, &lib.data, &args);
-    let r = ArcOut {
+    let r = super::finish(ArcOut {
         delay,
         slew,
         clamped: false,
         gain_clamped: false,
-    };
-    super::note_negative(&r);
+    });
     Some(r)
 }
 
