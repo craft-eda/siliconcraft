@@ -616,7 +616,7 @@ impl Timer {
                 ArcKind::Net(_) => {
                     for su in self.pred_slots(u, v.0 as usize, tag_id) {
                         let xu = vals.arrival[Values::time_ix(su, el, rf)];
-                        let d = self.arc_delay[ai][el.idx()][rf.idx()][rf.idx()];
+                        let d = self.arc_delay.get(ai)[el.idx()][rf.idx()][rf.idx()];
                         if same(xu + d, x) {
                             return Some(Step::Pred {
                                 u: uid,
@@ -652,7 +652,7 @@ impl Timer {
                             if tag.clock != c || tag.edge != edge {
                                 continue;
                             }
-                            let d = self.arc_delay[ai][el.idx()][pin_edge.idx()][rf.idx()];
+                            let d = self.arc_delay.get(ai)[el.idx()][pin_edge.idx()][rf.idx()];
                             if same(at + d, x) {
                                 return Some(Step::Start(Start::Launch {
                                     arc: a,
@@ -670,7 +670,7 @@ impl Timer {
                             }
                             for &su in &preds {
                                 let xu = vals.arrival[Values::time_ix(su, el, in_rf)];
-                                let d = self.arc_delay[ai][el.idx()][in_rf.idx()][rf.idx()];
+                                let d = self.arc_delay.get(ai)[el.idx()][in_rf.idx()][rf.idx()];
                                 if same(xu + d, x) {
                                     return Some(Step::Pred {
                                         u: uid,
@@ -741,7 +741,7 @@ impl Timer {
             }
             let (at, delay) = (
                 l.at[el.idx()][in_rf.idx()],
-                self.arc_delay[ai][el.idx()][in_rf.idx()][rf.idx()],
+                self.arc_delay.get(ai)[el.idx()][in_rf.idx()][rf.idx()],
             );
             if at.is_finite() && delay.is_finite() && same(at + delay, x) {
                 return Some(Start::Borrow {
@@ -960,7 +960,7 @@ impl Timer {
                     continue;
                 };
                 for &out_rf in outs {
-                    let d = self.arc_delay[ai][el.idx()][cur.rf.idx()][out_rf.idx()];
+                    let d = self.arc_delay.get(ai)[el.idx()][cur.rf.idx()][out_rf.idx()];
                     let rv = self.vals.required[Values::time_ix(sv, el, out_rf)];
                     if d.is_finite() && rv.is_finite() && same(rv - d, r) {
                         next = Some((
@@ -1070,8 +1070,8 @@ impl Timer {
                         at,
                     } => {
                         points.push(self.pin_point(ck, el, pin_edge, 0.0, at));
-                        let d =
-                            self.arc_delay[arc.0 as usize][el.idx()][pin_edge.idx()][hop.rf.idx()];
+                        let d = self.arc_delay.get(arc.0 as usize)[el.idx()][pin_edge.idx()]
+                            [hop.rf.idx()];
                         points.push(self.pin_point(hop.v, el, hop.rf, d, x));
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
@@ -1096,7 +1096,7 @@ impl Timer {
                     } => {
                         points.push(self.pin_point(d, el, d_rf, 0.0, at));
                         let delay =
-                            self.arc_delay[arc.0 as usize][el.idx()][d_rf.idx()][hop.rf.idx()];
+                            self.arc_delay.get(arc.0 as usize)[el.idx()][d_rf.idx()][hop.rf.idx()];
                         points.push(self.pin_point(hop.v, el, hop.rf, delay, x));
                         launch = Some(LaunchInfo {
                             clock: tag.clock,
@@ -1137,7 +1137,7 @@ impl Timer {
             };
             let ai = arc.0 as usize;
             if let ArcKind::Net(n) = g.arcs.kind[ai] {
-                let d = self.arc_delay[ai][el.idx()][hop.rf.idx()][hop.rf.idx()];
+                let d = self.arc_delay.get(ai)[el.idx()][hop.rf.idx()][hop.rf.idx()];
                 let ni = n.0 as usize;
                 let Some(driver) = points.last_mut() else {
                     return Err(invariant("a net arc has no driver point"));
@@ -1159,7 +1159,7 @@ impl Timer {
                 });
                 points.push(self.pin_point(hop.v, el, hop.rf, d, x));
             } else {
-                let d = self.arc_delay[ai][el.idx()][prev.rf.idx()][hop.rf.idx()];
+                let d = self.arc_delay.get(ai)[el.idx()][prev.rf.idx()][hop.rf.idx()];
                 points.push(self.pin_point(hop.v, el, hop.rf, d, x));
             }
         }
@@ -1337,7 +1337,7 @@ impl Timer {
                         continue;
                     };
                     for out_rf in outs(in_rf) {
-                        let d = self.arc_delay[ai][el.idx()][in_rf.idx()][out_rf.idx()];
+                        let d = self.arc_delay.get(ai)[el.idx()][in_rf.idx()][out_rf.idx()];
                         if !d.is_finite() {
                             continue;
                         }

@@ -716,7 +716,7 @@ impl Timer {
         self.vals.tag_lo.resize(nv, 0);
         self.vals.tag_hi.resize(nv, 0);
         self.vals.slew.resize(nv * 4, f64::NAN);
-        self.arc_delay.resize(self.graph.arcs.len(), NAN_DELAY);
+        self.arc_delay.resize(self.graph.arcs.len());
         for &v in fresh.iter().chain(&gone) {
             let vi = v as usize;
             if vi >= nv || (self.graph.is_live(v) && !fresh.contains(&v)) {
@@ -732,7 +732,7 @@ impl Timer {
         }
         // An arc of a net that became a constant has no delay, as in a fresh build.
         for a in reset {
-            self.arc_delay[a.0 as usize] = NAN_DELAY;
+            self.arc_delay.set(a.0 as usize, NAN_DELAY);
         }
 
         // What must stay as it was: walks over the whole graph, charged as such.

@@ -876,7 +876,7 @@ impl Timer {
             arcs: o
                 .arcs
                 .iter()
-                .map(|&(a, _)| (a as usize, self.arc_delay[a as usize]))
+                .map(|&(a, _)| (a as usize, self.arc_delay.get(a as usize)))
                 .collect(),
         });
         let mut changed = false;
@@ -899,7 +899,7 @@ impl Timer {
             }
         }
         for &(a, d) in &o.arcs {
-            self.arc_delay[a as usize] = d;
+            self.arc_delay.set(a as usize, d);
         }
         Ok(changed)
     }
@@ -1006,7 +1006,7 @@ impl Timer {
             self.vals.arrival[s.lo * 4..s.lo * 4 + s.arrival.len()].copy_from_slice(&s.arrival);
             self.vals.slew[s.v * 4..s.v * 4 + 4].copy_from_slice(&s.slew);
             for (a, d) in s.arcs.into_iter().rev() {
-                self.arc_delay[a] = d;
+                self.arc_delay.set(a, d);
             }
         }
         for (inst, old) in j.masters.into_iter().rev() {

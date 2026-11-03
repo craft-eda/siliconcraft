@@ -3,6 +3,7 @@
 //! - `tags`: [`Tag`](tags::Tag) and the interned [`TagTable`](tags::TagTable).
 //! - `exc`: the exception states of tags.
 //! - `fwd`: the forward pass, which finds arrival times and slews.
+//! - `delays`: the delays of all arcs, stored compactly.
 //! - `bwd`: the backward pass, which finds required times from the endpoint checks.
 //! - `wire`: the per-net wire model of `timing.wire = steiner`.
 //!
@@ -23,6 +24,7 @@ use crate::types::VertexId;
 use crate::wire::Fallback;
 
 pub mod bwd;
+pub mod delays;
 pub mod exc;
 pub mod fwd;
 pub mod tags;
@@ -140,12 +142,18 @@ pub struct VOut {
     pub states: Vec<Vec<crate::cons::paths::Entry>>,
 }
 
-/// The part of a [`VOut`] that waits for the barrier of its level in the forward pass: the
-/// arrivals by tag and the pending exception states they name.
+/// What the vertices of one level leave for the barrier of the forward pass, in one flat
+/// buffer for the whole level: the tag of each new slot in the order the level runs its
+/// vertices, the number of slots of each vertex, and the pending exception states the tags
+/// name. The arrivals of the slots are already in the value arrays; only the tags wait.
+#[derive(Default)]
 pub(crate) struct LevelOut {
-    /// The arrivals by tag.
-    pub(crate) tags: Vec<(tags::Tag, Arr)>,
-    /// The exception states of the tags that the tag table does not have yet (`prop::exc`).
+    /// The tag of each slot of the level, vertex after vertex.
+    pub(crate) tags: Vec<tags::Tag>,
+    /// The number of slots of each vertex of the level.
+    pub(crate) counts: Vec<u32>,
+    /// The exception states of the tags that the tag table does not have yet (`prop::exc`),
+    /// for the whole level: a pending state of a tag indexes this list.
     pub(crate) states: Vec<Vec<crate::cons::paths::Entry>>,
 }
 

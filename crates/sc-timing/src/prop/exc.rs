@@ -19,7 +19,7 @@ use sc_api::diag::Diagnostic;
 
 use super::tags::{ExcState, Tag, TagTable};
 use super::{Arr, Env, LevelOut, VOut, merge_into};
-use crate::codes::EXC_STATES_OVER;
+use crate::codes::{EXC_STATES_OVER, INVARIANT};
 use crate::cons::Resolved;
 use crate::cons::paths::Entry;
 use crate::types::{El, Rf, TagId};
@@ -175,22 +175,49 @@ pub(crate) fn settle(env: &Env<'_>, tags: &TagTable, out: &mut VOut, v: u32) {
     out.tags = new;
 }
 
-/// Interns the pending states of the results `outs` of one level, sorted by their entries, and
-/// gives their tags the IDs.
+/// Moves the tags of the result of one vertex (`tags`, with its pending `states`) to the
+/// level buffer `level`: a pending state of a tag is renumbered past the states the level
+/// holds already. The arrivals are not kept here.
+///
+/// # Errors
+/// `TIM0001` when the pending states of a level do not fit 31 bits.
+pub(crate) fn append(
+    level: &mut LevelOut,
+    tags: &[(Tag, Arr)],
+    states: Vec<Vec<Entry>>,
+) -> Result<(), Diagnostic> {
+    let base = u32::try_from(level.states.len())
+        .ok()
+        .filter(|&b| u64::from(b) + states.len() as u64 <= u64::from(PENDING))
+        .ok_or_else(|| Diagnostic::new(INVARIANT, "pending exception states do not fit 31 bits"))?;
+    for (t, _) in tags {
+        let mut t = *t;
+        if is_pending(t.exc) {
+            t.exc = ExcState(PENDING | ((t.exc.0 & !PENDING) + base));
+        }
+        level.tags.push(t);
+    }
+    level
+        .counts
+        .push(u32::try_from(tags.len()).unwrap_or(u32::MAX));
+    level.states.extend(states);
+    Ok(())
+}
+
+/// Interns the pending states of the level buffer `level`, sorted by their entries, and gives
+/// its tags the IDs.
 ///
 /// # Errors
 /// `TIM0512` when the table would hold more than `limit` states (`timing.exc_states`).
 pub(crate) fn intern_states(
     tags: &mut TagTable,
-    outs: &mut [LevelOut],
+    level: &mut LevelOut,
     limit: usize,
 ) -> Result<(), Diagnostic> {
     let mut fresh: Vec<Vec<Entry>> = Vec::new();
-    for o in outs.iter() {
-        for (t, _) in &o.tags {
-            if is_pending(t.exc) {
-                fresh.push(entries(tags, &o.states, t.exc).to_vec());
-            }
+    for t in &level.tags {
+        if is_pending(t.exc) {
+            fresh.push(entries(tags, &level.states, t.exc).to_vec());
         }
     }
     if fresh.is_empty() {
@@ -211,24 +238,14 @@ pub(crate) fn intern_states(
     for e in fresh {
         tags.states_mut().intern(e);
     }
-    for o in outs.iter_mut() {
-        let ids: Vec<ExcState> = o
-            .tags
-            .iter()
-            .map(|(t, _)| {
-                if is_pending(t.exc) {
-                    tags.states()
-                        .id_of(entries(tags, &o.states, t.exc))
-                        .unwrap_or(ExcState::NONE)
-                } else {
-                    t.exc
-                }
-            })
-            .collect();
-        for ((t, _), id) in o.tags.iter_mut().zip(ids) {
-            t.exc = id;
+    let states = std::mem::take(&mut level.states);
+    for t in &mut level.tags {
+        if is_pending(t.exc) {
+            t.exc = tags
+                .states()
+                .id_of(entries(tags, &states, t.exc))
+                .unwrap_or(ExcState::NONE);
         }
-        o.states.clear();
     }
     Ok(())
 }

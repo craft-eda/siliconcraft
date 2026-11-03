@@ -15,8 +15,9 @@
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, for_chunks_mut};
 
+use super::delays::ArcDelays;
 use super::exc::Stepper;
-use super::{ArcDelay, merge_into};
+use super::merge_into;
 use crate::checks::Endpoint;
 use crate::checks::flop::{CheckEnv, required_at};
 use crate::graph::{ArcKind, Graph, Values};
@@ -86,7 +87,7 @@ pub fn backward(
     step: Stepper<'_>,
     init: &[Vec<(usize, super::Arr)>],
     vals: &mut Values,
-    arc_delay: &[ArcDelay],
+    arc_delay: &ArcDelays,
     grain: usize,
     job: &Job,
 ) -> Result<(), Diagnostic> {
@@ -155,7 +156,7 @@ pub(crate) fn fanout_required(
     graph: &Graph,
     step: Stepper<'_>,
     ix: SlotIndex<'_>,
-    arc_delay: &[ArcDelay],
+    arc_delay: &ArcDelays,
     u: usize,
     tag: crate::types::TagId,
     req: impl Fn(usize) -> f64,
@@ -173,7 +174,7 @@ pub(crate) fn fanout_required(
         let Some(sv) = step.at(tag, v).and_then(|t| find_slot(ix, v, t)) else {
             continue;
         };
-        let d = &arc_delay[ai];
+        let d = &arc_delay.get(ai);
         for el in El::ALL {
             for in_rf in Rf::ALL {
                 for out_rf in Rf::ALL {

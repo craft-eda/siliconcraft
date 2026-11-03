@@ -9,7 +9,7 @@
 use sc_api::diag::Diagnostic;
 use sc_db::Csr;
 use sc_db::library::ArcKind as LibArcKind;
-use sc_kernel::{Job, csr_from_pairs, sort_by_key};
+use sc_kernel::{Job, csr_from_pairs, exclusive_scan, sort_by_key};
 
 use super::index_build::{GraphIndex, legacy_index};
 use super::level::levelise;
@@ -150,6 +150,7 @@ impl Graph {
 
         checkpoint(Some(job), "graph.cell_csr.before")?;
         let mut cell_pins: Csr<(u16, u32)> = csr_from_pairs(input.cells.len(), &cell_pairs)?;
+        drop(cell_pairs);
         checkpoint(Some(job), "graph.cell_csr.after")?;
         for c in 0..cell_pins.rows() {
             let (lo, hi) = (
@@ -348,16 +349,30 @@ impl Graph {
             checkpoint(Some(job), "graph.remap_to")?;
             *v = vertex_of[*v as usize];
         }
+        // A counting sort of the arcs by their end: items stay in arc order within a row,
+        // with no pair list and no sorted copy.
         let by_end = |ends: &[u32]| -> Result<Csr<ArcId>, Diagnostic> {
-            let mut pairs = Vec::with_capacity(ends.len());
-            for (a, &v) in ends.iter().enumerate() {
+            let mut counts = vec![0_u32; total];
+            for &v in ends {
                 checkpoint(Some(job), "graph.end_pair")?;
-                pairs.push((v, ArcId(u32::try_from(a).unwrap_or(u32::MAX))));
+                let c = counts.get_mut(v as usize).ok_or_else(|| {
+                    Diagnostic::new(INVARIANT, format!("arc end {v} past {total} vertices"))
+                })?;
+                *c += 1;
             }
             checkpoint(Some(job), "graph.end_csr.before")?;
-            let csr = csr_from_pairs(total, &pairs)?;
+            let offsets = exclusive_scan(&counts)
+                .ok_or_else(|| Diagnostic::new(INVARIANT, "arcs do not fit 32 bits"))?;
+            drop(counts);
+            let mut next: Vec<u32> = offsets[..total].to_vec();
+            let mut items = vec![ArcId(0); ends.len()];
+            for (a, &v) in ends.iter().enumerate() {
+                let at = &mut next[v as usize];
+                items[*at as usize] = ArcId(u32::try_from(a).unwrap_or(u32::MAX));
+                *at += 1;
+            }
             checkpoint(Some(job), "graph.end_csr.after")?;
-            Ok(csr)
+            Ok(Csr { offsets, items })
         };
         let fanin = by_end(&arcs.to)?;
         let fanout = by_end(&arcs.from)?;
@@ -381,6 +396,7 @@ impl Graph {
         checkpoint(Some(job), "graph.sink_sort.after")?;
         checkpoint(Some(job), "graph.sink_csr.before")?;
         let sinks = csr_from_pairs(input.nets.len(), &sink_pairs)?;
+        drop(sink_pairs);
         checkpoint(Some(job), "graph.sink_csr.after")?;
         let mut name_id = Vec::with_capacity(input.nets.len());
         for net in &input.nets {

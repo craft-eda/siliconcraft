@@ -29,22 +29,18 @@ pub struct Values {
 }
 
 impl Values {
-    /// Arrays for `graph` with one tag slot per vertex and every value not computed.
+    /// Arrays for `graph` with no tag slots and every slew not computed. The forward pass lays
+    /// the slots out; until then a vertex owns the empty run `0..0`, so no time is held.
     #[must_use]
     pub fn new(graph: &Graph) -> Self {
         let v = graph.vertices();
-        // A graph has at most `u32::MAX` vertices, so the offsets fit.
-        let tag_lo: Vec<u32> = (0..v)
-            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
-            .collect();
-        let tag_hi: Vec<u32> = tag_lo.iter().map(|&x| x.saturating_add(1)).collect();
         Values {
-            arrival: vec![f64::NAN; v * 4],
-            required: vec![f64::NAN; v * 4],
+            arrival: Vec::new(),
+            required: Vec::new(),
             slew: vec![f64::NAN; v * 4],
-            tag_lo,
-            tag_hi,
-            tag_slots: vec![TagId(0); v],
+            tag_lo: vec![0; v],
+            tag_hi: vec![0; v],
+            tag_slots: Vec::new(),
         }
     }
 

@@ -1264,7 +1264,7 @@ fn forward_values_do_not_depend_on_the_piece_size() {
         let delays: Vec<u64> = out
             .arc_delay
             .iter()
-            .flat_map(|d| d.iter().flatten().flatten().map(|v| v.to_bits()))
+            .flat_map(|d| d.into_iter().flatten().flatten().map(f64::to_bits))
             .collect();
         (
             bits(&vals.slew),

@@ -155,13 +155,14 @@ Loops are the strongly connected components of the counting arcs with more than 
 
 ### Values
 
-`Values` holds the arrays of one scenario: arrival and required times `(slot * 2 + el) * 2 + rf`, slew `(vertex * 2 + el) * 2 + rf`, the first and the end slot of each vertex (`tag_lo`, `tag_hi`) and the tag of each slot. A full update lays out the slots level by level, in the order each level runs its vertices; an incremental update gives a vertex with no slots its run in the append area after them. What an incremental update must compute again is kept apart, as ordered sets of vertices (see [Incremental timing](/design/timing/incremental-timing/)). A value that was not computed is NaN. The slew array has four values per vertex from the start; the tag slots, and the arrival and required arrays that follow them, are rebuilt by every full update and have one slot per tag that reaches a vertex (none for a vertex that no launch reaches, and for the pins of the clock network).
+`Values` holds the arrays of one scenario: arrival and required times `(slot * 2 + el) * 2 + rf`, slew `(vertex * 2 + el) * 2 + rf`, the first and the end slot of each vertex (`tag_lo`, `tag_hi`) and the tag of each slot. A full update lays out the slots level by level, in the order each level runs its vertices; an incremental update gives a vertex with no slots its run in the append area after them. What an incremental update must compute again is kept apart, as ordered sets of vertices (see [Incremental timing](/design/timing/incremental-timing/)). A value that was not computed is NaN. The slew array has four values per vertex from the start and keeps its allocation; the tag slots, and the arrival and required arrays that follow them, start empty and are rebuilt by every full update (the tag slots and arrivals grow by exactly the slots of each level, the required times are allocated once after the forward pass); they have one slot per tag that reaches a vertex (none for a vertex that no launch reaches, and for the pins of the clock network).
 
 | Array | Element | Count per pin at one tag slot | Bytes |
 |---|---|---|---|
 | arrival, required | `f64` | 4 each | 64 |
 | slew | `f64` | 4 | 32 |
 | tag first and end slot, tag slot | `u32` | 1 each | 12 |
+| arc delays: values at two edge pairs, mask of the pairs (`prop::delays`) | `f64`, `u8` | per arc | 33 |
 | arcs: from, to | `u32` | per arc | 8 |
 | arcs: kind | 8 bytes | per arc | 8 |
 | arcs: disabled, cut | `u8` | per arc | 2 |
@@ -170,6 +171,10 @@ Loops are the strongly connected components of the counting arcs with more than 
 | vertex source, source vertex | `u32` | 1 each | 8 |
 
 The budget is 320 bytes per pin. Measured with the counting allocator (page [Timing speed](/design/timing/timing-speed/)): 333 bytes per pin on `ibex-small` and 406 on a generated netlist of a million cells, the database excluded.
+
+The forward pass stores the delay of every arc by analysis kind, input edge and output edge (eight values), but a unate arc has values at two of the four edge pairs and a clock-to-output arc at the two pairs of its active edge. So an arc keeps the values of at most two pairs and a mask of the pairs that hold one; an arc with values at three or four pairs (a non-unate arc between data pins) is kept whole in a side table ordered by arc ID. A pair holds no value when both analysis kinds are the canonical NaN, so the delays read back bit for bit. On pulp_c910 (7,524,521 arcs, 10,285,796 pins) that is 248 MB against 482 MB for eight values per arc.
+
+The CSR tables of the graph (fan-in, fan-out, the sinks of a net, the pins of a cell) are built by a counting sort: one pass counts the rows, one places each item at the cursor of its row, so items keep their input order within a row and no sorted copy of the pairs is made.
 
 ### Clock network
 
@@ -189,7 +194,7 @@ A tag is the launch clock, the edge of the clock at its source, the origin of th
 
 Both passes are block-oriented, a level at a time: the blocks are processed in level order, where a block is in level `k` when the longest path back to a primary input has `k` blocks [@hit82]. The parallel split of a level and its barrier are the timer's own formulation. A level reads only lower levels (forward) or higher levels (backward), so its vertices are independent.
 
-**Forward.** `for_chunks_mut` over the vertices of a level, in chunks of `timing.grain`, gives each vertex a result record (its tags with their arrivals, its slew, the delays of its fan-in arcs). A level runs in pieces of 65 536 vertices: the slew and arc delays of a piece are stored at once (a vertex reads lower levels only, so no vertex of the level sees them), and only the arrivals by tag and the new exception states wait for the barrier, so the records of a level never all live at once. The barrier of the level then interns the new tags, scans the per-vertex slot counts into offsets (`exclusive_scan`) and writes the arrays in the order the level runs its vertices. A vertex reads its fan-in arcs in arc order:
+**Forward.** `for_chunks_mut` over the vertices of a level, in chunks of `timing.grain`, gives each vertex a result record (its tags with their arrivals, its slew, the delays of its fan-in arcs). A level runs in pieces of 65 536 vertices: the slew, arc delays and arrivals of a piece are stored at once (a vertex reads lower levels only, so no vertex of the level sees them; the arrivals go to the arrival array in the order the level runs its vertices), and only the tag of each new slot, the slot count of each vertex and the new exception states wait for the barrier, in one flat buffer for the level, so the records of a level never all live at once. The barrier of the level then interns the new tags, scans the slot counts into offsets (`exclusive_scan`), writes the tag IDs and sorts the slots of each vertex by ID, the arrivals moved with them. A vertex reads its fan-in arcs in arc order:
 
 - the clock-to-output arc of a register starts the paths of its output at the ideal arrival of the clock pin, for each clock that reaches the pin;
 - an input port starts a path for each input delay (`clock`, `-clock_fall`, early or late, rise or fall), with the incremental delay of its driving cell due to the load of the port added [@bc09, section 7.7.1, p. 213] (we read it as the delay of the arc of `set_driving_cell` at the load of the port's net minus its delay at load 0; the reading is ours, the book does not say how the incremental delay is computed; in estimate mode load 0 lies below the fit range and is clamped, see [Delay calculation](/design/library-and-delay/delay-calculation/)) and the slew of the driving cell or of `set_input_transition`;

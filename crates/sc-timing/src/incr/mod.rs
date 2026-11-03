@@ -569,10 +569,13 @@ impl Timer {
         }
         for &(a, d) in &o.arcs {
             let ai = a as usize;
-            if self.arc_delay[ai].map(|x| x.map(|y| y.map(f64::to_bits)))
+            if self
+                .arc_delay
+                .get(ai)
+                .map(|x| x.map(|y| y.map(f64::to_bits)))
                 != d.map(|x| x.map(|y| y.map(f64::to_bits)))
             {
-                self.arc_delay[ai] = d;
+                self.arc_delay.set(ai, d);
                 // The required times of the start of the arc read its delay.
                 if carries_required(&self.graph, ai) {
                     self.mark_bwd(self.graph.arcs.from[ai]);
@@ -1298,7 +1301,7 @@ impl Timer {
                     return both(format!("the model of {}", name()), &ma, &mb);
                 }
             }
-            let (da, db) = (self.arc_delay[b], full.arc_delay[a]);
+            let (da, db) = (self.arc_delay.get(b), full.arc_delay.get(a));
             if da.map(|x| x.map(|y| y.map(f64::to_bits)))
                 != db.map(|x| x.map(|y| y.map(f64::to_bits)))
             {
@@ -1357,9 +1360,11 @@ impl Timer {
     /// Adds 1 ps to every delay of arc `a`, as a stale cache entry would. With `read`, the
     /// start of the arc is marked for the backward propagation, which then reads the entry.
     pub(crate) fn corrupt_arc_delay(&mut self, a: usize, read: bool) {
-        for x in self.arc_delay[a].iter_mut().flatten().flatten() {
+        let mut d = self.arc_delay.get(a);
+        for x in d.iter_mut().flatten().flatten() {
             *x += 1.0;
         }
+        self.arc_delay.set(a, d);
         if read {
             self.mark_bwd(self.graph.arcs.from[a]);
         }

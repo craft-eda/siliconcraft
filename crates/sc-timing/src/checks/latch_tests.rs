@@ -287,12 +287,12 @@ fn no_borrow_when_early() {
         .find(|&a| g.arcs.from[a] == d.0 && g.arcs.to[a] == q.0)
         .unwrap();
     assert!(
-        t.arc_delay[dq][El::Late.idx()]
+        t.arc_delay.get(dq)[El::Late.idx()]
             .iter()
             .flatten()
             .all(|x| x.is_nan()),
         "{:?}",
-        t.arc_delay[dq]
+        t.arc_delay.get(dq)
     );
     // The early data-to-output delay is the smallest over the slews from 0 to 20; the
     // inverter formulas rise with the slew, so it is at 0.
@@ -913,7 +913,10 @@ fn early_output_of_a_sky130_latch_takes_the_data_path() {
     // arcs, and the early output is the earlier of the two.
     for rf in crate::types::Rf::ALL {
         let r = rf.idx();
-        let (via_d, via_g) = (t.arc_delay[dq][e][r][r], t.arc_delay[gq][e][rise][r]);
+        let (via_d, via_g) = (
+            t.arc_delay.get(dq)[e][r][r],
+            t.arc_delay.get(gq)[e][rise][r],
+        );
         assert!(via_d.is_finite() && via_g.is_finite(), "{rf:?}");
         assert_eq!(
             arr[0].1[e][r].to_bits(),
@@ -925,7 +928,7 @@ fn early_output_of_a_sky130_latch_takes_the_data_path() {
     // against 279.3 ps), the time an opening-edge launch alone would have made hold
     // optimistic by.
     let fall = crate::types::Rf::Fall.idx();
-    assert!(t.arc_delay[gq][e][rise][fall] - t.arc_delay[dq][e][fall][fall] > 30.0);
+    assert!(t.arc_delay.get(gq)[e][rise][fall] - t.arc_delay.get(dq)[e][fall][fall] > 30.0);
 }
 
 /// `LATF` has a data-to-output delay that falls with the input slew. Its data waits at the

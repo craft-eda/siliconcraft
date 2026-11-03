@@ -42,10 +42,11 @@ use crate::incr::{IncrStats, Pending};
 use crate::knobs::{HfnKnobs, TimingKnobs, WireKnobs};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::bwd::{backward, endpoint_requirements};
+use crate::prop::delays::ArcDelays;
 use crate::prop::fwd::{VFallbacks, forward};
 use crate::prop::tags::{ExcState, Origin, Tag, TagTable};
 use crate::prop::wire::{Parasitics, WireCtx, WireIn, WireModel, any_placed, build, parasitics};
-use crate::prop::{ArcDelay, Arr, Env, NetLoad, VInfo};
+use crate::prop::{Arr, Env, NetLoad, VInfo};
 use crate::source::netlist::NetlistSource;
 use crate::source::{CellModel, PinKind, TimingSource};
 use crate::types::{ArcId, El, Rf, Scenario, TagId, VertexId};
@@ -101,7 +102,7 @@ pub struct Timer {
     pub(crate) paths_per_endpoint: usize,
     pub(crate) vals: Values,
     pub(crate) tags: TagTable,
-    pub(crate) arc_delay: Vec<ArcDelay>,
+    pub(crate) arc_delay: ArcDelays,
     /// The required times the checks give at each endpoint, as the backward pass started from.
     pub(crate) init: Vec<Vec<(usize, Arr)>>,
     /// The endpoint index of each vertex, or `NONE`.
@@ -545,7 +546,7 @@ impl Timer {
             paths_per_endpoint: usize::try_from(knobs.paths_per_endpoint).unwrap_or(1),
             vals: values,
             tags: TagTable::new(),
-            arc_delay: Vec::new(),
+            arc_delay: ArcDelays::default(),
             init: Vec::new(),
             ep_of,
             v_clamped: Vec::new(),

@@ -36,10 +36,11 @@ use sc_api::diag::Diagnostic;
 use sc_db::library::ArcKind as LibArcKind;
 use sc_kernel::{Job, exclusive_scan, for_chunks_mut};
 
+use super::delays::ArcDelays;
 use super::exc;
 use super::tags::{ExcState, Origin, Tag, TagTable};
 use super::wire::NetWire;
-use super::{ArcDelay, Arr, Env, LevelOut, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
+use super::{Arr, Env, LevelOut, NAN_ARR, NAN_DELAY, VOut, merge_into, out_edges};
 use crate::checks::{clock_arrival, first_edge, network_latency, source_latency};
 use crate::codes::INVARIANT;
 use crate::delay::{ArcOut, ArcRec, PinThr};
@@ -58,7 +59,7 @@ pub type VFallbacks = Vec<(Fallback, u32, Option<f64>)>;
 #[derive(Clone, Debug, Default)]
 pub struct FwdOut {
     /// The delays of every arc by `[el][input edge][output edge]`, indexed by arc ID.
-    pub arc_delay: Vec<ArcDelay>,
+    pub arc_delay: ArcDelays,
     /// The number of estimate queries outside the fit range (`TIM0303`), by vertex.
     pub clamped: Vec<u32>,
     /// The number of clock-to-output queries at an ideal clock pin outside the fit range
@@ -750,14 +751,18 @@ pub(crate) fn forward_in_pieces(
 ) -> Result<FwdOut, Diagnostic> {
     let g = env.graph;
     let nv = g.vertices();
-    vals.tag_lo = vec![0; nv];
-    vals.tag_hi = vec![0; nv];
+    // The vertex arrays keep their allocation: a round of the latch iteration reruns the pass.
+    for a in [&mut vals.tag_lo, &mut vals.tag_hi] {
+        a.clear();
+        a.resize(nv, 0);
+    }
+    vals.slew.clear();
+    vals.slew.resize(nv * 4, f64::NAN);
     vals.tag_slots.clear();
     vals.arrival.clear();
-    vals.required.clear();
-    vals.slew = vec![f64::NAN; nv * 4];
+    vals.required = Vec::new();
     let mut res = FwdOut {
-        arc_delay: vec![NAN_DELAY; g.arcs.len()],
+        arc_delay: ArcDelays::new(g.arcs.len()),
         clamped: vec![0; nv],
         clamped_ideal: vec![0; nv],
         dropped: vec![false; nv],
@@ -779,12 +784,20 @@ pub(crate) fn forward_in_pieces(
         let verts = g.level_verts(l);
         job.charge(verts.len() as u64)?;
         // The results of a level are made in pieces of `piece` vertices: what does not
-        // depend on the tag IDs (slews, arc delays, counts) is stored at once, and only the
-        // arrivals by tag wait for the barrier. A vertex reads lower levels only, so the
+        // depend on the tag IDs (slews, arc delays, counts, the arrivals of the slots in the
+        // order the level runs) is stored at once, and only the tags of the slots wait for the
+        // barrier, in one flat buffer for the level. A vertex reads lower levels only, so the
         // values do not depend on the piece size.
-        let mut outs: Vec<LevelOut> = Vec::with_capacity(verts.len());
+        let mut level = LevelOut {
+            counts: Vec::with_capacity(verts.len()),
+            ..LevelOut::default()
+        };
         for part in verts.chunks(piece.max(1)) {
-            for (k, mut o) in eval(env, vals, tags, part, grain).into_iter().enumerate() {
+            let outs = eval(env, vals, tags, part, grain);
+            let new: usize = outs.iter().map(|o| o.tags.len()).sum();
+            level.tags.reserve_exact(new);
+            vals.arrival.reserve_exact(new * 4);
+            for (k, mut o) in outs.into_iter().enumerate() {
                 let v = part[k] as usize;
                 for el in El::ALL {
                     for rf in Rf::ALL {
@@ -792,7 +805,7 @@ pub(crate) fn forward_in_pieces(
                     }
                 }
                 for &(a, d) in &o.arcs {
-                    res.arc_delay[a as usize] = d;
+                    res.arc_delay.set(a as usize, d);
                 }
                 res.clamped[v] = o.clamped;
                 res.clamped_ideal[v] = o.clamped_ideal;
@@ -803,41 +816,61 @@ pub(crate) fn forward_in_pieces(
                         std::mem::take(&mut o.fallbacks),
                     );
                 }
-                outs.push(LevelOut {
-                    tags: std::mem::take(&mut o.tags),
-                    states: std::mem::take(&mut o.states),
-                });
-            }
-        }
-        // The barrier. New exception states first, then new tags, each in sorted order.
-        exc::intern_states(tags, &mut outs, env.exc_states)?;
-        tags.intern_level(
-            outs.iter()
-                .flat_map(|o| o.tags.iter().map(|t| t.0))
-                .collect(),
-        );
-        let counts: Vec<u32> = outs
-            .iter()
-            .map(|o| u32::try_from(o.tags.len()).unwrap_or(u32::MAX))
-            .collect();
-        let offs = exclusive_scan(&counts)
-            .ok_or_else(|| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
-        let base = u32::try_from(vals.tag_slots.len())
-            .map_err(|_| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
-        for (i, o) in outs.into_iter().enumerate() {
-            let row = id_row_of(tags, &o.tags)
-                .ok_or_else(|| Diagnostic::new(INVARIANT, "a tag of a level has no ID"))?;
-            let v = verts[i] as usize;
-            vals.tag_lo[v] = base + offs[i];
-            vals.tag_hi[v] = base + offs[i + 1];
-            for (id, arr) in row {
-                vals.tag_slots.push(id);
-                for e in arr {
-                    vals.arrival.extend_from_slice(&e);
+                for (_, arr) in &o.tags {
+                    for e in arr {
+                        vals.arrival.extend_from_slice(e);
+                    }
                 }
+                exc::append(&mut level, &o.tags, std::mem::take(&mut o.states))?;
             }
         }
+        barrier(vals, tags, &verts, &mut level, env.exc_states)?;
     }
     vals.required = vec![f64::NAN; vals.arrival.len()];
     Ok(res)
+}
+
+/// The barrier of a level of the forward pass: interns the new exception states, then the new
+/// tags of `level`, each in sorted order, gives each vertex of `verts` its run of slots in the
+/// order the level runs them, and sorts the slots of each vertex by tag ID, the arrivals (stored
+/// already) moved with them.
+fn barrier(
+    vals: &mut Values,
+    tags: &mut TagTable,
+    verts: &[u32],
+    level: &mut LevelOut,
+    exc_states: usize,
+) -> Result<(), Diagnostic> {
+    exc::intern_states(tags, level, exc_states)?;
+    tags.intern_level(level.tags.clone());
+    let offs = exclusive_scan(&level.counts)
+        .ok_or_else(|| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
+    let base = u32::try_from(vals.tag_slots.len())
+        .map_err(|_| Diagnostic::new(INVARIANT, "tag slots do not fit 32 bits"))?;
+    vals.tag_slots.reserve_exact(level.tags.len());
+    // The slots of each vertex sorted by tag ID, the arrivals moved with them.
+    let mut row: Vec<(TagId, [f64; 4])> = Vec::new();
+    for (i, &v) in verts.iter().enumerate() {
+        let (lo, hi) = (offs[i] as usize, offs[i + 1] as usize);
+        let v = v as usize;
+        vals.tag_lo[v] = base + offs[i];
+        vals.tag_hi[v] = base + offs[i + 1];
+        row.clear();
+        for (j, t) in level.tags[lo..hi].iter().enumerate() {
+            let id = tags
+                .id_of(t)
+                .ok_or_else(|| Diagnostic::new(INVARIANT, "a tag of a level has no ID"))?;
+            let at = (base as usize + lo + j) * 4;
+            let mut x = [0.0; 4];
+            x.copy_from_slice(&vals.arrival[at..at + 4]);
+            row.push((id, x));
+        }
+        row.sort_by_key(|r| r.0);
+        let at = (base as usize + lo) * 4;
+        for (j, (id, x)) in row.iter().enumerate() {
+            vals.tag_slots.push(*id);
+            vals.arrival[at + j * 4..at + j * 4 + 4].copy_from_slice(x);
+        }
+    }
+    Ok(())
 }
