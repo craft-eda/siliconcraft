@@ -48,7 +48,6 @@ const OPENERS: &[&str] = &[
     "PORT",
 ];
 
-/// True when `kw` opens a block inside `ctx`.
 /// True when `kw` (upper case) is a keyword that can start an item in `ctx`.
 fn is_keyword(ctx: &str, kw: &str) -> bool {
     kw == "END"
@@ -58,6 +57,7 @@ fn is_keyword(ctx: &str, kw: &str) -> bool {
         || (ctx == "VIARULE" && constructs::find("VIARULE LAYER", kw).is_some())
 }
 
+/// True when `kw` opens a block inside `ctx`.
 fn opens(ctx: &str, kw: &str) -> bool {
     match ctx {
         "top" => matches!(

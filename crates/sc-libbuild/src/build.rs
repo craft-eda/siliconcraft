@@ -250,12 +250,17 @@ pub fn build_multi(
         .map(|f| f.path.as_str())
         .zip(&libertys)
         .collect();
-    let lefs: Vec<(&str, &sc_io::lef::Lef)> = inputs
+    // In the order of the blake3 of their bytes, like the input hash: the order the files are
+    // given in changes neither the sites nor which copy of a repeated name is kept.
+    let mut lefs: Vec<([u8; 32], &str, &sc_io::lef::Lef)> = inputs
         .cell_lefs
         .iter()
-        .map(|f| f.path.as_str())
+        .map(|f| (*blake3::hash(&f.bytes).as_bytes(), f.path.as_str()))
         .zip(&cells)
+        .map(|((d, p), l)| (d, p, l))
         .collect();
+    lefs.sort_by_key(|(d, _, _)| *d);
+    let lefs: Vec<(&str, &sc_io::lef::Lef)> = lefs.into_iter().map(|(_, p, l)| (p, l)).collect();
 
     let library = import(&libs, &tech, &inputs.tech_lef.path, &lefs, knobs, &mut ctx).map(
         |(mut library, summary)| {

@@ -754,6 +754,14 @@ END LIBRARY
         assert_eq!(lengths, &[0, 399]);
         assert_eq!(widths, &[0, 59]);
         assert_eq!(spacing, &[200, 200, 200, 300]);
+        // The width range of a via rule layer, both ends included: ceiling and floor.
+        let ranged = TECH.replace(
+            "LAYER m1 ; ENCLOSURE 0.01 0.02 ;",
+            "LAYER m1 ; ENCLOSURE 0.01 0.02 ; WIDTH 0.2335 TO 0.2345 ;",
+        );
+        let (rr, d) = run(&ranged);
+        assert!(!has(&d, "LB0002", ""), "{d:?}");
+        assert_eq!(rr.via_rules[0].layers[0].width, Some((234, 234)));
         // A spacing is not a threshold: off the grid it is still LB0002.
         let bad = src.replace("0.2 0.3 ;", "0.2 0.3005 ;");
         let (_, d) = run(&bad);

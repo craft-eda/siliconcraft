@@ -483,6 +483,22 @@ fn dff_kinds_map() {
 }
 
 #[test]
+fn asap7_flops_store_the_complement_of_their_data() {
+    // Every ASAP7 flop has `next_state : "!D"`: the D pin takes the complement of the data, and
+    // the simulation of the cell function against the register checks the polarity.
+    let lib = crate::common::fixture::asap7_match_lib();
+    let name = |c: LibCellId| crate::common::fixture::asap7_libs().master(c).name.as_str();
+    for cfg in all_cfgs() {
+        let (f, map) = check_dff(lib, cfg);
+        let b = map.binding(f.seq).unwrap();
+        assert!(name(b.cell).starts_with("DFF"), "{cfg:?}: {}", name(b.cell));
+    }
+    let (f, map) = check_dff(lib, PLAIN);
+    let b = map.binding(f.seq).unwrap();
+    assert_eq!(name(b.cell), "DFFHQNx1_ASAP7_75t_R");
+}
+
+#[test]
 fn dff_equivalence_over_all_controls() {
     let cfgs = all_cfgs();
     assert_eq!(cfgs.len(), 300);

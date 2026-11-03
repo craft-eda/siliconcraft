@@ -353,8 +353,8 @@ pub(crate) fn sta_script(libs: &[PathBuf], netlist: &Path, top: &str, sdc: &Path
 }
 
 /// The columns from the output of [`sta_script`]: of the paths between the markers, the one with
-/// the least slack. `OpenSTA` prints times in the unit of the first Liberty file it read,
-/// `unit_ns` ns.
+/// the least slack. `OpenSTA` prints times in the time unit of the Liberty files, `unit_ns` ns
+/// (the files of a kit have one unit, `LB0074`).
 pub(crate) fn parse_sta(text: &str, unit_ns: f64) -> Result<ModeTiming> {
     let base = crate::ref_designs::parse_sta(text).context("no slack in the OpenSTA output")?;
     let block = text

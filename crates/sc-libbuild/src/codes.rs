@@ -857,7 +857,7 @@ mod tests {
         }
         // LB0001 to LB0074 with no gap.
         assert_eq!(CODES.len(), 74);
-        for n in 1..=72 {
+        for n in 1..=74 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

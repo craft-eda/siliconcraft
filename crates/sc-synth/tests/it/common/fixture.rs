@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use sc_core::id::LibCellId;
 use sc_db::library::{FnVar, Function};
 use sc_db::{Db, LibSet, LoadedLib};
-use sc_libbuild::{LibInputs, SourceFile, build};
+use sc_libbuild::{FitKnobs, LibInputs, SourceFile, build, build_multi};
 use sc_synth::{DontUse, MatchLib};
 
 fn file(path: &std::path::Path) -> SourceFile {
@@ -42,6 +42,47 @@ pub fn libs() -> &'static LibSet {
             library: Arc::new(build(&inputs, "test").unwrap().library),
         };
         LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+/// The ASAP7 RVT TT kit (`SC_ASAP7`): its five Liberty files in one library. Its flops store
+/// the complement of their data pin (`next_state : "!D"`).
+pub fn asap7_libs() -> &'static LibSet {
+    static S: OnceLock<LibSet> = OnceLock::new();
+    S.get_or_init(|| {
+        let dir = sc_io::testdata::asap7();
+        let groups = [
+            "INVBUF_RVT_TT_nldm_220122",
+            "SIMPLE_RVT_TT_nldm_211120",
+            "AO_RVT_TT_nldm_211120",
+            "OA_RVT_TT_nldm_211120",
+            "SEQ_RVT_TT_nldm_220123",
+        ];
+        let libs: Vec<SourceFile> = groups
+            .iter()
+            .map(|g| file(&dir.join(format!("asap7sc7p5t_{g}.lib"))))
+            .collect();
+        let inputs = LibInputs {
+            liberty: libs[0].clone(),
+            tech_lef: file(&dir.join("asap7_tech_1x_201209.lef")),
+            cell_lefs: vec![file(&dir.join("asap7sc7p5t_28_R_1x_220121a.lef"))],
+        };
+        let built = build_multi(&inputs, &libs[1..], &FitKnobs::default(), "test").unwrap();
+        let lib = LoadedLib {
+            path: "asap7".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(built.library),
+        };
+        LibSet::from_libraries("tt", vec![lib]).unwrap()
+    })
+}
+
+/// The match library of [`asap7_libs`] with the `dont_use` of the corpus kit.
+pub fn asap7_match_lib() -> &'static MatchLib {
+    static M: OnceLock<MatchLib> = OnceLock::new();
+    M.get_or_init(|| {
+        let globs = ["*x1p*_ASAP7*", "*xp*_ASAP7*", "SDF*"].map(str::to_owned);
+        MatchLib::new(asap7_libs(), &DontUse::new(&globs).unwrap()).unwrap()
     })
 }
 

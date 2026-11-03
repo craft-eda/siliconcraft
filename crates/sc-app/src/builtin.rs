@@ -686,7 +686,10 @@ mod tests {
         let reg = standard();
         let m = reg.command("lib.build").unwrap().meta();
         assert_eq!(m.knobs, ["lib.fit"]);
-        assert_eq!(m.inputs, ["liberty", "extra_liberty", "tech_lef", "cell_lefs"]);
+        assert_eq!(
+            m.inputs,
+            ["liberty", "extra_liberty", "tech_lef", "cell_lefs"]
+        );
         assert_eq!(m.outputs, ["out"]);
         assert!(m.requires.is_empty() && m.provides.is_empty() && m.invalidates.is_empty());
         assert!(reg.knob("lib.fit.gain_min").is_some());

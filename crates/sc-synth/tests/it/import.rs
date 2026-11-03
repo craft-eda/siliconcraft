@@ -155,6 +155,29 @@ fn import_round_trip_is_equal() {
 }
 
 #[test]
+fn a_flop_that_stores_the_complement_round_trips() {
+    // ASAP7: the only flop with an asynchronous control, which the counter needs, is
+    // DFFASRHQNx1 with `next_state : "!D"`, so the mapping drives D with the complement
+    // of the data and the read-back takes the complement again. A wrong polarity on either side
+    // fails the check.
+    let ir = counter();
+    let mut db = common::fixture::new_db_with(common::fixture::asap7_libs());
+    let mut t = db.begin();
+    map_design(
+        &ir,
+        common::fixture::asap7_match_lib(),
+        common::fixture::asap7_libs(),
+        &MapOpts::default(),
+        &mut t,
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    let d = &snap.design;
+    check(&ir, d).unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+#[test]
 fn import_is_deterministic() {
     let ir = counter();
     let db = mapped(&ir);
