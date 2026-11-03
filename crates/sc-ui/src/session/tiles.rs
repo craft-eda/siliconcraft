@@ -121,7 +121,9 @@ fn bookkeeping_bound(cache_capacity: usize, region_capacity: usize) -> Result<u6
     let fixed = add(
         add(
             size_of::<TileScheduler>(),
-            mul(2, size_of::<StableTiles>())?,
+            // Session, staged candidate, and the retained pre-promotion profile
+            // each have inline storage; at most two own collection backing.
+            mul(3, size_of::<StableTiles>())?,
         )?,
         size_of::<sc_view::client::CallerCredit>(),
     )?;

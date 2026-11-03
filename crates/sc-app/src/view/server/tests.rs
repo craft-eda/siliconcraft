@@ -261,7 +261,7 @@ fn die_only_tiles_do_not_build_or_cache_unrelated_geometry() {
         }
         let error =
             f.s.catalog
-            .scene(lease.id, lease.key, &f.s.limits, &Job::new(Some(256)))
+                .scene(lease.id, lease.key, &f.s.limits, &Job::new(Some(256)))
                 .unwrap_err();
         assert_eq!(error.kind, ErrorKind::ResourceExhausted);
         assert_eq!(error.message, "view query work exhausted");

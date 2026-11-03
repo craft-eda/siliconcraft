@@ -80,10 +80,36 @@ fn review_metrics_steps(selection: &Selection) -> Vec<(Scope, Vec<&'static str>)
     if selection.crates.contains("sc-ui") {
         steps.push((
             Scope::Packages(vec!["sc-ui".into()]),
-            vec!["--features", "review-metrics", "--lib", "--example", "review"],
+            vec![
+                "--features",
+                "review-metrics",
+                "--lib",
+                "--example",
+                "review",
+            ],
         ));
     }
     steps
+}
+
+fn review_metrics_checks(
+    root: &Path,
+    selection: &Selection,
+    env: &[(&str, &str)],
+    cache: bool,
+) -> Result<()> {
+    for (scope, extra) in review_metrics_steps(selection) {
+        testcache::nextest(root, &scope.args(), &extra, env, cache)?;
+    }
+    for krate in ["sc-view", "sc-ui"] {
+        if !selection.crates.contains(krate) {
+            skip(
+                &format!("review-metrics tests of {krate}"),
+                "the crate is not affected",
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Prints why a step does not run.
@@ -285,17 +311,7 @@ fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Res
         let scope = ["-p".to_owned(), "sc-app".to_owned()];
         testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)?;
     }
-    for (scope, extra) in review_metrics_steps(sel) {
-        testcache::nextest(root, &scope.args(), &extra, &seed, cache)?;
-    }
-    for krate in ["sc-view", "sc-ui"] {
-        if !has(krate) {
-            skip(
-                &format!("review-metrics tests of {krate}"),
-                "the crate is not affected",
-            );
-        }
-    }
+    review_metrics_checks(root, sel, &seed, cache)?;
     Ok(())
 }
 
@@ -394,26 +410,37 @@ mod tests {
             &["xtask", "xtask-stack"][..],
             &["sc-render", "sc-craft-adapter"][..],
         ] {
-            assert!(
-                review_metrics_steps(&selected(crates)).is_empty(),
+            assert_eq!(
+                review_metrics_steps(&selected(crates)),
+                [],
                 "unaffected review crates must not opt in: {crates:?}"
             );
         }
-        assert!(
+        assert_eq!(
             review_metrics_steps(&Selection {
                 docs: true,
                 ..Selection::default()
-            })
-            .is_empty()
+            }),
+            []
         );
-        let view = || (
-            Scope::Packages(vec!["sc-view".into()]),
-            vec!["--features", "review-metrics"],
-        );
-        let ui = || (
-            Scope::Packages(vec!["sc-ui".into()]),
-            vec!["--features", "review-metrics", "--lib", "--example", "review"],
-        );
+        let view = || {
+            (
+                Scope::Packages(vec!["sc-view".into()]),
+                vec!["--features", "review-metrics"],
+            )
+        };
+        let ui = || {
+            (
+                Scope::Packages(vec!["sc-ui".into()]),
+                vec![
+                    "--features",
+                    "review-metrics",
+                    "--lib",
+                    "--example",
+                    "review",
+                ],
+            )
+        };
         assert_eq!(review_metrics_steps(&selected(&["sc-view"])), [view()]);
         assert_eq!(review_metrics_steps(&selected(&["sc-ui"])), [ui()]);
         assert_eq!(

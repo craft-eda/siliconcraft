@@ -230,7 +230,9 @@ struct Timing {
     #[serde(skip)]
     query_count: Option<u64>,
     #[serde(skip)]
-    pending_id: Option<Option<sc_view::RequestId>>,
+    pending_seen: bool,
+    #[serde(skip)]
+    pending_id: Option<sc_view::RequestId>,
 }
 
 pub struct ClickProbe {
@@ -393,8 +395,9 @@ impl ClickProbe {
                 self.timing.query_count = Some(coverage.tile_requests);
                 self.timing.latest_query_count_change = Some(point.clone());
             }
-            if self.timing.pending_id != Some(coverage.pending) {
-                self.timing.pending_id = Some(coverage.pending);
+            if !self.timing.pending_seen || self.timing.pending_id != coverage.pending {
+                self.timing.pending_seen = true;
+                self.timing.pending_id = coverage.pending;
                 self.timing.latest_pending_id_change = Some(point.clone());
             }
         }

@@ -129,6 +129,12 @@ camera movement within the same cell cover keeps tile keys, while scale selects
 detail. Keys include the view authority, cell, layer, bounds mode, detail and
 record cap.
 
+The connection's admitted tile profile survives abandonment of the first live
+candidate. A replacement gets a fresh authority and empty scheduler, then
+receives the existing bookkeeping reservation after its interest is accepted.
+Pausing or replacing initial loading does not reinstall the connection pools
+or reuse abandoned geometry.
+
 A truncated exact or label tile splits into its nonempty aligned children.
 Each layer has a disjoint leaf cover, bounded by the admitted request and cover
 capacity and the grid's finest level. Complete cached children and bounded split

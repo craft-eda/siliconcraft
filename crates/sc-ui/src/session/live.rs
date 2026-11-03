@@ -18,6 +18,7 @@ pub(super) struct Refresh {
     status_request: Option<RequestId>,
     intent: Option<sc_view::ViewKey>,
     candidate: Option<Candidate>,
+    initial_profile: Option<super::tiles::StableTiles>,
     unwanted: Option<Lease>,
     release_request: Option<RequestId>,
     pub promotions: u64,
@@ -105,6 +106,7 @@ impl Refresh {
             status_request: None,
             intent: None,
             candidate: None,
+            initial_profile: None,
             unwanted: None,
             release_request: None,
             promotions: 0,
@@ -255,6 +257,8 @@ impl Session {
             .unwrap_or_else(|| wire_rect(self.viewport.visible_bounds(screen)));
         let result = if let Some(current) = &self.stable {
             Ok(current.sibling(token))
+        } else if let Some(profile) = &self.live.initial_profile {
+            Ok(profile.sibling(token))
         } else {
             super::tiles::StableTiles::new(client, token, screen)
         };
@@ -268,6 +272,9 @@ impl Session {
                 .is_ok()
             {
                 self.wanted = Some(wanted);
+                if let Some(mut profile) = self.live.initial_profile.take() {
+                    profile.transfer_bookkeeping_to(&mut stable);
+                }
                 if let Some(candidate) = &mut self.live.candidate {
                     candidate.stable = Some(stable);
                 }
@@ -425,12 +432,21 @@ impl Session {
         if self.live.candidate.is_some() {
             self.live.next_acquire = Instant::now() + self.cadence();
         }
-        if let Some(candidate) = self.live.candidate.take()
-            && let Some(client) = self.client.as_mut()
-            && let Err(error) = client.abandon_view(&candidate.token)
-        {
-            self.live.unwanted = Some(candidate.lease);
-            self.live.issue = Some(error.to_string());
+        if let Some(mut candidate) = self.live.candidate.take() {
+            // Before first promotion the candidate is the only owner of the
+            // installed profile's bookkeeping. Keep it until a fresh sibling
+            // has been admitted under the replacement authority.
+            if self.stable.is_none()
+                && let Some(stable) = candidate.stable.take()
+            {
+                self.live.initial_profile = Some(stable);
+            }
+            if let Some(client) = self.client.as_mut()
+                && let Err(error) = client.abandon_view(&candidate.token)
+            {
+                self.live.unwanted = Some(candidate.lease);
+                self.live.issue = Some(error.to_string());
+            }
         }
     }
     pub(super) fn invalidate_candidate_viewport(&mut self) {
@@ -912,6 +928,121 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires SC_UI_LIVE_CHECKPOINT, SC_UI_LIVE_SC and persistent SC_UI_LIVE_WORK_ROOT"]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one real-session witness tracks profile, lease authority and promotion across pause"
+    )]
+    fn initial_candidate_pause_resume_keeps_prepaid_profile_and_new_authority() {
+        let input = |name| {
+            std::path::PathBuf::from(
+                std::env::var_os(name).unwrap_or_else(|| panic!("explicit {name} required")),
+            )
+        };
+        crate::with_local_shutdown(|workers| {
+            let mut session = Session::open_configured(
+                super::super::LocalOpenOptions {
+                    checkpoint: input("SC_UI_LIVE_CHECKPOINT"),
+                    executable: Some(input("SC_UI_LIVE_SC")),
+                    mode: LocalMode::Live {
+                        command_run: input("SC_UI_LIVE_WORK_ROOT")
+                            .join(format!("initial-candidate-retry-{}", std::process::id())),
+                    },
+                    limits: sc_view::limits::LimitConfig {
+                        refresh_ms: Some(5),
+                        ..Default::default()
+                    },
+                },
+                Some(&workers),
+            )
+            .unwrap();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+            session.begin_stable_opening(screen).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(180);
+            loop {
+                session.poll();
+                session.prepare_console();
+                session.attach_console(&workers);
+                assert!(
+                    !session.disconnected && !session.stable_refused,
+                    "{}",
+                    session.status
+                );
+                if session
+                    .live
+                    .candidate
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.stable.is_some())
+                {
+                    break;
+                }
+                assert!(
+                    session.stable.is_none(),
+                    "first candidate promoted before test transition"
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "initial candidate did not install profile: {}",
+                    session.status
+                );
+                std::thread::yield_now();
+            }
+            let first = session.live.candidate.as_ref().unwrap().token;
+            let budget = session.local_limits().cache_bytes;
+            session.set_continuous_update(false);
+            assert!(session.live.candidate.is_none());
+            assert!(session.stable.is_none());
+            session.set_continuous_update(true);
+            loop {
+                session.poll();
+                session.prepare_console();
+                session.attach_console(&workers);
+                assert!(
+                    !session.disconnected && !session.stable_refused,
+                    "{}: {:?}",
+                    session.status,
+                    session.live.issue
+                );
+                if let Some(candidate) = session.live.candidate.as_ref()
+                    && candidate.stable.is_some()
+                {
+                    assert_eq!(candidate.token.key, first.key);
+                    assert_ne!(candidate.token.generation, first.generation);
+                    assert_eq!(session.local_limits().cache_bytes, budget);
+                    break;
+                }
+                assert!(
+                    session.stable.is_none(),
+                    "replacement promoted before its profile was checked"
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "replacement candidate did not reuse the profile: {}",
+                    session.status
+                );
+                std::thread::yield_now();
+            }
+            while !session.stable_coverage_ready() {
+                session.poll();
+                session.prepare_console();
+                session.attach_console(&workers);
+                assert!(
+                    !session.disconnected && !session.stable_refused,
+                    "{}",
+                    session.status
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "replacement candidate did not promote: {}",
+                    session.status
+                );
+                std::thread::yield_now();
+            }
+            assert_eq!(session.displayed_key(), Some(first.key));
+            assert_ne!(session.display.unwrap().generation, first.generation);
+        });
+    }
     #[test]
     fn repaint_deadline_tracks_due_status_without_polling_pending_request() {
         let mut session = crate::session::test_support::live_status_session();
