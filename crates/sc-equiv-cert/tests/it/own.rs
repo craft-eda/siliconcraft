@@ -95,12 +95,29 @@ fn wrong_witness_latch_is_rejected() {
     let m = load(&d.join("two_counters.model.aag"));
     let mut w = load(&d.join("two_counters.witness.aag"));
     w.latches[2].next ^= 1;
-    let r = check(&m, &w, &Dpll::default(), &Options::default()).unwrap();
-    assert_eq!(r.failed_kinds().first(), Some(&Kind::Transition));
-    assert!(r.failed.contains(&Claim {
-        kind: Kind::Transition,
-        index: 2
-    }));
+    // Without the shortcut the wrong claim shares a chunk with correct ones, so the claim by
+    // claim recheck of a satisfiable chunk must name it.
+    for structural in [true, false] {
+        let o = Options {
+            structural,
+            ..Options::default()
+        };
+        let r = check(&m, &w, &Dpll::default(), &o).unwrap();
+        let trans: Vec<Claim> = r
+            .failed
+            .iter()
+            .copied()
+            .filter(|c| c.kind == Kind::Transition)
+            .collect();
+        assert_eq!(
+            trans,
+            vec![Claim {
+                kind: Kind::Transition,
+                index: 2
+            }],
+            "structural {structural}"
+        );
+    }
 }
 
 /// Dropping every lemma but the model's bads leaves an invariant that is not inductive.
