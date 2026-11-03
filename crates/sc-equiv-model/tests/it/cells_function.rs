@@ -334,8 +334,8 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
     for name in [
         "inv_1", "nand2_1", "nor2_1", "xor2_1", "xnor2_1", "mux2_1", "a21oi_1", "o21ai_0",
         "a22o_1", "and3_1", "or4_1", "dfxtp_1", "dfrtp_1", "dfstp_1", "edfxtp_1", "buf_1",
-        "conb_1", "ebufn_1", "einvp_1", "fa_1", "ha_1", "maj3_1", "mux4_1", "sdfxtp_1",
-        "dlxtn_1", "dlxtp_1", "dlrtp_1",
+        "conb_1", "ebufn_1", "einvp_1", "fa_1", "ha_1", "maj3_1", "mux4_1", "sdfxtp_1", "dlxtn_1",
+        "dlxtp_1", "dlrtp_1",
     ] {
         let full = format!("sky130_fd_sc_hd__{name}");
         assert!(
@@ -354,10 +354,7 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
         "refused for another reason: {refused_other:?}"
     );
     assert_eq!(refused_both.len(), 6, "{refused_both:?}");
-    assert_eq!(
-        (built, flops, latches, gates_or_empty),
-        (404, 39, 18, 18)
-    );
+    assert_eq!((built, flops, latches, gates_or_empty), (404, 39, 18, 18));
 }
 
 #[test]
