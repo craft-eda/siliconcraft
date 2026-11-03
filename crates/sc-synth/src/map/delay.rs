@@ -247,6 +247,13 @@ pub(crate) fn node_load(s: Sinks, c_ref: f64, wire: &dyn WireModel) -> (f64, Fs)
         0 => (1, c_ref),
         n => (n, f64::from(s.logic) * c_ref + s.cap_ff),
     };
+    // A high-fanout node has no wire, and the cap only lowers its load
+    // (`timing.hfn.mode = cap`).
+    if let Some(h) = wire.hfn()
+        && s.logic.saturating_add(s.points) >= h.threshold
+    {
+        return (pin_cap.min(h.load_ff()), 0);
+    }
     let shape = NetShape {
         sinks,
         pin_cap_ff: pin_cap,
@@ -396,5 +403,37 @@ mod tests {
         for (a, d) in [(123_456, 789), (0, 1), (-5, 7)] {
             assert_eq!(sub(add(a, d), d), a);
         }
+    }
+
+    #[test]
+    fn a_node_at_the_high_fanout_threshold_gets_the_capped_load() {
+        use crate::timing::{CappedWire, HfnCap, NoWire};
+        let wire = CappedWire::new(
+            Box::new(NoWire),
+            HfnCap {
+                threshold: 4,
+                pin_cap_ff: 1.5,
+            },
+        );
+        let sinks = |logic, points| Sinks {
+            logic,
+            points,
+            cap_ff: f64::from(points) * 2.0,
+        };
+        // Below the threshold: the structural load (C_ref 3 per logic fanin, 2 per demand).
+        assert_eq!(node_load(sinks(2, 1), 3.0, &wire), (8.0, 0));
+        // At it, in logic fanins, demands or both: 4 * 1.5, whatever the sinks are.
+        for (l, p) in [(4, 0), (0, 4), (2, 2)] {
+            assert_eq!(node_load(sinks(l, p), 3.0, &wire), (6.0, 0), "{l} {p}");
+        }
+        // The cap only lowers a load: demands of 1 fF each (4 fF) stay below 6 fF.
+        let small = Sinks {
+            logic: 0,
+            points: 4,
+            cap_ff: 4.0,
+        };
+        assert_eq!(node_load(small, 3.0, &wire), (4.0, 0));
+        // Without a cap the same node keeps its structural load.
+        assert_eq!(node_load(sinks(4, 0), 3.0, &NoWire), (12.0, 0));
     }
 }

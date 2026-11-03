@@ -48,6 +48,7 @@ fn new_ctx() -> Ctx {
         .chain(DpKnobs::defs())
         .chain(TimingKnobs::defs())
         .chain(WireKnobs::defs())
+        .chain(sc_timing::HfnKnobs::defs())
         .chain([
             sc_kernel::backend_knob("place"),
             sc_kernel::backend_knob("sta"),

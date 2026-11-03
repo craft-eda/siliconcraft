@@ -313,6 +313,7 @@ fn unreachable_source_is_tim0271() {
         &cons,
         &knobs(),
         &crate::knobs::WireKnobs::default(),
+        &crate::HfnKnobs::default(),
         &sc_kernel::Job::new(None),
     )
     .err()

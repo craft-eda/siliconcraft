@@ -583,6 +583,7 @@ pub(crate) fn timer_with(
         &parse(sdc),
         k,
         &WireKnobs::default(),
+        &crate::HfnKnobs::default(),
         &Job::new(None),
     )
 }
@@ -1289,6 +1290,7 @@ fn a_clock_with_a_bad_period_or_waveform_is_tim0277() {
             &cons,
             &knobs(),
             &WireKnobs::default(),
+            &crate::HfnKnobs::default(),
             &Job::new(None),
         )
         .err()
@@ -1775,6 +1777,7 @@ fn a_cell_arc_given_as_a_line_in_gain_is_tim0109() {
         &parse(HEAD),
         &knobs(),
         &WireKnobs::default(),
+        &crate::HfnKnobs::default(),
         &Job::new(None),
     )
     .err()
@@ -2211,6 +2214,7 @@ fn a_waveform_that_does_not_fit_the_period_is_tim0277() {
             &cons,
             &knobs(),
             &WireKnobs::default(),
+            &crate::HfnKnobs::default(),
             &Job::new(None),
         )
         .err()

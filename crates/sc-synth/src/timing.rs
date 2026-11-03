@@ -79,6 +79,59 @@ pub trait WireModel: Send + Sync {
     /// The wire of a net, or `None` for no wire: the net is its pin capacitances plus
     /// `set_load`.
     fn net(&self, net: &NetShape) -> Option<NetWire>;
+
+    /// The cap of high-fanout nets (`timing.hfn.*`) that the delay pass applies to a node's
+    /// structural load, or `None` for no cap.
+    fn hfn(&self) -> Option<HfnCap> {
+        None
+    }
+}
+
+/// The cap of high-fanout nets: a node with at least `threshold` structural sinks has no wire
+/// and the load [`HfnCap::load_ff`]. The timer applies the same rule to the load terminals of
+/// its nets (`sc_timing::hfn`); a test in `sc-app` pins both to the same value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HfnCap {
+    /// The sinks from which a node is capped.
+    pub threshold: u32,
+    /// The capacitance of one sink in fF.
+    pub pin_cap_ff: f64,
+}
+
+impl HfnCap {
+    /// The load in fF of a capped node: `threshold` sinks of `pin_cap_ff` each.
+    #[must_use]
+    pub fn load_ff(&self) -> f64 {
+        f64::from(self.threshold) * self.pin_cap_ff
+    }
+}
+
+/// A wire model with the cap of high-fanout nets on top of it.
+pub struct CappedWire {
+    inner: Box<dyn WireModel>,
+    cap: HfnCap,
+}
+
+impl CappedWire {
+    /// `inner` with the cap `cap`.
+    #[must_use]
+    pub fn new(inner: Box<dyn WireModel>, cap: HfnCap) -> CappedWire {
+        CappedWire { inner, cap }
+    }
+}
+
+impl WireModel for CappedWire {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn net(&self, net: &NetShape) -> Option<NetWire> {
+        self.inner.net(net)
+    }
+
+    fn hfn(&self) -> Option<HfnCap> {
+        Some(self.cap)
+    }
 }
 
 /// The wire model `none`: no wire on any net, the pin capacitances plus `set_load`.

@@ -71,6 +71,8 @@ pub struct WireIn<'a> {
     pub knobs: SteinerKnobs,
     /// The FLUTE tables.
     pub lut: &'a Lut,
+    /// The cap of high-fanout nets: a capped net has no wire model.
+    pub hfn: Option<&'a crate::hfn::Hfn>,
 }
 
 /// Whether any pin of the design has a location.
@@ -155,7 +157,11 @@ fn net_tree(w: &WireIn<'_>, n: u32) -> Result<Option<Tree>, Diagnostic> {
     let g = w.graph;
     let driver = g.nets.driver[n as usize];
     let sinks = g.nets.sinks.row(n as usize);
-    if driver == NONE || sinks.is_empty() || w.clk.is_ideal(VertexId(driver)) {
+    if driver == NONE
+        || sinks.is_empty()
+        || w.clk.is_ideal(VertexId(driver))
+        || w.hfn.is_some_and(|h| h.caps(g, w.clk, n as usize))
+    {
         return Ok(None);
     }
     let pin_of = |v: u32| -> SrcPin { g.vertex_src[v as usize] };

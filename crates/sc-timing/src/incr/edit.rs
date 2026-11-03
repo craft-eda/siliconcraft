@@ -866,6 +866,7 @@ impl Timer {
             &design.constraints,
             &self.knobs,
             &self.wire_knobs,
+            &self.hfn_knobs,
             job,
         )?;
         let (stats, bound) = (self.stats, self.bound);

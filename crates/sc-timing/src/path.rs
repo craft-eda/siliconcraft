@@ -562,10 +562,12 @@ impl Timer {
 
     /// The load on the net `n` for analysis kind `el` and edge `rf` at the driver, in fF.
     fn net_cap(&self, n: usize, el: El, rf: Rf) -> f64 {
-        if let Some(w) = &self.wire {
+        let l = &self.loads[n];
+        if let Some(w) = &self.wire
+            && !l.capped
+        {
             w.nets[n].as_ref().map_or(0.0, |nw| nw.pi[rf.idx()].total())
         } else {
-            let l = &self.loads[n];
             l.pin[rf.idx()] + l.port[el.idx()]
         }
     }

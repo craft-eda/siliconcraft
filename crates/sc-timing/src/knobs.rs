@@ -96,6 +96,29 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
+    /// Knobs of the timing of high-fanout nets before buffering.
+    pub struct HfnKnobs in "timing.hfn" {
+        /// The number of load terminals (sink pins and output ports) from which a net is a
+        /// high-fanout net. In mode `cap` such a net has no wire load and a load of
+        /// `threshold` times `timing.hfn.pin_cap`. One value for the timer, the mapper and
+        /// the buffering of high-fanout nets. The value is the owner's choice, not a
+        /// measurement.
+        threshold: i64 = 1000, range(2, i64::MAX), proposed, experimental, semantic;
+        /// The input capacitance in fF that one sink of a capped net puts on it. 0 takes the
+        /// input capacitance of the smallest buffer of the library set (the buffer of gain
+        /// mode; note `TIM0310` names it and the value). A placeholder until experiment X-HFN1
+        /// measures the value.
+        pin_cap: f64 = 0.0, range(0.0, 1.0e9), proposed, experimental, semantic;
+        /// How a high-fanout net is timed: `cap` gives it zero wire load and the capped load,
+        /// `off` times it as any other net. `effort` (the delay of an ideal buffer tree of
+        /// its fanout) is refused (`TIM0311`) until X-HFN1 has measured it. Clock nets and
+        /// ideal nets are never capped. `timing.write_spef` and the correlation against the
+        /// reference timer run with `off`.
+        mode: String = "off", one_of("cap", "effort", "off"), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
     /// Knobs of the wire model.
     pub struct WireKnobs in "wire" {
         /// The unit resistance and capacitance are the mean over the lowest this many routing

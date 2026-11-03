@@ -172,6 +172,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | AIG | And-inverter graph: a logic network of two-input ANDs and inverted edges. |
 | Arrival time, required time | The latest (or earliest) time a signal reaches a pin, and the time by which it must arrive. |
 | BI1S | Batched Iterated 1-Steiner: a heuristic that adds Hanan grid points to a net while they shorten its minimum spanning tree (Kahng and Robins, 1992). It is the length oracle for FLUTE. |
+| Capped load | The fixed load of a high-fanout net before buffering: `timing.hfn.threshold` times the capacitance of one sink, with no wire load (`timing.hfn.mode = cap`). |
 | Ceff | Effective capacitance: the single capacitance that makes a gate model produce the same output waveform as its RC load. We solve it with the Thevenin gate model of Dartu, Menezes and Pileggi (1996) on the pi model of the net. | `sc_timing::wire::ceff` |
 | Clock group | A list of clocks in a `set_clock_groups`. No path between clocks of two different groups of one command is timed, for the asynchronous and both exclusive kinds. |
 | Complemented edge | An edge that inverts the signal it carries, written as the low bit of a literal. |

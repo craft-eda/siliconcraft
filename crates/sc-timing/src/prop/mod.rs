@@ -59,6 +59,9 @@ pub struct NetLoad {
     /// The sum of the loads of the output ports on the net, by analysis kind: early takes the
     /// minimum load, late the maximum.
     pub port: [f64; 2],
+    /// Whether the net is capped by `timing.hfn.mode = cap`: `pin` is then the capped load,
+    /// `port` is 0, and the net has no wire load.
+    pub capped: bool,
 }
 
 /// What both passes read. Everything is shared and read-only.

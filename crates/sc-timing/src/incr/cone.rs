@@ -470,7 +470,14 @@ impl Timer {
         for &net in &list {
             let ni = net as usize;
             j.loads.push((ni, self.loads[ni]));
-            self.loads[ni] = net_load(&self.graph, &self.lib, &self.res, &self.info, ni);
+            self.loads[ni] = net_load(
+                &self.graph,
+                &self.lib,
+                &self.res,
+                &self.info,
+                (&self.clk, self.hfn.as_ref()),
+                ni,
+            );
             let driver = self.graph.nets.driver[ni];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // arrival whatever the net.
@@ -638,6 +645,7 @@ impl Timer {
                 dbu_per_um: ctx.dbu_per_um,
                 knobs: ctx.knobs,
                 lut,
+                hfn: self.hfn.as_ref(),
             };
             let pin = |v: u32, cap: [f64; 2]| {
                 let s = self.graph.vertex_src[v as usize];

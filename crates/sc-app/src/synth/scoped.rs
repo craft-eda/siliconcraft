@@ -17,14 +17,14 @@ use sc_core::names::NameLookup;
 use sc_db::{MasterRef, Snapshot};
 use sc_kernel::Env;
 use sc_synth::codes::{SYN0414, SYN0415, SYN0417, SYN0418};
-use sc_synth::timing::wire_model;
+use sc_synth::timing::{CappedWire, HfnCap, WireModel, wire_model};
 use sc_synth::{Bounds, ModIndex, copies_by_origin, copy_nets, copy_origins};
 use sc_synth::{
     CellLine, Critical, CutRank, DelayMode, LIT_NETS, LitNets, MAP_RECORD, MapKnobs, MapOpts,
     MapRecord, MatchLib, ModuleNets, ModuleTimes, ProviderKnobs, Region, RegionRun, Relax,
     StoredLitNets, cover_region, is_buffer, next_names, region, seq_work, splice,
 };
-use sc_timing::{TimingKnobs, WireKnobs};
+use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 
 use super::provider::{NetlistTiming, ProviderOpts};
 
@@ -76,7 +76,37 @@ pub(super) fn provider(
         DelayMode::from_knob(&pk.delay).expect("a delay mode of the knob"),
         wire_model(&pk.wire).expect("a wire model of the knob"),
     );
-    NetlistTiming::new(snap, &tk, &wk, ProviderOpts { delay }, wire, nets, &env.job)
+    let hk = HfnKnobs::from_values(&env.knobs)?;
+    NetlistTiming::new_hfn(
+        snap,
+        &tk,
+        &wk,
+        &hk,
+        ProviderOpts { delay },
+        wire,
+        nets,
+        &env.job,
+    )
+}
+
+/// `wire` with the cap of high-fanout nets of `timing.hfn.*` on top, as the timer of the
+/// provider has it.
+fn capped_wire(
+    env: &Env,
+    libs: &sc_db::LibSet,
+    wire: Box<dyn WireModel>,
+) -> Result<Box<dyn WireModel>, Diagnostic> {
+    let hk = HfnKnobs::from_values(&env.knobs)?;
+    Ok(match sc_timing::hfn::Hfn::from_knobs(&hk, libs)?.0 {
+        Some(h) => Box::new(CappedWire::new(
+            wire,
+            HfnCap {
+                threshold: h.threshold,
+                pin_cap_ff: h.pin_cap_ff,
+            },
+        )),
+        None => wire,
+    })
 }
 
 /// Each module of `nets` with its copies (`design.uniquify`): the entry of the table first,
@@ -482,7 +512,12 @@ pub(super) fn plan(
         clippy::expect_used,
         reason = "the knob registry keeps synth.provider.wire to its values"
     )]
-    let wire = wire_model(&pk.wire).expect("a wire model of the knob");
+    let wire = capped_wire(
+        env,
+        lib_set,
+        wire_model(&pk.wire).expect("a wire model of the knob"),
+    )
+    .map_err(one)?;
     let model = CellLine::new(lib_set, lib, map.gain, map.fanout_term);
     let run = RegionRun {
         model: &model,

@@ -19,7 +19,7 @@ use sc_libbuild::{LibFitKnobs, LibSyntheticKnobs};
 use sc_place::knobs::DpKnobs;
 use sc_sat::SatKnobs;
 use sc_synth::{DatapathKnobs, LogicOptKnobs, MapKnobs, SynthKnobs};
-use sc_timing::{TimingKnobs, WireKnobs};
+use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
 use sc_word::WordKnobs;
 use sc_worker::WorkerKnobs;
 
@@ -138,6 +138,7 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, SlangKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, TimingKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, WireKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, HfnKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DpKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, SynthKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, DatapathKnobs::defs());

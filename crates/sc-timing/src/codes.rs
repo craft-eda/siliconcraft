@@ -119,6 +119,15 @@ pub const IDEAL_CLOCK_SLEW: Code = Code::note("TIM0309");
 /// An arc kind that M1a does not time.
 pub const ARC_KIND_NOT_TIMED: Code = Code::note("TIM0304");
 
+/// `timing.hfn.pin_cap` is 0 and the capped load takes the input capacitance of the smallest buffer.
+pub const HFN_PIN_CAP: Code = Code::note("TIM0310");
+/// `timing.hfn.mode = effort` is not available yet.
+pub const HFN_EFFORT: Code = Code::error("TIM0311");
+/// `timing.hfn.pin_cap` is 0 and the library set has no buffer to take the capacitance from.
+pub const HFN_NO_BUFFER: Code = Code::error("TIM0313");
+/// A net at or above `timing.hfn.threshold` terminals is timed with a capped load.
+pub const HFN_CAPPED: Code = Code::note("TIM0312");
+
 /// A delay table has no transition table for the same edge.
 pub const TRANSITION_MISSING: Code = Code::error("TIM0305");
 /// A table uses a variable that its table kind does not allow.
@@ -586,6 +595,41 @@ pub const CODES: &[CodeInfo] = &[
                       the output load, a constraint table the constrained and the related pin \
                       transition. The message names the cell, the arc, the table and the \
                       variable. Correct the template in the library. Severity: error.",
+    },
+    CodeInfo {
+        code: HFN_PIN_CAP,
+        summary: "capped load of high-fanout nets uses the smallest buffer",
+        explanation: "`timing.hfn.mode = cap` with `timing.hfn.pin_cap` 0 takes the input \
+                      capacitance of the smallest buffer by area of the library set as the \
+                      capacitance of one sink of a capped net. The message names the cell and \
+                      the value in fF. Set `timing.hfn.pin_cap` to use another value. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: HFN_EFFORT,
+        summary: "high-fanout mode effort is not available",
+        explanation: "`timing.hfn.mode = effort` would price a high-fanout net by the delay of \
+                      an ideal buffer tree of its fanout. It comes with the measurement of the \
+                      mode (experiment X-HFN1); until then use `cap` or `off`. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: HFN_NO_BUFFER,
+        summary: "no buffer for the capacitance of a capped sink",
+        explanation: "`timing.hfn.mode = cap` with `timing.hfn.pin_cap` 0 takes the input \
+                      capacitance of the smallest buffer by area of the library set, and the \
+                      library set has no usable buffer. Set `timing.hfn.pin_cap` to a value in \
+                      fF. Severity: error.",
+    },
+    CodeInfo {
+        code: HFN_CAPPED,
+        summary: "net timed with a capped load",
+        explanation: "A net has at least `timing.hfn.threshold` load terminals (sink pins and \
+                      output ports), is not a clock net, and `timing.hfn.mode` is `cap`: it has \
+                      no wire load and a load of the threshold times the capacitance of one \
+                      sink. The message names the net, its terminals, its real load in fF and \
+                      the capped load in fF. One note per net and build, in net order. \
+                      Severity: note.",
     },
     CodeInfo {
         code: GAIN_BUFFER_CHOSEN,
@@ -1121,12 +1165,13 @@ mod tests {
                 "TIM0253", "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0270", "TIM0271",
                 "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
                 "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0302", "TIM0303",
-                "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0401",
-                "TIM0403", "TIM0404", "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409",
-                "TIM0410", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
-                "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607",
-                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707"
+                "TIM0304", "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0309", "TIM0310",
+                "TIM0311", "TIM0312", "TIM0313", "TIM0401", "TIM0403", "TIM0404", "TIM0405",
+                "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0501", "TIM0503",
+                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
+                "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0601", "TIM0602", "TIM0603",
+                "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707"
             ]
         );
     }

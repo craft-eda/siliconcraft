@@ -83,12 +83,14 @@ fn total_load(env: &Env<'_>, v: usize, el: El, rf: Rf) -> f64 {
     if n == NONE {
         return 0.0;
     }
-    if let Some(w) = env.wire {
+    let l = &env.loads[n as usize];
+    if let Some(w) = env.wire
+        && !l.capped
+    {
         w.nets[n as usize]
             .as_ref()
             .map_or(0.0, |nw| nw.pi[rf.idx()].total())
     } else {
-        let l = &env.loads[n as usize];
         l.pin[rf.idx()] + l.port[el.idx()]
     }
 }

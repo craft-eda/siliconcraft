@@ -45,7 +45,7 @@ use sc_synth::{
 use sc_timing::graph::NONE;
 use sc_timing::prop::tags::ExcState;
 use sc_timing::source::SrcPin;
-use sc_timing::{El, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
+use sc_timing::{El, HfnKnobs, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs};
 
 /// The settings of the provider besides the knobs of the timer. The target gain of the delay
 /// mode `gain` is the timer knob `timing.gain_target`.
@@ -203,8 +203,38 @@ impl NetlistTiming {
         nets: LitNets,
         job: &Job,
     ) -> Result<NetlistTiming, Diagnostic> {
+        NetlistTiming::new_hfn(
+            snap,
+            knobs,
+            wire_knobs,
+            &HfnKnobs::default(),
+            opts,
+            wire,
+            nets,
+            job,
+        )
+    }
+
+    /// As [`NetlistTiming::new`], with the high-fanout knobs `hfn` for the timer.
+    ///
+    /// # Errors
+    /// As [`NetlistTiming::new`]; `TIM0311` for `timing.hfn.mode = effort`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the knob sets of one timer build"
+    )]
+    pub fn new_hfn(
+        snap: &Snapshot,
+        knobs: &TimingKnobs,
+        wire_knobs: &WireKnobs,
+        hfn: &HfnKnobs,
+        opts: ProviderOpts,
+        wire: Box<dyn WireModel>,
+        nets: LitNets,
+        job: &Job,
+    ) -> Result<NetlistTiming, Diagnostic> {
         let k = timer_knobs(knobs, opts)?;
-        let (mut timer, mut notes) = Timer::new(snap, &k, wire_knobs, job)?;
+        let (mut timer, mut notes) = Timer::new_hfn(snap, &k, wire_knobs, hfn, job)?;
         timer.update_full(job)?;
         notes.extend(timer.notes()?.iter().cloned());
         let tables = Tables::new(snap);
@@ -400,7 +430,7 @@ impl TimingProvider for NetlistTiming {
             partial += u64::from(mixed);
             outputs.push(lit);
             required.push(req);
-            load.push(self.timer.sinks_load_ff(&outside));
+            load.push(self.timer.net_sinks_load_ff(f, &outside));
         }
         if partial > 0 && self.noted.insert(e.module.raw()) {
             self.notes.push(Diagnostic::new(
@@ -595,7 +625,7 @@ impl NetlistTiming {
                 req = req.min(self.required(v)?.0);
             }
             required.push(req);
-            load.push(self.timer.sinks_load_ff(&sinks));
+            load.push(self.timer.net_sinks_load_ff(f, &sinks));
         }
         Ok(Bounds {
             scenarios: 1,

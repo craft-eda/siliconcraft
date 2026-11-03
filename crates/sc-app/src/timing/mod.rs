@@ -8,7 +8,7 @@
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_kernel::{Backend, Ctx};
-use sc_timing::{Timer, TimingKnobs, WireKnobs};
+use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
 
 use crate::registry::Registry;
 
@@ -38,7 +38,8 @@ fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;
     let snap = ctx.db.snapshot();
     let build = ctx.env.live.phase("build");
-    let (mut t, notes) = Timer::new(&snap, &knobs, &wire, &ctx.env.job)?;
+    let hfn = HfnKnobs::from_values(&ctx.env.knobs)?;
+    let (mut t, notes) = Timer::new_hfn(&snap, &knobs, &wire, &hfn, &ctx.env.job)?;
     drop(build);
     let _update = ctx.env.live.phase("update");
     for n in notes {

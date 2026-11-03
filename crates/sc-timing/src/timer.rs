@@ -27,8 +27,8 @@ use crate::checks::latch::{
 use crate::checks::{EndKind, Endpoint, Relations};
 use crate::codes::{
     ARC_MODEL_BAD, CHECK_KIND_MISSING, CHECK_NOT_DONE, EXC_STATES, FALSE_ONLY, GROUPS_ONLY,
-    INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH, NO_LIBRARY,
-    TIED_ONLY, UNCONSTRAINED,
+    HFN_CAPPED, INPUT_DELAY_DROPPED, INVARIANT, LATCH_LOOP_CLIPPED, LATCH_UNSETTLED, NO_LAUNCH,
+    NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
 use crate::cons::{ClockCx, Resolved, pin_recs, resolve};
@@ -37,8 +37,9 @@ use crate::delay::{
     ArcModel, DelayCalc, DelayMode, PackedLib, calc, ideal_clock_note, out_of_range_note,
 };
 use crate::graph::{ArcKind, Graph, NO_PIN, NONE, Values};
+use crate::hfn::Hfn;
 use crate::incr::{IncrStats, Pending};
-use crate::knobs::{TimingKnobs, WireKnobs};
+use crate::knobs::{HfnKnobs, TimingKnobs, WireKnobs};
 use crate::path::{Acc, TNS_SCALE};
 use crate::prop::bwd::{backward, endpoint_requirements};
 use crate::prop::fwd::{VFallbacks, forward};
@@ -121,6 +122,10 @@ pub struct Timer {
     pub(crate) knobs: TimingKnobs,
     /// The wire knobs the timer was made with, for a rebuild.
     pub(crate) wire_knobs: WireKnobs,
+    /// The high-fanout knobs the timer was made with, for a rebuild.
+    pub(crate) hfn_knobs: HfnKnobs,
+    /// The cap of high-fanout nets, when `timing.hfn.mode` is `cap`.
+    pub(crate) hfn: Option<Hfn>,
     /// What the wire model needs to build a net again.
     pub(crate) wire_ctx: Option<WireCtx>,
     /// The database (`Db::id`) and the epoch the state is of.
@@ -222,6 +227,20 @@ impl Timer {
         wire: &WireKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
+        Timer::new_hfn(snap, knobs, wire, &HfnKnobs::default(), job)
+    }
+
+    /// As [`Timer::new`], with the high-fanout knobs `hfn` (`new` has mode `off`).
+    ///
+    /// # Errors
+    /// As [`Timer::new`]; `TIM0311` for `timing.hfn.mode = effort`.
+    pub fn new_hfn(
+        snap: &Snapshot,
+        knobs: &TimingKnobs,
+        wire: &WireKnobs,
+        hfn: &HfnKnobs,
+        job: &Job,
+    ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         crate::build::checkpoint(Some(job), "timer.entry")?;
         let src = NetlistSource::new_with_job(snap, job)?;
         let libs = snap
@@ -235,6 +254,7 @@ impl Timer {
             &snap.design.constraints,
             knobs,
             wire,
+            hfn,
             job,
         )?;
         notes.extend(estimated_note(&snap.design, &libs));
@@ -260,6 +280,7 @@ impl Timer {
         cons: &sc_db::constraints::Constraints,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
+        hfn_knobs: &HfnKnobs,
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         let mode = DelayMode::from_knob(&knobs.delay_calc)
@@ -357,9 +378,33 @@ impl Timer {
                 drives[graph.nets.driver[n] as usize] = u32::try_from(n).unwrap_or(NONE);
             }
         }
+        let (hfn, hn) = Hfn::from_knobs(hfn_knobs, libs)?;
+        diags.extend(hn);
         let loads: Vec<NetLoad> = (0..nn)
-            .map(|n| net_load(&graph, &lib, &res, &info, n))
+            .map(|n| net_load(&graph, &lib, &res, &info, (&clk, hfn.as_ref()), n))
             .collect();
+        // One note per capped net, in net order.
+        for (n, l) in loads.iter().enumerate().filter(|(_, l)| l.capped) {
+            let own = sinks_load(
+                &lib,
+                &res,
+                &info,
+                graph.nets.sinks.row(n).iter().copied(),
+                None,
+            );
+            let real_ff = own.pin[0].max(own.pin[1]) + own.port[El::Late.idx()];
+            diags.push(Diagnostic::new(
+                HFN_CAPPED,
+                format!(
+                    "net `{}` has {} load terminals and is timed with the capped load {} fF \
+                     (real load {} fF) and no wire load",
+                    src.names().net(graph.nets.name_id[n]),
+                    graph.nets.sinks.row(n).len(),
+                    l.pin[0],
+                    real_ff
+                ),
+            ));
+        }
 
         // The I/O delays of each port.
         let mut in_delays: BTreeMap<VertexId, Range<usize>> = BTreeMap::new();
@@ -471,6 +516,7 @@ impl Timer {
                 dbu_per_um: ctx.dbu_per_um,
                 knobs: ctx.knobs,
                 lut,
+                hfn: hfn.as_ref(),
             })?)
         } else {
             None
@@ -510,6 +556,8 @@ impl Timer {
             stats: IncrStats::default(),
             knobs: knobs.clone(),
             wire_knobs: wire.clone(),
+            hfn_knobs: hfn_knobs.clone(),
+            hfn,
             wire_ctx,
             bound: None,
             build_notes: diags.clone(),
@@ -1089,6 +1137,18 @@ impl Timer {
         l.pin[0].max(l.pin[1]) + l.port[El::Late.idx()]
     }
 
+    /// The late load in fF that the sink vertices `sinks` of net `n` put on it, as the timer
+    /// times it: [`Timer::sinks_load_ff`], lowered to the capped load when the net is capped
+    /// (`timing.hfn.mode = cap`) by the sinks of the whole net.
+    #[must_use]
+    pub fn net_sinks_load_ff(&self, n: usize, sinks: &[u32]) -> f64 {
+        let real = self.sinks_load_ff(sinks);
+        match self.loads.get(n) {
+            Some(l) if l.capped => real.min(l.pin[0].max(l.pin[1])),
+            _ => real,
+        }
+    }
+
     /// The clock network.
     #[must_use]
     pub fn clock_net(&self) -> &ClockNet {
@@ -1157,6 +1217,7 @@ impl Timer {
             dbu_per_um: ctx.dbu_per_um,
             knobs: ctx.knobs,
             lut,
+            hfn: self.hfn.as_ref(),
         })?;
         Ok(Some(Parasitics {
             unit: ctx.unit,
@@ -1420,8 +1481,27 @@ pub(crate) fn net_load(
     lib: &PackedLib,
     res: &Resolved,
     info: &[VInfo],
+    capping: (&ClockNet, Option<&Hfn>),
     n: usize,
 ) -> NetLoad {
+    if let (clk, Some(h)) = capping
+        && h.caps(graph, clk, n)
+    {
+        // The cap only lowers a load: the real late load, or the capped one if that is less.
+        let real = sinks_load(
+            lib,
+            res,
+            info,
+            graph.nets.sinks.row(n).iter().copied(),
+            None,
+        );
+        let late_port = real.port[El::Late.idx()];
+        return NetLoad {
+            pin: [0, 1].map(|i| (real.pin[i] + late_port).min(h.load())),
+            port: [0.0; 2],
+            capped: true,
+        };
+    }
     sinks_load(
         lib,
         res,
@@ -1550,3 +1630,7 @@ mod exc_tests;
 #[cfg(test)]
 #[path = "reg_tests.rs"]
 mod reg_tests;
+
+#[cfg(test)]
+#[path = "hfn_tests.rs"]
+mod hfn_tests;

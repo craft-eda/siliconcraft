@@ -734,3 +734,33 @@ fn cut_points_cross_module_ports_and_instances() {
     // `n0` leaves through the instance to `u3/A` of 1 fF.
     assert_eq!(bits(&top.load), bits(&[1.0]));
 }
+
+/// The timer and the delay pass of the mapper apply one capped load: the knobs resolve to the
+/// same threshold and capacitance on both sides, and the loads agree at the threshold.
+#[test]
+fn the_timer_and_the_mapper_cap_to_the_same_load() {
+    use sc_synth::timing::HfnCap;
+    use sc_timing::HfnKnobs;
+    use sc_timing::hfn::{Hfn, capped_load};
+    let libs = libs();
+    for (threshold, pin_cap) in [(2_i64, 0.5), (1000, 1.25), (7, 3.0)] {
+        let k = HfnKnobs {
+            threshold,
+            pin_cap,
+            mode: "cap".to_owned(),
+        };
+        let (h, _) = Hfn::from_knobs(&k, &libs).unwrap();
+        let h = h.unwrap();
+        let cap = HfnCap {
+            threshold: h.threshold,
+            pin_cap_ff: h.pin_cap_ff,
+        };
+        let t = u32::try_from(threshold).unwrap();
+        assert_eq!(cap.load_ff().to_bits(), h.load().to_bits());
+        assert_eq!(cap.load_ff().to_bits(), capped_load(t, pin_cap).to_bits());
+        assert_eq!(cap.threshold, t);
+    }
+    // Mode off is no cap on either side.
+    let (h, _) = Hfn::from_knobs(&HfnKnobs::default(), &libs).unwrap();
+    assert!(h.is_none());
+}

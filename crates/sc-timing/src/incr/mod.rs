@@ -798,7 +798,7 @@ impl Timer {
 
     /// Builds the timer again from `snap`, keeping its knobs and statistics.
     fn rebuild(&mut self, snap: &Snapshot, job: &Job) -> Result<(), Diagnostic> {
-        let (t, _) = Timer::new(snap, &self.knobs, &self.wire_knobs, job)?;
+        let (t, _) = Timer::new_hfn(snap, &self.knobs, &self.wire_knobs, &self.hfn_knobs, job)?;
         let stats = self.stats;
         *self = t;
         self.stats = stats;
@@ -918,8 +918,14 @@ impl Timer {
         ends: BTreeSet<u32>,
     ) -> Result<(), Diagnostic> {
         for &n in list {
-            self.loads[n as usize] =
-                net_load(&self.graph, &self.lib, &self.res, &self.info, n as usize);
+            self.loads[n as usize] = net_load(
+                &self.graph,
+                &self.lib,
+                &self.res,
+                &self.info,
+                (&self.clk, self.hfn.as_ref()),
+                n as usize,
+            );
             let driver = self.graph.nets.driver[n as usize];
             // A net of the ideal clock network has no wire model, and its pins have the ideal
             // clock arrival whatever the net: nothing on it changes.
@@ -964,6 +970,7 @@ impl Timer {
                     dbu_per_um: ctx.dbu_per_um,
                     knobs: ctx.knobs,
                     lut,
+                    hfn: self.hfn.as_ref(),
                 },
                 &mut model,
                 list,
@@ -976,7 +983,8 @@ impl Timer {
 
     /// Compares every value, arc delay and net cache with a full recompute of `snap`.
     fn check_full(&self, snap: &Snapshot, job: &Job) -> Result<(), Diagnostic> {
-        let (mut fresh, _) = Timer::new(snap, &self.knobs, &self.wire_knobs, job)?;
+        let (mut fresh, _) =
+            Timer::new_hfn(snap, &self.knobs, &self.wire_knobs, &self.hfn_knobs, job)?;
         fresh.update_full(job)?;
         if let Some(m) = self.graph_difference(&fresh) {
             return Err(Diagnostic::new(GRAPH_MISMATCH, m));
