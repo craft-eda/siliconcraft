@@ -240,6 +240,9 @@ pub(crate) struct SyncCtl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SyncFn {
     pub(crate) d: u16,
+    /// The stored value is the data pin (`true`) or its complement (`false`: a `next_state` of
+    /// `!D`, the form of the ASAP7 flops, whose state variable is the inverted output).
+    pub(crate) d_high: bool,
     pub(crate) en: Option<Level>,
     pub(crate) ctl: Option<SyncCtl>,
 }
@@ -254,7 +257,7 @@ impl SyncFn {
         match ctl {
             Some(c) if !c.en_first => forced(c),
             Some(c) if en => forced(c),
-            _ if en => pin(self.d),
+            _ if en => pin(self.d) == self.d_high,
             _ => state,
         }
     }
@@ -339,9 +342,16 @@ pub(crate) fn sync_fn_of(f: &Function) -> Option<SyncFn> {
                         }
                     };
                     for ctl in ctls {
-                        let c = SyncFn { d: *d, en, ctl };
-                        if fits(&c) {
-                            return Some(c);
+                        for d_high in [true, false] {
+                            let c = SyncFn {
+                                d: *d,
+                                d_high,
+                                en,
+                                ctl,
+                            };
+                            if fits(&c) {
+                                return Some(c);
+                            }
                         }
                     }
                 }
@@ -832,7 +842,9 @@ fn build_dff(
         }
         (None, _) => take_enable_out(b, &mut out, &mut d, &mut d_in)?,
     }
-    pin(&mut out, sf.d, d, false);
+    // A flop that stores the complement of its data pin takes the complement of the data; the
+    // cover places the inverter.
+    pin(&mut out, sf.d, drive(d, sf.d_high), false);
     out.paths.push((s.setup(sf.d), d_in));
     if let Some(en) = sf.en {
         match en_lit {
@@ -1646,6 +1658,7 @@ mod tests {
         assert_eq!(
             sync_fn_of(&plain),
             Some(SyncFn {
+                d_high: true,
                 d: 1,
                 en: None,
                 ctl: None
@@ -1661,6 +1674,11 @@ mod tests {
                 high: false
             })
         );
+        // The ASAP7 form: the state variable is the complement of the data.
+        let inverted = table(vec![Pin(0)], |x| !x(0));
+        let f = sync_fn_of(&inverted).unwrap();
+        assert_eq!((f.d, f.d_high, f.en, f.ctl), (0, false, None, None));
+        assert!(sync_fn_of(&table(vec![Pin(0)], |x| x(0))).unwrap().d_high);
         // A synchronous reset on a pin called DE: the names do not count.
         let reset = table(vec![Pin(0), Pin(1)], |x| x(0) && !x(1));
         let f = sync_fn_of(&reset).unwrap();

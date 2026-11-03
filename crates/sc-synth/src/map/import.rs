@@ -1037,6 +1037,7 @@ impl Imp<'_> {
                     }
                 };
                 let d = self.pin_lit(sc, &w.inst, master, &w.nets, s.sync.d)?;
+                let d = if s.sync.d_high { d } else { d.not() };
                 let en = match s.sync.en {
                     Some(lv) => Some(drive(
                         self.pin_lit(sc, &w.inst, master, &w.nets, lv.pin)?,
