@@ -600,6 +600,40 @@ mod tests {
     }
 
     #[test]
+    fn ideal_network_is_stored_and_the_other_ideal_commands_warn() {
+        let src = "set_ideal_network -no_propagate [get_ports rst]";
+        assert_eq!(
+            one(src),
+            Cmd::SetIdealNetwork {
+                no_propagate: true,
+                objects: vec![ports(src, "[get_ports rst]", &["rst"])],
+            }
+        );
+        let src = "set_ideal_network rst";
+        assert_eq!(
+            one(src),
+            Cmd::SetIdealNetwork {
+                no_propagate: false,
+                objects: vec![nm(src, "set_ideal_network ", "rst")],
+            }
+        );
+        assert_eq!(codes(&errs("set_ideal_network")), ["SDC0010"]);
+        assert_eq!(codes(&errs("set_ideal_network a b")), ["SDC0014"]);
+        assert_eq!(codes(&errs("set_ideal_network -rise a")), ["SDC0006"]);
+        for (src, text) in [
+            ("set_ideal_latency 1 -rise a", "ideal latency"),
+            ("set_ideal_transition 1 -max a", "ideal transition"),
+        ] {
+            let (c, d) = run(src).unwrap();
+            assert!(c.is_empty(), "{src}");
+            assert_eq!(codes(&d), ["SDC0015"], "{src}");
+            assert_eq!(d[0].severity(), Severity::Warning, "{src}");
+            assert!(d[0].message.contains(text), "{}", d[0].message);
+            assert!(d[0].message.contains("#130"), "{}", d[0].message);
+        }
+    }
+
+    #[test]
     fn driving_cell_transitions() {
         let src = "set_driving_cell -lib_cell BUFX2 -library lib -pin Y -from_pin A -rise -min \
                    -input_transition_rise 0.1 -input_transition_fall 2e-1 [get_ports in]";
@@ -849,7 +883,6 @@ mod tests {
         let rows = [
             ("set_clock_transition 0.1 [get_clocks c]", "#150"),
             ("set_propagated_clock [get_clocks c]", "#121"),
-            ("set_ideal_network [get_pins p]", "#130"),
             ("set_ideal_latency 1 [get_pins p]", "#130"),
             ("set_ideal_transition 1 [get_pins p]", "#130"),
             ("set_min_pulse_width 1 [get_clocks c]", "#124"),
@@ -1133,6 +1166,7 @@ mod tests {
                 Cmd::SetLoad { .. } => "set_load",
                 Cmd::SetDrivingCell { .. } => "set_driving_cell",
                 Cmd::SetInputTransition { .. } => "set_input_transition",
+                Cmd::SetIdealNetwork { .. } => "set_ideal_network",
                 Cmd::SetFalsePath { .. } => "set_false_path",
                 Cmd::SetMulticyclePath { .. } => "set_multicycle_path",
                 Cmd::SetMaxDelay { .. } => "set_max_delay",

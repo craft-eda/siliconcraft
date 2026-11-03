@@ -363,7 +363,9 @@ fn constraints(a: &mut Accounting, c: &crate::Constraints) -> Result<(), Account
                 opt_obj(a, clock.as_ref())?;
                 objs(a, ports)?;
             }
-            Cmd::SetLoad { objects, .. } => objs(a, objects)?,
+            Cmd::SetLoad { objects, .. } | Cmd::SetIdealNetwork { objects, .. } => {
+                objs(a, objects)?;
+            }
             Cmd::SetDrivingCell {
                 lib_cell,
                 library,

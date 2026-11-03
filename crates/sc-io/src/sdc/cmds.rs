@@ -59,6 +59,7 @@ pub(super) const PARSERS: &[(&str, ParseFn)] = &[
     ("set_load", set_load),
     ("set_driving_cell", set_driving_cell),
     ("set_input_transition", set_input_transition),
+    ("set_ideal_network", set_ideal_network),
     ("set_false_path", set_false_path),
     ("set_multicycle_path", set_multicycle_path),
     ("set_max_delay", set_max_delay),
@@ -818,6 +819,19 @@ fn set_input_transition(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
         rf: a.rf(),
         mm: a.mm(),
         ports,
+    })
+}
+
+fn set_ideal_network(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &["-no_propagate"], &[])?;
+    a.at_most(cx, 1)?;
+    let objects = {
+        let v = a.need(cx, 0, "the ports, pins or nets")?;
+        cx.some_objects(v, "the object list")?
+    };
+    Ok(Cmd::SetIdealNetwork {
+        no_propagate: a.has("-no_propagate"),
+        objects,
     })
 }
 

@@ -35,6 +35,8 @@ set_driving_cell -lib_cell BUF_X2 -library lib -pin Z -from_pin A -rise -min -in
 set_driving_cell -lib_cell BUF_X4 -fall -max [get_ports rst]
 set_input_transition -rise -min 0.1 [get_ports din*]
 set_input_transition -fall -max 0.2 [get_ports din*]
+set_ideal_network -no_propagate [get_ports rst]
+set_ideal_network [get_pins u1/A]
 
 set_false_path -setup -from [get_clocks clk] -through [get_pins u1/A] -through [get_pins u2/A] -to [get_clocks vclk]
 set_false_path -hold -rise_to [get_ports dout]

@@ -28,6 +28,7 @@ pub const PARSED: &[&str] = &[
     "set_load",
     "set_driving_cell",
     "set_input_transition",
+    "set_ideal_network",
     "set_false_path",
     "set_multicycle_path",
     "set_max_delay",
@@ -74,6 +75,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", "stored as a constraint";
         "set_driving_cell", "set_input_transition", "set_load", "create_clock",
         "create_generated_clock", "set_clock_groups", "set_clock_latency", "set_clock_uncertainty",
+        "set_ideal_network",
         "set_input_delay", "set_output_delay", "set_false_path", "set_max_delay",
         "set_multicycle_path", "current_design", "set_units");
     Supported("top", "run by the evaluator, not stored";
@@ -82,8 +84,10 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "if", "add_to_collection", "sizeof_collection");
     Warned("top", "the clock transition is not applied (#150)"; "set_clock_transition");
     Warned("top", "the check is not done (#124)"; "set_data_check", "set_min_pulse_width");
-    Warned("top", "ideal network settings are not applied (#130)";
-        "set_ideal_latency", "set_ideal_network", "set_ideal_transition");
+    Warned("top", "the ideal latency is not applied, so the ideal network keeps zero latency (#130)";
+        "set_ideal_latency");
+    Warned("top", "the ideal transition is not applied, so the ideal network keeps zero transition (#130)";
+        "set_ideal_transition");
     Warned("top", "clocks stay ideal until propagation is supported (#121)";
         "set_propagated_clock");
     Ignored("top", "a design rule limit is not checked";
@@ -270,21 +274,20 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("set_disable_timing argument", "disabled arcs are not applied, so a loop could be broken elsewhere and a path lost";
         "cell_pin_list");
 
-    Warned("set_ideal_latency", "ideal network settings are not applied (#130)";
+    Warned("set_ideal_latency", "the ideal latency is not applied, so the ideal network keeps zero latency (#130)";
         "-rise", "-fall", "-min", "-max");
 
-    Warned("set_ideal_latency argument", "ideal network settings are not applied (#130)";
+    Warned("set_ideal_latency argument", "the ideal latency is not applied, so the ideal network keeps zero latency (#130)";
         "delay", "object_list");
 
-    Warned("set_ideal_network", "ideal network settings are not applied (#130)"; "-no_propagate");
+    Supported("set_ideal_network", ""; "-no_propagate");
 
-    Warned("set_ideal_network argument", "ideal network settings are not applied (#130)";
-        "object_list");
+    Supported("set_ideal_network argument", ""; "object_list");
 
-    Warned("set_ideal_transition", "ideal network settings are not applied (#130)";
+    Warned("set_ideal_transition", "the ideal transition is not applied, so the ideal network keeps zero transition (#130)";
         "-rise", "-fall", "-min", "-max");
 
-    Warned("set_ideal_transition argument", "ideal network settings are not applied (#130)";
+    Warned("set_ideal_transition argument", "the ideal transition is not applied, so the ideal network keeps zero transition (#130)";
         "transition_time", "object_list");
 
     Supported("set_input_delay", "";
@@ -558,7 +561,8 @@ mod tests {
     fn comment_is_ignored_on_constraint_commands() {
         for cmd in PARSED
             .iter()
-            .filter(|c| !matches!(**c, "set_units" | "current_design"))
+            // SDC 2.2 gives these no `-comment`.
+            .filter(|c| !matches!(**c, "set_units" | "current_design" | "set_ideal_network"))
         {
             let row = find(cmd, "-comment").unwrap_or_else(|| panic!("{cmd}"));
             assert_eq!(row.support, Support::Ignored, "{cmd}");
@@ -832,6 +836,14 @@ mod tests {
                 args("set_input_transition", &["value", "objects"]),
             ]
             .concat(),
+            Cmd::SetIdealNetwork {
+                no_propagate: _,
+                objects: _,
+            } => [
+                opts("set_ideal_network", &["-no_propagate"]),
+                args("set_ideal_network", &["object_list"]),
+            ]
+            .concat(),
             Cmd::SetFalsePath { sh: _, rf: _, path } => {
                 let PathSpec {
                     from: _,
@@ -984,7 +996,11 @@ mod tests {
                 value: 0.0,
                 rf: RiseFall::Both,
                 mm: MinMax::Both,
-                ports: o,
+                ports: o.clone(),
+            },
+            Cmd::SetIdealNetwork {
+                no_propagate: false,
+                objects: o,
             },
             Cmd::SetFalsePath {
                 sh: SetupHold::Both,
