@@ -43,12 +43,12 @@ pub enum ExampleKind {
 pub enum ExampleNeeds {
     /// Nothing: it runs wherever `cargo xtask ci` runs.
     Nothing,
-    /// The pinned slang worker (`SC_WORKERS`), which CI does not have. The recorded output
-    /// is checked only where the worker is present.
+    /// The pinned slang worker (`SC_WORKERS`), which the `synth` shell has. The recorded
+    /// output is checked there; the gate runs the check in that shell.
     Worker,
     /// The pinned slang worker and the pinned equivalence tools (`SC_WORKERS` and
-    /// `SC_EQUIV_TOOLS`), which CI does not have. The recorded output is checked only where
-    /// both are present.
+    /// `SC_EQUIV_TOOLS`), which the `synth` shell has. The recorded output is
+    /// checked there; the gate runs the check in that shell.
     EquivTools,
 }
 

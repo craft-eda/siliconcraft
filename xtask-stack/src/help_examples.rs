@@ -18,8 +18,10 @@
 //! Before the examples, a setup makes the files they share in `out/help/`: the compiled sky130
 //! library `hd.sclib`, a copy of its Liberty file `hd.lib`, the run directory `base/` of a flow that reads a netlist, a placement and
 //! constraints (its checkpoints are inputs of `db.migrate`), and the folder `bks/`. An example
-//! that needs the slang worker (`ExampleNeeds::Worker`) runs only where `SC_WORKERS` is set;
-//! elsewhere its recorded output is kept and not checked.
+//! that needs the slang worker (`ExampleNeeds::Worker`) runs only where `SC_WORKERS` is set
+//! (`nix develop .#synth`). Elsewhere the run fails and lists the examples it could not run;
+//! `--allow-skip` makes the skip explicit: the recorded output is kept, not checked, and the
+//! count and the keys are printed.
 //!
 //! The accident guard of `examples::guard` applies to every command line. A command that fails
 //! (exit status other than 0) is an error, so an example cannot record a failure.
@@ -277,7 +279,7 @@ fn setup(root: &Path) -> Result<()> {
 }
 
 /// Checks the examples against the recorded outputs, or with `bless` records them.
-pub fn run(root: &Path, bless: bool) -> Result<()> {
+pub fn run(root: &Path, bless: bool, allow_skip: bool) -> Result<()> {
     if std::env::var_os("SC_SKY130_HD").is_none() {
         bail!("SC_SKY130_HD is not set: run inside `nix develop`");
     }
@@ -339,6 +341,7 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
         }
     }
     if bless {
+        skip_verdict(&skipped, allow_skip)?;
         let text = serde_json::to_string_pretty(&new)? + "\n";
         std::fs::write(root.join(RECORDED), text)?;
         eprintln!("blessed {RECORDED}: {} outputs", new.len());
@@ -356,13 +359,29 @@ pub fn run(root: &Path, bless: bool) -> Result<()> {
     }
     work.finish()?;
     eprintln!("help-examples: {ran} examples ran, outputs match");
-    if !skipped.is_empty() {
-        eprintln!(
-            "help-examples: {} skipped, they need the slang worker (SC_WORKERS): {}",
+    skip_verdict(&skipped, allow_skip)
+}
+
+/// A skipped example (its tool is missing) is an error unless `allow_skip`; an allowed skip is
+/// reported with its count and keys, so a stale recorded output cannot pass unseen.
+fn skip_verdict(skipped: &[String], allow_skip: bool) -> Result<()> {
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    if !allow_skip {
+        bail!(
+            "{} help example(s) could not run, they need the slang worker (SC_WORKERS) or the \
+             equivalence tools (SC_EQUIV_TOOLS): run inside `nix develop .#synth`, or pass \
+             `--allow-skip` to keep their recorded output unchecked: {}",
             skipped.len(),
             skipped.join(", ")
         );
     }
+    eprintln!(
+        "help-examples: {} skipped by --allow-skip, their recorded output is not checked: {}",
+        skipped.len(),
+        skipped.join(", ")
+    );
     Ok(())
 }
 
@@ -409,6 +428,17 @@ mod tests {
         assert!(!same_output(rec, "slack 7828.29 and 13 steps"));
         assert!(!same_output(rec, "slack 7828.29 and 12 stops"));
         assert!(same_output("x 0.0", "x 0.0"));
+    }
+
+    #[test]
+    fn a_skipped_example_fails_unless_allowed() {
+        let skipped = vec!["synth.run-0".to_string(), "synth.map-1".to_string()];
+        let err = skip_verdict(&skipped, false).unwrap_err().to_string();
+        assert!(err.contains("2 help example(s) could not run"), "{err}");
+        assert!(err.contains("synth.run-0, synth.map-1"), "{err}");
+        assert!(err.contains("--allow-skip"), "{err}");
+        skip_verdict(&skipped, true).unwrap();
+        skip_verdict(&[], false).unwrap();
     }
 
     #[test]

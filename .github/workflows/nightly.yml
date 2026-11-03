@@ -65,5 +65,3 @@ jobs:
       # The certificate check with the real certifaiger, CaDiCaL and lrat-trim.
       - run: nix develop .#synth -c cargo xtask equiv cert-real
       - run: nix develop .#synth -c cargo xtask frontend corpus
-      # Records of the examples that need the worker (synth.elaborate) are checked only here.
-      - run: nix develop .#synth -c cargo xtask help-examples

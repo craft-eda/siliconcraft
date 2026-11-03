@@ -141,7 +141,7 @@ pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
         );
     }
     if sel.help {
-        stack::run("help-examples", &[])?;
+        help_examples()?;
     } else {
         skip("help examples", "the sc-cli closure is not affected");
     }
@@ -151,6 +151,27 @@ pub fn run(mode: &Mode, test_cache: bool) -> Result<()> {
         skip("docs build", "no change in docs/ or the sc-cli closure");
     }
     cache::stats()
+}
+
+/// The help examples need the slang worker and the equivalence tools, which only the `synth` shell
+/// has. In another shell the step runs through `nix develop .#synth`, so a stale recorded output
+/// fails the gate wherever it runs; the check itself fails on an example it cannot run.
+fn help_examples() -> Result<()> {
+    if std::env::var_os("SC_WORKERS").is_some() {
+        return stack::run("help-examples", &[]);
+    }
+    eprintln!("$ nix develop .#synth -c cargo xtask help-examples");
+    cmd::run(
+        "nix",
+        &[
+            "develop",
+            ".#synth",
+            "-c",
+            "cargo",
+            "xtask",
+            "help-examples",
+        ],
+    )
 }
 
 /// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.

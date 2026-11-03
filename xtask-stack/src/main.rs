@@ -166,6 +166,10 @@ enum Command {
         /// Record the output instead of failing on a difference.
         #[arg(long)]
         bless: bool,
+        /// Keep the recorded output of an example whose tool is missing (worker, equivalence
+        /// tools) unchecked and report it; without this flag such an example is an error.
+        #[arg(long)]
+        allow_skip: bool,
     },
     /// Compare a reader with the reference parser of its format.
     Oracle {
@@ -322,7 +326,9 @@ fn main() -> Result<()> {
             action.unwrap_or_default(),
             &full_command(),
         ),
-        Command::HelpExamples { bless } => help_examples::run(&workspace_root(), bless),
+        Command::HelpExamples { bless, allow_skip } => {
+            help_examples::run(&workspace_root(), bless, allow_skip)
+        }
         Command::Oracle { format } => oracle::run(&workspace_root(), &format),
         Command::Ispd2005Stats => stats::run(),
         Command::Bench { suite } => bench::run(&workspace_root(), &suite),
