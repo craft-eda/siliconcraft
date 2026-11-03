@@ -1957,6 +1957,6 @@ mod tests {
         let t = t.unwrap();
         assert!(t.estimate.is_none() && t.correlate.is_none() && t.opensta.is_none());
         let written = std::fs::read_to_string(work.join("timing.sdc")).unwrap();
-        assert!(written.contains("set clk_period 1000000"), "{written}");
+        assert!(written.contains("set clk_period 10000\n"), "{written}");
     }
 }
