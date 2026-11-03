@@ -64,7 +64,7 @@ The numbers are pinned in `bench/reference/timing-speed.toml` with the load aver
 - **Full update on `synth-1m`.** 5.3 s in `estimate` mode and 8.2 s with Ceff (the Ceff solve adds 2.9 s), for 2.87 million pins. `ibex-small` takes 0.165 s for 110 000 pins, so the time per pin is 1.5 us there and 1.8 us on `synth-1m`: the cost is linear in the pins and the target needs 2.7 times less per pin at the million (1.6 times less with Ceff). Building the timer takes 1.3 s (0.05 s on `ibex-small`).
 - **Resize then one lazy slack.** On `ibex-small` a step computes 434 vertices forward and 77 backward (36 endpoints) on average over the trace, on `synth-1m` 135 forward; the sync alone is 39 us (`synth-1m`) to 101 us (`ibex-small`), so the rest is the lazy propagation and the wire model of the nets of the changed cell. A resize alone is 1.1 ms against 100 us.
 - **`Timer::evaluate`.** 1.5 to 3.0 ms; the cones agree with the commits on every endpoint they reached (see below), so the cost is the size of the cone and the work per vertex, not a failed cut.
-- **Memory.** 333 bytes per pin on `ibex-small` and 406 on `synth-1m`: the graph, the value arrays with their tag slots, the per-net wire caches and the arc delays.
+- **Memory.** 333 bytes per pin on `ibex-small` and 406 on `synth-1m`: the graph, the value arrays with their tag slots, the per-net wire caches and the arc delays. On pulp_c910 (10,285,796 pins, 11,572,244 vertices, 4,922,817 tag slots, `estimate` without wires, loaded from a flat checkpoint) the timer holds 205 bytes per pin after the full update and peaks at 214 during it: slews 36, arc delays 24, arrival and required times 15 each, the slot offsets 9, the per-vertex counts of the notes 10, tag slots 2, the rest the graph, the resolved constraints and the loads. The build peaks at 184 bytes per pin above the database. The update peak is 9 bytes per pin above the arrays it leaves and is the same with pieces of 65,536 and 8,192 vertices, so the buffer of the largest level at its barrier (5,463,623 vertices: a slot count per vertex and a tag per new slot) is not the peak.
 - **Topology edits.** A buffer insertion takes 62 ms and a removal 104 ms (median) on `synth-1m`, 11 to 12 ms on `ibex-small`: the patch is linear in the graph (it resolves the constraints, traces the clock network and finds the endpoints again over the whole graph). They are not in the targets.
 
 ### `timing.grain`
@@ -136,7 +136,15 @@ The column is not monotonic at this load (16 epochs 0.42, 64 epochs 0.38; 768 ep
 
 ### `timing.f32`
 
-Not measured. The value arrays are f64; storing them as f32 changes every array and the code that fills it, and it would be registered only if it were faster with an acceptable error. The memory per pin and the full update time above are the budget it would be measured against.
+The value arrays are `f64`. Storing them as `f32` was measured by rounding every stored arrival, required time, slew and arc delay to `f32` (the arithmetic between stays `f64`) and comparing with `f64`. The rule to adopt it: on pulp_c910, ibex.minimal and cva6 the largest slack difference is below 0.1 ps, the order of the 1,000 worst endpoints and the critical path are unchanged, and the agreement with OpenSTA is at least as good. It fails, so the arrays stay `f64`:
+
+| Design | Mode, constraints | Setup pin slack, largest difference (ps) | p50 / p99 (ps) | Hold, largest (ps) | 1,000 worst endpoints, positions that differ | Worst endpoint | Mean distance to OpenSTA, f64 / f32 (ps) |
+|---|---|---:|---:|---:|---:|---|---|
+| ibex.minimal | `correlate`, period 10 000 ns | 6.71 | 0.51 / 3.59 | 0.0007 | 333 | same | 4.895 / 4.969 |
+| cva6 | `correlate`, period 10 000 ns | 10.51 | 0.60 / 7.11 | 0.0052 | 12 | same | 205.546 / 205.579 |
+| pulp_c910 | `estimate`, period 1 000 000 ns | 935.9 | 27.3 / 179.3 | 0.0025 | 83 | same | not run |
+
+The setup error follows the size of the required times: these constraints use clock periods of 10^7 to 10^9 ps, where one unit in the last place of an `f32` is 1 to 64 ps. Hold slacks, which compare arrivals of a few ns, differ by less than 0.006 ps.
 
 ## What would change it
 
