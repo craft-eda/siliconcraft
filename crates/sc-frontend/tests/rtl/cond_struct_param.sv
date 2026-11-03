@@ -16,9 +16,10 @@ module cond_struct_param #(
     input  logic       sel,
     output logic [3:0] y,
     output logic [3:0] z,
-    output logic [3:0] w
+    output logic [3:0] w,
+    output logic [3:0] v
 );
-  logic taken, dead_else, dead_item, dead_sig, dead_def;
+  logic taken, dead_else, dead_item, dead_sig, dead_def, dead_and, dead_or;
   logic [3:0] wide;
   logic live;
   always_comb begin
@@ -57,5 +58,15 @@ module cond_struct_param #(
       {3'd0, sel}: dead_sig = sel;
       default: dead_def = sel;
     endcase
+  end
+
+  // A parameter field joined with a signal: `&&` with a 0 and `||` with a 1 decide it.
+  always_comb begin
+    v = a;
+    if (sel && !Cfg.RVC) begin
+      dead_and = sel;
+      v = ~a;
+    end
+    if (!(Cfg.RVC || sel)) dead_or = sel;
   end
 endmodule

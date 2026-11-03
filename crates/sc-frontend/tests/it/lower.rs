@@ -600,6 +600,9 @@ fn a_write_in_a_dead_branch_of_a_constant_condition_drives_nothing() {
         w.starts_with("or ") && w.ends_with(&format!(", {a}")),
         "{w}"
     );
+    // `sel && !Cfg.RVC` and `!(Cfg.RVC || sel)` are decided by the parameter (the RTL0204 check
+    // above fails for `dead_and` and `dead_or` otherwise); `v` is `a`.
+    assert!(output_is_input("cond_struct_param", "v", "a"), "{text}");
 }
 
 #[test]

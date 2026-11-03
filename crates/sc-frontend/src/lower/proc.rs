@@ -225,12 +225,67 @@ fn collect_writes(cx: &Cx<'_>, body: u32) -> R<Vec<Written>> {
 
 /// The truth of `if` condition `e` when it is a constant, by the rule of the executor
 /// (`Exec::cond_of`): a constant with an x or z bit is true only where a known bit is 1 (IEEE
-/// 1800-2023 12.4). `None` when the condition is not a constant.
+/// 1800-2023 12.4). A defined 0 operand of `&&` makes it 0 and a defined nonzero operand of
+/// `||` makes it 1 whatever the other operand is (11.4.7), and `!` of a decided operand is
+/// decided: the worker sends each constant subtree as one `const`, so the executor folds the
+/// `and`, `or` and `not` it builds the same way (`expr::fold_op`), and `P && en` with `P` 0 is
+/// decided. `None` when the condition is not decided.
 fn static_cond(cx: &Cx<'_>, e: u32) -> R<Option<bool>> {
+    enum Step {
+        Enter(u32),
+        Exit(u32),
+    }
     if let Some(t) = unknown_cond(cx, e)? {
         return Ok(Some(t));
     }
-    Ok(kval(cx, e)?.map(|k| k.bits != 0))
+    // One walk on an explicit stack over `&&`, `||` and `!`; any other node is a leaf, decided
+    // only when it is a constant without x or z bits.
+    let mut steps = vec![Step::Enter(e)];
+    let mut out: Vec<Option<bool>> = Vec::new();
+    let short = || Diagnostic::new(RTL0252, "the operand stack of a condition ran short");
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Enter(i) => match expr_node(cx, i)? {
+                Expr::Binary {
+                    op: BinOp::Land | BinOp::Lor,
+                    a,
+                    b,
+                    ..
+                } => {
+                    steps.push(Step::Exit(i));
+                    steps.push(Step::Enter(*b));
+                    steps.push(Step::Enter(*a));
+                }
+                Expr::Unary {
+                    op: UnaryOp::Lnot,
+                    a,
+                    ..
+                } => {
+                    steps.push(Step::Exit(i));
+                    steps.push(Step::Enter(*a));
+                }
+                _ => out.push(kval(cx, i)?.map(|k| k.bits != 0)),
+            },
+            Step::Exit(i) => {
+                let v = match expr_node(cx, i)? {
+                    Expr::Binary { op, .. } => {
+                        let b = out.pop().ok_or_else(short)?;
+                        let a = out.pop().ok_or_else(short)?;
+                        // The value that decides the operator: 0 for `&&`, 1 for `||`.
+                        let decide = *op == BinOp::Lor;
+                        match (a, b) {
+                            (Some(x), _) | (_, Some(x)) if x == decide => Some(decide),
+                            (Some(_), Some(_)) => Some(!decide),
+                            _ => None,
+                        }
+                    }
+                    _ => out.pop().ok_or_else(short)?.map(|t| !t),
+                };
+                out.push(v);
+            }
+        }
+    }
+    Ok(out.pop().flatten())
 }
 
 /// The branch of a `case` that a constant selection takes.
