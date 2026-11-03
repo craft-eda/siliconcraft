@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 181] = [
+const RECORDED: [&str; 182] = [
     "arrays",
     "case_inside_value_range",
     "case_xz_selector",
@@ -34,6 +34,7 @@ const RECORDED: [&str; 181] = [
     "cond_const_arms",
     "cond_dead_arm",
     "cond_defined_if",
+    "cond_struct_param",
     "cond_unknown_compound",
     "cond_unknown_if",
     "cond_unknown_reach",
@@ -567,6 +568,38 @@ fn an_unknown_constant_in_a_condition_is_three_valued_and_never_a_dont_care() {
     // condition is lowered as it is, so each unknown part is one (the golden holds no op that a
     // three-valued part built before the walk gave up).
     assert_eq!(text.matches("dontcare").count(), 5, "{text}");
+}
+
+/// A field of a struct-typed parameter in an `if` condition or a `case` selector is a constant
+/// (the worker sends the folded value): a variable that only a dead branch or item writes is
+/// not driven by the procedure, so it is no latch and raises no `RTL0204`.
+#[test]
+fn a_write_in_a_dead_branch_of_a_constant_condition_drives_nothing() {
+    let ex = recorded("cond_struct_param");
+    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap_or_else(|d| panic!("{d:#?}"));
+    let latch: Vec<String> = l
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0204")
+        .map(|d| d.message.clone())
+        .collect();
+    assert_eq!(latch, Vec::<String>::new());
+    let text = lowered_text(&ex, &[]);
+    assert!(!text.contains("latch"), "{text}");
+    assert!(output_is_input("cond_struct_param", "y", "a"), "{text}");
+    // `live` is `sel` on the one live item, so `z` is a mux on `sel`.
+    let (sel, a) = (input_id(&text, "sel"), input_id(&text, "a"));
+    let z = defn(&text, &driver(&text, "z"));
+    assert!(
+        z.starts_with(&format!("mux {sel}, ")) && z.ends_with(&format!(", {a}")),
+        "{z}"
+    );
+    // `w` takes the then branch, the default of the first case and the sure item of the second.
+    let w = defn(&text, &driver(&text, "w"));
+    assert!(
+        w.starts_with("or ") && w.ends_with(&format!(", {a}")),
+        "{w}"
+    );
 }
 
 #[test]

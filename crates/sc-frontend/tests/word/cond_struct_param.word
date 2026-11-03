@@ -1,0 +1,13 @@
+sc.word 1
+module "cond_struct_param" {
+  %0 = input "a" : i4 loc "cond_struct_param.sv" 560..561
+  %1 = input "sel" : i1 loc "cond_struct_param.sv" 586..589
+  %2 = not %0 : i4 loc "cond_struct_param.sv" 1084..1086
+  %3 = mux %1, %2, %0 : i4 loc "cond_struct_param.sv" 1070..1087
+  %4 = not %0 : i4 loc "cond_struct_param.sv" 1278..1280
+  %5 = xor %4, %0 : i4 loc "cond_struct_param.sv" 1377..1382
+  %6 = or %5, %0 : i4 loc "cond_struct_param.sv" 1433..1438
+  output "y" %0 loc "cond_struct_param.sv" 614..615
+  output "z" %3 loc "cond_struct_param.sv" 640..641
+  output "w" %6 loc "cond_struct_param.sv" 666..667
+}

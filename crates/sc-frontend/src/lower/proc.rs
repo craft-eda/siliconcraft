@@ -32,7 +32,8 @@ use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank};
 use super::Cx;
 use super::driver::{DriverKind, Drivers};
 use super::expr::expr;
-use super::expr::support::{expr_kids, expr_node, kval, value_width};
+use super::expr::support::{expr_kids, expr_node, kval, static_hit, static_range_hit, value_width};
+use super::expr::unknown_cond;
 use super::lvalue::{Written, written};
 use super::name::Layouts;
 use super::state::{Cond, Seg, VarMap};
@@ -42,7 +43,8 @@ use crate::codes::{
     RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, RTL0262, WIDTH_RULE,
 };
 use crate::exchange::model::{
-    BinOp, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp, VarKind,
+    BinOp, CaseItem, CaseKind, Edge, Event, Expr, Proc, ProcKind, Span, Stmt, Timing, UnaryOp,
+    VarKind,
 };
 
 type R<T> = Result<T, Diagnostic>;
@@ -155,10 +157,17 @@ fn collect_writes(cx: &Cx<'_>, body: u32) -> R<Vec<Written>> {
                 cond, then_, else_, ..
             } => {
                 roots.push(*cond);
-                stmts.push(*then_);
-                stmts.extend(else_);
+                match static_cond(cx, *cond)? {
+                    Some(true) => stmts.push(*then_),
+                    Some(false) => stmts.extend(else_),
+                    None => {
+                        stmts.push(*then_);
+                        stmts.extend(else_);
+                    }
+                }
             }
             Stmt::Case {
+                kind,
                 sel,
                 items,
                 default,
@@ -171,9 +180,15 @@ fn collect_writes(cx: &Cx<'_>, body: u32) -> R<Vec<Written>> {
                         roots.extend(r.lo);
                         roots.extend(r.hi);
                     }
-                    stmts.push(it.body);
                 }
-                stmts.extend(default);
+                match static_item(cx, *kind, *sel, items)? {
+                    Some(Taken::Item(i)) => stmts.extend(items.get(i).map(|it| it.body)),
+                    Some(Taken::Default) => stmts.extend(default),
+                    None => {
+                        stmts.extend(items.iter().map(|it| it.body));
+                        stmts.extend(default);
+                    }
+                }
             }
             Stmt::For {
                 init,
@@ -206,6 +221,50 @@ fn collect_writes(cx: &Cx<'_>, body: u32) -> R<Vec<Written>> {
         }
     }
     Ok(out)
+}
+
+/// The truth of `if` condition `e` when it is a constant, by the rule of the executor
+/// (`Exec::cond_of`): a constant with an x or z bit is true only where a known bit is 1 (IEEE
+/// 1800-2023 12.4). `None` when the condition is not a constant.
+fn static_cond(cx: &Cx<'_>, e: u32) -> R<Option<bool>> {
+    if let Some(t) = unknown_cond(cx, e)? {
+        return Ok(Some(t));
+    }
+    Ok(kval(cx, e)?.map(|k| k.bits != 0))
+}
+
+/// The branch of a `case` that a constant selection takes.
+enum Taken {
+    /// The first item that matches (IEEE 1800-2023 12.5).
+    Item(usize),
+    /// No item matches: the default, if there is one.
+    Default,
+}
+
+/// What a `case` takes when the items up to the first one that surely matches (or all of them)
+/// are decided against the selector; `None` when one of them is not a constant.
+fn static_item(cx: &Cx<'_>, kind: CaseKind, sel: u32, items: &[CaseItem]) -> R<Option<Taken>> {
+    for (i, it) in items.iter().enumerate() {
+        let mut hit = false;
+        for m in &it.matches {
+            match static_hit(cx, kind, sel, *m)? {
+                Some(true) => hit = true,
+                Some(false) => {}
+                None => return Ok(None),
+            }
+        }
+        for r in &it.ranges {
+            match static_range_hit(cx, sel, (r.lo, r.hi))? {
+                Some(true) => hit = true,
+                Some(false) => {}
+                None => return Ok(None),
+            }
+        }
+        if hit {
+            return Ok(Some(Taken::Item(i)));
+        }
+    }
+    Ok(Some(Taken::Default))
 }
 
 /// The writes inside expression `root`: assignments, output arguments of calls, and the bodies
