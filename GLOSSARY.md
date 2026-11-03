@@ -50,7 +50,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Diagnostic | A typed event with a stable code, severity, step path, epoch, locations and payload. | `api::diag` |
 | Die area | The rectangle that bounds the design, in DBU. Optional: a design may have none. | `db::Design::die` |
 | Dirty frontier | The vertices of the timing graph whose inputs changed since their values were computed. The readers of the timer propagate from it, level by level, only as far as they need. | `sc_timing::incr` |
-| Dirty set | The database records (IDs) and die regions changed by a journal group. Incremental engines and the renderer consume it. | `db::Dirty` |
+| Dirty set | The database records (IDs) and die regions changed by a journal group, or the flag `netlist` for a bulk transaction that may have changed any of them. Incremental engines and the renderer consume it. | `db::Dirty` |
 | Early stop | In an incremental update, a vertex whose new values equal the old ones bit for bit marks no neighbour, so the update ends where the change dies out. | `sc_timing::incr` |
 | Don't-care value | The result of `word.dontcare`: optimisation may pick any value, lowering picks the lowest-cost one, ties to 0. | `sc_word::OpKind::DontCare` |
 | Epoch | The version number published by each commit. Snapshots are identified by epoch. | `db::Epoch` |

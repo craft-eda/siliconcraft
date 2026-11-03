@@ -277,6 +277,9 @@ fn encode_err(e: impl std::fmt::Display) -> DbError {
 /// boundary joins a net tied to 0 with one tied to 1. [`DbError::HierTooBig`] and
 /// [`DbError::HierInvariant`] for a design beyond the row numbers or a broken record. Every
 /// check runs before the first change.
+///
+/// It makes `txn` a bulk transaction ([`Txn::bulk`](crate::Txn::bulk)), whether or not it
+/// finds work.
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,

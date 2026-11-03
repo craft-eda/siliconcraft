@@ -27,6 +27,9 @@ use crate::txn::Txn;
 /// was made from, so that [`flatten`](crate::flatten()) and the markers of kept definitions
 /// find the definition of a copy.
 ///
+/// It makes `txn` a bulk transaction ([`Txn::bulk`](crate::Txn::bulk)), whether or not it
+/// finds work.
+///
 /// # Errors
 /// [`DbError::NoTop`] when the design has no top module.
 pub fn uniquify(txn: &mut Txn) -> Result<u32, DbError> {

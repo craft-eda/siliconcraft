@@ -795,6 +795,7 @@ mod tests {
             "master tag" => "insts.master",
             "offsets start" | "offsets end" | "offsets decrease" => "names.offsets",
             "utf8" => "names.bytes",
+            "twice" => "name 3 appears twice",
             "missing" => "rows.step",
             "extra" => "zzz",
             "hwm" => "hwm.insts",
@@ -873,6 +874,12 @@ mod tests {
             (
                 "utf8",
                 mutated(base(), "names.bytes", set(0, vec![0xff])),
+                hwm,
+            ),
+            // The names are `top`, `u0`, `n`, `a`: `a` becomes a second `n`.
+            (
+                "twice",
+                mutated(base(), "names.bytes", set(6, b"n".to_vec())),
                 hwm,
             ),
         ];
