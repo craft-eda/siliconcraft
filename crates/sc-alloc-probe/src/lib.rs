@@ -8,6 +8,7 @@
     reason = "the one audited GlobalAlloc impl; it only forwards to the system allocator"
 )]
 
+pub mod harness;
 mod live;
 
 pub use live::Live;

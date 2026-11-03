@@ -28,7 +28,11 @@ multiple_unsafe_ops_per_block = "deny"
 name = "peak"
 path = "tests/peak.rs"
 
-# Own process: global allocator and process-wide accounting.
+# Own process, no libtest: the window counts every allocation of the process, and the libtest
+# main thread allocates when it blocks waiting for a running test, which under load lands inside
+# the window. `sc_alloc_probe::harness` implements the part of the libtest protocol that
+# nextest uses (`--list`, `--exact`).
 [[test]]
 name = "process"
 path = "tests/process.rs"
+harness = false

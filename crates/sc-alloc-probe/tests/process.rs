@@ -14,7 +14,6 @@ fn take<T>(value: std::sync::LockResult<T>) -> T {
 }
 
 // A missed worker hook or ownership attributed to the freeing thread breaks this.
-#[test]
 fn worker_alloc_free_on_parent_and_reverse_with_empty_nesting() {
     let barrier = Arc::new(Barrier::new(2));
     let slot = Arc::new(Mutex::new(None));
@@ -70,7 +69,6 @@ fn worker_alloc_free_on_parent_and_reverse_with_empty_nesting() {
     assert!(!outer.valid);
 }
 
-#[test]
 fn concurrent_hooks_and_snapshots_do_not_allocate_instrumentation_backing() {
     let barrier = Arc::new(Barrier::new(9));
     let mut workers = Vec::with_capacity(8);
@@ -115,4 +113,17 @@ fn concurrent_hooks_and_snapshots_do_not_allocate_instrumentation_backing() {
         8
     );
     assert_eq!(measurement.snapshot.maximum_simultaneous_layouts, 8);
+}
+
+fn main() {
+    std::process::exit(sc_alloc_probe::harness::run(&[
+        (
+            "worker_alloc_free_on_parent_and_reverse_with_empty_nesting",
+            worker_alloc_free_on_parent_and_reverse_with_empty_nesting,
+        ),
+        (
+            "concurrent_hooks_and_snapshots_do_not_allocate_instrumentation_backing",
+            concurrent_hooks_and_snapshots_do_not_allocate_instrumentation_backing,
+        ),
+    ]));
 }
