@@ -46,6 +46,7 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{
     Aig, Form, Init, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace,
 };
+use sc_equiv_model::blast::mul::MulArch;
 use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{Miter, MiterSpec, OutputBitRef, StartPair, build};
@@ -139,6 +140,9 @@ pub struct FrontendJob {
     pub engine: Engine,
     /// The certificate checker (`equiv.checker`).
     pub checker: Checker,
+    /// The architecture the gold model builds `*` in (`equiv.gold_mul`). It changes the
+    /// structure of the gold model, never its function.
+    pub gold_mul: MulArch,
 }
 
 /// The phases of a run, in the order they begin. A run opens `read` first and then, as far as
@@ -254,6 +258,9 @@ pub struct NetlistJob {
     pub engine: Engine,
     /// The certificate checker (`equiv.checker`).
     pub checker: Checker,
+    /// The architecture the gold model builds `*` in (`equiv.gold_mul`). It changes the
+    /// structure of the gold model, never its function.
+    pub gold_mul: MulArch,
 }
 
 /// The implementation input of a run.
@@ -285,6 +292,7 @@ struct Params<'a> {
     sim_scope: SimScope,
     engine: Engine,
     checker: Checker,
+    gold_mul: MulArch,
 }
 
 impl<'a> Params<'a> {
@@ -308,6 +316,7 @@ impl<'a> Params<'a> {
             sim_scope: j.sim_scope,
             engine: j.engine,
             checker: j.checker,
+            gold_mul: j.gold_mul,
         }
     }
 
@@ -331,6 +340,7 @@ impl<'a> Params<'a> {
             sim_scope: j.sim_scope,
             engine: j.engine,
             checker: j.checker,
+            gold_mul: j.gold_mul,
         }
     }
 }
@@ -614,7 +624,7 @@ fn run(
         p: job,
         runner,
         meter,
-        rules,
+        rules: rules.with_mul(job.gold_mul),
         layout: Layout::new(job.run_dir),
         clock: Clock::start(),
         corrupt,

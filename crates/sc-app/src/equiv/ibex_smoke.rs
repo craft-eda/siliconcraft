@@ -6,7 +6,8 @@
 //! `SC_IBEX_NETLIST` are set, with `SC_IBEX_SECS` as the time budget (default 600) and
 //! `SC_IBEX_DIR` as the run directory (default a temporary one), `SC_IBEX_SIM_SCOPE`
 //! (`latches`, `cones`, the default, or `nodes`) and `SC_IBEX_SIM_ROUNDS` (default 64) for the
-//! simulation candidates, `SC_IBEX_ENGINE` (`induct`, the default, `ric3` or `both`) for the
+//! simulation candidates, `SC_IBEX_GOLD_MUL` (`dadda_bk`, the default, or `array`) for the gold `*`,
+//! `SC_IBEX_ENGINE` (`induct`, the default, `ric3` or `both`) for the
 //! engine of the proof, `SC_IBEX_CHECKER` (`own`, the default, or `certifaiger`, the unmodified
 //! reference, for the cross-check) for the certificate checker, and prints the phase times,
 //! the peak memory, the sizes of the models, the candidates, the lemmas and the verdict. It needs
@@ -113,6 +114,9 @@ fn ibex_small_smoke() {
             Engine::from_name(&e).expect("SC_IBEX_ENGINE")
         }),
         checker: checker_from(env("SC_IBEX_CHECKER").as_deref()),
+        gold_mul: env("SC_IBEX_GOLD_MUL").map_or_else(Default::default, |m| {
+            sc_equiv::model::blast::mul::MulArch::from_name(&m).expect("SC_IBEX_GOLD_MUL")
+        }),
     };
     let runner: Box<dyn Runner> = match ProcessRunner::from_env(Job::default()) {
         Ok(r) => Box::new(r),

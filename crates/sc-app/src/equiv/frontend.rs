@@ -250,6 +250,7 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
         sim_scope: sc_equiv::search::sim::SimScope::Nodes,
         engine: set.engine,
         checker: set.checker,
+        gold_mul: set.gold_mul,
     };
     check(ctx, p, &job, runner.as_ref())
 }

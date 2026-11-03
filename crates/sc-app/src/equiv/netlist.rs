@@ -217,6 +217,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
         sim_scope: SimScope::Cones,
         engine: set.engine,
         checker: set.checker,
+        gold_mul: set.gold_mul,
     };
     check(ctx, p, &job, runner.as_ref())
 }

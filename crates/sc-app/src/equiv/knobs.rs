@@ -11,6 +11,7 @@ use std::time::Duration;
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobDef, KnobValue, KnobValues, Knobs};
 use sc_equiv::budget::Budget;
+use sc_equiv::model::blast::mul::MulArch;
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Checker, Engine};
@@ -64,6 +65,11 @@ sc_api::knobs! {
         /// unmodified) or `own` (the split checker of `sc-equiv-cert`, with the same solver and
         /// proof checker).
         checker: String = "certifaiger", one_of("certifaiger", "own"), proposed, experimental, semantic;
+        /// The architecture the gold model builds `*` in: `dadda_bk` (the architecture
+        /// synthesis lowers `mul` in, page Multiplier architecture) or `array` (rows added by
+        /// ripple-carry adders, for cross-checks). It changes the structure of the model, never
+        /// its function.
+        gold_mul: String = "dadda_bk", one_of("dadda_bk", "array"), proposed, experimental, semantic;
     }
 }
 
@@ -92,6 +98,8 @@ pub struct Settings {
     pub engine: Engine,
     /// The certificate checker.
     pub checker: Checker,
+    /// The architecture of `*` in the gold model.
+    pub gold_mul: MulArch,
 }
 
 /// Reads the knobs `equiv.*` and checks them.
@@ -145,6 +153,8 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         engine: Engine::from_name(&k.engine).unwrap_or(Engine::Induct),
         // The knob accepts the two names only (`one_of`).
         checker: Checker::from_name(&k.checker).unwrap_or(Checker::Certifaiger),
+        // The knob accepts the two names only (`one_of`).
+        gold_mul: MulArch::from_name(&k.gold_mul).unwrap_or_default(),
     })
 }
 

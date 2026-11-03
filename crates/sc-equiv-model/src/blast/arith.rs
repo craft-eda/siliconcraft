@@ -14,7 +14,9 @@
 //! a fresh free input (a division or modulus by zero is the only source with x-free operands).
 //!
 //! The circuits are plain gate-by-gate: ripple-carry adders (`9w - 8` gates for `+`, `9w - 3`
-//! for `-`), an array multiplier that keeps the low `w` bits (`5w^2 - 12w + 10`), a ripple
+//! for `-`), `*` in the architecture of [`Rules::mul`] (`super::mul`: by default the Dadda tree
+//! with Brent-Kung adder of synthesis; the array keeps the low `w` bits in `5w^2 - 12w + 10`
+//! gates), a ripple
 //! carry-chain comparator (`4w - 3`) and a restoring divider (`12w^2 + 10w` unsigned including
 //! the zero test, `12w^2 + 31w - 12` signed `/`). Signed division works on magnitudes and
 //! negates the result as 1800-2023 11.4.3 asks (truncation toward zero, the remainder takes
@@ -31,6 +33,7 @@
 
 use std::collections::BTreeMap;
 
+use super::mul::MulArch;
 use super::{Encoding, Refusal, XLit};
 use crate::aig::{AigBuilder, Lit};
 use crate::ir::Op;
@@ -301,7 +304,10 @@ pub fn blast_shared(
             g.add_chain(a, &nb, Some(Lit::TRUE), false).0
         }
         (Op::Neg, _) => g.neg(a),
-        (Op::Mul, Some(b)) => g.mul(a, b),
+        (Op::Mul, Some(b)) => match rules.mul() {
+            MulArch::Array => g.mul(a, b),
+            MulArch::DaddaBk => super::mul::dadda_bk(g.aig, a, b),
+        },
         (Op::Div { signed } | Op::Mod { signed }, Some(b)) => {
             let nonzero = g.or_all(b.iter().copied());
             xall = g.or(xall, !nonzero);

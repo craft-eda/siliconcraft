@@ -248,6 +248,7 @@ fn run_case_checked(
         sim_scope: sc_equiv::search::sim::SimScope::Nodes,
         engine,
         checker,
+        gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
     };
     let r = run_frontend(
         &job,
@@ -475,6 +476,7 @@ fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
         sim_scope: sc_equiv::search::sim::SimScope::Nodes,
         engine: sc_equiv::run::Engine::Induct,
         checker: sc_equiv::run::Checker::Certifaiger,
+        gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
     }
 }
 

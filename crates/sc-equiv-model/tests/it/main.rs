@@ -1,5 +1,6 @@
 //! The integration tests of `sc-equiv-model`: one binary, one module per former test file.
 
+mod blast_mul;
 mod cells;
 mod cells_function;
 mod logic_blast;

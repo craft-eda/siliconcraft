@@ -21,6 +21,7 @@ use crate::rules::Rules;
 
 pub mod arith;
 pub mod logic;
+pub mod mul;
 pub mod tristate;
 
 /// How a bit is encoded.

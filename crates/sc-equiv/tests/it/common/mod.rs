@@ -130,6 +130,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         sim_scope: sc_equiv::search::sim::SimScope::Latches,
         engine: sc_equiv::run::Engine::Induct,
         checker: sc_equiv::run::Checker::Certifaiger,
+        gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
     }
 }
 
@@ -237,5 +238,6 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         sim_scope: f.sim_scope,
         engine: f.engine,
         checker: f.checker,
+        gold_mul: f.gold_mul,
     }
 }

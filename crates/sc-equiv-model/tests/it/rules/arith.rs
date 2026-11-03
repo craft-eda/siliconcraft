@@ -32,6 +32,7 @@ use std::collections::BTreeMap;
 use sc_equiv_model::aig::aig::Node;
 use sc_equiv_model::aig::{Aig, AigBuilder, Lit};
 use sc_equiv_model::blast::arith;
+use sc_equiv_model::blast::mul::MulArch;
 use sc_equiv_model::blast::{Encoding, XLit};
 use sc_equiv_model::ir::Op;
 use sc_equiv_model::rules::Rules;
@@ -623,6 +624,13 @@ pub fn check_gate_counts(rules: &Rules) -> Vec<(String, Vec<(usize, usize)>)> {
     let mut table = Vec::new();
     for (name, op, f) in rows {
         let mut line = Vec::new();
+        // The formula of `*` is the one of the array; `blast_mul.rs` tests the default.
+        let arch = if matches!(op, Op::Mul) {
+            rules.with_mul(MulArch::Array)
+        } else {
+            *rules
+        };
+        let rules = &arch;
         for w in [2usize, 3, 8, 16, 32] {
             let mut b = AigBuilder::new();
             let args: Vec<Vec<XLit>> = (0..nargs(&op))

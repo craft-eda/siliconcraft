@@ -6,6 +6,8 @@
 //! the rule set with one seeded fault, for the mutation control tests that show the checks can
 //! fail. The feature is enabled only through dev-dependency edges, never by a normal dependency.
 
+use crate::blast::mul::MulArch;
+
 /// One seeded fault of the x rules.
 #[cfg(feature = "mutation-controls")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,6 +60,8 @@ pub enum Mutation {
 pub struct Rules {
     #[cfg(feature = "mutation-controls")]
     mutation: Option<Mutation>,
+    /// The architecture of `*`: a structure, never a function (`blast::mul`).
+    mul: MulArch,
 }
 
 impl Rules {
@@ -67,7 +71,20 @@ impl Rules {
         Rules {
             #[cfg(feature = "mutation-controls")]
             mutation: None,
+            mul: MulArch::default(),
         }
+    }
+
+    /// The same rules with `*` built in `arch`. The function of the model does not change.
+    #[must_use]
+    pub fn with_mul(self, arch: MulArch) -> Rules {
+        Rules { mul: arch, ..self }
+    }
+
+    /// The architecture of `*`.
+    #[must_use]
+    pub fn mul(&self) -> MulArch {
+        self.mul
     }
 
     /// The exact rules with one seeded fault.
@@ -76,6 +93,7 @@ impl Rules {
     pub fn mutated(mutation: Mutation) -> Rules {
         Rules {
             mutation: Some(mutation),
+            mul: MulArch::default(),
         }
     }
 

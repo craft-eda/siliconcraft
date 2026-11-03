@@ -5,6 +5,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
+    clippy::needless_range_loop,
     clippy::expect_used,
     clippy::similar_names,
     clippy::cast_possible_truncation,
@@ -1229,4 +1230,233 @@ fn wide_multi_operand_add_matches_ripple_chain() {
     r.output("s", &acc);
     let report = sweep_report(&l, &(r.ir, r.m), 2_000_000);
     assert_all_equal(&report, 16);
+}
+
+// ---- the page "Multiplier architecture", written as a reference on signatures -------------
+
+/// A bit of the page reference: a constant or the 64-pattern word of a signal.
+#[derive(Clone, Copy)]
+enum PBit {
+    K(bool),
+    S(u64),
+}
+
+impl PBit {
+    fn word(self) -> u64 {
+        match self {
+            PBit::K(k) => {
+                if k {
+                    u64::MAX
+                } else {
+                    0
+                }
+            }
+            PBit::S(w) => w,
+        }
+    }
+}
+
+/// The page on signatures: every counter sum, inner point `t` and carry, and every carry of
+/// the final adder, in `points`. `newest_first` is the mutation control: counters that take
+/// the youngest bits of a column.
+struct PageRef {
+    newest_first: bool,
+    points: Vec<u64>,
+}
+
+impl PageRef {
+    fn pp(a: PBit, b: PBit) -> PBit {
+        match (a, b) {
+            (PBit::K(false), _) | (_, PBit::K(false)) => PBit::K(false),
+            (PBit::K(true), x) | (x, PBit::K(true)) => x,
+            (PBit::S(x), PBit::S(y)) if x == !y => PBit::K(false),
+            (PBit::S(x), PBit::S(y)) => PBit::S(x & y),
+        }
+    }
+
+    /// The unsigned and Baugh-Wooley forms of the page.
+    fn product(&mut self, a: &[PBit], b: &[PBit], sext: Option<(usize, usize)>) {
+        let w = a.len();
+        let m = sext.map_or(w, |(n, k)| w.min(n + k));
+        let mut cols: Vec<Vec<PBit>> = vec![Vec::new(); m];
+        let mut konst = 0u128;
+        let mut place = |cols: &mut Vec<Vec<PBit>>, c: usize, p: PBit| match p {
+            PBit::K(false) => {}
+            PBit::K(true) => konst += 1 << c,
+            PBit::S(_) => cols[c].push(p),
+        };
+        match sext {
+            None => {
+                for i in 0..w {
+                    for j in 0..w - i {
+                        place(&mut cols, i + j, Self::pp(a[i], b[j]));
+                    }
+                }
+            }
+            Some((n, k)) => {
+                for i in 0..n {
+                    for j in 0..k {
+                        if i + j < m {
+                            let p = Self::pp(a[i], b[j]);
+                            let p = match (p, (i == n - 1) != (j == k - 1)) {
+                                (PBit::K(x), true) => PBit::K(!x),
+                                (PBit::S(x), true) => PBit::S(!x),
+                                (p, false) => p,
+                            };
+                            place(&mut cols, i + j, p);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((n, k)) = sext {
+            for c in [k - 1, n - 1, n + k - 1] {
+                if c < m {
+                    konst += 1 << c;
+                }
+            }
+        }
+        for (c, col) in cols.iter_mut().enumerate() {
+            if konst >> c & 1 == 1 {
+                col.push(PBit::K(true));
+            }
+        }
+        loop {
+            let h = cols.iter().map(Vec::len).max().unwrap_or(0);
+            if h <= 2 {
+                break;
+            }
+            let mut d = 2;
+            while d * 3 / 2 < h {
+                d = d * 3 / 2;
+            }
+            cols = self.stage(cols, d);
+        }
+        // The carries into bits 1 to `m - 1`; no sum reads the carry out of the top bit.
+        let mut g = 0u64;
+        for c in &cols[..m - 1] {
+            let x = c.first().map_or(0, |b| b.word());
+            let y = c.get(1).map_or(0, |b| b.word());
+            g = x & y | (x ^ y) & g;
+            self.points.push(g);
+        }
+    }
+
+    fn stage(&mut self, cols: Vec<Vec<PBit>>, d: usize) -> Vec<Vec<PBit>> {
+        let mut next = Vec::new();
+        let mut carries = Vec::new();
+        for mut col in cols {
+            if self.newest_first {
+                col.reverse();
+            }
+            let incoming: Vec<PBit> = std::mem::take(&mut carries);
+            let h = col.len();
+            let (mut n, mut at, mut sums) = (h + incoming.len(), 0, Vec::new());
+            while n > d && h - at >= 2 {
+                let (x, y) = (col[at].word(), col[at + 1].word());
+                let t = x ^ y;
+                let (s, c) = if n == d + 1 || h - at < 3 {
+                    at += 2;
+                    n -= 1;
+                    (t, x & y)
+                } else {
+                    let z = col[at + 2].word();
+                    at += 3;
+                    n -= 2;
+                    self.points.push(t);
+                    (t ^ z, x & y | z & t)
+                };
+                self.points.extend([s, c]);
+                sums.push(PBit::S(s));
+                carries.push(PBit::S(c));
+            }
+            let mut out = col[at..].to_vec();
+            if self.newest_first {
+                out.reverse();
+            }
+            out.extend(incoming);
+            out.extend(sums);
+            next.push(out);
+        }
+        next
+    }
+}
+
+/// The points of the page that the lowered `w`-bit `mul` has as a node or its complement
+/// (constant functions left out): (found, total).
+fn page_points(w: u32, pa: Pat, pb: Pat, newest_first: bool) -> (usize, usize) {
+    let shape = |p: &Pat| match p {
+        Pat::Plain => (w, None),
+        Pat::Sext(n) => (*n, Some(true)),
+        Pat::Zext(n) => (*n, Some(false)),
+    };
+    let ((na, ea), (nb, eb)) = (shape(&pa), shape(&pb));
+    let sext = match (ea, eb) {
+        (Some(true), Some(true)) => Some((na as usize, nb as usize)),
+        _ => None,
+    };
+    let (ir, ins, _) = shaped(w, pa, pb, &[OpKind::Mul]);
+    let l = lowered_plain(&ir);
+    let cases = random_cases(&[na, nb], 64, 0x5eed_0f9a_9e00);
+    let vals = sim(&l, &ins, &cases);
+    let bits = |v: ValueId, n: u32, e: Option<bool>| -> Vec<PBit> {
+        let lits = l.map.get(v).unwrap();
+        (0..w as usize)
+            .map(|i| match (i < n as usize, e) {
+                (true, _) => PBit::S(vals.word(lits[i], 0).unwrap()),
+                (false, Some(true)) => PBit::S(vals.word(lits[n as usize - 1], 0).unwrap()),
+                _ => PBit::K(false),
+            })
+            .collect()
+    };
+    let (a, b) = (bits(ins[0], na, ea), bits(ins[1], nb, eb));
+    let mut page = PageRef {
+        newest_first,
+        points: Vec::new(),
+    };
+    page.product(&a, &b, sext);
+    let m = top(&l.bit);
+    let mut have: Vec<u64> = l
+        .bit
+        .nodes_of(m)
+        .into_iter()
+        .filter_map(|n| vals.word(Lit::new(n, false), 0))
+        .flat_map(|x| [x, !x])
+        .collect();
+    have.sort_unstable();
+    let points: Vec<u64> = page
+        .points
+        .into_iter()
+        .filter(|&p| p != 0 && p != u64::MAX)
+        .collect();
+    let found = points
+        .iter()
+        .filter(|p| have.binary_search(p).is_ok())
+        .count();
+    (found, points.len())
+}
+
+#[test]
+fn mul_follows_the_multiplier_architecture_page() {
+    // Synthesis builds every counter (sum, inner point, carry) and every adder carry that the
+    // page places, at fixed widths and shapes; the gold model is tested against the same page
+    // in `sc-equiv-model` (`tests/it/blast_mul.rs`).
+    for (w, pa, pb) in [
+        (6, Pat::Plain, Pat::Plain),
+        (8, Pat::Plain, Pat::Plain),
+        (12, Pat::Sext(6), Pat::Sext(6)),
+        (16, Pat::Sext(8), Pat::Sext(5)),
+        (8, Pat::Zext(5), Pat::Plain),
+    ] {
+        let (found, total) = page_points(w, pa, pb, false);
+        assert!(total > 2 * w as usize, "{w}: {total} points");
+        assert_eq!(found, total, "{w}");
+    }
+    // The mutation control: counters that take the youngest bits first are not what
+    // synthesis builds.
+    let (found, total) = page_points(8, Pat::Plain, Pat::Plain, true);
+    assert!(
+        found < total,
+        "the mutated order still matches ({found}/{total})"
+    );
 }
