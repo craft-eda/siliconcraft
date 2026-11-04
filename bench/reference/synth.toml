@@ -79,6 +79,45 @@ cell_lefs = ["asap7sc7p5t_28_R_1x_220121a.lef"]
 # `ICG*`, so that synthesis maps clock gates to the integrated clock-gate cells of the kit (an
 # owner decision). The scan flops (`SDF*`) stay out, as in that list.
 dont_use = ["*x1p*_ASAP7*", "*xp*_ASAP7*", "SDF*"]
+# The tech LEF of the kit has no layer RC, so `lib.build` gets it as parameters (`layer_rc`,
+# `via_rc`; kOhm per um, fF per um and kOhm, the Liberty units of the kit). Each row is a
+# `set_layer_rc` line of flow/platforms/asap7/setRC.tcl in
+# The-OpenROAD-Project/OpenROAD-flow-scripts, commit 64939f3 (the same file the OpenROAD
+# reference flow of the trial placement reads), line by line: M1 is line 1, M9 line 9, V1 line 14
+# and V9 line 22.
+layer_rc = [
+  { layer = "M1", resistance_kohm_per_um = 7.04175E-02, capacitance_ff_per_um = 1e-10 },
+  { layer = "M2", resistance_kohm_per_um = 2.97127E-02, capacitance_ff_per_um = 1.74942E-01 },
+  { layer = "M3", resistance_kohm_per_um = 3.12870E-02, capacitance_ff_per_um = 1.55554E-01 },
+  { layer = "M4", resistance_kohm_per_um = 1.80365E-02, capacitance_ff_per_um = 1.78475E-01 },
+  { layer = "M5", resistance_kohm_per_um = 1.89935E-02, capacitance_ff_per_um = 1.64264E-01 },
+  { layer = "M6", resistance_kohm_per_um = 1.18796E-02, capacitance_ff_per_um = 1.87426E-01 },
+  { layer = "M7", resistance_kohm_per_um = 1.25096E-02, capacitance_ff_per_um = 1.62979E-01 },
+  { layer = "M8", resistance_kohm_per_um = 8.44765E-03, capacitance_ff_per_um = 1.03962E-01 },
+  { layer = "M9", resistance_kohm_per_um = 8.89556E-03, capacitance_ff_per_um = 9.28446E-02 },
+]
+# `set_layer_rc -via V1` to `V9` of the same file, lines 14 to 22.
+via_rc = [
+  { layer = "V1", resistance_kohm = 1.72E-02 },
+  { layer = "V2", resistance_kohm = 1.72E-02 },
+  { layer = "V3", resistance_kohm = 1.72E-02 },
+  { layer = "V4", resistance_kohm = 1.18E-02 },
+  { layer = "V5", resistance_kohm = 1.18E-02 },
+  { layer = "V6", resistance_kohm = 8.20E-03 },
+  { layer = "V7", resistance_kohm = 8.20E-03 },
+  { layer = "V8", resistance_kohm = 6.30E-03 },
+  { layer = "V9", resistance_kohm = 6.30E-03 },
+]
+# The knobs `wire.layers` (signal nets) and `wire.clock_layers` (clock nets). Lines 11 and 12
+# of the same file are `set_wire_rc -signal -resistance 2.65684E-02 -capacitance 1.65790E-01`
+# and `set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`. They name no
+# layer: they are one value per kind of net, and no count of the lowest layers gives them (the
+# means of the layer rows above are 0.017 to 0.030 kOhm per um and 0.08 to 0.18 fF per um by
+# direction). The counts are the ones whose means by direction come closest to the two lines
+# (the least mean relative error over the four numbers): 9 for the signal line, and for the
+# clock line 7, the best count below the signal one.
+wire_layers = 9
+wire_clock_layers = 7
 
 [sec]
 timeout_s = 600

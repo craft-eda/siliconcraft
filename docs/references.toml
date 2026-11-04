@@ -1341,6 +1341,12 @@ title = "OpenROAD-flow-scripts: tap cell script of the sky130hd platform"
 url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/daaaa7eb07c2d9d4941b5e9e25150f7b9cbe4e4b/flow/platforms/sky130hd/tapcell.tcl"
 note = "flow/platforms/sky130hd/tapcell.tcl at commit daaaa7eb07c2d9d4941b5e9e25150f7b9cbe4e4b: distance 14 um, the tap master TAP_CELL_NAME = sky130_fd_sc_hd__tapvpwrvgnd_1 of the platform config.mk; no end cap master."
 
+[orfs-asap7-setrc]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD-flow-scripts: wire RC script of the asap7 platform"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/64939f3717ad7c694199ba04cb98924b98022868/flow/platforms/asap7/setRC.tcl"
+note = "flow/platforms/asap7/setRC.tcl at commit 64939f3717ad7c694199ba04cb98924b98022868: set_layer_rc for M1 to M9 (lines 1 to 9), set_wire_rc -signal and -clock (lines 11 and 12), set_layer_rc -via for V1 to V9 (lines 14 to 22)."
+
 [openroad-pdn]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: power distribution network generator, user guide"
