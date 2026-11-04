@@ -1,6 +1,6 @@
 //! The tree of one flat net: the segments in post-order, each reduced level by level.
 //!
-//! Ours, after the bottom-up clustering idea of [@alpert02] (see `cluster`). The rule for a
+//! Ours, after the bottom-up clustering idea of \[@alpert02\] (see `cluster`). The rule for a
 //! segment (one module-local net, see `segment`):
 //!
 //! 1. The movable terminals are its leaf sinks and the pins of child instances that the signal

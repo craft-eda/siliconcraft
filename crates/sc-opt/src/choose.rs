@@ -3,7 +3,7 @@
 //! Our rule: the buffer with the smallest area (ties: the lower cell ID) whose stage, at the
 //! centroid of the cluster, keeps the load, the worst slew and the fanout within `limit_share`
 //! times the limits and the load at most the input capacitance times the gain target
-//! `opt.fanout_gain` (the gain target is that of [@rezvani03]). When none does, the largest
+//! `opt.fanout_gain` (the gain target is that of \[@rezvani03\]). When none does, the largest
 //! allowed buffer.
 
 use sc_api::diag::Diagnostic;

@@ -2,7 +2,7 @@
 //! order into clusters, one stage each.
 //!
 //! The idea of building a buffer tree bottom up, by grouping sinks that lie close together
-//! under a bound on each group, is that of the C-tree of [@alpert02]. The cut itself is ours:
+//! under a bound on each group, is that of the C-tree of \[@alpert02\]. The cut itself is ours:
 //! walk the Steiner tree of the terminals depth first in its defined child order (nearby sinks
 //! are then close in the order) and end a cluster where one more terminal would break a limit.
 //! The terminals of a cluster are the sinks of one buffer placed at their centroid.
