@@ -85,7 +85,8 @@ fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
             "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
             n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
@@ -95,7 +96,8 @@ fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
             "slang construct `{}::{}` is not supported by the equivalence RTL mapping: {why}",
             n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn event_shape(n: &Node, why: &str) -> Vec<Diagnostic> {

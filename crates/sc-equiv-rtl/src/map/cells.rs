@@ -52,7 +52,8 @@ fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
             "slang construct `{}::{}` is not supported by the equivalence RTL mapping: {why}",
             n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
@@ -62,7 +63,8 @@ fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
             "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
             n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 /// Maps an instance of a module the compilation does not define (an `UninstantiatedDef`) into

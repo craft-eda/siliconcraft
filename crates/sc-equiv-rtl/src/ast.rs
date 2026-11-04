@@ -43,6 +43,57 @@ pub struct Span {
     pub end_column: u32,
 }
 
+impl Span {
+    /// The position as the payload of a diagnostic; [`locate`] turns it into `file:line:column`
+    /// where the file list is at hand.
+    #[must_use]
+    pub(crate) fn payload(self) -> serde_json::Value {
+        serde_json::json!({"span": {"file": self.file, "line": self.line, "column": self.column}})
+    }
+}
+
+/// The payload of a diagnostic at `n`: its source position, or null if slang wrote none.
+#[must_use]
+pub(crate) fn at_payload(n: &Node) -> serde_json::Value {
+    n.span.map_or(serde_json::Value::Null, Span::payload)
+}
+
+/// `file:line:column` of `n`, or an empty string if slang wrote no position.
+#[must_use]
+pub(crate) fn place(files: &[String], n: &Node) -> String {
+    n.span.map_or_else(String::new, |s| place_of(files, s))
+}
+
+fn place_of(files: &[String], s: Span) -> String {
+    let file = files.get(s.file as usize).map_or("?", String::as_str);
+    format!("{file}:{}:{}", s.line, s.column)
+}
+
+/// Appends ` at file:line:column` to each diagnostic whose payload holds a position
+/// ([`at_payload`]), so a refusal names the source it comes from.
+#[must_use]
+pub(crate) fn locate(files: &[String], diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    diags
+        .into_iter()
+        .map(|mut d| {
+            let s = d.payload.get("span").and_then(|s| {
+                let f = |k: &str| s.get(k).and_then(serde_json::Value::as_u64);
+                Some(Span {
+                    file: u32::try_from(f("file")?).ok()?,
+                    line: u32::try_from(f("line")?).ok()?,
+                    column: u32::try_from(f("column")?).ok()?,
+                    end_line: 0,
+                    end_column: 0,
+                })
+            });
+            if let Some(s) = s {
+                d.message = format!("{} at {}", d.message, place_of(files, s));
+            }
+            d
+        })
+        .collect()
+}
+
 /// A link to another symbol of the file. The only way to follow it is [`Ast::target`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {

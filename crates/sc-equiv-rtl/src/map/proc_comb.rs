@@ -115,7 +115,8 @@ pub(super) fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
             "slang construct `{}::{}` is not supported by the equivalence RTL mapping: {why}",
             n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 pub(super) fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
@@ -125,7 +126,8 @@ pub(super) fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
             "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
             n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 pub(super) fn invariant(n: &Node, why: &str) -> Vec<Diagnostic> {

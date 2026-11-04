@@ -98,30 +98,31 @@ fn one(d: Diagnostic) -> Vec<Diagnostic> {
     vec![d]
 }
 
-fn at(n: &Node) -> String {
-    n.span.map_or_else(String::new, |s| {
-        format!(" (line {} column {})", s.line, s.column)
-    })
+fn at(files: &[String], n: &Node) -> String {
+    let p = crate::ast::place(files, n);
+    if p.is_empty() {
+        p
+    } else {
+        format!(" (at {p})")
+    }
 }
 
 fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0104,
         format!(
-            "node `{}::{}` `{}` lacks the member `{key}` in the form the serializer writes{}",
-            n.context,
-            n.kind,
-            n.name,
-            at(n)
+            "node `{}::{}` `{}` lacks the member `{key}` in the form the serializer writes",
+            n.context, n.kind, n.name
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn invariant(n: &Node, why: &str) -> Vec<Diagnostic> {
-    one(Diagnostic::new(
-        EQV0139,
-        format!("node `{}::{}`{}: {why}", n.context, n.kind, at(n)),
-    ))
+    one(
+        Diagnostic::new(EQV0139, format!("node `{}::{}`: {why}", n.context, n.kind))
+            .with_payload(crate::ast::at_payload(n)),
+    )
 }
 
 /// A state the mapping should have made impossible (`EQV0143`).
@@ -133,12 +134,11 @@ fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0101,
         format!(
-            "slang construct `{}::{}`{} is not supported by the equivalence RTL mapping: {why}",
-            n.context,
-            n.kind,
-            at(n)
+            "slang construct `{}::{}` is not supported by the equivalence RTL mapping: {why}",
+            n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 /// The refusal of a mapping module that is not written yet: `EQV0101`.
@@ -1034,7 +1034,7 @@ fn declare_inst_array<'a>(
                             "`{name}` is an array of interface instances; a reference `x[i].m` \
                              through an interface port array names a member of an element the \
                              file does not write and gives no index{}",
-                            at(array)
+                            at(&bm.ctx.ast.files, array)
                         ),
                     )));
                 }
@@ -1133,7 +1133,7 @@ fn declare_iface_instance<'a>(
                     "the interface `{}` has the port `{}`, which is not an input{}",
                     inst.name,
                     p.name,
-                    at(p)
+                    at(&bm.ctx.ast.files, p)
                 ),
             )));
         }
@@ -1208,7 +1208,7 @@ fn declare_iface_copy(
                          with the same parameters{}",
                         inst.name,
                         m.kind,
-                        at(m)
+                        at(&bm.ctx.ast.files, m)
                     ),
                 )));
             }
@@ -1241,7 +1241,7 @@ fn declare_iface_copy(
                      body{}",
                     port.name,
                     inst.name,
-                    at(own)
+                    at(&bm.ctx.ast.files, own)
                 ),
             )));
         };
@@ -1284,14 +1284,18 @@ fn declare_iface_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
             format!(
                 "the interface port `{}` has no connected interface instance{}",
                 m.name,
-                at(m)
+                at(&bm.ctx.ast.files, m)
             ),
         )));
     };
     let Some(modport) = conn.modport else {
         return Err(one(Diagnostic::new(
             EQV0160,
-            format!("the interface port `{}` names no modport{}", m.name, at(m)),
+            format!(
+                "the interface port `{}` names no modport{}",
+                m.name,
+                at(&bm.ctx.ast.files, m)
+            ),
         )));
     };
     let modport = ast.node(modport).map_err(one)?;
@@ -1310,7 +1314,7 @@ fn declare_iface_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
                         m.name,
                         mp.name,
                         mp.kind,
-                        at(mp)
+                        at(&bm.ctx.ast.files, mp)
                     ),
                 )));
             }
@@ -1402,7 +1406,7 @@ fn iface_connections(
             format!(
                 "the interface port `{}` names no modport{}",
                 port.name,
-                at(inst)
+                at(&bm.ctx.ast.files, inst)
             ),
         )));
     };
@@ -1426,7 +1430,7 @@ fn iface_connections(
                             "the modport member `{}` is not a net or variable of the interface \
                              body{}",
                             mp.name,
-                            at(mp)
+                            at(&bm.ctx.ast.files, mp)
                         ),
                     ))
                 })?,
@@ -1440,7 +1444,7 @@ fn iface_connections(
                     "the interface port `{}` is connected to an interface that this module \
                      neither declares nor receives through an interface port{}",
                     port.name,
-                    at(inst)
+                    at(&bm.ctx.ast.files, inst)
                 ),
             )));
         };
@@ -1566,7 +1570,7 @@ fn declare_signal_as(
                 "`{}` has an initial value and its interface is instantiated again with the \
                  same parameters{}",
                 m.name,
-                at(m)
+                at(&bm.ctx.ast.files, m)
             ),
         )));
     }
@@ -2133,6 +2137,16 @@ fn map_body(
 
 /// The map of [`crate::map::map`].
 pub(crate) fn map_design(
+    ast: &Ast,
+    top: &str,
+    cells: Option<&CellLib>,
+    rules: Rules,
+    opts: MapOptions,
+) -> R<(Model, Vec<Diagnostic>)> {
+    map_design_inner(ast, top, cells, rules, opts).map_err(|d| crate::ast::locate(&ast.files, d))
+}
+
+fn map_design_inner(
     ast: &Ast,
     top: &str,
     cells: Option<&CellLib>,

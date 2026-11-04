@@ -371,16 +371,13 @@ pub fn select_read(
 ) -> R<SigId> {
     let defined = ctx.is_defined(idx);
     if !rows.four_state && !defined {
-        return Err(vec![Diagnostic::new(
-            EQV0119,
-            format!(
-                "a two-state value is selected with an index that may be x at {}",
-                at.span.map_or_else(String::new, |s| format!(
-                    "line {} column {}",
-                    s.line, s.column
-                ))
-            ),
-        )]);
+        return Err(vec![
+            Diagnostic::new(
+                EQV0119,
+                "a two-state value is selected with an index that may be x",
+            )
+            .with_payload(crate::ast::at_payload(at)),
+        ]);
     }
     let fill = if rows.four_state { Bit4::X } else { Bit4::Zero };
     let iw = ctx.width(idx);

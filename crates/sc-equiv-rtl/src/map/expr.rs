@@ -149,7 +149,8 @@ fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
             "slang construct `{}::{}` is not supported by the equivalence RTL mapping: {why}",
             n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
@@ -159,7 +160,8 @@ fn malformed(n: &Node, key: &str) -> Vec<Diagnostic> {
             "node `{}::{}` lacks the member `{key}` in the form the serializer writes",
             n.context, n.kind
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn too_deep(what: &str) -> Vec<Diagnostic> {
@@ -1323,11 +1325,9 @@ fn dynamic_part(
     if two_state && !ctx.is_defined(index) {
         return Err(one(Diagnostic::new(
             EQV0119,
-            format!(
-                "a two-state value is selected with an index that may be x at {}",
-                where_is(e)
-            ),
-        )));
+            "a two-state value is selected with an index that may be x",
+        )
+        .with_payload(crate::ast::at_payload(e))));
     }
     let wi = ctx.width(index);
     let extra = if elem > 1 { ELEM_SLACK } else { 0 };
@@ -1805,11 +1805,9 @@ fn string_literal(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
 fn no_pattern(e: &Node, why: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(
         EQV0158,
-        format!(
-            "the assignment pattern at {} is not mapped: {why}",
-            where_is(e)
-        ),
-    ))
+        format!("the assignment pattern is not mapped: {why}"),
+    )
+    .with_payload(crate::ast::at_payload(e)))
 }
 
 /// One member of a packed struct or element of a packed array: width, state, the field node (a
@@ -2462,6 +2460,9 @@ impl ExprCtx<'_> {
     /// width that is not a positive constant, or an unpacked array.
     pub fn dynamic_lvalue(&mut self, e: &Node) -> R<Option<DynLv>> {
         let ast = self.ast;
+        if is_select_chain(ast, e)? {
+            return self.select_chain(e);
+        }
         let kind = match e.kind.as_str() {
             "ElementSelect" => None,
             "RangeSelect" => {
@@ -2559,6 +2560,148 @@ impl ExprCtx<'_> {
             placements,
             index_four_state: ity.four_state,
         }))
+    }
+
+    /// The lvalue `e` when it is a chain of element selects and members of packed structs over
+    /// one variable (`a[i][j].f`) and at least one index is not a constant, else `None`.
+    ///
+    /// Every select places its element at the position of the index value; the placements of a
+    /// chain are the products of the placements of its selects, each with the condition that
+    /// all its indices have those values (the `&` of the `index == value` conditions, so an
+    /// index with an x bit gives an x condition, 11.4.5). An index value outside its array writes
+    /// nothing (11.5.1). Cost: one placement, one `==` and one `&` for each combination of index
+    /// values: `O(product of the array lengths)`.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0101` for a base that is not one static variable, a member that is not a field of a
+    /// packed struct, a constant index outside its array, or a range select in the chain.
+    fn select_chain(&mut self, e: &Node) -> R<Option<DynLv>> {
+        let Some((symbol, places, four_state)) = self.chain_places(e)? else {
+            return Ok(None);
+        };
+        let Some(width) = places.first().map(|p| p.2) else {
+            return Err(unsupported(e, "an lvalue that no index value can place"));
+        };
+        let mut placements = Vec::with_capacity(places.len());
+        for (cond, lo, w) in places {
+            let Some(cond) = cond else {
+                return Err(unsupported(e, "an lvalue with no run-time index"));
+            };
+            placements.push(DynPlacement {
+                cond,
+                dest: lo,
+                src: 0,
+                width: w,
+            });
+        }
+        Ok(Some(DynLv {
+            symbol,
+            width,
+            placements,
+            index_four_state: four_state,
+        }))
+    }
+
+    /// The placements `(condition, lowest bit, width)` of the chain `e` in its variable, and
+    /// whether a four-state index takes part. `None` when no index of the chain is dynamic.
+    #[allow(clippy::type_complexity, reason = "the private result of one walk")]
+    fn chain_places(
+        &mut self,
+        e: &Node,
+    ) -> R<Option<(NodeId, Vec<(Option<SigId>, u32, u32)>, bool)>> {
+        let ast = self.ast;
+        match e.kind.as_str() {
+            "MemberAccess" => {
+                let Some(Value::Link(l)) = e.get("member") else {
+                    return Err(malformed(e, "member"));
+                };
+                let field = ast.node(ast.target(l).map_err(one)?).map_err(one)?;
+                if field.kind != "Field" {
+                    return Err(unsupported(
+                        e,
+                        "a member that is not a field of a packed struct or union",
+                    ));
+                }
+                let lo = match field.get("bitOffset") {
+                    Some(Value::Num(n)) => n
+                        .parse::<u32>()
+                        .map_err(|_| malformed(field, "bitOffset"))?,
+                    _ => return Err(malformed(field, "bitOffset")),
+                };
+                let width = self.type_of(field)?.width;
+                let Some((sym, places, fs)) = self.chain_places(child(ast, e, "value")?)? else {
+                    return Ok(None);
+                };
+                let mut out = Vec::with_capacity(places.len());
+                for (c, base, w) in places {
+                    if lo + width > w {
+                        return Err(unsupported(e, "a write outside the vector"));
+                    }
+                    out.push((c, base + lo, width));
+                }
+                Ok(Some((sym, out, fs)))
+            }
+            "ElementSelect" => {
+                let value = child(ast, e, "value")?;
+                let selector = child(ast, e, "selector")?;
+                let dim = self.type_of(value)?.dim;
+                let elem = dim.elem;
+                let base = match self.chain_places(value)? {
+                    Some(b) => Some(b),
+                    None if self.const_of(selector)?.is_none() => {
+                        let p = self.lvalue_single(value)?;
+                        Some((p.symbol, vec![(None, p.lo, p.width)], false))
+                    }
+                    None => None,
+                };
+                let Some((sym, places, fs)) = base else {
+                    return Ok(None);
+                };
+                let mut out = Vec::new();
+                if let Some(bits) = self.const_of(selector)? {
+                    let signed = self.type_of(selector)?.signed;
+                    let Some(i) = to_i64(&bits, signed) else {
+                        return Err(unsupported(e, "an index that is x or z"));
+                    };
+                    if !dim.contains(i128::from(i)) {
+                        return Err(unsupported(e, "a write outside the vector"));
+                    }
+                    let off = u32::try_from(dim.position(i128::from(i)))
+                        .map_err(|_| too_big("a select"))?
+                        * elem;
+                    for (c, lo, _) in places {
+                        out.push((c, lo + off, elem));
+                    }
+                    return Ok(Some((sym, out, fs)));
+                }
+                let index = map_expr(self, selector)?;
+                let ity = self.type_of(selector)?;
+                let (lo_d, hi_d) = (
+                    i128::from(dim.left.min(dim.right)),
+                    i128::from(dim.left.max(dim.right)),
+                );
+                let mut d = lo_d;
+                while d <= hi_d {
+                    if let Some(bits) = index_const(d, ity.width, ity.signed) {
+                        let k = self.constant(bits)?;
+                        let hit = self.emit(Op::Eq, &[index, k], 1)?;
+                        let off =
+                            u32::try_from(dim.position(d)).map_err(|_| too_big("a select"))? * elem;
+                        for (c, lo, _) in &places {
+                            let cond = match c {
+                                Some(c) => self.emit(Op::And, &[*c, hit], 1)?,
+                                None => hit,
+                            };
+                            out.push((Some(cond), lo + off, elem));
+                        }
+                    }
+                    d += 1;
+                }
+                Ok(Some((sym, out, fs || ity.four_state)))
+            }
+            _ => Ok(None),
+        }
     }
 
     #[allow(clippy::too_many_lines, reason = "one case for each lvalue form")]
@@ -2704,6 +2847,17 @@ impl ExprCtx<'_> {
             _ => Err(unsupported(e, "an lvalue form the mapping does not read")),
         }
     }
+}
+
+/// Whether `e` is a member of a packed struct, or an element select of an element select or a
+/// member: the forms [`ExprCtx::select_chain`] places.
+fn is_select_chain(ast: &Ast, e: &Node) -> R<bool> {
+    Ok(e.kind == "MemberAccess"
+        || (e.kind == "ElementSelect"
+            && matches!(
+                child(ast, e, "value")?.kind.as_str(),
+                "ElementSelect" | "MemberAccess"
+            )))
 }
 
 /// One part of an lvalue: the bits `[lo, lo + width)` of the symbol.

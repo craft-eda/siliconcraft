@@ -22,7 +22,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0133, EQV0151};
+use sc_equiv_rtl::codes::{EQV0101, EQV0119, EQV0133, EQV0151};
 use sc_equiv_rtl::json::read;
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -438,10 +438,87 @@ fn x_index_write_merges_the_elements_it_can_name() {
     );
 }
 
+fn chain(i: &str, j: &str) -> BTreeMap<String, String> {
+    let m = ok("array_write_chain");
+    run(&m, &[("i", i), ("j", j), ("v", "1010")])
+}
+
+#[test]
+fn two_computed_indices_and_a_member_write_one_field() {
+    let got = chain("01", "1");
+    // d[1][1] takes valid = 1 and target = 1010; the others keep their values.
+    assert_eq!(got["o00"], "00001");
+    assert_eq!(got["o01"], "00010");
+    assert_eq!(got["o10"], "00100");
+    assert_eq!(got["o11"], "11010");
+    let got = chain("00", "0");
+    assert_eq!(got["o00"], "11010");
+    assert_eq!(got["o11"], "01000");
+}
+
+#[test]
+fn a_chain_write_outside_its_array_has_no_effect() {
+    let got = chain("10", "1");
+    assert_eq!(
+        (
+            got["o00"].as_str(),
+            got["o01"].as_str(),
+            got["o10"].as_str(),
+            got["o11"].as_str()
+        ),
+        ("00001", "00010", "00100", "01000")
+    );
+}
+
+#[test]
+fn an_x_index_in_a_chain_write_merges_the_elements_it_can_name() {
+    let got = chain("0x", "0");
+    // Index 0x names d[0][0] or d[1][0]: both merge with the new value, the others stay.
+    assert_eq!(got["o01"], "00010");
+    assert_eq!(got["o11"], "01000");
+    assert_eq!(got["o00"], "xx0xx");
+    assert_eq!(got["o10"], "xxxx0");
+}
+
+#[test]
+fn a_range_select_over_a_computed_element_is_eqv0101_with_its_position() {
+    let d = err("array_write_chain_range");
+    assert_eq!(*d[0].code(), EQV0101, "{d:?}");
+    assert!(
+        d[0].message
+            .contains("the index of an assigned element is not a constant"),
+        "{}",
+        d[0].message
+    );
+    assert!(
+        d[0].message.ends_with("array_write_chain_range.sv:10:7"),
+        "{}",
+        d[0].message
+    );
+}
+
 #[test]
 fn x_index_into_a_two_state_array_is_eqv0151() {
     let d = err("array_x_index_two");
     assert_eq!(*d[0].code(), EQV0151, "{d:?}");
+}
+
+#[test]
+fn x_read_of_a_two_state_array_is_eqv0119_with_its_position() {
+    let d = err("array_x_read_two");
+    assert_eq!(*d[0].code(), EQV0119, "{d:?}");
+    assert!(
+        d[0].message
+            .starts_with("a two-state value is selected with an index that may be x at "),
+        "{}",
+        d[0].message
+    );
+    // `assign y = mem[i];` is line 10; the select starts at the column of `mem`.
+    assert!(
+        d[0].message.ends_with("array_x_read_two.sv:10:14"),
+        "{}",
+        d[0].message
+    );
 }
 
 // ---- slices, whole arrays, tables ----
