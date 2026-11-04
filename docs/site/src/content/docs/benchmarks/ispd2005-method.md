@@ -16,7 +16,7 @@ The suite is the eight benchmarks of the ISPD 2005 placement contest [@ispd05]: 
 
 ## Commands
 
-All inside `nix develop .#bench`, release build, 16 threads unless the page says otherwise. The harness is `xtask-stack/src/place/ispd.rs`.
+All inside `nix develop .#bench`, release build. The runs on the results pages used 16 threads, the core count of the host; only `--place-determinism` sets the thread count (1 and 16). The harness is `xtask-stack/src/place/ispd.rs`.
 
 | Command | What it does |
 | --- | --- |
@@ -25,7 +25,7 @@ All inside `nix develop .#bench`, release build, 16 threads unless the page says
 | `cargo xtask bench ispd2005 --place-sweep [names]` | Runs the flow up to legalisation once per design and `place.detailed` once per `place.dp` setting on the same legal placement. |
 | `cargo xtask bench ispd2005 --load [--only name]` | Reads, groups, builds the synthetic library and loads the design; times it and reads the peak memory. |
 | `cargo xtask bench ispd2005 --contest-check <name>` | Compares our HPWL with `hpwl.pl` on the original and a derived `.pl`. |
-| `cargo xtask ispd2005-stats` | Reads each design with `sc_io::bookshelf::read`, groups the nodes and checks every library length for a whole number at scale 1. |
+| `cargo xtask ispd2005-stats` | Reads each design with `sc_io::bookshelf::read`, groups the nodes and prints the masters table and the smallest scale at which every library length is a whole number of database units. |
 | `cargo nextest run -p sc-place --release --run-ignored only ispd2005_filler_counts` | Asserts that none of the eight benchmarks is refused for its filler count. |
 
 Wall times and memory are printed measurements on a shared host, never results; the load average is given with each table.
@@ -36,6 +36,7 @@ Wall times and memory are printed measurements on a shared host, never results; 
 
 - every placement is legal by `legal2.pl` (0 errors of every type), and every written node is `N`;
 - our HPWL equals the one of `hpwl.pl` to its printed precision;
+- every benchmark has a reference value (a missing reference fails the gate);
 - the geometric mean of the ratios of the HPWL after detailed placement (`hpwl.pl`) to the reference is at most 1.05, and each ratio is at most 1.10, bigblue4 included.
 
 The limits are the constants `GEOMEAN_MAX` and `EACH_MAX` of `ispd::gate`, checked on hand ratios by `gate_math_geomean_and_max`. The determinism gate (`--place-determinism adaptec1`) is a second gate. Changing the reference table means changing `bench/reference/ispd2005.toml` and the limits together. The decision behind the gate is on [Placement quality](/design/placement/placement-quality/).

@@ -9,7 +9,7 @@ The [method page](/benchmarks/ispd2005-method/) gives the inputs, the commands a
 
 ## Gate
 
-**Gate.** Release build of main at `4ccaaf5c` plus the commit that adds the gate, with the `place.dp` defaults in the code, 16 threads, `nix develop .#bench`, ISPD 2005 files from the nix store, DP19 Table 2 as the reference. The host is shared; the load average (1, 5 and 15 minutes) at the end of each benchmark is in the cost table below. Log: `.scratch/experiments/place-quality/gate-final-defaults.log`.
+Command: `cargo xtask bench ispd2005 --place` (all eight benchmarks). Release build of main at `4ccaaf5c` plus the commit that adds the gate, with the `place.dp` defaults in the code, 16 threads, `nix develop .#bench`, ISPD 2005 files from the nix store, DP19 Table 2 as the reference. The host is shared; the load average (1, 5 and 15 minutes) at the end of each benchmark is in the cost table below. Log: `.scratch/experiments/place-quality/gate-final-defaults.log`.
 
 | Benchmark | HPWL after LG | HPWL after DP (`hpwl.pl` = ours) | Reference | GP / ref | LG / ref | DP / ref | `legal2.pl` errors |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -37,11 +37,11 @@ Where each stage stands. Legalisation adds 2.2 to 6.9 percent to the length of g
 | bigblue3 | +3.0 percent | -5.1 percent | 532 (468 mGP, 64 cGP) | 10 |
 | bigblue4 | +4.3 percent | -1.7 percent | 448 | 6 |
 
-bigblue3 is the one far from the others: its global placement is already 11.2 percent over the reference (the only benchmark with movable macros, 2485; ePlaceMS15 mLG and cGP, see `global-placement`).
+bigblue3 is the one far from the others: its global placement is already 11.2 percent over the reference (the only benchmark with movable macros, 2485; ePlaceMS15 mLG and cGP, see [Global placement](/design/placement/global-placement/)).
 
 ## Cost
 
-**Cost.** The same run. Seconds are wall time of the step (`sc run` of one step, so including the checkpoint read and write); memory is the highest `VmHWM` polled every 50 ms over the six steps (the last 50 ms can be missed). Both are measurements on a loaded host, not results, and vary from run to run (the load average is the first column of three).
+The same run (`--place`). Seconds are wall time of the step (`sc run` of one step, so including the checkpoint read and write); memory is the highest `VmHWM` polled every 50 ms over the six steps (the last 50 ms can be missed). Both are measurements on a loaded host, not results, and vary from run to run (the load average is the first column of three).
 
 | Benchmark | `global` | `detailed` | All six steps | Peak resident | Load average at the end |
 | --- | --- | --- | --- | --- | --- |
