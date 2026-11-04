@@ -27,7 +27,12 @@
 //!   items give the same x; the `default` or `else` covers only the case of no match, and
 //!   `priority` takes the first match. These are named rules (see the semantics page), a
 //!   deviation from 12.4.2 and 12.5.3, which report a violation and let the simulation go on. A
-//!   two-state variable gets 0 instead, because a two-state value never carries a gold x.
+//!   two-state variable gets 0 instead, because a two-state value never carries a gold x. The
+//!   same holds for an `if` or `case` whose selector may be x: the branches merge, and the
+//!   merged value is stored through `Op::TwoState` (IEEE 1800-2023 6.11.2, p. 110), so a bit
+//!   the branches differ in reads 0 and the bits they agree on keep their value. A write through
+//!   an index that may be x, and the statements after a `return` in an `if` that may be x, are
+//!   still `EQV0151`.
 //! - A `case` without `default` whose constant items cover every two-state value of the selector
 //!   is a full case: it infers no latch. The cover is decided by splitting the selector bits
 //!   with a budget of 65536 steps; past it the case counts as not covered.
@@ -371,7 +376,7 @@ pub(super) fn lower_body(
 /// Whether the `always` block `block` is combinational by its event control: `@*`, or a list
 /// of signals with no edge (`@(a or b)`, `@(a, b)`). "The event list does not affect the
 /// synthesized netlist" (IEEE 1364.1-2002 clause 5.1, p. 6), so such a block is combinational
-/// logic of the values it reads; the note `EQV0164` names a signal the body reads and the list
+/// logic of the values it reads; the warning `EQV0164` names a signal the body reads and the list
 /// leaves out.
 #[must_use]
 pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
@@ -524,7 +529,7 @@ fn named_signals<'a>(ast: &'a Ast, root: &'a Node) -> Names {
     names
 }
 
-/// The note `EQV0164` for a level-sensitive event list that leaves out a signal the body reads
+/// The warning `EQV0164` for a level-sensitive event list that leaves out a signal the body reads
 /// (IEEE 1364.1-2002 5.1, p. 6; annex B.4, p. 95). A signal the block assigns, or declares, does
 /// not have to be named (5.1): a combinational block assigns it before it reads it (`EQV0147`).
 /// The block is combinational logic of what it reads either way. Cost: two passes over the
@@ -1860,11 +1865,13 @@ impl Lower<'_, '_> {
             .chain(tail_branch.iter())
             .flat_map(|b| b.keys().copied())
             .collect();
-        if may_x {
+        let convert = if may_x {
             let arms: Vec<&Node> = live.iter().map(|(_, b)| *b).chain(tail).collect();
             let inner = self.declared_in(&arms);
-            self.refuse_two_state(&syms, &inner, n, "condition")?;
-        }
+            self.two_state_syms(&syms, &inner)?
+        } else {
+            BTreeSet::new()
+        };
         // A subroutine: when some arms return and exactly one goes on, the statements after
         // the construct belong to that arm.
         if self.sub.is_some() && check == Check::None {
@@ -1930,6 +1937,9 @@ impl Lower<'_, '_> {
             if let Some(m) = multi {
                 let v = self.violation(sym, &base, &written_any)?;
                 acc = self.mux_state(SelectForm::Unique, m, &v, &acc)?;
+            }
+            if convert.contains(&sym) {
+                acc = self.two_state_state(acc)?;
             }
             self.put(sym, acc);
         }
@@ -2013,6 +2023,35 @@ impl Lower<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The two-state variables among `syms` (leaving out `inner`, the variables declared inside
+    /// the construct) that a construct with a selector that may be x assigns: their merged value
+    /// is stored through [`Self::two_state_state`].
+    fn two_state_syms(
+        &mut self,
+        syms: &BTreeSet<NodeId>,
+        inner: &BTreeSet<NodeId>,
+    ) -> R<BTreeSet<NodeId>> {
+        let mut out = BTreeSet::new();
+        for sym in syms.iter().filter(|s| !inner.contains(s)) {
+            if !self.four_state(*sym)? {
+                out.insert(*sym);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The state of a two-state variable after a select that may be x merged its branches: the
+    /// value is stored as a two-state value, where an x bit reads 0 (IEEE 1800-2023 6.11.2,
+    /// p. 110), and the bits some path assigns are then defined. Cost: one node.
+    fn two_state_state(&mut self, mut st: SymState) -> R<SymState> {
+        let width = self.ctx.width(st.cur);
+        st.cur = self.ctx.emit(Op::TwoState, &[st.cur], width)?;
+        for (d, a) in st.def.iter_mut().zip(&st.assigned) {
+            *d |= *a;
+        }
+        Ok(st)
     }
 
     /// A 1-bit signal that is true when two or more of the 1-bit signals `sels` are true.
@@ -2127,11 +2166,13 @@ impl Lower<'_, '_> {
             .chain(default_branch.iter())
             .flat_map(|b| b.keys().copied())
             .collect();
-        if sel_may_x || labels.iter().any(|(l, _)| l.may_x) {
+        let convert = if sel_may_x || labels.iter().any(|(l, _)| l.may_x) {
             let arms: Vec<&Node> = bodies.iter().copied().chain(default_stmt).collect();
             let inner = self.declared_in(&arms);
-            self.refuse_two_state(&syms, &inner, n, "selector")?;
-        }
+            self.two_state_syms(&syms, &inner)?
+        } else {
+            BTreeSet::new()
+        };
         let no_default_check = default_stmt.is_none() && check != Check::None && !full;
         // `unique` and `unique0`, with or without `default`: two matching items violate the
         // construct (owner ruling of the semantics page); the default covers no match only.
@@ -2186,6 +2227,9 @@ impl Lower<'_, '_> {
             )?;
             if let (Some(m), Some(v)) = (multi_dynamic, viol.as_ref()) {
                 st = self.mux_state(SelectForm::Unique, m, v, &st)?;
+            }
+            if convert.contains(&sym) {
+                st = self.two_state_state(st)?;
             }
             self.put(sym, st);
         }

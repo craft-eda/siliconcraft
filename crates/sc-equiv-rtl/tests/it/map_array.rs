@@ -75,6 +75,11 @@ fn text(bits: &[XLit], e: &sc_equiv_model::aig::Evaluation, step: usize) -> Stri
 
 /// Evaluates every output port of the top module on the inputs (a missing input is all 0).
 fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
+    run_with(m, ins, &Rules::exact())
+}
+
+/// As [`run`], with the given rules.
+fn run_with(m: &Model, ins: &[(&str, &str)], rules: &Rules) -> BTreeMap<String, String> {
     let module = top(m);
     let mut aig = AigBuilder::new();
     let mut inputs = BTreeMap::new();
@@ -98,15 +103,8 @@ fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
         }
         inputs.insert(p.sig, xl);
     }
-    let b = blast::comb(
-        module,
-        Encoding::Dual,
-        &Rules::exact(),
-        &mut aig,
-        &inputs,
-        false,
-    )
-    .unwrap_or_else(|r| panic!("blast: {r:?}"));
+    let b = blast::comb(module, Encoding::Dual, rules, &mut aig, &inputs, false)
+        .unwrap_or_else(|r| panic!("blast: {r:?}"));
     let outs: Vec<(String, Vec<XLit>)> = module
         .ports
         .iter()
@@ -999,4 +997,45 @@ fn a_level_sensitive_event_list_is_combinational() {
             assert_eq!(out(&m, &ins, "z"), bin(a | b, 4), "a = {a}, b = {b}");
         }
     }
+}
+
+#[test]
+fn a_case_or_if_on_an_x_selector_stores_a_two_state_value() {
+    let m = ok("two_state_select_x");
+    for s in 0..4u32 {
+        let st = bin(s, 2);
+        let ins = [("s", st.as_str())];
+        // Bits the items differ in read 0, the bits they agree on keep their value.
+        let want_case = if s >> 1 == 0 { "1010" } else { "0111" };
+        assert_eq!(out(&m, &ins, "y_case"), want_case, "s = {s}");
+        assert_eq!(out(&m, &ins, "y_if"), "1010", "s = {s}");
+        // The function: {12, 14} merge to 1100, {3, 7} to 0011.
+        let want_fn = if s >> 1 == 0 { "1100" } else { "0011" };
+        assert_eq!(out(&m, &ins, "y_fn"), want_fn, "s = {s}");
+    }
+    // A selector that is defined reads the item.
+    for (t, want) in [(0u32, 3u32), (1, 5), (2, 9), (3, 12)] {
+        let tt = bin(t, 2);
+        assert_eq!(
+            out(&m, &[("t", tt.as_str())], "y_def"),
+            bin(want, 4),
+            "t = {t}"
+        );
+    }
+}
+
+#[test]
+fn mutation_two_state_keeps_x_leaves_the_x_in_the_stored_value() {
+    use sc_equiv_model::rules::Mutation;
+    let (ast, _) = read(&bytes("two_state_select_x")).unwrap();
+    let rules = Rules::mutated(Mutation::TwoStateKeepsX);
+    let m = sc_equiv_rtl::map::map(&ast, "two_state_select_x", None, &rules).unwrap();
+    let got = run_with(&m, &[("s", "00")], &rules)
+        .remove("y_case")
+        .unwrap();
+    assert_eq!(got, "1x10", "the merged value keeps its x");
+    let exact = run_with(&m, &[("s", "00")], &Rules::exact())
+        .remove("y_case")
+        .unwrap();
+    assert_eq!(exact, "1010");
 }

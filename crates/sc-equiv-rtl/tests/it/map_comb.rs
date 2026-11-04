@@ -475,12 +475,17 @@ fn block_local_variable_with_initial_value_is_refused() {
 }
 
 #[test]
-fn x_condition_selector_or_index_into_a_two_state_variable_is_eqv0148() {
-    for name in ["comb_two_if", "comb_two_case", "comb_two_idx"] {
-        let d = err(name);
-        assert_eq!(*d[0].code(), EQV0151, "{name}");
-        assert!(d[0].message.contains("`y`"), "{name}: {}", d[0].message);
-    }
+fn x_condition_or_selector_into_a_two_state_variable_stores_0_for_the_x() {
+    // The branches merge (0001 and 0010 give 00xx), and the stored two-state value reads 0.
+    let m = ok("comb_two_if");
+    assert_eq!(out(&m, &[], "y"), "0000");
+    // The selector x1 cannot match the item 00: the default is the only candidate.
+    let m = ok("comb_two_case");
+    assert_eq!(out(&m, &[], "y"), "0010");
+    // An index that may be x into a two-state variable is still refused.
+    let d = err("comb_two_idx");
+    assert_eq!(*d[0].code(), EQV0151, "comb_two_idx");
+    assert!(d[0].message.contains("`y`"), "{}", d[0].message);
     // A two-state condition, a defined one and a four-state target are not refused.
     let m = ok("comb_two_ok");
     assert_eq!(out(&m, &[("a", "1")], "y"), "0001");
@@ -653,24 +658,25 @@ fn block_local_declared_in_an_x_branch_is_not_an_assigned_variable() {
 }
 
 #[test]
-fn two_state_variable_declared_outside_an_x_branch_is_still_eqv0151() {
-    let d = err("comb_two_outer_loop");
-    assert_eq!(*d[0].code(), EQV0151, "{d:?}");
-    assert_eq!(
-        d[0].message,
-        "the condition may be x and the construct assigns the two-state variable `i` at \
-         comb_two_outer_loop.sv:8:5",
-    );
+fn two_state_variable_declared_outside_an_x_branch_is_stored_as_two_state() {
+    // `i` is converted after the branch; `y` is four-state and keeps the merge.
+    let m = ok("comb_two_outer_loop");
+    assert_eq!(out(&m, &[("a", "0101")], "y"), "0x0x");
 }
 
 #[test]
 fn eqv0151_names_file_line_and_column() {
-    let d = err("comb_two_if");
+    let d = err("comb_two_idx");
     assert_eq!(*d[0].code(), EQV0151);
-    assert_eq!(
-        d[0].message,
-        "the condition may be x and the construct assigns the two-state variable `y` at \
-         comb_two_if.sv:6:5",
+    assert!(
+        d[0].message.starts_with("the index may be x and"),
+        "{}",
+        d[0].message
+    );
+    assert!(
+        d[0].message.ends_with("comb_two_idx.sv:6:5"),
+        "{}",
+        d[0].message
     );
 }
 
@@ -681,21 +687,17 @@ fn loop_variables_declared_in_the_arms_of_an_x_case_are_not_assigned_variables()
 }
 
 #[test]
-fn static_local_of_a_named_branch_block_is_still_eqv0151() {
-    // `blk.t` can be named from outside the branch, so the variable is not local to it.
-    let d = err("comb_two_named_static");
-    assert_eq!(*d[0].code(), EQV0151, "{d:?}");
-    assert_eq!(
-        d[0].message,
-        "the condition may be x and the construct assigns the two-state variable `t` at \
-         comb_two_named_static.sv:8:5",
-    );
+fn static_local_of_a_named_branch_block_is_stored_as_two_state() {
+    // `blk.t` can be named from outside the branch, so the variable is not local to it: its
+    // merged value is converted, and `y` (four-state) keeps the merge of 0 and `a`.
+    let m = ok("comb_two_named_static");
+    assert_eq!(out(&m, &[("a", "0110")], "y"), "0xx0");
 }
 
 // ---- event lists without edges ----
 
 #[test]
-fn an_incomplete_level_list_is_one_note_naming_the_missing_signal() {
+fn an_incomplete_level_list_is_one_warning_naming_the_missing_signal() {
     let (m, notes) = noted("level_event").unwrap();
     verify(&m).unwrap();
     // `always @(a or b)` is complete; `always @(a)` reads b too.

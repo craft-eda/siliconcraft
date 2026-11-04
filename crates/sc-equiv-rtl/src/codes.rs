@@ -100,7 +100,7 @@ pub const EQV0148: Code = Code::error("EQV0148");
 pub const EQV0149: Code = Code::error("EQV0149");
 /// An instance of a library cell connects one pin more than once.
 pub const EQV0150: Code = Code::error("EQV0150");
-/// An x-able condition, selector or index merges into a two-state variable.
+/// An x-able write index or return condition merges into a two-state variable.
 pub const EQV0151: Code = Code::error("EQV0151");
 /// Statements nest too deeply.
 pub const EQV0152: Code = Code::error("EQV0152");
@@ -126,8 +126,8 @@ pub const EQV0161: Code = Code::error("EQV0161");
 pub const EQV0162: Code = Code::error("EQV0162");
 /// An interface instantiated again with the same parameters has logic or an initial value.
 pub const EQV0163: Code = Code::error("EQV0163");
-/// An event list without edges leaves out a signal the body reads (a note).
-pub const EQV0164: Code = Code::note("EQV0164");
+/// An event list without edges leaves out a signal the body reads (a warning).
+pub const EQV0164: Code = Code::warning("EQV0164");
 /// A system task call that the mapping neither ignores nor maps.
 pub const EQV0170: Code = Code::error("EQV0170");
 /// An argument of an ignored system task has a side effect.
@@ -573,14 +573,17 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0151,
-        summary: "an x-able select merges into a two-state variable",
-        explanation: "An if condition, case selector, case item or write index of a \
-                      procedural block has a four-state type and is not provably free of x, \
-                      and the construct assigns a two-state variable (bit, int and the like). \
-                      On x the gold design would merge the branches, which leaves an x in a \
-                      variable that cannot hold one, and the mapping does not read that x as \
-                      0. Make the condition two-state, prove it defined, or give \
-                      the variable a four-state type. Severity: error.",
+        summary: "an x-able index or return condition merges into a two-state variable",
+        explanation: "A write index of a procedural block has a four-state type and is \
+                      not provably free of x, and the write is to a two-state variable \
+                      (bit, int and the like), or the statements after a return under an \
+                      if condition that may be x assign a two-state result. On x the gold \
+                      design would merge the elements or paths, which leaves an x in a \
+                      variable that cannot hold one, and the mapping does not read that x \
+                      as 0 there. (An if condition or case selector that may be x is \
+                      mapped: the merged value is stored with x as 0, IEEE 1800-2023 \
+                      6.11.2.) Make the index two-state, prove it defined, or give the \
+                      variable a four-state type. Severity: error.",
     },
     CodeInfo {
         code: EQV0152,
@@ -711,7 +714,7 @@ pub const CODES: &[CodeInfo] = &[
                       reads, as synthesis does. A simulation runs the body only when a \
                       listed signal changes, so it can differ from the synthesized logic \
                       (annex B.4, p. 95). Name every signal the body reads, or write \
-                      always_comb. Severity: note.",
+                      always_comb. Severity: warning.",
     },
     CodeInfo {
         code: EQV0170,
