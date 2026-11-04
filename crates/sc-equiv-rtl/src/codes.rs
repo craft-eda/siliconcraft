@@ -36,8 +36,8 @@ pub const EQV0116: Code = Code::error("EQV0116");
 pub const EQV0117: Code = Code::error("EQV0117");
 /// Conversion kind missing from the AST JSON.
 pub const EQV0118: Code = Code::error("EQV0118");
-/// Select of a two-state value with an index that may be x.
-pub const EQV0119: Code = Code::error("EQV0119");
+// `EQV0119` (a two-state value selected with an index that may be x) is retired and never
+// reused: the select reads 0 for such an index (IEEE 1800-2023 11.5.1, p. 295).
 /// Bit-count function of a value that may be x.
 pub const EQV0120: Code = Code::error("EQV0120");
 /// Event list not in a supported form.
@@ -271,8 +271,9 @@ pub const CODES: &[CodeInfo] = &[
                       a constant, and the mapping cannot show that it is never x: its \
                       cone holds an x constant, a division or remainder, a dynamic part \
                       select, or a signal that the caller marked as possibly x. The \
-                      model has no operator that turns an x into 0, so it cannot say \
-                      what the converted value is. A constant is converted exactly. Make \
+                      mapping does not convert such a value (it uses `TwoState` only for \
+                      the select of a two-state value), so it cannot say what the \
+                      converted value is. A constant is converted exactly. Make \
                       the source two-state or remove the x source. Severity: error.",
     },
     CodeInfo {
@@ -310,15 +311,6 @@ pub const CODES: &[CodeInfo] = &[
                       implicit conversion or a cast (IEEE 1800-2023 11.8.2 and 11.8.3, \
                       p. 303), so the mapping cannot choose. Run the check with the \
                       pinned worker, which writes the member. Severity: error.",
-    },
-    CodeInfo {
-        code: EQV0119,
-        summary: "select of a two-state value with an index that may be x",
-        explanation: "A bit or part of a two-state value is selected with an index that \
-                      the mapping cannot show to be free of x. IEEE 1800-2023 11.5.1 (p. \
-                      295) gives 0 for a two-state value when the index is out of range \
-                      or x, and the model has no operator that turns an x into 0. Make \
-                      the index two-state and defined. Severity: error.",
     },
     CodeInfo {
         code: EQV0120,
@@ -582,8 +574,8 @@ pub const CODES: &[CodeInfo] = &[
                       procedural block has a four-state type and is not provably free of x, \
                       and the construct assigns a two-state variable (bit, int and the like). \
                       On x the gold design would merge the branches, which leaves an x in a \
-                      variable that cannot hold one, and the model has no operator that turns \
-                      an x into 0. Make the condition two-state, prove it defined, or give \
+                      variable that cannot hold one, and the mapping does not read that x as \
+                      0. Make the condition two-state, prove it defined, or give \
                       the variable a four-state type. Severity: error.",
     },
     CodeInfo {

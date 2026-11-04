@@ -252,6 +252,7 @@ fn arity_of(op: &Op) -> Option<usize> {
         | Op::RedNor
         | Op::RedXnor
         | Op::LogNot
+        | Op::TwoState
         | Op::Neg
         | Op::Repl(_)
         | Op::Slice { .. }
@@ -304,7 +305,7 @@ fn node_problems(module: &Module, i: usize, node: &Node) -> Vec<Problem> {
     };
     match &node.op {
         Op::Const(b) => result_is(&mut out, u64::from(b.width())),
-        Op::Not | Op::Neg | Op::Shl | Op::Shr | Op::AShr => {
+        Op::Not | Op::TwoState | Op::Neg | Op::Shl | Op::Shr | Op::AShr => {
             result_is(&mut out, u64::from(aw[0]));
         }
         Op::And
@@ -1292,7 +1293,7 @@ impl<'a> Bits<'a> {
         match &n.op {
             Op::Const(_) | Op::Free | Op::Undriven => {}
             Op::And | Op::Or => self.dominated(&n.op, args, out),
-            Op::Not | Op::Xor | Op::Xnor | Op::Resolve => self.same(args, out),
+            Op::Not | Op::TwoState | Op::Xor | Op::Xnor | Op::Resolve => self.same(args, out),
             Op::Add | Op::Sub | Op::Mul | Op::Neg => self.prefix(args, out),
             Op::Shl | Op::Shr | Op::AShr if args.len() == 2 => self.shift(&n.op, args, out),
             Op::Concat if total == u64::from(w) => {

@@ -22,7 +22,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0119, EQV0133, EQV0151};
+use sc_equiv_rtl::codes::{EQV0101, EQV0133, EQV0151};
 use sc_equiv_rtl::json::read;
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -504,24 +504,36 @@ fn x_index_into_a_two_state_array_is_eqv0151() {
 }
 
 #[test]
-fn x_read_of_a_two_state_array_is_eqv0119_with_its_position() {
-    let d = err("array_x_read_two");
-    assert_eq!(*d[0].code(), EQV0119, "{d:?}");
-    assert!(
-        d[0].message
-            .starts_with("a two-state value is selected with an index that may be x at "),
-        "{}",
-        d[0].message
-    );
-    // `assign y = mem[i];` is line 10; the select starts at the column of `mem`.
-    assert!(
-        d[0].message.ends_with("array_x_read_two.sv:10:14"),
-        "{}",
-        d[0].message
-    );
+fn x_read_of_a_two_state_array_reads_0_11_5_1() {
+    let m = ok("array_x_read_two");
+    for a in ["0", "1", "x"] {
+        assert_eq!(out(&m, &[("a", a)], "y"), "00000000", "a = {a}");
+    }
 }
 
-// ---- slices, whole arrays, tables ----
+#[test]
+fn two_state_tables_read_0_for_an_x_or_outside_index_and_the_element_otherwise() {
+    let m = ok("array_two_state_x");
+    for s in 0..4u32 {
+        let s = bin(s, 2);
+        // An index with an x bit reads 0, also when every row is the same.
+        assert_eq!(
+            out(&m, &[("s", &s)], "y_x_all_equal"),
+            "00000000",
+            "s = {s}"
+        );
+        assert_eq!(out(&m, &[("s", &s)], "y_x_short"), "00000000", "s = {s}");
+        // A defined index reads the element; index 3 is outside SHORT.
+        assert_eq!(out(&m, &[("s", &s)], "y_def"), "11111111", "s = {s}");
+    }
+    for (s, want) in [(0u32, 1u32), (1, 2), (2, 3), (3, 0)] {
+        assert_eq!(
+            out(&m, &[("s", &bin(s, 2))], "y_oob"),
+            bin(want, 8),
+            "s = {s}"
+        );
+    }
+}
 
 #[test]
 fn array_slice_assignment() {
@@ -854,21 +866,11 @@ fn an_assign_driven_index_read_in_a_block_is_defined() {
 }
 
 #[test]
-fn an_assign_driven_index_with_an_x_bit_is_eqv0119_with_its_position() {
-    let d = err("array_order_x");
-    assert_eq!(*d[0].code(), EQV0119, "{d:?}");
-    assert!(
-        d[0].message
-            .starts_with("a two-state value is selected with an index that may be x at "),
-        "{}",
-        d[0].message
-    );
-    // `always_comb y = TABLE[w];` is line 6; the select starts at the column of `TABLE`.
-    assert!(
-        d[0].message.ends_with("array_order_x.sv:6:19"),
-        "{}",
-        d[0].message
-    );
+fn an_assign_driven_index_with_an_x_bit_reads_0() {
+    let m = ok("array_order_x");
+    for s in ["00", "01", "10", "11"] {
+        assert_eq!(out(&m, &[("s", s)], "y"), bin(0, 32), "s = {s}");
+    }
 }
 
 #[test]
@@ -878,15 +880,11 @@ fn a_for_header_variable_written_by_its_initial_value_only_is_a_write_of_the_blo
 }
 
 #[test]
-fn bits_a_block_reads_of_its_own_variable_driven_with_x_elsewhere_are_eqv0119() {
-    let d = err("array_order_self");
-    assert_eq!(*d[0].code(), EQV0119, "{d:?}");
-    // `y = TABLE[w[3:2]];` is line 9; the select starts at the column of `TABLE`.
-    assert!(
-        d[0].message.ends_with("array_order_self.sv:9:9"),
-        "{}",
-        d[0].message
-    );
+fn bits_a_block_reads_of_its_own_variable_driven_with_x_elsewhere_read_0() {
+    let m = ok("array_order_self");
+    for s in ["00", "01", "10", "11"] {
+        assert_eq!(out(&m, &[("s", s)], "y"), bin(0, 32), "s = {s}");
+    }
 }
 
 #[test]

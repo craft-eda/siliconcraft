@@ -224,6 +224,11 @@ pub enum Op {
     RedNor,
     /// Reduction xnor (1 operand, 1 bit result).
     RedXnor,
+    /// Conversion to a two-state value (1 operand): every x or z bit reads 0, the other bits are
+    /// kept, and no bit of the result is x (IEEE 1800-2023 6.11.2, p. 110; the select of a
+    /// two-state value with an index that is x reads 0, 11.5.1, p. 295). In `Encoding::Two`
+    /// the operand has no x, so it is the identity.
+    TwoState,
     /// Logical not (1 operand of any width, 1 bit result).
     LogNot,
     /// Logical and (2 operands of any width, 1 bit result).

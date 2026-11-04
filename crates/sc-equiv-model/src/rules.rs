@@ -53,6 +53,8 @@ pub enum Mutation {
     /// The analysis of constant x and z label bits forgets the constants: a select label with an
     /// x bit that no wildcard covers is not refused.
     LabelXzTaintDropped,
+    /// The conversion to a two-state value keeps an x bit instead of reading 0.
+    TwoStateKeepsX,
 }
 
 /// The rule set the blasters apply.

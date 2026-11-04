@@ -149,6 +149,7 @@ rule_tests! {
     reduction_nand_x_11_4_9 => logic::check_reduction_nand,
     reduction_nor_x_11_4_9 => logic::check_reduction_nor,
     reduction_xnor_x_11_4_9 => logic::check_reduction_xnor,
+    two_state_x_reads_0_6_11_2 => logic::check_two_state,
     log_not_x_11_4_7 => logic::check_log_not,
     log_and_x_11_4_7 => logic::check_log_and,
     log_or_x_11_4_7 => logic::check_log_or,

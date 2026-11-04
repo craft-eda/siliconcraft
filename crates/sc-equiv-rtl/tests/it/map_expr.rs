@@ -22,8 +22,8 @@ use sc_equiv_model::ir::{
 use sc_equiv_model::rules::Rules;
 use sc_equiv_rtl::ast::{Ast, NodeId, Value};
 use sc_equiv_rtl::codes::{
-    EQV0101, EQV0107, EQV0111, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125, EQV0135,
-    EQV0139, EQV0140, EQV0157, EQV0158,
+    EQV0101, EQV0107, EQV0111, EQV0114, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135, EQV0139,
+    EQV0140, EQV0157, EQV0158,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, SUPPORTED, map_expr};
@@ -306,6 +306,10 @@ fn eval_op(op: &Op, a: &[Option<u128>], aw: &[u32], w: u32) -> Option<u128> {
                 .enumerate()
                 .fold(0, |acc, (i, x)| acc | (u128::from(*x == Bit4::One) << i)),
         );
+    }
+    // The evaluator keeps an x as `None` for the whole value; the conversion reads it as 0.
+    if let Op::TwoState = op {
+        return Some(a[0].unwrap_or(0));
     }
     if let Op::DynSlice { width, base } = op {
         assert_eq!(*base, Base::Up);
@@ -990,8 +994,12 @@ fn two_state_selects_read_zero_outside() {
     expect(&h, "s_neg", &[("bv", 0xff), ("ii", 0xffff_fffb)], 0);
     expect(&h, "s_c", &[], 0);
     expect(&h, "s_pc", &[("bv", 0xff)], 0b0011);
-    // The index of a two-state select must be provably defined.
-    assert!(is(h.err("s_xi"), &EQV0119), "{:?}", h.err("s_xi"));
+    // The index `xi` may be x (the harness leaves the wire undriven): the select is mapped, and
+    // its result is the conversion to two-state that reads an x as 0 (11.5.1, p. 295). The
+    // value of an index with an x bit is checked on the model in `map_array.rs`.
+    let s_xi = h.sig("s_xi");
+    let driver = h.ctx_module.nodes.iter().find(|n| n.out == s_xi).unwrap();
+    assert_eq!(driver.op, Op::TwoState);
     // A four-state value still reads x outside.
     assert_eq!(h.eval("l_bit", &[("lv", 0xff), ("i4", 9)]), None);
     expect(&h, "l_bit", &[("lv", 0b100), ("i4", 2)], 1);

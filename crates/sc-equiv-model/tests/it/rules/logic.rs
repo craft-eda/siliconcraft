@@ -708,6 +708,17 @@ pub fn check_reduction_xnor(rules: &Rules) -> Res {
     })
 }
 
+// ---- conversion to a two-state value (6.11.2, 11.5.1) -----------------------------------------
+
+/// Every x or z bit reads 0, the defined bits are kept.
+pub fn check_two_state(rules: &Rules) -> Res {
+    unary(rules, "two_state", Op::TwoState, 3, 3, &|a| {
+        a.iter()
+            .map(|b| if known(*b) == Some(true) { One } else { Zero })
+            .collect()
+    })
+}
+
 // ---- logical (11.4.7) -------------------------------------------------------------------------
 
 /// `!a`.

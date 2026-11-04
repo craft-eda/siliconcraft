@@ -56,6 +56,7 @@ fn all_checks() -> Vec<Check> {
         ("logic::check_reduction_nand", logic::check_reduction_nand),
         ("logic::check_reduction_nor", logic::check_reduction_nor),
         ("logic::check_reduction_xnor", logic::check_reduction_xnor),
+        ("logic::check_two_state", logic::check_two_state),
         ("logic::check_log_not", logic::check_log_not),
         ("logic::check_log_and", logic::check_log_and),
         ("logic::check_log_or", logic::check_log_or),
@@ -413,6 +414,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::UnresetGoldStartsX
         | Mutation::ClockGateLatchIgnored
         | Mutation::ResetXMakesAllX
+        | Mutation::TwoStateKeepsX
         | Mutation::LabelXzTaintDropped => Place::Model,
         Mutation::UniqueViolationKeepsOld => Place::Mapping,
     }
@@ -476,6 +478,7 @@ const MODEL_LEVEL: &[(Mutation, &str)] = &[
         Mutation::LabelXzTaintDropped,
         "seq::check_x_label_on_async_reset_output_is_eqv0311",
     ),
+    (Mutation::TwoStateKeepsX, "logic::check_two_state"),
 ];
 
 /// Mapping-level mutations, each with the test of `crates/sc-equiv-rtl/tests/` that catches it.
@@ -538,6 +541,7 @@ model_mutation_tests! {
     model_mutation_clock_gate_latch_ignored_is_caught => Mutation::ClockGateLatchIgnored,
     model_mutation_reset_x_makes_all_x_is_caught => Mutation::ResetXMakesAllX,
     model_mutation_label_xz_taint_dropped_is_caught => Mutation::LabelXzTaintDropped,
+    model_mutation_two_state_keeps_x_is_caught => Mutation::TwoStateKeepsX,
 }
 
 /// The table and the tests above agree: every model-level mutation has a test, and only those.
@@ -597,7 +601,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 17, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 18, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

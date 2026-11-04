@@ -19,11 +19,11 @@
 //!   operator reads it, so the mapping never turns a z into an x.
 //! - A conversion from a four-state to a two-state type turns x and z into 0 (6.11.2, p. 110).
 //!   A constant is converted exactly; another value only if it is provably free of x
-//!   (`EQV0114` otherwise), because the model has no operator that turns an x into 0. A signal
+//!   (`EQV0114` otherwise), because the mapping uses `Op::TwoState` only for the select of a two-state value. A signal
 //!   is provably free of x only if it is the result of nodes of defined operands or the caller
 //!   marked it with [`ExprCtx::mark_defined`]; everything else may be x.
 //! - A two-state value never carries a gold x: a constant select outside it reads 0, a dynamic one
-//!   needs a defined index (`EQV0119`), and the bit-count functions need a defined operand
+//!   reads 0 for an index that may be x (`Op::TwoState`), and the bit-count functions need a defined operand
 //!   (`EQV0120`, 20.9 p. 634).
 //! - A `?:` whose condition is a known constant maps the live arm only (11.4.11, p. 285), so a
 //!   dead arm that reads its own target is no loop.
@@ -46,8 +46,8 @@ use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
-    EQV0101, EQV0104, EQV0111, EQV0113, EQV0114, EQV0117, EQV0118, EQV0119, EQV0120, EQV0125,
-    EQV0135, EQV0139, EQV0140, EQV0157, EQV0158, EQV0172,
+    EQV0101, EQV0104, EQV0111, EQV0113, EQV0114, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135,
+    EQV0139, EQV0140, EQV0157, EQV0158, EQV0172,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -328,7 +328,7 @@ impl<'a> ExprCtx<'a> {
     /// Marks `sig` as provably free of x and z: an input port of the top module, or a signal
     /// whose every driver the caller has built from defined values. Everything else may be x,
     /// so a two-state conversion, a select of a two-state value with it as index and a bit-count
-    /// function of it are refused (`EQV0114`, `EQV0119`, `EQV0120`).
+    /// function of it are refused (`EQV0114`, `EQV0120`).
     pub fn mark_defined(&mut self, sig: SigId) {
         self.set_defined(sig, true);
     }
@@ -381,7 +381,9 @@ impl<'a> ExprCtx<'a> {
             Op::Div { .. } | Op::Mod { .. } | Op::DynSlice { .. } | Op::Free => true,
             _ => false,
         };
-        let defined = !creates_x && args.iter().all(|a| self.is_defined(*a));
+        // The conversion to two-state reads 0 for an x, so its result is defined whatever it reads.
+        let defined =
+            matches!(op, Op::TwoState) || (!creates_x && args.iter().all(|a| self.is_defined(*a)));
         self.set_defined(out, defined);
         if let Some(slot) = self.producer.get_mut(out.index()) {
             *slot = u32::try_from(self.module.nodes.len()).unwrap_or(u32::MAX);
@@ -1307,12 +1309,12 @@ struct Source {
 ///
 /// A two-state value reads 0 outside (IEEE 1800-2023 11.5.1, p. 295), which the model's dynamic
 /// slice cannot give, so the value is padded with zeros by `width - 1` bits below and `width`
-/// bits above and a guard `offset <= total` selects the slice or 0. The index must then be
-/// provably defined (`EQV0119`). Cost: a copy of the value, `O(total + width)` bits.
+/// bits above and a guard `offset <= total` selects the slice or 0. An index that may be x reads
+/// 0 as well (same clause): the slice and the guard are x for it, and `Op::TwoState` turns the
+/// result into 0. Cost: a copy of the value, `O(total + width)` bits.
 #[allow(clippy::too_many_arguments, reason = "one formula")]
 fn dynamic_part(
     ctx: &mut ExprCtx<'_>,
-    e: &Node,
     src: &Source,
     index: SigId,
     index_signed: bool,
@@ -1322,13 +1324,6 @@ fn dynamic_part(
     width: u32,
 ) -> R<SigId> {
     let two_state = !src.four_state;
-    if two_state && !ctx.is_defined(index) {
-        return Err(one(Diagnostic::new(
-            EQV0119,
-            "a two-state value is selected with an index that may be x",
-        )
-        .with_payload(crate::ast::at_payload(e))));
-    }
     let wi = ctx.width(index);
     let extra = if elem > 1 { ELEM_SLACK } else { 0 };
     let big = wi.max(24) + 1 + extra;
@@ -1393,11 +1388,13 @@ fn dynamic_part(
         &[guard, slice, zero],
         width,
     )?;
-    // In range the slice reads padded bits only: it is defined if the value is, and the guard
-    // is defined because the index is.
-    let defined = ctx.is_defined(src.v);
-    ctx.set_defined(out, defined);
-    Ok(out)
+    // An index with an x bit makes the slice and the guard x, so the result is x in every bit;
+    // the conversion to two-state reads it as 0 (11.5.1, p. 295). A defined index needs no
+    // conversion: in range the slice reads padded bits only, so it is defined if the value is.
+    if ctx.is_defined(index) {
+        return Ok(out);
+    }
+    ctx.emit(Op::TwoState, &[out], width)
 }
 
 fn element_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
@@ -1442,11 +1439,10 @@ fn element_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 elem: dim.elem,
                 four_state: vt.four_state,
             };
-            array::select_read(ctx, e, v, &rows, idx, sel_ty.signed)?
+            array::select_read(ctx, v, &rows, idx, sel_ty.signed)?
         } else {
             dynamic_part(
                 ctx,
-                e,
                 &src,
                 idx,
                 sel_ty.signed,
@@ -1538,17 +1534,7 @@ fn range_select(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 total: vt.width,
                 four_state: vt.four_state,
             };
-            dynamic_part(
-                ctx,
-                e,
-                &src,
-                idx,
-                idx_ty.signed,
-                ascending,
-                c,
-                dim.elem,
-                width,
-            )?
+            dynamic_part(ctx, &src, idx, idx_ty.signed, ascending, c, dim.elem, width)?
         }
     };
     ctx.expect_width(e, out, ty.width, "the selected part")

@@ -183,6 +183,7 @@ enum Hook {
     ReconvergentXCancels,
     ShiftXAmount,
     DynSliceXIndex,
+    TwoStateKeepsX,
 }
 
 #[cfg(feature = "mutation-controls")]
@@ -198,6 +199,7 @@ fn mutated(rules: Rules, hook: Hook) -> bool {
             Hook::ReconvergentXCancels => Mutation::ReconvergentXCancels,
             Hook::ShiftXAmount => Mutation::ShiftXAmountIsZero,
             Hook::DynSliceXIndex => Mutation::DynSliceXIndexIsZero,
+            Hook::TwoStateKeepsX => Mutation::TwoStateKeepsX,
         })
 }
 
@@ -264,6 +266,15 @@ fn dual(
             .iter()
             .map(|b| XLit { v: !b.v, x: b.x })
             .collect()),
+        // x and z read 0 (6.11.2); the x rail is structurally 0, so the property that an x rail
+        // is 0 when the x rails it reads are holds trivially.
+        Op::TwoState => {
+            let a = arg(op, args, 0)?;
+            if mutated(rules, Hook::TwoStateKeepsX) {
+                return Ok(a.to_vec());
+            }
+            Ok(a.iter().map(|b| XLit::defined(g.and(b.v, !b.x))).collect())
+        }
         Op::And | Op::Or | Op::Xor | Op::Xnor => {
             let (a, b) = (arg(op, args, 0)?, arg(op, args, 1)?);
             same_width(op, a, b)?;

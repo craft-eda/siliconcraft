@@ -56,7 +56,6 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{Bit4, Bits4, DeclName, NamePiece, Op, SelectForm, Selector, SigId};
 
 use crate::ast::{Node, NodeId};
-use crate::codes::EQV0119;
 use crate::codes::{EQV0107, EQV0133};
 use crate::map::constant::{Target, parse_int};
 use crate::map::expr::{ExprCtx, TypeInfo, index_const, parse_range};
@@ -344,8 +343,9 @@ pub struct Rows {
 /// `index == k ? row k : (rows after it)`, with the value of an index outside the array (x, 0 for
 /// two-state rows) at the end. An index with an x bit reads x in every bit (IEEE 1800-2023
 /// 11.5.1, p. 295): with an x bit in the index no comparison is 1, so the select ends in the
-/// value for no match, all x, and the merge of any row with all x is x in every bit. A two-state
-/// array needs a provably defined index (`EQV0119`).
+/// value for no match, all x, and the merge of any row with all x is x in every bit. For two-state
+/// rows the index with an x bit reads 0 in every bit (same clause): the result is marked x by
+/// `index_x` (below) and `Op::TwoState` reads it as 0.
 ///
 /// When the rows cover every value of the index type, no defined index is outside the array, so
 /// the last row is the end of the select instead of the value for no match, and an index that
@@ -360,25 +360,15 @@ pub struct Rows {
 ///
 /// # Errors
 ///
-/// `EQV0119` for an index that may be x on a two-state array, and the errors of the signal builders.
+/// The errors of the signal builders.
 pub fn select_read(
     ctx: &mut ExprCtx<'_>,
-    at: &Node,
     value: SigId,
     rows: &Rows,
     idx: SigId,
     idx_signed: bool,
 ) -> R<SigId> {
     let defined = ctx.is_defined(idx);
-    if !rows.four_state && !defined {
-        return Err(vec![
-            Diagnostic::new(
-                EQV0119,
-                "a two-state value is selected with an index that may be x",
-            )
-            .with_payload(crate::ast::at_payload(at)),
-        ]);
-    }
     let fill = if rows.four_state { Bit4::X } else { Bit4::Zero };
     let iw = ctx.width(idx);
     let count = (i128::from(rows.left) - i128::from(rows.right)).unsigned_abs() + 1;
@@ -434,14 +424,20 @@ pub fn select_read(
         return ctx.constant(Bits4::repeat(fill, rows.elem));
     };
     // The guard also for an index the mapping takes as defined (a top input): the four-state
-    // function stays that of the select with the value for no match.
-    if !covered || !rows.four_state {
-        return Ok(out);
+    // function stays that of the select with the value for no match. Two-state rows need it
+    // only for an index that may be x, because the merge of equal rows would hide the x.
+    if (covered && rows.four_state) || (!rows.four_state && !defined) {
+        let parity = ctx.emit(Op::RedXor, &[idx], 1)?;
+        let index_x = ctx.emit(Op::Xor, &[parity, parity], 1)?;
+        let mask = ctx.emit(Op::Repl(rows.elem), &[index_x], rows.elem)?;
+        let marked = ctx.emit(Op::Xor, &[out, mask], rows.elem)?;
+        if rows.four_state {
+            return Ok(marked);
+        }
+        // Two-state rows: the x of the index reads 0 (11.5.1, p. 295).
+        return ctx.emit(Op::TwoState, &[marked], rows.elem);
     }
-    let parity = ctx.emit(Op::RedXor, &[idx], 1)?;
-    let index_x = ctx.emit(Op::Xor, &[parity, parity], 1)?;
-    let mask = ctx.emit(Op::Repl(rows.elem), &[index_x], rows.elem)?;
-    ctx.emit(Op::Xor, &[out, mask], rows.elem)
+    Ok(out)
 }
 
 /// Whether the `count` rows, row `pos` at index `index_at(pos)`, hold every value of an index of
