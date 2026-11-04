@@ -709,7 +709,8 @@ mod tests {
         assert_eq!(r.candidates, vec![eq(&d, 0, 2)]);
         let b = SearchBudget {
             conflicts: None,
-            time: Duration::from_secs(10),
+            work: u64::MAX,
+            backstop: Duration::from_secs(10),
             rounds: 50,
         };
         let out = induct(&d.aig, &RailMap::new(), d.first, r.candidates, &b);
@@ -730,7 +731,8 @@ mod tests {
         assert_eq!(r.stats.paired, 1);
         let b = SearchBudget {
             conflicts: None,
-            time: Duration::from_secs(10),
+            work: u64::MAX,
+            backstop: Duration::from_secs(10),
             rounds: 50,
         };
         let out = induct(&d.aig, &RailMap::new(), d.first, r.candidates, &b);
@@ -824,7 +826,8 @@ mod tests {
         assert!(!s.simulated.contains(&Candidate::Equal(a, b)));
         let budget = SearchBudget {
             conflicts: None,
-            time: Duration::from_secs(10),
+            work: u64::MAX,
+            backstop: Duration::from_secs(10),
             rounds: 50,
         };
         let out = induct(&aig, &rails, first, paired.to_vec(), &budget);
@@ -869,7 +872,8 @@ mod tests {
         assert_eq!(s.x_guards, 1);
         let b = SearchBudget {
             conflicts: None,
-            time: Duration::from_secs(10),
+            work: u64::MAX,
+            backstop: Duration::from_secs(10),
             rounds: 50,
         };
         let zero = Candidate::Const(dx, false);
@@ -1001,7 +1005,8 @@ mod tests {
         assert!(paired.contains(&guard), "{paired:?}");
         let budget = SearchBudget {
             conflicts: None,
-            time: Duration::from_secs(10),
+            work: u64::MAX,
+            backstop: Duration::from_secs(10),
             rounds: 50,
         };
         let out = induct(&aig, &rails, first, paired.to_vec(), &budget);

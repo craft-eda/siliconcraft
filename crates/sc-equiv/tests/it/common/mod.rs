@@ -118,6 +118,8 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         run_dir: dir.to_owned(),
         budget: Budget {
             time: Duration::from_secs(120),
+            induct_work: u64::MAX,
+            bmc_work: u64::MAX,
             memory_bytes: 1 << 30,
             conflicts: None,
             jobs: NonZeroUsize::new(1).unwrap(),

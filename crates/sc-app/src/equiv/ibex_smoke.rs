@@ -94,6 +94,8 @@ fn ibex_small_smoke() {
         run_dir,
         budget: Budget {
             time: Duration::from_secs(secs),
+            induct_work: u64::MAX,
+            bmc_work: u64::MAX,
             memory_bytes: 32 << 30,
             conflicts: None,
             jobs: NonZeroUsize::MIN,

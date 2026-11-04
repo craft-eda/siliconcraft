@@ -20,8 +20,14 @@ use std::time::Duration;
 pub struct SearchBudget {
     /// The most conflicts a SAT call may use, or `None` for no limit.
     pub conflicts: Option<u64>,
-    /// The wall-clock limit of the search.
-    pub time: Duration,
+    /// The work the whole search may do, in kernel work units (`Job::charge`: every solver
+    /// call costs one unit plus its conflicts). It decides where a search stops, so the same
+    /// input gives the same result on every machine, at every load and thread count.
+    pub work: u64,
+    /// A wall-clock backstop of the whole run, never part of a decision: it only cuts a run
+    /// that the work budget did not bound in the time the caller can wait. A result that
+    /// depends on it depends on the host.
+    pub backstop: Duration,
     /// The most simulation rounds or engine rounds.
     pub rounds: u32,
 }
@@ -31,7 +37,9 @@ pub struct SearchBudget {
 pub enum SearchStop {
     /// The conflict limit was used.
     Conflicts,
-    /// The time limit passed.
+    /// The work budget of the search was used (`SearchBudget::work`).
+    Work,
+    /// The wall-clock backstop passed (`SearchBudget::backstop`).
     Time,
     /// The round limit was reached.
     Rounds,
@@ -49,4 +57,30 @@ pub(crate) fn manifest_dir() -> &'static str {
             panic!("CARGO_MANIFEST_DIR is not set: run the tests with cargo test or nextest")
         })
     })
+}
+
+/// The test seam that makes every solver call of the current thread slower, to show that a
+/// result does not depend on wall time.
+#[cfg(test)]
+pub(crate) mod slowdown {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    thread_local! {
+        static DELAY: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    /// Sets the delay before each solver call of this thread.
+    pub(crate) fn set(d: Duration) {
+        DELAY.with(|c| c.set(d));
+    }
+
+    /// Sleeps for the delay.
+    #[allow(clippy::disallowed_methods, reason = "the seam is a sleep")]
+    pub(crate) fn apply() {
+        let d = DELAY.with(Cell::get);
+        if !d.is_zero() {
+            std::thread::sleep(d);
+        }
+    }
 }

@@ -32,12 +32,14 @@
 //! - Memory: the encoding keeps a dense table of `V + 1` solver literals (8 bytes each) for
 //!   every frame, `8 * V * D` bytes, plus the clauses.
 //!
-//! What bounds a run. The conflict limit bounds each SAT call and is deterministic. The time
-//! limit bounds the whole run: it is checked before every SAT question, and a watcher thread
-//! cancels the solver at the deadline, so a call in progress stops too. The caller's [`Job`]
-//! ([`bmc_with_job`], [`covers_with_job`]) cancels the run in the same way. The results do not
-//! depend on the time except through where a run is stopped: the same AIG, targets, depth and
-//! conflict limit give the same traces on every machine.
+//! What bounds a run. The conflict limit bounds each SAT call. The work limit
+//! ([`SearchBudget::work`], the units of `Job::charge`: a unit and the conflicts per call)
+//! bounds the whole run, and the solver stops inside a call when it is used. Both count work,
+//! so the same AIG, targets, depth and limits give the same traces and the same stop point on
+//! every machine and at every load. The wall-clock [`SearchBudget::backstop`] is checked before
+//! every SAT question, and a watcher thread cancels the solver at the deadline, so a call in
+//! progress stops too; it is no part of a decision. The caller's [`Job`] ([`bmc_with_job`],
+//! [`covers_with_job`]) cancels the run in the same way.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,12 +82,12 @@ impl Watch {
         clippy::disallowed_methods,
         reason = "the time limit only decides where a run is stopped, never a result; the watcher thread only cancels and is joined on drop"
     )]
-    fn start(time: Duration, caller: &Job) -> Option<Watch> {
+    fn start(work: u64, time: Duration, caller: &Job) -> Option<Watch> {
         let now = Instant::now();
         let deadline = now
             .checked_add(time)
             .unwrap_or_else(|| now + Duration::from_hours(24 * 365));
-        let job = Job::new(None);
+        let job = Job::new(Some(work));
         let timed_out = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<()>();
         let (j, t, c) = (job.clone(), Arc::clone(&timed_out), caller.clone());
@@ -126,6 +128,8 @@ impl Watch {
         reason = "the time limit only decides where a run is stopped, never a result"
     )]
     fn stop(&self) -> Option<SearchStop> {
+        #[cfg(test)]
+        crate::slowdown::apply();
         if self.timed_out.load(Ordering::Relaxed) || Instant::now() >= self.deadline {
             Some(SearchStop::Time)
         } else if self.job.is_cancelled() || self.caller.is_cancelled() {
@@ -245,7 +249,8 @@ impl<'a> Unroll<'a> {
                 self.cnf.solver_mut().add_clause(&[!act]);
                 match r {
                     Err(_) => {
-                        let why = watch.stop().unwrap_or(SearchStop::Cancelled);
+                        // The only other error of a call is the work budget of the job.
+                        let why = watch.stop().unwrap_or(SearchStop::Work);
                         return stopped(out, why);
                     }
                     Ok(SatResult::Exhausted) => return stopped(out, SearchStop::Conflicts),
@@ -276,17 +281,21 @@ fn search(
     max_depth: u32,
     budget: &SearchBudget,
     caller: &Job,
-) -> Vec<BmcResult> {
+) -> (Vec<BmcResult>, u64) {
     // Without a watcher a running solver call could not be stopped: no run starts.
-    let Some(watch) = Watch::start(budget.time, caller) else {
-        return vec![BmcResult::Stopped(SearchStop::Cancelled); targets.len()];
+    let Some(watch) = Watch::start(budget.work, budget.backstop, caller) else {
+        return (
+            vec![BmcResult::Stopped(SearchStop::Cancelled); targets.len()],
+            0,
+        );
     };
-    Unroll::new(aig).run(targets, max_depth, budget.conflicts, &watch)
+    let out = Unroll::new(aig).run(targets, max_depth, budget.conflicts, &watch);
+    (out, watch.job.progress().done)
 }
 
 /// Searches for a trace from the initial state that makes bad property `target` (an index into
 /// [`Aig::bads`]) hold in some step up to `max_depth`. `budget.conflicts` limits each SAT call
-/// and `budget.time` the whole run; `budget.rounds` does not apply. See the module comment for
+/// and `budget.work` the whole run; `budget.rounds` does not apply. See the module comment for
 /// the cost and for what bounds a run.
 ///
 /// # Panics
@@ -315,14 +324,14 @@ pub fn bmc_with_job(
         (target as usize) < aig.bads().len(),
         "bmc target {target} out of range"
     );
-    let mut r = search(aig, &[target as usize], max_depth, budget, job);
+    let mut r = search(aig, &[target as usize], max_depth, budget, job).0;
     r.remove(0)
 }
 
 /// [`bmc`] for every target of `cover`, in target order; the pair is the target and its result.
 /// The targets share one unrolling and one solver and the search goes frame by frame over all
-/// open targets, so each trace is the shortest for its target. The time limit covers the whole
-/// run: once it passes, the targets still open are `Stopped(Time)`.
+/// open targets, so each trace is the shortest for its target. The work budget covers the whole
+/// run: once it is used, the targets still open are `Stopped(Work)`.
 #[must_use]
 pub fn covers(cover: &Aig, max_depth: u32, budget: &SearchBudget) -> Vec<(u32, BmcResult)> {
     covers_with_job(cover, max_depth, budget, &Job::new(None))
@@ -337,9 +346,29 @@ pub fn covers_with_job(
     budget: &SearchBudget,
     job: &Job,
 ) -> Vec<(u32, BmcResult)> {
+    covers_run(cover, max_depth, budget, job).0
+}
+
+fn covers_run(
+    cover: &Aig,
+    max_depth: u32,
+    budget: &SearchBudget,
+    job: &Job,
+) -> (Vec<(u32, BmcResult)>, u64) {
     let targets: Vec<usize> = (0..cover.bads().len()).collect();
-    let r = search(cover, &targets, max_depth, budget, job);
-    (0u32..).zip(r).collect()
+    let (r, work) = search(cover, &targets, max_depth, budget, job);
+    ((0u32..).zip(r).collect(), work)
+}
+
+/// [`covers`] that also returns the work units the run used (the units of the solver calls, a
+/// measurement for choosing `SearchBudget::work`).
+#[must_use]
+pub fn covers_counted(
+    cover: &Aig,
+    max_depth: u32,
+    budget: &SearchBudget,
+) -> (Vec<(u32, BmcResult)>, u64) {
+    covers_run(cover, max_depth, budget, &Job::new(None))
 }
 
 #[cfg(test)]
@@ -355,7 +384,8 @@ mod tests {
 
     const BUDGET: SearchBudget = SearchBudget {
         conflicts: None,
-        time: Duration::from_mins(1),
+        work: u64::MAX,
+        backstop: Duration::from_mins(1),
         rounds: 0,
     };
 
@@ -552,9 +582,38 @@ mod tests {
     }
 
     #[test]
+    fn the_work_budget_stops_a_run_at_the_same_point_whatever_the_speed() {
+        let aig = shifter();
+        let run = |work: u64| covers(&aig, 6, &SearchBudget { work, ..BUDGET });
+        let full = run(u64::MAX);
+        assert!(
+            full.iter()
+                .all(|(_, r)| !matches!(r, BmcResult::Stopped(_))),
+            "{full:?}"
+        );
+        let short = run(3);
+        assert!(
+            short
+                .iter()
+                .any(|(_, r)| *r == BmcResult::Stopped(SearchStop::Work)),
+            "{short:?}"
+        );
+        assert_ne!(short, full);
+        // A slow solver, with the backstop far away, changes nothing.
+        crate::slowdown::set(Duration::from_millis(3));
+        let (slow_short, slow_full) = (run(3), run(u64::MAX));
+        crate::slowdown::set(Duration::ZERO);
+        assert_eq!((slow_short, slow_full), (short, full));
+        assert_eq!(
+            bmc(&counter(), 0, 10, &SearchBudget { work: 0, ..BUDGET }),
+            BmcResult::Stopped(SearchStop::Work)
+        );
+    }
+
+    #[test]
     fn zero_time_stops_every_target() {
         let zero = SearchBudget {
-            time: Duration::ZERO,
+            backstop: Duration::ZERO,
             ..BUDGET
         };
         let r = covers(&shifter(), 6, &zero);
@@ -615,7 +674,7 @@ mod tests {
     fn time_limit_stops_a_running_solver_call() {
         let aig = multipliers(14);
         let budget = SearchBudget {
-            time: Duration::from_millis(200),
+            backstop: Duration::from_millis(200),
             ..BUDGET
         };
         let start = Instant::now();

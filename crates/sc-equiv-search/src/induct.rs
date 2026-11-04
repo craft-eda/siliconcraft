@@ -46,11 +46,14 @@
 //! surviving items: `O(n)`.
 //!
 //! What bounds a run: [`SearchBudget::rounds`] the step rounds, [`SearchBudget::conflicts`]
-//! every solver call, and [`SearchBudget::time`] the whole run: a watchdog thread cancels the
-//! internal job at the deadline (if the thread cannot start there is no watchdog, and the
-//! check before each solve bounds the run between calls only), which ends the solver call in progress (the solver checks
-//! its job while it searches), and the result is `Time`. Wall time can only empty the
-//! result; the certificate decides.
+//! every solver call, and [`SearchBudget::work`] the whole run, in work units: the internal
+//! job is charged one unit and the conflicts of each solver call, and the solver stops inside
+//! a call when the units are used (the result is `Work`). The stop point depends on the
+//! input only, never on the host. [`SearchBudget::backstop`] is a wall-clock limit of the whole run
+//! and no part of a decision: a watchdog thread cancels the job at the deadline (if the
+//! thread cannot start there is no watchdog, and the check before each solve bounds the run
+//! between calls only), and the result is `Time`. The certificate decides, so a stop can only
+//! empty the result.
 //!
 //! When a budget is used up the result holds no lemma and no proof: a half-done loop is not
 //! inductive.
@@ -89,6 +92,9 @@ pub struct Induction {
     pub stopped: Option<SearchStop>,
     /// One entry per step round, in order, the last one also when the budget cut it short.
     pub log: Vec<RoundLog>,
+    /// The work units the loop used (one per solver call plus its conflicts), of this loop
+    /// only: [`Staged::paired`] has the units of the first loop.
+    pub work: u64,
 }
 
 /// The items a search dropped, by what refuted them.
@@ -318,10 +324,10 @@ impl Run {
         reason = "wall time can only empty the result; the certificate decides. The watchdog thread only cancels the job and is joined on drop"
     )]
     fn new(budget: SearchBudget) -> Run {
-        let job = Job::new(None);
+        let job = Job::new(Some(budget.work));
         let timed_out = Arc::new(AtomicBool::new(false));
         let (stop, rx) = channel::<()>();
-        let (j, flag, limit) = (job.clone(), Arc::clone(&timed_out), budget.time);
+        let (j, flag, limit) = (job.clone(), Arc::clone(&timed_out), budget.backstop);
         // If the thread cannot start there is no watchdog: the check before each solve
         // still bounds the run between calls, but not a call in progress.
         let watchdog = std::thread::Builder::new()
@@ -346,10 +352,20 @@ impl Run {
         }
     }
 
-    fn solve(&self, s: &mut BatSolver, assume: &[SLit]) -> Result<SatResult, SearchStop> {
-        if self.timed_out.load(Ordering::SeqCst) || self.start.elapsed() >= self.budget.time {
-            return Err(SearchStop::Time);
+    /// Why a call failed: the backstop, the caller's cancellation or, otherwise, the work
+    /// budget of the job (the only other error of a call).
+    fn stop_of(&self) -> SearchStop {
+        if self.timed_out.load(Ordering::SeqCst) {
+            SearchStop::Time
+        } else if self.job.is_cancelled() {
+            SearchStop::Cancelled
+        } else {
+            SearchStop::Work
         }
+    }
+
+    fn solve(&self, s: &mut BatSolver, assume: &[SLit]) -> Result<SatResult, SearchStop> {
+        self.before_call()?;
         let b = self
             .budget
             .conflicts
@@ -357,9 +373,23 @@ impl Run {
         match s.solve(assume, b, &self.job) {
             Ok(SatResult::Exhausted) => Err(SearchStop::Conflicts),
             Ok(r) => Ok(r),
-            Err(_) if self.timed_out.load(Ordering::SeqCst) => Err(SearchStop::Time),
-            Err(_) => Err(SearchStop::Cancelled),
+            Err(_) => Err(self.stop_of()),
         }
+    }
+
+    /// The backstop check before a call (and the test seam that slows a call down).
+    fn before_call(&self) -> Result<(), SearchStop> {
+        #[cfg(test)]
+        crate::slowdown::apply();
+        if self.timed_out.load(Ordering::SeqCst) || self.start.elapsed() >= self.budget.backstop {
+            return Err(SearchStop::Time);
+        }
+        Ok(())
+    }
+
+    /// The work units charged so far.
+    fn work(&self) -> u64 {
+        self.job.progress().done
     }
 }
 
@@ -376,13 +406,10 @@ impl Run {
         let StepCheck::Each { conflicts, .. } = check else {
             return self.solve(s, assume);
         };
-        if self.timed_out.load(Ordering::SeqCst) || self.start.elapsed() >= self.budget.time {
-            return Err(SearchStop::Time);
-        }
+        self.before_call()?;
         match s.solve(assume, Budget::conflicts(conflicts), &self.job) {
             Ok(r) => Ok(r),
-            Err(_) if self.timed_out.load(Ordering::SeqCst) => Err(SearchStop::Time),
-            Err(_) => Err(SearchStop::Cancelled),
+            Err(_) => Err(self.stop_of()),
         }
     }
 }
@@ -462,16 +489,17 @@ pub fn induct_staged(
     let one = induct_with(aig, rails, first, paired.clone(), budget, check);
     // The first fixed point is inductive by itself: when it proves every bad there is nothing
     // for the second loop to add, and when the second loop stops its proofs still stand.
-    let first_result = |log: Vec<RoundLog>, rounds: u32, drops: Drops| Induction {
+    let first_result = |log: Vec<RoundLog>, rounds: u32, drops: Drops, work: u64| Induction {
         lemmas: one.lemmas.clone(),
         proves: one.proves.clone(),
         rounds,
         drops,
         stopped: None,
         log,
+        work,
     };
     if one.stopped.is_none() && one.proves.len() == aig.bads().len() {
-        let last = first_result(Vec::new(), 0, Drops::default());
+        let last = first_result(Vec::new(), 0, Drops::default(), 0);
         return Staged {
             paired: Some(one),
             last,
@@ -483,7 +511,8 @@ pub fn induct_staged(
         one.lemmas.clone()
     };
     let rest = SearchBudget {
-        time: budget.time.saturating_sub(started.elapsed()),
+        work: budget.work.saturating_sub(one.work),
+        backstop: budget.backstop.saturating_sub(started.elapsed()),
         ..*budget
     };
     let mut last = induct_with(aig, rails, first, merge(seeds, simulated), &rest, check);
@@ -491,7 +520,12 @@ pub fn induct_staged(
     // second on a tie), and the first when the second stops.
     let first_better = last.stopped.is_some() || one.proves.len() > last.proves.len();
     if first_better && one.stopped.is_none() {
-        last = first_result(std::mem::take(&mut last.log), last.rounds, last.drops);
+        last = first_result(
+            std::mem::take(&mut last.log),
+            last.rounds,
+            last.drops,
+            last.work,
+        );
     }
     Staged {
         paired: Some(one),
@@ -522,6 +556,7 @@ pub fn induct_with(
         drops: Drops::default(),
         stopped: None,
         log: Vec::new(),
+        work: 0,
     };
     match fixed_point(aig, rails, first, &candidates, &run, check, true, &mut out) {
         Ok((lemmas, proves)) => {
@@ -530,6 +565,7 @@ pub fn induct_with(
         }
         Err(stop) => out.stopped = Some(stop),
     }
+    out.work = run.work();
     out
 }
 
@@ -1020,7 +1056,8 @@ mod tests {
     fn budget() -> SearchBudget {
         SearchBudget {
             conflicts: None,
-            time: Duration::from_secs(60),
+            work: u64::MAX,
+            backstop: Duration::from_secs(60),
             rounds: 1000,
         }
     }
@@ -1571,7 +1608,7 @@ mod tests {
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let c: Vec<Candidate> = (N..2 * N).map(|k| Candidate::Equal(p[k], q[k])).collect();
         let time = SearchBudget {
-            time: Duration::from_millis(200),
+            backstop: Duration::from_millis(200),
             ..budget()
         };
         #[allow(clippy::disallowed_methods, reason = "test of a wall-clock limit")]
@@ -1590,7 +1627,7 @@ mod tests {
     fn zero_time_limit_stops_before_the_first_solve() {
         let d = two_counters(false, false);
         let time = SearchBudget {
-            time: Duration::ZERO,
+            backstop: Duration::ZERO,
             ..budget()
         };
         let r = induct(&d.aig, &RailMap::new(), d.first, good(&d), &time);
@@ -1611,7 +1648,7 @@ mod tests {
         assert_eq!(r.stopped, Some(SearchStop::Rounds));
         assert_eq!((r.lemmas, r.proves), (Vec::new(), Vec::new()));
         let time = SearchBudget {
-            time: Duration::ZERO,
+            backstop: Duration::ZERO,
             ..budget()
         };
         let r = induct(&d.aig, &RailMap::new(), d.first, c.clone(), &time);
@@ -1622,6 +1659,96 @@ mod tests {
         };
         let r = induct(&d.aig, &RailMap::new(), d.first, c, &conf);
         assert_eq!(r.stopped, Some(SearchStop::Conflicts));
+    }
+
+    /// What a result holds that does not depend on the clock.
+    fn essence(
+        r: &Induction,
+    ) -> (
+        Vec<Candidate>,
+        Vec<u32>,
+        u32,
+        Drops,
+        Option<SearchStop>,
+        u64,
+    ) {
+        (
+            r.lemmas.clone(),
+            r.proves.clone(),
+            r.rounds,
+            r.drops,
+            r.stopped,
+            r.work,
+        )
+    }
+
+    #[test]
+    fn the_work_budget_decides_where_a_run_stops_and_wall_time_does_not() {
+        let d = two_counters(false, false);
+        let mut c = good(&d);
+        c.push(Candidate::Equal(d.lits[0], d.lits[3]));
+        c.push(Candidate::Inverse(d.lits[1], d.lits[3]));
+        let run = |work: u64| {
+            let b = SearchBudget { work, ..budget() };
+            induct(&d.aig, &RailMap::new(), d.first, c.clone(), &b)
+        };
+        let full = run(u64::MAX);
+        assert_eq!(full.stopped, None);
+        assert!(full.work > 2, "{}", full.work);
+        // The units the run used are enough, and one unit less is not.
+        let exact = run(full.work);
+        assert_eq!(essence(&exact), essence(&full));
+        let short = run(full.work - 1);
+        assert_eq!(short.stopped, Some(SearchStop::Work));
+        assert_eq!((&short.lemmas, &short.proves), (&Vec::new(), &Vec::new()));
+        assert_eq!(run(0).stopped, Some(SearchStop::Work));
+        // A slow solver changes nothing: the same stop point and the same result.
+        crate::slowdown::set(Duration::from_millis(3));
+        let slow_exact = run(full.work);
+        let slow_short = run(full.work - 1);
+        crate::slowdown::set(Duration::ZERO);
+        assert_eq!(essence(&slow_exact), essence(&full));
+        assert_eq!(essence(&slow_short), essence(&short));
+    }
+
+    #[test]
+    fn the_second_loop_of_a_staged_run_gets_the_work_the_first_left() {
+        let (aig, first, ac, pr) = staged_design_with(true);
+        let Candidate::Equal(p, _) = pr else {
+            unreachable!()
+        };
+        let run = |work: u64| {
+            let b = SearchBudget { work, ..budget() };
+            induct_staged(
+                &aig,
+                &RailMap::new(),
+                first,
+                vec![ac, pr],
+                vec![Candidate::Const(p, false)],
+                &b,
+                EACH,
+            )
+        };
+        let full = run(u64::MAX);
+        let one = full.paired.as_ref().expect("two loops");
+        assert!(
+            one.work > 0 && full.last.work > 1,
+            "{} {}",
+            one.work,
+            full.last.work
+        );
+        // The units of the first loop and one more: the second loop runs out at once, and the
+        // lemmas and proofs of the first loop count.
+        let short = run(one.work + 1);
+        assert_eq!(short.paired.as_ref().map(|o| o.work), Some(one.work));
+        assert_eq!(short.last.stopped, None);
+        assert_eq!(short.last.lemmas, one.lemmas);
+        assert_eq!(short.last.proves, vec![0]);
+        // The same budget with a slow solver gives the same result.
+        crate::slowdown::set(Duration::from_millis(2));
+        let slow = run(one.work + 1);
+        crate::slowdown::set(Duration::ZERO);
+        assert_eq!(essence(&slow.last), essence(&short.last));
     }
 
     const EACH: StepCheck = StepCheck::Each {
@@ -1897,6 +2024,7 @@ mod tests {
             drops: Drops::default(),
             stopped: None,
             log: Vec::new(),
+            work: 0,
         };
         match fixed_point(aig, rails, first, candidates, &run, check, false, &mut out) {
             Ok((lemmas, proves)) => {

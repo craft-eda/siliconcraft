@@ -84,7 +84,8 @@ fn reached(g: &Model, i: &Model) -> Vec<String> {
     let m = build(g, i, &spec, &Rules::exact()).unwrap_or_else(|d| panic!("{d:?}"));
     let budget = SearchBudget {
         conflicts: None,
-        time: Duration::from_secs(30),
+        work: u64::MAX,
+        backstop: Duration::from_secs(30),
         rounds: 4,
     };
     let mut out = Vec::new();

@@ -236,6 +236,8 @@ fn run_case_checked(
         run_dir: dir.path().to_owned(),
         budget: Budget {
             time: Duration::from_secs(120),
+            induct_work: u64::MAX,
+            bmc_work: u64::MAX,
             memory_bytes: 4 << 30,
             conflicts: None,
             jobs: std::num::NonZeroUsize::MIN,
@@ -464,6 +466,8 @@ fn x_load_job(dir: &Path, stored: u8) -> sc_equiv::run::FrontendJob {
         run_dir: dir.to_owned(),
         budget: Budget {
             time: Duration::from_secs(120),
+            induct_work: u64::MAX,
+            bmc_work: u64::MAX,
             memory_bytes: 4 << 30,
             conflicts: None,
             jobs: std::num::NonZeroUsize::MIN,

@@ -28,9 +28,11 @@
 //! of the AIG to the unproved bads and one to the uncovered targets (`O(size)` each, not one per
 //! target, because the targets share an unrolling); sorting and de-duplicating the candidate
 //! lemmas, `O(n log n)`. The search crates are single threaded and deterministic, so the
-//! verdict does not depend on `Budget::jobs`; wall time only decides where a search stops. The
-//! induction of the proof takes at most `INDUCT_SHARE` (three fifths) of the time left and each
-//! bounded search at most `BMC_SHARE` (half), so the later searches always get time.
+//! verdict does not depend on `Budget::jobs`. Each search has a budget of work units
+//! (`Budget::induct_work` for an induction, `Budget::bmc_work` for a bounded search), so where
+//! a search stops depends on the input and never on the host. The wall time of the run
+//! (`Budget::time`) is a backstop of the whole run and of the processes it starts; the
+//! searches do not split it.
 //!
 //! # Determinism
 //!
@@ -54,7 +56,7 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
 use sc_equiv_search::SearchBudget;
-use sc_equiv_search::bmc::{BmcResult, bmc, covers};
+use sc_equiv_search::bmc::{BmcResult, bmc, covers_counted};
 use sc_equiv_search::induct::{Induction, StepCheck, induct_staged, induct_with};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
@@ -79,17 +81,6 @@ use crate::verdict::{
 
 /// The steps of each simulation round (candidate lemmas and the x rate).
 const SIM_STEPS: u32 = 16;
-
-/// The share of the time left that the induction of the proof may take: the bounded search for
-/// counterexamples and the covers keep the rest.
-const INDUCT_SHARE: (u32, u32) = (3, 5);
-
-/// The share of the time left that each bounded search may take (counterexamples, then the
-/// cover traces); the induction on the cover model takes what is left at its start.
-const BMC_SHARE: (u32, u32) = (1, 2);
-
-/// The whole time left.
-const ALL: (u32, u32) = (1, 1);
 
 /// The share of the time left that rIC3 may take: the certificate check, the bounded search
 /// and the covers keep the rest.
@@ -575,7 +566,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// The time left of the run.
+    /// The wall time left of the run, the backstop of the searches and the limit of the
+    /// processes the run starts.
     fn remaining(&self) -> Duration {
         self.p
             .budget
@@ -583,20 +575,29 @@ impl Ctx<'_> {
             .saturating_sub(Duration::from_millis(self.clock.ms()))
     }
 
-    /// The search budget of a phase: the share `num / den` of the time left, so a search that
-    /// runs out of time leaves time for the phases after it ([`INDUCT_SHARE`], [`BMC_SHARE`]).
-    /// The time is recorded in the counts as `budget-<phase>-ms`.
-    fn search_budget(&self, st: &mut State, phase: &str, (num, den): (u32, u32)) -> SearchBudget {
+    /// The search budget of a phase: `work` units, and the wall time left of the run as the
+    /// backstop. The work is recorded in the counts as `budget-<phase>-work`.
+    fn search_budget(&self, st: &mut State, phase: &str, work: u64) -> SearchBudget {
+        st.counts.push((format!("budget-{phase}-work"), work));
+        SearchBudget {
+            conflicts: self.p.budget.conflicts,
+            work,
+            backstop: self.remaining(),
+            rounds: u32::MAX,
+        }
+    }
+
+    /// The wall time of a process the run starts for a phase: the share `num / den` of the
+    /// time left, so a process that runs out of time leaves time for the phases after it. It
+    /// is recorded in the counts as `budget-<phase>-ms`. Such a process (rIC3) cannot report
+    /// work, so its stop point depends on the host.
+    fn process_time(&self, st: &mut State, phase: &str, (num, den): (u32, u32)) -> Duration {
         let time = (self.remaining() / den.max(1)).saturating_mul(num);
         st.counts.push((
             format!("budget-{phase}-ms"),
             u64::try_from(time.as_millis()).unwrap_or(u64::MAX),
         ));
-        SearchBudget {
-            conflicts: self.p.budget.conflicts,
-            time,
-            rounds: u32::MAX,
-        }
+        time
     }
 }
 
@@ -1212,6 +1213,11 @@ fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Ind
     }
     round_counts(st, "all", &ind);
     st.sat_calls += calls(&ind);
+    st.counts.push(("work-all".to_owned(), ind.work));
+    st.counts.push((
+        "work-paired".to_owned(),
+        staged.paired.as_ref().map_or(0, |one| one.work),
+    ));
     if let Some(one) = &staged.paired {
         ind.rounds += one.rounds;
         ind.drops.by_model += one.drops.by_model;
@@ -1454,7 +1460,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     lap(cx, st, "candidates", t);
     let t = cx.clock.ms();
     let n_cands = paired.len() + simulated.len();
-    let budget = cx.search_budget(st, "induct", INDUCT_SHARE);
+    let budget = cx.search_budget(st, "induct", cx.p.budget.induct_work);
     // The name and register pairs go to a fixed point on their own first, then their lemmas
     // with the simulation candidates (`induct_staged`). Both loops share the budget.
     let staged = induct_staged(
@@ -1703,9 +1709,8 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
         }
     };
     st.tools.push(tool);
-    let budget = cx.search_budget(st, "ric3", RIC3_SHARE);
     let limits = Limits {
-        time: budget.time,
+        time: cx.process_time(st, "ric3", RIC3_SHARE),
         memory_bytes: cx.p.budget.memory_bytes,
     };
     let res = crate::ric3::run(
@@ -1813,7 +1818,7 @@ fn ric3_witness(
         }
     };
     let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
-    let gold_budget = cx.search_budget(st, "ric3-confirm", BMC_SHARE);
+    let gold_budget = cx.search_budget(st, "ric3-confirm", cx.p.budget.bmc_work);
     for k in claimed {
         let Ok(target) = u32::try_from(k) else {
             continue;
@@ -1877,8 +1882,9 @@ fn counterexamples(
         .filter(|k| skip.binary_search(k).is_err())
         .collect();
     let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
-    let budget = cx.search_budget(st, "bmc", BMC_SHARE);
-    let results = covers(&sub.aig, cx.p.bmc_depth, &budget);
+    let budget = cx.search_budget(st, "bmc", cx.p.budget.bmc_work);
+    let (results, work) = covers_counted(&sub.aig, cx.p.bmc_depth, &budget);
+    st.counts.push(("work-bmc".to_owned(), work));
     st.sat_calls += 1;
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {
@@ -2079,8 +2085,9 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     let mut out = vec![CoverStatus::Open; n];
     let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
     let red = reduce(cx, &m.cover, m);
-    let budget = cx.search_budget(st, "cover-bmc", BMC_SHARE);
-    let results = covers(&red.aig, cx.p.bmc_depth, &budget);
+    let budget = cx.search_budget(st, "cover-bmc", cx.p.budget.bmc_work);
+    let (results, work) = covers_counted(&red.aig, cx.p.bmc_depth, &budget);
+    st.counts.push(("work-cover-bmc".to_owned(), work));
     st.sat_calls += 1;
     let mut open = Vec::new();
     for (target, r) in results {
@@ -2107,7 +2114,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         // proved by an inductive set of its own (the largest inductive set contains it).
         let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
         let (cands, _, _) = lemma_candidates(cx.p, None, &sub);
-        let budget = cx.search_budget(st, "cover-induct", ALL);
+        let budget = cx.search_budget(st, "cover-induct", cx.p.budget.induct_work);
         let ind = induct_with(
             &sub.aig,
             &sub.rails,
@@ -2117,6 +2124,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
             cx.step_check(),
         );
         st.sat_calls += calls(&ind);
+        st.counts.push(("work-cover-induct".to_owned(), ind.work));
         if ind.stopped.is_none() {
             for k in ind.proves {
                 if let Some(&target) = open.get(k as usize) {

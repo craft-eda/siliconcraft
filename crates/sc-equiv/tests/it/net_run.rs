@@ -505,14 +505,16 @@ fn unroll_cap_of_the_netlist_job_reaches_the_mapping() {
     );
 }
 
-/// The induction of the proof gets at most three fifths of the time left and each bounded
-/// search at most half, so a search that runs out leaves time for the covers.
+/// Each search has a budget of work units of its own, never a share of the time left, so
+/// where it stops does not depend on how long the earlier steps took.
 #[test]
-fn the_searches_share_the_time_left() {
+fn the_searches_have_work_budgets_not_time_shares() {
     let d = tempfile::tempdir().unwrap();
     // A mutant: the lemmas cannot prove the bad, so the bounded search runs too.
     let mut j = netlist_job(d.path(), "net_comb", &comb_mutant());
     j.budget.time = std::time::Duration::from_secs(100);
+    j.budget.induct_work = 1_000_001;
+    j.budget.bmc_work = 2_000_002;
     let r = run_netlist(&j, &no_runner(), &meter());
     let count = |name: &str| {
         r.stats.counts.iter().find(|(n, _)| n == name).map_or_else(
@@ -520,16 +522,43 @@ fn the_searches_share_the_time_left() {
             |(_, v)| *v,
         )
     };
-    let (induct, bmc, cover) = (
-        count("budget-induct-ms"),
-        count("budget-bmc-ms"),
-        count("budget-cover-bmc-ms"),
+    assert_eq!(count("budget-induct-work"), 1_000_001);
+    assert_eq!(count("budget-bmc-work"), 2_000_002);
+    assert_eq!(count("budget-cover-bmc-work"), 2_000_002);
+    assert!(
+        !r.stats
+            .counts
+            .iter()
+            .any(|(n, _)| n.ends_with("-ms") && n.starts_with("budget-")),
+        "{:?}",
+        r.stats.counts
     );
-    // Each budget is a share of the time left at its start, which is at most the 100 s of the
-    // run: bounds that hold however long the run took.
-    assert!(induct <= 60_000, "{induct}");
-    assert!(bmc <= 50_000, "{bmc}");
-    assert!(cover > 0 && cover <= 50_000, "{cover}");
+}
+
+/// The work a search uses and the bits it proves do not depend on the job count or on the
+/// wall time of the run.
+#[test]
+fn the_work_counts_do_not_depend_on_jobs_or_wall_time() {
+    let run = |jobs: usize, secs: u64| {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = netlist_job(d.path(), "net_comb", &comb_mutant());
+        j.budget.jobs = std::num::NonZeroUsize::new(jobs).unwrap();
+        j.budget.time = std::time::Duration::from_secs(secs);
+        let r = run_netlist(&j, &no_runner(), &meter());
+        let work: Vec<(String, u64)> = r
+            .stats
+            .counts
+            .iter()
+            .filter(|(n, _)| n.starts_with("work-") || n.starts_with("budget-"))
+            .cloned()
+            .collect();
+        (work, r.verdict.to_canonical_json())
+    };
+    let (a, verdict_a) = run(1, 100);
+    let (b, verdict_b) = run(4, 500);
+    assert!(a.iter().any(|(n, v)| n == "work-all" && *v > 0), "{a:?}");
+    assert_eq!(a, b);
+    assert_eq!(verdict_a, verdict_b);
 }
 
 /// The register pairs reach a fixed point on their own before the simulation candidates join

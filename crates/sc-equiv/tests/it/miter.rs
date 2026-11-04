@@ -27,7 +27,8 @@ const DEPTH: u32 = 4;
 fn budget() -> SearchBudget {
     SearchBudget {
         conflicts: None,
-        time: Duration::from_secs(30),
+        work: u64::MAX,
+        backstop: Duration::from_secs(30),
         rounds: 4,
     }
 }

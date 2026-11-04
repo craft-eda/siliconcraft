@@ -33,9 +33,21 @@ sc_api::knobs! {
         /// active in the steps of the reset phase (`reset_steps`) and free after it. The default is the empty table: the
         /// design has no reset port.
         resets: BTreeMap<String, String> = BTreeMap::<String, String>::new(), one_of("high", "low"), proposed, experimental, semantic;
-        /// The wall time of the run, in seconds. A search that is not finished then ends
-        /// undecided.
+        /// The wall time of the run, in seconds: a backstop of the whole run and the limit of
+        /// the processes it starts (rIC3, the certificate checker). No search stops on it by
+        /// design: the searches stop on `induct_work` and `bmc_work`, which do not depend on
+        /// the host. A run that reaches it ends with the bits it has proved by then and the
+        /// rest undecided.
         time_s: i64 = 600, range(1, 604_800), proposed, experimental, semantic;
+        /// The work of one induction, in kernel work units (one per solver call plus its
+        /// conflicts; propagations are not counted). The induction of the proof and the one on
+        /// the cover model have one budget each. A run that uses it ends with no lemma from
+        /// the loop it cut short, as with any other budget. The same input gives the same
+        /// result at any load and thread count.
+        induct_work: i64 = 10_000_000, range(1, 9_007_199_254_740_991), proposed, experimental, semantic;
+        /// The work of one bounded search (counterexamples, cover traces, the confirmation of
+        /// a rIC3 claim), in kernel work units like `induct_work`.
+        bmc_work: i64 = 10_000_000, range(1, 9_007_199_254_740_991), proposed, experimental, semantic;
         /// The memory of the run, in MiB, for the processes it starts.
         memory_mb: i64 = 8192, range(64, 16_777_216), proposed, experimental, semantic;
         /// The worker threads of the budget of the run; 0 is the available parallelism. The
@@ -130,6 +142,8 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
     };
     let budget = Budget {
         time: Duration::from_secs(u64::try_from(k.time_s).unwrap_or(1)),
+        induct_work: u64::try_from(k.induct_work).unwrap_or(1),
+        bmc_work: u64::try_from(k.bmc_work).unwrap_or(1),
         memory_bytes: u64::try_from(k.memory_mb)
             .unwrap_or(1)
             .saturating_mul(1 << 20),
@@ -306,6 +320,8 @@ mod tests {
     fn values_are_read() {
         let mut v = with_clock(&["none"]);
         v.insert("equiv.time_s".into(), KnobValue::Int(5));
+        v.insert("equiv.induct_work".into(), KnobValue::Int(1234));
+        v.insert("equiv.bmc_work".into(), KnobValue::Int(77));
         v.insert("equiv.memory_mb".into(), KnobValue::Int(64));
         v.insert("equiv.jobs".into(), KnobValue::Int(3));
         v.insert("equiv.x_rate_warn".into(), KnobValue::Float(0.25));
@@ -321,6 +337,7 @@ mod tests {
         );
         let s = settings(&v).unwrap();
         assert_eq!(s.budget.time, Duration::from_secs(5));
+        assert_eq!((s.budget.induct_work, s.budget.bmc_work), (1234, 77));
         assert_eq!(s.budget.memory_bytes, 64 << 20);
         assert_eq!(s.budget.jobs.get(), 3);
         assert_eq!(s.x_rate_limit, (250_000, 1_000_000));
@@ -355,5 +372,43 @@ mod tests {
         for d in EquivKnobs::defs() {
             assert_eq!(d.check(&d.default).unwrap(), d.default, "{}", d.name);
         }
+    }
+
+    #[test]
+    fn the_work_knobs_count_work_and_have_a_range() {
+        for name in ["equiv.induct_work", "equiv.bmc_work"] {
+            let def = EquivKnobs::defs()
+                .into_iter()
+                .find(|d| d.name == name)
+                .unwrap();
+            assert!(def.check(&KnobValue::Int(0)).is_err(), "{name}");
+            assert!(def.check(&KnobValue::Int(-5)).is_err(), "{name}");
+            assert!(
+                def.check(&KnobValue::Int(9_007_199_254_740_992)).is_err(),
+                "{name}"
+            );
+            assert_eq!(
+                def.check(&KnobValue::Int(1)).unwrap(),
+                KnobValue::Int(1),
+                "{name}"
+            );
+            // A default is a note that names the value.
+            let notes = default_notes(&defaults());
+            let note = notes.iter().find(|d| d.message.contains(name)).unwrap();
+            assert_eq!(note.code().as_str(), "APP1003");
+            assert!(
+                note.message.contains("the value of its default"),
+                "{note:?}"
+            );
+        }
+        // The time knob is a backstop: it no longer feeds a search budget.
+        let mut v = with_clock(&["none"]);
+        v.insert("equiv.time_s".into(), KnobValue::Int(7));
+        let s = settings(&v).unwrap();
+        assert_eq!(s.budget.time, Duration::from_secs(7));
+        assert_eq!(
+            (s.budget.induct_work, s.budget.bmc_work),
+            (10_000_000, 10_000_000)
+        );
     }
 }

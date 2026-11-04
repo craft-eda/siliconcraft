@@ -135,7 +135,8 @@ fn miter(g: &Model, i: &Model) -> Aig {
 fn differs(aig: &Aig) -> bool {
     let budget = SearchBudget {
         conflicts: None,
-        time: Duration::from_secs(30),
+        work: u64::MAX,
+        backstop: Duration::from_secs(30),
         rounds: 4,
     };
     (0..aig.bads().len()).any(|t| match bmc(aig, u32::try_from(t).unwrap(), 3, &budget) {
