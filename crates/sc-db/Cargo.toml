@@ -52,5 +52,10 @@ path = "tests/command_checkpoint_cost.rs"
 
 # Own process: global allocation accounting.
 [[test]]
+name = "flatten_peak"
+path = "tests/flatten_peak.rs"
+
+# Own process: global allocation accounting.
+[[test]]
 name = "view_capture_alloc"
 path = "tests/view_capture_alloc.rs"

@@ -258,6 +258,22 @@ fn reads_as_path(paths: &HashSet<String>, name: &str) -> bool {
         .any(|(i, _)| paths.contains(&name[..=i]))
 }
 
+/// A 64-bit FNV-1a hash of the flat name `prefix` + `local` and the bit, the same for any split
+/// of the text. It only decides whether the names are compared.
+fn name_hash(prefix: &str, local: &str, bit: Option<i32>) -> u64 {
+    const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut h = BASIS;
+    let bytes = prefix.bytes().chain(local.bytes()).chain(match bit {
+        Some(b) => [1].into_iter().chain(b.to_le_bytes()),
+        None => [0].into_iter().chain([0; 4]),
+    });
+    for byte in bytes {
+        h = (h ^ u64::from(byte)).wrapping_mul(PRIME);
+    }
+    h
+}
+
 fn too_big(what: &'static str) -> DbError {
     DbError::HierTooBig(what)
 }
@@ -540,20 +556,17 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
     let top_nets = ix.nets.get(&top).unwrap_or(&no_nets);
     let mut paths: HashSet<String> = scopes.iter().skip(1).map(|s| s.prefix.clone()).collect();
     paths.extend(old_index.keys().cloned());
-    let mut seen_nets: HashSet<(String, Option<i32>)> = top_nets
+    // The names the flat design will have, by hash: a copy of each name would make the plan as
+    // large as the flat design (a hash that is seen twice is checked against the names).
+    let mut seen_nets: HashSet<u64> = top_nets
         .iter()
-        .map(|&n| {
-            (
-                d.name(*d.nets.name.get(n.raw())).to_owned(),
-                d.nets.bit_of(n),
-            )
-        })
+        .map(|&n| name_hash("", d.name(*d.nets.name.get(n.raw())), d.nets.bit_of(n)))
         .collect();
-    let mut seen_cells: HashSet<String> = HashSet::new();
+    let mut seen_cells: HashSet<u64> = HashSet::new();
     for &i in insts_of(top) {
         let name = d.name(*d.insts.name.get(i.raw()));
         if expands(&mut is_kept, i).is_none() {
-            seen_cells.insert(name.to_owned());
+            seen_cells.insert(name_hash("", name, None));
             if !reflat && reads_as_path(&paths, name) {
                 return Err(DbError::AmbiguousName(format!(
                     "cell `{name}` of the top module has a name that reads as a path into the hierarchy"
@@ -575,7 +588,8 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
     // first member of the class.
     let mut flat_of: Vec<Option<NetId>> = vec![None; total as usize];
     let mut planned = vec![false; total as usize];
-    let mut new_nets: Vec<(u32, String, Option<i32>)> = Vec::new();
+    // The class, the scope and the net whose name the flat net takes.
+    let mut new_nets: Vec<(u32, u32, NetId)> = Vec::new();
     let mut const_roots: Vec<(u32, bool)> = Vec::new();
     for sc in &scopes {
         for k in 0..ix.nets.get(&sc.module).map_or(0, Vec::len) {
@@ -601,14 +615,32 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
                     sc0.prefix.trim_end_matches('/')
                 )));
             }
-            let full = format!("{}{local}", sc0.prefix);
             let bit = d.nets.bit_of(n0);
-            if !seen_nets.insert((full.clone(), bit)) {
-                return Err(DbError::AmbiguousName(format!(
-                    "two nets would be named `{full}`"
-                )));
+            if !seen_nets.insert(name_hash(&sc0.prefix, local, bit)) {
+                let full = format!("{}{local}", sc0.prefix);
+                let same = |p: &str, l: &str, b: Option<i32>| {
+                    b == bit
+                        && p.len() + l.len() == full.len()
+                        && full.starts_with(p)
+                        && full.ends_with(l)
+                };
+                let twice = top_nets
+                    .iter()
+                    .any(|&n| same("", d.name(*d.nets.name.get(n.raw())), d.nets.bit_of(n)))
+                    || new_nets.iter().any(|&(_, s, n)| {
+                        same(
+                            &scopes[s as usize].prefix,
+                            d.name(*d.nets.name.get(n.raw())),
+                            d.nets.bit_of(n),
+                        )
+                    });
+                if twice {
+                    return Err(DbError::AmbiguousName(format!(
+                        "two nets would be named `{full}`"
+                    )));
+                }
             }
-            new_nets.push((root, full, bit));
+            new_nets.push((root, best_scope[root as usize], n0));
         }
     }
     let mut cell_plan: Vec<(usize, InstId)> = Vec::new();
@@ -624,11 +656,22 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
                     sc.prefix.trim_end_matches('/')
                 )));
             }
-            let full = format!("{}{local}", sc.prefix);
-            if !seen_cells.insert(full.clone()) {
-                return Err(DbError::AmbiguousName(format!(
-                    "two cells would be named `{full}`"
-                )));
+            if !seen_cells.insert(name_hash(&sc.prefix, local, None)) {
+                let full = format!("{}{local}", sc.prefix);
+                let same = |p: &str, l: &str| {
+                    p.len() + l.len() == full.len() && full.starts_with(p) && full.ends_with(l)
+                };
+                let twice = insts_of(top).iter().any(|&j| {
+                    expands(&mut is_kept, j).is_none()
+                        && same("", d.name(*d.insts.name.get(j.raw())))
+                }) || cell_plan
+                    .iter()
+                    .any(|&(t, j)| same(&scopes[t].prefix, d.name(*d.insts.name.get(j.raw()))));
+                if twice {
+                    return Err(DbError::AmbiguousName(format!(
+                        "two cells would be named `{full}`"
+                    )));
+                }
             }
             cell_plan.push((s, i));
         }
@@ -716,8 +759,13 @@ pub fn flatten(txn: &mut Txn) -> Result<Flattened, DbError> {
     for &(root, v) in &const_roots {
         flat_of[root as usize] = Some(txn.add_const_net(top, v)?);
     }
-    for (root, name, bit) in &new_nets {
-        flat_of[*root as usize] = Some(txn.add_net_bit(name, *bit, top)?);
+    for &(root, scope, n0) in &new_nets {
+        let name = format!(
+            "{}{}",
+            scopes[scope as usize].prefix,
+            d.name(*d.nets.name.get(n0.raw()))
+        );
+        flat_of[root as usize] = Some(txn.add_net_bit(&name, d.nets.bit_of(n0), top)?);
         out.nets += 1;
     }
     let unresolved = || DbError::HierInvariant("a net class has no flat net".to_owned());
@@ -3041,6 +3089,83 @@ mod tests {
         t.set_top(Some(top)).unwrap();
         let _ = t.commit("build");
         db
+    }
+
+    /// `top` has `o` of `outer`, which has `u0` of `inner`; `inner` has the cell `g` and the
+    /// net `w` that only it names.
+    fn nested() -> Db {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        load_libs(&mut t);
+        let inner = t.add_module("inner");
+        let w = t.add_net("w", inner).unwrap();
+        let g = t.add_inst("g", inner, G).unwrap();
+        let p = t.add_pin(g, "A").unwrap();
+        t.connect(p, Some(w)).unwrap();
+        let outer = t.add_module("outer");
+        t.add_inst("u0", outer, MasterRef::Module(inner)).unwrap();
+        let top = t.add_module("top");
+        t.add_inst("o", top, MasterRef::Module(outer)).unwrap();
+        t.set_top(Some(top)).unwrap();
+        let _ = t.commit("build");
+        db
+    }
+
+    /// The first flatten expands `outer` and keeps `inner`; `add` puts something in the top
+    /// module; the second flatten expands `inner`, whose names then meet it.
+    fn clash(add: impl FnOnce(&mut Txn, ModuleId)) -> Result<Flattened, DbError> {
+        let mut db = nested();
+        keep(&mut db, "inner", Some(Keep::Block)).unwrap();
+        flatten_db(&mut db).unwrap();
+        let mut t = db.begin();
+        let top = t.design().top.unwrap();
+        add(&mut t, top);
+        let _ = t.commit("add");
+        keep(&mut db, "inner", None).unwrap();
+        let epoch = db.snapshot().epoch;
+        let r = flatten_db(&mut db);
+        if r.is_err() {
+            assert_eq!(db.snapshot().epoch, epoch, "nothing changed");
+        }
+        r
+    }
+
+    #[test]
+    fn two_flat_nets_with_one_name_are_refused() {
+        let err = clash(|t, top| {
+            t.add_net("o/u0/w", top).unwrap();
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "two nets would be named `o/u0/w`");
+    }
+
+    #[test]
+    fn flat_nets_with_one_name_and_different_bits_are_no_clash() {
+        clash(|t, top| {
+            t.add_net_bit("o/u0/w", Some(3), top).unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn two_flat_cells_with_one_name_are_refused() {
+        let err = clash(|t, top| {
+            t.add_inst("o/u0/g", top, G).unwrap();
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "two cells would be named `o/u0/g`");
+    }
+
+    #[test]
+    fn name_hash_reads_the_joined_text_and_the_bit() {
+        assert_eq!(name_hash("a/b/", "c", None), name_hash("a/", "b/c", None));
+        assert_eq!(
+            name_hash("", "a/b/c", Some(3)),
+            name_hash("a/", "b/c", Some(3))
+        );
+        assert_ne!(name_hash("", "a/b/c", None), name_hash("", "a/b/d", None));
+        assert_ne!(name_hash("", "n", None), name_hash("", "n", Some(0)));
+        assert_ne!(name_hash("", "n", Some(1)), name_hash("", "n", Some(2)));
     }
 
     #[test]
