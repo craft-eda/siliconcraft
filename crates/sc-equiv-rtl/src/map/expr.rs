@@ -19,8 +19,10 @@
 //!   operator reads it, so the mapping never turns a z into an x.
 //! - A conversion from a four-state to a two-state type turns x and z into 0 (6.11.2, p. 110).
 //!   A constant is converted exactly; another value only if it is provably free of x
-//!   (`EQV0114` otherwise): the mapping uses `Op::TwoState` for the select of a two-state value
-//!   only. A signal is provably free of x only if it is the result of nodes of defined operands
+//!   (`EQV0114` otherwise): the mapping uses `Op::TwoState` for the select of a two-state value,
+//!   for a `?:` on a condition that may be x over arms free of x (the merge is the only x; the
+//!   operator is a two-state value as soon as it is made when its type is two-state) and for the
+//!   store of an `if` or `case` (see `proc_comb`). A signal is provably free of x only if it is the result of nodes of defined operands
 //!   or the caller marked it with [`ExprCtx::mark_defined`]; everything else may be x.
 //! - A two-state value never carries a gold x: a constant select outside it reads 0, a dynamic one
 //!   reads 0 for an index that may be x (`Op::TwoState`), and the bit-count functions need a
@@ -34,7 +36,7 @@
 //! `O(max(index width, 24))` bits. The recursion depth is the nesting of the expression, capped
 //! by [`MAX_EXPR_DEPTH`] (512 levels), which fits a stack of 2 MiB (a test checks it).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
@@ -293,6 +295,10 @@ pub struct ExprCtx<'a> {
     /// For each signal, the index in `module.nodes` of the node [`ExprCtx::emit`] made for it
     /// (`u32::MAX`: none), for [`ExprCtx::fold`].
     producer: Vec<u32>,
+    /// Signals that may be x only because a `?:` with a condition that may be x merged arms that
+    /// are free of x (11.4.11, p. 285): a two-state conversion of such a signal is exact
+    /// (`Op::TwoState`, 6.11.2, p. 110) and not `EQV0114`.
+    merge_only: BTreeSet<SigId>,
     /// The notes of the mapping so far: ignored blocks, assertions, delays and system tasks.
     pub notes: Vec<Diagnostic>,
 }
@@ -321,6 +327,7 @@ impl<'a> ExprCtx<'a> {
             inlined: 0,
             arg_depth: 0,
             producer: vec![u32::MAX; module_sigs],
+            merge_only: BTreeSet::new(),
             notes: Vec::new(),
         }
     }
@@ -1233,13 +1240,31 @@ fn conditional(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     };
     let a = arm(ctx, e, left, ty)?;
     let b = arm(ctx, e, right, ty)?;
-    ctx.emit(
+    let merge_free = |ctx: &ExprCtx<'_>, s: SigId| ctx.is_defined(s) || ctx.merge_only.contains(&s);
+    let (arms_free, cond_defined) = (
+        merge_free(ctx, a) && merge_free(ctx, b),
+        ctx.is_defined(sel),
+    );
+    let out = ctx.emit(
         Op::Mux {
             form: SelectForm::Cond,
         },
         &[sel, a, b],
         ty.width,
-    )
+    )?;
+    if cond_defined || !arms_free {
+        return Ok(out);
+    }
+    // The condition may be x and the arms are free of x, or merge only: the x comes from the
+    // merge alone (11.4.11, p. 285). A two-state result is a two-state value as soon as it is
+    // made, where an x bit reads 0 (6.11.2, p. 110); a four-state one keeps its x and converts
+    // exactly where it is converted.
+    if ty.four_state {
+        ctx.merge_only.insert(out);
+        Ok(out)
+    } else {
+        ctx.emit(Op::TwoState, &[out], ty.width)
+    }
 }
 
 fn arm(ctx: &mut ExprCtx<'_>, e: &Node, arm: &Node, ty: TypeInfo) -> R<SigId> {
@@ -2248,7 +2273,13 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         None => None,
         Some(_) => return Err(malformed(e, "conversionKind")),
     };
-    let s = map_expr(ctx, operand)?;
+    let mut s = map_expr(ctx, operand)?;
+    if from.four_state && !to.four_state && !ctx.is_defined(s) && ctx.merge_only.contains(&s) {
+        // The x is the merge of a `?:` on a condition that may be x, over arms free of x: the
+        // conversion reads it as 0 (6.11.2, p. 110).
+        let w = ctx.width(s);
+        s = ctx.emit(Op::TwoState, &[s], w)?;
+    }
     if from.four_state && !to.four_state && !ctx.is_defined(s) {
         return Err(one(Diagnostic::new(
             EQV0114,

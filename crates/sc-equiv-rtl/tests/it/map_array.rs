@@ -1039,3 +1039,38 @@ fn mutation_two_state_keeps_x_leaves_the_x_in_the_stored_value() {
         .unwrap();
     assert_eq!(exact, "1010");
 }
+
+#[test]
+fn a_conditional_on_an_x_condition_into_a_two_state_result_stores_0_for_the_x() {
+    let m = ok("two_state_cond_x");
+    for (a, b) in [
+        (0b1010u32, 0b1110u32),
+        (0b0101, 0b0101),
+        (0b1111, 0b0000),
+        (0b0011, 0b0001),
+    ] {
+        let (at, bt) = (bin(a, 4), bin(b, 4));
+        let ins = [("s", "00"), ("a", at.as_str()), ("b", bt.as_str())];
+        // The bits the arms agree on keep their value, the others read 0: a & b.
+        let want = bin(a & b, 4);
+        for name in ["y_net", "y_blk", "y_ret", "y_arg"] {
+            assert_eq!(out(&m, &ins, name), want, "{name}, a = {a}, b = {b}");
+        }
+        // A defined condition reads the arm.
+        for (t, w) in [("1", a), ("0", b)] {
+            let ins = [("t", t), ("a", at.as_str()), ("b", bt.as_str())];
+            assert_eq!(out(&m, &ins, "y_def"), bin(w, 4), "t = {t}");
+        }
+    }
+}
+
+#[test]
+fn mutation_two_state_keeps_x_leaves_the_x_of_a_conditional() {
+    use sc_equiv_model::rules::Mutation;
+    let (ast, _) = read(&bytes("two_state_cond_x")).unwrap();
+    let rules = Rules::mutated(Mutation::TwoStateKeepsX);
+    let m = sc_equiv_rtl::map::map(&ast, "two_state_cond_x", None, &rules).unwrap();
+    let ins = [("s", "00"), ("a", "1010"), ("b", "1110")];
+    let got = run_with(&m, &ins, &rules).remove("y_net").unwrap();
+    assert_eq!(got, "1x10", "the merged value keeps its x");
+}

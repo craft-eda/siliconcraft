@@ -275,9 +275,10 @@ pub const CODES: &[CodeInfo] = &[
                       a constant, and the mapping cannot show that it is never x: its \
                       cone holds an x constant, a division or remainder, a dynamic part \
                       select, or a signal that the caller marked as possibly x. The \
-                      mapping converts such a value only in the select of a two-state \
-                      value (the model operator `TwoState`) and refuses it everywhere \
-                      else. A constant is converted exactly. Make \
+                      mapping converts such a value (the model operator `TwoState`) \
+                      only in the select of a two-state value, in the store of an `if` \
+                      or `case` that may be x and in a `?:` on a condition that may be x \
+                      over arms free of x, and refuses it everywhere else. A constant is converted exactly. Make \
                       the source two-state or remove the x source. Severity: error.",
     },
     CodeInfo {
