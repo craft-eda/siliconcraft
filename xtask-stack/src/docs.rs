@@ -424,9 +424,16 @@ fn code_dollar_names(text: &str) -> String {
         if c == '`' {
             in_code = !in_code;
             out.push(c);
-        } else if c == '$' && !in_code && chars.peek().is_some_and(|n| n.is_ascii_alphabetic() || *n == '_') {
+        } else if c == '$'
+            && !in_code
+            && chars
+                .peek()
+                .is_some_and(|n| n.is_ascii_alphabetic() || *n == '_')
+        {
             out.push_str("`$");
-            while let Some(n) = chars.next_if(|n| n.is_ascii_alphanumeric() || *n == '_') {
+            while let Some(n) =
+                chars.next_if(|n| n.is_ascii_alphanumeric() || *n == '_' || *n == '$')
+            {
                 out.push(n);
             }
             out.push('`');
