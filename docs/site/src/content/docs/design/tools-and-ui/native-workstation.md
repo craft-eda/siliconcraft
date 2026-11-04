@@ -176,7 +176,12 @@ into one clipped `SceneCover`. Exact Pins become visible together
 only when their requested detail is complete. Pool credits remain charged while
 tile data is owned by cache entries, scenes or covers. The existing binary tile
 codec and egui-wgpu renderer remain in use. Viewport and effective layer changes
-replace superseded pending tile interest. Layer-control edits and the start of
+retain same-view cached exact geometry during refinement. Coarse objectless
+pin and row bounding unions are not painted as physical shapes: they cannot
+identify pin categories or real row edges. Exact fallback geometry retains
+the independent port-pin and cell-pin visibility settings. Readiness requires
+coverage of the actual demanded area after fallback composition.
+New interest replaces superseded pending tile work. Layer-control edits and the start of
 each session poll synchronize the filter, including direct public visibility
 edits. Worker completions notify egui after events are queued. After polling, the
 workstation schedules the earliest session status, acquisition, observation,
@@ -188,6 +193,12 @@ owner before acceptance, including stale replies. A failed open keeps the
 displayed scene. Disconnect or lease expiry keeps explicitly stale geometry
 with inspection actions disabled. The displayed lease renews through sc-view.
 There is no remote GUI target.
+
+Tile and session-status updates share one mode-aware status calculation.
+Live views keep their live, paused or failed state during tile delivery.
+Background detail refinement of a covered viewport does not add a transient
+loading message; uncovered areas, incomplete geometry and unavailable source
+layers remain explicit.
 
 The maintained A→B→A revisit test on checkpoint SHA-256
 `3d3c52559b27de3619afb4c4d65ba5b27a5b15b9af7f79634462672b18f4162a` records zero

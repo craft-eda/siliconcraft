@@ -73,7 +73,7 @@ fn decoder(tile: &Tile) -> ResponseDecoder {
                         y: i32::MAX,
                     },
                 ),
-                lod: 3,
+                lod: tile.lod,
                 max_records: u32::try_from(tile.records.len().max(100)).unwrap(),
                 layers: vec![
                     LayerKind::Die,
@@ -186,6 +186,65 @@ fn cover_marquee_deduplicates_across_tiles_in_source_order() {
         []
     );
     assert_eq!(cover.pick([f64::NAN, 5.0], 0.0, &visible), None);
+}
+
+#[test]
+fn coarse_pin_and_row_unions_do_not_paint_fake_shapes() {
+    let mut pin = record(None, [0, 0, 100, 100]);
+    pin.layer = LayerKind::Pins;
+    let mut row = record(None, [0, 0, 100, 100]);
+    row.layer = LayerKind::Rows;
+    let mut aggregate = tile(vec![row, pin]);
+    aggregate.lod = 1;
+    let scene = Scene::from_tile(key(), reply(aggregate)).unwrap();
+    let cover = crate::SceneCover::new(
+        key(),
+        [LayerKind::Rows, LayerKind::Pins]
+            .into_iter()
+            .map(|layer| crate::CoverRegion {
+                scene: scene.clone(),
+                layer,
+                clip: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 100.0,
+                    height: 100.0,
+                },
+            })
+            .collect(),
+    )
+    .unwrap();
+    for (cell_pins, port_pins) in [(false, true), (true, false), (true, true)] {
+        let mut visibility = SceneVisibility::default();
+        visibility.cell_pins = cell_pins;
+        visibility.port_pins = port_pins;
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.5);
+        let mut viewport = Viewport::physical();
+        viewport.pan(egui::vec2(20.25, 180.25));
+        viewport.zoom_at(2.5, egui::pos2(20.25, 180.25));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                crate::draw_scene_cover(
+                    ui,
+                    &cover,
+                    &mut viewport,
+                    &[],
+                    &visibility,
+                    crate::CanvasTool::Select,
+                );
+            },
+        );
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO || rect.stroke.color == crate::canvas::ROW)), "unclassifiable pin unions and row union edges must not paint");
+        output.drop_without_applying_deltas();
+    }
 }
 
 #[test]

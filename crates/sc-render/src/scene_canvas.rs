@@ -312,6 +312,15 @@ fn paint_scene_content(
         .paint_records()
         .filter(|record| visibility.show_source(record.layer, record.object))
     {
+        // Coarse objectless pin and row rectangles are bounding unions, not
+        // source shapes or pin categories. Their outlines/fills are misleading.
+        if scene.lod() < 2
+            && record.object.is_none()
+            && matches!(record.layer, LayerKind::Pins | LayerKind::Rows)
+            && record.value == RecordValue::Rectangle
+        {
+            continue;
+        }
         let color = layer_color(record.layer);
         let rect = screen_rect(viewport, record_bounds(record));
         match record.value {

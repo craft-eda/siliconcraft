@@ -748,15 +748,28 @@ impl StableTiles {
     pub(super) fn request_count(&self) -> u64 {
         self.requests
     }
+    pub(super) fn status_geometry_ready(&self) -> bool {
+        self.current_ready
+            && self.cover.as_ref().is_some_and(|cover| {
+                cover.regions().iter().all(|region| {
+                    !matches!(region.layer, LayerKind::Rows | LayerKind::Pins)
+                        || region.scene.lod() >= 2
+                })
+            })
+    }
     pub(super) fn status(&self) -> &'static str {
         if self.incomplete {
             "Ready · geometry incomplete"
+        } else if !self.status_geometry_ready() {
+            if self.source_partial {
+                "Loading geometry detail… · some layers unavailable"
+            } else {
+                "Loading geometry detail…"
+            }
         } else if self.source_partial {
             "Ready · some layers unavailable"
-        } else if self.detail_complete {
-            "Ready · local checkpoint"
         } else {
-            "Loading geometry detail…"
+            "Ready · local checkpoint"
         }
     }
     pub(super) fn interest_generation(&self) -> u64 {
@@ -1041,6 +1054,7 @@ impl StableTiles {
 struct LayerCover {
     regions: Vec<sc_render::CoverRegion>,
     detail_complete: bool,
+    has_aggregate: bool,
 }
 fn cover_has_source_gaps(cover: &sc_render::SceneCover) -> bool {
     cover.regions().iter().any(|region| {
@@ -1316,7 +1330,6 @@ fn compose_cover(
         .map_err(|_| GridError::Capacity)?;
     let mut detail_complete = true;
     let mut full = true;
-    let mut pin_exact = false;
     let mut deferred_layers = Vec::new();
     deferred_layers
         .try_reserve_exact(layers.len())
@@ -1339,11 +1352,17 @@ fn compose_cover(
         );
         let mixed_levels = layer_cells.iter().any(|cell| cell.level != cells[0].level);
         let layer_cover = compose_layer(cache, authority, template, &layer_cells, capacity)?;
-        if fallback.is_some() && mixed_levels && layer_cover.regions.len() != layer_cells.len() {
+        let preserve_source = matches!(layer, LayerKind::Rows | LayerKind::Pins)
+            && layer_cover.has_aggregate
+            && fallback.is_some_and(|old| {
+                old.regions()
+                    .iter()
+                    .any(|region| region.layer == layer && region.scene.lod() >= 2)
+            });
+        if fallback.is_some()
+            && (preserve_source || mixed_levels && layer_cover.regions.len() != layer_cells.len())
+        {
             deferred_layers.push(layer);
-        }
-        if layer == LayerKind::Pins {
-            pin_exact = layer_cover.detail_complete;
         }
         if layer != LayerKind::Labels && layer_cover.regions.len() != layer_cells.len() {
             full = false;
@@ -1367,25 +1386,62 @@ fn compose_cover(
     regions.retain(|region| !deferred_layers.contains(&region.layer));
     let new_count = regions.len();
     if let Some(old) = fallback {
-        retain_fallback_regions(
-            &mut regions,
-            old,
-            authority.key,
-            cells,
-            layers,
-            capacity,
-            pin_exact,
-        )?;
+        retain_fallback_regions(&mut regions, old, authority.key, cells, layers, capacity)?;
     }
     let count = regions.len();
     let cover =
         sc_render::SceneCover::new(authority.key, regions).map_err(|_| GridError::InvalidBounds)?;
+    full &= deferred_layers_covered(&cover, cells, &deferred_layers)?;
     Ok((
         cover,
         detail_complete && full && count == new_count,
         full,
         count,
     ))
+}
+
+// Each existing cover is a validated disjoint partition. Both loops are bounded
+// by the admitted visible-region capacity and allocate no additional backing.
+fn deferred_layers_covered(
+    cover: &sc_render::SceneCover,
+    cells: &[GridCell],
+    layers: &[LayerKind],
+) -> Result<bool, GridError> {
+    for &layer in layers.iter().filter(|layer| **layer != LayerKind::Labels) {
+        for &cell in cells {
+            let target = TileGrid::bounds(cell)?;
+            let area = |lo: i32, hi: i32| {
+                u128::try_from(i64::from(hi) - i64::from(lo)).map_err(|_| GridError::InvalidBounds)
+            };
+            let target_area = area(target.lo.x, target.hi.x)? * area(target.lo.y, target.hi.y)?;
+            let mut covered = 0_u128;
+            for region in cover
+                .regions()
+                .iter()
+                .filter(|region| region.layer == layer)
+            {
+                // Coarse pin/row unions are intentionally not painted and do
+                // not establish truthful retained-source coverage.
+                if matches!(layer, LayerKind::Pins | LayerKind::Rows) && region.scene.lod() < 2 {
+                    continue;
+                }
+                let bounds = TileGrid::bounds(cell_from_clip(region.clip)?)?;
+                let lo_x = bounds.lo.x.max(target.lo.x);
+                let lo_y = bounds.lo.y.max(target.lo.y);
+                let hi_x = bounds.hi.x.min(target.hi.x);
+                let hi_y = bounds.hi.y.min(target.hi.y);
+                if lo_x < hi_x && lo_y < hi_y {
+                    covered = covered
+                        .checked_add(area(lo_x, hi_x)? * area(lo_y, hi_y)?)
+                        .ok_or(GridError::Capacity)?;
+                }
+            }
+            if covered != target_area {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 #[allow(
     clippy::cast_possible_truncation,
@@ -1436,7 +1492,6 @@ fn retain_fallback_regions(
     cells: &[GridCell],
     layers: &[LayerKind],
     capacity: usize,
-    pin_exact: bool,
 ) -> Result<(), GridError> {
     use std::collections::{HashMap, HashSet};
     if old.view_key() != authority {
@@ -1472,9 +1527,7 @@ fn retain_fallback_regions(
         .try_reserve(old.regions().len())
         .map_err(|_| GridError::Capacity)?;
     for (index, region) in old.regions().iter().enumerate() {
-        if !layers.contains(&region.layer)
-            || (region.layer == LayerKind::Pins && !pin_exact && region.scene.lod() >= 2)
-        {
+        if !layers.contains(&region.layer) {
             continue;
         }
         let cell = cell_from_clip(region.clip)?;
@@ -1541,6 +1594,34 @@ fn displayed_partial_cover(
     compose_cover(cache, authority, keys, cells, layers, capacity, false, None)
         .map(|(_, _, _, count)| count)
 }
+fn exact_ancestor(
+    cache: &mut TileCache,
+    authority: DisplayRequest,
+    template: TileKey,
+    mut cell: GridCell,
+) -> Option<Scene> {
+    while cell.level < 32 {
+        cell = GridCell {
+            level: cell.level + 1,
+            x: cell.x.div_euclid(2),
+            y: cell.y.div_euclid(2),
+        };
+        let mut key = template;
+        key.cell = cell;
+        key.lod = if template.layer == LayerKind::Labels {
+            3
+        } else {
+            2
+        };
+        if let Some(scene) = cache
+            .get(authority, &key)
+            .filter(|scene| !scene.metadata().truncated)
+        {
+            return Some(scene);
+        }
+    }
+    None
+}
 fn compose_layer(
     cache: &mut TileCache,
     authority: DisplayRequest,
@@ -1582,12 +1663,23 @@ fn compose_layer(
         .copied()
         .all(|cell| exact(cache, cell).is_some());
     let pins_wait_for_all = template.layer == LayerKind::Pins && !all_exact;
+    let pin_ancestors_complete = !pins_wait_for_all
+        || cells
+            .iter()
+            .copied()
+            .all(|cell| exact_ancestor(cache, authority, template, cell).is_some());
+    let mut has_aggregate = false;
     let mut regions = Vec::new();
     regions
         .try_reserve_exact(cells.len())
         .map_err(|_| GridError::Capacity)?;
     for cell in cells.iter().copied() {
         let best_exact = (!pins_wait_for_all).then(|| exact(cache, cell)).flatten();
+        let best_exact = best_exact.or_else(|| {
+            (template.layer != LayerKind::Labels && pin_ancestors_complete)
+                .then(|| exact_ancestor(cache, authority, template, cell))
+                .flatten()
+        });
         let scene = if best_exact.is_some() || template.layer == LayerKind::Labels {
             best_exact
         } else {
@@ -1600,6 +1692,7 @@ fn compose_layer(
                     .get(authority, &key)
                     .filter(|scene| !scene.metadata().truncated)
                 {
+                    has_aggregate = true;
                     break Some(scene);
                 }
                 if ancestor.level == 32 {
@@ -1631,6 +1724,7 @@ fn compose_layer(
     Ok(LayerCover {
         regions,
         detail_complete: all_exact,
+        has_aggregate,
     })
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1884,11 +1978,223 @@ impl TileGrid {
 
 #[cfg(test)]
 mod tests {
+    fn coarse_scene(key: sc_view::ViewKey) -> sc_render::Scene {
+        use sc_view::{
+            LeaseId, RequestId,
+            client::{ResponseDecoder, ViewReply},
+            frame::{Frame, FrameKind, encode_frame},
+            limits::Limits,
+            request::{Request, TileBounds, TileQuery},
+            response::{QueryResult, TileMetadata},
+            tile::{Tile, encode_tile},
+        };
+        let limits = Limits::default();
+        let mut decoder = ResponseDecoder::new(limits.clone()).unwrap();
+        decoder
+            .expect(
+                RequestId(1),
+                &Request::TileQuery(TileQuery {
+                    lease: LeaseId(1),
+                    key,
+                    rect: super::super::domain(),
+                    lod: 1,
+                    bounds: TileBounds::Source,
+                    layers: vec![
+                        sc_view::request::LayerKind::Pins,
+                        sc_view::request::LayerKind::Rows,
+                    ],
+                    max_records: 1,
+                }),
+            )
+            .unwrap();
+        let metadata = QueryResult {
+            key,
+            data: TileMetadata {
+                tile_id: 7,
+                unavailable_layers: vec![],
+            },
+            truncated: false,
+            next: None,
+        };
+        let json =
+            serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0", "id":"1", "result":metadata}))
+                .unwrap();
+        let frame = |kind, payload| {
+            encode_frame(
+                &Frame {
+                    kind,
+                    request_id: 1,
+                    payload,
+                },
+                &limits,
+            )
+            .unwrap()
+        };
+        assert!(
+            decoder
+                .feed(&frame(FrameKind::Json, json))
+                .unwrap()
+                .is_empty()
+        );
+        let tile = Tile {
+            key,
+            tile_id: 7,
+            lod: 1,
+            records: vec![],
+            label_pool: vec![],
+        };
+        let result = decoder
+            .feed(&frame(
+                FrameKind::Tile,
+                encode_tile(&tile, &limits).unwrap(),
+            ))
+            .unwrap();
+        let Ok(ViewReply::Tile(reply)) = result.into_iter().next().unwrap().1 else {
+            panic!("expected coarse tile")
+        };
+        sc_render::Scene::from_tile(key, reply).unwrap()
+    }
     use super::*;
     use sc_view::LeaseId;
 
     fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })
+    }
+    fn live_status_with_coarse_rows() -> super::super::Session {
+        let mut session = super::super::test_support::live_status_session();
+        let authority = session.display.unwrap();
+        let exact = TileKey {
+            layer: LayerKind::Rows,
+            ..key(0)
+        };
+        let coarse = TileKey { lod: 1, ..exact };
+        let mut scheduler = TileScheduler::new(authority, std::num::NonZeroUsize::new(4).unwrap());
+        scheduler.set_visible(vec![exact]).unwrap();
+        scheduler.cache.insert(coarse, coarse_scene(authority.key));
+        let mut stable = StableTiles {
+            authority,
+            scheduler,
+            cells: vec![exact.cell],
+            layers: vec![exact.layer],
+            cover: None,
+            detail_complete: false,
+            incomplete: false,
+            source_partial: false,
+            current_ready: false,
+            displayed: true,
+            interest_rejected: false,
+            pending: None,
+            max_records: 128,
+            cover_capacity: 4,
+            requests: 0,
+            evictions: 0,
+            retirements: 0,
+            interest_generation: 1,
+            #[cfg(feature = "review-metrics")]
+            review: None,
+        };
+        stable.rebuild_cover().unwrap();
+        assert!(stable.current_ready);
+        assert!(!stable.detail_complete);
+        assert!(!stable.settled());
+        assert_eq!(stable.cover.as_ref().unwrap().regions().len(), 1);
+        session.cover = stable.cover.clone();
+        session.stable = Some(stable);
+        session
+    }
+    fn add_exact_row_ancestor(session: &mut super::super::Session) {
+        let stable = session.stable.as_mut().unwrap();
+        let parent = TileKey {
+            cell: GridCell {
+                level: 4,
+                x: 0,
+                y: 0,
+            },
+            layer: LayerKind::Rows,
+            ..key(0)
+        };
+        let source = Scene::from_tile(
+            parent.view,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        stable.scheduler.cache.insert(parent, source);
+        stable.rebuild_cover().unwrap();
+        assert!(stable.current_ready);
+        assert!(!stable.detail_complete);
+        assert!(!stable.settled());
+        assert!(
+            stable
+                .cover
+                .as_ref()
+                .unwrap()
+                .regions()
+                .iter()
+                .all(|region| region.scene.lod() >= 2)
+        );
+        session.cover = stable.cover.clone();
+    }
+    #[test]
+    fn checkpoint_status_keeps_coarse_rows_pending_and_exact_ancestor_calm() {
+        let mut session = live_status_with_coarse_rows();
+        let stable = session.stable.as_mut().unwrap();
+        assert_eq!(stable.status(), "Loading geometry detail…");
+        stable.source_partial = true;
+        assert_eq!(
+            stable.status(),
+            "Loading geometry detail… · some layers unavailable"
+        );
+        add_exact_row_ancestor(&mut session);
+        let stable = session.stable.as_ref().unwrap();
+        assert_eq!(stable.status(), "Ready · local checkpoint");
+    }
+    #[test]
+    fn live_status_keeps_usable_current_cover_calm_during_refinement() {
+        let mut session = live_status_with_coarse_rows();
+        session.refresh_text();
+        assert_eq!(session.status, "Live · up to date · geometry pending");
+        session.stable.as_mut().unwrap().source_partial = true;
+        session.refresh_text();
+        assert_eq!(
+            session.status,
+            "Live · up to date · geometry pending · some layers unavailable"
+        );
+        add_exact_row_ancestor(&mut session);
+        session.refresh_text();
+        assert_eq!(session.status, "Live · up to date");
+        session.stable.as_mut().unwrap().source_partial = true;
+        session.refresh_text();
+        assert_eq!(
+            session.status,
+            "Live · up to date · some layers unavailable"
+        );
+        session.stable.as_mut().unwrap().incomplete = true;
+        session.refresh_text();
+        assert_eq!(
+            session.status,
+            "Live · up to date · geometry incomplete · some layers unavailable"
+        );
+        let stable = session.stable.as_mut().unwrap();
+        stable.incomplete = false;
+        stable
+            .interest(rect(-8, 0, 8, 8), 64.0, &[LayerKind::Rows])
+            .unwrap();
+        assert!(!stable.current_ready);
+        assert_eq!(stable.cover.as_ref().unwrap().regions().len(), 1);
+        session.refresh_text();
+        assert_eq!(session.status, "Live · up to date · geometry pending");
+        session.acquiring = Some(sc_view::RequestId(99));
+        session.refresh_text();
+        assert_eq!(
+            session.status,
+            "Live · staging accepted data · geometry pending"
+        );
+        session.scene = None;
+        session.refresh_text();
+        assert_eq!(session.status, "Live · staging accepted data");
+        session.acquiring = None;
+        session.refresh_text();
+        assert_eq!(session.status, "Live · waiting for accepted data");
     }
     #[test]
     fn visible_demand_requests_coverage_then_exact_and_labels_at_selected_level() {
@@ -3030,6 +3336,235 @@ mod tests {
         assert_eq!(scheduler.next(), Some(key(0)));
     }
 
+    #[test]
+    fn deferred_layer_readiness_requires_final_fallback_cover_of_each_root() {
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: key(0).view,
+        };
+        let old_scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let aggregate = coarse_scene(authority.key);
+        let cells = [
+            GridCell {
+                level: 3,
+                x: 0,
+                y: 0,
+            },
+            GridCell {
+                level: 3,
+                x: 1,
+                y: 0,
+            },
+        ];
+        let mut parent = key(0);
+        parent.layer = LayerKind::Rows;
+        parent.cell = GridCell {
+            level: 4,
+            x: 0,
+            y: 0,
+        };
+        parent.lod = 1;
+        let keys: Vec<_> = cells
+            .iter()
+            .copied()
+            .map(|cell| TileKey {
+                cell,
+                lod: 2,
+                ..parent
+            })
+            .collect();
+        for complete in [false, true] {
+            let mut cache = TileCache::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+            cache.insert(parent, aggregate.clone());
+            let old_regions = cells
+                .iter()
+                .take(if complete { 2 } else { 1 })
+                .map(|cell| sc_render::CoverRegion {
+                    scene: old_scene.clone(),
+                    layer: LayerKind::Rows,
+                    clip: sc_render::Rect {
+                        x: if cell.x == 0 { 0.0 } else { 8.0 },
+                        y: 0.0,
+                        width: 8.0,
+                        height: 8.0,
+                    },
+                })
+                .collect();
+            let old = sc_render::SceneCover::new(authority.key, old_regions).unwrap();
+            let (cover, detail, full, _) = compose_cover(
+                &mut cache,
+                authority,
+                &keys,
+                &cells,
+                &[LayerKind::Rows],
+                8,
+                false,
+                Some(&old),
+            )
+            .unwrap();
+            assert!(!detail);
+            assert_eq!(cover.regions().len(), if complete { 2 } else { 1 });
+            assert_eq!(
+                full, complete,
+                "partial fallback cannot certify current coverage"
+            );
+        }
+    }
+    #[test]
+    fn zoom_keeps_prior_exact_rows_and_pins_when_only_coarse_tiles_are_ready() {
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: key(0).view,
+        };
+        let old_scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let coarse_scene = coarse_scene(authority.key);
+        let mut cache = TileCache::new(authority, std::num::NonZeroUsize::new(16).unwrap());
+        let cells = [
+            GridCell {
+                level: 3,
+                x: 0,
+                y: 0,
+            },
+            GridCell {
+                level: 3,
+                x: 1,
+                y: 0,
+            },
+        ];
+        let layers = [LayerKind::Rows, LayerKind::Pins];
+        let old = sc_render::SceneCover::new(
+            authority.key,
+            layers
+                .iter()
+                .copied()
+                .map(|layer| sc_render::CoverRegion {
+                    scene: old_scene.clone(),
+                    layer,
+                    clip: sc_render::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 16.0,
+                        height: 16.0,
+                    },
+                })
+                .collect(),
+        )
+        .unwrap();
+        let mut keys = Vec::new();
+        for layer in layers {
+            let mut parent = key(0);
+            parent.layer = layer;
+            parent.cell = GridCell {
+                level: 4,
+                x: 0,
+                y: 0,
+            };
+            parent.lod = 1;
+            cache.insert(parent, coarse_scene.clone());
+            for cell in cells {
+                keys.push(TileKey {
+                    cell,
+                    lod: 2,
+                    ..parent
+                });
+            }
+        }
+        let (cover, detail, _, _) = compose_cover(
+            &mut cache,
+            authority,
+            &keys,
+            &cells,
+            &layers,
+            16,
+            false,
+            Some(&old),
+        )
+        .unwrap();
+        assert!(!detail);
+        for layer in layers {
+            let regions: Vec<_> = cover
+                .regions()
+                .iter()
+                .filter(|region| region.layer == layer)
+                .collect();
+            assert_eq!(regions.len(), 2);
+            assert!(
+                regions
+                    .iter()
+                    .all(|region| std::ptr::eq(region.scene.metadata(), old_scene.metadata())),
+                "previous exact {layer:?} must survive while only coarse unions are available"
+            );
+        }
+    }
+    #[test]
+    fn zoom_fallback_prefers_complete_exact_ancestor_over_coarse_unions() {
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: key(0).view,
+        };
+        let exact_parent = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let coarse_parent = coarse_scene(authority.key);
+        let mut cache = TileCache::new(authority, std::num::NonZeroUsize::new(8).unwrap());
+        let cells = [
+            GridCell {
+                level: 3,
+                x: 0,
+                y: 0,
+            },
+            GridCell {
+                level: 3,
+                x: 1,
+                y: 0,
+            },
+        ];
+        for layer in [LayerKind::Rows, LayerKind::Pins] {
+            let mut parent = key(0);
+            parent.layer = layer;
+            parent.cell = GridCell {
+                level: 4,
+                x: 0,
+                y: 0,
+            };
+            parent.lod = 2;
+            cache.insert(parent, exact_parent.clone());
+            parent.lod = 1;
+            cache.insert(parent, coarse_parent.clone());
+            let mut desired = parent;
+            desired.lod = 2;
+            desired.cell = cells[0];
+            let cover = compose_layer(&mut cache, authority, desired, &cells, 2).unwrap();
+            assert!(
+                !cover.detail_complete,
+                "cached ancestor must not claim new child replies settled"
+            );
+            assert_eq!(cover.regions.len(), 2);
+            assert!(
+                cover
+                    .regions
+                    .iter()
+                    .all(|region| std::ptr::eq(region.scene.metadata(), exact_parent.metadata())),
+                "complete exact source ancestor should win over coarse unions for {layer:?}"
+            );
+        }
+    }
     #[test]
     fn grid_cover_keeps_pin_layer_coherent_until_all_exact_tiles_are_ready() {
         let authority = DisplayRequest {

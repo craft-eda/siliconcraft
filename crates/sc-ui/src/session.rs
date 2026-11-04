@@ -13,6 +13,75 @@ mod tiles;
 mod tests {
     use super::*;
     #[test]
+    fn geometry_status_updates_keep_live_mode_and_paused_or_failed_state() {
+        let mut session = test_support::live_status_session();
+        session.refresh_text();
+        assert_eq!(session.status, "Live · up to date");
+        for geometry in ["Ready · local checkpoint", "Loading geometry detail…"] {
+            session.refresh_geometry_text(geometry);
+            assert_eq!(session.status, "Live · up to date");
+        }
+        session.set_continuous_update(false);
+        session.refresh_geometry_text("Ready · local checkpoint");
+        assert_eq!(session.status, "Live · paused");
+        session.live.issue = Some("Status unavailable: connection interrupted".into());
+        session.refresh_geometry_text("Ready · local checkpoint");
+        assert_eq!(
+            session.status,
+            "Live · paused · Status unavailable: connection interrupted"
+        );
+        session.expire_display("controlled test expiry".into());
+        let expired = session.status.clone();
+        session.refresh_geometry_text("Ready · local checkpoint");
+        assert_eq!(session.status, expired);
+        session.disconnect();
+        let disconnected = session.status.clone();
+        session.refresh_geometry_text("Ready · local checkpoint");
+        assert_eq!(session.status, disconnected);
+    }
+    #[test]
+    fn tile_promotion_keeps_live_status_and_source_availability() {
+        let mut session = test_support::live_status_session();
+        let bounds = rect([0, 0, 100, 100]);
+        session.request_view(bounds);
+        let query = test_support::hold_view(&mut session, RequestId(17));
+        let tile = test_support::decode_query_with_unavailable(
+            test_support::key(),
+            vec![],
+            false,
+            1,
+            query.rect,
+            vec![sc_view::response::LayerUnavailable {
+                layer: LayerKind::Pins,
+                reason: "pin source unavailable".into(),
+                partial: true,
+            }],
+        );
+        assert!(session.promote_tile(RequestId(17), test_support::key(), tile));
+        assert_eq!(
+            session.status,
+            "Live · up to date · some layers unavailable"
+        );
+        session.refresh_text();
+        assert_eq!(
+            session.status,
+            "Live · up to date · some layers unavailable"
+        );
+    }
+    #[test]
+    fn geometry_status_updates_preserve_checkpoint_availability() {
+        let mut session = test_support::connected_session();
+        for status in [
+            "Ready · local checkpoint",
+            "Ready · geometry incomplete",
+            "Ready · some layers unavailable",
+            "Loading geometry detail…",
+        ] {
+            session.refresh_geometry_text(status);
+            assert_eq!(session.status, status);
+        }
+    }
+    #[test]
     fn measurement_observation_tracks_exact_promoted_request_and_truncation() {
         let mut session = test_support::connected_session();
         session.fit_pending = false;
@@ -1624,7 +1693,8 @@ impl Session {
                         stable.mark_displayed();
                     }
                 }
-                self.status = stable.status().into();
+                let status = stable.status();
+                self.refresh_geometry_text(status);
             }
             return;
         }
@@ -1730,19 +1800,20 @@ impl Session {
         match Scene::from_tile(key, tile) {
             Ok(scene) => {
                 let metadata = scene.metadata();
-                self.status = if metadata.truncated {
-                    "Ready · geometry truncated".into()
+                let status = if metadata.truncated {
+                    "Ready · geometry truncated"
                 } else if metadata.data.unavailable_layers.is_empty() {
-                    "Ready · local checkpoint".into()
+                    "Ready · local checkpoint"
                 } else {
-                    "Ready · some layers unavailable".into()
+                    "Ready · some layers unavailable"
                 };
+                self.scene = Some(scene);
+                self.proof = Some((id, proof));
+                self.refresh_geometry_text(status);
                 if let Some(message) = self.design_fit_message() {
                     self.status.push_str(" · ");
                     self.status.push_str(message);
                 }
-                self.scene = Some(scene);
-                self.proof = Some((id, proof));
                 true
             }
             Err(error) => {
@@ -1913,6 +1984,13 @@ impl Session {
             |stable| stable.incomplete,
         )
     }
+    fn refresh_geometry_text(&mut self, status: &str) {
+        if self.is_live() {
+            self.refresh_text();
+        } else {
+            self.status = status.into();
+        }
+    }
     pub fn request_view(&mut self, bounds: Rect) {
         if self.stable.is_some() && !self.inspection_available() {
             return;
@@ -1939,7 +2017,8 @@ impl Session {
         {
             self.cover = stable.cover.clone();
             if stable.current_ready {
-                self.status = stable.status().into();
+                let status = stable.status();
+                self.refresh_geometry_text(status);
             }
         }
         if self.wanted == Some(bounds) {
@@ -1988,7 +2067,8 @@ impl Session {
         {
             self.cover = stable.cover.clone();
             if stable.current_ready {
-                self.status = stable.status().into();
+                let status = stable.status();
+                self.refresh_geometry_text(status);
             }
         }
         self.requested = None;

@@ -902,7 +902,7 @@ impl Session {
             if let Some(stable) = &self.stable {
                 if stable.incomplete {
                     self.status.push_str(" · geometry incomplete");
-                } else if !stable.settled() {
+                } else if !stable.status_geometry_ready() {
                     self.status.push_str(" · geometry pending");
                 }
                 if stable.source_partial {
