@@ -364,13 +364,6 @@ fn write_out_of_range_does_nothing() {
 // ---- refusals ----
 
 #[test]
-fn missing_else_in_comb_is_eqv0122() {
-    let d = err("comb_latch");
-    assert_eq!(*d[0].code(), EQV0122);
-    assert!(d[0].message.contains("`y`"), "{}", d[0].message);
-}
-
-#[test]
 fn eqv0122_names_the_block_position() {
     let d = err("comb_latch");
     assert_eq!(*d[0].code(), EQV0122);
