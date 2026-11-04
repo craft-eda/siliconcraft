@@ -454,11 +454,22 @@ fn measure_trial() {
     let tk = TimingKnobs::from_values(&ctx.env.knobs).unwrap();
     let wk = WireKnobs::from_values(&ctx.env.knobs).unwrap();
     let hk = HfnKnobs::from_values(&ctx.env.knobs).unwrap();
-    let unit = sc_timing::wire::unit_rc::UnitRc::from_layers(
-        snap.design.libs.as_ref().unwrap().layers(),
-        u32::try_from(wk.layers).unwrap(),
+    use sc_timing::wire::unit_rc::UnitRc;
+    let unit = match UnitRc::explicit(
+        "signal",
+        wk.signal_r_kohm_per_um,
+        wk.signal_c_ff_per_um,
+        wk.layers != 0,
     )
-    .unwrap();
+    .unwrap()
+    {
+        Some(u) => u,
+        None => UnitRc::from_layers(
+            snap.design.libs.as_ref().unwrap().layers(),
+            u32::try_from(wk.layers).unwrap(),
+        )
+        .unwrap(),
+    };
     std::fs::write(
         out.join("unit_rc.json"),
         json!({"h": [unit.h.0, unit.h.1], "v": [unit.v.0, unit.v.1]}).to_string(),
