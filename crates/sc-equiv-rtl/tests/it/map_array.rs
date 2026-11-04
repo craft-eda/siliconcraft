@@ -966,3 +966,19 @@ fn power_of_another_base_with_a_variable_exponent_is_eqv0159() {
         d[0].message
     );
 }
+
+#[test]
+fn a_case_with_a_constant_selector_runs_the_matching_item_only() {
+    let m = ok("case_const_selector");
+    for a in 0..16u32 {
+        let at = bin(a, 4);
+        let ins = [("a", at.as_str())];
+        assert_eq!(out(&m, &ins, "y"), bin(a, 4), "a = {a}");
+        // Assigned in the live item only: no latch.
+        assert_eq!(out(&m, &ins, "z"), bin(!a & 0xf, 4), "a = {a}");
+        // The wildcard item `3'b1?1` matches 3'b101.
+        assert_eq!(out(&m, &ins, "w"), bin(a, 4), "a = {a}");
+        // No item matches 2'b11: the default runs.
+        assert_eq!(out(&m, &ins, "v"), bin((a + 1) & 0xf, 4), "a = {a}");
+    }
+}

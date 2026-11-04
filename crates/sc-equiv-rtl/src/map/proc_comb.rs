@@ -31,6 +31,7 @@
 //! - A `case` without `default` whose constant items cover every two-state value of the selector
 //!   is a full case: it infers no latch. The cover is decided by splitting the selector bits
 //!   with a budget of 65536 steps; past it the case counts as not covered.
+//! - A plain `case` on a constant selector with constant labels runs the matching item only.
 //! - A constant `if` condition folds before the branches are lowered, so a dead branch is never
 //!   read and cannot make a loop or a latch.
 //! - A bit that is written on some path of a combinational block and assigned on every path
@@ -1895,6 +1896,32 @@ impl Lower<'_, '_> {
         let default_stmt = ast.child(n, "defaultCase").map_err(one)?;
         // Cover and overlap need every label to be a constant.
         let all_const = labels.iter().all(|(l, _)| l.konst.is_some());
+        // A plain case on a constant selector runs the first item whose label matches, or the
+        // default, and no other (IEEE 1800-2023 12.5): the others are dead, as the branches of
+        // an `if` with a constant condition, so a variable they leave unassigned is no latch.
+        if check == Check::None
+            && all_const
+            && let Some(sbits) = self.ctx.const_of(selector)?
+            && sbits.is_two_valued()
+        {
+            let hit =
+                labels.iter().find(|(l, _)| {
+                    let Some(k) = &l.konst else {
+                        return false;
+                    };
+                    sbits.bits().iter().enumerate().all(|(i, sb)| {
+                        l.wild.get(i).copied().unwrap_or(false) || k.get(i) == Some(sb)
+                    })
+                });
+            let live = match hit {
+                Some((_, idx)) => Some(bodies[*idx]),
+                None => default_stmt,
+            };
+            return match live {
+                Some(body) => self.stmt(body),
+                None => Ok(()),
+            };
+        }
         let full = default_stmt.is_none() && all_const && Self::covers(&labels, sel_w);
         let mut branches = Vec::new();
         for b in &bodies {
