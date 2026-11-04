@@ -171,7 +171,8 @@ pub struct BuildKnobs {
     pub vg: bool,
     /// The most sinks of a net that the dynamic program takes (`opt.buffer.dp_sinks`).
     pub dp_sinks: usize,
-    /// The step between candidates in database units (`opt.buffer.dp_step_um`), at least 1.
+    /// The step between candidates in database units (`opt.buffer.dp_step_um`), 0 when the
+    /// timer has no wire model (no repeaters, no dynamic program).
     pub step_dbu: i64,
 }
 

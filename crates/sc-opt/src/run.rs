@@ -227,11 +227,32 @@ impl Builder<'_> {
         entry: Point,
         terms: &[Term],
     ) -> Result<Option<Vec<Term>>, Diagnostic> {
-        // Mode `full`: critical sinks stay on the input net [@singh90]; the rest is clustered.
-        let (crit, rest): (Vec<Term>, Vec<Term>) = terms
-            .iter()
-            .cloned()
-            .partition(|t| self.input.knobs.full && t.q_ps < self.input.knobs.critical_slack);
+        // Mode `full`: the most critical sinks stay on the input net [@singh90], as many as fit
+        // half a stage of the largest buffer; the rest is clustered.
+        let mut crit_idx: Vec<usize> = (0..terms.len())
+            .filter(|&i| self.input.knobs.full && terms[i].q_ps < self.input.knobs.critical_slack)
+            .collect();
+        crit_idx.sort_by(|&a, &b| terms[a].q_ps.total_cmp(&terms[b].q_ps).then(a.cmp(&b)));
+        let (cap_room, fo_room) = (0.5 * self.cx.cap_limit(), 0.5 * self.cx.fanout_limit());
+        let (mut cap, mut fo) = (0.0, 0.0);
+        crit_idx.retain(|&i| {
+            let fits = cap + terms[i].cap_ff <= cap_room && fo + terms[i].fanout <= fo_room;
+            if fits {
+                cap += terms[i].cap_ff;
+                fo += terms[i].fanout;
+            }
+            fits
+        });
+        crit_idx.sort_unstable();
+        let held = |i: usize| crit_idx.binary_search(&i).is_ok();
+        let crit: Vec<Term> = (0..terms.len())
+            .filter(|&i| held(i))
+            .map(|i| terms[i].clone())
+            .collect();
+        let rest: Vec<Term> = (0..terms.len())
+            .filter(|&i| !held(i))
+            .map(|i| terms[i].clone())
+            .collect();
         let terms = rest.as_slice();
         let order = self.cx.order(entry, terms);
         let clusters = self.cx.cut(terms, &order)?;
@@ -308,10 +329,11 @@ impl Builder<'_> {
 
     /// Writes the decisions of `sol` into the plan and returns the terminals left on the input
     /// net: unbuffered terminals and the inputs of the top buffers.
-    fn apply_vg(&mut self, module: ModuleId, sol: &Solution, terms: &[Term]) -> Vec<Term> {
+    fn apply_vg(&mut self, module: ModuleId, sol: &Solution, terms: &[Term]) -> (Vec<Term>, u32) {
         let mut top = Vec::new();
-        let mut stack: Vec<(u32, Option<u32>)> = vec![(sol.root, None)];
-        while let Some((n, dest)) = stack.pop() {
+        let mut deepest = 0_u32;
+        let mut stack: Vec<(u32, Option<u32>, u32)> = vec![(sol.root, None, 0)];
+        while let Some((n, dest, depth)) = stack.pop() {
             match sol.arena[n as usize] {
                 Node::Leaf(i) => {
                     let t = terms[i as usize].clone();
@@ -321,8 +343,8 @@ impl Builder<'_> {
                     }
                 }
                 Node::Join(a, b) => {
-                    stack.push((b, dest));
-                    stack.push((a, dest));
+                    stack.push((b, dest, depth));
+                    stack.push((a, dest, depth));
                 }
                 Node::Buf { at, buf, child, q } => {
                     let cell = self.input.buffers[buf as usize].clone();
@@ -347,11 +369,12 @@ impl Builder<'_> {
                         None => top.push(t),
                         Some(d) => self.attach(&t, NetRef::New(d)),
                     }
-                    stack.push((child, Some(net)));
+                    deepest = deepest.max(depth + 1);
+                    stack.push((child, Some(net), depth + 1));
                 }
             }
         }
-        top
+        (top, deepest)
     }
 
     /// Runs the dynamic program on `terms` entered at `entry`.
@@ -368,7 +391,6 @@ impl Builder<'_> {
             model: input.model,
             buffers: &input.buffers,
             knobs: &input.knobs,
-            lut: self.cx.lut,
             prune_by_cost: true,
         };
         let out = vg.solve(source, &shape, terms, extra)?;
@@ -387,7 +409,7 @@ impl Builder<'_> {
         terms: &[Term],
         fixed: &[Fixed],
         top: Top,
-    ) -> Result<Result<Vec<Term>, String>, Diagnostic> {
+    ) -> Result<Result<(Vec<Term>, u32), String>, Diagnostic> {
         let k = &self.input.knobs;
         if k.logical {
             return Ok(Err(
@@ -436,8 +458,8 @@ impl Builder<'_> {
                 k.step_dbu
             ))),
             Some(sol) if sol.cost <= 0.0 => Ok(Err(
-                "the dynamic program needs no buffer, the terminals fit one stage of the \
-                 largest buffer"
+                "the dynamic program needs no buffer for the stage at the entry; the levels \
+                 do not fit for another reason"
                     .to_owned(),
             )),
             Some(sol) => Ok(Ok(self.apply_vg(module, &sol, terms))),
@@ -571,6 +593,7 @@ impl Builder<'_> {
         let mut done = false;
         let plain = input.knobs.vg
             && !input.knobs.logical
+            && input.knobs.step_dbu > 0
             && s == 0
             && input.segs.segs.len() == 1
             && seg.pins.is_empty()
@@ -591,7 +614,9 @@ impl Builder<'_> {
             } else if !terms.is_empty() {
                 let out = self.run_vg(Source::Driver(d), entry_at, &terms, &Extra::default())?;
                 if let Some(sol) = out.sol {
-                    terms = self.apply_vg(seg.module, &sol, &terms);
+                    let (next, deepest) = self.apply_vg(seg.module, &sol, &terms);
+                    terms = next;
+                    depth = deepest;
                     done = true;
                 } else {
                     self.notes.push(Diagnostic::new(
@@ -678,9 +703,9 @@ impl Builder<'_> {
                     } else {
                         repeated = true;
                         match self.repeaters(seg.module, entry_at, &terms, &fixed, top)? {
-                            Ok(next) => {
+                            Ok((next, deepest)) => {
                                 terms = next;
-                                depth += 1;
+                                depth += deepest;
                                 continue;
                             }
                             Err(why) => why,

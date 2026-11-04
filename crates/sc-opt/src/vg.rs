@@ -12,28 +12,29 @@
 //! \[@lillis96\].
 //!
 //! The limits are those of the cluster builder (`limit_share` times the cap, slew and fanout
-//! limits) and are checked per stage with the same `StageModel`: a buffer is allowed at a
+//! limits; the gain target applies only to the stage at the entry of a repeater chain) and are checked per stage with the same `StageModel`: a buffer is allowed at a
 //! candidate only when the stage it closes (the open sinks at the candidate) meets them, and a
 //! solution at the entry only when the stage of the driver (or of the largest buffer, for a
 //! repeater chain) does. The required time at a buffer input is the required time below minus
 //! the buffer delay at its load from the model. The model's wire delay and the open
 //! capacitance use the unit RC of the model; they are ours, not the paper's. The open
 //! capacitance in the dominance test is the pin capacitance plus the capacitance of the tree
-//! edges below, which is not the load the model computes by running its own tree on the stage;
-//! the prune is exact for a lumped wire and a heuristic otherwise (ours).
+//! edges below, which is not the load the model computes by running its own tree on the stage.
 //!
-//! The dominance test uses two of the three numbers (ours): capacitance and required time in
-//! mode `full`, where the required time is the objective and the cost only breaks ties;
-//! capacitance and cost otherwise, where the limits do not depend on the required time. The
-//! solution sets stay two-dimensional and the work smaller.
+//! The dominance test (ours) compares what a later stage reads (the open capacitance, the pin
+//! capacitance, the fanout and the smallest transition limit of the open sinks) and the number
+//! of the objective: the required time in mode `full`, where the cost only breaks ties, the
+//! cost otherwise, where the limits do not depend on the required time. For a lumped wire the
+//! prune is then exact; with a wire model the open capacitance is that of the edges of this
+//! tree, not the load the model computes for the stage, so the prune is a heuristic there.
 //!
 //! Objective, after the slew-constrained minimum-cost buffering of \[@hu07\]: least buffer area
 //! among the solutions that meet the limits (ties: the larger required time); with
 //! [`BuildKnobs::full`] the largest required time at the driver (ties: the lower area).
 //!
 //! Work: at every candidate each solution is tried with each buffer, and at every join the pairs
-//! of solutions are merged, so the work is quadratic in the number of candidates for a bounded
-//! solution count. [`Out::work`] counts them. Memory: the solutions of one node and the
+//! of solutions are merged, so the work grows with the candidates times the solutions kept
+//! at each, and with the product of the sets at a join. [`Out::work`] counts them. Memory: the solutions of one node and the
 //! decision arena of the net, by candidates and solutions of the net only.
 
 use sc_api::diag::Diagnostic;
@@ -41,6 +42,9 @@ use sc_core::geom::Point;
 use sc_steiner::{Lut, steiner};
 
 use crate::tree::{BufferCell, BuildKnobs, DriverIn, StageEst, StageModel, StageSink, Term};
+
+/// The most candidate points inside one edge.
+pub const MAX_PER_EDGE: i64 = 1000;
 
 /// No node.
 pub const NONE: u32 = u32::MAX;
@@ -168,9 +172,6 @@ fn manhattan(a: Point, b: Point) -> i64 {
 
 impl Shape {
     /// The tree of `entry` and `terms`.
-    ///
-    /// # Errors
-    /// `STN0001` for the FLUTE tables is the caller's `Lut::load`.
     #[must_use]
     pub fn new(entry: Point, terms: &[Term], knobs: &BuildKnobs, lut: &Lut) -> Self {
         let n = terms.len();
@@ -241,7 +242,8 @@ impl Shape {
         }
         let (from, to) = (self.nodes[node as usize], self.nodes[up as usize]);
         let total = manhattan(from, to);
-        let step = step.max(1);
+        // At most `MAX_PER_EDGE` points per edge: a finer step is raised.
+        let step = step.max(1).max(total / MAX_PER_EDGE + 1);
         let mut out = Vec::new();
         let mut dist = step;
         while dist < total {
@@ -286,40 +288,69 @@ struct Sol {
     trace: u32,
 }
 
-/// Which numbers a solution is compared by.
+/// Which numbers a solution is compared by besides the ones every stage check reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dominance {
-    /// Capacitance and required time: mode `full`, where the required time is the objective.
+    /// Required time: mode `full`, where the required time is the objective.
     CapRequired,
-    /// Capacitance and cost: the limits do not depend on the required time, so the least cost
-    /// is exact with these two (ours); equal ones keep the larger required time.
+    /// Cost: the limits do not depend on the required time, so the least cost needs only the
+    /// cost; equal ones keep the larger required time.
     CapCost,
+}
+
+/// The numbers of a solution that decide what it can still become.
+#[derive(Clone, Copy, Debug)]
+struct Key {
+    c: f64,
+    q: f64,
+    cost: f64,
+    pins: f64,
+    fanout: f64,
+    mt: f64,
+}
+
+impl Key {
+    fn of(s: &Sol) -> Self {
+        Key {
+            c: s.c,
+            q: s.q,
+            cost: s.cost,
+            pins: s.pins,
+            fanout: s.fanout,
+            mt: s.mt,
+        }
+    }
+
+    /// Whether `self` is no worse than `k` in everything a later stage reads: the open
+    /// capacitance, the pin capacitance, the fanout (no larger) and the smallest transition
+    /// limit (no smaller), and in the numbers of the objective.
+    fn no_worse(&self, k: &Key, dom: Dominance) -> bool {
+        self.c <= k.c
+            && self.pins <= k.pins
+            && self.fanout <= k.fanout
+            && self.mt >= k.mt
+            && match dom {
+                Dominance::CapRequired => self.q >= k.q,
+                Dominance::CapCost => self.cost <= k.cost,
+            }
+    }
 }
 
 /// The indices of the solutions that no other solution dominates (the first of equal ones
 /// stays).
-fn keep(keys: &[(f64, f64, f64)], dom: Dominance) -> Vec<usize> {
+fn keep(keys: &[Key], dom: Dominance) -> Vec<usize> {
     let mut order: Vec<usize> = (0..keys.len()).collect();
     order.sort_by(|&a, &b| {
         keys[a]
-            .0
-            .total_cmp(&keys[b].0)
-            .then(keys[a].2.total_cmp(&keys[b].2))
-            .then(keys[b].1.total_cmp(&keys[a].1))
+            .c
+            .total_cmp(&keys[b].c)
+            .then(keys[a].cost.total_cmp(&keys[b].cost))
+            .then(keys[b].q.total_cmp(&keys[a].q))
             .then(a.cmp(&b))
     });
     let mut kept: Vec<usize> = Vec::new();
     for i in order {
-        let k = keys[i];
-        let dominated = kept.iter().any(|&j| {
-            let o = keys[j];
-            o.0 <= k.0
-                && match dom {
-                    Dominance::CapRequired => o.1 >= k.1,
-                    Dominance::CapCost => o.2 <= k.2,
-                }
-        });
-        if !dominated {
+        if !kept.iter().any(|&j| keys[j].no_worse(&keys[i], dom)) {
             kept.push(i);
         }
     }
@@ -334,14 +365,12 @@ pub struct Vg<'a> {
     pub buffers: &'a [BufferCell],
     /// The knobs.
     pub knobs: &'a BuildKnobs,
-    /// The FLUTE tables.
-    pub lut: &'static Lut,
     /// `false` is a wrong prune (by required time where the cost is the objective), for the
     /// tests of the tests.
     pub prune_by_cost: bool,
 }
 
-struct Run<'r> {
+struct Run {
     arena: Vec<Node>,
     work: u64,
     candidates: u64,
@@ -350,7 +379,6 @@ struct Run<'r> {
     /// The largest pin capacitance and fanout of any stage the net may have.
     cap_bound: f64,
     fo_bound: f64,
-    _p: std::marker::PhantomData<&'r ()>,
 }
 
 impl Vg<'_> {
@@ -383,7 +411,7 @@ impl Vg<'_> {
         b: &BufferCell,
         at: Point,
         s: &Sol,
-        run: &mut Run<'_>,
+        run: &mut Run,
     ) -> Result<Option<StageEst>, Diagnostic> {
         let k = self.knobs;
         if s.pins > k.share * b.out_max_cap
@@ -404,7 +432,7 @@ impl Vg<'_> {
         &self,
         sols: Vec<Sol>,
         at: Point,
-        run: &mut Run<'_>,
+        run: &mut Run,
     ) -> Result<Vec<Sol>, Diagnostic> {
         let mut all = sols;
         let base = all.len();
@@ -439,14 +467,14 @@ impl Vg<'_> {
                 });
             }
         }
-        let keys: Vec<_> = all.iter().map(|s| (s.c, s.q, s.cost)).collect();
+        let keys: Vec<Key> = all.iter().map(Key::of).collect();
         let kept = keep(&keys, self.dominance());
         let mut slots: Vec<Option<Sol>> = all.into_iter().map(Some).collect();
         Ok(kept.into_iter().filter_map(|i| slots[i].take()).collect())
     }
 
     /// Moves every solution `d` database units up a wire.
-    fn wire(sols: &mut [Sol], d: i64, run: &Run<'_>) {
+    fn wire(sols: &mut [Sol], d: i64, run: &Run) {
         if d <= 0 {
             return;
         }
@@ -462,7 +490,7 @@ impl Vg<'_> {
     }
 
     /// The solutions of the join of `a` and `b`.
-    fn join(&self, a: &[Sol], b: &[Sol], run: &mut Run<'_>) -> Vec<Sol> {
+    fn join(&self, a: &[Sol], b: &[Sol], run: &mut Run) -> Vec<Sol> {
         let mut keys = Vec::with_capacity(a.len() * b.len());
         let mut pairs = Vec::with_capacity(a.len() * b.len());
         for (i, x) in a.iter().enumerate() {
@@ -473,7 +501,14 @@ impl Vg<'_> {
                 if pins > run.cap_bound || fanout > run.fo_bound {
                     continue;
                 }
-                keys.push((x.c + y.c, x.q.min(y.q), x.cost + y.cost));
+                keys.push(Key {
+                    c: x.c + y.c,
+                    q: x.q.min(y.q),
+                    cost: x.cost + y.cost,
+                    pins,
+                    fanout,
+                    mt: x.mt.min(y.mt),
+                });
                 pairs.push((i, j));
             }
         }
@@ -485,9 +520,9 @@ impl Vg<'_> {
                 let mut open = x.open.clone();
                 open.extend_from_slice(&y.open);
                 Sol {
-                    c: keys[k].0,
-                    q: keys[k].1,
-                    cost: keys[k].2,
+                    c: keys[k].c,
+                    q: keys[k].q,
+                    cost: keys[k].cost,
                     pins: x.pins + y.pins,
                     fanout: x.fanout + y.fanout,
                     mt: x.mt.min(y.mt),
@@ -605,7 +640,6 @@ impl Vg<'_> {
             cw,
             cap_bound,
             fo_bound,
-            _p: std::marker::PhantomData,
         };
         let mut sets: Vec<Option<Vec<Sol>>> = vec![None; shape.nodes.len()];
         for &v in &shape.post {

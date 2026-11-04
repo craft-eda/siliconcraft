@@ -195,11 +195,13 @@ params = {}
     }
 }
 
-/// The candidate step in database units, at least 1.
+/// The candidate step in database units, at least 1; 0 without a wire model.
 fn step_dbu(um: f64, dbu_per_um: Option<f64>) -> i64 {
-    #[allow(clippy::cast_possible_truncation, reason = "a rounded step in dbu")]
-    let v = (um * dbu_per_um.unwrap_or(1.0)).round() as i64;
-    v.max(1)
+    dbu_per_um.map_or(0, |d| {
+        #[allow(clippy::cast_possible_truncation, reason = "a rounded step in dbu")]
+        let v = (um * d).round() as i64;
+        v.max(1)
+    })
 }
 
 fn metric(ctx: &mut Ctx, name: &str, v: f64) {

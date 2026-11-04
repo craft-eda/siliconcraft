@@ -150,7 +150,6 @@ fn two_sinks_by_hand() {
         model: &m,
         buffers: &bufs,
         knobs: &k,
-        lut,
         prune_by_cost: true,
     };
     let out = vg
@@ -390,7 +389,6 @@ fn run(case: &Case, by_cost: bool) -> (Option<f64>, Option<f64>) {
         model: &m,
         buffers: &bufs,
         knobs: &k,
-        lut,
         prune_by_cost: by_cost,
     };
     let got = vg
@@ -444,7 +442,6 @@ fn nothing_fits_gives_no_solution() {
         model: &m,
         buffers: &bufs,
         knobs: &k,
-        lut,
         prune_by_cost: true,
     };
     let out = vg
@@ -481,7 +478,6 @@ fn the_work_counter_on_a_size_sweep() {
                 model: &m,
                 buffers: &bufs,
                 knobs: &k,
-                lut,
                 prune_by_cost: true,
             };
             let out = vg
@@ -524,7 +520,6 @@ fn a_buffer_at_the_entry_serves_sinks_on_top_of_the_driver() {
         model: &m,
         buffers: &bufs,
         knobs: &k,
-        lut,
         prune_by_cost: true,
     };
     // The driver takes 2 fF: three sinks need the buffer.

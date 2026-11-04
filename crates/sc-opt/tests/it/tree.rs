@@ -908,3 +908,32 @@ fn opt0018_names_the_reason_when_the_repeaters_cannot_bridge() {
     );
     assert!(b.plan.buffers.is_empty());
 }
+
+/// In mode `full` with every sink critical, the hold-out is bounded by half a stage: the rest
+/// is clustered and the driver is served.
+#[test]
+fn mode_full_with_every_sink_critical_still_clusters() {
+    let s = star(10);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |i: usize| Point {
+        x: i as i32 * 10,
+        y: 0,
+    };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.full = true;
+    let mut input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
+    for (i, t) in input.segments[0].sinks.iter_mut().enumerate() {
+        t.q_ps = -10.0 + i as f64;
+    }
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    assert!(!b.plan.buffers.is_empty());
+    // The least critical sink is clustered.
+    assert!(moved(&b, segs.segs[0].sinks[9]));
+}
