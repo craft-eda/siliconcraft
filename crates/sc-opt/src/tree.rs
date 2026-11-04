@@ -43,6 +43,20 @@ pub trait StageModel: Sync {
         sinks: &[StageSink],
         in_slew_ps: f64,
     ) -> Result<StageEst, Diagnostic>;
+
+    /// The estimate of the stage of the driver of the net: the cell `cell` (any cell) driving
+    /// `sinks` from its output pin `out_pin` at `at`. The input slew is the model's own
+    /// assumption. A cell with no arc to the pin gives a slew of 0.
+    ///
+    /// # Errors
+    /// What the timer reports (a pin without a location).
+    fn estimate_driver(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageEst, Diagnostic>;
 }
 
 /// A buffer the builder may insert, with the limits of its pins resolved for the net (the
@@ -112,6 +126,12 @@ pub struct SegInput {
 /// The limits of the driver of the flat net, `f64::INFINITY` for none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DriverIn {
+    /// The library cell of the driver.
+    pub cell: LibCellId,
+    /// The index of its output pin among the pins of the cell.
+    pub out_pin: u16,
+    /// The transition limit of the output pin in ps.
+    pub max_trans: f64,
     /// The capacitance limit in fF.
     pub max_cap: f64,
     /// The fanout limit in `fanout_load` units.

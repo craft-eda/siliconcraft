@@ -328,3 +328,94 @@ fn clock_and_constant_nets_are_skipped_with_their_notes() {
     assert!(cs.contains(&"OPT0010".to_owned()), "{cs:?}");
     assert!(cs.contains(&"OPT0022".to_owned()), "{cs:?}");
 }
+
+/// A flat net of `n` sinks. With `mixed` the sink cells come from a fixed-seed draw over four
+/// cells of different input capacitance; otherwise they are all `inv_1`.
+fn generated(n: usize, mixed: bool) -> String {
+    let cells = [
+        ("sky130_fd_sc_hd__inv_1", "Y"),
+        ("sky130_fd_sc_hd__inv_4", "Y"),
+        ("sky130_fd_sc_hd__buf_2", "X"),
+        ("sky130_fd_sc_hd__inv_2", "Y"),
+    ];
+    let mut v = format!("module top (input clk, input a);\n  wire w;\n  {BUF} d (.A(a), .X(w));\n");
+    let mut seed = 20_261_104_u64 + n as u64;
+    for i in 0..n {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let (cell, out) = if mixed {
+            cells[usize::try_from((seed >> 33) % 4).unwrap()]
+        } else {
+            cells[0]
+        };
+        writeln!(v, "  wire o{i};\n  {cell} s{i} (.A(w), .{out}(o{i}));").unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// The sinks `s<i>` reachable from the driver `d` through buffers `g<k>`.
+fn reached(c: &Ctx) -> usize {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let pins = d.net_pins();
+    let named = |p: sc_core::id::PinId| {
+        d.name(*d.insts.name.get(d.pins.inst.get(p.raw()).raw()))
+            .to_owned()
+    };
+    let drv = (0..d.pins.len())
+        .map(sc_core::id::PinId::new)
+        .find(|&p| {
+            d.pins.is_alive(p) && named(p) == "d" && d.name(*d.pins.port.get(p.raw())) == "X"
+        })
+        .unwrap();
+    let mut stack = vec![(*d.pins.net.get(drv.raw())).unwrap()];
+    let mut sinks = 0;
+    while let Some(net) = stack.pop() {
+        for &p in pins.row(net.index()) {
+            let inst = named(p);
+            let port = d.name(*d.pins.port.get(p.raw()));
+            if inst.starts_with('s') {
+                sinks += 1;
+            } else if inst.starts_with('g') && port == "A" {
+                // The output pin of this buffer.
+                let i = *d.pins.inst.get(p.raw());
+                for q in d.pins_of(i) {
+                    if d.name(*d.pins.port.get(q.raw())) == "X" {
+                        stack.push((*d.pins.net.get(q.raw())).unwrap());
+                    }
+                }
+            }
+        }
+    }
+    sinks
+}
+
+/// Nets of 1000, 10,000 and 40,000 sinks, all alike and with a fixed-seed mix of cells:
+/// every sink is reached through the buffers, and the design rules on the trial placement
+/// (capacitance, transition, fanout) are met afterwards.
+#[test]
+fn generated_nets_of_1000_10000_and_40000_sinks_meet_the_design_rules() {
+    for n in [1000_usize, 10_000, 40_000] {
+        for mixed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (reg, mut c) = setup(dir.path(), &generated(n, mixed), 1000);
+            let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+            assert_eq!(out["nets_buffered"], 1, "{n} {mixed}: {out}");
+            assert!(
+                out["drc_before"]["capacitance"].as_u64().unwrap() >= 1,
+                "{out}"
+            );
+            for class in ["capacitance", "transition", "fanout"] {
+                assert_eq!(out["drc_after"][class], 0, "{n} {mixed} {class}: {out}");
+            }
+            assert_eq!(reached(&c), n, "{n} {mixed}: sinks reached");
+            let cs = codes(&mut c);
+            assert!(
+                !cs.iter().any(|x| x == "OPT0018" || x == "OPT0024"),
+                "{cs:?}"
+            );
+        }
+    }
+}

@@ -29,7 +29,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::ModuleId;
+use sc_core::id::{LibCellId, ModuleId};
 use sc_steiner::Lut;
 
 use crate::choose::{Stage, by_area, largest, pick};
@@ -61,7 +61,13 @@ struct Expo {
 #[derive(Clone, Copy)]
 enum Top {
     /// The driver cell of the flat net, with its limits.
-    Driver { cap: f64, fanout: f64 },
+    Driver {
+        cap: f64,
+        fanout: f64,
+        trans: f64,
+        cell: LibCellId,
+        out_pin: u16,
+    },
     /// One stage of the largest buffer.
     Stage,
 }
@@ -153,7 +159,7 @@ impl Builder<'_> {
         let fo: f64 = terms.iter().map(|t| t.fanout).sum::<f64>()
             + fixed.iter().map(|f| f.fanout).sum::<f64>();
         let (cap_lim, fo_lim) = match top {
-            Top::Driver { cap, fanout } => (k.share * cap, k.share * fanout.min(k.max_fanout)),
+            Top::Driver { cap, fanout, .. } => (k.share * cap, k.share * fanout.min(k.max_fanout)),
             Top::Stage => (self.cx.cap_limit(), self.cx.fanout_limit()),
         };
         if cap > cap_lim || fo > fo_lim {
@@ -173,27 +179,36 @@ impl Builder<'_> {
                 cap_ff: f.cap,
             }))
             .collect();
-        let est = self.input.model.estimate(
-            self.cx.bmax.cell,
-            entry,
-            &sinks,
-            self.cx.in_slew(self.cx.bmax),
-        )?;
-        if est.load_ff > cap_lim {
-            return Ok(false);
-        }
-        if let Top::Stage = top {
-            let mt = min_trans(
-                terms
-                    .iter()
-                    .map(|t| &t.max_trans)
-                    .chain(fixed.iter().map(|f| &f.max_trans)),
-            );
-            if est.worst_slew_ps > self.cx.trans_limit(mt) {
-                return Ok(false);
+        let mt = min_trans(
+            terms
+                .iter()
+                .map(|t| &t.max_trans)
+                .chain(fixed.iter().map(|f| &f.max_trans)),
+        );
+        match top {
+            Top::Driver {
+                trans,
+                cell,
+                out_pin,
+                ..
+            } => {
+                // The driver's own stage: load, and the worst slew at its pin and its sinks.
+                let est = self
+                    .input
+                    .model
+                    .estimate_driver(cell, out_pin, entry, &sinks)?;
+                Ok(est.load_ff <= cap_lim && est.worst_slew_ps <= k.share * trans.min(mt))
+            }
+            Top::Stage => {
+                let est = self.input.model.estimate(
+                    self.cx.bmax.cell,
+                    entry,
+                    &sinks,
+                    self.cx.in_slew(self.cx.bmax),
+                )?;
+                Ok(est.load_ff <= cap_lim && est.worst_slew_ps <= self.cx.trans_limit(mt))
             }
         }
-        Ok(true)
     }
 
     /// One level. `None` when no cluster holds two terminals.
@@ -353,6 +368,9 @@ impl Builder<'_> {
             (Entry::Driver(_), Some(d)) => Top::Driver {
                 cap: d.max_cap,
                 fanout: d.max_fanout,
+                trans: d.max_trans,
+                cell: d.cell,
+                out_pin: d.out_pin,
             },
             _ => Top::Stage,
         };

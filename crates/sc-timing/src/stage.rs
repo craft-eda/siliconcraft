@@ -187,6 +187,64 @@ impl Timer {
             .ok_or_else(|| bad("a stage estimate needs a buffer cell"))?;
         let rec = &self.lib.arcs_of(cell)[0];
         let thr = self.lib.pins_of(cell)[usize::from(b.out_pin)].thresholds;
+        self.stage_core(&[(rec, in_slew_ps)], thr, at, sinks, lumped)
+    }
+
+    /// The estimate of the stage of a driver that is any cell: `cell` driving `sinks` from its
+    /// output pin `out_pin` at `at`. Every arc to the pin counts, each with the input slew of
+    /// the transition limit of its input pin (else of the output pin, else 0), and the result
+    /// is the worst over the arcs and both edges. A cell with no arc to the pin gives a load
+    /// and a slew of 0. See [`Timer::stage_estimate`] for the load.
+    ///
+    /// # Errors
+    /// As [`Timer::stage_estimate`].
+    pub fn driver_stage_estimate(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+        lumped: bool,
+    ) -> Result<StageEst, Diagnostic> {
+        let pins = self.lib.pins_of(cell);
+        let limit = |p: u16| {
+            pins.get(usize::from(p))
+                .and_then(|r| r.limits.max_transition)
+                .map(|l| l.value)
+        };
+        let arcs: Vec<(&crate::delay::ArcRec, f64)> = self
+            .lib
+            .arcs_of(cell)
+            .iter()
+            .filter(|a| a.to_pin == out_pin)
+            .map(|a| {
+                (
+                    a,
+                    limit(a.from_pin).or_else(|| limit(out_pin)).unwrap_or(0.0),
+                )
+            })
+            .collect();
+        let thr = pins
+            .get(usize::from(out_pin))
+            .map(|r| r.thresholds)
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    crate::codes::MOVE_UNUSABLE,
+                    "the driver has no such pin".to_owned(),
+                )
+            })?;
+        self.stage_core(&arcs, thr, at, sinks, lumped)
+    }
+
+    /// The load and the worst delay and slew of a stage over `arcs` (each with its input slew).
+    fn stage_core(
+        &self,
+        arcs: &[(&crate::delay::ArcRec, f64)],
+        thr: crate::delay::PinThr,
+        at: Point,
+        sinks: &[StageSink],
+        lumped: bool,
+    ) -> Result<StageEst, Diagnostic> {
         let wire = match (&self.wire_ctx, lumped) {
             (Some(ctx), false) => {
                 let lut = Lut::load()?;
@@ -237,16 +295,18 @@ impl Timer {
                 .as_ref()
                 .map_or(lumped_load, |nw| nw.pi[rf.idx()].total());
             est.load_ff = est.load_ff.max(load);
-            let Some(out) = calc.arc(&self.lib, rec, in_slew_ps, load, rf) else {
-                continue;
-            };
-            est.delay_ps = est.delay_ps.max(out.delay);
-            est.worst_slew_ps = est.worst_slew_ps.max(out.slew);
-            if let Some(nw) = wire.as_ref() {
-                for k in 0..sinks.len() {
-                    let (_, slew, _) =
-                        sink_hop(false, Some(nw), k, Some(&thr), Some(&thr), rf, out.slew);
-                    est.worst_slew_ps = est.worst_slew_ps.max(slew);
+            for &(rec, in_slew_ps) in arcs {
+                let Some(out) = calc.arc(&self.lib, rec, in_slew_ps, load, rf) else {
+                    continue;
+                };
+                est.delay_ps = est.delay_ps.max(out.delay);
+                est.worst_slew_ps = est.worst_slew_ps.max(out.slew);
+                if let Some(nw) = wire.as_ref() {
+                    for k in 0..sinks.len() {
+                        let (_, slew, _) =
+                            sink_hop(false, Some(nw), k, Some(&thr), Some(&thr), rf, out.slew);
+                        est.worst_slew_ps = est.worst_slew_ps.max(slew);
+                    }
                 }
             }
         }

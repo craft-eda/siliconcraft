@@ -34,7 +34,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::drc_view::{DrcCounts, counts, knobs as timer_knobs, timer};
-use super::source::{Buf, NetJob, Skip, Source, TimerModel};
+use super::source::{Cand, NetJob, Skip, Source, TimerModel, usable};
 use crate::builtin::fail;
 use crate::place::trial::trial_placement;
 use crate::registry::Registry;
@@ -166,7 +166,7 @@ params = {}
         .with_diagnostics(&[
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011",
             "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0018", "OPT0020",
-            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "FLP0044", "KRN0002",
+            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "FLP0044", "KRN0002",
             "KRN0003",
         ])
         .with_phases(&["build", "verify", "commit", "check"])
@@ -283,19 +283,22 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     let rep = tm.design_rules(before)?;
     out.drc_before = Some(DrcCounts::of(&rep));
     let tm = tm;
-    let bufs: Vec<Buf> = ids
-        .iter()
-        .filter_map(|&c| {
-            let timing = tm.buffer_timing(c)?;
-            let m = libs.master(c);
-            Some(Buf {
-                cell: c,
-                name: m.name.clone(),
-                area: m.area_um2.unwrap_or(0.0),
-                timing,
+    let (bufs, buf_notes) = usable(
+        ids.iter()
+            .map(|&c| {
+                let m = libs.master(c);
+                Cand {
+                    cell: c,
+                    name: m.name.clone(),
+                    area: m.area_um2,
+                    timing: tm.buffer_timing(c),
+                }
             })
-        })
-        .collect();
+            .collect(),
+    );
+    for n in buf_notes {
+        ctx.env.emit(n);
+    }
     if bufs.is_empty() {
         return Err(Diagnostic::new(
             sc_opt::codes::NO_BUFFER,
@@ -384,9 +387,11 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         out.max_levels = out.max_levels.max(b.levels);
         out.max_root_load_ff = out.max_root_load_ff.max(b.root_load_ff);
         for nb in &plan.buffers {
-            let m = libs.master(nb.cell);
-            *out.by_cell.entry(m.name.clone()).or_default() += 1;
-            out.buffer_area_um2 += m.area_um2.unwrap_or(0.0);
+            // Every plan cell is one of `bufs`, which have a name and an area.
+            if let Some(b) = bufs.iter().find(|b| b.cell == nb.cell) {
+                *out.by_cell.entry(b.name.clone()).or_default() += 1;
+                out.buffer_area_um2 += b.area;
+            }
         }
         touched.extend(plan.nets.iter().copied());
         touched.extend(plan.buffers.iter().map(|x| x.module));

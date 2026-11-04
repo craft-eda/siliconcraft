@@ -48,6 +48,11 @@ pub const FIXED_PORTS: Code = Code::warning("OPT0024");
 /// A net was skipped: no driver, a bidirectional terminal or out of the hierarchy.
 pub const SKIP_SHAPE: Code = Code::note("OPT0028");
 
+/// A buffer was left out: the timer has no buffer arc for it.
+pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
+/// A buffer was left out: its library cell has no area.
+pub const SKIP_BUFFER_AREA: Code = Code::note("OPT0030");
+
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -183,6 +188,21 @@ pub const CODES: &[CodeInfo] = &[
         summary: "net skipped: no usable shape",
         explanation: "The net has no driver, has a bidirectional terminal or lies in a module the top does not reach. The message gives the count. Severity: note.",
     },
+    CodeInfo {
+        code: SKIP_BUFFER_TIMING,
+        summary: "buffer left out: no buffer timing arc",
+        explanation: "A cell of the buffer list is a buffer by function, but the timer does not \
+                      see it as one: it needs one input, one output and one positive unate \
+                      combinational arc. The cell is not used. The message names the cell. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: SKIP_BUFFER_AREA,
+        summary: "buffer left out: no area",
+        explanation: "A cell of the buffer list has no area in the library, so the smallest \
+                      buffer cannot be chosen by area. The cell is not used. The message \
+                      names the cell. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -195,9 +215,16 @@ mod tests {
             let name = c.code.as_str();
             assert!(c.code.is_valid(), "{name}");
             assert!(name.starts_with("OPT"), "{name}");
-            assert!(c.explanation.ends_with('.'), "{name}");
-            assert!(c.explanation.contains("Severity: "), "{name}");
+            // The last sentence names the severity of the code itself, and nowhere else.
+            let word = match c.severity() {
+                sc_api::diag::Severity::Error => "error",
+                sc_api::diag::Severity::Warning => "warning",
+                sc_api::diag::Severity::Note => "note",
+            };
+            let want = format!("Severity: {word}.");
+            assert!(c.explanation.ends_with(&want), "{name}");
+            assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 22);
+        assert_eq!(CODES.len(), 24);
     }
 }

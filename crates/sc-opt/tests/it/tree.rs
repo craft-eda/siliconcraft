@@ -28,9 +28,25 @@ use crate::common::{World, cell, inst, pin_of, port, sub};
 /// is 0.
 struct Mock {
     wire: f64,
+    slew_per_ff: f64,
 }
 
 impl StageModel for Mock {
+    fn estimate_driver(
+        &self,
+        cell: LibCellId,
+        _out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageEst, Diagnostic> {
+        // The slew of the driver is `slew_per_ff` ps for each fF of load.
+        let e = self.estimate(cell, at, sinks, 0.0)?;
+        Ok(StageEst {
+            worst_slew_ps: e.load_ff * self.slew_per_ff,
+            ..e
+        })
+    }
+
     fn estimate(
         &self,
         _cell: LibCellId,
@@ -157,10 +173,18 @@ fn cluster_sizes(b: &NetBuild) -> Vec<usize> {
     m.into_values().collect()
 }
 
-const DRIVER: DriverIn = DriverIn {
-    max_cap: 3.0,
-    max_fanout: f64::INFINITY,
-};
+/// A driver with a capacitance limit and no other limit; the model ignores its cell.
+fn driver(max_cap: f64) -> DriverIn {
+    DriverIn {
+        cell: LibCellId::new(0),
+        out_pin: 0,
+        max_trans: f64::INFINITY,
+        max_cap,
+        max_fanout: f64::INFINITY,
+    }
+}
+
+const DRIVER_CAP: f64 = 3.0;
 
 #[test]
 fn eight_sinks_in_two_corners_give_two_buffers_at_their_centroids() {
@@ -176,9 +200,12 @@ fn eight_sinks_in_two_corners_give_two_buffers_at_their_centroids() {
             y: cy + 10 * ((i as i32 / 2) % 2),
         }
     };
-    let m = Mock { wire: 0.0 };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
     // A cluster holds at most four sinks of 2 fF (a stage of the largest buffer drives 8 fF).
-    let input = input_of(&s.w, &segs, &at, 2.0, Some(DRIVER), knobs(), &m);
+    let input = input_of(&s.w, &segs, &at, 2.0, Some(driver(DRIVER_CAP)), knobs(), &m);
     let b = build_net(&input).unwrap();
     assert!(b.notes.is_empty(), "{:?}", b.notes);
     assert_eq!(b.plan.buffers.len(), 2);
@@ -229,8 +256,11 @@ fn the_cluster_bound_is_exact() {
         x: i as i32 * 10,
         y: 0,
     };
-    let m = Mock { wire: 0.0 };
-    let input = input_of(&s.w, &segs, &at, 1.0, Some(DRIVER), knobs(), &m);
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), knobs(), &m);
     let b = build_net(&input).unwrap();
     assert_eq!(cluster_sizes(&b), [8, 2]);
     // The cluster of eight needs the large buffer; the cluster of two takes the small one.
@@ -244,9 +274,12 @@ fn a_net_the_driver_can_serve_is_untouched() {
     let snap = s.w.db.snapshot();
     let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
     let segs = hier.segments(s.a).unwrap();
-    let m = Mock { wire: 0.0 };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
     let at = |_| Point { x: 0, y: 0 };
-    let input = input_of(&s.w, &segs, &at, 1.0, Some(DRIVER), knobs(), &m);
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), knobs(), &m);
     let b = build_net(&input).unwrap();
     assert!(b.plan.buffers.is_empty() && b.plan.moves.is_empty() && b.plan.nets.is_empty());
     assert!(b.notes.is_empty());
@@ -259,15 +292,15 @@ fn terminals_too_far_apart_stop_with_opt0018() {
     let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
     let segs = hier.segments(s.a).unwrap();
     // 1 fF per unit of distance: two sinks 1000 apart load a stage with 1000 fF.
-    let m = Mock { wire: 1.0 };
+    let m = Mock {
+        wire: 1.0,
+        slew_per_ff: 0.0,
+    };
     let at = |i: usize| Point {
         x: i as i32 * 1000,
         y: 0,
     };
-    let drv = DriverIn {
-        max_cap: 1.5,
-        max_fanout: f64::INFINITY,
-    };
+    let drv = driver(1.5);
     let input = input_of(&s.w, &segs, &at, 1.0, Some(drv), knobs(), &m);
     let b = build_net(&input).unwrap();
     assert_eq!(count("OPT0018", &b), 1, "{:?}", b.notes);
@@ -282,10 +315,21 @@ fn a_sink_too_large_for_every_buffer_goes_alone_with_opt0016() {
     let snap = s.w.db.snapshot();
     let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
     let segs = hier.segments(s.a).unwrap();
-    let m = Mock { wire: 0.0 };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
     let at = |_| Point { x: 0, y: 0 };
     // 20 fF is above the 8 fF of the largest buffer.
-    let input = input_of(&s.w, &segs, &at, 20.0, Some(DRIVER), knobs(), &m);
+    let input = input_of(
+        &s.w,
+        &segs,
+        &at,
+        20.0,
+        Some(driver(DRIVER_CAP)),
+        knobs(),
+        &m,
+    );
     let b = build_net(&input).unwrap();
     assert_eq!(count("OPT0016", &b), 3, "{:?}", b.notes);
     assert!(
@@ -314,10 +358,13 @@ fn logical_topology_cuts_by_pin_id_whatever_the_positions() {
         x: (i as i32 % 2) * 1_000_000,
         y: 0,
     };
-    let m = Mock { wire: 0.0 };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
     let mut kn = knobs();
     kn.logical = true;
-    let input = input_of(&s.w, &segs, &at, 1.0, Some(DRIVER), kn, &m);
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
     let b = build_net(&input).unwrap();
     assert_eq!(cluster_sizes(&b), [8, 2]);
     let first: Vec<_> = b.plan.moves.iter().take(8).map(|m| m.pin).collect();
@@ -374,8 +421,11 @@ fn upward_the_parent_gets_clusters_and_the_child_a_buffer_in_front_of_its_port_n
         x: (i as i32 % 55) * 20,
         y: (i as i32 / 55) * 20,
     };
-    let m = Mock { wire: 0.0001 };
-    let input = input_of(&u.w, &segs, &at, 1.0, Some(DRIVER), knobs(), &m);
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let input = input_of(&u.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), knobs(), &m);
     let b = build_net(&input).unwrap();
     assert!(b.notes.is_empty(), "{:?}", b.notes);
     assert!(b.levels >= 3, "levels {}", b.levels);
@@ -443,11 +493,11 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
     let hier = Hier::new(&snap.design, &w.libs).unwrap();
     let segs = hier.segments(n1).unwrap();
     let at = |_| Point { x: 0, y: 0 };
-    let m = Mock { wire: 0.0 };
-    let drv = DriverIn {
-        max_cap: 4.0,
-        max_fanout: f64::INFINITY,
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
     };
+    let drv = driver(4.0);
     let input = input_of(&w, &segs, &at, 1.0, Some(drv), knobs(), &m);
     let b = build_net(&input).unwrap();
     assert!(b.given_up);
@@ -493,8 +543,11 @@ fn a_middle_module_without_sinks_is_not_placed_at_the_corner() {
         x: 500_000 + (i as i32 % 25) * 20,
         y: 500_000 + (i as i32 / 25) * 20,
     };
-    let m = Mock { wire: 0.0001 };
-    let mut input = input_of(&w, &segs, &at, 1.0, Some(DRIVER), knobs(), &m);
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut input = input_of(&w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), knobs(), &m);
     // The driver sits next to its sinks.
     input.segments[0].entry_at = Point {
         x: 500_000,
@@ -503,4 +556,139 @@ fn a_middle_module_without_sinks_is_not_placed_at_the_corner() {
     let b = build_net(&input).unwrap();
     assert!(!b.given_up, "{:?}", b.notes);
     assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
+}
+
+/// A weak driver with a loose capacitance limit: only its transition limit makes the tree.
+#[test]
+fn the_transition_of_the_driver_stage_makes_a_level() {
+    let s = star(20);
+    let snap = s.w.db.snapshot();
+    let libs = s.w.libs.clone();
+    let hier = Hier::new(&snap.design, &libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |_| Point { x: 0, y: 0 };
+    // 1 ps per fF: 20 sinks of 1 fF give 20 ps at the driver, above 0.9 times 10 ps.
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 1.0,
+    };
+    let mut drv = driver(100.0);
+    drv.max_trans = 10.0;
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(drv), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert!(!b.plan.buffers.is_empty(), "the driver stage was not split");
+    assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    // The same driver without the limit keeps the sinks.
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(100.0)), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert!(b.plan.buffers.is_empty());
+}
+
+/// A fixed-seed generator for the random placements.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, m: u64) -> i32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        i32::try_from((self.0 >> 33) % m).unwrap()
+    }
+}
+
+/// Nets of 1000, 10,000 and 40,000 sinks on a grid and at random places: every buffer chain
+/// ends at the driver's net, no pin moves twice, and every stage of the plan meets the
+/// capacitance limit of its buffer and the driver meets its own (stage model of the hand
+/// library: the pin capacitances plus a small wire load).
+#[test]
+fn generated_nets_are_served_by_stages_within_their_limits() {
+    for n in [1000_usize, 10_000, 40_000] {
+        for random in [false, true] {
+            let s = star(n);
+            let snap = s.w.db.snapshot();
+            let libs = s.w.libs.clone();
+            let hier = Hier::new(&snap.design, &libs).unwrap();
+            let segs = hier.segments(s.a).unwrap();
+            let mut rng = Lcg(20_261_104 + n as u64);
+            let width = 1 + (n as f64).sqrt() as usize;
+            let places: Vec<Point> = (0..n)
+                .map(|i| {
+                    if random {
+                        Point {
+                            x: rng.next(2_000_000),
+                            y: rng.next(2_000_000),
+                        }
+                    } else {
+                        Point {
+                            x: i32::try_from(i % width).unwrap() * 2000,
+                            y: i32::try_from(i / width).unwrap() * 2000,
+                        }
+                    }
+                })
+                .collect();
+            let at = |i: usize| places[i];
+            let m = Mock {
+                wire: 0.000_001,
+                slew_per_ff: 0.0,
+            };
+            let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), knobs(), &m);
+            let b = build_net(&input).unwrap();
+            assert!(!b.given_up, "{n} {random}: {:?}", b.notes);
+            assert_eq!(count("OPT0018", &b), 0, "{n} {random}: {:?}", b.notes);
+            // The load of each new net: the pins that moved to it and the inputs of buffers.
+            let mut load = vec![0.0_f64; b.plan.nets.len()];
+            let mut moved = std::collections::BTreeSet::new();
+            for mv in &b.plan.moves {
+                assert!(moved.insert(mv.pin), "a pin moves twice");
+                if let NetRef::New(k) = mv.to {
+                    load[k as usize] += 1.0;
+                }
+            }
+            // Pins that stay on the net of the driver, and buffer inputs on it.
+            let mut root = (n - moved.len()) as f64;
+            for bf in &b.plan.buffers {
+                match bf.input {
+                    NetRef::New(k) => load[k as usize] += 1.0,
+                    NetRef::Existing(_) => root += 1.0,
+                }
+            }
+            for bf in &b.plan.buffers {
+                let NetRef::New(k) = bf.output else {
+                    panic!("a buffer drives an existing net")
+                };
+                let limit = if bf.cell == cell(&s.w.libs, "BUF1") {
+                    4.0
+                } else {
+                    8.0
+                };
+                assert!(
+                    load[k as usize] <= limit,
+                    "{n} {random}: a stage of {} fF on a buffer of {limit} fF",
+                    load[k as usize]
+                );
+            }
+            assert!(root <= 30.0, "{n} {random}: the driver sees {root} fF");
+            // Every buffer chain ends at the net of the driver.
+            let driver_of: BTreeMap<u32, usize> = b
+                .plan
+                .buffers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, bf)| match bf.output {
+                    NetRef::New(k) => Some((k, i)),
+                    NetRef::Existing(_) => None,
+                })
+                .collect();
+            for k in 0..b.plan.nets.len() {
+                let mut at_net = NetRef::New(u32::try_from(k).unwrap());
+                let mut hops = 0;
+                while let NetRef::New(j) = at_net {
+                    at_net = b.plan.buffers[driver_of[&j]].input;
+                    hops += 1;
+                    assert!(hops <= 64, "a loop in the tree");
+                }
+            }
+        }
+    }
 }

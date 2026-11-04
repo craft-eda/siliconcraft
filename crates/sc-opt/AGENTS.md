@@ -10,10 +10,10 @@ Layer 3, see `xtask/layers.toml`; same layer as `sc-synth` (for `is_buffer` only
 - `edit.rs`: `apply` turns plans into single `Txn` operations (never `bulk`, never `connect_port`) in plan order.
 - `verify.rs`: `verify` checks a finished edit from `Txn::ops()`, the snapshot index and the design after. It never reads a plan, so a bug in a builder cannot hide itself. A failure is `OPT0004`.
 - `buffers.rs`: the buffer list (`opt.buffers`) against the library (`OPT0001`, `OPT0002`, `OPT0020`).
-- `tree.rs`: the plain data of the builder (`Term`, `BufferCell` with limits resolved for the net, `NetInput`, `NetBuild`) and the trait `StageModel` (one stage: a buffer at a place driving sinks, its load, delay and worst slew).
+- `tree.rs`: the plain data of the builder (`Term`, `BufferCell` with limits resolved for the net, `NetInput`, `NetBuild`) and the trait `StageModel` (one stage: a buffer, or for the driver any cell, at a place driving sinks, its load, delay and worst slew).
 - `cluster.rs`, `choose.rs`, `run.rs`: `build_net`, the tree of one flat net. Segments in post-order; each level cuts the terminals in the depth-first order of their Steiner tree into clusters of one stage of the largest allowed buffer (a bisection on the prefix), picks the smallest buffer per cluster and repeats on the buffer inputs; each level must reduce the terminals (`OPT0018`); the upward rule puts a buffer between the driver or entry pin and the port-bound net; fixed port boundaries beyond one stage give `OPT0024` and the net is given up; a sink no buffer can drive goes alone behind the largest one (`OPT0016`). Logical topology orders by pin ID. The memory bound (threads times the arrays of the largest net) is stated in `run.rs`.
 - `knobs.rs`: `opt.*` and `opt.buffer.*`, registered by `sc-app`.
-- Codes use the prefix `OPT`, in `CODES`. `OPT0005`, `OPT0010` to `OPT0016`, `OPT0018`, `OPT0021` to `OPT0024` and `OPT0028` belong to `opt.buffer`; `apply` raises `OPT0025` (malformed plan, plans out of net order), `OPT0026` (names not scanned) and `OPT0027` (plan cell is no buffer); `OPT0004` is the self-check only and `OPT0020` the buffer list only.
+- Codes use the prefix `OPT`, in `CODES`. `OPT0005`, `OPT0010` to `OPT0016`, `OPT0018`, `OPT0021` to `OPT0024`, `OPT0028`, `OPT0029` and `OPT0030` belong to `opt.buffer`; `apply` raises `OPT0025` (malformed plan, plans out of net order), `OPT0026` (names not scanned) and `OPT0027` (plan cell is no buffer); `OPT0004` is the self-check only and `OPT0020` the buffer list only.
 
 ## Invariants
 

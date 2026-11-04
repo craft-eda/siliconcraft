@@ -9,6 +9,7 @@ use sc_core::geom::Point;
 use sc_core::id::{LibCellId, NetId};
 use sc_core::names::NameLookup;
 use sc_db::{Design, HierRecord, LibSet, PlaceStatus, PortDir};
+use sc_opt::codes::{SKIP_BUFFER_AREA, SKIP_BUFFER_TIMING};
 use sc_opt::{
     BufferCell, BuildKnobs, DriverIn, Entry, Hier, Link, NetInput, SegError, SegInput, Segments,
     Src, StageEst, StageModel, StageSink, Term,
@@ -48,6 +49,47 @@ pub(super) struct Buf {
     pub timing: BufferTiming,
 }
 
+/// A cell of the buffer list with what the library and the timer know of it.
+pub(super) struct Cand {
+    pub cell: LibCellId,
+    pub name: String,
+    pub area: Option<f64>,
+    pub timing: Option<BufferTiming>,
+}
+
+/// The buffers that may be used, in list order, and a note for each cell left out: one without
+/// a buffer arc for the timer (`OPT0029`) or without an area (`OPT0030`).
+pub(super) fn usable(cands: Vec<Cand>) -> (Vec<Buf>, Vec<Diagnostic>) {
+    let mut bufs = Vec::new();
+    let mut notes = Vec::new();
+    for c in cands {
+        match (c.timing, c.area) {
+            (Some(timing), Some(area)) => bufs.push(Buf {
+                cell: c.cell,
+                name: c.name,
+                area,
+                timing,
+            }),
+            (None, _) => notes.push(Diagnostic::new(
+                SKIP_BUFFER_TIMING,
+                format!(
+                    "buffer `{}` is left out: the timer has no buffer arc for it (one input, \
+                     one output, one positive unate combinational arc)",
+                    c.name
+                ),
+            )),
+            (_, None) => notes.push(Diagnostic::new(
+                SKIP_BUFFER_AREA,
+                format!(
+                    "buffer `{}` is left out: the library gives it no area",
+                    c.name
+                ),
+            )),
+        }
+    }
+    (bufs, notes)
+}
+
 /// The stage model on the timer.
 pub(super) struct TimerModel<'a> {
     pub timer: &'a Timer,
@@ -72,6 +114,30 @@ impl StageModel for TimerModel<'_> {
         let e = self
             .timer
             .stage_estimate(cell, at, &s, in_slew_ps, self.lumped)?;
+        Ok(StageEst {
+            load_ff: e.load_ff,
+            delay_ps: e.delay_ps,
+            worst_slew_ps: e.worst_slew_ps,
+        })
+    }
+
+    fn estimate_driver(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageEst, Diagnostic> {
+        let s: Vec<sc_timing::stage::StageSink> = sinks
+            .iter()
+            .map(|k| sc_timing::stage::StageSink {
+                at: k.at,
+                cap_ff: k.cap_ff,
+            })
+            .collect();
+        let e = self
+            .timer
+            .driver_stage_estimate(cell, out_pin, at, &s, self.lumped)?;
         Ok(StageEst {
             load_ff: e.load_ff,
             delay_ps: e.delay_ps,
@@ -151,7 +217,8 @@ impl Source<'_> {
     /// The input of the builder for `job`.
     #[allow(
         clippy::many_single_char_names,
-        reason = "design d, timer t, generic limits g"
+        clippy::too_many_lines,
+        reason = "design d, timer t, generic limits g; one pass over the segments"
     )]
     pub(super) fn input<'a>(
         &self,
@@ -224,10 +291,30 @@ impl Source<'_> {
             });
         }
         let driver = match job.segs.driver() {
-            Entry::Driver(_) => Some(DriverIn {
-                max_cap: job.limits.cap.map_or(f64::INFINITY, |l| l.0),
-                max_fanout: job.limits.fanout.map_or(f64::INFINITY, |l| l.0),
-            }),
+            Entry::Driver(p) => {
+                let pin = t.leaf_pin(p).ok_or_else(|| {
+                    Diagnostic::new(
+                        PIN_UNPLACED,
+                        format!(
+                            "driver pin {p} of net {} is not a pin of the timing graph",
+                            job.root
+                        ),
+                    )
+                })?;
+                Some(DriverIn {
+                    cell: pin.cell,
+                    out_pin: pin.lib_pin,
+                    max_trans: job
+                        .limits
+                        .driver_transition
+                        .iter()
+                        .flatten()
+                        .map(|l| l.0)
+                        .fold(f64::INFINITY, f64::min),
+                    max_cap: job.limits.cap.map_or(f64::INFINITY, |l| l.0),
+                    max_fanout: job.limits.fanout.map_or(f64::INFINITY, |l| l.0),
+                })
+            }
             _ => None,
         };
         let g = &job.limits.generic;
@@ -259,5 +346,52 @@ impl Source<'_> {
             model,
             knobs,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timing() -> BufferTiming {
+        BufferTiming {
+            in_pin: 0,
+            out_pin: 1,
+            in_cap_ff: 1.0,
+            in_fanout_load: None,
+        }
+    }
+
+    fn cand(id: u32, name: &str, area: Option<f64>, t: Option<BufferTiming>) -> Cand {
+        Cand {
+            cell: LibCellId::new(id),
+            name: name.to_owned(),
+            area,
+            timing: t,
+        }
+    }
+
+    #[test]
+    fn a_buffer_without_timing_or_area_is_left_out_with_a_note() {
+        let (bufs, notes) = usable(vec![
+            cand(0, "ok", Some(2.0), Some(timing())),
+            cand(1, "no_arc", Some(2.0), None),
+            cand(2, "no_area", None, Some(timing())),
+            cand(3, "ok2", Some(3.0), Some(timing())),
+        ]);
+        let names: Vec<_> = bufs.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["ok", "ok2"]);
+        let codes: Vec<_> = notes.iter().map(|n| n.code().as_str()).collect();
+        assert_eq!(codes, ["OPT0029", "OPT0030"]);
+        assert!(
+            notes[0].message.contains("`no_arc`"),
+            "{}",
+            notes[0].message
+        );
+        assert!(
+            notes[1].message.contains("`no_area`"),
+            "{}",
+            notes[1].message
+        );
     }
 }
