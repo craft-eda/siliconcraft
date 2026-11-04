@@ -1705,3 +1705,35 @@ fn constant_flop_d_has_no_check() {
     assert!(t.slack(d, SC, El::Early).unwrap().is_none());
     only(&diags, TIED_ONLY.as_str());
 }
+
+/// Of two values on one port the later command wins, whatever their values.
+#[test]
+fn the_last_case_analysis_on_a_pin_wins() {
+    let snap = design(
+        &[
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_en"), ("B", "n_din"), ("Y", "n_y")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_o")],
+            ),
+        ],
+        CONST_PORTS,
+    );
+    for (first, second, b_off) in [(1, 0, true), (0, 1, false)] {
+        let sdc = format!(
+            "{HEAD}{DIN_DELAY}set_case_analysis {first} [get_ports en]\n\
+             set_case_analysis {second} [get_ports en]\n"
+        );
+        let (t, _) = timer(&snap, &sdc);
+        assert_eq!(
+            cell_arc_off(&t, "u_and/B", "u_and/Y"),
+            b_off,
+            "{first}{second}"
+        );
+    }
+}

@@ -239,12 +239,18 @@ impl Prop<'_> {
                 self.out.nets += u32::from(!held);
                 self.settle_net(n, b);
             }
-        } else if let Some(a) = self.net_arc_into(v) {
+        } else if self.net_arc_into(v).is_some()
+            || self.val.contains_key(&v)
+            || !self.g.fanout.row(v as usize).is_empty()
+        {
+            // A sink pin, also of a net tied in the design or with no driver (no net arc).
             self.seeded.insert(v);
             self.val.insert(v, b);
             self.out.sink_pins += 1;
             self.g.sink_const.push(v);
-            self.disable(a, true);
+            if let Some(a) = self.net_arc_into(v) {
+                self.disable(a, true);
+            }
             self.wake(v);
         } else {
             self.out.unconnected.push(v);
@@ -253,8 +259,7 @@ impl Prop<'_> {
 }
 
 /// Propagates the constants of the graph through its combinational cells and applies the case
-/// analysis `seeds` (a value on a port or pin; of two seeds on a vertex the later in vertex
-/// order of the call wins).
+/// analysis `seeds` (a value on a port or pin; of two seeds on a vertex the later wins).
 ///
 /// Work is proportional to the cone of the constants: vertices are taken in level order from a
 /// queue that holds only the outputs a new value reaches. The pass is serial, so the result
@@ -290,14 +295,15 @@ pub(crate) fn propagate(
             }
         }
     }
-    let mut seeds: Vec<(u32, bool)> = seeds.iter().map(|&(v, b)| (v.0, b)).collect();
-    seeds.sort_unstable();
-    for (v, b) in seeds {
+    // Of several values on a pin the last command wins.
+    let last: BTreeMap<u32, bool> = seeds.iter().map(|&(v, b)| (v.0, b)).collect();
+    for (v, b) in last {
         p.seed(v, b);
     }
     while let Some((_, v)) = p.work.pop_first() {
         p.eval_output(v);
     }
+    p.g.derived = p.out.nets + p.out.sink_pins + p.out.cell_arcs + p.out.net_arcs > 0;
     p.g.sink_const.sort_unstable();
     p.g.sink_const.dedup();
     p.out.conflicts.sort_unstable();

@@ -654,7 +654,7 @@ mod tests {
         // An edge value is not a constant: it is refused, never read as 0 or 1.
         for v in ["rising", "falling", "2"] {
             let d = errs(&format!("set_case_analysis {v} a"));
-            assert_eq!(codes(&d), ["SDC0005"], "{v}");
+            assert_eq!(codes(&d), ["SDC0020"], "{v}");
             assert!(d[0].message.contains("must be 0 or 1"), "{}", d[0].message);
         }
         assert_eq!(codes(&errs("set_case_analysis 1")), ["SDC0010"]);

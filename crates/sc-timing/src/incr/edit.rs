@@ -435,10 +435,18 @@ impl Timer {
             .collect();
         nets.extend(added_nets.iter().map(|x| x.0));
 
-        // Constants propagate through the cells of a net: an edit on a constant net, or one
-        // with a case analysis value on a sink pin, may change which arcs are disabled, and
-        // a fresh build decides that (`constants::propagate`).
-        if !self.graph.sink_const.is_empty()
+        // Constants propagate through the cells of a net: an edit on a constant net, a graph
+        // whose levels count arcs that propagation disabled, or constraints with case analysis
+        // may change which arcs are disabled, and a fresh build decides that
+        // (`constants::propagate`).
+        if self.graph.derived
+            || !self.graph.sink_const.is_empty()
+            || snap
+                .design
+                .constraints
+                .cmds
+                .iter()
+                .any(|k| matches!(k.cmd, sc_db::constraints::Cmd::SetCaseAnalysis { .. }))
             || nets.iter().any(|&n| {
                 self.graph
                     .nets
@@ -630,6 +638,10 @@ impl Timer {
             np.sinks.extend(weak);
             np.sinks.sort_by_key(|&v| g.vertex_src[v as usize]);
             np.tie |= np.driver.is_some_and(|d| self.is_tie_output(d));
+            if np.tie && !g.nets.tie.get(n as usize).copied().unwrap_or(false) {
+                // A net that becomes constant: a fresh build propagates its value.
+                return Ok(Patched::Rebuild(Rebuild::Topology));
+            }
             set_net(
                 &mut self.graph,
                 &mut self.drives,

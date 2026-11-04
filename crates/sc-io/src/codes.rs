@@ -342,6 +342,8 @@ pub const SDC0017: Code = Code::error("SDC0017");
 pub const SDC0018: Code = Code::error("SDC0018");
 /// A `set_driving_cell` library cell that the loaded libraries do not have (warning).
 pub const SDC0019: Code = Code::warning("SDC0019");
+/// A `set_case_analysis` value that is not 0 or 1.
+pub const SDC0020: Code = Code::error("SDC0020");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::error("VLG0001");
@@ -1359,7 +1361,7 @@ pub const CODES: &[CodeInfo] = &[
                       text fits, a hierarchy separator that is not one of the six SDC lists, an instance name for `current_instance` with a wildcard or an empty level, text mixed with queries in a `list`, a query used as a pattern, a query that is not `get_clocks` \
                       or that carries flags where clock names are needed, a name that is not \
                       text, or a number outside what the option takes (finite, sign, \
-                      bounds, whole number, a `set_case_analysis` value other than 0 or 1, a list of the wrong shape or a unit that is not \
+                      bounds, whole number, a list of the wrong shape or a unit that is not \
                       known). The message names the argument. Severity: error.",
     },
     CodeInfo {
@@ -1496,6 +1498,15 @@ pub const CODES: &[CodeInfo] = &[
                       unchanged. With no library loaded nothing is checked. The message names \
                       the file, the line and the cell. Correct the name, or use the library \
                       the file is written for. Severity: warning.",
+    },
+    CodeInfo {
+        code: SDC0020,
+        summary: "set_case_analysis value that is not 0 or 1",
+        explanation: "`set_case_analysis` takes 0, 1, `rising` or `falling` in SDC 2.2. The \
+                      reader stores a constant, so `rising`, `falling` and any other text are \
+                      refused: an edge is not a constant, and dropping the command would time \
+                      paths that the file makes false. The message names the value. Use 0 or \
+                      1. Severity: error.",
     },
     CodeInfo {
         code: VLG0001,
@@ -1828,6 +1839,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 199);
+        assert_eq!(CODES.len(), 200);
     }
 }

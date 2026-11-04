@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 135d7a44a593b21393c8c6ec9a95afe5dc93282aaad7c5c926de977c29aa63a5 # shrinks to edits = [Edit { kind: 0, a: 299206401306240910, b: 10392042132974322968 }, Edit { kind: 12, a: 1026452332602665857, b: 6272405949193100138 }, Edit { kind: 9, a: 18041162838791334671, b: 15300214680238902941 }, Edit { kind: 8, a: 13487437967136658861, b: 1331970937745320255 }, Edit { kind: 1, a: 18282927986080377959, b: 3886952433619407959 }, Edit { kind: 9, a: 17197952159639718869, b: 15470943090789896022 }, Edit { kind: 14, a: 6782029447586775127, b: 8556369983225204047 }, Edit { kind: 0, a: 14512453129707972560, b: 9962364940869153050 }, Edit { kind: 10, a: 8007929737580727496, b: 10622009810095816927 }, Edit { kind: 3, a: 5181776801146812222, b: 1899992709137418749 }, Edit { kind: 7, a: 992241943670389256, b: 13855819865224994944 }, Edit { kind: 0, a: 9298612533108520929, b: 13508003998371593994 }], seed = 10176988848774403778, correlate = false, wires = false

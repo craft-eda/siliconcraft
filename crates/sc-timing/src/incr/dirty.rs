@@ -86,7 +86,8 @@ pub enum Plan {
 }
 
 /// Whether library cells `a` and `b` time alike in the graph: the same pins (name, direction
-/// and whether an output is a tie output, with its logic function), the same arcs in the same order (pins, kind,
+/// and whether an output is a tie output, with its logic function), the same arcs in the same
+/// order (pins, kind,
 /// unateness, condition) and the same sequential kind. Then the graph (with the disabled arcs
 /// of constant nets), the clock network, the generated clocks, the endpoints and the resolved
 /// constraints are the same with either, and only the tables and capacitances differ.

@@ -247,6 +247,12 @@ fn design_with(cells: usize, seed: u64, libs: LibSet, extra: Extra) -> Design {
     let (mut insts, mut inputs, mut clock_pins) = (Vec::new(), Vec::new(), Vec::new());
     // The nets that are no plain data: the tie outputs and the generated clock `rdiv`.
     let special = nets.clone();
+    if extra == Extra::All {
+        // The topology run patches edits in place; an edit near a constant builds again, so
+        // no gate reads the tie outputs there (`incremental_equals_full_with_clock_constructs`
+        // keeps them).
+        nets.drain(..2);
+    }
     for i in 0..cells {
         let out = t.add_net(&format!("n{i}"), top).unwrap();
         let at = Point {
@@ -1484,9 +1490,6 @@ fn remove_in(t: &mut sc_db::Txn<'_>, inst: InstId) {
     t.delete_inst(inst).unwrap();
 }
 
-/// Applies the topology edit `kind`, from two random numbers, in one commit. For the kinds
-/// with an undo, `t` syncs after the commit and the undo follows it. Returns whether the
-/// design changed.
 /// Whether the net on gate input `p` is a constant in the graph of `t`, tied or by
 /// propagation: its net arc is disabled.
 fn on_constant_net(t: &Timer, p: PinId) -> bool {
@@ -1500,6 +1503,9 @@ fn on_constant_net(t: &Timer, p: PinId) -> bool {
         })
 }
 
+/// Applies the topology edit `kind`, from two random numbers, in one commit. For the kinds
+/// with an undo, `t` syncs after the commit and the undo follows it. Returns whether the
+/// design changed.
 fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64) -> bool {
     let k = d.added;
     match kind {

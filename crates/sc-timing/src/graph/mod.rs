@@ -122,8 +122,8 @@ pub struct ArcTable {
     pub to: Vec<u32>,
     /// What the arc is.
     pub kind: Vec<ArcKind>,
-    /// Whether the arc is disabled: it is not timed. Loop breaking disables arcs; case analysis
-    /// will too (#127).
+    /// Whether the arc is disabled: it is not timed. Loop breaking, constant nets and
+    /// constant propagation disable arcs.
     pub disabled: Vec<bool>,
     /// Whether the arc is left out of the levels because it starts a path: the clock-to-output
     /// arc of a register and the data-to-output arc of a latch. The arc is timed.
@@ -198,6 +198,10 @@ pub struct Graph {
     /// their net arc is disabled and they carry no arrival. Empty unless
     /// [`crate::constants::propagate`] ran with such a seed.
     pub sink_const: Vec<u32>,
+    /// Whether [`crate::constants::propagate`] disabled an arc or made a net constant. Levels
+    /// count those arcs (a build levelises before the pass), so a topology edit that would
+    /// level the graph again builds it instead.
+    pub derived: bool,
 }
 
 impl Graph {

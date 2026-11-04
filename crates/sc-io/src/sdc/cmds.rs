@@ -18,7 +18,7 @@ use super::constructs::find;
 use super::eval::{Command, Value, split_list};
 use super::scope::{Scope, flat_name};
 use crate::codes::{
-    SDC0002, SDC0003, SDC0005, SDC0006, SDC0010, SDC0011, SDC0014, SDC0016, SDC0017,
+    SDC0002, SDC0003, SDC0005, SDC0006, SDC0010, SDC0011, SDC0014, SDC0016, SDC0017, SDC0020,
 };
 use crate::coverage::{Support, Tally};
 use crate::num::Num;
@@ -888,7 +888,7 @@ fn set_case_analysis(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
             "1" => true,
             _ => {
                 return cx.fail(
-                    SDC0005,
+                    SDC0020,
                     "the value of `set_case_analysis` must be 0 or 1; `rising` and `falling` \
                      are not supported",
                     v.span(),

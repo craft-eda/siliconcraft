@@ -264,7 +264,7 @@ impl Graph {
             };
             let f = pos(driver)?;
             // A constant net, or one a tie cell drives, has no arrival: its arcs are disabled
-            // (the arc enable of scenario 0; case analysis will disable more, #127).
+            // (the arc enable of scenario 0).
             let rec = &input.pins[f as usize];
             let tie = net.constant.is_some()
                 || match (rec.cell, rec.lib_pin) {
@@ -449,6 +449,7 @@ impl Graph {
                 src_vertex,
                 nets,
                 sink_const: Vec::new(),
+                derived: false,
             },
             diags,
         ))
