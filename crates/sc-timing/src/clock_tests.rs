@@ -1653,7 +1653,7 @@ fn case_analysis_on_an_input_pin() {
     assert!(!cell_arc_off(&t, "u_b/A", "u_b/Y"));
     let n = only(&diags, "TIM0111");
     assert!(n.message.contains("1 sink pins took"), "{}", n.message);
-    assert!(!t.graph().sink_const.is_empty());
+    assert_eq!(t.graph().sink_const.len(), 1);
     let d = at(&mut t, "u_ff/D");
     assert!(t.slack(d, SC, El::Late).unwrap().is_some());
 }
@@ -1680,7 +1680,7 @@ fn no_constants_no_change() {
     let (t, diags) = timer(&snap, &format!("{HEAD}{DIN_DELAY}"));
     assert!(!codes(&diags).contains(&"TIM0111"), "{diags:?}");
     assert!(t.graph().arcs.disabled.iter().all(|&d| !d));
-    assert!(t.graph().sink_const.is_empty());
+    assert_eq!(t.graph().sink_const.len(), 0);
 }
 
 /// A flop whose D pin is a constant: the endpoint is not timed (`TIM0275`), so there is no
