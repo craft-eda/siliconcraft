@@ -651,7 +651,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0159,
-        summary: "power with a base or exponent that is not a constant",
+        summary: "power with a variable operand other than the base 2 with a variable exponent",
         explanation: "A power `a ** b` (IEEE 1800-2023 11.4.3, Table 11-4, p. 276) has an \
                       operand that the mapping cannot fold to a constant, and it is not \
                       the base 2 with a variable exponent, the only variable power the \

@@ -931,9 +931,10 @@ fn power_of_two_with_a_variable_exponent_follows_table_11_4() {
             bin(want, 8),
             "signed base, e = {e}"
         );
-        // Signed exponent: negative gives 0 (base other than 0, 1 and -1), else as above.
+        // Signed exponent: negative gives 0 (base other than 0, 1 and -1), else 2 ** se. In 16
+        // bits a negative exponent read as unsigned would give 2 ** (e) != 0 for e in 8..16.
         let want_s = if e < 8 { 1u32 << e } else { 0 };
-        assert_eq!(out(&m, &ins, "p_s"), bin(want_s, 8), "se = {e}");
+        assert_eq!(out(&m, &ins, "p_s"), bin(want_s, 16), "se = {e}");
         // 4 bits: 2 ** 3 = 8, and 2 ** 4 and above wrap to 0.
         let want_n = if e < 4 { (1u32 << e) & 0xf } else { 0 };
         assert_eq!(out(&m, &ins, "p_narrow"), bin(want_n, 4), "e = {e}");
@@ -946,6 +947,12 @@ fn power_of_two_with_an_exponent_with_an_x_bit_is_x() {
     for s in 0..4u32 {
         let st = bin(s, 2);
         assert_eq!(out(&m, &[("s", st.as_str())], "p_x"), "xxxxxxxx", "s = {s}");
+        // A negative signed exponent with an x bit is x as well, not 0.
+        assert_eq!(
+            out(&m, &[("s", st.as_str())], "p_sx"),
+            "xxxxxxxx",
+            "s = {s}"
+        );
     }
 }
 

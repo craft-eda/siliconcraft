@@ -1064,7 +1064,10 @@ fn power_expr(
         &[r],
         1,
     )?;
+    // 0 shifted by the exponent is 0 for a defined exponent and x in every bit when a bit of
+    // the exponent is x, as Table 11-4 says, whatever the sign bit.
     let zero = ctx.constant(Bits4::repeat(Bit4::Zero, width))?;
+    let zero = ctx.emit(Op::Shl, &[zero, r], width)?;
     ctx.emit(
         Op::Mux {
             form: SelectForm::Cond,
