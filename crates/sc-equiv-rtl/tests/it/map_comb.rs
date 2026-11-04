@@ -633,3 +633,59 @@ fn a_latch_read_by_a_three_state_driver_is_eqv0122() {
     latch_error("comb_unread_tri_data", "n", "4:3");
     latch_error("comb_unread_tri_en", "n", "4:3");
 }
+
+// ---- variables declared in a branch ----
+
+#[test]
+fn loop_variable_declared_in_an_x_branch_is_not_an_assigned_variable() {
+    // The shape of the scoreboard flush: the loop variable `i` is two-state and local.
+    let m = ok("comb_two_scope_for");
+    // The condition is x: the bits where the branches differ are x.
+    assert_eq!(out(&m, &[("a", "0101")], "y"), "0x0x");
+}
+
+#[test]
+fn block_local_declared_in_an_x_branch_is_not_an_assigned_variable() {
+    let m = ok("comb_two_scope_local");
+    assert_eq!(out(&m, &[("a", "0110")], "y"), "0xx0");
+}
+
+#[test]
+fn two_state_variable_declared_outside_an_x_branch_is_still_eqv0151() {
+    let d = err("comb_two_outer_loop");
+    assert_eq!(*d[0].code(), EQV0151, "{d:?}");
+    assert_eq!(
+        d[0].message,
+        "the condition may be x and the construct assigns the two-state variable `i` at \
+         comb_two_outer_loop.sv:8:5",
+    );
+}
+
+#[test]
+fn eqv0151_names_file_line_and_column() {
+    let d = err("comb_two_if");
+    assert_eq!(*d[0].code(), EQV0151);
+    assert_eq!(
+        d[0].message,
+        "the condition may be x and the construct assigns the two-state variable `y` at \
+         comb_two_if.sv:6:5",
+    );
+}
+
+#[test]
+fn loop_variables_declared_in_the_arms_of_an_x_case_are_not_assigned_variables() {
+    let m = ok("comb_two_scope_case");
+    assert_eq!(out(&m, &[("a", "0101")], "y"), "xxxx");
+}
+
+#[test]
+fn static_local_of_a_named_branch_block_is_still_eqv0151() {
+    // `blk.t` can be named from outside the branch, so the variable is not local to it.
+    let d = err("comb_two_named_static");
+    assert_eq!(*d[0].code(), EQV0151, "{d:?}");
+    assert_eq!(
+        d[0].message,
+        "the condition may be x and the construct assigns the two-state variable `t` at \
+         comb_two_named_static.sv:8:5",
+    );
+}

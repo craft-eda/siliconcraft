@@ -586,8 +586,8 @@ struct Pending {
     form: SelectForm,
     /// The index in `frames` of the continuation frame.
     frame: usize,
-    /// The line of the construct, for messages.
-    line: u32,
+    /// The position payload of the construct ([`crate::ast::at_payload`]), for messages.
+    at: serde_json::Value,
 }
 
 /// The state of the lowering of a subroutine body.
@@ -1278,11 +1278,11 @@ impl Lower<'_, '_> {
                         return Err(one(Diagnostic::new(
                             EQV0151,
                             format!(
-                                "the condition at line {} may be x and the statements after \
-                                 its return assign the two-state variable `{name}`",
-                                p.line
+                                "the condition may be x and the statements after its return \
+                                 assign the two-state variable `{name}`"
                             ),
-                        )));
+                        )
+                        .with_payload(p.at.clone())));
                     }
                 }
             }
@@ -1470,7 +1470,7 @@ impl Lower<'_, '_> {
         let conds_defined = d.placements.iter().all(|p| self.ctx.is_defined(p.cond));
         let value_defined = self.ctx.is_defined(value);
         if d.index_four_state && !conds_defined {
-            self.refuse_two_state(&BTreeSet::from([d.symbol]), at, "index")?;
+            self.refuse_two_state(&BTreeSet::from([d.symbol]), &BTreeSet::new(), at, "index")?;
         }
         let total = as_u32(st.written.len());
         let mut cur = st.cur;
@@ -1668,7 +1668,9 @@ impl Lower<'_, '_> {
             .flat_map(|b| b.keys().copied())
             .collect();
         if may_x {
-            self.refuse_two_state(&syms, n, "condition")?;
+            let arms: Vec<&Node> = live.iter().map(|(_, b)| *b).chain(tail).collect();
+            let inner = self.declared_in(&arms);
+            self.refuse_two_state(&syms, &inner, n, "condition")?;
         }
         // A subroutine: when some arms return and exactly one goes on, the statements after
         // the construct belong to that arm.
@@ -1699,7 +1701,7 @@ impl Lower<'_, '_> {
                     fall,
                     form: SelectForm::If,
                     frame: self.frames.len() - 1,
-                    line: n.span.map_or(0, |s| s.line),
+                    at: crate::ast::at_payload(n),
                 });
                 return Ok(());
             }
@@ -1741,20 +1743,80 @@ impl Lower<'_, '_> {
         Ok(())
     }
 
+    /// The variables declared below `roots` that nothing outside the construct can name: a
+    /// variable of automatic lifetime (a `for` header variable, an automatic local), and a
+    /// static local of an unnamed block, which no hierarchical name reaches (23.6). A static
+    /// local of a named block can be named from outside (`blk.t`), so it is not listed.
+    /// Iterative; each node is visited once.
+    fn declared_in(&self, roots: &[&Node]) -> BTreeSet<NodeId> {
+        let ast = self.ctx.ast;
+        let mut out = BTreeSet::new();
+        // Each entry says whether the node is inside a named block.
+        let mut nodes: Vec<(&Node, bool)> = roots.iter().map(|r| (*r, false)).collect();
+        while let Some((n, named)) = nodes.pop() {
+            let named = named
+                || (n.kind == "Block"
+                    && matches!(n.get("block"), Some(Value::Link(l)) if !l.name.is_empty()));
+            if n.kind == "VariableDeclaration"
+                && let Some(Value::Link(l)) = n.get("symbol")
+                && let Ok(t) = ast.target(l)
+            {
+                let automatic = ast.node(t).is_ok_and(
+                    |v| matches!(v.get("lifetime"), Some(Value::Str(k)) if k == "Automatic"),
+                );
+                if automatic || !named {
+                    out.insert(t);
+                }
+            }
+            let mut values: Vec<&Value> = n
+                .fields
+                .iter()
+                .filter(|(k, _)| k != "type")
+                .map(|(_, v)| v)
+                .collect();
+            while let Some(v) = values.pop() {
+                match v {
+                    Value::Node(id) => {
+                        if let Ok(c) = ast.node(*id) {
+                            nodes.push((c, named));
+                        }
+                    }
+                    Value::List(items) => values.extend(items.iter()),
+                    Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
     /// Refuses the join of an x-able `what` into a two-state variable of `syms`: the merge
-    /// would leave a gold x in it, and a two-state value never carries one.
-    fn refuse_two_state(&mut self, syms: &BTreeSet<NodeId>, at: &Node, what: &str) -> R<()> {
-        for sym in syms {
+    /// would leave a gold x in it, and a two-state value never carries one. The variables of
+    /// `inner` ([`Lower::declared_in`]) are left out. Such a variable is declared inside a
+    /// branch and cannot be named outside the construct, so no statement after it, and no
+    /// other block, reads the merged value. An automatic variable starts afresh each time its
+    /// block runs. A static one of an unnamed block keeps its value to the next run, but a read
+    /// of it before the block assigns it again is a read of a bit not yet assigned, which the
+    /// block refuses (`EQV0147`, the merge keeps it unassigned on some path). The diagnostic
+    /// names the position of `at`.
+    fn refuse_two_state(
+        &mut self,
+        syms: &BTreeSet<NodeId>,
+        inner: &BTreeSet<NodeId>,
+        at: &Node,
+        what: &str,
+    ) -> R<()> {
+        for sym in syms.iter().filter(|s| !inner.contains(s)) {
             if !self.four_state(*sym)? {
                 let name = self.ctx.ast.node(*sym).map_err(one)?.name.clone();
                 return Err(one(Diagnostic::new(
                     EQV0151,
                     format!(
-                        "the {what} at line {} may be x and the construct assigns the two-state \
-                         variable `{name}`",
-                        at.span.map_or(0, |s| s.line)
+                        "the {what} may be x and the construct assigns the two-state variable \
+                         `{name}`"
                     ),
-                )));
+                )
+                .with_payload(crate::ast::at_payload(at))));
             }
         }
         Ok(())
@@ -1849,7 +1911,9 @@ impl Lower<'_, '_> {
             .flat_map(|b| b.keys().copied())
             .collect();
         if sel_may_x || labels.iter().any(|(l, _)| l.may_x) {
-            self.refuse_two_state(&syms, n, "selector")?;
+            let arms: Vec<&Node> = bodies.iter().copied().chain(default_stmt).collect();
+            let inner = self.declared_in(&arms);
+            self.refuse_two_state(&syms, &inner, n, "selector")?;
         }
         let no_default_check = default_stmt.is_none() && check != Check::None && !full;
         // `unique` and `unique0`, with or without `default`: two matching items violate the

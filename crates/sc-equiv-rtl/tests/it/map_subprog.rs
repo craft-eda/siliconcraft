@@ -646,6 +646,11 @@ fn two_state_output_after_a_return_under_an_x_condition_is_eqv0151() {
         "{}",
         msgs(&d)
     );
+    assert!(
+        d[0].message.contains(" at subprog_ret_bit.sv:"),
+        "{}",
+        msgs(&d)
+    );
 }
 
 #[test]
