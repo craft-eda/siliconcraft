@@ -1668,7 +1668,7 @@ impl Lower<'_, '_> {
         let conds_defined = d.placements.iter().all(|p| self.ctx.is_defined(p.cond));
         let value_defined = self.ctx.is_defined(value);
         if d.index_four_state && !conds_defined {
-            self.refuse_two_state(&BTreeSet::from([d.symbol]), &BTreeSet::new(), at, "index")?;
+            self.refuse_two_state_index(d.symbol, at)?;
         }
         let total = as_u32(st.written.len());
         let mut cur = st.cur;
@@ -1993,34 +1993,19 @@ impl Lower<'_, '_> {
         out
     }
 
-    /// Refuses the join of an x-able `what` into a two-state variable of `syms`: the merge
-    /// would leave a gold x in it, and a two-state value never carries one. The variables of
-    /// `inner` ([`Lower::declared_in`]) are left out. Such a variable is declared inside a
-    /// branch and cannot be named outside the construct, so no statement after it, and no
-    /// other block, reads the merged value. An automatic variable starts afresh each time its
-    /// block runs. A static one of an unnamed block keeps its value to the next run, but a read
-    /// of it before the block assigns it again is a read of a bit not yet assigned, which the
-    /// block refuses (`EQV0147`, the merge keeps it unassigned on some path). The diagnostic
-    /// names the position of `at`.
-    fn refuse_two_state(
-        &mut self,
-        syms: &BTreeSet<NodeId>,
-        inner: &BTreeSet<NodeId>,
-        at: &Node,
-        what: &str,
-    ) -> R<()> {
-        for sym in syms.iter().filter(|s| !inner.contains(s)) {
-            if !self.four_state(*sym)? {
-                let name = self.ctx.ast.node(*sym).map_err(one)?.name.clone();
-                return Err(one(Diagnostic::new(
-                    EQV0151,
-                    format!(
-                        "the {what} may be x and the construct assigns the two-state variable \
-                         `{name}`"
-                    ),
-                )
-                .with_payload(crate::ast::at_payload(at))));
-            }
+    /// Refuses a write through an index that may be x into the two-state variable `sym`: the
+    /// merge of the elements it can name would leave a gold x in it, and a two-state value never
+    /// carries one. The diagnostic names the position of `at`.
+    fn refuse_two_state_index(&mut self, sym: NodeId, at: &Node) -> R<()> {
+        if !self.four_state(sym)? {
+            let name = self.ctx.ast.node(sym).map_err(one)?.name.clone();
+            return Err(one(Diagnostic::new(
+                EQV0151,
+                format!(
+                    "the index may be x and the construct assigns the two-state variable `{name}`"
+                ),
+            )
+            .with_payload(crate::ast::at_payload(at))));
         }
         Ok(())
     }

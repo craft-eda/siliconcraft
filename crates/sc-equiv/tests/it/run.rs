@@ -234,7 +234,7 @@ fn no_output_bits_is_eqv0012() {
 fn refusal_stops_before_search() {
     let d = tempfile::tempdir().unwrap();
     let rn = no_runner();
-    let r = run_frontend(&job(d.path(), "comb_two_if", MUX), &rn, &meter());
+    let r = run_frontend(&job(d.path(), "comb_two_idx", MUX), &rn, &meter());
     assert_eq!(r.verdict.status(), RunStatus::Refused);
     assert!(has(&r, &EQV0005));
     assert!(codes(&r).iter().any(|c| c == "EQV0151"), "{:?}", codes(&r));
