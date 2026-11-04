@@ -15,7 +15,7 @@ fn timing_requires_explicit_report_and_protocol_12() {
     );
     let error = decode_params::<Hello>(r#"{"version":{"major":1,"minor":1}}"#).unwrap_err();
     assert_eq!(error.kind, ErrorKind::IncompatibleProtocol);
-    assert!(error.message.contains("expected 1.8"));
+    assert!(error.message.contains("expected 1.10"));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn key_json() -> serde_json::Value {
 
 fn tile_json() -> serde_json::Value {
     json!({"lease":1,"key":key_json(),"rect":{"lo":{"x":0,"y":0},
-        "hi":{"x":100,"y":100}},"lod":0,"bounds":"clipped","layers":["instances"],"max_records":256})
+        "hi":{"x":100,"y":100}},"lod":0,"min_area":0,"bounds":"clipped","layers":["instances"],"max_records":256})
 }
 
 fn invalid<T: serde::de::DeserializeOwned + Validate>(wire: &serde_json::Value, detail: &str) {
@@ -220,8 +220,19 @@ fn tile_rejects_invalid_rect_lod_layers_and_limits() -> Result<(), Box<dyn std::
     let mut missing = tile_json();
     missing.as_object_mut().unwrap().remove("bounds");
     invalid::<TileQuery>(&missing, "bounds");
+    let mut missing_area = tile_json();
+    missing_area.as_object_mut().unwrap().remove("min_area");
+    invalid::<TileQuery>(&missing_area, "min_area");
+    for area in [0, 42, u64::MAX] {
+        let mut wire = tile_json();
+        wire["min_area"] = json!(area);
+        let query = decode_params::<TileQuery>(&wire.to_string())?;
+        assert_eq!(query.min_area, area);
+        assert_eq!(serde_json::to_value(&query)?["min_area"], json!(area));
+    }
     for (field, value, detail) in [
         ("lod", json!(4), "lod"),
+        ("min_area", json!(-1), "integer"),
         ("bounds", json!("future"), "future"),
         ("layers", json!(["instances", "instances"]), "layers"),
         ("layers", json!(["future_layer"]), "future_layer"),
@@ -278,10 +289,10 @@ fn page_limit_is_required_and_bounded() -> Result<(), Box<dyn std::error::Error>
 // Unknown methods and version negotiation must remain distinguishable.
 #[test]
 fn version_and_request_tags_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
-    let hello = decode_params::<Hello>(r#"{"version":{"major":1,"minor":8}}"#)?;
+    let hello = decode_params::<Hello>(r#"{"version":{"major":1,"minor":10}}"#)?;
     assert_eq!(hello.version.major, 1);
     invalid::<Hello>(
-        &json!({"version":{"major":1,"minor":8},"guess":true}),
+        &json!({"version":{"major":1,"minor":10},"guess":true}),
         "guess",
     );
     let error = decode_params::<Hello>(r#"{"version":{"major":2,"minor":0}}"#).unwrap_err();

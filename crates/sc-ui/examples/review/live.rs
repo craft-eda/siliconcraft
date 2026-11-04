@@ -142,6 +142,7 @@ fn observe(client: &mut Client, key: ViewKey, terminal: Value) -> Result<Observa
     };
     let token = client.begin_view(lease.clone());
     let query = Request::TileQuery(TileQuery {
+        min_area: 0,
         bounds: sc_view::request::TileBounds::Clipped,
         lease: lease.lease,
         key,

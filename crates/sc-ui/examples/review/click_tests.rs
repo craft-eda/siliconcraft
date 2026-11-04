@@ -140,6 +140,7 @@ fn scene_with_obstruction(instance_bounds: [i32; 4], obstruction: [i32; 4]) -> s
         .expect(
             RequestId(1),
             &Request::TileQuery(TileQuery {
+                min_area: 0,
                 bounds: sc_view::request::TileBounds::Clipped,
                 lease: LeaseId(1),
                 key: key(),

@@ -209,6 +209,7 @@ fn die_only_tiles_do_not_build_or_cache_unrelated_geometry() {
             for lod in 0..=3 {
                 id += 1;
                 let query = TileQuery {
+                    min_area: 0,
                     lease: lease.id,
                     key: lease.key,
                     rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 50, y: 60 }),
@@ -306,7 +307,7 @@ fn die_only_tiles_preserve_indivisible_insertion_stride() {
             1,
             "tile_query",
             &json!({"lease":lease.id,"key":lease.key,"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},
-                "lod":2,"layers":["die"],"bounds":"clipped","max_records":1}),
+                "lod":2,"min_area":0,"layers":["die"],"bounds":"clipped","max_records":1}),
             &mut queue,
         );
         execute(&f.s, &queue.pop_front().unwrap());

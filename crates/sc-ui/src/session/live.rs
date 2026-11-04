@@ -53,6 +53,7 @@ impl Candidate {
             return None;
         }
         Some(TileQuery {
+            min_area: 0,
             bounds: sc_view::request::TileBounds::Clipped,
             lease: self.lease.lease,
             key: self.token.key,
@@ -503,7 +504,7 @@ impl Session {
                 .and_then(|candidate| candidate.stable.as_mut())
                 && stable.owns(id)
             {
-                stable.failed(id);
+                stable.failed_with_error(id, error);
                 self.live.issue = Some(format!("Update incomplete: {error}"));
                 return true;
             }
@@ -775,6 +776,7 @@ impl Session {
             Some((
                 true,
                 TileQuery {
+                    min_area: 0,
                     bounds: sc_view::request::TileBounds::Clipped,
                     lease: candidate.lease.lease,
                     key: candidate.token.key,
@@ -1242,6 +1244,7 @@ mod tests {
                 serde_json::from_value(lease["result"]["key"].clone()).unwrap();
             let lease = sc_view::LeaseId(lease["result"]["lease"].as_u64().unwrap());
             let query = TileQuery {
+                min_area: 0,
                 bounds: sc_view::request::TileBounds::Clipped,
                 lease,
                 key,
@@ -1352,6 +1355,7 @@ mod tests {
                 serde_json::from_value(lease["result"]["key"].clone()).unwrap();
             let lease = sc_view::LeaseId(lease["result"]["lease"].as_u64().unwrap());
             let query = TileQuery {
+                min_area: 0,
                 bounds: sc_view::request::TileBounds::Clipped,
                 lease,
                 key,

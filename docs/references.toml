@@ -1412,6 +1412,24 @@ title = "skywater-pdk-libs-sky130_fd_sc_hd: functional Verilog model of the dlcl
 url = "https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd"
 note = "Commit 9cb2d7cb8ed4619094263614039a61b6b2d22a88, cells/dlclkp/sky130_fd_sc_hd__dlclkp_1.functional.v and models/udp_dlatch_p/sky130_fd_sc_hd__udp_dlatch_p.v; Apache-2.0."
 
+[css-color-4]
+title = "CSS Color Module Level 4"
+url = "https://www.w3.org/TR/css-color-4/"
+note = "OKLCH colour coordinates and colour gamut mapping."
+
+[palette-077]
+authors = ["Erik Hedvall"]
+title = "Palette 0.7.7"
+url = "https://github.com/Ogeon/palette"
+note = "Rust colour conversions; MIT OR Apache-2.0; Rust 1.71 minimum in the published crate manifest; release announced 2 August 2026 at https://ogeon.github.io/2026/08/02/palette-0.7.7.html."
+
+[machado09]
+authors = ["Gustavo M. Machado", "Manuel M. Oliveira", "Leandro A. F. Fernandes"]
+title = "A Physiologically-based Model for Simulation of Color Vision Deficiency"
+venue = "IEEE Transactions on Visualization and Computer Graphics, vol. 15, no. 6"
+year = 2009
+url = "https://doi.org/10.1109/TVCG.2009.113"
+
 [zeller02]
 authors = ["Andreas Zeller", "Ralf Hildebrandt"]
 title = "Simplifying and Isolating Failure-Inducing Input"

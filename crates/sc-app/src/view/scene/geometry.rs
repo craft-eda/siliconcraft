@@ -1,3 +1,4 @@
+pub(super) mod hierarchy;
 use super::{Leaf, charge, coordinates, exhausted};
 use sc_core::geom::{Orient, Point, Rect, sideways};
 use sc_db::{Design, MasterRef, PlaceStatus, library::Master};
@@ -41,6 +42,7 @@ impl Availability {
 struct Projection<'a, F> {
     design: &'a Design,
     job: &'a Job,
+    min_area: u64,
     emit: F,
     availability: Availability,
 }
@@ -61,6 +63,17 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         rect: Rect,
         shape: usize,
         technology: Option<u32>,
+    ) -> Result<(), ViewError> {
+        self.add_owned_technology(layer, object, rect, shape, technology, None)
+    }
+    fn add_owned_technology(
+        &mut self,
+        layer: LayerKind,
+        object: Option<ObjectId>,
+        rect: Rect,
+        shape: usize,
+        technology: Option<u32>,
+        via_cut: Option<u32>,
     ) -> Result<(), ViewError> {
         charge(self.job, 1)?;
         if let Some(id) = technology
@@ -85,6 +98,7 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
             coordinates: coordinates(rect),
             shape,
             technology,
+            via_cut,
         })
     }
     fn master(&self, inst: u32) -> Result<Option<&'a Master>, ViewError> {
@@ -129,8 +143,15 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
             i64::from(y) + i64::from(size.y),
         ])?))
     }
+    #[cfg(test)]
     fn instances(&mut self) -> Result<(), ViewError> {
-        for id in 0..self.design.insts.len() {
+        for row in 0..self.design.insts.len() {
+            self.instances_row(row)?;
+        }
+        Ok(())
+    }
+    fn instances_row(&mut self, row_id: u32) -> Result<(), ViewError> {
+        for id in std::iter::once(row_id) {
             charge(self.job, 1)?;
             if !*self.design.insts.alive.get(id) {
                 continue;
@@ -164,9 +185,16 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn pins(&mut self) -> Result<(), ViewError> {
+        for row in 0..self.design.pins.len() {
+            self.pins_row(row)?;
+        }
+        Ok(())
+    }
+    fn pins_row(&mut self, row_id: u32) -> Result<(), ViewError> {
         let d = self.design;
-        for pin in 0..d.pins.len() {
+        for pin in std::iter::once(row_id) {
             charge(self.job, 1)?;
             if !*d.pins.alive.get(pin) {
                 continue;
@@ -206,6 +234,9 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
             let orient = *d.insts.orient.get(inst);
             for (shape, item) in shapes.iter().enumerate() {
                 charge(self.job, 1)?;
+                if hierarchy::area(coordinates(item.rect)) < self.min_area {
+                    continue;
+                }
                 let rect = oriented(item.rect, size, origin, orient)?;
                 self.add_technology(
                     LayerKind::Pins,
@@ -221,9 +252,16 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn io_pins(&mut self) -> Result<(), ViewError> {
+        for row in 0..self.design.io_pins.len() {
+            self.io_pins_row(row)?;
+        }
+        Ok(())
+    }
+    fn io_pins_row(&mut self, row_id: u32) -> Result<(), ViewError> {
         let d = self.design;
-        for pin in 0..d.io_pins.len() {
+        for pin in std::iter::once(row_id) {
             charge(self.job, 1)?;
             if !*d.io_pins.alive.get(pin) {
                 continue;
@@ -256,10 +294,17 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn power_pins(&mut self) -> Result<(), ViewError> {
+        for row in 0..self.design.insts.len() {
+            self.power_pins_row(row)?;
+        }
+        Ok(())
+    }
+    fn power_pins_row(&mut self, row_id: u32) -> Result<(), ViewError> {
         use sc_db::library::PinUse;
         let d = self.design;
-        for inst in 0..d.insts.len() {
+        for inst in std::iter::once(row_id) {
             charge(self.job, 1)?;
             if !*d.insts.alive.get(inst) {
                 continue;
@@ -284,6 +329,10 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
                     continue;
                 }
                 for (shape, item) in pin.shapes.iter().enumerate() {
+                    if hierarchy::area(coordinates(item.rect)) < self.min_area {
+                        charge(self.job, 1)?;
+                        continue;
+                    }
                     let rect = oriented(item.rect, master.size, origin, orient)?;
                     self.add_technology(
                         LayerKind::PowerPins,
@@ -297,9 +346,16 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn cell_obstructions(&mut self) -> Result<(), ViewError> {
+        for row in 0..self.design.insts.len() {
+            self.cell_obstructions_row(row)?;
+        }
+        Ok(())
+    }
+    fn cell_obstructions_row(&mut self, row_id: u32) -> Result<(), ViewError> {
         let d = self.design;
-        for inst in 0..d.insts.len() {
+        for inst in std::iter::once(row_id) {
             charge(self.job, 1)?;
             if !*d.insts.alive.get(inst) {
                 continue;
@@ -319,6 +375,10 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
                 y: *d.insts.y.get(inst),
             };
             for (shape, item) in master.obstructions.iter().enumerate() {
+                if hierarchy::area(coordinates(item.rect)) < self.min_area {
+                    charge(self.job, 1)?;
+                    continue;
+                }
                 let rect = oriented(item.rect, master.size, origin, *d.insts.orient.get(inst))?;
                 self.add_technology(
                     LayerKind::CellObstructions,
@@ -331,9 +391,16 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn routes(&mut self) -> Result<(), ViewError> {
+        for row in 0..self.design.segs.len() {
+            self.routes_row(row)?;
+        }
+        Ok(())
+    }
+    fn routes_row(&mut self, row_id: u32) -> Result<(), ViewError> {
         let d = self.design;
-        for id in 0..d.segs.len() {
+        for id in std::iter::once(row_id) {
             charge(self.job, 1)?;
             if !*d.segs.alive.get(id) {
                 continue;
@@ -352,9 +419,16 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn vias(&mut self) -> Result<(), ViewError> {
+        for row in 0..self.design.vias.len() {
+            self.vias_row(row)?;
+        }
+        Ok(())
+    }
+    fn vias_row(&mut self, row_id: u32) -> Result<(), ViewError> {
         let d = self.design;
-        for id in 0..d.vias.len() {
+        for id in std::iter::once(row_id) {
             charge(self.job, 1)?;
             if !*d.vias.alive.get(id) {
                 continue;
@@ -376,7 +450,14 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
                         continue;
                     }
                     for (n, shape) in via.shapes.iter().enumerate() {
-                        self.via_shape(shape.layer.raw(), shape.rect, n, at, orient)?;
+                        self.via_shape(
+                            shape.layer.raw(),
+                            shape.rect,
+                            n,
+                            at,
+                            orient,
+                            via.cut.raw(),
+                        )?;
                     }
                 }
                 sc_db::ViaRef::Design(def) => {
@@ -389,7 +470,14 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
                         self.generated_via(i, at, orient)?;
                     } else {
                         for (n, (layer, rect)) in d.via_defs.rects.get(i).iter().enumerate() {
-                            self.via_shape(layer.raw(), *rect, n, at, orient)?;
+                            self.via_shape(
+                                layer.raw(),
+                                *rect,
+                                n,
+                                at,
+                                orient,
+                                d.via_defs.cut.get(i).raw(),
+                            )?;
                         }
                     }
                 }
@@ -398,6 +486,16 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         Ok(())
     }
     fn generated_via(&mut self, index: u32, at: Point, orient: Orient) -> Result<(), ViewError> {
+        self.generated_via_window(index, at, orient, None, 0)
+    }
+    fn generated_via_window(
+        &mut self,
+        index: u32,
+        at: Point,
+        orient: Orient,
+        window: Option<[i64; 4]>,
+        min_area: u64,
+    ) -> Result<(), ViewError> {
         let design = self.design;
         let params = *design.via_defs.params.get(index);
         if params.pattern.is_some()
@@ -451,11 +549,44 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
                 n,
                 at,
                 orient,
+                design.via_defs.cut.get(index).raw(),
             )?;
         }
+        if cx.unsigned_abs() * cy.unsigned_abs() < min_area {
+            return Ok(());
+        }
         let cut = design.via_defs.cut.get(index).raw();
-        for row in 0..params.rows {
-            for col in 0..params.cols {
+        // Bounds are inclusive here; final clipping removes edge-only contacts.
+        let range = |mut lo: i64, mut hi: i64, start: i64, size: i64, mut step: i64, count: u32| {
+            if step == 0 {
+                return 0..count;
+            }
+            let mut start = start.min(start + size);
+            let size = size.abs();
+            if step < 0 {
+                (lo, hi) = (-hi, -lo);
+                start = -start - size;
+                step = -step;
+            }
+            let first = (lo - start - size)
+                .div_euclid(step)
+                .clamp(0, i64::from(count));
+            let last = (hi - start)
+                .div_euclid(step)
+                .saturating_add(1)
+                .clamp(0, i64::from(count));
+            (first as u32)..(last.max(first) as u32)
+        };
+        let (rows, cols) = if let Some(w) = window {
+            (
+                range(w[1], w[3], -hh + oy, cy, cy + sy, params.rows),
+                range(w[0], w[2], -hw + ox, cx, cx + sx, params.cols),
+            )
+        } else {
+            (0..params.rows, 0..params.cols)
+        };
+        for row in rows {
+            for col in cols.clone() {
                 let x = -hw + i64::from(col) * (cx + sx) + ox;
                 let y = -hh + i64::from(row) * (cy + sy) + oy;
                 self.via_shape(
@@ -464,6 +595,7 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
                     2 + row as usize * params.cols as usize + col as usize,
                     at,
                     orient,
+                    cut,
                 )?;
             }
         }
@@ -476,13 +608,32 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
         shape: usize,
         at: Point,
         orient: Orient,
+        cut_layer: u32,
     ) -> Result<(), ViewError> {
+        if hierarchy::area(coordinates(rect)) < self.min_area {
+            charge(self.job, 1)?;
+            return Ok(());
+        }
         let rect = oriented(rect, Point::default(), at, orient)?;
-        self.add_technology(LayerKind::Vias, None, rect, shape, Some(layer))
+        self.add_owned_technology(
+            LayerKind::Vias,
+            None,
+            rect,
+            shape,
+            Some(layer),
+            Some(cut_layer),
+        )
     }
+    #[cfg(test)]
     fn rows(&mut self) -> Result<(), ViewError> {
+        for row in 0..self.design.rows.len() {
+            self.rows_row(row)?;
+        }
+        Ok(())
+    }
+    fn rows_row(&mut self, row_id: u32) -> Result<(), ViewError> {
         let d = self.design;
-        for row in 0..d.rows.len() {
+        for row in std::iter::once(row_id) {
             charge(self.job, 1)?;
             if !*d.rows.alive.get(row) {
                 continue;
@@ -550,6 +701,7 @@ pub(in crate::view) fn instance_box(
     Projection {
         design: d,
         job,
+        min_area: 0,
         emit: |_| Ok(()),
         availability: Availability::default(),
     }
@@ -625,6 +777,7 @@ pub(in crate::view) fn endpoint_geometry(
     let projection = Projection {
         design: d,
         job,
+        min_area: 0,
         emit: |_| Ok(()),
         availability: Availability::default(),
     };
@@ -686,6 +839,7 @@ fn endpoint_name_matches(left: &str, right: &str, job: &Job) -> Result<bool, Vie
     Ok(true)
 }
 
+#[cfg(test)]
 pub(super) fn enumerate(
     d: &Design,
     job: &Job,
@@ -694,6 +848,7 @@ pub(super) fn enumerate(
     let mut p = Projection {
         design: d,
         job,
+        min_area: 0,
         emit,
         availability: Availability::default(),
     };

@@ -354,6 +354,29 @@ pub(super) struct TileKey {
     max_records: u32,
 }
 
+const TILE_PIXEL_SIZE: u32 = 512;
+
+impl TileKey {
+    fn min_area(self) -> Option<u64> {
+        if self.lod < 2
+            || !matches!(
+                self.layer,
+                LayerKind::Pins
+                    | LayerKind::PowerPins
+                    | LayerKind::CellObstructions
+                    | LayerKind::Vias
+                    | LayerKind::Routes
+                    | LayerKind::Blockages
+            )
+        {
+            return Some(0);
+        }
+        let span = 1_u64.checked_shl(u32::from(self.cell.level))?;
+        let dbu_per_point = span.div_ceil(u64::from(TILE_PIXEL_SIZE));
+        dbu_per_point.checked_mul(dbu_per_point)
+    }
+}
+
 fn demanded_keys(
     view: ViewKey,
     rect: Rect,
@@ -508,6 +531,8 @@ pub(super) struct StableTiles {
     pub(super) current_ready: bool,
     displayed: bool,
     interest_rejected: bool,
+    index_budget_blocked: bool,
+    interest_bounds: Option<Rect>,
     pub(super) pending: Option<(sc_view::RequestId, TileKey)>,
     max_records: u32,
     cover_capacity: usize,
@@ -534,7 +559,7 @@ impl StableTiles {
             reason = "finite positive screen extent is checked against usize range"
         )]
         let axis = |size: f32| -> Result<usize, GridError> {
-            let tiles = (f64::from(size) / 512.0).ceil();
+            let tiles = (f64::from(size) / f64::from(TILE_PIXEL_SIZE)).ceil();
             if tiles > (usize::MAX - 1) as f64 {
                 return Err(GridError::Capacity);
             }
@@ -574,6 +599,8 @@ impl StableTiles {
             current_ready: false,
             displayed: false,
             interest_rejected: false,
+            index_budget_blocked: false,
+            interest_bounds: None,
             pending: None,
             max_records: profile.max_records,
             cover_capacity: regions,
@@ -602,6 +629,8 @@ impl StableTiles {
             current_ready: false,
             displayed: false,
             interest_rejected: false,
+            index_budget_blocked: false,
+            interest_bounds: None,
             pending: None,
             max_records: self.max_records,
             cover_capacity: self.cover_capacity,
@@ -622,7 +651,15 @@ impl StableTiles {
         scale: f64,
         layers: &[LayerKind],
     ) -> Result<(), GridError> {
+        let changed = self.interest_bounds != Some(bounds) || self.layers != layers;
         let result = self.update_interest(bounds, scale, layers);
+        if result.is_ok() {
+            self.interest_bounds = Some(bounds);
+            if changed && self.index_budget_blocked {
+                self.index_budget_blocked = false;
+                self.incomplete = false;
+            }
+        }
         self.interest_rejected = result.is_err();
         if self.interest_rejected {
             self.incomplete = true;
@@ -702,7 +739,7 @@ impl StableTiles {
         if self.pending.is_some() {
             return Ok(());
         }
-        let Some(key) = self.scheduler.next() else {
+        let Some(key) = self.next_work() else {
             return Ok(());
         };
         let rect = TileGrid::bounds(key.cell).map_err(|_| {
@@ -712,6 +749,12 @@ impl StableTiles {
             )
         })?;
         let query = sc_view::request::TileQuery {
+            min_area: key.min_area().ok_or_else(|| {
+                sc_view::error::ViewError::new(
+                    sc_view::error::ErrorKind::InvalidParams,
+                    "tile detail cutoff overflow",
+                )
+            })?,
             lease: self.authority.lease,
             key: key.view,
             rect,
@@ -738,6 +781,42 @@ impl StableTiles {
                 self.scheduler.fail(key, failure);
                 Err(error)
             }
+        }
+    }
+    fn next_work(&mut self) -> Option<TileKey> {
+        if self.index_budget_blocked {
+            None
+        } else {
+            self.scheduler.next()
+        }
+    }
+    pub(super) fn failed_with_error(
+        &mut self,
+        request: sc_view::RequestId,
+        error: &sc_view::error::ViewError,
+    ) {
+        let Some((id, key)) = self.pending else {
+            return;
+        };
+        if id != request {
+            return;
+        }
+        let index_budget = error.kind == sc_view::error::ErrorKind::ResourceExhausted
+            && error.message == "view byte budget exhausted";
+        if index_budget
+            || matches!(
+                error.kind,
+                sc_view::error::ErrorKind::Busy | sc_view::error::ErrorKind::Cancelled
+            )
+        {
+            self.scheduler.fail(key, WorkFailure::Retry);
+            self.pending = None;
+            if index_budget {
+                self.index_budget_blocked = true;
+                self.incomplete = true;
+            }
+        } else {
+            self.failed(request);
         }
     }
     pub(super) fn owns(&self, request: sc_view::RequestId) -> bool {
@@ -794,6 +873,17 @@ impl StableTiles {
     }
     pub(super) fn record_limit(&self) -> u32 {
         self.max_records
+    }
+    pub(super) fn review_work(&self) -> super::ReviewTileWork {
+        super::ReviewTileWork {
+            roots: self.scheduler.roots.len(),
+            wanted: self.scheduler.wanted.len(),
+            cached: self.scheduler.cache.entries.len(),
+            terminal: self.scheduler.terminal.len(),
+            scheduler_pending: self.scheduler.pending.is_some(),
+            interest_rejected: self.interest_rejected,
+            index_budget_blocked: self.index_budget_blocked,
+        }
     }
     pub(super) fn mark_displayed(&mut self) {
         self.displayed = true;
@@ -1655,6 +1745,13 @@ fn exact_ancestor(
     template: TileKey,
     mut cell: GridCell,
 ) -> Option<Scene> {
+    let mut requested = template;
+    requested.cell = cell;
+    requested.lod = if template.layer == LayerKind::Labels {
+        3
+    } else {
+        2
+    };
     while cell.level < 32 {
         cell = GridCell {
             level: cell.level + 1,
@@ -1668,9 +1765,10 @@ fn exact_ancestor(
         } else {
             2
         };
-        if let Some(scene) = cache
-            .get(authority, &key)
-            .filter(|scene| !scene.metadata().truncated)
+        if matches!((key.min_area(), requested.min_area()), (Some(parent), Some(child)) if parent <= child)
+            && let Some(scene) = cache
+                .get(authority, &key)
+                .filter(|scene| !scene.metadata().truncated)
         {
             return Some(scene);
         }
@@ -1987,7 +2085,7 @@ impl TileGrid {
             return Err(GridError::InvalidScale);
         }
         for level in 0..32 {
-            if scale * f64::from(1_u32 << level) >= 512.0 {
+            if scale * f64::from(1_u32 << level) >= f64::from(TILE_PIXEL_SIZE) {
                 return Ok(level);
             }
         }
@@ -2059,6 +2157,7 @@ mod tests {
             .expect(
                 RequestId(1),
                 &Request::TileQuery(TileQuery {
+                    min_area: 0,
                     lease: LeaseId(1),
                     key,
                     rect: super::super::domain(),
@@ -2150,6 +2249,8 @@ mod tests {
             current_ready: false,
             displayed: true,
             interest_rejected: false,
+            index_budget_blocked: false,
+            interest_bounds: None,
             pending: None,
             max_records: 128,
             cover_capacity: 4,
@@ -2263,6 +2364,58 @@ mod tests {
         session.refresh_text();
         assert_eq!(session.status, "Live · waiting for accepted data");
     }
+    #[test]
+    fn physical_cutoff_refines_with_zoom_and_stays_stable_on_pan() {
+        let view = super::super::test_support::key();
+        let layers = [LayerKind::Pins, LayerKind::Instances];
+        let at = |bounds, scale| demanded_keys(view, bounds, scale, &layers, 100, 32).unwrap();
+        let first = at(rect(0, 0, 512, 1), 0.25);
+        let panned = at(rect(1, 0, 513, 1), 0.25);
+        let zoomed = at(rect(0, 0, 512, 1), 0.5);
+        let pin = |keys: &[TileKey]| {
+            keys.iter()
+                .find(|key| key.layer == LayerKind::Pins && key.lod == 2)
+                .copied()
+                .unwrap()
+        };
+        assert_eq!(pin(&first), pin(&panned));
+        assert_eq!(pin(&first).min_area(), Some(16));
+        assert_eq!(pin(&panned).min_area(), Some(16));
+        assert_eq!(pin(&zoomed).min_area(), Some(4));
+        assert_eq!(
+            first
+                .iter()
+                .find(|key| key.layer == LayerKind::Instances && key.lod == 2)
+                .unwrap()
+                .min_area(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn coarse_parent_filtered_at_higher_cutoff_is_not_exact_child() {
+        let authority = DisplayRequest {
+            connection: 3,
+            generation: 4,
+            lease: LeaseId(5),
+            key: key(0).view,
+        };
+        let scene = Scene::from_tile(
+            authority.key,
+            super::super::test_support::decode(vec![], false),
+        )
+        .unwrap();
+        let mut child = key(0);
+        child.layer = LayerKind::Pins;
+        child.lod = 2;
+        child.cell.level = 10;
+        let mut parent = child;
+        parent.cell.level = 11;
+        let mut cache = TileCache::new(authority, std::num::NonZeroUsize::new(2).unwrap());
+        cache.insert(parent, scene);
+        assert!(exact_ancestor(&mut cache, authority, child, child.cell).is_none());
+    }
+
     #[test]
     fn visible_demand_requests_coverage_then_exact_and_labels_at_selected_level() {
         let view = super::super::test_support::key();
@@ -2415,6 +2568,8 @@ mod tests {
             current_ready: true,
             displayed: true,
             interest_rejected: false,
+            index_budget_blocked: false,
+            interest_bounds: None,
             pending: None,
             max_records: 100,
             cover_capacity: 4,
@@ -2494,6 +2649,8 @@ mod tests {
             current_ready: true,
             displayed: true,
             interest_rejected: false,
+            index_budget_blocked: false,
+            interest_bounds: None,
             pending: None,
             max_records: 100,
             cover_capacity: 4,
@@ -2727,6 +2884,8 @@ mod tests {
             current_ready: false,
             displayed: false,
             interest_rejected: false,
+            index_budget_blocked: false,
+            interest_bounds: None,
             pending: None,
             max_records: parent.max_records,
             cover_capacity: 8,
@@ -2793,6 +2952,8 @@ mod tests {
             current_ready: true,
             displayed: true,
             interest_rejected: false,
+            index_budget_blocked: false,
+            interest_bounds: None,
             pending: None,
             max_records: parent.max_records,
             cover_capacity: 1,
@@ -3383,6 +3544,78 @@ mod tests {
             Err(GridError::Capacity)
         );
         assert_eq!(scheduler.next(), Some(key(0)));
+    }
+
+    #[test]
+    fn shared_index_budget_failure_stops_tiles_until_interest_changes() {
+        use sc_view::error::{ErrorKind, ViewError};
+        let mut session = live_status_with_coarse_rows();
+        let stable = session.stable.as_mut().unwrap();
+        let bounds = rect(16, 16, 496, 496);
+        let layers = [LayerKind::Rows, LayerKind::Instances];
+        stable.interest(bounds, 1.0, &layers).unwrap();
+        let key = stable.next_work().unwrap();
+        stable.pending = Some((sc_view::RequestId(42), key));
+        stable.failed_with_error(
+            sc_view::RequestId(42),
+            &ViewError::new(ErrorKind::ResourceExhausted, "view byte budget exhausted"),
+        );
+        assert!(stable.incomplete);
+        assert!(stable.cover.is_some(), "existing geometry stays visible");
+        assert_eq!(
+            stable.next_work(),
+            None,
+            "other tiles use the same failed index"
+        );
+        stable.interest(bounds, 1.0, &layers).unwrap();
+        assert_eq!(
+            stable.next_work(),
+            None,
+            "unchanged interest must not retry"
+        );
+        stable
+            .interest(rect(17, 16, 497, 496), 1.0, &layers)
+            .unwrap();
+        assert!(
+            stable.next_work().is_some(),
+            "new viewport permits one retry"
+        );
+    }
+
+    #[test]
+    fn shared_index_failure_retries_when_category_filter_changes() {
+        use sc_view::error::{ErrorKind, ViewError};
+        let mut session = live_status_with_coarse_rows();
+        let stable = session.stable.as_mut().unwrap();
+        let bounds = rect(0, 0, 512, 512);
+        stable
+            .interest(bounds, 1.0, &[LayerKind::Rows, LayerKind::Instances])
+            .unwrap();
+        let key = stable.next_work().unwrap();
+        stable.pending = Some((sc_view::RequestId(42), key));
+        stable.failed_with_error(
+            sc_view::RequestId(42),
+            &ViewError::new(ErrorKind::ResourceExhausted, "view byte budget exhausted"),
+        );
+        assert_eq!(stable.next_work(), None);
+        stable.interest(bounds, 1.0, &[LayerKind::Rows]).unwrap();
+        assert!(stable.next_work().is_some(), "a new filter permits a retry");
+    }
+
+    #[test]
+    fn busy_and_cancelled_tile_errors_remain_retryable() {
+        use sc_view::error::{ErrorKind, ViewError};
+        for kind in [ErrorKind::Busy, ErrorKind::Cancelled] {
+            let mut session = live_status_with_coarse_rows();
+            let stable = session.stable.as_mut().unwrap();
+            stable
+                .interest(rect(0, 0, 512, 512), 1.0, &[LayerKind::Rows])
+                .unwrap();
+            let key = stable.next_work().unwrap();
+            stable.pending = Some((sc_view::RequestId(42), key));
+            stable.failed_with_error(sc_view::RequestId(42), &ViewError::new(kind, "retry"));
+            assert_eq!(stable.next_work(), Some(key), "{kind:?} should retry");
+        }
     }
 
     #[test]

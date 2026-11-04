@@ -40,7 +40,7 @@ fn rpc_skips_large_command_trees_and_limits_layers_before_collection_growth() {
     assert!(measurement.peak_bytes < 4096, "{measurement:?}");
     let key = r#""session":"00000000000000000000000000000000","design":1,"generation":0,"epoch":0,"revision":0"#;
     let input = format!(
-        "{{\"lease\":1,\"key\":{{{key}}},\"rect\":{{\"lo\":{{\"x\":0,\"y\":0}},\"hi\":{{\"x\":1,\"y\":1}}}},\"lod\":0,\"bounds\":\"clipped\",\"layers\":[{}],\"max_records\":1}}",
+        "{{\"lease\":1,\"key\":{{{key}}},\"rect\":{{\"lo\":{{\"x\":0,\"y\":0}},\"hi\":{{\"x\":1,\"y\":1}}}},\"lod\":0,\"min_area\":0,\"bounds\":\"clipped\",\"layers\":[{}],\"max_records\":1}}",
         "\"die\",".repeat(50_000) + "\"die\""
     );
     let ((), measurement) = sc_alloc_probe::measure_peak(|| {

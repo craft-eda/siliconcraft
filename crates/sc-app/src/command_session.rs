@@ -996,7 +996,7 @@ mod layout_tests {
             &mut client,
             1,
             "hello",
-            serde_json::json!({"version":{"major":1,"minor":8}}),
+            serde_json::json!({"version":{"major":1,"minor":10}}),
         );
         assert!(receive(&mut client).get("result").is_some());
         let connected = budget.available_bytes();
@@ -1375,7 +1375,7 @@ mod layout_tests {
                 &mut client,
                 1,
                 "hello",
-                serde_json::json!({"version":{"major":1,"minor":8}}),
+                serde_json::json!({"version":{"major":1,"minor":10}}),
             );
             assert!(action_reply(&mut client, 1).get("result").is_some());
             client

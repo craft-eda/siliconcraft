@@ -20,7 +20,10 @@ pub struct Version {
     pub minor: u16,
 }
 impl Version {
-    pub const CURRENT: Self = Self { major: 1, minor: 8 };
+    pub const CURRENT: Self = Self {
+        major: 1,
+        minor: 10,
+    };
 }
 impl Validate for Version {
     fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
@@ -28,7 +31,7 @@ impl Validate for Version {
             return Err(ViewError::new(
                 ErrorKind::IncompatibleProtocol,
                 format!(
-                    "version {}.{} is unsupported; expected 1.8",
+                    "version {}.{} is unsupported; expected 1.10",
                     self.major, self.minor
                 ),
             ));
@@ -202,6 +205,8 @@ pub struct TileQuery {
     #[serde(deserialize_with = "strict_rect")]
     pub rect: CoreRect,
     pub lod: u8,
+    /// Minimum physical rectangle area in source DBU squared; zero requests full precision.
+    pub min_area: u64,
     pub bounds: TileBounds,
     #[serde(deserialize_with = "bounded_layers")]
     pub layers: Vec<LayerKind>,

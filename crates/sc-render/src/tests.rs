@@ -232,7 +232,7 @@ fn timing_path_is_separate_from_selection_and_matches_fixture_order() {
 #[test]
 fn first_drag_move_paints_nonzero_marquee_and_release_selects() {
     use egui::{Event, Modifiers, PointerButton, Shape};
-    let context = egui::Context::default();
+    let context = crate::style::test_tokens::context();
     let fixture = Fixture::sample();
     let mut viewport = Viewport::default();
     let visibility = LayerVisibility {

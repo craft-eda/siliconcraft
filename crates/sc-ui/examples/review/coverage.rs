@@ -25,6 +25,7 @@ fn identity<'a>(
     [i32; 4],
     u8,
     u32,
+    Option<u32>,
     Option<&'a str>,
 ) {
     let (kind, value) = match record.value {
@@ -34,6 +35,7 @@ fn identity<'a>(
         RecordValue::Label(_) => (2, 0),
         RecordValue::Density(value) => (3, value.to_bits()),
         RecordValue::LayerRectangle(layer) => (4, layer),
+        RecordValue::ViaRectangle { layer, .. } => (5, layer),
     };
     (
         record.layer,
@@ -41,6 +43,10 @@ fn identity<'a>(
         record.coordinates,
         kind,
         value,
+        match record.value {
+            RecordValue::ViaRectangle { cut_layer, .. } => Some(cut_layer),
+            _ => None,
+        },
         label,
     )
 }
@@ -212,7 +218,7 @@ pub fn scope(session: &sc_ui::Session) -> Option<Value> {
 pub fn evidence(session: &sc_ui::Session) -> Value {
     let regions = session.review_cover().map(|cover| cover.regions().iter().map(|region|
         json!({"layer":region.layer,"clip":[region.clip.x,region.clip.y,region.clip.width,region.clip.height],"lod":region.scene.lod(),"metadata":region.scene.metadata()})).collect::<Vec<_>>());
-    let coverage = session.review_coverage().map(|c|json!({"interest_generation":c.interest_generation,"tile_requests_revision_total":c.tile_requests,"pending":c.pending,"requested":c.requested,"current_ready":c.current_ready,"settled":c.settled,"detail_complete":c.detail_complete,"resource_incomplete":c.resource_incomplete,"source_partial":c.source_partial,"review_snapshot_record_bound":c.region_capacity.checked_mul(c.max_records_per_tile as usize)}));
+    let coverage = session.review_coverage().map(|c|json!({"interest_generation":c.interest_generation,"tile_requests_revision_total":c.tile_requests,"pending":c.pending,"requested":c.requested,"current_ready":c.current_ready,"settled":c.settled,"detail_complete":c.detail_complete,"resource_incomplete":c.resource_incomplete,"source_partial":c.source_partial,"work":c.work,"retained_bytes":c.retained_bytes,"resident_remaining_bytes":c.resident_remaining_bytes,"max_records_per_tile":c.max_records_per_tile,"region_capacity":c.region_capacity,"review_snapshot_record_bound":c.region_capacity.checked_mul(c.max_records_per_tile as usize)}));
     let counters = session.review_counters().map(|c|json!({"connection":c.connection,"stream_read_bytes":c.stream_read_bytes,"stream_written_bytes":c.stream_written_bytes,"tile_requests":c.tile_requests,"decoded_tiles":c.decoded_tiles,"tile_decode_ns":c.tile_decode_ns,"cover_prepare_ns":c.cover_prepare_ns,"cache_hits":c.cache_hits}));
     json!({"scope":scope(session),"coverage":coverage,"settled":session.review_view_settled(),"records":records(session).len(),"record_count_semantics":"distinct visible geometry records; identical source occurrences can collapse because the wire has no shape ordinal","tile_request_count_semantics":"coverage request count is revision-scoped; counters request count is connection-wide across promotions; both count submitted TileQuery requests, not bytes","review_counters":counters,"counter_semantics":"optional review-metrics connection totals; actual successful proxy read/write traffic includes interleaved, partial, cancelled and stale traffic, excluding OS/SSH/TLS framing; tile decode and UI preparation are wall times, not GPU time","regions":regions})
 }

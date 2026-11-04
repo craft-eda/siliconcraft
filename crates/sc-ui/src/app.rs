@@ -350,7 +350,17 @@ impl Workstation {
         options: crate::LocalOpenOptions,
         workers: crate::SessionWorkers,
     ) -> Self {
-        let mut app = Self::initialize(cc, None);
+        Self::new_configured_for_review_with_settings(cc, options, workers, None)
+    }
+    /// Review a local source with explicitly supplied settings, without writing them.
+    #[must_use]
+    pub fn new_configured_for_review_with_settings(
+        cc: &eframe::CreationContext<'_>,
+        options: crate::LocalOpenOptions,
+        workers: crate::SessionWorkers,
+        saved: Option<&str>,
+    ) -> Self {
+        let mut app = Self::initialize(cc, saved);
         app.workers = workers;
         app.executable.clone_from(&options.executable);
         app.open_local(options);
@@ -611,6 +621,24 @@ impl eframe::App for Workstation {
             actions.extend(ctx.input_mut(|input| menu::shortcuts(input, text_editing, true)));
         }
         let tokens = theme::tokens(self.brightness);
+        crate::view_style::install(
+            &ctx,
+            self.local
+                .as_ref()
+                .and_then(|session| {
+                    session.scene.as_ref().or_else(|| {
+                        session
+                            .cover
+                            .as_ref()?
+                            .regions()
+                            .first()
+                            .map(|region| &region.scene)
+                    })
+                })
+                .map_or(&[][..], |scene| {
+                    scene.metadata().data.technology_layers.as_slice()
+                }),
+        );
         let (left_inset, right_inset) = window::bar_insets();
         let app_bar = egui::Panel::top("application-chrome")
             .exact_size(32.0)

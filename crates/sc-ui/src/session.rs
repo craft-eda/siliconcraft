@@ -887,6 +887,7 @@ pub(crate) mod test_support {
             .expect(
                 RequestId(1),
                 &Request::TileQuery(TileQuery {
+                    min_area: 0,
                     bounds: sc_view::request::TileBounds::Clipped,
                     lease: sc_view::LeaseId(1),
                     key,
@@ -963,6 +964,20 @@ pub struct ReviewCoverage {
     pub source_partial: bool,
     pub region_capacity: usize,
     pub max_records_per_tile: u32,
+    pub work: Option<ReviewTileWork>,
+    pub retained_bytes: Option<u64>,
+    pub resident_remaining_bytes: Option<u64>,
+}
+/// A fixed-size, on-demand snapshot. No per-frame history is retained.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ReviewTileWork {
+    pub roots: usize,
+    pub wanted: usize,
+    pub cached: usize,
+    pub terminal: usize,
+    pub scheduler_pending: bool,
+    pub interest_rejected: bool,
+    pub index_budget_blocked: bool,
 }
 /// Connection-wide counters for explicitly enabled review instrumentation.
 #[derive(Clone, Copy, Debug)]
@@ -1145,6 +1160,12 @@ impl Session {
                 source_partial: stable.source_partial,
                 region_capacity: stable.region_capacity(),
                 max_records_per_tile: stable.record_limit(),
+                work: Some(stable.review_work()),
+                retained_bytes: self.client.as_ref().map(Client::retained_bytes),
+                resident_remaining_bytes: self
+                    .client
+                    .as_ref()
+                    .and_then(Client::foreground_resident_remaining),
             });
         }
         let scene = self.scene.as_ref()?;
@@ -1161,6 +1182,12 @@ impl Session {
             source_partial: !scene.metadata().data.unavailable_layers.is_empty(),
             region_capacity: 1,
             max_records_per_tile: u32::try_from(self.limits.tile_records).ok()?,
+            work: None,
+            retained_bytes: self.client.as_ref().map(Client::retained_bytes),
+            resident_remaining_bytes: self
+                .client
+                .as_ref()
+                .and_then(Client::foreground_resident_remaining),
         })
     }
     /// The current same-authority spatial cover, when stable tiles are active.
@@ -1308,7 +1335,7 @@ impl Session {
                     if let Some(stable) = &mut self.stable
                         && stable.owns(request)
                     {
-                        stable.failed(request);
+                        stable.failed_with_error(request, &error);
                         self.status = format!("Geometry incomplete: {error}");
                         continue;
                     }
@@ -1876,6 +1903,7 @@ impl Session {
             return None;
         }
         Some(TileQuery {
+            min_area: 0,
             bounds: sc_view::request::TileBounds::Clipped,
             lease: lease.lease,
             key: lease.key,
@@ -1905,6 +1933,7 @@ impl Session {
         let Some(lease) = lease else { return };
         if !self.bounds_done && self.bounds_request.is_none() {
             let query = Request::TileQuery(TileQuery {
+                min_area: 0,
                 bounds: sc_view::request::TileBounds::Clipped,
                 lease: lease.lease,
                 key: lease.key,

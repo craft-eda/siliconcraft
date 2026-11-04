@@ -269,7 +269,7 @@ fn served_checkpoint_keeps_real_source_identity_and_read_only_errors() {
         &mut stream,
         1,
         "hello",
-        json!({"version":{"major":1,"minor":8}}),
+        json!({"version":{"major":1,"minor":10}}),
     );
     assert_eq!(
         hello["result"]["status"]["session"],
@@ -293,7 +293,7 @@ fn served_checkpoint_keeps_real_source_identity_and_read_only_errors() {
         &mut stream,
         5,
         "tile_query",
-        json!({"lease":lease["result"]["lease"],"key":lease["result"]["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":3,"bounds":"clipped","layers":["die","blockages"],"max_records":8}),
+        json!({"lease":lease["result"]["lease"],"key":lease["result"]["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":3,"min_area":0,"bounds":"clipped","layers":["die","blockages"],"max_records":8}),
     );
     assert_eq!(metadata["result"]["key"], lease["result"]["key"]);
     let mut header = [0; 24];
@@ -385,7 +385,7 @@ fn discovery_session_mismatch_socket_symlink_and_long_paths_are_typed() {
     assert_eq!(error.kind, ErrorKind::StaleView);
     assert_eq!(error.message, "discovery session mismatch");
     let (mut client, input) = std::os::unix::net::UnixStream::pair().unwrap();
-    let hello = sc_view::frame::Frame {kind:sc_view::frame::FrameKind::Json, request_id:1, payload:br#"{"jsonrpc":"2.0","id":"1","method":"hello","params":{"version":{"major":1,"minor":8}}}"#.to_vec()};
+    let hello = sc_view::frame::Frame {kind:sc_view::frame::FrameKind::Json, request_id:1, payload:br#"{"jsonrpc":"2.0","id":"1","method":"hello","params":{"version":{"major":1,"minor":10}}}"#.to_vec()};
     client
         .write_all(
             &sc_view::frame::encode_frame(&hello, &sc_view::limits::Limits::default()).unwrap(),
@@ -456,7 +456,7 @@ fn proxy_keeps_client_hello_id_and_exits_when_server_disconnects() {
         &mut client,
         1,
         "hello",
-        json!({"version":{"major":1,"minor":8}}),
+        json!({"version":{"major":1,"minor":10}}),
     );
     assert_eq!(
         hello["result"]["status"]["session"],
@@ -581,7 +581,7 @@ fn proxy_forwards_header_zero_null_id_parse_error_without_notification_rewrite()
         &mut client,
         2,
         "hello",
-        serde_json::json!({"version":{"major":1,"minor":8}}),
+        serde_json::json!({"version":{"major":1,"minor":10}}),
     );
     assert_eq!(
         hello["result"]["status"]["session"],

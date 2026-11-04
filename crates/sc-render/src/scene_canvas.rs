@@ -1,6 +1,5 @@
 use crate::{
-    CanvasTool, InspectionOverlay, Rect, Scene, SceneVisibility, Viewport,
-    canvas::{BOUND, CELL, CORE, DIE, MACRO, ROW, SELECTED},
+    CanvasTool, InspectionOverlay, ObjectRole, Rect, RenderStyle, Scene, SceneVisibility, Viewport,
     scene::record_bounds,
 };
 use egui::{Color32, Painter, Pos2, Sense, Stroke, StrokeKind, Ui};
@@ -201,19 +200,20 @@ fn draw_scene_inner(
         }
     }
     let painter = ui.painter_at(canvas);
+    let style = crate::style_for(ui.ctx());
     if let Some(scene) = scene {
-        paint_scene(&painter, scene, viewport, selected, visibility);
+        paint_scene(&painter, scene, viewport, selected, visibility, &style);
     } else if let Some(cover) = cover {
-        paint_cover(&painter, cover, viewport, selected, visibility);
+        paint_cover(&painter, cover, viewport, selected, visibility, &style);
     }
     if let Some(overlay) = overlay {
-        paint_overlay(&painter, overlay, viewport, selected, visibility);
+        paint_overlay(&painter, overlay, viewport, selected, visibility, &style);
     }
     if primary_drag && let (Some(origin), Some(pointer)) = (marquee_origin, marquee_pointer) {
         painter.rect_stroke(
             egui::Rect::from_two_pos(origin, pointer).intersect(canvas),
             0.0,
-            Stroke::new(1.5, SELECTED),
+            Stroke::new(1.5, style.object(ObjectRole::Selection).stroke.color),
             StrokeKind::Inside,
         );
     }
@@ -226,6 +226,7 @@ fn paint_overlay(
     viewport: &Viewport,
     selected: &[ObjectRef],
     visibility: &SceneVisibility,
+    style: &RenderStyle,
 ) {
     for (record, _) in overlay
         .records()
@@ -238,7 +239,7 @@ fn paint_overlay(
                     viewport.world_to_screen([x0, y0]),
                     viewport.world_to_screen([x1, y1]),
                 ],
-                Stroke::new(1.0, layer_color(LayerKind::LogicalConnections)),
+                style.category(LayerKind::LogicalConnections).stroke,
             );
         } else {
             let rect = screen_rect(viewport, record_bounds(&record));
@@ -246,7 +247,7 @@ fn paint_overlay(
                 painter.rect_stroke(
                     rect.expand(2.0),
                     0.0,
-                    Stroke::new(1.5, MACRO),
+                    Stroke::new(1.5, style.object(ObjectRole::Macro).stroke.color),
                     StrokeKind::Outside,
                 );
                 if record.object.is_some_and(|object| {
@@ -259,7 +260,7 @@ fn paint_overlay(
                     painter.rect_stroke(
                         rect.expand(3.0),
                         0.0,
-                        Stroke::new(2.0, SELECTED),
+                        Stroke::new(2.0, style.object(ObjectRole::Selection).stroke.color),
                         StrokeKind::Outside,
                     );
                 }
@@ -275,50 +276,18 @@ fn screen_rect(viewport: &Viewport, bounds: Rect) -> egui::Rect {
     )
 }
 
-/// Stable technology swatch used by the canvas and layer controls.
-#[must_use]
-pub fn technology_color(id: u32) -> Color32 {
-    const COLORS: [Color32; 8] = [
-        Color32::from_rgb(0, 220, 220),
-        Color32::from_rgb(233, 148, 237),
-        Color32::from_rgb(240, 190, 85),
-        Color32::from_rgb(130, 205, 125),
-        Color32::from_rgb(100, 165, 245),
-        Color32::from_rgb(235, 130, 115),
-        Color32::from_rgb(190, 180, 245),
-        Color32::from_rgb(205, 205, 115),
-    ];
-    COLORS[id as usize % COLORS.len()]
-}
-
-fn layer_color(layer: LayerKind) -> Color32 {
-    match layer {
-        LayerKind::Die => DIE,
-        LayerKind::Core => CORE,
-        LayerKind::Rows => ROW,
-        LayerKind::Instances => CELL,
-        LayerKind::Blockages => BOUND,
-        LayerKind::Labels | LayerKind::LogicalConnections => Color32::WHITE,
-        LayerKind::Density => Color32::TRANSPARENT,
-        LayerKind::Pins
-        | LayerKind::Routes
-        | LayerKind::Vias
-        | LayerKind::PowerPins
-        | LayerKind::CellObstructions => MACRO,
-    }
-}
-
 fn paint_scene(
     painter: &Painter,
     scene: &Scene,
     viewport: &Viewport,
     selected: &[ObjectRef],
     visibility: &SceneVisibility,
+    style: &RenderStyle,
 ) {
     let canvas = painter.clip_rect();
-    painter.rect_filled(canvas, 0.0, Color32::BLACK);
-    paint_scene_content(painter, scene, viewport, visibility);
-    paint_selection(painter, scene, viewport, selected, visibility);
+    painter.rect_filled(canvas, 0.0, style.background);
+    paint_scene_content(painter, scene, viewport, visibility, style);
+    paint_selection(painter, scene, viewport, selected, visibility, style);
 }
 
 fn paint_scene_content(
@@ -326,32 +295,51 @@ fn paint_scene_content(
     scene: &Scene,
     viewport: &Viewport,
     visibility: &SceneVisibility,
+    style: &RenderStyle,
 ) {
     let canvas = painter.clip_rect();
     for record in scene
         .paint_records()
         .filter(|record| visibility.show_record(record))
     {
-        // Coarse objectless pin and row rectangles are bounding unions, not
+        // Coarse objectless pin, row and instance rectangles are bounding unions, not
         // source shapes or pin categories. Their outlines/fills are misleading.
         if scene.lod() < 2
             && record.object.is_none()
-            && matches!(record.layer, LayerKind::Pins | LayerKind::Rows)
+            && matches!(
+                record.layer,
+                LayerKind::Pins | LayerKind::Rows | LayerKind::Instances
+            )
             && record.value.is_rectangle()
         {
             continue;
         }
-        let color = record
+        let mut geometry = record
             .technology_layer()
-            .map_or_else(|| layer_color(record.layer), technology_color);
+            .map_or_else(|| style.category(record.layer), |id| style.technology(id));
+        let color = geometry.stroke.color;
         let rect = screen_rect(viewport, record_bounds(record));
         match record.value {
-            RecordValue::Rectangle | RecordValue::LayerRectangle(_) if rect.intersects(canvas) => {
-                if record.layer == LayerKind::Pins {
-                    painter.rect_filled(rect, 0.0, color);
-                } else {
-                    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, color), StrokeKind::Inside);
+            RecordValue::Rectangle
+            | RecordValue::LayerRectangle(_)
+            | RecordValue::ViaRectangle { .. }
+                if rect.intersects(canvas) =>
+            {
+                if !geometry.cut && matches!(record.layer, LayerKind::Pins | LayerKind::PowerPins) {
+                    if record.layer == LayerKind::PowerPins {
+                        geometry.fill = color.gamma_multiply(0.28);
+                        geometry.pattern = crate::FillPattern::Horizontal;
+                        geometry.stroke.width = 1.5;
+                    } else {
+                        geometry.fill = color.gamma_multiply(0.62);
+                        geometry.pattern = crate::FillPattern::None;
+                    }
+                } else if !geometry.cut && record.layer == LayerKind::CellObstructions {
+                    geometry.fill = color.gamma_multiply(0.08);
+                    geometry.pattern = crate::FillPattern::Cross;
                 }
+                // Source bounds are preserved by the protocol. Only the painter is clipped.
+                crate::paint_geometry(painter, viewport, rect, geometry);
             }
             RecordValue::LogicalSegment => {
                 let [x0, y0, x1, y1] = record.coordinates.map(f64::from);
@@ -393,6 +381,7 @@ fn paint_scene_content(
             // Quantitative density needs a defined legend and units before painting.
             RecordValue::Rectangle
             | RecordValue::LayerRectangle(_)
+            | RecordValue::ViaRectangle { .. }
             | RecordValue::Label(_)
             | RecordValue::Density(_) => {}
         }
@@ -405,6 +394,7 @@ fn paint_selection(
     viewport: &Viewport,
     selected: &[ObjectRef],
     visibility: &SceneVisibility,
+    style: &RenderStyle,
 ) {
     let canvas = painter.clip_rect();
     if selected.is_empty() {
@@ -433,12 +423,17 @@ fn paint_selection(
                     viewport.world_to_screen([x0, y0]),
                     viewport.world_to_screen([x1, y1]),
                 ],
-                Stroke::new(2.0, SELECTED),
+                Stroke::new(2.0, style.object(ObjectRole::Selection).stroke.color),
             );
         } else {
             let rect = screen_rect(viewport, record_bounds(record)).expand(3.0);
             if rect.intersects(canvas) {
-                painter.rect_stroke(rect, 0.0, Stroke::new(2.0, SELECTED), StrokeKind::Outside);
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(2.0, style.object(ObjectRole::Selection).stroke.color),
+                    StrokeKind::Outside,
+                );
             }
         }
     }
@@ -450,8 +445,9 @@ fn paint_cover(
     viewport: &Viewport,
     selected: &[ObjectRef],
     visibility: &SceneVisibility,
+    style: &RenderStyle,
 ) {
-    painter.rect_filled(painter.clip_rect(), 0.0, Color32::BLACK);
+    painter.rect_filled(painter.clip_rect(), 0.0, style.background);
     for layer in crate::scene::LAYERS {
         if !visibility.show(layer) {
             continue;
@@ -472,6 +468,7 @@ fn paint_cover(
                     &region.scene,
                     viewport,
                     &only,
+                    style,
                 );
             }
         }
@@ -508,12 +505,17 @@ fn paint_cover(
                         viewport.world_to_screen([x0, y0]),
                         viewport.world_to_screen([x1, y1]),
                     ],
-                    Stroke::new(2.0, SELECTED),
+                    Stroke::new(2.0, style.object(ObjectRole::Selection).stroke.color),
                 );
             } else {
                 let rect = screen_rect(viewport, record_bounds(record)).expand(3.0);
                 if rect.intersects(painter.clip_rect()) {
-                    painter.rect_stroke(rect, 0.0, Stroke::new(2.0, SELECTED), StrokeKind::Outside);
+                    painter.rect_stroke(
+                        rect,
+                        0.0,
+                        Stroke::new(2.0, style.object(ObjectRole::Selection).stroke.color),
+                        StrokeKind::Outside,
+                    );
                 }
             }
         }

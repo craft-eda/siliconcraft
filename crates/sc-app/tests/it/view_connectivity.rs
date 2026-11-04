@@ -492,6 +492,7 @@ fn physical_tile_projects_oriented_library_obstructions_and_power_pins() {
         key: q.key,
         rect: rect(0, 0, 500, 500),
         lod: 3,
+        min_area: 0,
         bounds: TileBounds::Source,
         layers: vec![
             LayerKind::Routes,
@@ -581,6 +582,7 @@ fn physical_tile_omits_uncatalogued_routes_and_keeps_unlayered_blockages() {
         key: q.key,
         rect: rect(0, 0, 100, 100),
         lod: 3,
+        min_area: 0,
         bounds: TileBounds::Source,
         layers: vec![LayerKind::Blockages, LayerKind::Routes],
         max_records: 100,

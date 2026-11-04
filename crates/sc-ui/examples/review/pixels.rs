@@ -8,6 +8,9 @@ pub struct OutlineCheck {
     pub canvas: Rect,
     pub die: Rect,
     pub selected: Rect,
+    /// Absent only in captures made before theme-aware pixel expectations.
+    #[serde(default)]
+    pub outline_colors: Option<[[u8; 3]; 2]>,
 }
 #[derive(Debug, serde::Serialize)]
 pub struct Evidence {
@@ -42,6 +45,25 @@ impl Evidence {
     }
 }
 impl OutlineCheck {
+    pub fn with_style(mut self, style: &sc_render::RenderStyle) -> Self {
+        self.outline_colors = Some([
+            style
+                .object(sc_render::ObjectRole::Die)
+                .stroke
+                .color
+                .to_array()[..3]
+                .try_into()
+                .expect("RGB channels"),
+            style
+                .object(sc_render::ObjectRole::Selection)
+                .stroke
+                .color
+                .to_array()[..3]
+                .try_into()
+                .expect("RGB channels"),
+        ]);
+        self
+    }
     pub fn from_session(session: &sc_ui::Session, content: Rect) -> Result<Self, String> {
         let selected = session
             .inspection
@@ -80,6 +102,7 @@ impl OutlineCheck {
         };
         let [x, y, right, top] = selected.map(f64::from);
         Ok(Self {
+            outline_colors: None,
             content,
             canvas: session.canvas.ok_or("Pixel check requires native canvas")?,
             die: screen(die),
@@ -128,9 +151,15 @@ impl OutlineCheck {
             }
             if self.die.expand(3.0).contains(point)
                 && !self.die.shrink(3.0).contains(point)
-                && (48..=200).contains(&r)
-                && r.abs_diff(g) <= 4
-                && r.abs_diff(b) <= 4
+                && self.outline_colors.map_or(
+                    (48..=200).contains(&r) && r.abs_diff(g) <= 4 && r.abs_diff(b) <= 4,
+                    |colors| {
+                        [r, g, b]
+                            .into_iter()
+                            .zip(colors[0])
+                            .all(|(actual, expected)| actual.abs_diff(expected) <= 4)
+                    },
+                )
             {
                 evidence.die_pixels += 1;
                 evidence.die_sample.get_or_insert(Sample {
@@ -140,10 +169,15 @@ impl OutlineCheck {
             }
             if self.selected.expand(8.0).contains(point)
                 && !self.selected.shrink(2.0).contains(point)
-                && r >= 170
-                && (45..=150).contains(&g)
-                && b <= 150
-                && r.saturating_sub(g) > 50
+                && self.outline_colors.map_or(
+                    r >= 170 && (45..=150).contains(&g) && b <= 150 && r.saturating_sub(g) > 50,
+                    |colors| {
+                        [r, g, b]
+                            .into_iter()
+                            .zip(colors[1])
+                            .all(|(actual, expected)| actual.abs_diff(expected) <= 4)
+                    },
+                )
             {
                 evidence.selected_pixels += 1;
                 evidence.selected_sample.get_or_insert(Sample {
@@ -335,9 +369,46 @@ mod tests {
         );
     }
     #[test]
+    fn themed_outline_gate_rejects_old_palette_and_accepts_resolved_tokens() {
+        let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(160.0, 160.0));
+        let mut style = sc_render::RenderStyle::neutral(&egui::Visuals::dark());
+        style.objects[sc_render::ObjectRole::Die as usize] =
+            sc_render::GeometryStyle::outline(egui::Color32::GREEN);
+        style.objects[sc_render::ObjectRole::Selection as usize] =
+            sc_render::GeometryStyle::outline(egui::Color32::WHITE);
+        let check = OutlineCheck {
+            content: all,
+            canvas: all,
+            die: Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(140.0, 140.0)),
+            selected: Rect::from_min_max(Pos2::new(40.0, 40.0), Pos2::new(80.0, 80.0)),
+            outline_colors: None,
+        }
+        .with_style(&style);
+        let mut image = ColorImage::filled([160, 160], egui::Color32::BLACK);
+        for x in 20..140 {
+            image.pixels[20 * 160 + x] = egui::Color32::GRAY;
+        }
+        for x in 40..80 {
+            image.pixels[36 * 160 + x] = egui::Color32::from_rgb(240, 106, 82);
+        }
+        let wrong = check.measure(&image);
+        assert_eq!((wrong.die_pixels, wrong.selected_pixels), (0, 0));
+        for x in 20..140 {
+            image.pixels[20 * 160 + x] = egui::Color32::GREEN;
+        }
+        for x in 40..80 {
+            image.pixels[36 * 160 + x] = egui::Color32::WHITE;
+        }
+        let correct = check.measure(&image);
+        assert_eq!((correct.die_pixels, correct.selected_pixels), (120, 40));
+        assert!(correct.verify().is_ok());
+    }
+
+    #[test]
     fn selected_cell_pixel_gate_is_explicit_and_does_not_weaken_ordinary_capture() {
         let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(160.0, 160.0));
         let check = OutlineCheck {
+            outline_colors: None,
             content: all,
             canvas: all,
             die: Rect::from_min_max(Pos2::new(200.0, 200.0), Pos2::new(400.0, 400.0)),
@@ -395,6 +466,7 @@ mod tests {
     fn pixel_gate_rejects_missing_outlines_and_accepts_source_region_strokes() {
         let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(160.0, 160.0));
         let check = OutlineCheck {
+            outline_colors: None,
             content: all,
             canvas: all,
             die: Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(140.0, 140.0)),
@@ -434,6 +506,7 @@ mod tests {
     fn decoded_png_must_match_recorded_raw_outline_pixels() {
         let all = Rect::from_min_max(Pos2::ZERO, Pos2::new(160.0, 160.0));
         let check = OutlineCheck {
+            outline_colors: None,
             content: all,
             canvas: all,
             die: Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(140.0, 140.0)),

@@ -69,6 +69,7 @@ fn layer(tag: u16) -> Option<LayerKind> {
 pub enum RecordValue {
     Rectangle,
     LayerRectangle(u32),
+    ViaRectangle { layer: u32, cut_layer: u32 },
     LogicalSegment,
     Label(u32),
     Density(f32),
@@ -76,7 +77,10 @@ pub enum RecordValue {
 impl RecordValue {
     #[must_use]
     pub const fn is_rectangle(&self) -> bool {
-        matches!(self, Self::Rectangle | Self::LayerRectangle(_))
+        matches!(
+            self,
+            Self::Rectangle | Self::LayerRectangle(_) | Self::ViaRectangle { .. }
+        )
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +95,7 @@ impl TileRecord {
     pub const fn technology_layer(&self) -> Option<u32> {
         match self.value {
             RecordValue::LayerRectangle(id) => Some(id),
+            RecordValue::ViaRectangle { layer, .. } => Some(layer),
             _ => None,
         }
     }
@@ -224,7 +229,7 @@ fn decode_records(
             .ok_or_else(|| invalid("unknown layer kind"))?;
         let raw = u32_at(record, 8);
         let object = if record[4] == 0 {
-            if raw != 0 {
+            if raw != 0 && !(record[0] == 1 && record[1] == 2 && layer == LayerKind::Vias) {
                 return Err(invalid("aggregate object raw must be zero"));
             }
             None
@@ -236,6 +241,12 @@ fn decode_records(
         };
         let aux = u32_at(record, 28);
         let value = match record[0] {
+            1 if record[1] == 2 && layer == LayerKind::Vias && object.is_none() => {
+                RecordValue::ViaRectangle {
+                    layer: aux,
+                    cut_layer: raw,
+                }
+            }
             1 if record[1] == 0 && aux == 0 => RecordValue::Rectangle,
             1 if record[1] == 1
                 && matches!(
@@ -346,6 +357,7 @@ pub fn encode_tile_checked(
         let (kind, flags, aux) = match record.value {
             RecordValue::Rectangle => (1, 0, 0),
             RecordValue::LayerRectangle(id) => (1, 1, id),
+            RecordValue::ViaRectangle { layer, .. } => (1, 2, layer),
             RecordValue::LogicalSegment => (2, 1, 0),
             RecordValue::Label(offset) => (3, 0, offset),
             RecordValue::Density(value) => (4, 0, value.to_bits()),
@@ -354,7 +366,11 @@ pub fn encode_tile_checked(
         out.extend_from_slice(&record.layer.tag().to_le_bytes());
         out.push(record.object.map_or(0, |id| id.kind.tag()));
         out.extend_from_slice(&[0; 3]);
-        out.extend_from_slice(&record.object.map_or(0, |id| id.raw).to_le_bytes());
+        let raw = match record.value {
+            RecordValue::ViaRectangle { cut_layer, .. } => cut_layer,
+            _ => record.object.map_or(0, |id| id.raw),
+        };
+        out.extend_from_slice(&raw.to_le_bytes());
         for coordinate in record.coordinates {
             out.extend_from_slice(&coordinate.to_le_bytes());
         }
@@ -378,6 +394,11 @@ mod technology_tests {
 
     #[test]
     fn technology_rectangle_round_trips_and_rejects_invalid_layer() {
+        eprintln!(
+            "TileRecord={} RecordValue={}",
+            std::mem::size_of::<TileRecord>(),
+            std::mem::size_of::<RecordValue>()
+        );
         let mut tile = Tile {
             key: ViewKey {
                 session: SessionId([0; 16]),
@@ -400,6 +421,26 @@ mod technology_tests {
         assert_eq!(bytes.len(), 96);
         assert_eq!(decode_tile(&bytes, &Limits::default()).unwrap(), tile);
         assert_eq!(tile.records[0].technology_layer(), Some(42));
+        tile.records[0].layer = LayerKind::Vias;
+        tile.records[0].value = RecordValue::ViaRectangle {
+            layer: 42,
+            cut_layer: 43,
+        };
+        let bytes = encode_tile(&tile, &Limits::default()).unwrap();
+        assert_eq!(bytes.len(), 96);
+        assert_eq!(decode_tile(&bytes, &Limits::default()).unwrap(), tile);
+        assert_eq!(tile.records[0].technology_layer(), Some(42));
+        tile.records[0].object = Some(ObjectId {
+            kind: ObjectKind::Net,
+            raw: 43,
+        });
+        assert!(
+            encode_tile(&tile, &Limits::default())
+                .unwrap_err()
+                .message
+                .contains("invalid record flags")
+        );
+        tile.records[0].object = None;
         tile.records[0].layer = LayerKind::Die;
         assert!(encode_tile(&tile, &Limits::default()).is_err());
     }

@@ -117,6 +117,7 @@ fn query() -> Request {
             hi: sc_core::geom::Point { x: 50, y: 90 },
         },
         lod: 0,
+        min_area: 0,
         layers: vec![LayerKind::Instances],
         max_records: 4,
     })

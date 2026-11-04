@@ -229,13 +229,13 @@ fn protocol_14_is_rejected_and_timing_requires_owned_lease() {
         &reply(&mut s, 1),
         "incompatible_protocol",
         -32001,
-        "version 1.4 is unsupported; expected 1.8",
+        "version 1.4 is unsupported; expected 1.10",
     );
     send(
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":8}}),
+        &json!({"version":{"major":1,"minor":10}}),
     );
     let hello = reply(&mut s, 2);
     let key = hello["result"]["status"]["key"].clone();
@@ -288,7 +288,7 @@ fn readonly_stream_enforces_envelope_and_recovers_at_trustworthy_boundaries() {
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":8}}),
+        &json!({"version":{"major":1,"minor":10}}),
     );
     assert!(reply(&mut s, 2)["result"].is_object());
     s.write_all(&bytes(
@@ -520,7 +520,7 @@ fn readonly_stream_tile_uses_canonical_codec_and_correlated_metadata() {
         &mut s,
         3,
         "tile_query",
-        &json!({"lease":lease["lease"],"key":lease["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"bounds":"clipped","layers":["die"],"max_records":8}),
+        &json!({"lease":lease["lease"],"key":lease["key"],"rect":{"lo":{"x":0,"y":0},"hi":{"x":100,"y":100}},"lod":2,"min_area":0,"bounds":"clipped","layers":["die"],"max_records":8}),
     );
     let meta = reply(&mut s, 3);
     let binary = frame(&mut s);
@@ -585,7 +585,7 @@ fn readonly_stream_rejects_foreign_session_and_supports_unpublished_startup() {
         &mut s,
         1,
         "hello",
-        &json!({"version":{"major":1,"minor":8}}),
+        &json!({"version":{"major":1,"minor":10}}),
     );
     assert!(reply(&mut s, 1)["result"]["status"]["key"].is_null());
     let mut db = Db::new();

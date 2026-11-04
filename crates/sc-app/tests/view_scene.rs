@@ -141,6 +141,7 @@ fn tile_clips_geometry_and_omits_offscreen_blockages() {
         key: lease.key,
         rect: rect(20, 30, 100, 100),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Die, LayerKind::Blockages],
         max_records: 16,
     };
@@ -196,6 +197,7 @@ fn tile_signals_truncation_when_many_visible_records_exceed_the_limit() {
         key: lease.key,
         rect: rect(0, 0, 100, 100),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Blockages],
         max_records: 2,
     };
@@ -406,6 +408,7 @@ fn layer_filtering_recovers_exact_pins_before_the_shared_record_cap() {
             key: lease.key,
             rect: rect(0, 0, 120, 40),
             lod: 3,
+            min_area: 0,
             layers: vec![
                 LayerKind::Die,
                 LayerKind::Core,
@@ -533,6 +536,7 @@ fn tiles_use_instance_and_pin_geometry_for_all_orientations() {
         key: lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Rows, LayerKind::Instances, LayerKind::Pins],
         max_records: 100,
     };
@@ -666,6 +670,7 @@ fn physical_io_tiles_keep_ids_and_oriented_offsets_through_clipping() {
         key: lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Pins],
         max_records: 100,
     };
@@ -769,6 +774,7 @@ fn physical_io_tiles_report_exact_omissions_and_ignore_deleted_shapes() {
                 key: lease.key,
                 rect: rect(0, 0, 200, 40),
                 lod: 3,
+                min_area: 0,
                 layers: vec![LayerKind::Pins],
                 max_records: 100,
             };
@@ -840,6 +846,7 @@ fn physical_io_tiles_charge_visits_and_release_failed_build_credit() {
         key: lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Pins],
         max_records: 100,
     };
@@ -913,6 +920,7 @@ fn missing_core_is_reported_without_hiding_the_die() {
         key: lease.key,
         rect: rect(0, 0, 100, 100),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Die, LayerKind::Core],
         max_records: 16,
     };
@@ -968,6 +976,7 @@ fn cancelled_build_and_query_release_reservations() {
         key: lease.key,
         rect: rect(200, 200, 300, 300),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Blockages],
         max_records: 16,
     };
@@ -1007,6 +1016,7 @@ fn retained_index_rejects_released_lease() {
         key: lease.key,
         rect: rect(0, 0, 10, 10),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Die],
         max_records: 1,
     };
@@ -1116,6 +1126,7 @@ fn full_signed_coordinate_range_is_queryable() {
         key: lease.key,
         rect: rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Blockages],
         max_records: 2,
     };
@@ -1263,6 +1274,7 @@ fn committed_power_grid_extension_publishes_and_projects_with_bounded_credit() {
         key: lease.key,
         rect: rect(0, 0, 100, 100),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Routes],
         max_records: 16,
     };
@@ -1300,6 +1312,7 @@ fn labels_are_bounded_utf8_and_output_credit_outlives_index() {
         key: lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Labels],
         max_records: 100,
     };
@@ -1335,6 +1348,7 @@ fn lod_aggregates_are_nonselectable_and_explicitly_hide_labels() {
         key: lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 0,
+        min_area: 0,
         layers: vec![LayerKind::Instances, LayerKind::Labels],
         max_records: 100,
     };
@@ -1404,6 +1418,7 @@ fn omissions_distinguish_valid_empty_partial_and_unavailable_layers() {
         key: lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 3,
+        min_area: 0,
         layers: vec![
             LayerKind::Density,
             LayerKind::Instances,
@@ -1476,6 +1491,7 @@ fn work_is_charged_for_rejected_nodes_and_failed_build_releases_credit() {
         key: lease.key,
         rect: rect(10000, 10000, 11000, 11000),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Blockages],
         max_records: 1,
     };
@@ -1571,6 +1587,7 @@ fn row_extents_use_oriented_real_sites_counts_and_vertical_steps() {
         key: lease.key,
         rect: rect(0, 0, 100, 100),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Rows],
         max_records: 10,
     };
@@ -1620,6 +1637,7 @@ fn retained_scene_checks_expiry_disconnect_and_complete_generation_key() {
             key: lease.key,
             rect: rect(0, 0, 200, 40),
             lod: 3,
+            min_area: 0,
             layers: vec![LayerKind::Instances],
             max_records: 10,
         };
@@ -1668,6 +1686,7 @@ fn query_limits_refuse_long_labels_and_bound_small_frames() {
         key: lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Labels],
         max_records: 10,
     };
@@ -1724,6 +1743,7 @@ fn removed_instance_is_absent_from_new_view_and_old_index_rejects_new_key() {
         key: new_lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Instances],
         max_records: 10,
     };
@@ -1770,6 +1790,7 @@ fn absent_library_and_pin_shapes_have_explicit_availability() {
         key: lease.key,
         rect: rect(0, 0, 200, 40),
         lod: 3,
+        min_area: 0,
         layers: vec![LayerKind::Instances, LayerKind::Pins],
         max_records: 100,
     };

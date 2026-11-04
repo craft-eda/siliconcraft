@@ -11,6 +11,7 @@ mod settings;
 mod shutdown;
 mod startup;
 mod toolbar;
+pub mod view_style;
 pub use app::{Workstation, native_options};
 pub use inspection::Browse;
 pub use session::{

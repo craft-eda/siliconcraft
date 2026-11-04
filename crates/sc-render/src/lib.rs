@@ -1,11 +1,15 @@
 //! Explicit sample geometry and charged snapshot scenes with native canvas rendering.
 mod canvas;
+mod fill_pattern;
 mod fixture;
 #[cfg(unix)]
 mod scene;
+mod style;
 mod viewport;
+pub use fill_pattern::paint_geometry;
 #[cfg(unix)]
 pub use scene::{RecordError, Scene, SceneError, SceneOwnerId, SceneRestore, SceneVisibility};
+pub use style::{FillPattern, GeometryStyle, ObjectRole, RenderStyle, install_style, style_for};
 #[cfg(unix)]
 mod inspection_overlay;
 #[cfg(unix)]
@@ -34,6 +38,3 @@ mod tests;
 
 #[cfg(all(test, unix))]
 mod scene_tests;
-
-#[cfg(unix)]
-pub use scene_canvas::technology_color;

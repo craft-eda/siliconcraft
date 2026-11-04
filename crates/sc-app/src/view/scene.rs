@@ -7,6 +7,7 @@ mod output;
 mod tests;
 
 use super::{PublishedView, ViewBudget, ViewCatalog, ViewReservation};
+use geometry::hierarchy::{Owner, Prepared};
 use rstar::{AABB, Envelope, RStarInsertionStrategy, RTree, RTreeNode, RTreeObject, RTreeParams};
 use sc_core::geom::Rect;
 use sc_kernel::Job;
@@ -37,6 +38,7 @@ struct Leaf {
     coordinates: [i32; 4],
     shape: usize,
     technology: Option<u32>,
+    via_cut: Option<u32>,
 }
 impl Ord for Leaf {
     fn cmp(&self, other: &Self) -> Ordering {
@@ -46,6 +48,7 @@ impl Ord for Leaf {
             self.shape,
             self.coordinates,
             self.technology,
+            self.via_cut,
         )
             .cmp(&(
                 other.layer,
@@ -53,6 +56,7 @@ impl Ord for Leaf {
                 other.shape,
                 other.coordinates,
                 other.technology,
+                other.via_cut,
             ))
     }
 }
@@ -65,6 +69,28 @@ impl RTreeObject for Leaf {
     type Envelope = AABB<[i128; 2]>;
     fn envelope(&self) -> Self::Envelope {
         envelope(self.coordinates)
+    }
+}
+impl RTreeObject for Owner {
+    type Envelope = AABB<[i128; 2]>;
+    fn envelope(&self) -> Self::Envelope {
+        envelope(self.bounds)
+    }
+}
+
+enum GeometryTree {
+    Shapes(RTree<Leaf, Parameters>),
+    Owners {
+        tree: RTree<Owner, Parameters>,
+        prepared: Prepared,
+    },
+}
+impl GeometryTree {
+    fn size(&self) -> usize {
+        match self {
+            Self::Shapes(tree) => tree.size(),
+            Self::Owners { tree, .. } => tree.size(),
+        }
     }
 }
 fn envelope(c: [i32; 4]) -> AABB<[i128; 2]> {
@@ -120,6 +146,7 @@ fn insertion_visits(count: usize) -> u64 {
 fn validate_tree_layout() -> Result<(), ViewError> {
     if !sc_db::accounting::supported_layout()
         || size_of::<RTreeNode<Leaf>>() != 96
+        || size_of::<RTreeNode<Owner>>() != 96
         || size_of::<InsertionActionLayout>() != 112
     {
         return Err(ViewError::new(
@@ -132,7 +159,7 @@ fn validate_tree_layout() -> Result<(), ViewError> {
 
 /// A private tree and its credit; fields drop in this order.
 pub struct SceneIndex {
-    tree: RTree<Leaf, Parameters>,
+    tree: GeometryTree,
     key: ViewKey,
     availability: geometry::Availability,
     budget: ViewBudget,
@@ -193,6 +220,7 @@ impl SceneIndex {
                 coordinates: coordinates(die),
                 shape: 0,
                 technology: None,
+                via_cut: None,
             });
             availability.represented[0] = true;
             charge(job, 0)?;
@@ -201,7 +229,7 @@ impl SceneIndex {
         }
         drop(scratch_credit);
         Self {
-            tree,
+            tree: GeometryTree::Shapes(tree),
             key: query.key,
             availability,
             budget,
@@ -241,13 +269,15 @@ impl SceneIndex {
         limits.validate_config()?;
         charge(job, 0)?;
         validate_tree_layout()?;
+        let prepared = Prepared::new(&view.snapshot().design, budget, job)?;
         let mut count = 0usize;
-        let availability = geometry::enumerate(&view.snapshot().design, job, |_| {
-            count = count
-                .checked_add(1)
-                .ok_or_else(|| exhausted("scene leaf count overflow"))?;
-            Ok(())
-        })?;
+        let availability =
+            geometry::hierarchy::enumerate_owners(&view.snapshot().design, &prepared, job, |_| {
+                count = count
+                    .checked_add(1)
+                    .ok_or_else(|| exhausted("scene leaf count overflow"))?;
+                Ok(())
+            })?;
         if count > 0 && insertion_visits(count) > limits.query_check_visits {
             return Err(exhausted(
                 "configured stride is below the indivisible scene insertion visit bound",
@@ -261,15 +291,15 @@ impl SceneIndex {
         // drop in reverse order: tree first, then scratch, then retained credit.
         let credit = budget.reserve(retained)?;
         let scratch_credit = budget.reserve(scratch)?;
-        let mut tree = RTree::new_with_params();
-        geometry::enumerate(&view.snapshot().design, job, |leaf| {
+        let mut tree = RTree::<Owner, Parameters>::new_with_params();
+        geometry::hierarchy::enumerate_owners(&view.snapshot().design, &prepared, job, |leaf| {
             charge(job, insertion_visits(tree.size()))?;
             tree.insert(leaf);
             charge(job, 0)
         })?;
         drop(scratch_credit);
         Ok(Self {
-            tree,
+            tree: GeometryTree::Owners { tree, prepared },
             key: view.key(),
             availability,
             budget: budget.clone(),
@@ -310,41 +340,56 @@ impl SceneIndex {
 
     fn visit(
         &self,
-        rect: Rect,
+        design: &sc_db::Design,
+        query: &TileQuery,
         job: &Job,
         mut emit: impl FnMut(Leaf) -> Result<(), ViewError>,
     ) -> Result<(), ViewError> {
-        let bounds = envelope(coordinates(rect));
-        // With at least two children per parent, the depth is <= usize::BITS.
-        // A fixed stack requests no heap storage and never hides rejected nodes.
-        let mut stack = [None; usize::BITS as usize + 1];
+        match &self.tree {
+            GeometryTree::Shapes(tree) => visit_tree(tree, query.rect, job, emit),
+            GeometryTree::Owners { tree, prepared } => visit_tree(tree, query.rect, job, |owner| {
+                geometry::hierarchy::expand_owner(design, prepared, owner, query, job, &mut emit)
+            }),
+        }
+    }
+}
+
+fn visit_tree<T: RTreeObject<Envelope = AABB<[i128; 2]>> + Copy>(
+    tree: &RTree<T, Parameters>,
+    rect: Rect,
+    job: &Job,
+    mut emit: impl FnMut(T) -> Result<(), ViewError>,
+) -> Result<(), ViewError> {
+    let bounds = envelope(coordinates(rect));
+    // With at least two children per parent, the depth is <= usize::BITS.
+    // A fixed stack requests no heap storage and never hides rejected nodes.
+    let mut stack = [None; usize::BITS as usize + 1];
+    charge(job, 1)?;
+    stack[0] = Some((tree.root(), 0usize));
+    let mut depth = 1usize;
+    while depth > 0 {
+        let Some((parent, next)) = stack[depth - 1].as_mut() else {
+            return Err(exhausted("scene traversal invariant"));
+        };
+        let Some(child) = parent.children().get(*next) else {
+            depth -= 1;
+            continue;
+        };
+        *next += 1;
         charge(job, 1)?;
-        stack[0] = Some((self.tree.root(), 0usize));
-        let mut depth = 1usize;
-        while depth > 0 {
-            let Some((parent, next)) = stack[depth - 1].as_mut() else {
-                return Err(exhausted("scene traversal invariant"));
-            };
-            let Some(child) = parent.children().get(*next) else {
-                depth -= 1;
-                continue;
-            };
-            *next += 1;
-            charge(job, 1)?;
-            if !child.envelope().intersects(&bounds) {
-                continue;
-            }
-            match child {
-                RTreeNode::Leaf(leaf) => emit(*leaf)?,
-                RTreeNode::Parent(parent) => {
-                    if depth == stack.len() {
-                        return Err(exhausted("scene traversal depth exceeded"));
-                    }
-                    stack[depth] = Some((parent, 0));
-                    depth += 1;
+        if !child.envelope().intersects(&bounds) {
+            continue;
+        }
+        match child {
+            RTreeNode::Leaf(leaf) => emit(*leaf)?,
+            RTreeNode::Parent(parent) => {
+                if depth == stack.len() {
+                    return Err(exhausted("scene traversal depth exceeded"));
                 }
+                stack[depth] = Some((parent, 0));
+                depth += 1;
             }
         }
-        Ok(())
     }
+    Ok(())
 }

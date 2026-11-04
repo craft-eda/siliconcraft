@@ -206,7 +206,7 @@ fn client_rejects_hello_version_capability_and_limit_shape_mismatches() {
                 bad["version"]["minor"] = json!(4);
                 (
                     ErrorKind::IncompatibleProtocol,
-                    "version 1.4 is unsupported; expected 1.8",
+                    "version 1.4 is unsupported; expected 1.10",
                 )
             }
             "positive_analysis" => {

@@ -60,6 +60,7 @@ fn decoder(tile: &Tile) -> ResponseDecoder {
         .expect(
             RequestId(1),
             &Request::TileQuery(TileQuery {
+                min_area: 0,
                 bounds: sc_view::request::TileBounds::Clipped,
                 key: tile.key,
                 lease: LeaseId(1),
@@ -86,7 +87,7 @@ fn metadata(key: ViewKey, tile_id: u64) -> Vec<u8> {
         FrameKind::Json,
         serde_json::to_vec(&serde_json::json!({
         "jsonrpc": "2.0", "id": "1", "result": QueryResult {
-            key, data: TileMetadata { tile_id, unavailable_layers: vec![], technology_layers: vec![sc_view::response::TechnologyLayer { id: 42, name: "metal42".into() }] },
+            key, data: TileMetadata { tile_id, unavailable_layers: vec![], technology_layers: vec![sc_view::response::TechnologyLayer { id: 42, name: "metal42".into(), kind: sc_view::response::TechnologyLayerKind::Routing, direction: None, stack_order: 42, lower_routing_layer: None, content: sc_view::response::LayerContent::Unknown }] },
             truncated: false, next: None } }))
         .unwrap(),
     )
@@ -179,17 +180,18 @@ fn cover_marquee_deduplicates_across_tiles_in_source_order() {
 }
 
 #[test]
-fn coarse_pin_and_row_unions_do_not_paint_fake_shapes() {
+fn coarse_pin_row_and_instance_unions_do_not_paint_fake_shapes() {
     let mut pin = record(None, [0, 0, 100, 100]);
     pin.layer = LayerKind::Pins;
     let mut row = record(None, [0, 0, 100, 100]);
     row.layer = LayerKind::Rows;
-    let mut aggregate = tile(vec![row, pin]);
+    let instance = record(None, [0, 0, 100, 100]);
+    let mut aggregate = tile(vec![row, instance, pin]);
     aggregate.lod = 1;
     let scene = Scene::from_tile(key(), reply(aggregate)).unwrap();
     let cover = crate::SceneCover::new(
         key(),
-        [LayerKind::Rows, LayerKind::Pins]
+        [LayerKind::Rows, LayerKind::Instances, LayerKind::Pins]
             .into_iter()
             .map(|layer| crate::CoverRegion {
                 scene: scene.clone(),
@@ -208,7 +210,7 @@ fn coarse_pin_and_row_unions_do_not_paint_fake_shapes() {
         let mut visibility = SceneVisibility::default();
         visibility.cell_pins = cell_pins;
         visibility.port_pins = port_pins;
-        let ctx = egui::Context::default();
+        let ctx = crate::style::test_tokens::context();
         ctx.set_pixels_per_point(1.5);
         let mut viewport = Viewport::physical();
         viewport.pan(egui::vec2(20.25, 180.25));
@@ -232,7 +234,7 @@ fn coarse_pin_and_row_unions_do_not_paint_fake_shapes() {
                 );
             },
         );
-        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO || rect.stroke.color == crate::canvas::ROW)), "unclassifiable pin unions and row union edges must not paint");
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO.gamma_multiply(0.62) || [crate::canvas::MACRO, crate::canvas::ROW, crate::canvas::CELL].contains(&rect.stroke.color))), "coarse bounding unions must not paint as pins, rows or cell outlines");
         output.drop_without_applying_deltas();
     }
 }
@@ -255,7 +257,7 @@ fn cover_paints_full_bounds_under_partition_clips_and_one_selection_outline() {
         }],
     )
     .unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     ctx.set_pixels_per_point(1.5);
     let mut viewport = Viewport::physical();
     viewport.pan(egui::vec2(20.25, 180.25));
@@ -735,7 +737,7 @@ fn adjacent_cover_tiles_paint_shared_source_and_label_at_one_position() {
         }
     }
     let cover = crate::SceneCover::new(key(), regions).unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let mut viewport = Viewport::physical();
     viewport.pan(egui::vec2(20.25, 100.25));
     let output = ctx.run_ui(
@@ -787,6 +789,92 @@ fn adjacent_cover_tiles_paint_shared_source_and_label_at_one_position() {
 }
 
 #[test]
+fn long_wire_cover_keeps_four_source_outlines_and_disjoint_translucent_fills() {
+    let mut wire = record(Some(2), [-100, 0, 300, 20]);
+    wire.layer = LayerKind::Routes;
+    wire.value = RecordValue::LayerRectangle(42);
+    let scene = Scene::from_tile(key(), reply(tile(vec![wire]))).unwrap();
+    let cover = crate::SceneCover::new(
+        key(),
+        (0..4)
+            .map(|index| crate::CoverRegion {
+                scene: scene.clone(),
+                layer: LayerKind::Routes,
+                clip: Rect {
+                    x: -100.0 + f64::from(index) * 100.0,
+                    y: 0.0,
+                    width: 100.0,
+                    height: 20.0,
+                },
+            })
+            .collect(),
+    )
+    .unwrap();
+    let ctx = crate::style::test_tokens::context();
+    let mut style = (*crate::style_for(&ctx)).clone();
+    style.unknown.fill = crate::canvas::MACRO.gamma_multiply(0.15);
+    style.unknown.pattern = crate::FillPattern::Horizontal;
+    crate::install_style(&ctx, std::sync::Arc::new(style));
+    for zoom in [1.0, 1.5, 2.0] {
+        let mut viewport = Viewport::physical();
+        viewport.pan(egui::vec2(220.0, 150.0));
+        viewport.zoom_at(zoom, egui::pos2(220.0, 150.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                crate::draw_scene_cover(
+                    ui,
+                    &cover,
+                    &mut viewport,
+                    &[],
+                    &SceneVisibility::default(),
+                    crate::CanvasTool::Select,
+                );
+            },
+        );
+        let outlines: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::MACRO => {
+                    Some((item.clip_rect, rect.rect))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outlines.len(), 4);
+        assert!(
+            outlines.iter().all(|(_, rect)| *rect == outlines[0].1),
+            "a tile intersection must never become a wire endpoint"
+        );
+        for pair in outlines.windows(2) {
+            assert_eq!(pair[0].0.right(), pair[1].0.left());
+        }
+        let meshes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 4);
+        assert!(
+            meshes
+                .iter()
+                .all(|mesh| mesh.vertices.len() == 4 && mesh.indices.len() == 6)
+        );
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn cover_paints_only_same_key_inspection_overlay() {
     let scene = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
     let cover = crate::SceneCover::new(
@@ -813,7 +901,7 @@ fn cover_paints_only_same_key_inspection_overlay() {
         technology_layer: None,
     };
     let frame = |reference| {
-        let ctx = egui::Context::default();
+        let ctx = crate::style::test_tokens::context();
         let mut viewport = Viewport::physical();
         viewport.pan(egui::vec2(20.0, 180.0));
         let output = ctx.run_ui(
@@ -1225,7 +1313,7 @@ fn logical_segment_is_explicit_and_density_is_reported_unsupported() {
 #[test]
 fn native_endpoint_overlay_rejects_incompatible_view_and_hidden_pins() {
     let scene = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let reference = ObjectRef {
         key: key(),
         object: ObjectId {
@@ -1485,7 +1573,7 @@ fn real_canvas_paints_only_supplied_geometry_labels_and_clipped_selection() {
     let mut source = tile(vec![record(Some(0), [-50, -30, 150, 90]), label]);
     source.label_pool = b"\x07\0actual0".to_vec();
     let scene = Scene::from_tile(key(), reply(source)).unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let mut viewport = Viewport::physical();
     let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0));
     viewport.fit(scene.bounds().unwrap(), bounds);
@@ -1536,7 +1624,7 @@ fn real_canvas_paints_only_supplied_geometry_labels_and_clipped_selection() {
 }
 
 fn paint_fixture(scene: &Scene, scale: f64, visibility: &SceneVisibility) -> egui::FullOutput {
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     paint_fixture_with_context(&ctx, scene, scale, visibility)
 }
 
@@ -1587,7 +1675,7 @@ fn pin_categories_filter_overlapping_raw_zero_picking_and_paint() {
             .iter()
             .filter(|shape| {
                 matches!(&shape.shape,
-            egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO)
+            egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO.gamma_multiply(0.62))
             })
             .count();
         assert_eq!(fills, expected.len());
@@ -1633,13 +1721,49 @@ fn objectless_pin_aggregate_remains_unclassified() {
             .iter()
             .filter(|shape| {
                 matches!(&shape.shape,
-            egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO)
+            egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO.gamma_multiply(0.62))
             })
             .count();
         assert_eq!(fills, usize::from(master && (ports || cells)));
         assert_eq!(scene.pick([10.0, 10.0], 0.0, &visible), None);
         output.drop_without_applying_deltas();
     }
+}
+
+#[test]
+fn terminal_and_supply_access_share_layer_hue_but_have_distinct_fill_and_outline() {
+    let records = [LayerKind::Pins, LayerKind::PowerPins]
+        .into_iter()
+        .enumerate()
+        .map(|(index, layer)| TileRecord {
+            layer,
+            object: None,
+            coordinates: if index == 0 {
+                [0, 0, 30, 30]
+            } else {
+                [40, 0, 70, 30]
+            },
+            value: RecordValue::LayerRectangle(42),
+        })
+        .collect();
+    let scene = Scene::from_tile(key(), reply(tile(records))).unwrap();
+    let output = paint_fixture(&scene, 1.0, &SceneVisibility::default());
+    let strokes: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::MACRO => {
+                Some(rect.stroke.width)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strokes, [1.0, 1.5]);
+    for alpha in [0.62, 0.28] {
+        assert!(output.shapes.iter().any(|item| matches!(&item.shape,egui::Shape::Rect(rect) if rect.fill==crate::canvas::MACRO.gamma_multiply(alpha))));
+    }
+    assert!(output.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Mesh(mesh) if mesh.vertices.len()==4 && mesh.indices.len()==6)));
+    output.drop_without_applying_deltas();
 }
 
 #[test]
@@ -1670,7 +1794,7 @@ fn pin_categories_accepted_other_kind_is_unclassified_without_relabelling() {
             })
         );
         let output = paint_fixture(&scene, 1.0, &visible);
-        assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO)).count(), usize::from(ports || cells));
+        assert_eq!(output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == crate::canvas::MACRO.gamma_multiply(0.62))).count(), usize::from(ports || cells));
         output.drop_without_applying_deltas();
     }
 }
@@ -1783,7 +1907,7 @@ fn pin_painted_rects(
     visible: &SceneVisibility,
     overlay: Option<crate::InspectionOverlay<'_>>,
 ) -> (Vec<egui::Rect>, Vec<egui::Rect>) {
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let mut viewport = Viewport::physical();
     viewport.pan(egui::vec2(20.0, 180.0));
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1804,8 +1928,15 @@ fn pin_painted_rects(
             if rect.stroke.color == crate::canvas::SELECTED {
                 outlines.push(rect.rect);
             }
-            if rect.fill == crate::canvas::MACRO || rect.stroke.color == crate::canvas::MACRO {
-                painted.push(rect.rect);
+            if rect.fill == crate::canvas::MACRO.gamma_multiply(0.62)
+                || rect.stroke.color == crate::canvas::MACRO
+            {
+                // Scene access geometry has a fill and an outline; overlays have
+                // an outline alone. Check each painted source footprint once.
+                // Either stray primitive for a hidden pin still enters this set.
+                if !painted.contains(&rect.rect) {
+                    painted.push(rect.rect);
+                }
             }
         }
     }
@@ -1998,7 +2129,7 @@ fn label_scene(name: &str, bounds: [i32; 4]) -> Scene {
 #[test]
 fn real_labels_reject_tall_font_metrics_at_band_boundaries() {
     for (height, size) in [(19, 12.0), (20, 13.0), (27, 13.0), (28, 15.0)] {
-        let ctx = egui::Context::default();
+        let ctx = crate::style::test_tokens::context();
         let mut fonts = egui::FontDefinitions::default();
         for data in fonts.font_data.values_mut() {
             std::sync::Arc::make_mut(data).tweak.scale *= 3.0;
@@ -2048,7 +2179,7 @@ fn real_labels_select_font_before_canvas_clip_and_keep_source_center() {
 #[test]
 fn real_labels_reveal_more_source_at_capped_font_and_exact_width() {
     let name = "design/cluster/instance_abcdefghij";
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let mut widths = Vec::new();
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
         for text in ["…ij", "…instance_abcdefghij", name] {
@@ -2116,7 +2247,7 @@ fn empty_selection_keeps_base_inspection_overlay_and_active_marquee() {
             technology_layer: None,
         },
     };
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let mut viewport = Viewport::physical();
     viewport.pan(egui::vec2(20.0, 180.0));
     let mut frame = |events, selected: &[ObjectRef]| {
@@ -2203,7 +2334,7 @@ fn empty_selection_keeps_base_inspection_overlay_and_active_marquee() {
 fn actual_label_paint_expands_same_scene_at_capped_font() {
     let name = "design/cluster/instance_abcdefghij";
     let scene = label_scene(name, [0, 0, 90, 30]);
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let mut previous = String::new();
     for (scale, narrow) in [(1.0, true), (3.0, false)] {
         let output = paint_fixture_with_context(&ctx, &scene, scale, &SceneVisibility::default());
@@ -2401,7 +2532,7 @@ fn measure_visible_label_paint_cold_and_warm() {
         source.records.push(label);
     }
     let scene = Scene::from_tile(key(), reply(source)).unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let visible = SceneVisibility::default();
     let started = std::time::Instant::now();
     let output = paint_fixture_with_context(&ctx, &scene, 1.0, &visible);
@@ -2432,7 +2563,7 @@ fn measure_visible_label_paint_cold_and_warm() {
         object: object(0),
     }];
     for selected in [&[][..], &one[..]] {
-        let ctx = egui::Context::default();
+        let ctx = crate::style::test_tokens::context();
         let started = std::time::Instant::now();
         let output = paint_fixture_with_selection(&ctx, &scene, 1.0, &visible, selected);
         let cold = started.elapsed();
@@ -2460,7 +2591,7 @@ fn real_canvas_marquee_and_empty_click_return_scoped_selection() {
         reply(tile(vec![record(Some(0), [100, 100, 200, 200])])),
     )
     .unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::style::test_tokens::context();
     let mut viewport = Viewport::physical();
     // Pan so world [100,100] maps to screen [100,200].
     viewport.pan(egui::vec2(0.0, 300.0));
@@ -2713,7 +2844,7 @@ fn cell_pin_overlap_raw_canvas_click_prefers_cell() {
     use egui::{Event, Modifiers, PointerButton};
     for (label, labels_visible) in [(false, true), (true, true), (true, false)] {
         let scene = cell_pin_overlap(label);
-        let ctx = egui::Context::default();
+        let ctx = crate::style::test_tokens::context();
         let mut viewport = Viewport::physical();
         viewport.pan(egui::vec2(100.0, 200.0));
         let mut visible = SceneVisibility::default();
@@ -2897,7 +3028,7 @@ fn cell_marquee_actual_egui_excludes_rows_pins_blockages_and_overlay() {
             (25.0, 35.0, true, vec![]),
         ] {
             for reversed in [false, true] {
-                let ctx = egui::Context::default();
+                let ctx = crate::style::test_tokens::context();
                 let mut viewport = Viewport::physical();
                 viewport.pan(egui::vec2(0.0, 300.0));
                 let mut visible = SceneVisibility::default();
@@ -2971,7 +3102,7 @@ fn technology_visibility_filters_picking_and_resets_for_new_view() {
     assert!(scene.pick([10.0, 10.0], 0.0, &visible).is_some());
     let has_color = |output: &egui::FullOutput| {
         output.shapes.iter().any(|item| {
-        matches!(&item.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::technology_color(42))
+        matches!(&item.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::canvas::MACRO)
     })
     };
     let painted = paint_fixture(&scene, 1.0, &visible);
@@ -3005,6 +3136,11 @@ fn cover_rejects_inconsistent_technology_catalog_for_one_view() {
             technology_layers: vec![sc_view::response::TechnologyLayer {
                 id: 42,
                 name: "different".into(),
+                kind: sc_view::response::TechnologyLayerKind::Routing,
+                direction: None,
+                stack_order: 42,
+                lower_routing_layer: None,
+                content: sc_view::response::LayerContent::Unknown,
             }],
         },
         truncated: false,
@@ -3085,4 +3221,44 @@ fn endpoint_with_unknown_technology_is_not_painted_or_picked() {
         Some(object.object),
         &visible
     ));
+}
+#[test]
+fn cut_toggle_hides_owned_enclosures_and_preserves_overlapping_wire() {
+    let mut visible = SceneVisibility::default();
+    visible.test_technology_scope(key(), 3);
+    let wire = TileRecord {
+        layer: LayerKind::Routes,
+        object: None,
+        coordinates: [0, 0, 20, 20],
+        value: RecordValue::LayerRectangle(10),
+    };
+    let enclosure = TileRecord {
+        layer: LayerKind::Vias,
+        value: RecordValue::ViaRectangle {
+            layer: 10,
+            cut_layer: 11,
+        },
+        ..wire.clone()
+    };
+    let cut = TileRecord {
+        value: RecordValue::ViaRectangle {
+            layer: 11,
+            cut_layer: 11,
+        },
+        ..enclosure.clone()
+    };
+    assert!(visible.show_record(&wire));
+    assert!(visible.show_record(&enclosure));
+    assert!(visible.show_record(&cut));
+    assert!(visible.set_technology(11, false));
+    assert!(!visible.show_record(&cut));
+    assert!(!visible.show_record(&enclosure));
+    assert!(visible.show_record(&wire));
+    assert_eq!(enclosure.technology_layer(), Some(10));
+    assert!(visible.set_technology(11, true));
+    assert!(visible.show_record(&enclosure));
+    assert!(visible.set_technology(10, false));
+    assert!(!visible.show_record(&wire));
+    assert!(!visible.show_record(&enclosure));
+    assert!(visible.show_record(&cut));
 }

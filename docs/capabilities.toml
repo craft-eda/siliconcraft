@@ -1418,7 +1418,7 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168]
-note = "Native checkpoint and persistent live sessions; cached progressive geometry, independent object-category and technology-layer visibility, physical routes/vias, power pins and cell obstructions; scoped selection and properties, hierarchy, search, Console commands, final metrics, diagnostics and publication history. Connected timing, ongoing metrics and frontend undo/redo remain unavailable."
+note = "Native checkpoint and persistent live sessions; cached progressive geometry, independent object-category and technology-layer visibility, generated and classic canvas styles with metal hatching, physical routes/vias, power pins and cell obstructions; scoped selection and properties, hierarchy, search, Console commands, final metrics, diagnostics and publication history. Connected timing, ongoing metrics and frontend undo/redo remain unavailable."
 
 [[capability]]
 area = "GUI and visualisation"
@@ -1427,7 +1427,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "JSON 1.8 serves immutable leased views with bounded geometry, technology-layer catalogs, properties, hierarchy, search and net inspection. Local sessions serialize checked commands, retain final reports and expose progress/history independently of geometry. Replies, tile caches and server publications have explicit byte budgets. Positive timing analysis and execution replay export remain unavailable."
+note = "JSON 1.10 serves immutable leased views with bounded geometry, technology-layer catalogs, properties, hierarchy, search and net inspection. Local sessions serialize checked commands, retain final reports and expose progress/history independently of geometry. Replies, tile caches and server publications have explicit byte budgets. Positive timing analysis and execution replay export remain unavailable."
 
 [[capability]]
 area = "GUI and visualisation"

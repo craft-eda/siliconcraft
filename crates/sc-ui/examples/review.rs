@@ -1,4 +1,4 @@
-//! Capture the actual native wgpu window with fresh, non-persistent UI state.
+//! Capture the actual native wgpu window with explicit, non-persistent UI state.
 use craft_ui::capture::CaptureSlot;
 use sc_craft_adapter::{docking::Panel, theme::Brightness};
 use std::{
@@ -24,6 +24,8 @@ mod pixels;
 mod probe;
 #[path = "review/source.rs"]
 mod source;
+#[path = "review/styles.rs"]
+mod styles;
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -162,6 +164,7 @@ struct Review {
     app: sc_ui::Workstation,
     path: PathBuf,
     panel: Option<Panel>,
+    style_preview: bool,
     brightness: Option<Brightness>,
     system_theme: Option<egui::Theme>,
     frames: usize,
@@ -464,7 +467,11 @@ impl eframe::App for Review {
                 self.app.review_panel(panel, &ctx);
             }
         }
-        self.app.ui(ui, frame);
+        if self.style_preview {
+            styles::show(ui);
+        } else {
+            self.app.ui(ui, frame);
+        }
         if let Some(measurement) = &mut self.measurement {
             let Ok(raw_input_frames) = u64::try_from(self.frames) else {
                 if let Ok(mut outcome) = self.outcome.lock() {
@@ -588,12 +595,13 @@ impl eframe::App for Review {
                     *observer = Some(local.local_exit_observer());
                 }
                 if self.probe.is_some() {
-                    self.outline_check = match &self.probe {
+                    self.outline_check = (match &self.probe {
                         Some(CaptureProbe::Click(probe)) => {
                             probe.outline_check(local, ctx.content_rect()).ok()
                         }
                         _ => pixels::OutlineCheck::from_session(local, ctx.content_rect()).ok(),
-                    };
+                    })
+                    .map(|check| check.with_style(&sc_render::style_for(&ctx)));
                 }
                 source["displayed"] = serde_json::json!({"key":coverage::key(local),"selection":local.inspection.selected,"properties":local.inspection.properties.as_deref(),"labels_visible":local.visibility.show(sc_view::request::LayerKind::Labels),"label_records":coverage::records(local).iter().filter(|r|r.layer==sc_view::request::LayerKind::Labels).count()});
                 source["displayed"]["net"] = serde_json::json!(local.inspection.net.as_deref());
@@ -728,16 +736,107 @@ fn review_system_theme(name: Option<&String>) -> Result<Option<egui::Theme>, Str
     }
 }
 
-fn review_settings(path: Option<&String>) -> Result<Option<String>, Box<dyn std::error::Error>> {
+struct ReviewSettings {
+    app: Option<String>,
+    persistence: Option<tempfile::TempDir>,
+}
+
+fn review_settings(path: Option<&String>) -> Result<ReviewSettings, Box<dyn std::error::Error>> {
+    let mut persistence = None;
     let saved = if let Some(path) = path.filter(|p| !p.is_empty()) {
         if std::fs::metadata(path)?.len() > 256 * 1024 {
             return Err("Review settings exceed 256 KiB".into());
         }
-        Some(std::fs::read_to_string(path)?)
+        use std::io::Read as _;
+        let mut text = String::new();
+        File::open(path)?
+            .take(256 * 1024 + 1)
+            .read_to_string(&mut text)?;
+        let app = extract_review_settings(&text)?;
+        if ron::from_str::<std::collections::BTreeMap<String, String>>(&text)
+            .is_ok_and(|storage| storage.contains_key("egui"))
+        {
+            let copy = tempfile::Builder::new()
+                .prefix("sc-ui-review-settings-")
+                .tempdir()?;
+            std::fs::write(copy.path().join("app.ron"), text)?;
+            persistence = Some(copy);
+        }
+        Some(app)
     } else {
         None
     };
-    Ok(saved)
+    Ok(ReviewSettings {
+        app: saved,
+        persistence,
+    })
+}
+fn extract_review_settings(text: &str) -> Result<String, String> {
+    if text.len() > 256 * 1024 {
+        return Err("Review settings exceed 256 KiB".into());
+    }
+    // Existing raw application JSON remains accepted, including invalid data
+    // used to review the normal settings diagnostic.
+    let mut storage: std::collections::BTreeMap<String, String> = match ron::from_str(text) {
+        Ok(storage) => storage,
+        Err(error) if text.contains("siliconcraft.ui.v1") => {
+            return Err(format!("Cannot read review storage: {error}"));
+        }
+        Err(_) => return Ok(text.into()),
+    };
+    storage
+        .remove("siliconcraft.ui.v1")
+        .ok_or_else(|| "Review storage has no siliconcraft.ui.v1 settings".into())
+}
+
+#[test]
+fn review_settings_extracts_app_storage_and_preserves_raw_input() {
+    let raw = r#"{"version":1,"brightness":"Dark","workspace":"{}"}"#;
+    assert_eq!(extract_review_settings(raw).unwrap(), raw);
+    let storage = ron::to_string(&std::collections::BTreeMap::from([
+        ("siliconcraft.ui.v1", raw),
+        ("egui", "unrelated"),
+    ]))
+    .unwrap();
+    assert_eq!(extract_review_settings(&storage).unwrap(), raw);
+    assert!(
+        extract_review_settings("{\"siliconcraft.ui.v1\": false}")
+            .unwrap_err()
+            .starts_with("Cannot read review storage:")
+    );
+    assert_eq!(
+        extract_review_settings(r#"{"egui":"unrelated"}"#).unwrap_err(),
+        "Review storage has no siliconcraft.ui.v1 settings"
+    );
+    assert_eq!(
+        extract_review_settings(&"x".repeat(256 * 1024 + 1)).unwrap_err(),
+        "Review settings exceed 256 KiB"
+    );
+}
+
+#[test]
+fn review_settings_copies_framework_memory_without_touching_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("app.ron");
+    let text = ron::to_string(&std::collections::BTreeMap::from([
+        ("siliconcraft.ui.v1", "raw app settings"),
+        ("egui", "framework memory"),
+        ("window", "saved window"),
+    ]))
+    .unwrap();
+    std::fs::write(&source, &text).unwrap();
+    let settings = review_settings(Some(&source.to_string_lossy().into_owned())).unwrap();
+    assert_eq!(settings.app.as_deref(), Some("raw app settings"));
+    let copy = settings
+        .persistence
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("app.ron");
+    assert_ne!(copy, source);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), text);
+    std::fs::write(copy, "changed copy").unwrap();
+    assert_eq!(std::fs::read_to_string(source).unwrap(), text);
 }
 fn checkpoint_digest(path: &std::path::Path) -> Result<String, std::io::Error> {
     use sha2::{Digest as _, Sha256};
@@ -844,7 +943,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(900..=2560).contains(&width) || !(600..=1600).contains(&height) {
         return Err("Review size must be 900..2560 by 600..1600 points".into());
     }
-    let panel = if args[3] == "default" {
+    let style_preview = args[3] == "layer-styles";
+    let panel = if args[3] == "default" || style_preview {
         None
     } else {
         Some(
@@ -896,7 +996,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     };
     let system_theme = review_system_theme(args.get(6))?;
-    let saved = review_settings(args.get(7))?;
+    let ReviewSettings {
+        app: saved,
+        persistence,
+    } = review_settings(args.get(7))?;
     let checkpoint = args.get(8).filter(|s| !s.is_empty()).map(PathBuf::from);
     let executable = args.get(9).filter(|s| !s.is_empty()).map(PathBuf::from);
     let verify_net = args.get(10).is_some_and(|s| s == "net");
@@ -1011,7 +1114,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let outcome: Outcome = Arc::new(Mutex::new(None));
     let result = Arc::clone(&outcome);
     let mut options = sc_ui::native_options()?;
-    options.persistence_path = None;
+    // Restore framework memory and saved window geometry only from our isolated
+    // copy. Eframe restores window size even when persist_window is false.
+    options.persistence_path = persistence.as_ref().map(|copy| copy.path().join("app.ron"));
     options.persist_window = false;
     options.viewport = options
         .viewport
@@ -1021,7 +1126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "SiliconCraft Review",
             options,
             Box::new(move |cc| {
-                // No saved settings are read or written by the capture wrapper.
+                // Only the explicitly supplied settings are read; none are written.
                 Ok(Box::new(Review {
                     app: if let Some(checkpoint) = checkpoint {
                         let mut options =
@@ -1035,7 +1140,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if console_state == "observations-gap" {
                             options.limits.transient_entries = Some(2);
                         }
-                        sc_ui::Workstation::new_configured_for_review(cc, options, workers)
+                        sc_ui::Workstation::new_configured_for_review_with_settings(
+                            cc,
+                            options,
+                            workers,
+                            saved.as_deref(),
+                        )
                     } else if empty {
                         sc_ui::Workstation::new_empty_for_review(cc)
                     } else if let Some(saved) = saved.as_deref() {
@@ -1045,6 +1155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                     path,
                     panel,
+                    style_preview,
                     brightness,
                     system_theme,
                     frames: 0,

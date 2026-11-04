@@ -516,6 +516,23 @@ impl ResponseDecoder {
             {
                 return Err(invalid("tile technology layer is absent from metadata"));
             }
+            for record in &tile.records {
+                if let crate::tile::RecordValue::ViaRectangle { cut_layer, .. } = record.value
+                    && !metadata
+                        .data
+                        .technology_layers
+                        .binary_search_by_key(&cut_layer, |layer| layer.id)
+                        .ok()
+                        .is_some_and(|index| {
+                            metadata.data.technology_layers[index].kind
+                                == crate::response::TechnologyLayerKind::Cut
+                        })
+                {
+                    return Err(invalid(
+                        "tile owning cut layer is absent or is not a cut layer",
+                    ));
+                }
+            }
             let record_bytes =
                 std::alloc::Layout::array::<crate::tile::TileRecord>(tile.records.capacity())
                     .map_err(|_| invalid("retained tile record allocation overflow"))?
@@ -606,7 +623,7 @@ impl ResponseDecoder {
             }
             Expectation::TileQuery(q) => {
                 // The existing 16P+4096 JSON reservation also covers catalog Vec
-                // growth and owned names: each entry has an id and name in P, and
+                // growth and owned names: each entry's fixed semantic fields and name are in P, and
                 // retained metadata keeps this reservation through its last owner.
                 let v = typed!(QueryResult<TileMetadata>);
                 check_key(q.key, &v)?;
@@ -624,12 +641,43 @@ impl ResponseDecoder {
                     return Err(invalid("too many technology layers"));
                 }
                 let mut previous = None;
+                let mut previous_order = None;
                 for layer in &v.data.technology_layers {
                     check_string(&layer.name, &self.limits)?;
                     if previous.is_some_and(|id| id >= layer.id) {
                         return Err(invalid("technology layers must have sorted unique ids"));
                     }
                     previous = Some(layer.id);
+                    if previous_order.is_some_and(|order| order >= layer.stack_order) {
+                        return Err(invalid(
+                            "technology layers must have sorted unique stack order",
+                        ));
+                    }
+                    previous_order = Some(layer.stack_order);
+                    if layer.direction.is_some()
+                        && layer.kind != crate::response::TechnologyLayerKind::Routing
+                    {
+                        return Err(invalid("technology direction requires routing kind"));
+                    }
+                    if let Some(lower) = layer.lower_routing_layer {
+                        if layer.kind != crate::response::TechnologyLayerKind::Cut {
+                            return Err(invalid("technology cut relation requires cut kind"));
+                        }
+                        let related = v
+                            .data
+                            .technology_layers
+                            .binary_search_by_key(&lower, |item| item.id)
+                            .ok()
+                            .map(|index| &v.data.technology_layers[index]);
+                        if related.is_none_or(|item| {
+                            item.kind != crate::response::TechnologyLayerKind::Routing
+                                || item.stack_order >= layer.stack_order
+                        }) {
+                            return Err(invalid(
+                                "technology cut relation requires a lower routing layer",
+                            ));
+                        }
+                    }
                 }
                 expected.metadata = Some(ReplyHandle::new(v, credit, stamp));
                 return Ok(None);
@@ -931,6 +979,10 @@ pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
 mod raw_owner_tests {
     use super::*;
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one correlated decoder witness for technology catalog constraints"
+    )]
     fn technology_catalog_is_sorted_and_correlates_with_binary_records() {
         use crate::request::{LayerKind, TileBounds, TileQuery};
         use crate::tile::{RecordValue, Tile, TileRecord};
@@ -950,11 +1002,25 @@ mod raw_owner_tests {
                 sc_core::geom::Point { x: 10, y: 10 },
             ),
             lod: 2,
+            min_area: 0,
             bounds: TileBounds::Source,
-            layers: vec![LayerKind::Routes],
+            layers: vec![LayerKind::Routes, LayerKind::Vias],
             max_records: 10,
         });
-        let run = |catalog: serde_json::Value, id: u32| {
+        let run = |mut catalog: serde_json::Value, id: u32, cut: Option<u32>| {
+            for layer in catalog.as_array_mut().unwrap() {
+                let fields = layer.as_object_mut().unwrap();
+                fields.entry("kind").or_insert(serde_json::json!("routing"));
+                fields.entry("direction").or_insert(serde_json::Value::Null);
+                let order = fields["id"].clone();
+                fields.entry("stack_order").or_insert(order);
+                fields
+                    .entry("lower_routing_layer")
+                    .or_insert(serde_json::Value::Null);
+                fields
+                    .entry("content")
+                    .or_insert(serde_json::json!("unknown"));
+            }
             let mut decoder = ResponseDecoder::with_budget(limits.clone(), Budget::new(10_000_000));
             decoder.expect(RequestId(2), &request).unwrap();
             let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":key,"data":{"tile_id":42,"unavailable_layers":[],"technology_layers":catalog},"truncated":false,"next":null}})).unwrap();
@@ -974,10 +1040,19 @@ mod raw_owner_tests {
                 lod: 2,
                 label_pool: vec![],
                 records: vec![TileRecord {
-                    layer: LayerKind::Routes,
+                    layer: if cut.is_some() {
+                        LayerKind::Vias
+                    } else {
+                        LayerKind::Routes
+                    },
                     object: None,
                     coordinates: [0, 0, 10, 10],
-                    value: RecordValue::LayerRectangle(id),
+                    value: cut.map_or(RecordValue::LayerRectangle(id), |cut_layer| {
+                        RecordValue::ViaRectangle {
+                            layer: id,
+                            cut_layer,
+                        }
+                    }),
                 }],
             };
             let payload = crate::tile::encode_tile(&tile, &limits).unwrap();
@@ -992,9 +1067,21 @@ mod raw_owner_tests {
             .unwrap();
             decoder.feed(&frame).map(|_| ())
         };
-        assert!(run(serde_json::json!([{"id": 1, "name":"metal1"}]), 1).is_ok());
+        assert!(run(serde_json::json!([{"id": 1, "name":"metal1"}]), 1, None).is_ok());
+        let catalog =
+            serde_json::json!([{"id":1,"name":"metal"},{"id":2,"name":"cut","kind":"cut"}]);
+        assert!(run(catalog.clone(), 1, Some(2)).is_ok());
+        for cut in [1, 3] {
+            let error = run(catalog.clone(), 1, Some(cut)).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+            assert!(
+                error
+                    .message
+                    .contains("owning cut layer is absent or is not a cut layer")
+            );
+        }
         assert!(
-            run(serde_json::json!([{"id": 1, "name":"metal1"}]), 2)
+            run(serde_json::json!([{"id": 1, "name":"metal1"}]), 2, None)
                 .unwrap_err()
                 .message
                 .contains("absent")
@@ -1002,12 +1089,35 @@ mod raw_owner_tests {
         assert!(
             run(
                 serde_json::json!([{"id": 1, "name":"a"}, {"id":1,"name":"b"}]),
-                1
+                1,
+                None
             )
             .unwrap_err()
             .message
             .contains("sorted unique")
         );
+        for (catalog, message) in [
+            (
+                serde_json::json!([{"id":1,"name":"cut","kind":"cut","direction":"horizontal"}]),
+                "direction requires routing",
+            ),
+            (
+                serde_json::json!([{"id":1,"name":"wire","lower_routing_layer":0}]),
+                "cut relation requires cut",
+            ),
+            (
+                serde_json::json!([{"id":1,"name":"cut","kind":"cut","lower_routing_layer":0}]),
+                "cut relation requires a lower routing layer",
+            ),
+            (
+                serde_json::json!([{"id":1,"name":"a","stack_order":1},{"id":2,"name":"b","stack_order":1}]),
+                "stack order",
+            ),
+        ] {
+            let error = run(catalog, 1, None).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidRequest);
+            assert!(error.message.contains(message), "{}", error.message);
+        }
     }
     #[test]
     #[expect(
@@ -1033,6 +1143,7 @@ mod raw_owner_tests {
                 sc_core::geom::Point { x: 100, y: 100 },
             ),
             lod: 2,
+            min_area: 0,
             bounds: TileBounds::Source,
             layers: vec![LayerKind::Instances],
             max_records: 4097,
@@ -1191,6 +1302,7 @@ mod raw_owner_tests {
                 sc_core::geom::Point { x: 10, y: 10 },
             ),
             lod: 2,
+            min_area: 0,
             bounds: crate::request::TileBounds::Source,
             layers: vec![crate::request::LayerKind::Instances],
             max_records: 1,

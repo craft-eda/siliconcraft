@@ -1,20 +1,5 @@
-use crate::{Fixture, Object, ObjectId, ObjectKind, Rect, Viewport};
+use crate::{Fixture, Object, ObjectId, ObjectKind, ObjectRole, Rect, RenderStyle, Viewport};
 use egui::{Color32, Mesh, Painter, Pos2, Sense, Shape, Stroke, StrokeKind, Ui};
-
-// Canvas roles follow the Classic palette in the approved canvas-style.toml.
-pub(crate) const CELL: Color32 = Color32::from_rgb(210, 140, 240);
-pub(crate) const MACRO: Color32 = Color32::CYAN;
-pub(crate) const DIE: Color32 = Color32::from_gray(128);
-pub(crate) const CORE: Color32 = Color32::from_gray(128);
-pub(crate) const ROW: Color32 = Color32::from_rgb(136, 68, 68);
-const VOLTAGE: Color32 = Color32::from_rgb(128, 0, 128);
-pub(crate) const BOUND: Color32 = Color32::YELLOW;
-const REGION: Color32 = Color32::from_rgb(219, 144, 115);
-const HARD: Color32 = Color32::YELLOW;
-const SOFT: Color32 = Color32::from_rgb(0, 128, 0);
-const PARTIAL: Color32 = Color32::WHITE;
-const ROUTE: Color32 = Color32::from_rgb(255, 165, 0);
-pub(crate) const SELECTED: Color32 = Color32::from_rgb(240, 106, 82);
 
 /// Visibility of illustrative geometry classes.
 #[allow(clippy::struct_excessive_bools)] // Each field controls one independent canvas layer.
@@ -213,9 +198,16 @@ pub fn draw_canvas_with_tool(
     }
 
     let painter = ui.painter_at(canvas);
-    painter.rect_filled(canvas, 0.0, Color32::BLACK);
+    let style = crate::style_for(ui.ctx());
+    painter.rect_filled(canvas, 0.0, style.background);
     if visibility.boundaries {
-        stroke_world_rect(&painter, viewport, fixture.bounds(), DIE, 1.0);
+        stroke_world_rect(
+            &painter,
+            viewport,
+            fixture.bounds(),
+            style.object(ObjectRole::Die).stroke.color,
+            1.0,
+        );
         stroke_world_rect(
             &painter,
             viewport,
@@ -225,30 +217,30 @@ pub fn draw_canvas_with_tool(
                 width: 840.0,
                 height: 512.0,
             },
-            CORE,
+            style.object(ObjectRole::Core).stroke.color,
             1.0,
         );
     }
-    draw_floorplan(&painter, viewport, visibility);
+    draw_floorplan(&painter, viewport, visibility, &style);
     if visibility.rows && viewport.scale() * 1.15 >= 4.0 {
-        draw_rows(&painter, viewport);
+        draw_rows(&painter, viewport, &style);
     }
     if visibility.cells {
-        draw_background_cells(&painter, fixture, viewport, canvas);
+        draw_background_cells(&painter, fixture, viewport, canvas, &style);
     }
     for object in fixture.objects() {
         if visibility.show(object.kind) {
-            paint_object(&painter, viewport, object, canvas);
+            paint_object(&painter, viewport, object, canvas, &style);
         }
     }
     if visibility.ports {
-        draw_boundary_pins(&painter, viewport);
+        draw_boundary_pins(&painter, viewport, &style);
     }
     if visibility.flylines {
-        draw_flylines(&painter, fixture, viewport);
+        draw_flylines(&painter, fixture, viewport, &style);
     }
     if visibility.timing_path {
-        draw_timing_path(&painter, fixture, viewport);
+        draw_timing_path(&painter, fixture, viewport, &style);
     }
     for id in selected {
         if let Some(object) = fixture.object(*id)
@@ -259,7 +251,7 @@ pub fn draw_canvas_with_tool(
                 painter.rect_stroke(
                     selected_rect,
                     0.0,
-                    Stroke::new(2.0, SELECTED),
+                    Stroke::new(2.0, style.object(ObjectRole::Selection).stroke.color),
                     StrokeKind::Outside,
                 );
             }
@@ -267,12 +259,22 @@ pub fn draw_canvas_with_tool(
     }
     if primary_drag && let (Some(origin), Some(pointer)) = (marquee_origin, marquee_pointer) {
         let marquee = egui::Rect::from_two_pos(origin, pointer).intersect(canvas);
-        painter.rect_stroke(marquee, 0.0, Stroke::new(1.5, SELECTED), StrokeKind::Inside);
+        painter.rect_stroke(
+            marquee,
+            0.0,
+            Stroke::new(1.5, style.object(ObjectRole::Selection).stroke.color),
+            StrokeKind::Inside,
+        );
     }
     result
 }
 
-fn draw_floorplan(painter: &Painter, viewport: &Viewport, visibility: &LayerVisibility) {
+fn draw_floorplan(
+    painter: &Painter,
+    viewport: &Viewport,
+    visibility: &LayerVisibility,
+    style: &RenderStyle,
+) {
     if visibility.voltage_areas {
         dotted_world_rect(
             painter,
@@ -283,7 +285,7 @@ fn draw_floorplan(painter: &Painter, viewport: &Viewport, visibility: &LayerVisi
                 width: 282.0,
                 height: 221.0,
             },
-            VOLTAGE,
+            style.object(ObjectRole::Voltage).stroke.color,
             3.0,
         );
     }
@@ -297,7 +299,7 @@ fn draw_floorplan(painter: &Painter, viewport: &Viewport, visibility: &LayerVisi
                 width: 281.0,
                 height: 231.0,
             },
-            BOUND,
+            style.object(ObjectRole::Bound).stroke.color,
             3.0,
         );
     }
@@ -311,7 +313,7 @@ fn draw_floorplan(painter: &Painter, viewport: &Viewport, visibility: &LayerVisi
                 width: 802.0,
                 height: 21.0,
             },
-            REGION,
+            style.object(ObjectRole::Region).stroke.color,
             3.0,
         );
     }
@@ -325,7 +327,7 @@ fn draw_floorplan(painter: &Painter, viewport: &Viewport, visibility: &LayerVisi
                 width: 31.0,
                 height: 200.0,
             },
-            HARD,
+            style.object(ObjectRole::Hard).stroke.color,
             false,
         );
     }
@@ -339,7 +341,7 @@ fn draw_floorplan(painter: &Painter, viewport: &Viewport, visibility: &LayerVisi
                 width: 28.0,
                 height: 173.0,
             },
-            SOFT,
+            style.object(ObjectRole::Soft).stroke.color,
             true,
         );
     }
@@ -353,7 +355,7 @@ fn draw_floorplan(painter: &Painter, viewport: &Viewport, visibility: &LayerVisi
                 width: 202.0,
                 height: 32.0,
             },
-            PARTIAL,
+            style.object(ObjectRole::Partial).stroke.color,
             false,
         );
     }
@@ -367,13 +369,13 @@ fn draw_floorplan(painter: &Painter, viewport: &Viewport, visibility: &LayerVisi
                 width: 102.0,
                 height: 30.0,
             },
-            ROUTE,
+            style.object(ObjectRole::Route).stroke.color,
             1.0,
         );
     }
 }
 
-fn draw_rows(painter: &Painter, viewport: &Viewport) {
+fn draw_rows(painter: &Painter, viewport: &Viewport, style: &RenderStyle) {
     for row in 0..342_u32 {
         let y = 65.0 + f64::from(row) * 1.49;
         let rect = screen_rect(
@@ -386,7 +388,12 @@ fn draw_rows(painter: &Painter, viewport: &Viewport) {
             },
         );
         if rect.intersects(painter.clip_rect()) {
-            painter.rect_stroke(rect, 0.0, Stroke::new(1.0, ROW), StrokeKind::Inside);
+            painter.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0, style.object(ObjectRole::Row).stroke.color),
+                StrokeKind::Inside,
+            );
         }
     }
 }
@@ -434,12 +441,18 @@ fn draw_background_cells(
     fixture: &Fixture,
     viewport: &Viewport,
     canvas: egui::Rect,
+    style: &RenderStyle,
 ) {
     if viewport.scale() >= 3.0 {
         for cell in fixture.background_cells() {
             let rect = screen_rect(viewport, *cell);
             if rect.intersects(canvas) {
-                painter.rect_stroke(rect, 0.0, Stroke::new(1.0, CELL), StrokeKind::Inside);
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(1.0, style.object(ObjectRole::Cell).stroke.color),
+                    StrokeKind::Inside,
+                );
             }
         }
         return;
@@ -484,14 +497,20 @@ fn draw_background_cells(
                         canvas.top() + (row + 1) as f32 * bin,
                     ),
                 ),
-                CELL,
+                style.object(ObjectRole::Cell).stroke.color,
             );
         }
     }
     painter.add(Shape::mesh(mesh));
 }
 
-fn paint_object(painter: &Painter, viewport: &Viewport, object: &Object, canvas: egui::Rect) {
+fn paint_object(
+    painter: &Painter,
+    viewport: &Viewport,
+    object: &Object,
+    canvas: egui::Rect,
+    style: &RenderStyle,
+) {
     let rect = screen_rect(viewport, object.bounds);
     if !rect.intersects(canvas) {
         return;
@@ -502,18 +521,33 @@ fn paint_object(painter: &Painter, viewport: &Viewport, object: &Object, canvas:
                 painter.rect_filled(
                     egui::Rect::from_center_size(rect.center(), egui::vec2(2.0, 2.0)),
                     0.0,
-                    CELL,
+                    style.object(ObjectRole::Cell).stroke.color,
                 );
             } else {
-                painter.rect_stroke(rect, 0.0, Stroke::new(1.0, CELL), StrokeKind::Inside);
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(1.0, style.object(ObjectRole::Cell).stroke.color),
+                    StrokeKind::Inside,
+                );
             }
         }
         ObjectKind::Macro => {
-            painter.rect_filled(rect, 0.0, Color32::BLACK);
+            painter.rect_filled(rect, 0.0, style.background);
             if rect.width().min(rect.height()) >= 12.0 {
-                stipple_rect(painter, rect, MACRO);
+                stipple_rect(
+                    painter,
+                    viewport,
+                    rect,
+                    style.object(ObjectRole::Macro).stroke.color,
+                );
             }
-            painter.rect_stroke(rect, 0.0, Stroke::new(1.0, MACRO), StrokeKind::Inside);
+            painter.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0, style.object(ObjectRole::Macro).stroke.color),
+                StrokeKind::Inside,
+            );
             if rect.width() >= 64.0 && rect.height() >= 24.0 {
                 let two_lines = rect.height() >= 70.0;
                 let label_painter = painter.with_clip_rect(rect.shrink(6.0));
@@ -525,7 +559,7 @@ fn paint_object(painter: &Painter, viewport: &Viewport, object: &Object, canvas:
                         egui::Align2::CENTER_CENTER,
                         name,
                         egui::FontId::proportional(12.0),
-                        MACRO,
+                        style.object(ObjectRole::Macro).stroke.color,
                     );
                 }
                 label_painter.text(
@@ -536,7 +570,7 @@ fn paint_object(painter: &Painter, viewport: &Viewport, object: &Object, canvas:
                     egui::Align2::CENTER_CENTER,
                     reference,
                     egui::FontId::proportional(12.0),
-                    MACRO,
+                    style.object(ObjectRole::Macro).stroke.color,
                 );
             }
             if rect.height() >= 20.0 {
@@ -548,7 +582,7 @@ fn paint_object(painter: &Painter, viewport: &Viewport, object: &Object, canvas:
                             egui::vec2(3.0, 3.0),
                         ),
                         0.0,
-                        MACRO,
+                        style.object(ObjectRole::Macro).stroke.color,
                     );
                     painter.rect_filled(
                         egui::Rect::from_center_size(
@@ -556,18 +590,18 @@ fn paint_object(painter: &Painter, viewport: &Viewport, object: &Object, canvas:
                             egui::vec2(3.0, 3.0),
                         ),
                         0.0,
-                        MACRO,
+                        style.object(ObjectRole::Macro).stroke.color,
                     );
                 }
             }
         }
         ObjectKind::Port => {
-            painter.rect_filled(rect, 0.0, MACRO);
+            painter.rect_filled(rect, 0.0, style.object(ObjectRole::Macro).stroke.color);
         }
     }
 }
 
-fn draw_boundary_pins(painter: &Painter, viewport: &Viewport) {
+fn draw_boundary_pins(painter: &Painter, viewport: &Viewport, style: &RenderStyle) {
     for i in 0..32_u32 {
         let fraction = f64::from(i) / 31.0;
         for point in [
@@ -581,7 +615,7 @@ fn draw_boundary_pins(painter: &Painter, viewport: &Viewport) {
                 painter.rect_filled(
                     egui::Rect::from_center_size(screen, egui::vec2(3.0, 3.0)),
                     0.0,
-                    MACRO,
+                    style.object(ObjectRole::Macro).stroke.color,
                 );
             }
         }
@@ -602,12 +636,17 @@ pub(crate) fn timing_path_points(fixture: &Fixture) -> Vec<[f64; 2]> {
         .collect()
 }
 
-fn draw_timing_path(painter: &Painter, fixture: &Fixture, viewport: &Viewport) {
+fn draw_timing_path(
+    painter: &Painter,
+    fixture: &Fixture,
+    viewport: &Viewport,
+    style: &RenderStyle,
+) {
     let points: Vec<Pos2> = timing_path_points(fixture)
         .into_iter()
         .map(|world| viewport.world_to_screen(world))
         .collect();
-    let color = Color32::YELLOW;
+    let color = style.object(ObjectRole::Timing).stroke.color;
     for segment in points.windows(2) {
         let [a, b] = [segment[0], segment[1]];
         painter.line_segment([a, b], Stroke::new(2.0, color));
@@ -635,7 +674,7 @@ fn draw_timing_path(painter: &Painter, fixture: &Fixture, viewport: &Viewport) {
     }
 }
 
-fn draw_flylines(painter: &Painter, fixture: &Fixture, viewport: &Viewport) {
+fn draw_flylines(painter: &Painter, fixture: &Fixture, viewport: &Viewport, style: &RenderStyle) {
     let start = viewport.world_to_screen([505.0, 318.0]);
     for object in fixture
         .objects()
@@ -646,8 +685,15 @@ fn draw_flylines(painter: &Painter, fixture: &Fixture, viewport: &Viewport) {
             object.bounds.x + object.bounds.width / 2.0,
             object.bounds.y + object.bounds.height / 2.0,
         ]);
-        painter.line_segment([start, centre], Stroke::new(2.0, Color32::WHITE));
-        painter.circle_stroke(centre, 3.5, Stroke::new(1.5, Color32::WHITE));
+        painter.line_segment(
+            [start, centre],
+            Stroke::new(2.0, style.object(ObjectRole::Logical).stroke.color),
+        );
+        painter.circle_stroke(
+            centre,
+            3.5,
+            Stroke::new(1.5, style.object(ObjectRole::Logical).stroke.color),
+        );
     }
 }
 
@@ -720,46 +766,29 @@ fn hatched_world_rect(
     if !rect.intersects(painter.clip_rect()) {
         return;
     }
-    let clipped = rect.intersect(painter.clip_rect());
-    let fill_painter = painter.with_clip_rect(clipped);
-    let mut x = (clipped.left() / 8.0).floor() * 8.0 - clipped.height();
-    while x <= clipped.right() {
-        let a = if reverse {
-            Pos2::new(x, clipped.bottom())
+    crate::fill_pattern::paint(
+        painter,
+        viewport,
+        rect,
+        if reverse {
+            crate::FillPattern::ReverseDiagonal
         } else {
-            Pos2::new(x, clipped.top())
-        };
-        let b = if reverse {
-            Pos2::new(x + clipped.height(), clipped.top())
-        } else {
-            Pos2::new(x + clipped.height(), clipped.bottom())
-        };
-        let line = egui::Shape::line_segment([a, b], Stroke::new(1.0, color));
-        fill_painter.add(line);
-        x += 8.0;
-    }
+            crate::FillPattern::Diagonal
+        },
+        color,
+    );
     painter.rect_stroke(rect, 0.0, Stroke::new(1.0, color), StrokeKind::Inside);
 }
 
-fn stipple_rect(painter: &Painter, rect: egui::Rect, color: Color32) {
-    let clipped = rect.intersect(painter.clip_rect());
-    let mut mesh = Mesh::default();
-    let mut y = (clipped.top() / 8.0).ceil() * 8.0;
-    while y < clipped.bottom() {
-        let mut x = (clipped.left() / 8.0).ceil() * 8.0;
-        while x < clipped.right() {
-            for (dx, dy) in [(1.0, 0.0), (5.0, 2.0), (1.0, 4.0), (5.0, 6.0)] {
-                let point = Pos2::new(x + dx, y + dy);
-                if clipped.contains(point) {
-                    mesh.add_colored_rect(
-                        egui::Rect::from_min_size(point, egui::vec2(1.0, 1.0)),
-                        color.gamma_multiply(0.55),
-                    );
-                }
-            }
-            x += 8.0;
-        }
-        y += 8.0;
-    }
-    painter.add(Shape::mesh(mesh));
+fn stipple_rect(painter: &Painter, viewport: &Viewport, rect: egui::Rect, color: Color32) {
+    crate::fill_pattern::paint(
+        painter,
+        viewport,
+        rect,
+        crate::FillPattern::Dots,
+        color.gamma_multiply(0.55),
+    );
 }
+
+#[cfg(test)]
+pub(crate) use crate::style::test_tokens::{CELL, DIE, MACRO, ROW, SELECTED};

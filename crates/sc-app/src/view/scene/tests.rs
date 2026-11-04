@@ -39,6 +39,7 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
         coordinates: [4, 1, 16, 9],
         shape: 0,
         technology: None,
+        via_cut: None,
     };
     tree.insert(original);
     let label = Leaf {
@@ -47,6 +48,7 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
         coordinates: original.coordinates,
         shape: 0,
         technology: None,
+        via_cut: None,
     };
     tree.insert(label);
     let negative = Leaf {
@@ -55,7 +57,7 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
     };
     tree.insert(negative);
     let index = SceneIndex {
-        tree,
+        tree: GeometryTree::Shapes(tree),
         key,
         availability: geometry::Availability::default(),
         budget: budget.clone(),
@@ -63,6 +65,7 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
     };
     for (lo, hi) in [(0, 10), (10, 20)] {
         let mut q = TileQuery {
+            min_area: 0,
             lease: sc_view::LeaseId(1),
             key,
             rect: Rect::new(
@@ -79,10 +82,24 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
             cap: 7,
             truncated: false,
         };
-        select(&index, &q, &Job::new(None), &mut selected).unwrap();
+        select(
+            &index,
+            &sc_db::Design::new(),
+            &q,
+            &Job::new(None),
+            &mut selected,
+        )
+        .unwrap();
         assert_eq!(selected.heap.into_sorted_vec(), vec![original, label]);
         assert!(!selected.truncated);
         let source_id = output::tile_id(&q);
+        q.min_area = 4;
+        assert_ne!(
+            source_id,
+            output::tile_id(&q),
+            "detail precision is tile identity"
+        );
+        q.min_area = 0;
         q.bounds = TileBounds::Clipped;
         assert_ne!(source_id, output::tile_id(&q));
         let mut selected = Selection {
@@ -90,7 +107,14 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
             cap: 7,
             truncated: false,
         };
-        select(&index, &q, &Job::new(None), &mut selected).unwrap();
+        select(
+            &index,
+            &sc_db::Design::new(),
+            &q,
+            &Job::new(None),
+            &mut selected,
+        )
+        .unwrap();
         let mut clipped = original;
         clipped.coordinates = [4.max(lo), 1, 16.min(hi), 9];
         let mut clipped_label = label;
@@ -106,13 +130,21 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
             cap: 7,
             truncated: false,
         };
-        select(&index, &q, &Job::new(None), &mut selected).unwrap();
+        select(
+            &index,
+            &sc_db::Design::new(),
+            &q,
+            &Job::new(None),
+            &mut selected,
+        )
+        .unwrap();
         let aggregates = selected.heap.into_sorted_vec();
         assert_eq!(aggregates.len(), 1);
         assert_eq!(aggregates[0].coordinates, clipped.coordinates);
         assert_eq!(aggregates[0].object, None);
     }
     let q = TileQuery {
+        min_area: 0,
         lease: sc_view::LeaseId(1),
         key,
         rect: Rect::new(
@@ -129,7 +161,14 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
         cap: 7,
         truncated: false,
     };
-    select(&index, &q, &Job::new(None), &mut selected).unwrap();
+    select(
+        &index,
+        &sc_db::Design::new(),
+        &q,
+        &Job::new(None),
+        &mut selected,
+    )
+    .unwrap();
     assert_eq!(selected.heap.into_sorted_vec(), vec![negative]);
 }
 
@@ -150,12 +189,14 @@ fn leaf(raw: u32, pattern: u32) -> Leaf {
         coordinates: [x, x, x + 3, x + 5],
         shape: 0,
         technology: None,
+        via_cut: None,
     }
 }
 
 #[test]
 fn source_audited_layouts_and_heap_peaks_cover_split_patterns() {
     assert_eq!(size_of::<RTreeNode<Leaf>>(), 96);
+    assert_eq!(size_of::<RTreeNode<Owner>>(), 96);
     assert_eq!(size_of::<InsertionActionLayout>(), 112);
     for count in [0, 1, 2, 5, 16, 127, 1024] {
         for pattern in 0..4 {
@@ -230,6 +271,7 @@ fn bounded_selection_is_independent_of_index_insertion_order() {
         revision: 0,
     };
     let q = TileQuery {
+        min_area: 0,
         bounds: sc_view::request::TileBounds::Clipped,
         lease: sc_view::LeaseId(1),
         key,
@@ -244,7 +286,7 @@ fn bounded_selection_is_independent_of_index_insertion_order() {
     let mut result = Vec::new();
     for tree in [first, second] {
         let index = SceneIndex {
-            tree,
+            tree: GeometryTree::Shapes(tree),
             key,
             availability: geometry::Availability::default(),
             budget: budget.clone(),
@@ -255,7 +297,14 @@ fn bounded_selection_is_independent_of_index_insertion_order() {
             cap: 7,
             truncated: false,
         };
-        select(&index, &q, &Job::new(None), &mut selected).unwrap();
+        select(
+            &index,
+            &sc_db::Design::new(),
+            &q,
+            &Job::new(None),
+            &mut selected,
+        )
+        .unwrap();
         assert!(selected.truncated);
         result.push(selected.heap.into_sorted_vec());
     }

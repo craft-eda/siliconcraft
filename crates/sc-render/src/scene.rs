@@ -91,6 +91,16 @@ impl SceneVisibility {
         if hidden.try_reserve_exact(count).is_err() || hidden.capacity() != count {
             return false;
         }
+        // Apply device-layer presentation defaults only when a new source scope
+        // is installed. Theme changes and arriving tiles preserve user choices.
+        hidden.extend(catalog.data.technology_layers.iter().filter_map(|layer| {
+            matches!(
+                layer.kind,
+                sc_view::response::TechnologyLayerKind::Masterslice
+                    | sc_view::response::TechnologyLayerKind::Implant
+            )
+            .then_some(layer.id)
+        }));
         self.technology = Some(std::sync::Arc::new(TechnologyVisibility {
             key,
             hidden,
@@ -184,6 +194,10 @@ impl SceneVisibility {
     }
     pub(crate) fn show_record(&self, record: &TileRecord) -> bool {
         self.show_source(record.layer, record.object)
+            && match record.value {
+                RecordValue::ViaRectangle { cut_layer, .. } => self.show_technology(cut_layer),
+                _ => true,
+            }
             && record.technology_layer().is_none_or(|id| {
                 self.technology
                     .as_ref()
@@ -329,6 +343,9 @@ impl Scene {
             previous_layer = Some(rank);
             let invalid = |reason| SceneError::InvalidRecord { index, reason };
             let matched = match record.value {
+                RecordValue::ViaRectangle { .. } => {
+                    record.layer == LayerKind::Vias && record.object.is_none()
+                }
                 RecordValue::Rectangle | RecordValue::LayerRectangle(_) => matches!(
                     record.layer,
                     LayerKind::Die

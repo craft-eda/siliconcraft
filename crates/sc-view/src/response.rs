@@ -994,6 +994,81 @@ pub struct LayerUnavailable {
 pub struct TechnologyLayer {
     pub id: u32,
     pub name: String,
+    pub kind: TechnologyLayerKind,
+    #[serde(deserialize_with = "required_nullable")]
+    pub direction: Option<RoutingDirection>,
+    /// Position in the complete source technology catalog, independent of visibility.
+    pub stack_order: u32,
+    /// A lower routing layer established by consistent via definitions.
+    #[serde(deserialize_with = "required_nullable")]
+    pub lower_routing_layer: Option<u32>,
+    pub content: LayerContent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TechnologyLayerKind {
+    Routing,
+    Cut,
+    Masterslice,
+    Overlap,
+    Implant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingDirection {
+    Horizontal,
+    Vertical,
+    Diag45,
+    Diag135,
+}
+
+/// Source availability, not visibility or a promise of placed instances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerContent {
+    /// Source summaries have not been prepared (for example a die-only query).
+    Unknown,
+    /// Loaded library or design sources contain shapes on this layer.
+    SourceGeometry,
+    /// Loaded library and design sources contain no supported shapes on this layer.
+    NoSourceGeometry,
+}
+
+fn required_nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(deserializer)
+}
+
+#[cfg(test)]
+mod technology_tests {
+    #[test]
+    fn technology_semantics_are_required_and_closed() {
+        let value = serde_json::json!({"id":0,"name":"wire","kind":"routing","direction":null,"stack_order":0,"lower_routing_layer":null,"content":"unknown"});
+        assert!(serde_json::from_value::<super::TechnologyLayer>(value.clone()).is_ok());
+        for field in [
+            "kind",
+            "direction",
+            "stack_order",
+            "lower_routing_layer",
+            "content",
+        ] {
+            let mut missing = value.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            let error = serde_json::from_value::<super::TechnologyLayer>(missing).unwrap_err();
+            assert!(error.to_string().contains(field), "{error}");
+        }
+        let mut unknown = value;
+        unknown["kind"] = serde_json::json!("guessed_metal");
+        assert!(
+            serde_json::from_value::<super::TechnologyLayer>(unknown)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown variant")
+        );
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

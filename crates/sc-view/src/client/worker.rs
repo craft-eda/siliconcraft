@@ -105,6 +105,7 @@ mod shutdown_tests {
                 sc_core::geom::Point { x: 10, y: 10 },
             ),
             lod: 2,
+            min_area: 0,
             layers: vec![crate::request::LayerKind::Instances],
             max_records: 1,
         };
@@ -151,6 +152,7 @@ mod shutdown_tests {
                 sc_core::geom::Point { x: 10, y: 10 },
             ),
             lod: 2,
+            min_area: 0,
             layers: vec![crate::request::LayerKind::Instances],
             max_records: 1,
         };

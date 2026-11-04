@@ -7,7 +7,10 @@ use sc_view::{
     error::ViewError,
     limits::Limits,
     request::{LayerKind, TileBounds, TileQuery},
-    response::{LayerUnavailable, QueryResult, TechnologyLayer, TileMetadata},
+    response::{
+        LayerContent, LayerUnavailable, QueryResult, RoutingDirection, TechnologyLayer,
+        TechnologyLayerKind, TileMetadata,
+    },
     tile::{RecordValue, Tile, TileRecord},
 };
 use std::{collections::BinaryHeap, mem::size_of};
@@ -126,6 +129,7 @@ fn metadata(
 
 pub(super) fn select(
     index: &SceneIndex,
+    design: &sc_db::Design,
     q: &TileQuery,
     job: &Job,
     selection: &mut Selection,
@@ -135,7 +139,7 @@ pub(super) fn select(
     // actual clipped geometry within its bin; it carries no quantitative value.
     let mut aggregates = [[None::<[i32; 4]>; 16]; LayerKind::COUNT];
     let side = if q.lod == 0 { 1 } else { 4 };
-    index.visit(q.rect, job, |mut leaf| {
+    index.visit(design, q, job, |mut leaf| {
         if !q.layers.contains(&leaf.layer) || (leaf.layer == LayerKind::Labels && q.lod < 3) {
             return Ok(());
         }
@@ -172,6 +176,7 @@ pub(super) fn select(
                         coordinates,
                         shape,
                         technology: None,
+                        via_cut: None,
                     });
                 }
             }
@@ -261,7 +266,7 @@ fn output_bounds(
     let json = reasons
         .checked_mul(6)
         .and_then(|n| n.checked_add(names.checked_mul(6)?))
-        .and_then(|n| n.checked_add(layers.len().checked_mul(64)?))
+        .and_then(|n| n.checked_add(layers.len().checked_mul(256)?))
         .and_then(|n| n.checked_add(4096))
         .ok_or_else(|| exhausted("tile metadata size overflow"))?;
     if json as u64 > limits.json_bytes || json as u64 > limits.frame_bytes {
@@ -314,6 +319,7 @@ pub(super) fn tile_id(q: &TileQuery) -> u64 {
         TileBounds::Source => 1,
     }]);
     hash.update(&q.max_records.to_le_bytes());
+    hash.update(&q.min_area.to_le_bytes());
     for layer in LAYERS {
         if q.layers.contains(&layer) {
             hash.update(&layer.tag().to_le_bytes());
@@ -324,6 +330,10 @@ pub(super) fn tile_id(q: &TileQuery) -> u64 {
     u64::from_le_bytes(id)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one byte-admitted tile and correlated metadata projection"
+)]
 pub(super) fn project(
     index: &SceneIndex,
     view: &PublishedView,
@@ -343,7 +353,7 @@ pub(super) fn project(
         .heap
         .try_reserve_exact(bounds.cap)
         .map_err(|_| exhausted("cannot allocate tile selection"))?;
-    select(index, q, job, &mut selection)?;
+    select(index, &view.snapshot().design, q, job, &mut selection)?;
     let mut records = Vec::new();
     records
         .try_reserve_exact(bounds.cap)
@@ -360,9 +370,11 @@ pub(super) fn project(
             layer: leaf.layer,
             object: leaf.object,
             coordinates: leaf.coordinates,
-            value: leaf
-                .technology
-                .map_or(RecordValue::Rectangle, RecordValue::LayerRectangle),
+            value: match (leaf.technology, leaf.via_cut) {
+                (Some(layer), Some(cut_layer)) => RecordValue::ViaRectangle { layer, cut_layer },
+                (Some(layer), None) => RecordValue::LayerRectangle(layer),
+                (None, _) => RecordValue::Rectangle,
+            },
         });
     }
     for i in 0..records.len() / 2 {
@@ -399,7 +411,33 @@ pub(super) fn project(
         technology_layers.push(TechnologyLayer {
             id: u32::try_from(id).map_err(|_| exhausted("technology layer ID overflow"))?,
             name,
+            kind: technology_kind(layer.kind),
+            direction: layer.direction.map(technology_direction),
+            stack_order: u32::try_from(id)
+                .map_err(|_| exhausted("technology stack order overflow"))?,
+            lower_routing_layer: None,
+            content: LayerContent::Unknown,
         });
+    }
+    // Only explicit via definitions establish a relation. Requiring consecutive
+    // layers is conservative: nonadjacent or conflicting definitions stay unknown.
+    // Work is O(technology layers + library via definitions), with no shape scan.
+    if let Some(libs) = &view.snapshot().design.libs {
+        for via in libs.vias() {
+            charge(job, 1)?;
+            establish_cut_relation(
+                &mut technology_layers,
+                via.bottom.raw(),
+                via.cut.raw(),
+                via.top.raw(),
+            );
+        }
+    }
+    for layer in &mut technology_layers {
+        charge(job, 1)?;
+        if layer.lower_routing_layer == Some(u32::MAX) {
+            layer.lower_routing_layer = None;
+        }
     }
     Ok(TileOutput {
         data: TileData {
@@ -423,6 +461,106 @@ pub(super) fn project(
         },
         _credit: credit,
     })
+}
+
+fn technology_kind(kind: sc_db::library::LayerKind) -> TechnologyLayerKind {
+    use sc_db::library::LayerKind as Kind;
+    match kind {
+        Kind::Routing => TechnologyLayerKind::Routing,
+        Kind::Cut => TechnologyLayerKind::Cut,
+        Kind::Masterslice => TechnologyLayerKind::Masterslice,
+        Kind::Overlap => TechnologyLayerKind::Overlap,
+        Kind::Implant => TechnologyLayerKind::Implant,
+    }
+}
+
+fn technology_direction(direction: sc_db::library::Direction) -> RoutingDirection {
+    use sc_db::library::Direction;
+    match direction {
+        Direction::Horizontal => RoutingDirection::Horizontal,
+        Direction::Vertical => RoutingDirection::Vertical,
+        Direction::Diag45 => RoutingDirection::Diag45,
+        Direction::Diag135 => RoutingDirection::Diag135,
+    }
+}
+
+fn establish_cut_relation(layers: &mut [TechnologyLayer], bottom: u32, cut: u32, top: u32) {
+    let valid = bottom.checked_add(1) == Some(cut)
+        && cut.checked_add(1) == Some(top)
+        && layers
+            .get(bottom as usize)
+            .is_some_and(|layer| layer.kind == TechnologyLayerKind::Routing)
+        && layers
+            .get(top as usize)
+            .is_some_and(|layer| layer.kind == TechnologyLayerKind::Routing);
+    if let Some(layer) = layers.get_mut(cut as usize)
+        && layer.kind == TechnologyLayerKind::Cut
+    {
+        layer.lower_routing_layer = Some(if valid && layer.lower_routing_layer != Some(u32::MAX) {
+            bottom
+        } else {
+            u32::MAX
+        });
+    }
+}
+
+#[cfg(test)]
+mod technology_tests {
+    use super::*;
+
+    #[test]
+    fn technology_source_kinds_and_all_directions_are_preserved() {
+        use sc_db::library::{Direction as D, LayerKind as K};
+        for (source, expected) in [
+            (K::Routing, TechnologyLayerKind::Routing),
+            (K::Cut, TechnologyLayerKind::Cut),
+            (K::Masterslice, TechnologyLayerKind::Masterslice),
+            (K::Overlap, TechnologyLayerKind::Overlap),
+            (K::Implant, TechnologyLayerKind::Implant),
+        ] {
+            assert_eq!(technology_kind(source), expected);
+        }
+        for (source, expected) in [
+            (D::Horizontal, RoutingDirection::Horizontal),
+            (D::Vertical, RoutingDirection::Vertical),
+            (D::Diag45, RoutingDirection::Diag45),
+            (D::Diag135, RoutingDirection::Diag135),
+        ] {
+            assert_eq!(technology_direction(source), expected);
+        }
+    }
+
+    #[test]
+    fn technology_cut_relation_requires_consistent_explicit_vias() {
+        let mut layers: Vec<_> = [
+            TechnologyLayerKind::Routing,
+            TechnologyLayerKind::Cut,
+            TechnologyLayerKind::Routing,
+            TechnologyLayerKind::Routing,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(id, kind)| TechnologyLayer {
+            id: id as u32,
+            name: id.to_string(),
+            kind,
+            direction: None,
+            stack_order: id as u32,
+            lower_routing_layer: None,
+            content: LayerContent::Unknown,
+        })
+        .collect();
+        assert_eq!(layers[1].lower_routing_layer, None);
+        establish_cut_relation(&mut layers, 0, 1, 2);
+        assert_eq!(layers[1].lower_routing_layer, Some(0));
+        establish_cut_relation(&mut layers, 0, 1, 2);
+        assert_eq!(layers[1].lower_routing_layer, Some(0));
+        establish_cut_relation(&mut layers, 0, 1, 3);
+        assert_eq!(layers[1].lower_routing_layer, Some(u32::MAX));
+        establish_cut_relation(&mut layers, 0, 1, 2);
+        assert_eq!(layers[1].lower_routing_layer, Some(u32::MAX));
+        assert_eq!(layers[0].lower_routing_layer, None);
+    }
 }
 
 fn write_labels(

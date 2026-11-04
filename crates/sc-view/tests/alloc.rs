@@ -84,6 +84,7 @@ fn measure_retained_tile(limits: &Limits) {
             sc_core::geom::Point { x: 100, y: 100 },
         ),
         lod: 2,
+        min_area: 0,
         bounds: TileBounds::Source,
         layers: vec![LayerKind::Instances],
         max_records: 4097,

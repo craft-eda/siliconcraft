@@ -160,10 +160,12 @@ fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occl
     }
 }
 fn layers(ui: &mut egui::Ui, session: &mut Session) {
+    crate::view_style::scheme_selector(ui);
     category_layers(ui, session);
     technology_layers(ui, session);
     session.refresh_visible_layers();
     ui.separator();
+    ui.weak("Small physical shapes appear as you zoom in.");
     ui.weak("Timing overlays and quantitative density are unavailable.");
     if session.visibility.any_hidden_technology() {
         ui.weak("Endpoint highlights without a known technology layer are hidden.");
@@ -175,22 +177,23 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
     }
 }
 fn category_layers(ui: &mut egui::Ui, session: &mut Session) {
+    let style = sc_render::style_for(ui.ctx());
     ui.label("Display");
     ui.weak("Source geometry · DBU");
-    super::layer(
-        ui,
-        &mut session.visibility.port_pins,
-        "Port pins",
-        egui::Color32::CYAN,
-        false,
-    );
-    super::layer(
-        ui,
-        &mut session.visibility.cell_pins,
-        "Cell pins",
-        egui::Color32::CYAN,
-        false,
-    );
+    ui.scope(|ui| {
+        super::layer(
+            ui,
+            &mut session.visibility.port_pins,
+            "Port pins",
+            style.category(LayerKind::Pins).stroke.color,
+            false,
+        );
+    })
+    .response
+    .on_hover_text("Top-level terminal shapes, across all their technology layers.");
+    ui.scope(|ui| {
+        super::layer(ui, &mut session.visibility.cell_pins, "Cell pins", style.category(LayerKind::Pins).stroke.color, false);
+    }).response.on_hover_text("Cell terminal access shapes, across all their technology layers. Power pins, cell obstructions and routed wires have separate controls. A pin on local interconnect is a legal connection area; contacts added by routing are separate geometry.");
     if let Some(unavailable) = layer_unavailable(session, LayerKind::Pins) {
         ui.small(if unavailable.partial {
             "Pins partial"
@@ -199,60 +202,31 @@ fn category_layers(ui: &mut egui::Ui, session: &mut Session) {
         })
         .on_hover_text(&unavailable.reason);
     }
-    for (layer, label, color, outline) in [
-        (
-            LayerKind::Instances,
-            "Instances",
-            egui::Color32::from_rgb(210, 140, 240),
-            false,
-        ),
-        (LayerKind::Die, "Die boundary", egui::Color32::GRAY, true),
-        (LayerKind::Core, "Core boundary", egui::Color32::GRAY, true),
-        (
-            LayerKind::Rows,
-            "Placement rows",
-            egui::Color32::from_rgb(136, 68, 68),
-            true,
-        ),
-        (
-            LayerKind::Blockages,
-            "Blockages",
-            egui::Color32::YELLOW,
-            true,
-        ),
-        (LayerKind::Routes, "Routes", egui::Color32::CYAN, false),
-        (LayerKind::Vias, "Vias", egui::Color32::CYAN, false),
-        (
-            LayerKind::PowerPins,
-            "Power pins",
-            egui::Color32::CYAN,
-            false,
-        ),
-        (
-            LayerKind::CellObstructions,
-            "Cell obstructions",
-            egui::Color32::CYAN,
-            false,
-        ),
-        (
-            LayerKind::Labels,
-            "Instance labels",
-            egui::Color32::LIGHT_GRAY,
-            false,
-        ),
-        (
-            LayerKind::LogicalConnections,
-            "Logical connections",
-            egui::Color32::WHITE,
-            false,
-        ),
+    for (layer, label, outline) in [
+        (LayerKind::Instances, "Instances", true),
+        (LayerKind::Die, "Die boundary", true),
+        (LayerKind::Core, "Core boundary", true),
+        (LayerKind::Rows, "Placement rows", true),
+        (LayerKind::Blockages, "Blockages", true),
+        (LayerKind::Routes, "Routes", false),
+        (LayerKind::Vias, "Vias", false),
+        (LayerKind::PowerPins, "Power pins", false),
+        (LayerKind::CellObstructions, "Cell obstructions", false),
+        (LayerKind::Labels, "Instance labels", false),
+        (LayerKind::LogicalConnections, "Logical connections", true),
     ] {
         let mut visible = session.visibility.show(layer);
-        super::layer(ui, &mut visible, label, color, outline);
-        if layer == LayerKind::CellObstructions {
-            ui.small("Details")
-                .on_hover_text("Library routing obstructions; not full internal cell layout.");
-        }
+        ui.scope(|ui| {
+            super::layer(
+                ui,
+                &mut visible,
+                label,
+                style.category(layer).stroke.color,
+                outline,
+            )
+        })
+        .response
+        .on_hover_text(category_description(layer));
         session.visibility.set(layer, visible);
         if let Some(unavailable) = layer_unavailable(session, layer) {
             ui.small(if unavailable.partial {
@@ -265,6 +239,7 @@ fn category_layers(ui: &mut egui::Ui, session: &mut Session) {
     }
 }
 fn technology_layers(ui: &mut egui::Ui, session: &mut Session) {
+    let style = sc_render::style_for(ui.ctx());
     ui.separator();
     ui.label("Technology layers");
     let scene = session.scene.as_ref().or_else(|| {
@@ -278,19 +253,69 @@ fn technology_layers(ui: &mut egui::Ui, session: &mut Session) {
             for technology in &scene.metadata().data.technology_layers {
                 let mut visible = session.visibility.show_technology(technology.id);
                 let before = visible;
-                super::layer(
-                    ui,
-                    &mut visible,
-                    &technology.name,
-                    sc_render::technology_color(technology.id),
-                    false,
-                );
+                ui.scope(|ui| {
+                    super::layer(
+                        ui,
+                        &mut visible,
+                        &technology.name,
+                        style.technology(technology.id).stroke.color,
+                        false,
+                    )
+                })
+                .response
+                .on_hover_text(technology_description(technology));
                 if visible != before && !session.visibility.set_technology(technology.id, visible) {
                     ui.weak("Layer control unavailable.");
                 }
             }
         } else {
             ui.weak("Layer controls unavailable.");
+        }
+    }
+}
+
+fn category_description(layer: LayerKind) -> &'static str {
+    match layer {
+        LayerKind::PowerPins => {
+            "Library supply terminal shapes. Independent of Cell pins and of the routed power grid."
+        }
+        LayerKind::CellObstructions => {
+            "LEF routing restrictions inside cells. These can include metal and contact layers, but are not the complete internal cell layout."
+        }
+        LayerKind::Routes => {
+            "Actual wire geometry in the design, including power rails. Independent of cell terminal shapes."
+        }
+        LayerKind::Vias => {
+            "Interlayer connections placed in the design, including their cut and metal enclosure shapes. Internal cell contacts appear only if supplied by the cell abstraction."
+        }
+        LayerKind::LogicalConnections => {
+            "Logical connectivity overlay, not physically routed wires."
+        }
+        LayerKind::Instances => "Placed cell boundaries. Internal geometry has separate controls.",
+        LayerKind::Rows => "Placement sites arranged into standard-cell rows.",
+        LayerKind::Die => "Outer design boundary.",
+        LayerKind::Core => "Core boundary, when explicitly supplied by the source.",
+        LayerKind::Blockages => "Placement and routing restrictions supplied by the design.",
+        LayerKind::Labels => "Instance names, shown when they fit at the current zoom.",
+        LayerKind::Pins => "Terminal access geometry supplied by the source.",
+        LayerKind::Density => "Quantitative density overlay, when supported by the source.",
+    }
+}
+
+fn technology_description(layer: &sc_view::response::TechnologyLayer) -> &'static str {
+    use sc_view::response::TechnologyLayerKind;
+    match layer.kind {
+        TechnologyLayerKind::Routing => {
+            "Conductive routing layer. This switch filters every category on this layer. The technology defines the layer; cell LEF and design data supply its shapes. Small shapes appear with closer zoom."
+        }
+        TechnologyLayerKind::Cut => {
+            "Contact or via cut layer. Hiding this layer hides placed vias and their own metal enclosures; connected wires stay visible. Only supplied contacts can be shown; a cell LEF need not include its internal contacts."
+        }
+        TechnologyLayerKind::Masterslice | TechnologyLayerKind::Implant => {
+            "Device layer defined by the technology. Abstract cell LEFs may supply no shapes for this layer, even though it exists in the manufactured cell."
+        }
+        TechnologyLayerKind::Overlap => {
+            "Technology overlap layer. A layer definition alone does not supply drawable geometry."
         }
     }
 }
