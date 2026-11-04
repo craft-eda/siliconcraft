@@ -393,9 +393,8 @@ fn library() -> sc_db::LibSet {
     .unwrap()
 }
 
-#[test]
-fn physical_tile_projects_oriented_library_obstructions_and_power_pins() {
-    use sc_app::view::SceneIndex;
+#[allow(clippy::unwrap_used, reason = "known-valid physical tile fixture")]
+fn physical_tile_fixture() -> Db {
     use sc_core::{
         geom::{Orient, Point},
         id::{LayerId, LibCellId},
@@ -403,10 +402,6 @@ fn physical_tile_projects_oriented_library_obstructions_and_power_pins() {
     use sc_db::{
         PlaceStatus, RouteKind, RouteShape, RouteStatus, Seg, Via, ViaRef,
         library::{PinUse, Shape, ViaParams},
-    };
-    use sc_view::{
-        request::{LayerKind, TileBounds, TileQuery},
-        tile::RecordValue,
     };
     let mut lib = library();
     let master = &mut Arc::make_mut(&mut lib.libs[0].library).masters[0];
@@ -479,6 +474,17 @@ fn physical_tile_projects_oriented_library_obstructions_and_power_pins() {
     )
     .unwrap();
     let _ = tx.commit("physical tile");
+    db
+}
+
+#[test]
+fn physical_tile_projects_oriented_library_obstructions_and_power_pins() {
+    use sc_app::view::SceneIndex;
+    use sc_view::{
+        request::{LayerKind, TileBounds, TileQuery},
+        tile::RecordValue,
+    };
+    let db = physical_tile_fixture();
     let limits = Limits::default();
     let (catalog, _publisher, q) = publish(&db, &limits);
     let tile_query = TileQuery {
@@ -583,7 +589,7 @@ fn physical_tile_omits_uncatalogued_routes_and_keeps_unlayered_blockages() {
     let tile = scene
         .tile(&catalog, &query, &limits, &Job::new(None))
         .unwrap();
-    assert!(tile.metadata.data.technology_layers.is_empty());
+    assert_eq!(tile.metadata.data.technology_layers, []);
     assert_eq!(tile.tile.records.len(), 1);
     assert_eq!(tile.tile.records[0].coordinates, [4, 4, 8, 8]);
     assert_eq!(tile.tile.records[0].value, RecordValue::Rectangle);

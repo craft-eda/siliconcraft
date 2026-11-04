@@ -385,74 +385,86 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
                         self.availability.omit(LayerKind::Vias, 1 << 9);
                         continue;
                     }
-                    if !*d.via_defs.generated.get(i) {
+                    if *d.via_defs.generated.get(i) {
+                        self.generated_via(i, at, orient)?;
+                    } else {
                         for (n, (layer, rect)) in d.via_defs.rects.get(i).iter().enumerate() {
                             self.via_shape(layer.raw(), *rect, n, at, orient)?;
                         }
-                    } else {
-                        let p = *d.via_defs.params.get(i);
-                        if p.pattern.is_some()
-                            || p.rows == 0
-                            || p.cols == 0
-                            || u64::from(p.rows) * u64::from(p.cols) > sc_db::library::MAX_VIA_CUTS
-                        {
-                            self.availability.omit(LayerKind::Vias, 1 << 9);
-                            continue;
-                        }
-                        let (cx, cy) = (i64::from(p.cut_size.x), i64::from(p.cut_size.y));
-                        let (sx, sy) = (i64::from(p.cut_spacing.x), i64::from(p.cut_spacing.y));
-                        let span = |n: u32, size: i64, spacing: i64| {
-                            i64::from(n)
-                                .checked_mul(size)?
-                                .checked_add((i64::from(n) - 1).checked_mul(spacing)?)
-                        };
-                        let Some(width) = span(p.cols, cx, sx) else {
-                            self.availability.omit(LayerKind::Vias, 1 << 9);
-                            continue;
-                        };
-                        let Some(height) = span(p.rows, cy, sy) else {
-                            self.availability.omit(LayerKind::Vias, 1 << 9);
-                            continue;
-                        };
-                        if width < 0 || height < 0 || width % 2 != 0 || height % 2 != 0 {
-                            self.availability.omit(LayerKind::Vias, 1 << 9);
-                            continue;
-                        }
-                        let (hw, hh) = (width / 2, height / 2);
-                        let (ox, oy) = (i64::from(p.origin.x), i64::from(p.origin.y));
-                        for (n, (layer, enc, off)) in [
-                            (*d.via_defs.bottom.get(i), p.enc_bottom, p.offset_bottom),
-                            (*d.via_defs.top.get(i), p.enc_top, p.offset_top),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let (ex, ey) = (i64::from(enc.x), i64::from(enc.y));
-                            let (x, y) = (ox + i64::from(off.x), oy + i64::from(off.y));
-                            self.via_shape(
-                                layer.raw(),
-                                rect64([-hw - ex + x, -hh - ey + y, hw + ex + x, hh + ey + y])?,
-                                n,
-                                at,
-                                orient,
-                            )?;
-                        }
-                        let cut = d.via_defs.cut.get(i).raw();
-                        for row in 0..p.rows {
-                            for col in 0..p.cols {
-                                let x = -hw + i64::from(col) * (cx + sx) + ox;
-                                let y = -hh + i64::from(row) * (cy + sy) + oy;
-                                self.via_shape(
-                                    cut,
-                                    rect64([x, y, x + cx, y + cy])?,
-                                    2 + row as usize * p.cols as usize + col as usize,
-                                    at,
-                                    orient,
-                                )?;
-                            }
-                        }
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+    fn generated_via(&mut self, index: u32, at: Point, orient: Orient) -> Result<(), ViewError> {
+        let design = self.design;
+        let params = *design.via_defs.params.get(index);
+        if params.pattern.is_some()
+            || params.rows == 0
+            || params.cols == 0
+            || u64::from(params.rows) * u64::from(params.cols) > sc_db::library::MAX_VIA_CUTS
+        {
+            self.availability.omit(LayerKind::Vias, 1 << 9);
+            return Ok(());
+        }
+        let (cx, cy) = (i64::from(params.cut_size.x), i64::from(params.cut_size.y));
+        let (sx, sy) = (
+            i64::from(params.cut_spacing.x),
+            i64::from(params.cut_spacing.y),
+        );
+        let span = |n: u32, size: i64, spacing: i64| {
+            i64::from(n)
+                .checked_mul(size)?
+                .checked_add((i64::from(n) - 1).checked_mul(spacing)?)
+        };
+        let Some((width, height)) = span(params.cols, cx, sx).zip(span(params.rows, cy, sy)) else {
+            self.availability.omit(LayerKind::Vias, 1 << 9);
+            return Ok(());
+        };
+        if width < 0 || height < 0 || width % 2 != 0 || height % 2 != 0 {
+            self.availability.omit(LayerKind::Vias, 1 << 9);
+            return Ok(());
+        }
+        let (hw, hh) = (width / 2, height / 2);
+        let (ox, oy) = (i64::from(params.origin.x), i64::from(params.origin.y));
+        for (n, (layer, enc, off)) in [
+            (
+                *design.via_defs.bottom.get(index),
+                params.enc_bottom,
+                params.offset_bottom,
+            ),
+            (
+                *design.via_defs.top.get(index),
+                params.enc_top,
+                params.offset_top,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (ex, ey) = (i64::from(enc.x), i64::from(enc.y));
+            let (x, y) = (ox + i64::from(off.x), oy + i64::from(off.y));
+            self.via_shape(
+                layer.raw(),
+                rect64([-hw - ex + x, -hh - ey + y, hw + ex + x, hh + ey + y])?,
+                n,
+                at,
+                orient,
+            )?;
+        }
+        let cut = design.via_defs.cut.get(index).raw();
+        for row in 0..params.rows {
+            for col in 0..params.cols {
+                let x = -hw + i64::from(col) * (cx + sx) + ox;
+                let y = -hh + i64::from(row) * (cy + sy) + oy;
+                self.via_shape(
+                    cut,
+                    rect64([x, y, x + cx, y + cy])?,
+                    2 + row as usize * params.cols as usize + col as usize,
+                    at,
+                    orient,
+                )?;
             }
         }
         Ok(())
@@ -552,12 +564,6 @@ pub(in crate::view) fn endpoint_geometry(
 ) -> Result<sc_view::response::EndpointGeometry, ViewError> {
     use sc_view::response::{EndpointGeometry, EndpointUnavailable};
     let unavailable = |reason| Ok(EndpointGeometry::Unavailable { reason });
-    let available = |source, rect: Rect, technology_layer| EndpointGeometry::Available {
-        source,
-        bounds: coordinates(rect),
-        anchor: [rect.lo.x, rect.lo.y],
-        technology_layer,
-    };
     charge(job, 1)?;
     if object.kind == ObjectKind::Port {
         let mut unplaced = false;
@@ -592,7 +598,7 @@ pub(in crate::view) fn endpoint_geometry(
                 *d.io_pins.at.get(raw),
                 *d.io_pins.orient.get(raw),
             )?;
-            return Ok(available(
+            return Ok(available_endpoint(
                 ObjectId {
                     kind: ObjectKind::IoPin,
                     raw,
@@ -628,18 +634,7 @@ pub(in crate::view) fn endpoint_geometry(
     let name: &str = d.names.get(d.pins.port.get(object.raw).raw());
     for port in &master.pins {
         charge(job, 1)?;
-        if port.name.len() != name.len() {
-            continue;
-        }
-        let mut matches = true;
-        for (a, b) in port.name.bytes().zip(name.bytes()) {
-            charge(job, 1)?;
-            if a != b {
-                matches = false;
-                break;
-            }
-        }
-        if !matches {
+        if !endpoint_name_matches(&port.name, name, job)? {
             continue;
         }
         let Some(shape) = port.shapes.first() else {
@@ -660,9 +655,35 @@ pub(in crate::view) fn endpoint_geometry(
             },
             *d.insts.orient.get(inst),
         )?;
-        return Ok(available(object, rect, Some(shape.layer.raw())));
+        return Ok(available_endpoint(object, rect, Some(shape.layer.raw())));
     }
     unavailable(EndpointUnavailable::MissingShapes)
+}
+
+fn available_endpoint(
+    source: ObjectId,
+    rect: Rect,
+    technology_layer: Option<u32>,
+) -> sc_view::response::EndpointGeometry {
+    sc_view::response::EndpointGeometry::Available {
+        source,
+        bounds: coordinates(rect),
+        anchor: [rect.lo.x, rect.lo.y],
+        technology_layer,
+    }
+}
+
+fn endpoint_name_matches(left: &str, right: &str, job: &Job) -> Result<bool, ViewError> {
+    if left.len() != right.len() {
+        return Ok(false);
+    }
+    for (left, right) in left.bytes().zip(right.bytes()) {
+        charge(job, 1)?;
+        if left != right {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn enumerate(

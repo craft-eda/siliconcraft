@@ -945,7 +945,6 @@ impl StableTiles {
             self.pending = Some((id, key));
             return None;
         }
-        let scene = self.accept_scene(client, request, key, reply)?;
         let displayed_scene = displayed.as_ref().and_then(|(cover, single)| {
             single.as_ref().or_else(|| {
                 cover
@@ -953,42 +952,14 @@ impl StableTiles {
                     .and_then(|cover| cover.regions().first().map(|region| &region.scene))
             })
         });
-        if displayed_scene.is_some_and(|old| {
-            old.key() == scene.key()
-                && old.metadata().data.technology_layers != scene.metadata().data.technology_layers
-        }) {
-            self.scheduler.fail(key, WorkFailure::Incomplete);
-            self.incomplete = true;
-            let _ = client.finish_tile_pooled(request);
-            return None;
-        }
+        let scene = self.accept_scene(client, request, key, reply, displayed_scene)?;
         if self.catalog.is_none() {
             self.catalog = Some(scene.metadata_handle().clone());
         }
         if !self.scheduler.complete(self.authority, key, scene.clone()) {
             return None;
         }
-        let proposal = if self.interest_rejected {
-            None
-        } else {
-            match compose_cover(
-                &mut self.scheduler.cache,
-                self.authority,
-                &self.scheduler.wanted,
-                &self.cells,
-                &self.layers,
-                self.cover_capacity,
-                !self.displayed,
-                self.displayed.then_some(self.cover.as_ref()).flatten(),
-            ) {
-                Ok(cover) => Some(cover),
-                Err(GridError::Incomplete) => None,
-                Err(_) => {
-                    self.incomplete = true;
-                    None
-                }
-            }
-        };
+        let proposal = self.propose_cover();
         let mut display_copy = proposal
             .as_ref()
             .and_then(|(cover, _, _, _)| displayed.as_ref().map(|_| cover.clone()));
@@ -1051,12 +1022,36 @@ impl StableTiles {
         }
         Some(scene)
     }
+    fn propose_cover(&mut self) -> Option<(sc_render::SceneCover, bool, bool, usize)> {
+        if self.interest_rejected {
+            None
+        } else {
+            match compose_cover(
+                &mut self.scheduler.cache,
+                self.authority,
+                &self.scheduler.wanted,
+                &self.cells,
+                &self.layers,
+                self.cover_capacity,
+                !self.displayed,
+                self.displayed.then_some(self.cover.as_ref()).flatten(),
+            ) {
+                Ok(cover) => Some(cover),
+                Err(GridError::Incomplete) => None,
+                Err(_) => {
+                    self.incomplete = true;
+                    None
+                }
+            }
+        }
+    }
     fn accept_scene(
         &mut self,
         client: &mut sc_view::client::Client,
         request: sc_view::RequestId,
         key: TileKey,
         reply: sc_view::cache::ReplyHandle<sc_view::client::TileReply>,
+        displayed: Option<&Scene>,
     ) -> Option<Scene> {
         let Ok(scene) = Scene::from_tile(self.authority.key, reply) else {
             self.scheduler.fail(key, WorkFailure::Incomplete);
@@ -1064,13 +1059,16 @@ impl StableTiles {
             let _ = client.finish_tile_pooled(request);
             return None;
         };
-        if let Some(catalog) = &self.catalog {
-            if catalog.data.technology_layers != scene.metadata().data.technology_layers {
-                self.scheduler.fail(key, WorkFailure::Incomplete);
-                self.incomplete = true;
-                let _ = client.finish_tile_pooled(request);
-                return None;
-            }
+        if self.catalog.as_ref().is_some_and(|catalog| {
+            catalog.data.technology_layers != scene.metadata().data.technology_layers
+        }) || displayed.is_some_and(|old| {
+            old.key() == scene.key()
+                && old.metadata().data.technology_layers != scene.metadata().data.technology_layers
+        }) {
+            self.scheduler.fail(key, WorkFailure::Incomplete);
+            self.incomplete = true;
+            let _ = client.finish_tile_pooled(request);
+            return None;
         }
         let coverage = Coverage::classify(
             key.lod,
@@ -1679,6 +1677,16 @@ fn exact_ancestor(
     }
     None
 }
+fn requires_exact_geometry(layer: LayerKind) -> bool {
+    matches!(
+        layer,
+        LayerKind::Pins
+            | LayerKind::Routes
+            | LayerKind::Vias
+            | LayerKind::PowerPins
+            | LayerKind::CellObstructions
+    )
+}
 fn compose_layer(
     cache: &mut TileCache,
     authority: DisplayRequest,
@@ -1719,14 +1727,7 @@ fn compose_layer(
         .iter()
         .copied()
         .all(|cell| exact(cache, cell).is_some());
-    let pins_wait_for_all = matches!(
-        template.layer,
-        LayerKind::Pins
-            | LayerKind::Routes
-            | LayerKind::Vias
-            | LayerKind::PowerPins
-            | LayerKind::CellObstructions
-    ) && !all_exact;
+    let pins_wait_for_all = requires_exact_geometry(template.layer) && !all_exact;
     let pin_ancestors_complete = !pins_wait_for_all
         || cells
             .iter()
@@ -1810,14 +1811,7 @@ impl TileScheduler {
                 .peek(key)
                 .is_some_and(|scene| !scene.metadata().truncated)
         };
-        if matches!(
-            key.layer,
-            LayerKind::Pins
-                | LayerKind::Routes
-                | LayerKind::Vias
-                | LayerKind::PowerPins
-                | LayerKind::CellObstructions
-        ) {
+        if requires_exact_geometry(key.layer) {
             let mut exact = self
                 .wanted
                 .iter()

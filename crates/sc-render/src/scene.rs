@@ -26,11 +26,22 @@ pub(crate) const LAYERS: [LayerKind; LayerKind::COUNT] = [
     LayerKind::Density,
     LayerKind::Labels,
 ];
-fn paint_rank(layer: LayerKind) -> usize {
-    LAYERS
-        .iter()
-        .position(|candidate| *candidate == layer)
-        .expect("all protocol layers have a paint rank")
+const fn paint_rank(layer: LayerKind) -> usize {
+    match layer {
+        LayerKind::Die => 0,
+        LayerKind::Core => 1,
+        LayerKind::Rows => 2,
+        LayerKind::Instances => 3,
+        LayerKind::CellObstructions => 4,
+        LayerKind::Blockages => 5,
+        LayerKind::Routes => 6,
+        LayerKind::Pins => 7,
+        LayerKind::PowerPins => 8,
+        LayerKind::Vias => 9,
+        LayerKind::LogicalConnections => 10,
+        LayerKind::Density => 11,
+        LayerKind::Labels => 12,
+    }
 }
 
 /// Visibility choices share their admitted backing across transient renderer copies.

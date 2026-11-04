@@ -352,6 +352,60 @@ impl Extension for PdnData {
         &PDN
     }
 
+    fn retained_is_immutable(&self) -> bool {
+        true
+    }
+
+    fn account_retained(
+        &self,
+        a: &mut sc_db::accounting::Accounting,
+    ) -> Result<(), sc_db::accounting::AccountingError> {
+        // The outer Arc and inline PdnData are charged by sc-db. Each vector
+        // backing and string is charged at capacity, with a visit per row.
+        a.vec(&self.supplies)?;
+        for supply in &self.supplies {
+            a.visit()?;
+            a.string(&supply.net)?;
+            a.vec(&supply.pins)?;
+            for pin in &supply.pins {
+                a.string(pin)?;
+            }
+        }
+        a.vec(&self.patterns)?;
+        for pattern in &self.patterns {
+            a.visit()?;
+            a.string(&pattern.name)?;
+        }
+        a.vec(&self.strategies)?;
+        for strategy in &self.strategies {
+            a.visit()?;
+            a.string(&strategy.name)?;
+            a.string(&strategy.pattern)?;
+            a.vec(&strategy.nets)?;
+            for net in &strategy.nets {
+                a.string(net)?;
+            }
+            a.vec(&strategy.via_rules)?;
+            for rule in &strategy.via_rules {
+                a.string(&rule.rule)?;
+            }
+            a.vec(&strategy.blockages)?;
+        }
+        a.vec(&self.built)?;
+        for built in &self.built {
+            a.visit()?;
+            if let Some(built) = built {
+                a.vec(&built.via_defs)?;
+                for name in &built.via_defs {
+                    a.string(name)?;
+                }
+                a.vec(&built.segs)?;
+                a.vec(&built.vias)?;
+            }
+        }
+        Ok(())
+    }
+
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         let bytes = self.to_bytes().map_err(|e| CheckpointError::Malformed {
             what: format!("the power grid record does not encode: {e}"),
@@ -427,6 +481,68 @@ mod tests {
                 }],
             })],
         }
+    }
+
+    #[test]
+    fn retained_accounting_covers_nested_capacity_and_limits_work() {
+        use sc_db::accounting::{Accounting, AccountingError};
+        let mut data = sample();
+        data.strategies[0].via_rules.push(ViaChoice {
+            bottom: 1,
+            top: 2,
+            rule: "rule".into(),
+        });
+        data.strategies[0]
+            .blockages
+            .push(Rect::new(Point { x: 0, y: 0 }, Point { x: 2, y: 2 }));
+        let mut before = Accounting::new(1000);
+        data.account_retained(&mut before).unwrap();
+        let capacities = |d: &PdnData| {
+            let s = &d.strategies[0];
+            let b = d.built[0].as_ref().unwrap();
+            d.supplies[0].pins[0].capacity()
+                + s.via_rules[0].rule.capacity()
+                + s.blockages.capacity() * std::mem::size_of::<Rect>()
+                + b.via_defs[0].capacity()
+                + b.segs.capacity() * std::mem::size_of::<SegRec>()
+                + b.vias.capacity() * std::mem::size_of::<ViaRec>()
+        };
+        let old_capacities = capacities(&data);
+        data.supplies[0].pins[0].reserve_exact(101);
+        data.strategies[0].via_rules[0].rule.reserve_exact(103);
+        data.strategies[0].blockages.reserve_exact(107);
+        data.built[0].as_mut().unwrap().via_defs[0].reserve_exact(109);
+        data.built[0].as_mut().unwrap().segs.reserve_exact(113);
+        data.built[0].as_mut().unwrap().vias.reserve_exact(127);
+        let mut after = Accounting::new(1000);
+        data.account_retained(&mut after).unwrap();
+        assert_eq!(
+            after.bytes() - before.bytes(),
+            capacities(&data) - old_capacities
+        );
+        let mut limited = Accounting::new(1);
+        assert_eq!(
+            data.account_retained(&mut limited),
+            Err(AccountingError::WorkLimit)
+        );
+        let mut overflow = Accounting::new(1000);
+        overflow.add(usize::MAX).unwrap();
+        assert_eq!(
+            data.account_retained(&mut overflow),
+            Err(AccountingError::Overflow)
+        );
+    }
+
+    #[test]
+    fn power_grid_extension_accepts_view_accounting() {
+        let mut db = sc_db::Db::new();
+        db.configure_view_accounting(100_000);
+        let mut txn = db.begin();
+        txn.set_extension(Arc::new(sample())).unwrap();
+        let _ = txn.commit("power grid");
+        let bound = db.view_bound().unwrap();
+        assert!(bound.core > 0);
+        assert!(db.capture_view().retained_size(100_000).unwrap().core > 0);
     }
 
     #[test]

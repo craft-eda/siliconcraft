@@ -160,6 +160,21 @@ fn canvas(ui: &mut egui::Ui, session: &mut Session, tool: crate::app::Tool, occl
     }
 }
 fn layers(ui: &mut egui::Ui, session: &mut Session) {
+    category_layers(ui, session);
+    technology_layers(ui, session);
+    session.refresh_visible_layers();
+    ui.separator();
+    ui.weak("Timing overlays and quantitative density are unavailable.");
+    if session.visibility.any_hidden_technology() {
+        ui.weak("Endpoint highlights without a known technology layer are hidden.");
+    }
+    if session.geometry_incomplete() {
+        ui.label(
+            "Some geometry is omitted at this view. Zooming in or hiding other categories can reveal it.",
+        );
+    }
+}
+fn category_layers(ui: &mut egui::Ui, session: &mut Session) {
     ui.label("Display");
     ui.weak("Source geometry · DBU");
     super::layer(
@@ -248,6 +263,8 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
             .on_hover_text(&unavailable.reason);
         }
     }
+}
+fn technology_layers(ui: &mut egui::Ui, session: &mut Session) {
     ui.separator();
     ui.label("Technology layers");
     let scene = session.scene.as_ref().or_else(|| {
@@ -257,9 +274,7 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
             .and_then(|cover| cover.regions().first().map(|region| &region.scene))
     });
     if let Some(scene) = scene {
-        if session.visibility.technology_scope() != Some(scene.key()) {
-            ui.weak("Layer controls unavailable.");
-        } else {
+        if session.visibility.technology_scope() == Some(scene.key()) {
             for technology in &scene.metadata().data.technology_layers {
                 let mut visible = session.visibility.show_technology(technology.id);
                 let before = visible;
@@ -274,20 +289,12 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
                     ui.weak("Layer control unavailable.");
                 }
             }
+        } else {
+            ui.weak("Layer controls unavailable.");
         }
     }
-    session.refresh_visible_layers();
-    ui.separator();
-    ui.weak("Timing overlays and quantitative density are unavailable.");
-    if session.visibility.any_hidden_technology() {
-        ui.weak("Endpoint highlights without a known technology layer are hidden.");
-    }
-    if session.geometry_incomplete() {
-        ui.label(
-            "Some geometry is omitted at this view. Zooming in or hiding other categories can reveal it.",
-        );
-    }
 }
+
 fn hierarchy(ui: &mut egui::Ui, session: &mut Session) {
     let mut browse = None;
     ui.add_sized(

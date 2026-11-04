@@ -505,7 +505,7 @@ impl ResponseDecoder {
             if tile
                 .records
                 .iter()
-                .filter_map(|r| r.technology_layer())
+                .filter_map(crate::tile::TileRecord::technology_layer)
                 .any(|id| {
                     metadata
                         .data

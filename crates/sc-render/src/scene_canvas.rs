@@ -297,11 +297,11 @@ fn layer_color(layer: LayerKind) -> Color32 {
         LayerKind::Core => CORE,
         LayerKind::Rows => ROW,
         LayerKind::Instances => CELL,
-        LayerKind::Pins => MACRO,
         LayerKind::Blockages => BOUND,
         LayerKind::Labels | LayerKind::LogicalConnections => Color32::WHITE,
         LayerKind::Density => Color32::TRANSPARENT,
-        LayerKind::Routes
+        LayerKind::Pins
+        | LayerKind::Routes
         | LayerKind::Vias
         | LayerKind::PowerPins
         | LayerKind::CellObstructions => MACRO,

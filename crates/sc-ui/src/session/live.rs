@@ -1647,6 +1647,20 @@ mod tests {
             retry: Instant::now(),
         }
     }
+    fn expected_candidate_layers_without_instances() -> &'static [LayerKind] {
+        &[
+            LayerKind::Die,
+            LayerKind::Core,
+            LayerKind::Rows,
+            LayerKind::Pins,
+            LayerKind::Blockages,
+            LayerKind::Labels,
+            LayerKind::Routes,
+            LayerKind::Vias,
+            LayerKind::PowerPins,
+            LayerKind::CellObstructions,
+        ]
+    }
     #[test]
     fn candidate_busy_refusal_preserves_new_intent_and_retry_uses_latest_filter() {
         let mut session = crate::session::test_support::connected_session();
@@ -1663,19 +1677,8 @@ mod tests {
         assert_eq!(query.lease, candidate.lease.lease);
         assert_eq!(query.key, candidate.token.key);
         assert_eq!(
-            query.layers,
-            vec![
-                LayerKind::Die,
-                LayerKind::Core,
-                LayerKind::Rows,
-                LayerKind::Pins,
-                LayerKind::Blockages,
-                LayerKind::Labels,
-                LayerKind::Routes,
-                LayerKind::Vias,
-                LayerKind::PowerPins,
-                LayerKind::CellObstructions
-            ]
+            query.layers.as_slice(),
+            expected_candidate_layers_without_instances()
         );
         let error = candidate
             .record_tile_submission(

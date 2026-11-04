@@ -1182,6 +1182,105 @@ fn publish(
     (catalog, publisher, lease, view)
 }
 
+fn power_grid_data(a: Point, b: Point) -> sc_floorplan::pdn::data::PdnData {
+    use sc_floorplan::pdn::data::{
+        Built, Pattern, PatternKind, PdnData, SegRec, Strategy, Supply, SupplyUse,
+    };
+    PdnData {
+        supplies: vec![Supply {
+            net: "VPWR".into(),
+            use_: SupplyUse::Power,
+            pins: vec!["VPWR".into()],
+        }],
+        patterns: vec![Pattern {
+            name: "rails".into(),
+            kind: PatternKind::Rails { layer: 0 },
+        }],
+        strategies: vec![Strategy {
+            name: "grid".into(),
+            pattern: "rails".into(),
+            nets: vec!["VPWR".into()],
+            region: None,
+            via_rules: vec![],
+            blockages: vec![],
+        }],
+        built: vec![Some(Built {
+            via_defs: vec![],
+            segs: vec![SegRec {
+                net: 0,
+                layer: 0,
+                a,
+                b,
+                width: 4,
+            }],
+            vias: vec![],
+        })],
+    }
+}
+
+#[test]
+fn committed_power_grid_extension_publishes_and_projects_with_bounded_credit() {
+    use sc_core::id::{LayerId, ModuleId};
+    use sc_db::{RouteKind, RouteShape, Seg};
+    let mut db = placed();
+    let mut tx = db.begin();
+    let net = tx.add_net("VPWR", ModuleId::new(0)).unwrap();
+    let a = Point { x: 10, y: 20 };
+    let b = Point { x: 30, y: 20 };
+    let mut seg = Seg::wire(net, LayerId::new(0), a, b, 4);
+    seg.kind = RouteKind::Special;
+    seg.shape = RouteShape::FollowPin;
+    tx.add_seg(seg).unwrap();
+    let data = power_grid_data(a, b);
+    data.validate().unwrap();
+    tx.set_extension(Arc::new(data)).unwrap();
+    let _ = tx.commit("power grid");
+    let limits = Limits::default();
+    let config = ViewConfig {
+        handoff_slots: 2,
+        anchors: 4,
+        poll_interval: Duration::from_millis(1),
+    };
+    let (catalog, mut publisher) =
+        ViewCatalog::new(&limits, config, Arc::new(SystemClock::default())).unwrap();
+    let budget = catalog.budget();
+    let before = budget.available_bytes();
+    assert_eq!(
+        publisher.try_publish(&db, SessionId([42; 16]), 1, PublicationKind::InputReset),
+        PublishOutcome::Queued
+    );
+    catalog.synchronize();
+    let lease = catalog.acquire_latest(ClientId(1)).unwrap();
+    let retained_available = budget.available_bytes();
+    assert!(retained_available < before);
+    assert!(before - retained_available < usize::try_from(limits.view_bytes).unwrap());
+    let job = Job::new(None);
+    let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
+    let indexed = budget.available_bytes();
+    let query = TileQuery {
+        bounds: sc_view::request::TileBounds::Source,
+        lease: lease.id,
+        key: lease.key,
+        rect: rect(0, 0, 100, 100),
+        lod: 3,
+        layers: vec![LayerKind::Routes],
+        max_records: 16,
+    };
+    let tile = index.tile(&catalog, &query, &limits, &job).unwrap();
+    assert!(
+        tile.tile
+            .records
+            .iter()
+            .any(|record| record.coordinates == [10, 18, 30, 22]
+                && record.value == RecordValue::LayerRectangle(0))
+    );
+    assert!(budget.available_bytes() < indexed);
+    drop(tile);
+    assert_eq!(budget.available_bytes(), indexed);
+    drop(index);
+    assert_eq!(budget.available_bytes(), retained_available);
+}
+
 #[test]
 fn labels_are_bounded_utf8_and_output_credit_outlives_index() {
     let db = placed();
