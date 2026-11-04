@@ -32,6 +32,7 @@ use crate::cons::{DrcClass, DrcLimit, DrcScope};
 use crate::graph::NONE;
 use crate::timer::Timer;
 use crate::types::{ClockId, El, Rf, VertexId};
+use sc_core::id::LibCellId;
 
 /// Where a limit comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +71,104 @@ pub enum DrcNets {
     All,
     /// The nets of the clock network only, with their real loads.
     Clock,
+}
+
+/// A limit and where it comes from.
+pub type Lim = Option<(f64, LimitSource)>;
+
+/// How the check treats a net of the graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetKind {
+    /// Nothing drives the net.
+    NoDriver,
+    /// A net of an ideal network: not checked.
+    Ideal,
+    /// A constant net (a tied net or a tie cell output): not checked.
+    Constant,
+    /// A net driven from the clock network.
+    Clock,
+    /// Any other net.
+    Data,
+}
+
+/// The transition limits of one sink pin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SinkLimit {
+    /// The vertex of the pin.
+    pub vertex: VertexId,
+    /// The source pin: for a pin of a leaf cell of the netlist source, its pin ID.
+    pub src_pin: u32,
+    /// The limit per edge.
+    pub transition: [Lim; 2],
+}
+
+impl SinkLimit {
+    /// The smaller limit of the two edges.
+    #[must_use]
+    pub fn min_transition(&self) -> Option<f64> {
+        self.transition.iter().flatten().map(|l| l.0).reduce(f64::min)
+    }
+}
+
+/// The SDC limits that apply to any driver of a net: the design and clock limits and the
+/// limits that `set_max_*` puts on the sink pins of the net. A limit on the driver pin itself
+/// is not among them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GenericLimits {
+    /// The capacitance limit in fF.
+    pub cap: Option<f64>,
+    /// The fanout limit in `fanout_load` units.
+    pub fanout: Option<f64>,
+    /// The transition limit in ps, the smaller of the two edges.
+    pub transition: Option<f64>,
+}
+
+/// The limits of a driver pin or of a pin of a cell: the tighter of the SDC and the Liberty
+/// limit, `None` for no limit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriverLimits {
+    /// The capacitance limit in fF.
+    pub max_cap: Option<f64>,
+    /// The fanout limit in `fanout_load` units.
+    pub max_fanout: Option<f64>,
+    /// The transition limit in ps.
+    pub max_transition: Option<f64>,
+}
+
+/// Everything that limits one net of the graph, resolved once by [`Timer::net_limits`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetLimits {
+    /// The net, an index of the graph's nets.
+    pub net: u32,
+    /// The driver pin.
+    pub driver: VertexId,
+    /// The transition limit at the driver pin, per edge.
+    pub driver_transition: [Lim; 2],
+    /// The capacitance limit of the driver.
+    pub cap: Lim,
+    /// The fanout limit of the driver.
+    pub fanout: Lim,
+    /// The sink pins in the order of the graph, with their transition limits.
+    pub sinks: Vec<SinkLimit>,
+    /// The limits that apply to every driver of the net.
+    pub generic: GenericLimits,
+}
+
+impl NetLimits {
+    /// The transition limit of a stage whose sinks are the source pins `pins`: the smallest
+    /// over those sinks of the limit `limit_of` resolves at each (the smaller edge). A pin that
+    /// is no sink of the net adds none; `None` when no sink has a limit.
+    #[must_use]
+    pub fn max_transition(&self, pins: impl IntoIterator<Item = u32>) -> Option<f64> {
+        let mut out: Option<f64> = None;
+        for p in pins {
+            let hit = self.sinks.iter().find(|s| s.src_pin == p);
+            if let Some(l) = hit.and_then(SinkLimit::min_transition) {
+                out = Some(out.map_or(l, |o| o.min(l)));
+            }
+        }
+        out
+    }
 }
 
 /// One violation.
@@ -149,8 +248,8 @@ impl Tightest {
     }
 }
 
-/// The SDC limits, indexed for the check.
-struct Index<'a> {
+/// The SDC limits, indexed for the check: [`Timer::drc_index`].
+pub struct DrcIndex<'a> {
     design: Vec<&'a DrcLimit>,
     clock: Vec<&'a DrcLimit>,
     pin: BTreeMap<VertexId, Vec<&'a DrcLimit>>,
@@ -159,7 +258,7 @@ struct Index<'a> {
     sinks: BTreeMap<VertexId, Vec<&'a DrcLimit>>,
 }
 
-impl<'a> Index<'a> {
+impl<'a> DrcIndex<'a> {
     /// Moves the capacitance and fanout limits of pins that are sinks of a net to its driver.
     fn redirect(&mut self, graph: &crate::graph::Graph) {
         if self.pin.is_empty() {
@@ -186,7 +285,7 @@ impl<'a> Index<'a> {
     }
 
     fn new(limits: &'a [DrcLimit]) -> Self {
-        let mut ix = Index {
+        let mut ix = DrcIndex {
             design: Vec::new(),
             clock: Vec::new(),
             pin: BTreeMap::new(),
@@ -226,19 +325,23 @@ impl Timer {
         out
     }
 
-    /// The tightest SDC limit of `class` on pin `v` for edge `rf`.
+    /// The tightest SDC limit of `class` on pin `v` for edge `rf`. With `pin_scope` off the limits
+    /// that `set_max_*` puts on the pin `v` itself are left out: what remains applies to a driver
+    /// in the place of `v` (design, clock, and the limits of the sinks of the net).
     fn sdc_limit(
         &self,
-        ix: &Index<'_>,
+        ix: &DrcIndex<'_>,
         class: DrcClass,
         v: VertexId,
         rf: Rf,
         clock_data: &mut Option<Vec<ClockId>>,
+        pin_scope: bool,
     ) -> Tightest {
         let on_clock = self.clk.members.contains(v);
         let mut best = Tightest(None);
         let ok = |l: &DrcLimit| l.class == class && l.rf[rf.idx()];
-        for ls in [ix.pin.get(&v), ix.sinks.get(&v)].into_iter().flatten() {
+        let pin_limits = if pin_scope { ix.pin.get(&v) } else { None };
+        for ls in [pin_limits, ix.sinks.get(&v)].into_iter().flatten() {
             for l in ls.iter().filter(|l| ok(l)) {
                 best.offer(l.value, LimitSource::SdcPin);
             }
@@ -274,15 +377,15 @@ impl Timer {
 
     /// The tightest limit of `class` on pin `v` for edge `rf`: the SDC limits, then the Liberty
     /// limit of the pin.
-    fn limit_of(
+    pub(crate) fn limit_of(
         &self,
-        ix: &Index<'_>,
+        ix: &DrcIndex<'_>,
         class: DrcClass,
         v: VertexId,
         rf: Rf,
     ) -> Option<(f64, LimitSource)> {
         let mut clock_data = None;
-        let mut best = self.sdc_limit(ix, class, v, rf, &mut clock_data);
+        let mut best = self.sdc_limit(ix, class, v, rf, &mut clock_data, true);
         let i = self.info[v.0 as usize];
         if let Some(c) = i.cell
             && let Some(p) = self.lib.pins_of(c).get(usize::from(i.pin))
@@ -356,9 +459,124 @@ impl Timer {
         (sum, assumed)
     }
 
-    /// The transition check of pin `p` of net `net`: its worse edge, if above its limit, and the
-    /// counts.
-    fn check_transition(&self, ix: &Index<'_>, net: u32, p: u32, rep: &mut DrcReport) {
+    /// The index of the SDC limits, for [`Timer::net_limits`] and [`Timer::design_rules`].
+    #[must_use]
+    pub fn drc_index(&self) -> DrcIndex<'_> {
+        let mut ix = DrcIndex::new(&self.res.drc);
+        ix.redirect(&self.graph);
+        ix
+    }
+
+    /// How the design-rule check treats the net `n` of the graph.
+    #[must_use]
+    pub fn net_kind(&self, n: u32) -> NetKind {
+        let d = self.graph.nets.driver[n as usize];
+        if d == NONE {
+            return NetKind::NoDriver;
+        }
+        let dv = VertexId(d);
+        if self.clk.in_ideal_net(dv) {
+            NetKind::Ideal
+        } else if self.graph.nets.tie[n as usize] {
+            NetKind::Constant
+        } else if self.clk.members.contains(dv) {
+            NetKind::Clock
+        } else {
+            NetKind::Data
+        }
+    }
+
+    /// The limits that apply to net `n` of the graph: the SDC limits (pin, clock and design
+    /// scope) and the Liberty limits of its driver pin and its sink pins, resolved once. The
+    /// timer must be up to date (a clock-scoped limit with `-data_path` reads the tags at the
+    /// pin), so run it before a parallel phase, never inside one. `None` when the net has no
+    /// driver.
+    ///
+    /// [`Timer::design_rules`] is made from this function, so a limit has one resolution.
+    #[must_use]
+    pub fn net_limits(&self, ix: &DrcIndex<'_>, n: u32) -> Option<NetLimits> {
+        let d = self.graph.nets.driver[n as usize];
+        if d == NONE {
+            return None;
+        }
+        let dv = VertexId(d);
+        let both = |v: VertexId| Rf::ALL.map(|rf| self.limit_of(ix, DrcClass::Transition, v, rf));
+        let mut cd = None;
+        let cap = self
+            .sdc_limit(ix, DrcClass::Capacitance, dv, Rf::Rise, &mut cd, false)
+            .0
+            .map(|l| l.0);
+        let fanout = self
+            .sdc_limit(ix, DrcClass::Fanout, dv, Rf::Rise, &mut cd, false)
+            .0
+            .map(|l| l.0);
+        let transition = Rf::ALL
+            .iter()
+            .filter_map(|&rf| {
+                self.sdc_limit(ix, DrcClass::Transition, dv, rf, &mut cd, false)
+                    .0
+                    .map(|l| l.0)
+            })
+            .reduce(f64::min);
+        Some(NetLimits {
+            net: n,
+            driver: dv,
+            driver_transition: both(dv),
+            cap: self.limit_of(ix, DrcClass::Capacitance, dv, Rf::Rise),
+            fanout: self.limit_of(ix, DrcClass::Fanout, dv, Rf::Rise),
+            sinks: self
+                .graph
+                .nets
+                .sinks
+                .row(n as usize)
+                .iter()
+                .map(|&s| SinkLimit {
+                    vertex: VertexId(s),
+                    src_pin: self.graph.vertex_src[s as usize].0,
+                    transition: both(VertexId(s)),
+                })
+                .collect(),
+            generic: GenericLimits {
+                cap,
+                fanout,
+                transition,
+            },
+        })
+    }
+
+    /// The limits of a driver that is a new instance of `cell` on a net with limits `nl`: its
+    /// output pin `out_pin` (an index of the pins of the cell) with the Liberty limits of that
+    /// pin, tightened by the SDC limits that apply to every driver of the net.
+    #[must_use]
+    pub fn driver_limits(&self, nl: &NetLimits, cell: LibCellId, out_pin: u16) -> DriverLimits {
+        self.pin_limits(&nl.generic, cell, out_pin)
+    }
+
+    /// The limits of pin `pin` of `cell` (an input or an output) under the SDC limits `g`.
+    #[must_use]
+    pub fn pin_limits(&self, g: &GenericLimits, cell: LibCellId, pin: u16) -> DriverLimits {
+        let lim = self
+            .lib
+            .pins_of(cell)
+            .get(usize::from(pin))
+            .map(|p| p.limits);
+        let min = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        DriverLimits {
+            max_cap: min(g.cap, lim.and_then(|l| l.max_cap).map(|l| l.value)),
+            max_fanout: min(g.fanout, lim.and_then(|l| l.max_fanout).map(|l| l.value)),
+            max_transition: min(
+                g.transition,
+                lim.and_then(|l| l.max_transition).map(|l| l.value),
+            ),
+        }
+    }
+
+    /// The transition check of pin `p` of net `net` against its limits `lim`: its worse edge,
+    /// if above its limit, and the counts.
+    fn check_transition(&self, lim: [Lim; 2], net: u32, p: u32, rep: &mut DrcReport) {
         let v = VertexId(p);
         let slew = &self.vals.slew;
         let mut worst: Option<DrcRecord> = None;
@@ -370,7 +588,7 @@ impl Timer {
                 unslewed += 1;
                 continue;
             }
-            let Some((limit, source)) = self.limit_of(ix, DrcClass::Transition, v, rf) else {
+            let Some((limit, source)) = lim[rf.idx()] else {
                 continue;
             };
             seen = true;
@@ -387,11 +605,7 @@ impl Timer {
                 worst = Some(rec);
             }
         }
-        if unslewed == 2
-            && self
-                .limit_of(ix, DrcClass::Transition, v, Rf::Rise)
-                .is_some()
-        {
+        if unslewed == 2 && lim[Rf::Rise.idx()].is_some() {
             // No launch reaches the pin, so it has no slew and cannot be checked.
             rep.no_slew += 1;
         }
@@ -415,40 +629,38 @@ impl Timer {
             ));
         }
         self.ensure()?;
-        let mut ix = Index::new(&self.res.drc);
-        ix.redirect(&self.graph);
+        let ix = self.drc_index();
         let mut rep = DrcReport::default();
         for n in 0..self.graph.nets.driver.len() {
-            let d = self.graph.nets.driver[n];
-            if d == NONE {
-                continue;
-            }
-            let dv = VertexId(d);
-            if self.clk.in_ideal_net(dv) {
-                rep.ideal_nets += 1;
-                continue;
-            }
-            if self.graph.nets.tie[n] {
-                rep.constant_nets += 1;
-                continue;
-            }
-            let on_clock = self.clk.members.contains(dv);
-            match nets {
-                DrcNets::Clock if !on_clock => continue,
-                DrcNets::All if on_clock => {
+            let net = u32::try_from(n).unwrap_or(NONE);
+            match self.net_kind(net) {
+                NetKind::NoDriver => continue,
+                NetKind::Ideal => {
+                    rep.ideal_nets += 1;
+                    continue;
+                }
+                NetKind::Constant => {
+                    rep.constant_nets += 1;
+                    continue;
+                }
+                NetKind::Clock if nets == DrcNets::All => {
                     rep.clock_nets += 1;
                     continue;
                 }
-                _ => {}
+                NetKind::Data if nets == DrcNets::Clock => continue,
+                NetKind::Clock | NetKind::Data => {}
             }
-            let net = u32::try_from(n).unwrap_or(NONE);
+            let Some(nl) = self.net_limits(&ix, net) else {
+                continue;
+            };
+            let dv = nl.driver;
             // Transition, at the driver and at every sink.
-            let pins = std::iter::once(d).chain(self.graph.nets.sinks.row(n).iter().copied());
-            for p in pins {
-                self.check_transition(&ix, net, p, &mut rep);
+            self.check_transition(nl.driver_transition, net, dv.0, &mut rep);
+            for s in &nl.sinks {
+                self.check_transition(s.transition, net, s.vertex.0, &mut rep);
             }
             // Capacitance and fanout, at the driver.
-            if let Some((limit, source)) = self.limit_of(&ix, DrcClass::Capacitance, dv, Rf::Rise) {
+            if let Some((limit, source)) = nl.cap {
                 rep.checked[class_ix(DrcClass::Capacitance)] += 1;
                 let value = self.real_load(n);
                 if value > limit {
@@ -463,7 +675,7 @@ impl Timer {
                     });
                 }
             }
-            match self.limit_of(&ix, DrcClass::Fanout, dv, Rf::Rise) {
+            match nl.fanout {
                 Some((limit, source)) => {
                     rep.checked[class_ix(DrcClass::Fanout)] += 1;
                     let (value, assumed) = self.fanout_load(n);

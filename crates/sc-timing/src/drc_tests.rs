@@ -672,3 +672,53 @@ fn a_timer_with_the_cap_on_is_refused() {
     let e = t.design_rules(DrcNets::All).unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0717");
 }
+
+#[test]
+fn net_limits_are_the_limits_design_rules_reports() {
+    // Liberty limits on the pins, an SDC cap limit on the driver pin and a transition limit on
+    // one sink pin, tighter than the Liberty one.
+    let libs = limit_pins(|l| {
+        inv_pin(l, "Y").max_cap_ff = Some(5.0);
+        inv_pin(l, "A").max_transition_ps = Some(900.0);
+        l.design_rules.max_fanout = Some(4.0);
+    });
+    let snap = fanout(libs, 3);
+    let sdc = "set_max_capacitance 3 [get_pins g0/Y]\nset_max_transition 7 [get_pins s1/A]\n";
+    let mut t = timer_of(&snap, sdc, &off());
+    let r = t.design_rules(DrcNets::All).unwrap();
+    let ix = t.drc_index();
+    let dv = t.vertex("g0/Y").unwrap();
+    let n = (0..t.graph.nets.driver.len())
+        .find(|&n| t.graph.nets.driver[n] == dv.0)
+        .unwrap();
+    let nl = t.net_limits(&ix, u32::try_from(n).unwrap()).unwrap();
+    // The driver's limits are the ones the records name.
+    let cap = of(&r, DrcClass::Capacitance)[0];
+    assert_eq!(nl.cap, Some((cap.limit, cap.source)));
+    assert_eq!(nl.cap, Some((3.0, LimitSource::SdcPin)));
+    assert_eq!(nl.fanout, Some((4.0, LimitSource::LibertyDefault)));
+    // The SDC limit on the driver pin does not apply to a new driver; the Liberty one does.
+    assert_eq!(nl.generic.cap, None);
+    let i = t.info[dv.0 as usize];
+    let dl = t.driver_limits(&nl, i.cell.unwrap(), i.pin);
+    assert_eq!(dl.max_cap, Some(5.0));
+    assert_eq!(dl.max_fanout, Some(4.0));
+    // The stage transition limit is the minimum over the sinks of the stage.
+    let src = |p: &str| {
+        nl.sinks
+            .iter()
+            .find(|s| t.name(s.vertex) == p)
+            .unwrap()
+            .src_pin
+    };
+    assert_eq!(nl.max_transition([src("s0/A"), src("s2/A")]), Some(900.0));
+    assert_eq!(nl.max_transition([src("s0/A"), src("s1/A")]), Some(7.0));
+    // Every record agrees with the per-vertex resolution.
+    for x in of(&r, DrcClass::Transition) {
+        let s = nl.sinks.iter().find(|s| s.vertex == x.vertex).unwrap();
+        assert_eq!(
+            s.transition[x.edge.unwrap().idx()],
+            Some((x.limit, x.source))
+        );
+    }
+}
