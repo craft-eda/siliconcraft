@@ -446,3 +446,50 @@ fn a_partly_driven_variable_is_decided_as_an_undriven_one() {
     let d = map("init_nonconst_partial").expect_err("refused");
     assert_eq!(*d[0].code(), EQV0191, "{d:?}");
 }
+
+/// The read notes of a recorded file, as `(code, kind)` pairs.
+fn read_notes(name: &str) -> Vec<(String, String)> {
+    let (_, notes) = read(&bytes(name)).unwrap();
+    notes
+        .iter()
+        .map(|d| {
+            let kind = d.message.split('`').nth(1).unwrap_or_default().to_owned();
+            (d.code().as_str().to_owned(), kind)
+        })
+        .collect()
+}
+
+#[test]
+fn assertion_expressions_are_dropped_with_their_assertion() {
+    let notes = read_notes("init_assert_prop");
+    assert!(
+        !notes.iter().any(|(c, _)| c == "EQV0108"),
+        "a refused kind is noted: {notes:?}"
+    );
+    for kind in [
+        "AssertionExprKind::Simple",
+        "AssertionExprKind::Binary",
+        "AssertionExprKind::Clocking",
+        "AssertionExprKind::DisableIff",
+    ] {
+        assert!(
+            notes.contains(&("EQV0109".to_owned(), kind.to_owned())),
+            "{kind} is not read and dropped: {notes:?}"
+        );
+    }
+}
+
+#[test]
+fn package_and_void_type_are_not_refused() {
+    for name in ["subprog_pkg", "subprog_task"] {
+        let notes = read_notes(name);
+        assert!(
+            !notes.iter().any(|(c, _)| c == "EQV0108"),
+            "{name}: a refused kind is noted: {notes:?}"
+        );
+    }
+    let notes = read_notes("subprog_pkg");
+    assert!(notes.contains(&("EQV0109".to_owned(), "SymbolKind::Package".to_owned())));
+    let notes = read_notes("subprog_task");
+    assert!(notes.contains(&("EQV0109".to_owned(), "SymbolKind::VoidType".to_owned())));
+}
