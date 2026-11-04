@@ -36,8 +36,8 @@ sc_api::knobs! {
         /// The guard against hangs, in seconds of wall time for the whole run and for each
         /// process it starts (rIC3, the certificate checker). It is no budget: the searches
         /// stop on `induct_work` and `bmc_work`, which do not depend on the host, and the
-        /// default is twice the time the default budgets need at the worst measured speed (design
-        /// page, Search budgets).
+        /// default is derived on the design page (Search budgets), which also says what the
+        /// derivation covers.
         /// A run that reaches it ends with the bits it has proved by then and the rest
         /// undecided, and says so with `EQV0020`.
         time_s: i64 = 20_520, range(1, 604_800), proposed, experimental, semantic;
@@ -48,7 +48,9 @@ sc_api::knobs! {
         /// result at any load and thread count.
         induct_work: i64 = 10_000_000, range(1, 9_007_199_254_740_991), proposed, experimental, semantic;
         /// The work of one bounded search (counterexamples, cover traces, the confirmation of
-        /// a rIC3 claim), in kernel work units like `induct_work`.
+        /// a rIC3 claim), in kernel work units like `induct_work`. The gold start checks of all
+        /// claims of a run share one more budget of this size. Each solver call of a bounded
+        /// search also has a limit of 100,000 conflicts and stops the search when it uses it.
         bmc_work: i64 = 10_000_000, range(1, 9_007_199_254_740_991), proposed, experimental, semantic;
         /// The memory of the run, in MiB, for the processes it starts.
         memory_mb: i64 = 8192, range(64, 16_777_216), proposed, experimental, semantic;

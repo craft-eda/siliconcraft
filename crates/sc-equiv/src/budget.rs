@@ -17,11 +17,13 @@ pub struct Budget {
     /// one each.
     pub induct_work: u64,
     /// The work units of one bounded search (counterexamples, cover traces, the confirmation
-    /// of a rIC3 claim).
+    /// of a rIC3 claim). The gold start checks of all claims of a run share one more budget
+    /// of this size.
     pub bmc_work: u64,
     /// Memory of the run, in bytes.
     pub memory_bytes: u64,
-    /// Conflicts of the search, or `None` for no limit.
+    /// Conflicts of one solver call, or `None` for the defaults of the run: 1,000 for a step
+    /// call of an induction and 100,000 for a call of a bounded search.
     pub conflicts: Option<u64>,
     /// Worker threads.
     pub jobs: NonZeroUsize,

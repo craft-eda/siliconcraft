@@ -44,6 +44,8 @@ pub const EQV0019: Code = Code::error("EQV0019");
 pub const EQV0020: Code = Code::warning("EQV0020");
 /// A search used its work budget.
 pub const EQV0021: Code = Code::note("EQV0021");
+/// A call of a search used its conflict limit.
+pub const EQV0022: Code = Code::note("EQV0022");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -219,6 +221,17 @@ pub const CODES: &[CodeInfo] = &[
                       targets open. Raise the budget to search further. \
                       Severity: note.",
     },
+    CodeInfo {
+        code: EQV0022,
+        summary: "search call used its conflict limit",
+        explanation: "A solver call of a bounded search (counterexamples, cover traces, the \
+                      gold start check of a claim) used its limit of conflicts and gave no \
+                      answer. The search stops at that call: the targets still open stay \
+                      open, they are neither proved nor refuted, and the traces found before \
+                      it stay. The limit is 100,000 conflicts per call. The search did not \
+                      finish, so its result is a lower bound of what is found. Severity: \
+                      note.",
+    },
 ];
 
 #[cfg(test)]
@@ -247,7 +260,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 21);
+        assert_eq!(seen.len(), 22);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -270,6 +283,7 @@ mod tests {
             (EQV0019, Severity::Error),
             (EQV0020, Severity::Warning),
             (EQV0021, Severity::Note),
+            (EQV0022, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

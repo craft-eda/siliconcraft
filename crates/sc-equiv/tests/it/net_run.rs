@@ -628,6 +628,51 @@ fn the_bounded_search_reports_its_parts() {
     assert!(on_disk.contains("\"bmc-traces\""), "{on_disk}");
 }
 
+/// A call of a bounded search has a conflict limit of its own (`BMC_CONFLICTS`, or the budget's
+/// conflicts when set). A call that uses it stops the search, and the stop is reported
+/// as a conflict stop (`EQV0022`, `stopped-bmc-conflicts`), never as a work or guard stop.
+#[test]
+fn a_call_that_uses_its_conflict_limit_is_reported_as_such() {
+    let run = |conflicts: Option<u64>| {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = netlist_job(d.path(), "net_comb", &comb_mutant());
+        j.budget.conflicts = conflicts;
+        let r = run_netlist(&j, &no_runner(), &meter());
+        let count = |n: &str| r.stats.counts.iter().find(|(m, _)| m == n).map(|(_, v)| *v);
+        let codes: Vec<String> = r
+            .diagnostics
+            .iter()
+            .map(|d| d.code().as_str().to_owned())
+            .filter(|c| c.starts_with("EQV002"))
+            .collect();
+        (
+            count("budget-bmc-conflicts"),
+            count("stopped-bmc-conflicts"),
+            codes,
+            r.verdict.status(),
+        )
+    };
+    let (limit, stopped, codes, status) = run(None);
+    assert_eq!(status, RunStatus::Different);
+    assert_eq!(limit, Some(100_000));
+    assert_eq!(stopped, None);
+    assert!(!codes.iter().any(|c| c == "EQV0022"), "{codes:?}");
+    let (limit, stopped, codes, status) = run(Some(0));
+    // A stopped search finds nothing: the bit is neither refuted nor proved.
+    assert_eq!(status, RunStatus::Undecided);
+    assert_eq!(limit, Some(0));
+    assert_eq!(stopped, Some(1));
+    assert_eq!(
+        codes.iter().filter(|c| *c == "EQV0022").count(),
+        2,
+        "{codes:?}"
+    );
+    assert!(
+        !codes.iter().any(|c| c == "EQV0020" || c == "EQV0021"),
+        "{codes:?}"
+    );
+}
+
 /// The work a search uses and the bits it proves do not depend on the job count or on the
 /// wall time of the run.
 #[test]

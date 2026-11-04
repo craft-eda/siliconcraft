@@ -69,7 +69,7 @@ use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
-    EQV0018, EQV0020, EQV0021,
+    EQV0018, EQV0020, EQV0021, EQV0022,
 };
 use crate::cone;
 use crate::outputs::{Layout, write_file};
@@ -90,6 +90,14 @@ const RIC3_SHARE: (u32, u32) = (3, 5);
 /// run sets none: a call that needs more drops its item, as the conflict limit of the
 /// signal correspondence in \[@mishchenko08\] does.
 const STEP_CONFLICTS: u64 = 1000;
+
+/// The conflicts of one solver call of a bounded search (counterexamples, cover traces, the
+/// gold start checks) when the budget of the run sets none. A call that uses them stops the
+/// search (`EQV0022`). The value is ours, chosen from measurement: on cv32e40p.default the
+/// calls of frames 0 to 5 used 8,646 units together and the longest call that returned (frame
+/// 6) 81,902; the next call did not return in 15 minutes. See "Search budgets" on the design
+/// page.
+const BMC_CONFLICTS: u64 = 100_000;
 
 /// The inputs of one run in frontend mode.
 #[derive(Debug, Clone)]
@@ -511,8 +519,9 @@ pub fn run_frontend_forcing_zeros(
     )
 }
 
-/// Reports why a search stopped, when it stopped on its work budget (`EQV0021`) or on the hang
-/// guard (`EQV0020`), and counts it as `stopped-<phase>-work` or `stopped-<phase>-guard`.
+/// Reports why a search stopped, when it stopped on its work budget (`EQV0021`), on the conflict
+/// limit of a call of a bounded search (`EQV0022`) or on the hang guard (`EQV0020`), and counts
+/// it as `stopped-<phase>-work`, `-conflicts` or `-guard`.
 fn report_stop(st: &mut State, phase: &str, knob: &str, stop: Option<SearchStop>) {
     match stop {
         Some(SearchStop::Work) => {
@@ -520,6 +529,18 @@ fn report_stop(st: &mut State, phase: &str, knob: &str, stop: Option<SearchStop>
             st.diags.push(Diagnostic::new(
                 EQV0021,
                 format!("the {phase} search used its work budget (`{knob}`) and stopped"),
+            ));
+        }
+        // Only the bounded searches stop on a conflict limit (EQV0022 means that); a step call of
+        // an induction that runs out is an answer, not a stop.
+        Some(SearchStop::Conflicts) if !phase.contains("induct") => {
+            st.counts.push((format!("stopped-{phase}-conflicts"), 1));
+            st.diags.push(Diagnostic::new(
+                EQV0022,
+                format!(
+                    "a call of the {phase} search used its conflict limit and the search \
+                     stopped; its open targets stay open"
+                ),
             ));
         }
         Some(SearchStop::Time) => {
@@ -588,6 +609,9 @@ struct ClaimStats {
     work: u64,
     work_stops: u64,
     guard_stops: u64,
+    conflict_stops: u64,
+    /// The first stop of a check, reported once at the end of the search.
+    first_stop: Option<SearchStop>,
     ms: u64,
 }
 
@@ -611,6 +635,17 @@ impl Ctx<'_> {
             conflicts: self.p.budget.conflicts.unwrap_or(STEP_CONFLICTS),
             lanes: true,
         }
+    }
+
+    /// The budget of a bounded search: `bmc_work` units for the whole search and a conflict
+    /// limit for each call ([`BMC_CONFLICTS`] or the conflicts of the run's budget). Recorded
+    /// as `budget-<phase>-work` and `budget-<phase>-conflicts`.
+    fn bmc_budget(&self, st: &mut State, phase: &str) -> SearchBudget {
+        let mut b = self.search_budget(st, phase, self.p.budget.bmc_work);
+        let limit = b.conflicts.unwrap_or(BMC_CONFLICTS);
+        b.conflicts = Some(limit);
+        st.counts.push((format!("budget-{phase}-conflicts"), limit));
+        b
     }
 
     /// The wall time left of the run, the hang guard of the searches and the limit of the
@@ -1890,7 +1925,7 @@ fn ric3_witness(
         }
     };
     let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
-    let gold_budget = cx.search_budget(st, "ric3-confirm", cx.p.budget.bmc_work);
+    let gold_budget = cx.bmc_budget(st, "ric3-confirm");
     for k in claimed {
         let Ok(target) = u32::try_from(k) else {
             continue;
@@ -1954,7 +1989,7 @@ fn counterexamples(
         .filter(|k| skip.binary_search(k).is_err())
         .collect();
     let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
-    let budget = cx.search_budget(st, "bmc", cx.p.budget.bmc_work);
+    let budget = cx.bmc_budget(st, "bmc");
     let search_t = cx.clock.ms();
     let (results, work) = covers_observed(&sub.aig, cx.p.bmc_depth, &budget, &mut |p| {
         show_progress(cx, st, "bmc", p);
@@ -1995,6 +2030,7 @@ fn counterexamples(
         }
     }
     flush_claims(cx, st);
+    report_stop(st, "claims", "equiv.bmc_work", st.claims.first_stop);
     st.times.push(("bmc-claims".to_owned(), st.claims.ms));
     lap(cx, st, "bmc", t);
     found
@@ -2031,16 +2067,28 @@ fn claim_refuted(
     let Some(query) = gold_start_query(m, m0, trace, target) else {
         return false;
     };
+    // All gold start checks of the run share one budget of `bmc_work` units: a check gets what
+    // the earlier ones left, and none runs once it is used.
+    let Some(budget) = claim_budget(cx.p.budget.bmc_work, st.claims.work, budget) else {
+        st.claims.work_stops += 1;
+        st.claims.first_stop.get_or_insert(SearchStop::Work);
+        flush_claims(cx, st);
+        return false;
+    };
     let started = cx.clock.ms();
-    let (r, work) = bmc_counted(&query, 0, 0, budget);
+    let (r, work) = bmc_counted(&query, 0, 0, &budget);
     st.sat_calls += 1;
     st.claims.checks += 1;
     st.claims.work += work;
     st.claims.ms += cx.clock.ms().saturating_sub(started);
-    match r {
-        BmcResult::Stopped(SearchStop::Work) => st.claims.work_stops += 1,
-        BmcResult::Stopped(SearchStop::Time) => st.claims.guard_stops += 1,
-        _ => {}
+    if let BmcResult::Stopped(stop) = r {
+        match stop {
+            SearchStop::Work => st.claims.work_stops += 1,
+            SearchStop::Time => st.claims.guard_stops += 1,
+            SearchStop::Conflicts => st.claims.conflict_stops += 1,
+            _ => {}
+        }
+        st.claims.first_stop.get_or_insert(stop);
     }
     flush_claims(cx, st);
     let steps = trace.steps.len();
@@ -2101,6 +2149,18 @@ fn show_progress(cx: &Ctx<'_>, st: &mut State, phase: &str, p: &BmcProgress) {
     flush_stats(cx, st);
 }
 
+/// The budget of the next gold start check: the work the earlier checks left of `total`, and
+/// the conflict limit of a call ([`BMC_CONFLICTS`] unless `base` sets one). `None` when the
+/// budget is used, so the checks of a run take at most `total` units together plus the unit of
+/// the one failed charge that ends the last of them.
+fn claim_budget(total: u64, used: u64, base: &SearchBudget) -> Option<SearchBudget> {
+    (used < total).then(|| SearchBudget {
+        work: total - used,
+        conflicts: base.conflicts.or(Some(BMC_CONFLICTS)),
+        ..*base
+    })
+}
+
 /// Records the cost of the gold start checks so far in the counts (`claims-*`, replaced at
 /// each call) and flushes the statistics.
 fn flush_claims(cx: &Ctx<'_>, st: &mut State) {
@@ -2111,6 +2171,7 @@ fn flush_claims(cx: &Ctx<'_>, st: &mut State) {
         ("claims-work", c.work),
         ("claims-work-stops", c.work_stops),
         ("claims-guard-stops", c.guard_stops),
+        ("claims-conflict-stops", c.conflict_stops),
         ("claims-ms", c.ms),
     ] {
         st.counts.push((name.to_owned(), v));
@@ -2220,7 +2281,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     let mut out = vec![CoverStatus::Open; n];
     let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
     let red = reduce(cx, &m.cover, m);
-    let budget = cx.search_budget(st, "cover-bmc", cx.p.budget.bmc_work);
+    let budget = cx.bmc_budget(st, "cover-bmc");
     let search_t = cx.clock.ms();
     let (results, work) = covers_observed(&red.aig, cx.p.bmc_depth, &budget, &mut |p| {
         show_progress(cx, st, "cover-bmc", p);
@@ -2324,6 +2385,45 @@ mod tests {
             "process tree memory limits require Linux",
         );
         assert!(!super::is_defect(&diagnostic));
+    }
+
+    #[test]
+    fn the_gold_start_checks_of_a_run_share_one_work_budget() {
+        use sc_equiv_search::SearchBudget;
+        use std::time::Duration;
+        let base = SearchBudget {
+            conflicts: None,
+            work: 0,
+            backstop: Duration::from_secs(60),
+            rounds: u32::MAX,
+        };
+        // Claim after claim takes what it can of the run's budget; the sum never passes it.
+        let total = 1_000;
+        let mut used = 0;
+        let mut ran = 0;
+        for claim in 0..50 {
+            let Some(b) = super::claim_budget(total, used, &base) else {
+                break;
+            };
+            assert_eq!(b.work, total - used, "claim {claim}");
+            assert_eq!(b.conflicts, Some(super::BMC_CONFLICTS));
+            used += b.work.min(300);
+            ran += 1;
+        }
+        assert!(used <= total, "{used}");
+        assert_eq!(ran, 4);
+        // Once the budget is used no claim runs at all.
+        assert!(super::claim_budget(total, total, &base).is_none());
+        assert!(super::claim_budget(total, total + 1, &base).is_none());
+        // The limit of a call is the knob when it is set.
+        let own = SearchBudget {
+            conflicts: Some(7),
+            ..base
+        };
+        assert_eq!(
+            super::claim_budget(total, 0, &own).map(|b| b.conflicts),
+            Some(Some(7))
+        );
     }
 
     fn out(port: &str, bit: &str) -> OutputBitRef {
