@@ -228,6 +228,7 @@ pub fn build_multi(
 ///
 /// As [`build_with`], and `LB0075` for a layer the LEF lacks, `LB0077` for a value out of
 /// range, `LB0078` for a layer given twice.
+#[allow(clippy::too_many_lines, reason = "the steps of one build")]
 pub fn build_multi_rc(
     inputs: &LibInputs,
     more: &[SourceFile],
@@ -504,6 +505,10 @@ pub fn build_files(
 /// # Errors
 ///
 /// As [`build_files`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "files, output, the fit knobs, the wire RC and the tool version"
+)]
 pub fn build_files_multi(
     liberty: &Path,
     more_liberty: &[PathBuf],

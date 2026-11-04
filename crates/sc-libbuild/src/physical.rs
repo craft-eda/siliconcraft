@@ -101,7 +101,7 @@ pub(crate) fn tech(
     tech_with(tech, file, &TechRc::default(), ctx)
 }
 
-/// [`tech`] with the wire RC parameter: a routing layer it covers gets no `LB0011`.
+/// `tech` with the wire RC parameter: a routing layer it covers gets no `LB0011`.
 pub(crate) fn tech_with(
     tech: &Lef,
     file: &str,

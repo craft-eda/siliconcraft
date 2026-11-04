@@ -358,6 +358,7 @@ impl Command<Ctx> for LibBuildCmd {
         .with_see_also(&["lib.load"])
         .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0074", "LB0075", "LB0076", "LB0077", "LB0078"])
         .with_outputs(&["out"])
+        .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: LibBuildParams) -> Result<LibBuilt, Diagnostic> {
@@ -756,6 +757,33 @@ mod tests {
         let (events, _) = ctx.env.events.take_sorted();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].2, warn);
+    }
+
+    #[test]
+    fn lib_build_takes_the_wire_rc_parameters() {
+        let reg = standard();
+        let f = Files::new(b"library (x) { }");
+        let mut p = f.params("o.sclib");
+        p["layer_rc"] = json!([{
+            "layer": "M2", "resistance_kohm_per_um": -1.0, "capacitance_ff_per_um": 0.2
+        }]);
+        let e = run(&reg, "lib.build", &mut lib_ctx(), p.clone()).unwrap_err();
+        assert_eq!(e.code().as_str(), "LB0077");
+        assert!(
+            e.message.contains("resistance of layer `M2`"),
+            "{}",
+            e.message
+        );
+        // A repeated layer is LB0078.
+        let row = json!({
+            "layer": "M2", "resistance_kohm_per_um": 1.0, "capacitance_ff_per_um": 0.2
+        });
+        p["layer_rc"] = json!([row.clone(), row]);
+        let e = run(&reg, "lib.build", &mut lib_ctx(), p.clone()).unwrap_err();
+        assert_eq!(e.code().as_str(), "LB0078");
+        // An unknown field of a row is refused.
+        p["layer_rc"] = json!([{"layer": "M2", "r": 1.0}]);
+        assert!(run(&reg, "lib.build", &mut lib_ctx(), p).is_err());
     }
 
     #[test]

@@ -4,6 +4,10 @@
 #![allow(
     clippy::unwrap_used,
     clippy::float_cmp,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::type_complexity,
+    clippy::unreadable_literal,
     reason = "test code: the unit RC is a mean of the values given"
 )]
 
@@ -206,7 +210,7 @@ fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
     assert_eq!(p.unit.v, mean(4, false));
     // Without a clock estimate the clock nets use the signal values.
     assert_eq!(p.clock_unit, p.unit);
-    assert!(!p.nets.is_empty());
+    assert_ne!(p.nets.len(), 0);
 }
 
 #[test]

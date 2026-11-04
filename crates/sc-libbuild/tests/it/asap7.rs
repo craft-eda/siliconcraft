@@ -1,7 +1,11 @@
 //! The lib build on the ASAP7 RVT TT kit, read as published (needs `SC_ASAP7`): the five
 //! Liberty files in one library with the 1x tech LEF and the 1x cell LEF, the way
 //! `bench corpus synth --kit asap7` builds it.
-#![allow(clippy::unwrap_used, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::unreadable_literal,
+    reason = "test code, values of a published file"
+)]
 
 use std::sync::OnceLock;
 
