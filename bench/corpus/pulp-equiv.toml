@@ -33,3 +33,10 @@ resets = { rst_ni = "low" }
 id = "cv32e40p.default"
 clock = ["clk_i", "posedge"]
 resets = { rst_ni = "low" }
+
+[[variant]]
+id = "cva6.default"
+# `cva6/main/core/cva6.sv` lines 317 and 319 (`clk_i`, `rst_ni`); the constraint file
+# `cva6/variants/default/asap7/default.sdc` line 2 names the same clock port.
+clock = ["clk_i", "posedge"]
+resets = { rst_ni = "low" }
