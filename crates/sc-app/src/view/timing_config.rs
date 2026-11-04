@@ -435,6 +435,11 @@ mod tests {
             ("timing.exc_states", KnobValue::Int(65537)),
             ("timing.check_full", KnobValue::Bool(true)),
             ("wire.layers", KnobValue::Int(1)),
+            ("wire.clock_layers", KnobValue::Int(1)),
+            ("wire.signal_r_kohm_per_um", KnobValue::Float(0.5)),
+            ("wire.signal_c_ff_per_um", KnobValue::Float(0.5)),
+            ("wire.clock_r_kohm_per_um", KnobValue::Float(0.5)),
+            ("wire.clock_c_ff_per_um", KnobValue::Float(0.5)),
         ] {
             let mut f = base.clone();
             f.insert(name.into(), value);

@@ -8,7 +8,9 @@
 use sc_api::diag::Diagnostic;
 use sc_db::library::{Direction, Layer, LayerKind};
 
-use crate::codes::{LAYER_NO_RC, NO_DIRECTION_LAYER, WIRE_RC_AND_LAYERS, WIRE_RC_HALF};
+use crate::codes::{
+    LAYER_NO_RC, NO_DIRECTION_LAYER, WIRE_RC_AND_LAYERS, WIRE_RC_HALF, WIRE_RC_RANGE,
+};
 
 /// The unit resistance (kOhm per um) and capacitance (fF per um) of each direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,12 +23,12 @@ pub struct UnitRc {
 
 impl UnitRc {
     /// The explicit RC of one kind of net (`kind` is `signal` or `clock`): `r` kOhm per um and
-    /// `c` fF per um, the same in both directions. A negative value is unset. `None` when
+    /// `c` fF per um, the same in both directions. -1 is unset. `None` when
     /// both are unset (the layer average applies). `count_set` is whether the layer count of
     /// the same kind is set.
     ///
     /// # Errors
-    /// `TIM0413` when only one of the two is set; `TIM0412` when both are set and so is the
+    /// `TIM0414` for a negative value that is not -1; `TIM0413` when only one of the two is set; `TIM0412` when both are set and so is the
     /// layer count.
     pub fn explicit(
         kind: &str,
@@ -39,6 +41,16 @@ impl UnitRc {
         } else {
             "wire.clock_layers"
         };
+        for (what, v) in [("r_kohm_per_um", r), ("c_ff_per_um", c)] {
+            if v < 0.0 && v.to_bits() != (-1.0_f64).to_bits() {
+                return Err(Diagnostic::new(
+                    WIRE_RC_RANGE,
+                    format!(
+                        "`wire.{kind}_{what}` is {v}; -1 is unset and any other value must be at least 0"
+                    ),
+                ));
+            }
+        }
         match (r >= 0.0, c >= 0.0) {
             (false, false) => Ok(None),
             (true, false) | (false, true) => {
@@ -227,6 +239,21 @@ mod tests {
         let e = UnitRc::explicit("clock", 0.1, 0.1, true).unwrap_err();
         assert_eq!(*e.code(), WIRE_RC_AND_LAYERS);
         assert!(e.message.contains("`wire.clock_layers`"), "{}", e.message);
+        // Only exactly -1 is unset.
+        let e = UnitRc::explicit("signal", -0.5, -0.5, false).unwrap_err();
+        assert_eq!(*e.code(), WIRE_RC_RANGE);
+        assert!(
+            e.message.contains("`wire.signal_r_kohm_per_um` is -0.5"),
+            "{}",
+            e.message
+        );
+        let e = UnitRc::explicit("clock", 0.1, -2.0, false).unwrap_err();
+        assert_eq!(*e.code(), WIRE_RC_RANGE);
+        assert!(
+            e.message.contains("`wire.clock_c_ff_per_um`"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]

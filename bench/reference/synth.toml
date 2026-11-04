@@ -112,7 +112,7 @@ via_rc = [
 # `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and `wire.clock_c_ff_per_um`. They
 # are line 11 (`set_wire_rc -signal -resistance 2.65684E-02 -capacitance 1.65790E-01`) and line
 # 12 (`set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`) of the same file at
-# the same commit, so the OpenROAD reference flow and our timer use the same wire RC. With
+# the same commit, the values the OpenROAD reference flow reads. With
 # these values set, no layer count (`wire.layers`, `wire.clock_layers`) is used or needed.
 wire_signal = { resistance_kohm_per_um = 2.65684E-02, capacitance_ff_per_um = 1.65790E-01 }
 wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.45426E-01 }

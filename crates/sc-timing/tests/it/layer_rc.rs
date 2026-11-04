@@ -421,7 +421,9 @@ fn a_bad_clock_estimate_fails_only_when_a_clock_net_needs_it() {
     assert!(e.message.contains("`Pad`"), "{}", e.message);
     // Without one, the clock network is ideal and the setting is not read.
     let t = timer_with(with_rc(), false, &w).unwrap();
-    assert!(t.net_parasitics().unwrap().is_some());
+    let p = t.net_parasitics().unwrap().unwrap();
+    // The error is kept, not swallowed: the clock estimate is unusable.
+    assert_eq!(p.clock_unit, None);
 }
 
 #[test]
@@ -460,4 +462,14 @@ fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
         "{}",
         e.message
     );
+    // An explicit clock RC that differs from the signal one too.
+    let e = run(&explicit()).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0606");
+    // The same explicit RC for both kinds of net is evaluated.
+    let equal = WireKnobs {
+        clock_r_kohm_per_um: SIGNAL.0,
+        clock_c_ff_per_um: SIGNAL.1,
+        ..explicit()
+    };
+    run(&equal).unwrap();
 }

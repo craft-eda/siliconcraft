@@ -552,7 +552,7 @@ impl Timer {
             };
             // The clock estimate is made lazily: a layer without RC is an error only when a
             // net of the clock network has a wire model. Without a setting it is the signal one
-            // (a count below 0 takes `wire.layers`).
+            // (a count below 0 takes the signal estimate).
             let clock_unit = match clock {
                 Some(u) => Ok(u),
                 None if wire.clock_layers < 0 => Ok(unit),

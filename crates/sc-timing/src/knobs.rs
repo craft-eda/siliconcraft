@@ -126,7 +126,7 @@ sc_api::knobs! {
         /// cannot tell which layers the routes will use, see the design page.
         layers: i64 = 0, range(0, i64::MAX), proposed, experimental, semantic;
         /// The same for the nets of the clock network that have a wire model (the analogue of
-        /// the clock estimate of a physical flow); -1 takes `wire.layers`. A clock network
+        /// the clock estimate of a physical flow); -1 takes the signal estimate (`wire.layers` or the explicit signal RC). A clock network
         /// net that carries no data is ideal and has no wire. Proposed.
         clock_layers: i64 = -1, range(-1, i64::MAX), proposed, experimental, semantic;
         /// Resistance of signal nets in kOhm per um, instead of the layer average (the

@@ -337,6 +337,7 @@ fn measure_trial() {
     use std::time::Instant;
 
     use sc_api::knob::KnobType;
+    use sc_timing::wire::unit_rc::UnitRc;
 
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
     let out = std::path::PathBuf::from(var("SC_TRIAL_OUT"));
@@ -454,7 +455,6 @@ fn measure_trial() {
     let tk = TimingKnobs::from_values(&ctx.env.knobs).unwrap();
     let wk = WireKnobs::from_values(&ctx.env.knobs).unwrap();
     let hk = HfnKnobs::from_values(&ctx.env.knobs).unwrap();
-    use sc_timing::wire::unit_rc::UnitRc;
     let unit = match UnitRc::explicit(
         "signal",
         wk.signal_r_kohm_per_um,
