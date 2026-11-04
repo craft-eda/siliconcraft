@@ -23,10 +23,10 @@ For `T` targets, depth `D` and an AIG of `V` variables:
 
 | Part | Cost |
 |---|---|
-| Questions | Each asks for the OR of the open targets in the frame: a clause of `\|open\|` literals and `O(\|open\|)` work besides the SAT call; the open targets are kept in a vector pruned in place. `O((D + 1 + T) * T)` in the worst case. |
+| Questions | Each asks for the OR of the open targets in the frame: a clause of `\|open\|` literals and $O(\lvert \mathrm{open} \rvert)$ work besides the SAT call; the open targets are kept in a vector pruned in place. $O((D + 1 + T) \cdot T)$ in the worst case. |
 | SAT calls | At most `(D + 1) + T`: one per frame without a hit, one per group of hits. Not `T * (D + 1)`. |
-| Clauses | Each frame adds the cones of the targets and inputs that are not encoded yet: three clauses per gate, none for latches. `O(D * V)` in all. |
-| Model copy | Every SAT answer copies the model, `O(variables)`. The traces read only the inputs. |
+| Clauses | Each frame adds the cones of the targets and inputs that are not encoded yet: three clauses per gate, none for latches. $O(D \cdot V)$ in all. |
+| Model copy | Every SAT answer copies the model, $O(\mathrm{variables})$. The traces read only the inputs. |
 | Memory | A dense table of `V + 1` solver literals (8 bytes each) per frame: `8 * V * D` bytes, plus the clauses. |
 
 ### What bounds a run

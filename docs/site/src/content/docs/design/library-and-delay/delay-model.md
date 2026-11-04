@@ -13,7 +13,7 @@ d = a + b*h + c*s + e*ln(s)
 - `h` is the gain: the load over the input pin capacitance.
 - `s` is the input slew in ps.
 
-The output slew is stored as the line `s_out = f + g*h`.
+The output slew is stored as the line $s_{out} = f + g\,h$.
 
 An arc with a delay table for one output edge only (an asynchronous clear or preset arc, such as `RESET_B -> Q`) gets a plane for that edge. The other edge is absent in `FittedDelay` (`rise` or `fall` is `None`, and so is its slew fit). The `.sclib` validator accepts exactly one edge missing, never both. The method is the same as for two edges; only the set of edges changes.
 
@@ -23,7 +23,7 @@ The reference slew is the fixed point of the smallest inverter driving 4x its in
 
 If the log term makes delay fall with slew inside the table range, that arc edge is refitted without the log term, with a note.
 
-`Fit::at_slew(s)` reduces the plane to the logical-effort line `d = p + g*h` at a fixed slew. Sizing loops use that line. Timing uses the full plane with propagated slew.
+`Fit::at_slew(s)` reduces the plane to the logical-effort line $d = p + g\,h$ at a fixed slew. Sizing loops use that line. Timing uses the full plane with propagated slew.
 
 A slew in a Liberty table is the time between the lower and upper slew thresholds, and a delay is measured between the input and output thresholds. The library stores the thresholds, so a timer can relate its slews to the table slews (`Library.thresholds`):
 
@@ -41,7 +41,7 @@ The knobs are hashed into the `.sclib` input hash. Their provenance is `measured
 
 ## Evidence: sources
 
-- Logical effort, for the gain-normalised linear delay `d = p + g*h` [@sutherland99].
+- Logical effort, for the gain-normalised linear delay $d = p + g\,h$ [@sutherland99].
 - FO4 as a technology-independent delay and slew reference [@fo4-97].
 
 ## Evidence: measurements
@@ -98,7 +98,7 @@ The per-arc fits are for sizing and timing, once a cell is chosen. Mapping befor
 
 We measured the cost of a sizeless family model on the same libraries:
 
-- Cells are grouped into families by function, pins and cell family stem. The family line `d = p + g*h` is fitted by least squares over all sizes at the FO4 slew.
+- Cells are grouped into families by function, pins and cell family stem. The family line $d = p + g\,h$ is fitted by least squares over all sizes at the FO4 slew.
 - The median error against the NLDM table is 7.9 / 2.8 / 4.0 / 2.4 ps on sky130 / ics55 RVT / HVT / LVT. The plane of each cell at the same slew has 2.1 / 1.6 / 3.1 / 1.2 ps.
 - The family error grows away from the FO4 slew. At 0.5x and 2x the FO4 slew the median error is 13.8 / 21.8 ps on sky130, 7.8 / 12.8 ps on RVT, 16.8 / 29.0 ps on HVT and 6.3 / 10.1 ps on LVT. The plane of each cell stays at 0.6 to 1.9 ps.
 - The gain slope `g` changes by about 10 % across drive strengths (relative standard deviation 9 to 14 %, median over families), so size independence holds only roughly.

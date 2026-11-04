@@ -73,7 +73,7 @@ Before each insertion, the view job checks cancellation and precharges that cons
 
 Local work is separately bounded. The pinned standard library sorts five elements with insertion sort, at most ten comparisons. The split scans, three small sorts and envelope recomputations take at most 105 envelope reads; subtree selection and merging give the conservative bound `128h + 1`, at most 8,193 at the 64-bit height ceiling [@rust-smallsort] [@rstar-013-insertion]. This is not a wall-clock bound or a claim of 1,024 primitive operations between checks.
 
-Tree envelopes widen each signed i32 DBU coordinate to i128 before subtraction or area arithmetic. A full-range width is at most `2^32 - 1`, and its area and the bounded overlap sums fit i128. The empty envelope sentinel is merged with a real envelope before area arithmetic [@rstar-013-aabb]. Canonical emitted coordinates remain i32; transformed geometry outside that range gives an explicit error.
+Tree envelopes widen each signed i32 DBU coordinate to i128 before subtraction or area arithmetic. A full-range width is at most $2^{32} - 1$, and its area and the bounded overlap sums fit i128. The empty envelope sentinel is merged with a real envelope before area arithmetic [@rstar-013-aabb]. Canonical emitted coordinates remain i32; transformed geometry outside that range gives an explicit error.
 
 ## Evidence and reconsideration
 

@@ -8,19 +8,19 @@ A flow with no memory macro for its process can still place and time a design: `
 
 **The spec.** A TOML file with `[profile] name` and one `[[macro]]` per memory: `name`, `words` (a power of two), `bits`, `ports` (`1rw` or `1rw1r`), `write_mask` (bits per lane, 0 for none) and optionally `mux` (words per array row, a power of two that divides `words`). Unknown keys, a name that is not an identifier, a `mux` that does not divide `words` and a `write_mask` that does not divide `bits` are errors. Without `mux` the generator takes the smallest power of two for which the array has at most twice as many rows as columns, and prints that it did. That rule reproduces the array shape in the OpenRAM logs of the three efabless macros (256 x 32 gives 2, 1024 x 8 gives 8, 512 x 32 gives 4). The profile has an envelope: 64 to 4096 words, 2 to 128 bits and 2048 to 65536 stored bits, which is the range of the three efabless macros widened by a factor of four each way (the factor is proposed, not measured; the fit error is known only inside the range of the data). Outside the envelope the generator warns, and past a factor of two it refuses unless `--force`.
 
-**The model** (profile `sky130-openram-v1`, `xtask-stack/data/sram/sky130-openram-v1.toml`, TT 1.8 V 25 C only; other corners and processes need their own profile). With `rows = words / mux`:
+**The model** (profile `sky130-openram-v1`, `xtask-stack/data/sram/sky130-openram-v1.toml`, TT 1.8 V 25 C only; other corners and processes need their own profile). With $\mathrm{rows} = \mathrm{words} / \mathrm{mux}$:
 
 | Quantity | Form | Fitted |
 |---|---|---|
-| Area | `a * words * bits + b * bits` | a = 17.76 um^2 per bit, b = 1215 um^2 per output bit |
-| Height | `c * rows + d` | c = 2.051 um per row, d = 133.6 um |
+| Area | $a \cdot \mathrm{words} \cdot \mathrm{bits} + b \cdot \mathrm{bits}$ | a = 17.76 um^2 per bit, b = 1215 um^2 per output bit |
+| Height | $c \cdot \mathrm{rows} + d$ | c = 2.051 um per row, d = 133.6 um |
 | Width | area over height | |
-| Clock to q (smallest load) | `t0 + t1 log2(words) + t2 log2(bits)` | 0.1171, 0.02098, 0.01327 ns |
+| Clock to q (smallest load) | $t_0 + t_1 \log_2 \mathrm{words} + t_2 \log_2 \mathrm{bits}$ | 0.1171, 0.02098, 0.01327 ns |
 | Load slope | constant | 5.62 ns per pF |
 | Setup, hold | constants | 0.103 ns, -0.056 ns |
 | Input pin capacitance | constant | 0.00689 pF |
-| Leakage | `l * words * bits` | 1.196e-6 mW per bit |
-| Minimum period, minimum pulse width | `5.19 * tcq`, half the period | |
+| Leakage | $l \cdot \mathrm{words} \cdot \mathrm{bits}$ | 1.196e-6 mW per bit |
+| Minimum period, minimum pulse width | $5.19\, t_{cq}$, half the period | |
 
 The size is snapped up: height to whole rows of the `CORE` site (2.72 um), width to whole sites (0.46 um), both read from the technology LEF. The Liberty `area` is the snapped LEF area. Candidate forms for each quantity are compared by leave-one-out error; among the forms with the allowed number of terms (two for area, height and leakage, three for clock to q) the one with the smallest leave-one-out error is taken, because with seven points a form that only wins in sample overfits (`cargo xtask sram fit` prints the comparison).
 

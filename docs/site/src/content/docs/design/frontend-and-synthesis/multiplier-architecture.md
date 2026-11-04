@@ -9,11 +9,11 @@ A `*` is built in a named architecture. One architecture exists, `dadda_bk`: par
 
 The reason is the proof. A product built as an array on one side and as a counter tree on the other shares no internal point but the operands and the result. A SAT sweep of the lowered product against ripple rows takes about 8 times longer for each further bit of width (the sweep tests of `sc-synth`, `tests/it/lower_mul.rs`, which stay at 8 x 8 or less for that reason), and on ibex-small (gold array, engine `both`, 1500 s) the induction proved 168 of 428 outputs, against all 428 with the multiplier result cut on both sides ([Search](/design/equivalence-check/search/)). Built the same way, every counter of one side has a counter of the other with the same function, the sweep merges them one by one, and the product costs the proof about what an adder costs. A checker that rebuilds the reference multiplier in the architecture synthesis used does the same.
 
-The architecture only decides the structure, never the function: every architecture computes the product modulo `2^w`. A gold model built in an architecture that synthesis did not use is still correct; it can only make the proof slower or leave it undecided. The array (`array`) stays in the gold model for cross-checks, chosen by the knob `equiv.gold_mul`.
+The architecture only decides the structure, never the function: every architecture computes the product modulo $2^w$. A gold model built in an architecture that synthesis did not use is still correct; it can only make the proof slower or leave it undecided. The array (`array`) stays in the gold model for cross-checks, chosen by the knob `equiv.gold_mul`.
 
 ## The operator
 
-`mul` has two operands `a` and `b` of width `w >= 1` and a result of width `w`, the low `w` bits of the product. Signed and unsigned products are the same function at this width. The operands are bit vectors, bit 0 first, after any sign or zero extension. A bit is a literal: the constant 0, the constant 1, or a signal (possibly complemented).
+`mul` has two operands `a` and `b` of width $w \ge 1$ and a result of width `w`, the low `w` bits of the product. Signed and unsigned products are the same function at this width. The operands are bit vectors, bit 0 first, after any sign or zero extension. A bit is a literal: the constant 0, the constant 1, or a signal (possibly complemented).
 
 Every test on this page ("a constant", "the same literal", "the complement") is a test on the literals each side has, never on their functions. The two sides reach the operator through different readings of the RTL (synthesis after its Word IR passes and structural hashing, gold from the RTL without folding), so an operand can be a constant or a repeated literal on one side only. The two sides then choose different forms or place different bits; the proof only gets slower.
 
@@ -24,7 +24,7 @@ The form is chosen from the literals of the operands, in this order:
 3. both operands are sign extensions: the Baugh-Wooley form;
 4. otherwise the unsigned form.
 
-`a` is a sign extension of its `n` low bits when its top bit `t` is not the constant 0, the top `r` bits are all `t` with `r >= 2`, and `n = w - r + 1`. So `n < w`, and a constant 1 run counts. The constant 0 does not, so a zero extension is unsigned.
+`a` is a sign extension of its `n` low bits when its top bit `t` is not the constant 0, the top `r` bits are all `t` with $r \ge 2$, and $n = w - r + 1$. So $n < w$, and a constant 1 run counts. The constant 0 does not, so a zero extension is unsigned.
 
 ## Folding of a partial product
 
@@ -32,24 +32,24 @@ A partial product `a_i & b_j` is folded before it is placed: it is the constant 
 
 ## The matrix
 
-The bits of a sum are kept in a matrix of `m` columns, column `c` of weight `2^c`, and an integer constant `K` modulo `2^m`. Placing a bit `l` at column `c`:
+The bits of a sum are kept in a matrix of `m` columns, column `c` of weight $2^c$, and an integer constant `K` modulo $2^m$. Placing a bit `l` at column `c`:
 
 - `c >= m`: dropped;
 - `l` is the constant 0: dropped;
-- `l` is the constant 1: `K = K + 2^c` modulo `2^m`;
+- `l` is the constant 1: $K = K + 2^c$ modulo $2^m$;
 - otherwise `l` is appended at the end of column `c`.
 
-Adding a constant `2^c` to the matrix is `K = K + 2^c` modulo `2^m`.
+Adding a constant $2^c$ to the matrix is $K = K + 2^c$ modulo $2^m$.
 
 The order in which the bits of a column were placed is part of the architecture: the tree takes them in that order.
 
 ## The unsigned form
 
-`m = w`. For `i` from 0 to `w - 1`, and inside that for `j` from 0 to `w - 1 - i`, the folded `a_i & b_j` is placed at column `i + j`. The result is the sum of the matrix.
+`m = w`. For `i` from 0 to `w - 1`, and inside that for `j` from 0 to $w - 1 - i$, the folded `a_i & b_j` is placed at column `i + j`. The result is the sum of the matrix.
 
 ## The Baugh-Wooley form
 
-`a` is a sign extension of its `n` low bits and `b` of its `k` low bits [@baughwooley73]. `m = min(w, n + k)`. For `i` from 0 to `n - 1`, and inside that for `j` from 0 to `k - 1`, with `i + j < m`: the folded `p = a_i & b_j` is placed at column `i + j`, complemented when exactly one of `i = n - 1` and `j = k - 1` holds. A complemented constant 0 is the constant 1, so it goes into `K`. Then the constants `2^(k-1)`, `2^(n-1)` and `2^(n+k-1)` are added, each only when its column is below `m`. The sum of the matrix gives `m` bits; result bits `m` to `w - 1` are copies of bit `m - 1`.
+`a` is a sign extension of its `n` low bits and `b` of its `k` low bits [@baughwooley73]. $m = \min(w, n + k)$. For `i` from 0 to `n - 1`, and inside that for `j` from 0 to `k - 1`, with $i + j < m$: the folded `p = a_i & b_j` is placed at column `i + j`, complemented when exactly one of $i = n - 1$ and $j = k - 1$ holds. A complemented constant 0 is the constant 1, so it goes into `K`. Then the constants $2^{k-1}$, $2^{n-1}$ and $2^{n+k-1}$ are added, each only when its column is below `m`. The sum of the matrix gives `m` bits; result bits `m` to `w - 1` are copies of bit `m - 1`.
 
 ## The constant form
 
@@ -68,12 +68,12 @@ Digits at `i >= w` are not made. `s_k` is `x` shifted up by `k` with constant 0 
 - one `-1` at `k`: the adder of `0` and `~s_k` with carry-in 1;
 - `+1` at `k1` and `+1` at `k2`: the adder of `s_k1` and `s_k2`, carry-in 0;
 - one `+1` at `k1` and one `-1` at `k2` (in either order): the adder of `s_k1` and `~s_k2` with carry-in 1;
-- any other list (three or more digits, or two `-1` digits, which occur when a carry past the top is dropped: `c = 11` at `w = 4` is `-1` at 0 and `-1` at 2): a matrix of `m = w` columns. For each digit in ascending position, every bit `i` of `s_k` (complemented for `-1`) is placed at column `i`, the bits of `s_k` from 0 up, and for a `-1` the constant `2^0` is added. The result is the sum of the matrix.
+- any other list (three or more digits, or two `-1` digits, which occur when a carry past the top is dropped: `c = 11` at `w = 4` is `-1` at 0 and `-1` at 2): a matrix of `m = w` columns. For each digit in ascending position, every bit `i` of `s_k` (complemented for `-1`) is placed at column `i`, the bits of `s_k` from 0 up, and for a `-1` the constant $2^0$ is added. The result is the sum of the matrix.
 
 ## The sum of a matrix
 
 1. For every column `c` from 0 up where bit `c` of `K` is 1, the constant 1 is appended at the end of column `c`. (This is the only way a constant enters a column at the start.)
-2. While the tallest column has more than 2 bits: one stage with the target `d`, the largest number of the series `d_1 = 2`, `d_(j+1) = floor(1.5 * d_j)` (2, 3, 4, 6, 9, 13, 19, 28, 42, 63, ...) that is below the height of the tallest column.
+2. While the tallest column has more than 2 bits: one stage with the target `d`, the largest number of the series `d_1 = 2`, $d_{j+1} = \lfloor 1.5\, d_j \rfloor$ (2, 3, 4, 6, 9, 13, 19, 28, 42, 63, ...) that is below the height of the tallest column.
 3. Row 0 is bit 0 of every column and row 1 bit 1, the constant 0 where a column is shorter. The result is the adder of row 0 and row 1 with carry-in 0.
 
 ## One stage of the tree
@@ -97,11 +97,11 @@ The adder of `a` and `b` (`w` bits each) with a carry-in `cin` is the Brent-Kung
 
 - positions: when `cin` is not the constant 0, position 0 is the carry-in (`g = cin`, `p = 0`) and bit `i` is position `i + 1`; otherwise bit `i` is position `i`. `M` is the number of positions. A bit position has `g = a_i & b_i` and `p = a_i ^ b_i`.
 - the prefix operator `(g, p) o (g', p') = (g | p & g', p & p')`, the left operand the more significant group;
-- up-sweep: for `D = 1, 2, 4, ...` while `D < M`, for `i = 2D - 1, 4D - 1, ...` below `M`: cell `i` becomes `cell(i) o cell(i - D)`;
-- down-sweep: `D` starts at the smallest power of two with `2D >= M` (1 when `M <= 2`); for `D` from there down to 1, halving, for `i = 3D - 1, 5D - 1, ...` below `M`: cell `i` becomes `cell(i) o cell(i - D)`;
+- up-sweep: for `D = 1, 2, 4, ...` while $D < M$, for `i = 2D - 1, 4D - 1, ...` below `M`: cell `i` becomes `cell(i) o cell(i - D)`;
+- down-sweep: `D` starts at the smallest power of two with $2D \ge M$ (1 when $M \le 2$); for `D` from there down to 1, halving, for `i = 3D - 1, 5D - 1, ...` below `M`: cell `i` becomes `cell(i) o cell(i - D)`;
 - after both sweeps cell `i` holds the group `(G, P)` of positions `0..=i`. The carry into position `q` is the `G` of cell `q - 1` (0 for `q = 0`), and sum bit `i` is `p ^ carry` at the position of bit `i`.
 
-The carry into a position passes through at most `2 * ceil(log2(M)) - 1` prefix operators. Only the gates that a sum reads need to exist, and constants fold; neither changes the function of a cell, which is the group generate and propagate of its range.
+The carry into a position passes through at most $2 \lceil \log_2 M \rceil - 1$ prefix operators. Only the gates that a sum reads need to exist, and constants fold; neither changes the function of a cell, which is the group generate and propagate of its range.
 
 ## Scope
 

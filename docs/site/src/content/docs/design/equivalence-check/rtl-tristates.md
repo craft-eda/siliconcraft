@@ -36,6 +36,6 @@ A variable or a net that copies a net keeps the drive: the continuous assignment
 
 ## Cost
 
-The form walk visits each node of the skeleton once. A driver adds a constant number of nodes, a constant with `r` runs adds `r` nodes. The join is `O(pieces log pieces)` plus, for each segment, its drivers; a bus of `n` drivers over `w` bits costs `O(n w)` slice nodes at most. The recursion depth is capped at the expression depth, 512 levels (`EQV0125`).
+The form walk visits each node of the skeleton once. A driver adds a constant number of nodes, a constant with `r` runs adds `r` nodes. The join is $O(\mathrm{pieces} \log \mathrm{pieces})$ plus, for each segment, its drivers; a bus of `n` drivers over `w` bits costs $O(n w)$ slice nodes at most. The recursion depth is capped at the expression depth, 512 levels (`EQV0125`).
 
 The cases are `tests/rtl/tristate_*.sv`; `tests/it/map_tristate.rs` maps them, checks the nodes and builds the miter with the model.

@@ -45,4 +45,4 @@ A three-state net that drives the input of a library cell on the impl side (a pa
 
 ## Cost
 
-`from_liberty` reads each pin of each cell and parses each expression once. A module has one signal and node per node of the function trees plus a constant for ports and the register. `ModuleCache` builds a cell on its first use, so a design of millions of instances of a few hundred cells builds a few hundred modules. A lookup is `O(log cells)`. Mapping an instance costs one lookup. A pad costs one AIG input and one multiplexer per undriven-capable bit.
+`from_liberty` reads each pin of each cell and parses each expression once. A module has one signal and node per node of the function trees plus a constant for ports and the register. `ModuleCache` builds a cell on its first use, so a design of millions of instances of a few hundred cells builds a few hundred modules. A lookup is $O(\log \mathrm{cells})$. Mapping an instance costs one lookup. A pad costs one AIG input and one multiplexer per undriven-capable bit.
