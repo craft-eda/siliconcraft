@@ -530,23 +530,36 @@ impl Timer {
                 .ok_or_else(|| invariant("the library set has no library"))?
                 .library
                 .clone();
-            let unit = UnitRc::from_layers(
-                &first.layers,
-                u32::try_from(wire.layers).unwrap_or(u32::MAX),
+            // The signal estimate: an explicit RC, or the mean of the lowest `wire.layers`.
+            let signal = UnitRc::explicit(
+                "signal",
+                wire.signal_r_kohm_per_um,
+                wire.signal_c_ff_per_um,
+                wire.layers != 0,
             )?;
-            // A clock layer count below 0 takes the layers of the signal nets.
-            let clock_layers = if wire.clock_layers < 0 {
-                wire.layers
-            } else {
-                wire.clock_layers
-            };
-            let clock_unit = if clock_layers == wire.layers {
-                unit
-            } else {
-                UnitRc::from_layers(
+            let clock = UnitRc::explicit(
+                "clock",
+                wire.clock_r_kohm_per_um,
+                wire.clock_c_ff_per_um,
+                wire.clock_layers >= 0,
+            )?;
+            let unit = match signal {
+                Some(u) => u,
+                None => UnitRc::from_layers(
                     &first.layers,
-                    u32::try_from(clock_layers).unwrap_or(u32::MAX),
-                )?
+                    u32::try_from(wire.layers).unwrap_or(u32::MAX),
+                )?,
+            };
+            // The clock estimate is made lazily: a layer without RC is an error only when a
+            // net of the clock network has a wire model. Without a setting it is the signal one
+            // (a count below 0 takes `wire.layers`).
+            let clock_unit = match clock {
+                Some(u) => Ok(u),
+                None if wire.clock_layers < 0 => Ok(unit),
+                None => UnitRc::from_layers(
+                    &first.layers,
+                    u32::try_from(wire.clock_layers).unwrap_or(u32::MAX),
+                ),
             };
             let lut = Lut::load()?;
             let ctx = WireCtx {
@@ -555,8 +568,7 @@ impl Timer {
                 dbu_per_um: f64::from(first.dbu_per_micron),
                 knobs: crate::wire::steiner_knobs(knobs),
             };
-            wire_ctx = Some(ctx);
-            Some(build(&WireIn {
+            let model = build(&WireIn {
                 graph: &graph,
                 lib: &lib,
                 clk: &clk,
@@ -570,7 +582,9 @@ impl Timer {
                 knobs: ctx.knobs,
                 lut,
                 hfn: hfn.as_ref(),
-            })?)
+            })?;
+            wire_ctx = Some(ctx);
+            Some(model)
         } else {
             None
         };
@@ -1254,7 +1268,7 @@ impl Timer {
     /// # Errors
     /// `STN0001` for FLUTE tables that cannot be read; `TIM0401` for a pin without a location.
     pub fn net_parasitics(&self) -> Result<Option<Parasitics>, Diagnostic> {
-        let Some(ctx) = self.wire_ctx else {
+        let Some(ctx) = &self.wire_ctx else {
             return Ok(None);
         };
         let lut = Lut::load()?;
@@ -1275,7 +1289,7 @@ impl Timer {
         })?;
         Ok(Some(Parasitics {
             unit: ctx.unit,
-            clock_unit: ctx.clock_unit,
+            clock_unit: ctx.clock_unit.as_ref().ok().copied(),
             dbu_per_um: ctx.dbu_per_um,
             nets,
         }))

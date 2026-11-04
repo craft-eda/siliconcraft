@@ -93,14 +93,22 @@ fn without_rc() -> &'static LibSet {
 const INV: &str = "INVx1_ASAP7_75t_R";
 const DFF: &str = "DFFHQNx1_ASAP7_75t_R";
 
-const SDC: &str = "set_units -time ps -capacitance fF\n\
-    create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n\
-    create_generated_clock -name div -source [get_ports clk] -divide_by 2 [get_pins u_div/QN]\n";
+const SDC_PLAIN: &str = "set_units -time ps -capacitance fF\n\
+    create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n";
+const SDC_GENERATED: &str =
+    "create_generated_clock -name div -source [get_ports clk] -divide_by 2 [get_pins u_div/QN]\n";
+
+/// The design of [`toggle`], with the net `n_div` and the pin `u_b1/A` for a buffer move.
+struct Toggle {
+    db: Db,
+    n_div: sc_core::id::NetId,
+    sink: sc_core::id::PinId,
+}
 
 /// A toggle divider behind two inverters, placed 15 um apart: `u_div/QN -> u_b1 -> u_b2 ->
 /// {u_ff/CLK, u_fb -> u_div/D}`. The nets of `u_b1` and `u_b2` carry the data of the register
 /// and are in the clock network; the feedback net is a signal net.
-fn toggle(libs: &LibSet) -> Db {
+fn toggle(libs: &LibSet, generated: bool) -> Toggle {
     let dbu = f64::from(libs.libs[0].library.dbu_per_micron);
     let pt = |x: f64, y: f64| Point {
         x: (x * dbu).round() as i32,
@@ -128,6 +136,7 @@ fn toggle(libs: &LibSet) -> Db {
     t.set_libs(libs.clone()).unwrap();
     let top = t.add_module("top");
     t.set_top(Some(top)).unwrap();
+    let mut sink = None;
     let mut nets = std::collections::BTreeMap::new();
     let mut net = |t: &mut sc_db::Txn<'_>, n: &str| {
         *nets
@@ -153,16 +162,30 @@ fn toggle(libs: &LibSet) -> Db {
             let nid = net(&mut t, n);
             let pin = t.add_pin(inst, p).unwrap();
             t.connect(pin, Some(nid)).unwrap();
+            if name == "u_b1" && *p == "A" {
+                sink = Some(pin);
+            }
         }
         t.place(inst, pt(x, 0.0), Orient::N, PlaceStatus::Placed)
             .unwrap();
     }
-    t.add_constraints("t.sdc", {
-        sc_io::sdc::read(SDC.as_bytes(), "t.sdc").unwrap().0
-    })
+    let sdc = if generated {
+        format!("{SDC_PLAIN}{SDC_GENERATED}")
+    } else {
+        SDC_PLAIN.to_owned()
+    };
+    t.add_constraints(
+        "t.sdc",
+        sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap().0,
+    )
     .unwrap();
     let _ = t.commit("design");
-    db
+    let n_div = nets["n_div"];
+    Toggle {
+        db,
+        n_div,
+        sink: sink.unwrap(),
+    }
 }
 
 fn knobs() -> TimingKnobs {
@@ -174,15 +197,24 @@ fn knobs() -> TimingKnobs {
     }
 }
 
+fn timer_with(
+    libs: &LibSet,
+    generated: bool,
+    w: &WireKnobs,
+) -> Result<Timer, sc_api::diag::Diagnostic> {
+    let d = toggle(libs, generated);
+    let (mut t, _) = Timer::from_db(&d.db, &knobs(), w, &Job::new(None))?;
+    t.update(&Job::new(None)).unwrap();
+    Ok(t)
+}
+
 fn timer(libs: &LibSet, layers: i64, clock_layers: i64) -> Result<Timer, sc_api::diag::Diagnostic> {
-    let db = toggle(libs);
     let w = WireKnobs {
         layers,
         clock_layers,
+        ..WireKnobs::default()
     };
-    let (mut t, _) = Timer::from_db(&db, &knobs(), &w, &Job::new(None))?;
-    t.update(&Job::new(None)).unwrap();
-    Ok(t)
+    timer_with(libs, true, &w)
 }
 
 /// The mean of the values of the lowest `n` layers of one direction. M1 is vertical and M2
@@ -209,7 +241,7 @@ fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
     assert_eq!(p.unit.h, mean(4, true));
     assert_eq!(p.unit.v, mean(4, false));
     // Without a clock estimate the clock nets use the signal values.
-    assert_eq!(p.clock_unit, p.unit);
+    assert_eq!(p.clock_unit, Some(p.unit));
     assert_ne!(p.nets.len(), 0);
 }
 
@@ -235,9 +267,10 @@ fn clock_layers_change_the_clock_nets_only() {
     let a = same.net_parasitics().unwrap().unwrap();
     let b = split.net_parasitics().unwrap().unwrap();
     assert_eq!(a.unit, b.unit);
-    assert_eq!(b.clock_unit.h, mean(8, true));
-    assert_eq!(b.clock_unit.v, mean(8, false));
-    assert_ne!(b.clock_unit, b.unit);
+    let clock = b.clock_unit.unwrap();
+    assert_eq!(clock.h, mean(8, true));
+    assert_eq!(clock.v, mean(8, false));
+    assert_ne!(clock, b.unit);
     assert_eq!(a.nets.len(), b.nets.len());
     let (mut clock, mut signal) = (0, 0);
     for (x, y) in a.nets.iter().zip(&b.nets) {
@@ -258,4 +291,173 @@ fn clock_layers_change_the_clock_nets_only() {
     let late = |t: &mut Timer, v| t.arrival(v, sc_timing::Scenario(0)).unwrap()[0].1;
     let (mut same, mut split) = (same, split);
     assert_ne!(late(&mut split, v), late(&mut same, w));
+}
+
+const SIGNAL: (f64, f64) = (2.65684E-02, 1.65790E-01);
+const CLOCK: (f64, f64) = (2.14161E-02, 1.45426E-01);
+
+/// The explicit RC of `setRC.tcl` (`set_wire_rc -signal` and `-clock`).
+fn explicit() -> WireKnobs {
+    WireKnobs {
+        signal_r_kohm_per_um: SIGNAL.0,
+        signal_c_ff_per_um: SIGNAL.1,
+        clock_r_kohm_per_um: CLOCK.0,
+        clock_c_ff_per_um: CLOCK.1,
+        ..WireKnobs::default()
+    }
+}
+
+#[test]
+fn explicit_rc_is_the_unit_rc_of_each_kind_of_net() {
+    // The layer `Pad` has no RC and `wire.layers` is 0 (all layers): the values are enough.
+    // The library without the parameter works too: the layer RC is not read at all.
+    for libs in [with_rc(), without_rc()] {
+        let t = timer_with(libs, true, &explicit()).unwrap();
+        let p = t.net_parasitics().unwrap().unwrap();
+        assert_eq!((p.unit.h, p.unit.v), (SIGNAL, SIGNAL));
+        let clock = p.clock_unit.unwrap();
+        assert_eq!((clock.h, clock.v), (CLOCK, CLOCK));
+        // The trees follow: the feedback net is a signal net, `n_b1` a clock-member net.
+        let (mut sig, mut clk) = (0, 0);
+        for n in &p.nets {
+            let want = if t.clock_net().is_member(n.pins[0]) {
+                clk += 1;
+                CLOCK
+            } else {
+                sig += 1;
+                SIGNAL
+            };
+            let len_um = n.tree.length() as f64 / p.dbu_per_um;
+            let cap: f64 = n.rc.edge_c.iter().sum();
+            let res: f64 = n.rc.r.iter().sum();
+            let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * y.abs().max(1e-12);
+            assert!(close(cap, want.1 * len_um), "{}", t.net_name(n.net));
+            assert!(close(res, want.0 * len_um), "{}", t.net_name(n.net));
+        }
+        assert!(sig >= 1 && clk >= 2, "{sig} {clk}");
+    }
+}
+
+#[test]
+fn signal_rc_alone_leaves_the_clock_on_the_signal_values() {
+    let w = WireKnobs {
+        signal_r_kohm_per_um: SIGNAL.0,
+        signal_c_ff_per_um: SIGNAL.1,
+        ..WireKnobs::default()
+    };
+    let p = timer_with(without_rc(), true, &w)
+        .unwrap()
+        .net_parasitics()
+        .unwrap()
+        .unwrap();
+    assert_eq!(p.clock_unit, Some(p.unit));
+}
+
+#[test]
+fn a_value_and_a_layer_count_for_one_kind_is_tim0412() {
+    let w = WireKnobs {
+        layers: 3,
+        ..explicit()
+    };
+    let e = timer_with(with_rc(), true, &w).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0412");
+    assert!(
+        e.message.contains("wire.signal_r_kohm_per_um") && e.message.contains("`wire.layers`"),
+        "{}",
+        e.message
+    );
+    let w = WireKnobs {
+        clock_layers: 2,
+        ..explicit()
+    };
+    let e = timer_with(with_rc(), true, &w).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0412");
+    assert!(
+        e.message.contains("wire.clock_c_ff_per_um") && e.message.contains("`wire.clock_layers`"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn only_one_of_resistance_and_capacitance_is_tim0413() {
+    let w = WireKnobs {
+        signal_r_kohm_per_um: SIGNAL.0,
+        ..WireKnobs::default()
+    };
+    let e = timer_with(with_rc(), true, &w).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0413");
+    assert!(
+        e.message
+            .contains("`wire.signal_r_kohm_per_um` is set and `wire.signal_c_ff_per_um` is not"),
+        "{}",
+        e.message
+    );
+    let w = WireKnobs {
+        clock_c_ff_per_um: CLOCK.1,
+        ..WireKnobs::default()
+    };
+    let e = timer_with(with_rc(), true, &w).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0413");
+    assert!(
+        e.message
+            .contains("`wire.clock_c_ff_per_um` is set and `wire.clock_r_kohm_per_um` is not"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn a_bad_clock_estimate_fails_only_when_a_clock_net_needs_it() {
+    // `wire.clock_layers = 0` takes every layer, `Pad` included.
+    let w = WireKnobs {
+        layers: 3,
+        clock_layers: 0,
+        ..WireKnobs::default()
+    };
+    // With a generated clock on a register output, clock-member nets have wires.
+    let e = timer_with(with_rc(), true, &w).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0403");
+    assert!(e.message.contains("`Pad`"), "{}", e.message);
+    // Without one, the clock network is ideal and the setting is not read.
+    let t = timer_with(with_rc(), false, &w).unwrap();
+    assert!(t.net_parasitics().unwrap().is_some());
+}
+
+#[test]
+fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
+    use sc_core::geom::Point;
+    let libs = with_rc();
+    let buf = libs.cell("BUFx2_ASAP7_75t_R").unwrap();
+    let mv = |d: &Toggle| sc_timing::Move::Buffer {
+        net: d.n_div,
+        cell: buf,
+        sinks: vec![d.sink],
+        at: Point { x: 100_000, y: 0 },
+    };
+    let run = |w: &WireKnobs| {
+        let d = toggle(libs, true);
+        let (mut t, _) = Timer::from_db(&d.db, &knobs(), w, &Job::new(None)).unwrap();
+        t.update(&Job::new(None)).unwrap();
+        t.evaluate(&mv(&d), u32::MAX, &Job::new(None))
+    };
+    // The same RC for both kinds: the move is evaluated.
+    let same = WireKnobs {
+        layers: 3,
+        ..WireKnobs::default()
+    };
+    run(&same).unwrap();
+    // Another clock RC: the cone would time the new nets with the signal RC.
+    let split = WireKnobs {
+        layers: 3,
+        clock_layers: 8,
+        ..WireKnobs::default()
+    };
+    let e = run(&split).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0606");
+    assert!(
+        e.message.contains("`n_div`") && e.message.contains("wire.clock_layers"),
+        "{}",
+        e.message
+    );
 }

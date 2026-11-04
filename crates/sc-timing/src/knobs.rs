@@ -129,6 +129,20 @@ sc_api::knobs! {
         /// the clock estimate of a physical flow); -1 takes `wire.layers`. A clock network
         /// net that carries no data is ideal and has no wire. Proposed.
         clock_layers: i64 = -1, range(-1, i64::MAX), proposed, experimental, semantic;
+        /// Resistance of signal nets in kOhm per um, instead of the layer average (the
+        /// analogue of the signal wire RC of a physical flow). -1 is unset. Both this and
+        /// `wire.signal_c_ff_per_um` are set or neither, and a value excludes a nonzero
+        /// `wire.layers`. Proposed.
+        signal_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
+        /// Capacitance of signal nets in fF per um; see `wire.signal_r_kohm_per_um`.
+        signal_c_ff_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
+        /// Resistance of the nets of the clock network in kOhm per um, instead of the layer
+        /// average; -1 is unset. Both this and `wire.clock_c_ff_per_um` are set or neither,
+        /// and a value excludes `wire.clock_layers`. Proposed.
+        clock_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
+        /// Capacitance of the nets of the clock network in fF per um; see
+        /// `wire.clock_r_kohm_per_um`.
+        clock_c_ff_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
     }
 }
 

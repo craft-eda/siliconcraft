@@ -147,7 +147,7 @@ fn timer(db: &Db, k: &TimingKnobs) -> Timer {
 fn timer_layers(db: &Db, k: &TimingKnobs, layers: i64) -> Timer {
     let w = WireKnobs {
         layers,
-        clock_layers: -1,
+        ..WireKnobs::default()
     };
     let (mut t, _) = Timer::from_db(db, k, &w, &Job::new(None)).unwrap_or_else(|d| panic!("{d:?}"));
     t.update(&Job::new(None)).unwrap();

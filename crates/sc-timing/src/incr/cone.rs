@@ -544,7 +544,10 @@ impl Timer {
         // The overlay times both nets of the move with the signal unit RC, which is not what a
         // committed buffer on a data-carrying clock net would get.
         if self.clk.is_member(VertexId(driver))
-            && self.wire_ctx.is_some_and(|c| c.clock_unit != c.unit)
+            && self
+                .wire_ctx
+                .as_ref()
+                .is_some_and(|c| !matches!(&c.clock_unit, Ok(u) if *u == c.unit))
         {
             return Err(bad(format!(
                 "net `{net_name}` is on the clock network and `wire.clock_layers` gives it \
@@ -644,6 +647,7 @@ impl Timer {
         if self.wire.is_some() {
             let ctx = self
                 .wire_ctx
+                .as_ref()
                 .ok_or_else(|| invariant("a wire model without its context"))?;
             let lut = Lut::load()?;
             let w = WireIn {
