@@ -507,6 +507,7 @@ mod tests {
                 data: TileMetadata {
                     tile_id: 1,
                     unavailable_layers: vec![],
+                    technology_layers: vec![],
                 },
                 truncated: false,
                 next: None,
@@ -546,6 +547,7 @@ mod tests {
                 data: TileMetadata {
                     tile_id: 2,
                     unavailable_layers: vec![],
+                    technology_layers: vec![],
                 },
                 truncated: false,
                 next: None,

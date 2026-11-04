@@ -494,6 +494,11 @@ struct TileScheduler {
 pub(super) struct StableTiles {
     authority: DisplayRequest,
     scheduler: TileScheduler,
+    catalog: Option<
+        sc_view::cache::ReplyHandle<
+            sc_view::response::QueryResult<sc_view::response::TileMetadata>,
+        >,
+    >,
     cells: Vec<GridCell>,
     layers: Vec<LayerKind>,
     pub(super) cover: Option<sc_render::SceneCover>,
@@ -539,7 +544,7 @@ impl StableTiles {
             .checked_mul(axis(screen.height())?)
             .ok_or(GridError::Capacity)?;
         let regions = cells
-            .checked_mul(9)
+            .checked_mul(LayerKind::COUNT)
             .and_then(|n| n.checked_mul(2))
             .ok_or(GridError::Capacity)?;
         let (profile, credit, cache_capacity) = install_profile(client, regions)?;
@@ -559,6 +564,7 @@ impl StableTiles {
         Ok(Self {
             authority,
             scheduler,
+            catalog: None,
             cells: Vec::new(),
             layers: Vec::new(),
             cover: None,
@@ -586,6 +592,7 @@ impl StableTiles {
         Self {
             authority,
             scheduler,
+            catalog: None,
             cells: Vec::new(),
             layers: Vec::new(),
             cover: None,
@@ -752,8 +759,15 @@ impl StableTiles {
         self.current_ready
             && self.cover.as_ref().is_some_and(|cover| {
                 cover.regions().iter().all(|region| {
-                    !matches!(region.layer, LayerKind::Rows | LayerKind::Pins)
-                        || region.scene.lod() >= 2
+                    !matches!(
+                        region.layer,
+                        LayerKind::Rows
+                            | LayerKind::Pins
+                            | LayerKind::Routes
+                            | LayerKind::Vias
+                            | LayerKind::PowerPins
+                            | LayerKind::CellObstructions
+                    ) || region.scene.lod() >= 2
                 })
             })
     }
@@ -932,6 +946,25 @@ impl StableTiles {
             return None;
         }
         let scene = self.accept_scene(client, request, key, reply)?;
+        let displayed_scene = displayed.as_ref().and_then(|(cover, single)| {
+            single.as_ref().or_else(|| {
+                cover
+                    .as_ref()
+                    .and_then(|cover| cover.regions().first().map(|region| &region.scene))
+            })
+        });
+        if displayed_scene.is_some_and(|old| {
+            old.key() == scene.key()
+                && old.metadata().data.technology_layers != scene.metadata().data.technology_layers
+        }) {
+            self.scheduler.fail(key, WorkFailure::Incomplete);
+            self.incomplete = true;
+            let _ = client.finish_tile_pooled(request);
+            return None;
+        }
+        if self.catalog.is_none() {
+            self.catalog = Some(scene.metadata_handle().clone());
+        }
         if !self.scheduler.complete(self.authority, key, scene.clone()) {
             return None;
         }
@@ -1031,6 +1064,14 @@ impl StableTiles {
             let _ = client.finish_tile_pooled(request);
             return None;
         };
+        if let Some(catalog) = &self.catalog {
+            if catalog.data.technology_layers != scene.metadata().data.technology_layers {
+                self.scheduler.fail(key, WorkFailure::Incomplete);
+                self.incomplete = true;
+                let _ = client.finish_tile_pooled(request);
+                return None;
+            }
+        }
         let coverage = Coverage::classify(
             key.lod,
             scene.metadata().truncated,
@@ -1352,8 +1393,15 @@ fn compose_cover(
         );
         let mixed_levels = layer_cells.iter().any(|cell| cell.level != cells[0].level);
         let layer_cover = compose_layer(cache, authority, template, &layer_cells, capacity)?;
-        let preserve_source = matches!(layer, LayerKind::Rows | LayerKind::Pins)
-            && layer_cover.has_aggregate
+        let preserve_source = matches!(
+            layer,
+            LayerKind::Rows
+                | LayerKind::Pins
+                | LayerKind::Routes
+                | LayerKind::Vias
+                | LayerKind::PowerPins
+                | LayerKind::CellObstructions
+        ) && layer_cover.has_aggregate
             && fallback.is_some_and(|old| {
                 old.regions()
                     .iter()
@@ -1422,7 +1470,16 @@ fn deferred_layers_covered(
             {
                 // Coarse pin/row unions are intentionally not painted and do
                 // not establish truthful retained-source coverage.
-                if matches!(layer, LayerKind::Pins | LayerKind::Rows) && region.scene.lod() < 2 {
+                if matches!(
+                    layer,
+                    LayerKind::Pins
+                        | LayerKind::Rows
+                        | LayerKind::Routes
+                        | LayerKind::Vias
+                        | LayerKind::PowerPins
+                        | LayerKind::CellObstructions
+                ) && region.scene.lod() < 2
+                {
                     continue;
                 }
                 let bounds = TileGrid::bounds(cell_from_clip(region.clip)?)?;
@@ -1662,7 +1719,14 @@ fn compose_layer(
         .iter()
         .copied()
         .all(|cell| exact(cache, cell).is_some());
-    let pins_wait_for_all = template.layer == LayerKind::Pins && !all_exact;
+    let pins_wait_for_all = matches!(
+        template.layer,
+        LayerKind::Pins
+            | LayerKind::Routes
+            | LayerKind::Vias
+            | LayerKind::PowerPins
+            | LayerKind::CellObstructions
+    ) && !all_exact;
     let pin_ancestors_complete = !pins_wait_for_all
         || cells
             .iter()
@@ -1746,11 +1810,18 @@ impl TileScheduler {
                 .peek(key)
                 .is_some_and(|scene| !scene.metadata().truncated)
         };
-        if key.layer == LayerKind::Pins {
+        if matches!(
+            key.layer,
+            LayerKind::Pins
+                | LayerKind::Routes
+                | LayerKind::Vias
+                | LayerKind::PowerPins
+                | LayerKind::CellObstructions
+        ) {
             let mut exact = self
                 .wanted
                 .iter()
-                .filter(|candidate| candidate.layer == LayerKind::Pins && candidate.lod == 2)
+                .filter(|candidate| candidate.layer == key.layer && candidate.lod == 2)
                 .peekable();
             return exact.peek().is_some() && exact.all(exact_present);
         }
@@ -2012,6 +2083,7 @@ mod tests {
             data: TileMetadata {
                 tile_id: 7,
                 unavailable_layers: vec![],
+                technology_layers: vec![],
             },
             truncated: false,
             next: None,
@@ -2074,6 +2146,7 @@ mod tests {
         let mut stable = StableTiles {
             authority,
             scheduler,
+            catalog: None,
             cells: vec![exact.cell],
             layers: vec![exact.layer],
             cover: None,
@@ -2338,6 +2411,7 @@ mod tests {
         let mut stable = StableTiles {
             authority,
             scheduler,
+            catalog: None,
             cells: Vec::new(),
             layers: Vec::new(),
             cover: Some(old.clone()),
@@ -2416,6 +2490,7 @@ mod tests {
         let mut stable = StableTiles {
             authority,
             scheduler: TileScheduler::new(authority, std::num::NonZeroUsize::new(4).unwrap()),
+            catalog: None,
             cells: Vec::new(),
             layers: Vec::new(),
             cover: Some(old),
@@ -2648,6 +2723,7 @@ mod tests {
         let mut stable = StableTiles {
             authority,
             scheduler,
+            catalog: None,
             cells: vec![parent.cell],
             layers: vec![LayerKind::Instances],
             cover: None,
@@ -2713,6 +2789,7 @@ mod tests {
         let mut stable = StableTiles {
             authority,
             scheduler,
+            catalog: None,
             cells: vec![parent.cell],
             layers: vec![LayerKind::Instances],
             cover: Some(old.clone()),

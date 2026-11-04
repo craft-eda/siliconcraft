@@ -36,15 +36,24 @@ struct Leaf {
     object: Option<ObjectId>,
     coordinates: [i32; 4],
     shape: usize,
+    technology: Option<u32>,
 }
 impl Ord for Leaf {
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.layer, self.object, self.shape, self.coordinates).cmp(&(
-            other.layer,
-            other.object,
-            other.shape,
-            other.coordinates,
-        ))
+        (
+            self.layer,
+            self.object,
+            self.shape,
+            self.coordinates,
+            self.technology,
+        )
+            .cmp(&(
+                other.layer,
+                other.object,
+                other.shape,
+                other.coordinates,
+                other.technology,
+            ))
     }
 }
 impl PartialOrd for Leaf {
@@ -183,6 +192,7 @@ impl SceneIndex {
                 object: None,
                 coordinates: coordinates(die),
                 shape: 0,
+                technology: None,
             });
             availability.represented[0] = true;
             charge(job, 0)?;

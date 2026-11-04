@@ -20,34 +20,42 @@ title = "DM Sans"
 url = "https://github.com/google/fonts/tree/main/ofl/dmsans"
 
 [vectorcraft-app-icon]
+uncited = true
 title = "VectorCraft application icon assets"
 url = "https://github.com/storytold/vectorcraft/blob/1a2a48580c1ced4ad3f088b9b8675b519f3db7f4/assets/app-icon/README.md"
 
 [eframe-app-icon]
+uncited = true
 title = "eframe native application icon integration"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/eframe/src/native/app_icon.rs"
 
 [resvg-0451]
+uncited = true
 title = "resvg 0.45.1"
 url = "https://docs.rs/crate/resvg/0.45.1"
 
 [icns-050]
+uncited = true
 title = "icns 0.5.0"
 url = "https://docs.rs/crate/icns/0.5.0"
 
 [apple-high-resolution-icons]
+uncited = true
 title = "High Resolution Guidelines for OS X: Optimizing for High Resolution"
 url = "https://developer.apple.com/library/archive/documentation/GraphicsAnimation/Conceptual/HighResolutionOSX/Optimizing/Optimizing.html"
 
 [kurbo-0131]
+uncited = true
 title = "kurbo 0.13.1"
 url = "https://docs.rs/crate/kurbo/0.13.1"
 
 [kurbo-line-0131]
+uncited = true
 title = "kurbo 0.13.1 line.rs"
 url = "https://docs.rs/kurbo/0.13.1/src/kurbo/line.rs.html"
 
 [liang-barsky-slater-clipping]
+uncited = true
 authors = ["You-Dong Liang", "Brian A. Barsky", "Mel Slater"]
 title = "Some Improvements to a Parametric Line Clipping Algorithm"
 url = "https://www2.eecs.berkeley.edu/Pubs/TechRpts/1992/Archive/CSD-92-688.pdf"
@@ -583,30 +591,37 @@ title = "The Rust standard library: Arc implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/sync.rs"
 
 [egui-console-state]
+uncited = true
 title = "egui TextEdit state"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/widgets/text_edit/state.rs"
 
 [egui-console-output]
+uncited = true
 title = "egui IME surrounding text output"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/data/output.rs"
 
 [egui-console-editor]
+uncited = true
 title = "egui TextEdit widget"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/widgets/text_edit/builder.rs"
 
 [egui-console-store]
+uncited = true
 title = "egui IdTypeMap"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/util/id_type_map.rs"
 
 [rust-str-owned-layout]
+uncited = true
 title = "The Rust standard library: owned string slices"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/str.rs"
 
 [rust-slice-owned-layout]
+uncited = true
 title = "The Rust standard library: owned slices"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/slice.rs"
 
 [rust-string-clone-layout]
+uncited = true
 title = "The Rust standard library: String implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/string.rs"
 
@@ -615,6 +630,7 @@ title = "The Rust standard library: Box implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/boxed.rs"
 
 [rust-global-alloc-layout]
+uncited = true
 title = "The Rust standard library: allocation implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/alloc.rs"
 
@@ -635,10 +651,12 @@ title = "lru changelog"
 url = "https://raw.githubusercontent.com/jeromefroe/lru-rs/master/CHANGELOG.md"
 
 [maplibre-raster-tilesize]
+uncited = true
 title = "MapLibre Style Specification: raster tileSize"
 url = "https://raw.githubusercontent.com/maplibre/maplibre-style-spec/main/src/reference/v8.json"
 
 [maplibre-tile-lifecycle]
+uncited = true
 title = "Life of a Tile"
 url = "https://github.com/maplibre/maplibre-gl-js/blob/main/developer-guides/life-of-a-tile.md"
 
@@ -709,14 +727,17 @@ title = "Crossbeam epoch 0.9.21 internal implementation"
 url = "https://docs.rs/crate/crossbeam-epoch/0.9.21/source/src/internal.rs"
 
 [crossbeam-channel]
+uncited = true
 title = "crossbeam-channel 0.5.17"
 url = "https://docs.rs/crate/crossbeam-channel/0.5.17"
 
 [rust-sync-layout]
+uncited = true
 title = "Rust standard library synchronization implementation"
 url = "https://github.com/rust-lang/rust/tree/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/sync"
 
 [rust-libc]
+uncited = true
 title = "libc 0.2.191"
 url = "https://docs.rs/crate/libc/0.2.191"
 
@@ -733,14 +754,17 @@ title = "rstar 0.13.0 builds"
 url = "https://docs.rs/crate/rstar/0.13.0/builds"
 
 [rstar-013-node]
+uncited = true
 title = "rstar node implementation"
 url = "https://github.com/georust/rstar/blob/82c969d4677a6f624900056e044d7e7ec8439c18/rstar/src/node.rs"
 
 [rstar-013-insertion]
+uncited = true
 title = "rstar R-star insertion implementation"
 url = "https://github.com/georust/rstar/blob/82c969d4677a6f624900056e044d7e7ec8439c18/rstar/src/algorithm/rstar.rs"
 
 [rstar-013-aabb]
+uncited = true
 title = "rstar axis-aligned bounding box implementation"
 url = "https://github.com/georust/rstar/blob/82c969d4677a6f624900056e044d7e7ec8439c18/rstar/src/aabb.rs"
 
@@ -753,6 +777,7 @@ title = "The Rust standard library: RawVec implementation"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/raw_vec/mod.rs"
 
 [rust-atomic-ordering]
+uncited = true
 title = "Ordering in std::sync::atomic"
 url = "https://doc.rust-lang.org/std/sync/atomic/enum.Ordering.html"
 
@@ -789,10 +814,12 @@ title = "The Rust standard library: short C string conversion"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/std/src/sys/helpers/small_c_string.rs"
 
 [rust-smallsort]
+uncited = true
 title = "The Rust standard library: small slice sorting"
 url = "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/core/src/slice/sort/shared/smallsort.rs"
 
 [mit-bfs]
+uncited = true
 authors = ["Erik Demaine"]
 title = "Lecture 13: Breadth-First Search (BFS)"
 venue = "MIT OpenCourseWare, Introduction to Algorithms"
@@ -808,10 +835,12 @@ title = "petgraph: Graph data structure library for Rust"
 url = "https://github.com/petgraph/petgraph"
 
 [petgraph-union-find]
+uncited = true
 title = "UnionFind in petgraph::unionfind"
 url = "https://docs.rs/petgraph/0.8.3/petgraph/unionfind/struct.UnionFind.html"
 
 [mit-heapsort]
+uncited = true
 authors = ["Srini Devadas"]
 title = "Lecture 4: Heaps and Heap Sort"
 venue = "MIT OpenCourseWare, Introduction to Algorithms"
@@ -827,30 +856,37 @@ title = "slice - Rust"
 url = "https://doc.rust-lang.org/std/primitive.slice.html#method.sort_unstable_by"
 
 [getrandom-043]
+uncited = true
 title = "getrandom 0.4.3"
 url = "https://docs.rs/crate/getrandom/0.4.3"
 
 [getrandom-project]
+uncited = true
 title = "getrandom: system's random number generator"
 url = "https://github.com/rust-random/getrandom"
 
 [rust-unixstream]
+uncited = true
 title = "UnixStream in std::os::unix::net"
 url = "https://doc.rust-lang.org/std/os/unix/net/struct.UnixStream.html"
 
 [rust-unixdatagram]
+uncited = true
 title = "UnixDatagram in std::os::unix::net"
 url = "https://doc.rust-lang.org/stable/std/os/unix/net/struct.UnixDatagram.html"
 
 [polling-poller]
+uncited = true
 title = "Poller in polling"
 url = "https://docs.rs/polling/3.11.0/polling/struct.Poller.html"
 
 [rust-file-lock]
+uncited = true
 title = "File in std::fs"
 url = "https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock"
 
 [rust-join-handle]
+uncited = true
 title = "JoinHandle in std::thread"
 url = "https://doc.rust-lang.org/std/thread/struct.JoinHandle.html"
 
@@ -863,6 +899,7 @@ title = "mkfifo"
 url = "https://pubs.opengroup.org/onlinepubs/9799919799/utilities/mkfifo.html"
 
 [rustix-uid]
+uncited = true
 title = "geteuid in rustix::process"
 url = "https://docs.rs/rustix/1.1.5/rustix/process/fn.geteuid.html"
 
@@ -884,6 +921,7 @@ title = "nix 0.31.3 unistd.rs"
 url = "https://docs.rs/crate/nix/0.31.3/source/src/unistd.rs"
 
 [rustix-rename]
+uncited = true
 title = "renameat_with in rustix::fs"
 url = "https://docs.rs/rustix/1.1.5/rustix/fs/fn.renameat_with.html"
 
@@ -898,38 +936,47 @@ year = 2024
 url = "https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html"
 
 [serde-observation-content]
+uncited = true
 title = "serde/src/private/de.rs"
 url = "https://github.com/serde-rs/serde/blob/7fc3b4c30c94f73a96ebd1553f2b090d928fc3a8/serde/src/private/de.rs"
 
 [serde-json-observation-decoder]
+uncited = true
 title = "serde_json/src/de.rs"
 url = "https://github.com/serde-rs/json/blob/20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8/src/de.rs"
 
 [serde-json-observation-error]
+uncited = true
 title = "serde_json/src/error.rs"
 url = "https://github.com/serde-rs/json/blob/20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8/src/error.rs"
 
 [egui-observation-galley-cache]
+uncited = true
 title = "epaint/src/text/galley_cache.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/galley_cache.rs"
 
 [egui-observation-font-pass]
+uncited = true
 title = "epaint/src/text/fonts.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/fonts.rs"
 
 [egui-scene-text-layout]
+uncited = true
 title = "epaint/src/text/text_layout_types.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/text_layout_types.rs"
 
 [egui-scene-grapheme]
+uncited = true
 title = "epaint/src/text/grapheme.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint/src/text/grapheme.rs"
 
 [egui-metrics-scroll]
+uncited = true
 title = "egui/src/containers/scroll_area.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/containers/scroll_area.rs"
 
 [egui-metrics-label]
+uncited = true
 title = "egui/src/widgets/label.rs"
 url = "https://github.com/storytold/egui/blob/6d518fc799681571963842f95b55a6b68431b15a/crates/egui/src/widgets/label.rs"
 # Timing-driven synthesis: mapping, buffering, sizing, wire models and open kits

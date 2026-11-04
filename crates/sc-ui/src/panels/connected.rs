@@ -26,7 +26,9 @@ pub(super) fn body(
 ) {
     match panel {
         Panel::Canvas => canvas(ui, session, tool, occlusion),
-        Panel::Layers => layers(ui, session),
+        Panel::Layers => {
+            egui::ScrollArea::vertical().show(ui, |ui| layers(ui, session));
+        }
         Panel::Hierarchy => hierarchy(ui, session),
         Panel::Properties => properties(ui, session),
         Panel::Diagnostics => {
@@ -36,17 +38,7 @@ pub(super) fn body(
                 for message in diagnostics.iter().chain(&session.diagnostics) {
                     ui.label(message);
                 }
-                for layer in [
-                    LayerKind::Die,
-                    LayerKind::Core,
-                    LayerKind::Rows,
-                    LayerKind::Instances,
-                    LayerKind::Pins,
-                    LayerKind::Blockages,
-                    LayerKind::LogicalConnections,
-                    LayerKind::Labels,
-                    LayerKind::Density,
-                ] {
+                for layer in LayerKind::ALL {
                     if let Some(unavailable) = layer_unavailable(session, layer) {
                         ui.label(format!(
                             "{:?}: {}{}",
@@ -185,15 +177,12 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
         false,
     );
     if let Some(unavailable) = layer_unavailable(session, LayerKind::Pins) {
-        ui.weak(format!(
-            "Pin geometry (shared source): {}{}",
-            unavailable.reason,
-            if unavailable.partial {
-                " · partial"
-            } else {
-                ""
-            }
-        ));
+        ui.small(if unavailable.partial {
+            "Pins partial"
+        } else {
+            "Pins unavailable"
+        })
+        .on_hover_text(&unavailable.reason);
     }
     for (layer, label, color, outline) in [
         (
@@ -216,6 +205,20 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
             egui::Color32::YELLOW,
             true,
         ),
+        (LayerKind::Routes, "Routes", egui::Color32::CYAN, false),
+        (LayerKind::Vias, "Vias", egui::Color32::CYAN, false),
+        (
+            LayerKind::PowerPins,
+            "Power pins",
+            egui::Color32::CYAN,
+            false,
+        ),
+        (
+            LayerKind::CellObstructions,
+            "Cell obstructions",
+            egui::Color32::CYAN,
+            false,
+        ),
         (
             LayerKind::Labels,
             "Instance labels",
@@ -231,22 +234,54 @@ fn layers(ui: &mut egui::Ui, session: &mut Session) {
     ] {
         let mut visible = session.visibility.show(layer);
         super::layer(ui, &mut visible, label, color, outline);
+        if layer == LayerKind::CellObstructions {
+            ui.small("Details")
+                .on_hover_text("Library routing obstructions; not full internal cell layout.");
+        }
         session.visibility.set(layer, visible);
         if let Some(unavailable) = layer_unavailable(session, layer) {
-            ui.weak(format!(
-                "{}{}",
-                unavailable.reason,
-                if unavailable.partial {
-                    " · partial"
-                } else {
-                    ""
+            ui.small(if unavailable.partial {
+                "Partial"
+            } else {
+                "Unavailable"
+            })
+            .on_hover_text(&unavailable.reason);
+        }
+    }
+    ui.separator();
+    ui.label("Technology layers");
+    let scene = session.scene.as_ref().or_else(|| {
+        session
+            .cover
+            .as_ref()
+            .and_then(|cover| cover.regions().first().map(|region| &region.scene))
+    });
+    if let Some(scene) = scene {
+        if session.visibility.technology_scope() != Some(scene.key()) {
+            ui.weak("Layer controls unavailable.");
+        } else {
+            for technology in &scene.metadata().data.technology_layers {
+                let mut visible = session.visibility.show_technology(technology.id);
+                let before = visible;
+                super::layer(
+                    ui,
+                    &mut visible,
+                    &technology.name,
+                    sc_render::technology_color(technology.id),
+                    false,
+                );
+                if visible != before && !session.visibility.set_technology(technology.id, visible) {
+                    ui.weak("Layer control unavailable.");
                 }
-            ));
+            }
         }
     }
     session.refresh_visible_layers();
     ui.separator();
-    ui.weak("Routed geometry, timing overlays and quantitative density are unavailable.");
+    ui.weak("Timing overlays and quantitative density are unavailable.");
+    if session.visibility.any_hidden_technology() {
+        ui.weak("Endpoint highlights without a known technology layer are hidden.");
+    }
     if session.geometry_incomplete() {
         ui.label(
             "Some geometry is omitted at this view. Zooming in or hiding other categories can reveal it.",
@@ -574,6 +609,7 @@ fn endpoint_details(ui: &mut egui::Ui, endpoint: &NetEndpoint) {
             source,
             bounds,
             anchor,
+            ..
         } => {
             ui.weak(format!(
                 "Source {:?} {} · bounds {bounds:?} · anchor {anchor:?} DBU",

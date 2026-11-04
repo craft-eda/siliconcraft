@@ -1,9 +1,9 @@
 ---
 title: Tools and UI
-description: Step contracts, flows, the run directory, command help, the terminal UI.
+description: Command execution, persistent runs and native viewer architecture.
 ---
 
-This group covers how steps are chained and watched. Each command declares what it needs from a design; a flow is checked against those declarations; a run writes its directory and checkpoints; the terminal UI is how a person works with a run.
+Commands declare what they need from a design. A flow checks those declarations and records execution in a persistent run. Terminal and native interfaces use the same command engine; the native viewer reads immutable publications through a separate view protocol.
 
 ```mermaid
 flowchart TD
@@ -21,8 +21,9 @@ flowchart TD
 3. [Run directory and resume](/design/tools-and-ui/run-directory-and-resume/): the files of a run and how it resumes.
 4. [Command help](/design/tools-and-ui/command-help/): one source for `sc help`, `--help` and the command pages.
 5. [Terminal UI](/design/tools-and-ui/terminal-ui/): run reporting on three channels, `sc run`, `sc watch`.
-6. [Native workstation](/design/tools-and-ui/native-workstation/): shared native chrome and fixture layout and timing views.
+6. [Native workstation](/design/tools-and-ui/native-workstation/): component responsibilities, local sessions, tile caching and interaction.
 7. [View protocol](/design/tools-and-ui/view-protocol/): bounded wire types, exact view identities and snapshot leases.
-8. [View geometry](/design/tools-and-ui/view-geometry/): real geometry, spatial accounting and bounded tile queries.
-9. [Benchmark charts](/design/tools-and-ui/benchmark-charts/): the chart library of the benchmark pages and how the pages degrade without JavaScript.
-10. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.
+8. [View transport](/design/tools-and-ui/view-transport/): checkpoint serving, discovery and connections.
+9. [View geometry](/design/tools-and-ui/view-geometry/): real geometry, spatial accounting and bounded tile queries.
+10. [Benchmark charts](/design/tools-and-ui/benchmark-charts/): the chart library of the benchmark pages and how the pages degrade without JavaScript.
+11. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.

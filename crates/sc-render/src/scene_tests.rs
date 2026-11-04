@@ -75,17 +75,7 @@ fn decoder(tile: &Tile) -> ResponseDecoder {
                 ),
                 lod: tile.lod,
                 max_records: u32::try_from(tile.records.len().max(100)).unwrap(),
-                layers: vec![
-                    LayerKind::Die,
-                    LayerKind::Core,
-                    LayerKind::Rows,
-                    LayerKind::Instances,
-                    LayerKind::Pins,
-                    LayerKind::Blockages,
-                    LayerKind::LogicalConnections,
-                    LayerKind::Labels,
-                    LayerKind::Density,
-                ],
+                layers: LayerKind::ALL.to_vec(),
             }),
         )
         .unwrap();
@@ -96,7 +86,7 @@ fn metadata(key: ViewKey, tile_id: u64) -> Vec<u8> {
         FrameKind::Json,
         serde_json::to_vec(&serde_json::json!({
         "jsonrpc": "2.0", "id": "1", "result": QueryResult {
-            key, data: TileMetadata { tile_id, unavailable_layers: vec![] },
+            key, data: TileMetadata { tile_id, unavailable_layers: vec![], technology_layers: vec![sc_view::response::TechnologyLayer { id: 42, name: "metal42".into() }] },
             truncated: false, next: None } }))
         .unwrap(),
     )
@@ -820,6 +810,7 @@ fn cover_paints_only_same_key_inspection_overlay() {
         },
         bounds: [10, 20, 30, 40],
         anchor: [10, 20],
+        technology_layer: None,
     };
     let frame = |reference| {
         let ctx = egui::Context::default();
@@ -1031,6 +1022,56 @@ fn paint_records_preserves_borrowed_forward_reverse_and_same_layer_order() {
 }
 
 #[test]
+fn technology_shapes_paint_obstructions_below_connections_and_labels_last() {
+    let records = [
+        LayerKind::Instances,
+        LayerKind::Pins,
+        LayerKind::Labels,
+        LayerKind::Routes,
+        LayerKind::Vias,
+        LayerKind::PowerPins,
+        LayerKind::CellObstructions,
+    ]
+    .map(|layer| TileRecord {
+        layer,
+        object: None,
+        coordinates: [0, 0, 10, 10],
+        value: match layer {
+            LayerKind::Labels => RecordValue::Label(0),
+            LayerKind::Instances => RecordValue::Rectangle,
+            _ => RecordValue::LayerRectangle(42),
+        },
+    });
+    let mut source = tile(records.to_vec());
+    source.label_pool = vec![1, 0, b'x'];
+    let scene = Scene::from_tile(key(), reply(source)).unwrap();
+    let expected = [
+        LayerKind::Instances,
+        LayerKind::CellObstructions,
+        LayerKind::Routes,
+        LayerKind::Pins,
+        LayerKind::PowerPins,
+        LayerKind::Vias,
+        LayerKind::Labels,
+    ];
+    assert_eq!(
+        scene
+            .paint_records()
+            .map(|record| record.layer)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        scene
+            .paint_records()
+            .rev()
+            .map(|record| record.layer)
+            .collect::<Vec<_>>(),
+        expected.into_iter().rev().collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn canonical_paint_order_hidden_layers_and_marquee_agree() {
     let mut pin = record(Some(8), [-5, -5, 10, 10]);
     pin.layer = LayerKind::Pins;
@@ -1199,6 +1240,7 @@ fn native_endpoint_overlay_rejects_incompatible_view_and_hidden_pins() {
         },
         bounds: [10, 20, 30, 40],
         anchor: [10, 20],
+        technology_layer: None,
     };
     let frame = |overlay, visible| {
         let mut viewport = Viewport::physical();
@@ -1251,7 +1293,7 @@ fn native_endpoint_overlay_rejects_incompatible_view_and_hidden_pins() {
         geometry,
     };
     let mut visible = SceneVisibility::default();
-    let painted = frame(overlay, visible);
+    let painted = frame(overlay, visible.clone());
     assert_eq!(
         painted.len(),
         2,
@@ -1266,12 +1308,12 @@ fn native_endpoint_overlay_rejects_incompatible_view_and_hidden_pins() {
                 object: wrong,
                 geometry
             },
-            visible
+            visible.clone()
         ),
         []
     );
     visible.set(LayerKind::Pins, false);
-    assert_eq!(frame(overlay, visible), []);
+    assert_eq!(frame(overlay, visible.clone()), []);
     assert_eq!(overlay.pick([20.0, 30.0], 0.0, &visible), None);
 }
 
@@ -1349,6 +1391,7 @@ fn partial_and_truncated_metadata_stays_owned_with_the_scene() {
                 reason: "unplaced objects have no geometry".into(),
                 partial: true,
             }],
+            technology_layers: vec![],
         },
         truncated: true,
         next: None,
@@ -1644,6 +1687,7 @@ fn pin_categories_hide_scene_and_same_key_overlay_selection_outlines() {
         source,
         bounds,
         anchor: [0, 0],
+        technology_layer: None,
     };
     let cell_geometry = geometry(cell, [0, 0, 40, 40]);
     let port_geometry = geometry(io, [60, 0, 100, 40]);
@@ -1878,8 +1922,10 @@ fn supplied_rows_paint_by_default_under_instances_and_toggle_picking() {
     .unwrap();
     let mut visibility = SceneVisibility::default();
     assert_eq!(
-        crate::scene::LAYERS.map(|layer| visibility.show(layer)),
-        [true, true, true, true, true, true, false, true, false]
+        LayerKind::ALL.map(|layer| visibility.show(layer)),
+        [
+            true, true, true, true, true, true, false, true, false, true, true, true, true
+        ]
     );
     let painted = paint_fixture(&scene, 1.0, &visibility);
     let strokes: Vec<_> = painted
@@ -2067,6 +2113,7 @@ fn empty_selection_keeps_base_inspection_overlay_and_active_marquee() {
             source: endpoint.object,
             bounds: [60, 20, 80, 40],
             anchor: [60, 20],
+            technology_layer: None,
         },
     };
     let ctx = egui::Context::default();
@@ -2833,6 +2880,7 @@ fn cell_marquee_actual_egui_excludes_rows_pins_blockages_and_overlay() {
             },
             bounds: [25, 15, 55, 25],
             anchor: [25, 15],
+            technology_layer: None,
         },
     };
     for modifiers in [
@@ -2906,4 +2954,135 @@ fn cell_marquee_actual_egui_excludes_rows_pins_blockages_and_overlay() {
             }
         }
     }
+}
+
+#[test]
+fn technology_visibility_filters_picking_and_resets_for_new_view() {
+    let mut route = record(Some(7), [0, 0, 20, 20]);
+    route.layer = LayerKind::Routes;
+    route.value = RecordValue::LayerRectangle(42);
+    let scene = Scene::from_tile(key(), reply(tile(vec![route]))).unwrap();
+    let mut visible = SceneVisibility::default();
+    visible.test_technology_catalog(scene.key(), scene.metadata_handle().clone());
+    assert!(
+        !visible.show_technology(43),
+        "unknown technology cannot be shown"
+    );
+    assert!(scene.pick([10.0, 10.0], 0.0, &visible).is_some());
+    let has_color = |output: &egui::FullOutput| {
+        output.shapes.iter().any(|item| {
+        matches!(&item.shape, egui::Shape::Rect(rect) if rect.stroke.color == crate::technology_color(42))
+    })
+    };
+    let painted = paint_fixture(&scene, 1.0, &visible);
+    assert!(has_color(&painted));
+    painted.drop_without_applying_deltas();
+    assert!(visible.set_technology(42, false));
+    assert!(scene.pick([10.0, 10.0], 0.0, &visible).is_none());
+    let hidden = paint_fixture(&scene, 1.0, &visible);
+    assert!(!has_color(&hidden));
+    hidden.drop_without_applying_deltas();
+    assert!(!visible.show_technology(42));
+    assert_eq!(visible.technology_scope(), Some(scene.key()));
+    assert!(!visible.show_technology(42));
+    let mut next = scene.key();
+    next.epoch += 1;
+    visible.test_technology_scope(next, 1);
+    assert!(visible.show_technology(42));
+}
+
+#[test]
+fn cover_rejects_inconsistent_technology_catalog_for_one_view() {
+    use crate::{CoverRegion, SceneCover};
+    let source = tile(vec![]);
+    let first = Scene::from_tile(key(), reply(source.clone())).unwrap();
+    let mut decoder = decoder(&source);
+    let different = QueryResult {
+        key: key(),
+        data: TileMetadata {
+            tile_id: source.tile_id,
+            unavailable_layers: vec![],
+            technology_layers: vec![sc_view::response::TechnologyLayer {
+                id: 42,
+                name: "different".into(),
+            }],
+        },
+        truncated: false,
+        next: None,
+    };
+    let json =
+        serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0", "id":"1", "result":different}))
+            .unwrap();
+    assert!(
+        decoder
+            .feed(&framed(FrameKind::Json, json))
+            .unwrap()
+            .is_empty()
+    );
+    let responses = decoder
+        .feed(&framed(
+            FrameKind::Tile,
+            encode_tile(&source, &Limits::default()).unwrap(),
+        ))
+        .unwrap();
+    let ViewReply::Tile(reply) = responses.into_iter().next().unwrap().1.unwrap() else {
+        panic!("tile")
+    };
+    let second = Scene::from_tile(key(), reply).unwrap();
+    let clip = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+    };
+    let regions = vec![
+        CoverRegion {
+            scene: first,
+            clip,
+            layer: LayerKind::Instances,
+        },
+        CoverRegion {
+            scene: second,
+            clip,
+            layer: LayerKind::Pins,
+        },
+    ];
+    assert!(matches!(
+        SceneCover::new(key(), regions),
+        Err(SceneError::InconsistentTechnologyCatalog)
+    ));
+}
+
+#[test]
+fn endpoint_with_unknown_technology_is_not_painted_or_picked() {
+    let scene = Scene::from_tile(key(), reply(tile(vec![]))).unwrap();
+    let object = ObjectRef {
+        key: key(),
+        object: ObjectId {
+            kind: ObjectKind::Pin,
+            raw: 9,
+        },
+    };
+    let overlay = crate::InspectionOverlay::Endpoint {
+        object,
+        geometry: sc_view::response::EndpointGeometry::Available {
+            source: object.object,
+            bounds: [0, 0, 20, 20],
+            anchor: [0, 0],
+            technology_layer: Some(43),
+        },
+    };
+    let mut visible = SceneVisibility::default();
+    visible.test_technology_catalog(key(), scene.metadata_handle().clone());
+    assert_eq!(overlay.pick([10.0, 10.0], 0.0, &visible), None);
+    assert!(!overlay.visible(
+        &TileRecord {
+            layer: LayerKind::Pins,
+            object: Some(object.object),
+            coordinates: [0, 0, 20, 20],
+            value: RecordValue::LayerRectangle(43),
+        },
+        Some(object.object),
+        &visible
+    ));
 }

@@ -33,6 +33,7 @@ fn identity<'a>(
         // Label offsets are local to a backing tile, not source identity.
         RecordValue::Label(_) => (2, 0),
         RecordValue::Density(value) => (3, value.to_bits()),
+        RecordValue::LayerRectangle(layer) => (4, layer),
     };
     (
         record.layer,

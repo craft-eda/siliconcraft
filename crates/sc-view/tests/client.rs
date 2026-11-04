@@ -128,6 +128,7 @@ fn halves() -> (Vec<u8>, Vec<u8>) {
         data: TileMetadata {
             tile_id: 17,
             unavailable_layers: vec![],
+            technology_layers: vec![],
         },
         truncated: false,
         next: None,

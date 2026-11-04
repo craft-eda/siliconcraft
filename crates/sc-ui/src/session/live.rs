@@ -1670,7 +1670,11 @@ mod tests {
                 LayerKind::Rows,
                 LayerKind::Pins,
                 LayerKind::Blockages,
-                LayerKind::Labels
+                LayerKind::Labels,
+                LayerKind::Routes,
+                LayerKind::Vias,
+                LayerKind::PowerPins,
+                LayerKind::CellObstructions
             ]
         );
         let error = candidate
@@ -1713,7 +1717,11 @@ mod tests {
                 LayerKind::Instances,
                 LayerKind::Pins,
                 LayerKind::Blockages,
-                LayerKind::Labels
+                LayerKind::Labels,
+                LayerKind::Routes,
+                LayerKind::Vias,
+                LayerKind::PowerPins,
+                LayerKind::CellObstructions
             ]
         );
         candidate

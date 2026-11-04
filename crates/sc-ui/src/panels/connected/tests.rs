@@ -196,7 +196,11 @@ fn pin_categories_named_controls_toggle_independently() {
                     LayerKind::Rows,
                     LayerKind::Instances,
                     LayerKind::Blockages,
-                    LayerKind::Labels
+                    LayerKind::Labels,
+                    LayerKind::Routes,
+                    LayerKind::Vias,
+                    LayerKind::PowerPins,
+                    LayerKind::CellObstructions
                 ]
             );
         }

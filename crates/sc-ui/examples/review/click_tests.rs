@@ -166,6 +166,7 @@ fn scene_with_obstruction(instance_bounds: [i32; 4], obstruction: [i32; 4]) -> s
         data: TileMetadata {
             tile_id: 1,
             unavailable_layers: vec![],
+            technology_layers: vec![],
         },
         truncated: false,
         next: None,

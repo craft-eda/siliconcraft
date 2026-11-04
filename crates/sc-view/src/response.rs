@@ -246,6 +246,7 @@ pub enum EndpointGeometry {
         source: ObjectId,
         bounds: [i32; 4],
         anchor: [i32; 2],
+        technology_layer: Option<u32>,
     },
     Unavailable {
         reason: EndpointUnavailable,
@@ -990,9 +991,17 @@ pub struct LayerUnavailable {
 /// Metadata correlated with a canonical binary tile.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TechnologyLayer {
+    pub id: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TileMetadata {
     pub tile_id: u64,
     pub unavailable_layers: Vec<LayerUnavailable>,
+    pub technology_layers: Vec<TechnologyLayer>,
 }
 
 fn required_command_state<'de, D: serde::Deserializer<'de>>(

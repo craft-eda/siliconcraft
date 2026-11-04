@@ -7,7 +7,7 @@ use sc_view::{
     error::ViewError,
     limits::Limits,
     request::{LayerKind, TileBounds, TileQuery},
-    response::{LayerUnavailable, QueryResult, TileMetadata},
+    response::{LayerUnavailable, QueryResult, TechnologyLayer, TileMetadata},
     tile::{RecordValue, Tile, TileRecord},
 };
 use std::{collections::BinaryHeap, mem::size_of};
@@ -75,7 +75,7 @@ fn metadata(
 ) -> Result<Vec<LayerUnavailable>, ViewError> {
     let mut result = Vec::new();
     result
-        .try_reserve_exact(9)
+        .try_reserve_exact(LayerKind::COUNT)
         .map_err(|_| exhausted("cannot allocate tile metadata"))?;
     for (i, layer) in LAYERS.into_iter().enumerate() {
         if !q.layers.contains(&layer) {
@@ -85,6 +85,9 @@ fn metadata(
         let policy = layer == LayerKind::Labels && q.lod < 3;
         if policy {
             reasons |= 1 << 8;
+        }
+        if q.lod < 2 && index.availability.technology[i] {
+            reasons |= 1 << 10;
         }
         if reasons == 0 {
             continue;
@@ -113,7 +116,9 @@ fn metadata(
         result.push(LayerUnavailable {
             layer,
             reason,
-            partial: !policy && index.availability.represented[i],
+            partial: !policy
+                && index.availability.represented[i]
+                && (q.lod >= 2 || index.availability.nontechnology[i]),
         });
     }
     Ok(result)
@@ -128,10 +133,13 @@ pub(super) fn select(
     let bounds = coordinates(q.rect);
     // A fixed 4 x 4 maximum grid per layer. Each rectangle is the union of
     // actual clipped geometry within its bin; it carries no quantitative value.
-    let mut aggregates = [[None::<[i32; 4]>; 16]; 9];
+    let mut aggregates = [[None::<[i32; 4]>; 16]; LayerKind::COUNT];
     let side = if q.lod == 0 { 1 } else { 4 };
     index.visit(q.rect, job, |mut leaf| {
         if !q.layers.contains(&leaf.layer) || (leaf.layer == LayerKind::Labels && q.lod < 3) {
+            return Ok(());
+        }
+        if q.lod < 2 && leaf.technology.is_some() {
             return Ok(());
         }
         let Some(clipped) = clip(leaf.coordinates, bounds) else {
@@ -163,6 +171,7 @@ pub(super) fn select(
                         object: None,
                         coordinates,
                         shape,
+                        technology: None,
                     });
                 }
             }
@@ -214,11 +223,48 @@ struct OutputBounds {
     pool: usize,
     bytes: usize,
 }
-fn output_bounds(q: &TileQuery, limits: &Limits) -> Result<OutputBounds, ViewError> {
-    // Nine fixed reason sets, escaped JSON envelope, and all retained metadata.
-    let reasons: usize = REASONS.iter().map(|s| s.len() + 2).sum::<usize>() * 9;
-    let json = reasons * 6 + 4096;
-    if json as u64 > limits.json_bytes {
+fn output_bounds(
+    q: &TileQuery,
+    limits: &Limits,
+    view: &PublishedView,
+    job: &Job,
+) -> Result<OutputBounds, ViewError> {
+    // Fixed reason sets, escaped JSON envelope, and all retained metadata.
+    let reasons: usize = REASONS.iter().map(|s| s.len() + 2).sum::<usize>() * LayerKind::COUNT;
+    let layers = view
+        .snapshot()
+        .design
+        .libs
+        .as_ref()
+        .map_or(&[][..], |l| l.layers());
+    if layers.len() as u64 > limits.tile_records {
+        return Err(exhausted("technology layer catalog exceeds record limit"));
+    }
+    let mut names = 0usize;
+    for layer in layers {
+        charge(job, 1)?;
+        if layer.name.is_empty() {
+            return Err(exhausted("technology layer name is empty"));
+        }
+        if layer.name.len() as u64 > limits.string_bytes {
+            return Err(exhausted("technology layer name exceeds string limit"));
+        }
+        names = names
+            .checked_add(layer.name.len())
+            .ok_or_else(|| exhausted("technology catalog size overflow"))?;
+    }
+    let catalog = layers
+        .len()
+        .checked_mul(size_of::<TechnologyLayer>())
+        .and_then(|n| n.checked_add(names))
+        .ok_or_else(|| exhausted("technology catalog size overflow"))?;
+    let json = reasons
+        .checked_mul(6)
+        .and_then(|n| n.checked_add(names.checked_mul(6)?))
+        .and_then(|n| n.checked_add(layers.len().checked_mul(64)?))
+        .and_then(|n| n.checked_add(4096))
+        .ok_or_else(|| exhausted("tile metadata size overflow"))?;
+    if json as u64 > limits.json_bytes || json as u64 > limits.frame_bytes {
         return Err(exhausted("tile metadata exceeds JSON byte limit"));
     }
     let frame = limits
@@ -241,7 +287,11 @@ fn output_bounds(q: &TileQuery, limits: &Limits) -> Result<OutputBounds, ViewErr
         .and_then(|n| n.checked_add(pool))
         .and_then(|n| {
             n.checked_add(
-                9 * size_of::<LayerUnavailable>() + reasons + json + size_of::<TileOutput>(),
+                LayerKind::COUNT * size_of::<LayerUnavailable>()
+                    + reasons
+                    + json
+                    + catalog
+                    + size_of::<TileOutput>(),
             )
         })
         .ok_or_else(|| exhausted("tile allocation size overflow"))?;
@@ -281,7 +331,7 @@ pub(super) fn project(
     limits: &Limits,
     job: &Job,
 ) -> Result<TileOutput, ViewError> {
-    let bounds = output_bounds(q, limits)?;
+    let bounds = output_bounds(q, limits, view, job)?;
     let credit = index.budget.reserve(bounds.bytes)?;
     let unavailable_layers = metadata(index, q, limits)?;
     let mut selection = Selection {
@@ -310,7 +360,9 @@ pub(super) fn project(
             layer: leaf.layer,
             object: leaf.object,
             coordinates: leaf.coordinates,
-            value: RecordValue::Rectangle,
+            value: leaf
+                .technology
+                .map_or(RecordValue::Rectangle, RecordValue::LayerRectangle),
         });
     }
     for i in 0..records.len() / 2 {
@@ -328,6 +380,27 @@ pub(super) fn project(
         &mut selection.truncated,
     )?;
     let tile_id = tile_id(q);
+    let layers = view
+        .snapshot()
+        .design
+        .libs
+        .as_ref()
+        .map_or(&[][..], |l| l.layers());
+    let mut technology_layers = Vec::new();
+    technology_layers
+        .try_reserve_exact(layers.len())
+        .map_err(|_| exhausted("cannot allocate technology catalog"))?;
+    for (id, layer) in layers.iter().enumerate() {
+        charge(job, 1)?;
+        let mut name = String::new();
+        name.try_reserve_exact(layer.name.len())
+            .map_err(|_| exhausted("cannot allocate technology name"))?;
+        name.push_str(&layer.name);
+        technology_layers.push(TechnologyLayer {
+            id: u32::try_from(id).map_err(|_| exhausted("technology layer ID overflow"))?,
+            name,
+        });
+    }
     Ok(TileOutput {
         data: TileData {
             tile: Tile {
@@ -342,6 +415,7 @@ pub(super) fn project(
                 data: TileMetadata {
                     tile_id,
                     unavailable_layers,
+                    technology_layers,
                 },
                 truncated: selection.truncated,
                 next: None,

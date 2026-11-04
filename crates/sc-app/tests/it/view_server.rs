@@ -229,13 +229,13 @@ fn protocol_14_is_rejected_and_timing_requires_owned_lease() {
         &reply(&mut s, 1),
         "incompatible_protocol",
         -32001,
-        "version 1.4 is unsupported; expected 1.7",
+        "version 1.4 is unsupported; expected 1.8",
     );
     send(
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":7}}),
+        &json!({"version":{"major":1,"minor":8}}),
     );
     let hello = reply(&mut s, 2);
     let key = hello["result"]["status"]["key"].clone();
@@ -288,7 +288,7 @@ fn readonly_stream_enforces_envelope_and_recovers_at_trustworthy_boundaries() {
         &mut s,
         2,
         "hello",
-        &json!({"version":{"major":1,"minor":7}}),
+        &json!({"version":{"major":1,"minor":8}}),
     );
     assert!(reply(&mut s, 2)["result"].is_object());
     s.write_all(&bytes(
@@ -585,7 +585,7 @@ fn readonly_stream_rejects_foreign_session_and_supports_unpublished_startup() {
         &mut s,
         1,
         "hello",
-        &json!({"version":{"major":1,"minor":7}}),
+        &json!({"version":{"major":1,"minor":8}}),
     );
     assert!(reply(&mut s, 1)["result"]["status"]["key"].is_null());
     let mut db = Db::new();

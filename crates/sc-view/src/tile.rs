@@ -57,6 +57,10 @@ fn layer(tag: u16) -> Option<LayerKind> {
         7 => LayerKind::LogicalConnections,
         8 => LayerKind::Labels,
         9 => LayerKind::Density,
+        10 => LayerKind::Routes,
+        11 => LayerKind::Vias,
+        12 => LayerKind::PowerPins,
+        13 => LayerKind::CellObstructions,
         _ => return None,
     })
 }
@@ -64,9 +68,16 @@ fn layer(tag: u16) -> Option<LayerKind> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RecordValue {
     Rectangle,
+    LayerRectangle(u32),
     LogicalSegment,
     Label(u32),
     Density(f32),
+}
+impl RecordValue {
+    #[must_use]
+    pub const fn is_rectangle(&self) -> bool {
+        matches!(self, Self::Rectangle | Self::LayerRectangle(_))
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileRecord {
@@ -74,6 +85,15 @@ pub struct TileRecord {
     pub object: Option<ObjectId>,
     pub coordinates: [i32; 4],
     pub value: RecordValue,
+}
+impl TileRecord {
+    #[must_use]
+    pub const fn technology_layer(&self) -> Option<u32> {
+        match self.value {
+            RecordValue::LayerRectangle(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
@@ -217,6 +237,19 @@ fn decode_records(
         let aux = u32_at(record, 28);
         let value = match record[0] {
             1 if record[1] == 0 && aux == 0 => RecordValue::Rectangle,
+            1 if record[1] == 1
+                && matches!(
+                    layer,
+                    LayerKind::Pins
+                        | LayerKind::PowerPins
+                        | LayerKind::Routes
+                        | LayerKind::Vias
+                        | LayerKind::Blockages
+                        | LayerKind::CellObstructions
+                ) =>
+            {
+                RecordValue::LayerRectangle(aux)
+            }
             2 if record[1] == 1 && aux == 0 => RecordValue::LogicalSegment,
             3 if record[1] == 0 => {
                 if labels.binary_search(&(aux as usize)).is_err() {
@@ -312,6 +345,7 @@ pub fn encode_tile_checked(
         check()?;
         let (kind, flags, aux) = match record.value {
             RecordValue::Rectangle => (1, 0, 0),
+            RecordValue::LayerRectangle(id) => (1, 1, id),
             RecordValue::LogicalSegment => (2, 1, 0),
             RecordValue::Label(offset) => (3, 0, offset),
             RecordValue::Density(value) => (4, 0, value.to_bits()),
@@ -336,4 +370,37 @@ pub fn encode_tile_checked(
     }
     decode_checked(&out, limits, &mut check)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod technology_tests {
+    use super::*;
+
+    #[test]
+    fn technology_rectangle_round_trips_and_rejects_invalid_layer() {
+        let mut tile = Tile {
+            key: ViewKey {
+                session: SessionId([0; 16]),
+                design: 1,
+                generation: 0,
+                epoch: 0,
+                revision: 0,
+            },
+            tile_id: 1,
+            lod: 2,
+            label_pool: vec![],
+            records: vec![TileRecord {
+                layer: LayerKind::Routes,
+                object: None,
+                coordinates: [0, 0, 10, 5],
+                value: RecordValue::LayerRectangle(42),
+            }],
+        };
+        let bytes = encode_tile(&tile, &Limits::default()).unwrap();
+        assert_eq!(bytes.len(), 96);
+        assert_eq!(decode_tile(&bytes, &Limits::default()).unwrap(), tile);
+        assert_eq!(tile.records[0].technology_layer(), Some(42));
+        tile.records[0].layer = LayerKind::Die;
+        assert!(encode_tile(&tile, &Limits::default()).is_err());
+    }
 }

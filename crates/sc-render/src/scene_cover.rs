@@ -1,18 +1,8 @@
 use crate::{Rect, Scene, SceneError, SceneVisibility};
-use sc_view::{ObjectKind, ObjectRef, ViewKey, request::LayerKind, tile::RecordValue};
+use sc_view::{ObjectKind, ObjectRef, ViewKey, request::LayerKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-const LAYERS: [LayerKind; 9] = [
-    LayerKind::Die,
-    LayerKind::Core,
-    LayerKind::Rows,
-    LayerKind::Instances,
-    LayerKind::Pins,
-    LayerKind::Blockages,
-    LayerKind::LogicalConnections,
-    LayerKind::Labels,
-    LayerKind::Density,
-];
+const LAYERS: [LayerKind; LayerKind::COUNT] = crate::scene::LAYERS;
 
 /// One layer in a world-space partition of a scene cover.
 #[derive(Clone, Debug)]
@@ -97,6 +87,15 @@ impl SceneCover {
                 });
             }
         }
+        if let Some(first) = regions.first() {
+            let catalog = &first.scene.metadata().data.technology_layers;
+            if regions
+                .iter()
+                .any(|region| region.scene.metadata().data.technology_layers != *catalog)
+            {
+                return Err(SceneError::InconsistentTechnologyCatalog);
+            }
+        }
         validate_partition(&regions)?;
         Ok(Self { key, regions })
     }
@@ -112,7 +111,7 @@ impl SceneCover {
             if !visible.show(layer) {
                 return None;
             }
-            let mut only = *visible;
+            let mut only = visible.clone();
             for other in LAYERS {
                 only.set(other, other == layer && visible.show(other));
             }
@@ -136,8 +135,8 @@ impl SceneCover {
                                 let object = record.object?;
                                 (record.layer == LayerKind::Instances
                                     && object.kind == ObjectKind::Instance
-                                    && record.value == RecordValue::Rectangle
-                                    && visible.show_source(record.layer, record.object)
+                                    && record.value.is_rectangle()
+                                    && visible.show_record(record)
                                     && crate::scene::record_bounds(record).contains(point))
                                 .then_some(object)
                             })

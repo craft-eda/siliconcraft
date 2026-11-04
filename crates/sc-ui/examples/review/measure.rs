@@ -59,7 +59,7 @@ impl Request {
 struct Identity {
     display: DisplayRequest,
     interest_generation: u64,
-    layers: [bool; 9],
+    layers: [bool; sc_view::request::LayerKind::COUNT],
 }
 
 fn mismatch(
@@ -151,7 +151,7 @@ struct CounterSample {
     generation: u64,
     key: sc_view::ViewKey,
     interest_generation: u64,
-    layers: [bool; 9],
+    layers: [bool; sc_view::request::LayerKind::COUNT],
     totals: Counters,
 }
 impl CounterSample {
@@ -252,11 +252,11 @@ struct SceneSummary {
     generation: u64,
     key: sc_view::ViewKey,
     interest_generation: u64,
-    layers: [bool; 9],
+    layers: [bool; sc_view::request::LayerKind::COUNT],
     lod: Option<u8>,
     records: usize,
     // Order matches the fixed request layer selector in Session.
-    per_layer: [usize; 9],
+    per_layer: [usize; sc_view::request::LayerKind::COUNT],
     truncated: bool,
     unavailable: bool,
     complete: bool,
@@ -286,12 +286,19 @@ trait View {
     fn settled(&self) -> bool;
     fn view(&self) -> Option<(DisplayRequest, u64)>;
     fn request(&self) -> (Option<RequestId>, Option<u8>);
-    fn measurement(&self, bounds: sc_render::Rect) -> (bool, [bool; 9], Option<u64>);
+    fn measurement(
+        &self,
+        bounds: sc_render::Rect,
+    ) -> (
+        bool,
+        [bool; sc_view::request::LayerKind::COUNT],
+        Option<u64>,
+    );
     fn summary(
         &self,
         display: DisplayRequest,
         interest_generation: u64,
-        layers: [bool; 9],
+        layers: [bool; sc_view::request::LayerKind::COUNT],
         lod: Option<u8>,
         retained: Option<u64>,
     ) -> Option<SceneSummary>;
@@ -346,14 +353,21 @@ impl View for sc_ui::Session {
             (pending, lod)
         }
     }
-    fn measurement(&self, bounds: sc_render::Rect) -> (bool, [bool; 9], Option<u64>) {
+    fn measurement(
+        &self,
+        bounds: sc_render::Rect,
+    ) -> (
+        bool,
+        [bool; sc_view::request::LayerKind::COUNT],
+        Option<u64>,
+    ) {
         self.review_measurement(bounds)
     }
     fn summary(
         &self,
         display: DisplayRequest,
         interest_generation: u64,
-        layers: [bool; 9],
+        layers: [bool; sc_view::request::LayerKind::COUNT],
         lod: Option<u8>,
         retained: Option<u64>,
     ) -> Option<SceneSummary> {
@@ -367,7 +381,7 @@ impl View for sc_ui::Session {
             return None;
         }
         let records = super::coverage::records(self);
-        let mut counts = [0; 9];
+        let mut counts = [0; sc_view::request::LayerKind::COUNT];
         for record in &records {
             let index = match record.layer {
                 sc_view::request::LayerKind::Die => 0,
@@ -379,6 +393,10 @@ impl View for sc_ui::Session {
                 sc_view::request::LayerKind::LogicalConnections => 6,
                 sc_view::request::LayerKind::Labels => 7,
                 sc_view::request::LayerKind::Density => 8,
+                sc_view::request::LayerKind::Routes => 9,
+                sc_view::request::LayerKind::Vias => 10,
+                sc_view::request::LayerKind::PowerPins => 11,
+                sc_view::request::LayerKind::CellObstructions => 12,
             };
             counts[index] += 1;
         }
@@ -1170,7 +1188,7 @@ mod tests {
                 },
             },
             interest_generation: 9,
-            layers: [true; 9],
+            layers: [true; sc_view::request::LayerKind::COUNT],
         }
     }
 
@@ -1182,7 +1200,7 @@ mod tests {
         pending: Option<RequestId>,
         settled: bool,
         matches: bool,
-        layers: [bool; 9],
+        layers: [bool; sc_view::request::LayerKind::COUNT],
         interest: Option<u64>,
         counters: Option<Counters>,
         authority_available: bool,
@@ -1237,14 +1255,21 @@ mod tests {
         fn request(&self) -> (Option<RequestId>, Option<u8>) {
             (self.pending, Some(3))
         }
-        fn measurement(&self, _: sc_render::Rect) -> (bool, [bool; 9], Option<u64>) {
+        fn measurement(
+            &self,
+            _: sc_render::Rect,
+        ) -> (
+            bool,
+            [bool; sc_view::request::LayerKind::COUNT],
+            Option<u64>,
+        ) {
             (self.matches, self.layers, Some(123))
         }
         fn summary(
             &self,
             display: DisplayRequest,
             interest_generation: u64,
-            layers: [bool; 9],
+            layers: [bool; sc_view::request::LayerKind::COUNT],
             lod: Option<u8>,
             retained: Option<u64>,
         ) -> Option<SceneSummary> {
@@ -1257,7 +1282,7 @@ mod tests {
                 layers,
                 lod,
                 records: 65_536,
-                per_layer: [0, 0, 0, 65_536, 0, 0, 0, 0, 0],
+                per_layer: [0, 0, 0, 65_536, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 truncated: true,
                 unavailable: false,
                 complete: false,
@@ -2049,7 +2074,7 @@ mod tests {
             layers: identity.layers,
             lod: Some(3),
             records: 65_536,
-            per_layer: [0; 9],
+            per_layer: [0; sc_view::request::LayerKind::COUNT],
             truncated: true,
             unavailable: true,
             complete: false,

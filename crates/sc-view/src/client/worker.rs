@@ -163,6 +163,7 @@ mod shutdown_tests {
             data: crate::response::TileMetadata {
                 tile_id: 42,
                 unavailable_layers: vec![],
+                technology_layers: vec![],
             },
             truncated: false,
             next: None,

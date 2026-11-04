@@ -2203,6 +2203,7 @@ mod tests {
                 data: TileMetadata {
                     tile_id: 7,
                     unavailable_layers: vec![],
+                    technology_layers: vec![],
                 },
                 truncated: false,
                 next: None,
@@ -2508,6 +2509,7 @@ mod tests {
                 data: TileMetadata {
                     tile_id: 11,
                     unavailable_layers: vec![],
+                    technology_layers: vec![],
                 },
                 truncated: false,
                 next: None,
@@ -4446,7 +4448,7 @@ mod worker_tests {
             },
         );
         let a = client.begin_view(a_lease.clone());
-        let a_query = client.submit(&properties_for(&a_lease)).unwrap();
+        let a_query = submit_ready(&mut client, &properties_for(&a_lease));
         assert_eq!(receive(&mut peer).0, a_query.0);
         let b_lease = acquired(
             &mut client,
@@ -4476,9 +4478,10 @@ mod worker_tests {
             old_properties.data.properties[0],
             crate::response::Property::Name("old instance".into())
         );
-        let status = client
-            .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
-            .unwrap();
+        let status = submit_ready(
+            &mut client,
+            &Request::SessionStatus(crate::request::SessionStatus {}),
+        );
         assert_eq!(receive(&mut peer).0, status.0);
         client.promote_view(&b).unwrap();
         assert_eq!(client.display, Some(b));
@@ -4586,14 +4589,15 @@ mod worker_tests {
             );
             let b = client.stage_view(b_lease.clone()).unwrap();
             let command = if capacity > 1 {
-                let id = client
-                    .submit(&Request::CommandRequest(crate::request::CommandRequest {
+                let id = submit_ready(
+                    &mut client,
+                    &Request::CommandRequest(crate::request::CommandRequest {
                         expected: key(),
                         registry_id: "db.stats".into(),
                         params: serde_json::json!({}),
                         knob_overrides: BTreeMap::new(),
-                    }))
-                    .unwrap();
+                    }),
+                );
                 assert_eq!(receive(&mut peer).0, id.0);
                 Some(id)
             } else {
@@ -4655,9 +4659,10 @@ mod worker_tests {
                     assert!(Instant::now() < deadline);
                     std::thread::yield_now();
                 }
-                let status = client
-                    .submit(&Request::SessionStatus(crate::request::SessionStatus {}))
-                    .unwrap();
+                let status = submit_ready(
+                    &mut client,
+                    &Request::SessionStatus(crate::request::SessionStatus {}),
+                );
                 assert_eq!(receive(&mut peer).0, status.0);
                 respond(
                     &mut peer,
@@ -4758,9 +4763,7 @@ mod worker_tests {
             ..Limits::default()
         });
         handshake(&mut client, &mut peer);
-        let id = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
-            .unwrap();
+        let id = submit_ready(&mut client, &Request::AcquireLatest(AcquireLatest {}));
         assert_eq!(receive(&mut peer).0, id.0);
         respond(
             &mut peer,
@@ -4873,6 +4876,7 @@ mod worker_tests {
                                 source: pin,
                                 bounds,
                                 anchor: [10, 20],
+                                technology_layer: Some(3),
                             },
                         }],
                         connections: vec![],
@@ -4931,7 +4935,8 @@ mod worker_tests {
                         raw: 1
                     },
                     bounds: [10, 20, 30, 40],
-                    anchor: [10, 20]
+                    anchor: [10, 20],
+                    technology_layer: Some(3)
                 }
             ))
         );
@@ -4965,9 +4970,7 @@ mod worker_tests {
     fn prepared_command_terminal_survives_display_change() {
         let (mut client, mut peer, done) = start(Limits::default());
         handshake(&mut client, &mut peer);
-        let acquire = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
-            .unwrap();
+        let acquire = submit_ready(&mut client, &Request::AcquireLatest(AcquireLatest {}));
         assert_eq!(receive(&mut peer).0, acquire.0);
         let lease = Lease {
             lease: LeaseId(7),
@@ -5051,9 +5054,7 @@ mod worker_tests {
         };
         let (mut client, mut peer, done) = start(limits.clone());
         handshake(&mut client, &mut peer);
-        let acquire = client
-            .submit(&Request::AcquireLatest(AcquireLatest {}))
-            .unwrap();
+        let acquire = submit_ready(&mut client, &Request::AcquireLatest(AcquireLatest {}));
         assert_eq!(receive(&mut peer).0, acquire.0);
         let lease = Lease {
             lease: LeaseId(7),
@@ -5068,14 +5069,15 @@ mod worker_tests {
             std::thread::yield_now();
         }
         client.begin_view(lease);
-        let command = client
-            .submit(&Request::CommandRequest(crate::request::CommandRequest {
+        let command = submit_ready(
+            &mut client,
+            &Request::CommandRequest(crate::request::CommandRequest {
                 expected: key(),
                 registry_id: "db.stats".into(),
                 params: serde_json::json!({}),
                 knob_overrides: BTreeMap::new(),
-            }))
-            .unwrap();
+            }),
+        );
         let (id, request) = receive(&mut peer);
         let renewal = if renewal_timeout {
             let other = receive(&mut peer);

@@ -160,7 +160,7 @@ fn exercise(policy: &str, deny_warnings: bool) {
         &mut socket,
         1,
         "hello",
-        &json!({"version":{"major":1,"minor":7}}),
+        &json!({"version":{"major":1,"minor":8}}),
     );
     let (_, hello) = receive(&mut socket);
     assert_eq!(

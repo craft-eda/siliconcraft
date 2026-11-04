@@ -38,6 +38,7 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
         }),
         coordinates: [4, 1, 16, 9],
         shape: 0,
+        technology: None,
     };
     tree.insert(original);
     let label = Leaf {
@@ -45,6 +46,7 @@ fn source_bounds_crossing_tiles_preserve_full_geometry() {
         object: original.object,
         coordinates: original.coordinates,
         shape: 0,
+        technology: None,
     };
     tree.insert(label);
     let negative = Leaf {
@@ -147,6 +149,7 @@ fn leaf(raw: u32, pattern: u32) -> Leaf {
         }),
         coordinates: [x, x, x + 3, x + 5],
         shape: 0,
+        technology: None,
     }
 }
 

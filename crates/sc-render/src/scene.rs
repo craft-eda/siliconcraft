@@ -11,33 +11,52 @@ use sc_view::{
 };
 use std::collections::BTreeSet;
 
-pub(crate) const LAYERS: [LayerKind; 9] = [
+pub(crate) const LAYERS: [LayerKind; LayerKind::COUNT] = [
     LayerKind::Die,
     LayerKind::Core,
     LayerKind::Rows,
     LayerKind::Instances,
-    LayerKind::Pins,
+    LayerKind::CellObstructions,
     LayerKind::Blockages,
+    LayerKind::Routes,
+    LayerKind::Pins,
+    LayerKind::PowerPins,
+    LayerKind::Vias,
     LayerKind::LogicalConnections,
-    LayerKind::Labels,
     LayerKind::Density,
+    LayerKind::Labels,
 ];
+fn paint_rank(layer: LayerKind) -> usize {
+    LAYERS
+        .iter()
+        .position(|candidate| *candidate == layer)
+        .expect("all protocol layers have a paint rank")
+}
 
-/// Protocol layer visibility with independent exact-source pin categories.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Visibility choices share their admitted backing across transient renderer copies.
+#[derive(Clone, Debug)]
 pub struct SceneVisibility {
-    visible: [bool; 9],
-    /// Physical I/O pin geometry (`ObjectKind::IoPin`), under the Pins master.
+    visible: [bool; LayerKind::COUNT],
     pub port_pins: bool,
-    /// Cell pin geometry (`ObjectKind::Pin`), under the Pins master.
     pub cell_pins: bool,
+    technology: Option<std::sync::Arc<TechnologyVisibility>>,
+}
+#[derive(Debug)]
+struct TechnologyVisibility {
+    key: ViewKey,
+    hidden: Vec<u32>,
+    catalog: Option<ReplyHandle<QueryResult<TileMetadata>>>,
+    _credit: Option<sc_view::client::CallerCredit>,
 }
 impl Default for SceneVisibility {
     fn default() -> Self {
         Self {
-            visible: [true, true, true, true, true, true, false, true, false],
+            visible: [
+                true, true, true, true, true, true, false, true, false, true, true, true, true,
+            ],
             port_pins: true,
             cell_pins: true,
+            technology: None,
         }
     }
 }
@@ -49,15 +68,116 @@ impl SceneVisibility {
     pub fn set(&mut self, layer: LayerKind, visible: bool) {
         self.visible[layer.tag() as usize - 1] = visible;
     }
+    /// Allocate only after the caller has admitted this capacity and owner.
+    pub fn set_technology_scope(
+        &mut self,
+        key: ViewKey,
+        catalog: ReplyHandle<QueryResult<TileMetadata>>,
+        credit: sc_view::client::CallerCredit,
+    ) -> bool {
+        let count = catalog.data.technology_layers.len();
+        let mut hidden = Vec::new();
+        if hidden.try_reserve_exact(count).is_err() || hidden.capacity() != count {
+            return false;
+        }
+        self.technology = Some(std::sync::Arc::new(TechnologyVisibility {
+            key,
+            hidden,
+            catalog: Some(catalog),
+            _credit: Some(credit),
+        }));
+        true
+    }
+    pub fn clear_technology_scope(&mut self) {
+        self.technology = None;
+    }
+    #[must_use]
+    pub fn technology_storage_bytes(count: usize) -> Option<u64> {
+        let bytes = count
+            .checked_mul(std::mem::size_of::<u32>())?
+            .checked_add(std::mem::size_of::<TechnologyVisibility>())?
+            .checked_add(2 * std::mem::size_of::<usize>())?;
+        u64::try_from(bytes).ok()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_technology_scope(&mut self, key: ViewKey, count: usize) {
+        self.technology = Some(std::sync::Arc::new(TechnologyVisibility {
+            key,
+            hidden: Vec::with_capacity(count),
+            catalog: None,
+            _credit: None,
+        }));
+    }
+    #[cfg(test)]
+    pub(crate) fn test_technology_catalog(
+        &mut self,
+        key: ViewKey,
+        catalog: ReplyHandle<QueryResult<TileMetadata>>,
+    ) {
+        self.technology = Some(std::sync::Arc::new(TechnologyVisibility {
+            key,
+            hidden: Vec::with_capacity(catalog.data.technology_layers.len()),
+            catalog: Some(catalog),
+            _credit: None,
+        }));
+    }
+    #[must_use]
+    pub fn technology_scope(&self) -> Option<ViewKey> {
+        self.technology.as_ref().map(|state| state.key)
+    }
+    #[must_use]
+    pub fn show_technology(&self, id: u32) -> bool {
+        self.technology.as_ref().is_none_or(|state| {
+            state.catalog.as_ref().is_none_or(|catalog| {
+                catalog
+                    .data
+                    .technology_layers
+                    .binary_search_by_key(&id, |layer| layer.id)
+                    .is_ok()
+            }) && state.hidden.binary_search(&id).is_err()
+        })
+    }
+    #[must_use]
+    pub fn any_hidden_technology(&self) -> bool {
+        self.technology
+            .as_ref()
+            .is_some_and(|state| !state.hidden.is_empty())
+    }
+    /// Returns false if the preadmitted capacity or unique owner is unavailable.
+    pub fn set_technology(&mut self, id: u32, visible: bool) -> bool {
+        let Some(state) = self.technology.as_mut().and_then(std::sync::Arc::get_mut) else {
+            return false;
+        };
+        match state.hidden.binary_search(&id) {
+            Ok(index) if visible => {
+                state.hidden.remove(index);
+            }
+            Err(index) if !visible => {
+                if state.hidden.len() == state.hidden.capacity() {
+                    return false;
+                }
+                state.hidden.insert(index, id);
+            }
+            _ => {}
+        }
+        true
+    }
     pub(crate) fn show_source(&self, layer: LayerKind, source: Option<ObjectId>) -> bool {
         self.show(layer)
             && (layer != LayerKind::Pins
                 || match source.map(|object| object.kind) {
                     Some(ObjectKind::IoPin) => self.port_pins,
                     Some(ObjectKind::Pin) => self.cell_pins,
-                    // Aggregates and other accepted kinds have no known pin category.
                     _ => self.port_pins || self.cell_pins,
                 })
+    }
+    pub(crate) fn show_record(&self, record: &TileRecord) -> bool {
+        self.show_source(record.layer, record.object)
+            && record.technology_layer().is_none_or(|id| {
+                self.technology
+                    .as_ref()
+                    .is_none_or(|state| state.hidden.binary_search(&id).is_err())
+            })
     }
 }
 
@@ -73,6 +193,7 @@ pub enum SceneError {
     WrongKey { expected: ViewKey, actual: ViewKey },
     WrongTile { metadata: u64, geometry: u64 },
     InvalidRecord { index: usize, reason: RecordError },
+    InconsistentTechnologyCatalog,
     InvalidCoverRegion { index: usize },
     OverlappingCoverRegions { first: usize, second: usize },
 }
@@ -83,6 +204,9 @@ impl std::fmt::Display for SceneError {
             Self::WrongTile { .. } => f.write_str("tile identity does not match metadata"),
             Self::InvalidRecord { index, reason } => {
                 write!(f, "tile record {index} is invalid: {reason:?}")
+            }
+            Self::InconsistentTechnologyCatalog => {
+                f.write_str("technology catalog differs within a view")
             }
             Self::InvalidCoverRegion { index } => {
                 write!(f, "cover region {index} has invalid bounds")
@@ -189,11 +313,12 @@ impl Scene {
         let mut layer_sorted = true;
         let mut previous_layer = None;
         for (index, record) in reply.tile.records.iter().enumerate() {
-            layer_sorted &= previous_layer.is_none_or(|previous| previous <= record.layer);
-            previous_layer = Some(record.layer);
+            let rank = paint_rank(record.layer);
+            layer_sorted &= previous_layer.is_none_or(|previous| previous <= rank);
+            previous_layer = Some(rank);
             let invalid = |reason| SceneError::InvalidRecord { index, reason };
             let matched = match record.value {
-                RecordValue::Rectangle => matches!(
+                RecordValue::Rectangle | RecordValue::LayerRectangle(_) => matches!(
                     record.layer,
                     LayerKind::Die
                         | LayerKind::Core
@@ -201,6 +326,10 @@ impl Scene {
                         | LayerKind::Instances
                         | LayerKind::Pins
                         | LayerKind::Blockages
+                        | LayerKind::Routes
+                        | LayerKind::Vias
+                        | LayerKind::PowerPins
+                        | LayerKind::CellObstructions
                 ),
                 RecordValue::LogicalSegment => record.layer == LayerKind::LogicalConnections,
                 RecordValue::Label(offset) => {
@@ -305,7 +434,7 @@ impl Scene {
         }
         let (record, object) = self.paint_records().rev().find_map(|record| {
             let object = record.object?;
-            if !visible.show_source(record.layer, record.object)
+            if !visible.show_record(record)
                 || matches!(
                     record.value,
                     RecordValue::Density(_) | RecordValue::Label(_)
@@ -323,7 +452,7 @@ impl Scene {
         // Only a physical cell-pin winner permits one extra bounded scan.
         // This is geometric preference, not inferred pin ownership.
         let object = if record.layer == LayerKind::Pins
-            && matches!(record.value, RecordValue::Rectangle)
+            && record.value.is_rectangle()
             && object.kind == ObjectKind::Pin
             && visible.show(LayerKind::Instances)
         {
@@ -333,7 +462,7 @@ impl Scene {
                 .find_map(|candidate| {
                     let cell = candidate.object?;
                     (candidate.layer == LayerKind::Instances
-                        && matches!(candidate.value, RecordValue::Rectangle)
+                        && candidate.value.is_rectangle()
                         && cell.kind == ObjectKind::Instance
                         && record_bounds(candidate).contains(point))
                     .then_some(cell)
@@ -370,9 +499,9 @@ impl Scene {
             .filter_map(|record| {
                 let object = record.object?;
                 if record.layer != LayerKind::Instances
-                    || !matches!(record.value, RecordValue::Rectangle)
+                    || !record.value.is_rectangle()
                     || object.kind != ObjectKind::Instance
-                    || !visible.show_source(record.layer, record.object)
+                    || !visible.show_record(record)
                 {
                     return None;
                 }

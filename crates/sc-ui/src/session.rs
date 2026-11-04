@@ -131,7 +131,11 @@ mod tests {
                 LayerKind::Rows,
                 LayerKind::Pins,
                 LayerKind::Blockages,
-                LayerKind::Labels
+                LayerKind::Labels,
+                LayerKind::Routes,
+                LayerKind::Vias,
+                LayerKind::PowerPins,
+                LayerKind::CellObstructions
             ]
         );
         assert_eq!(session.tile_request.0, None);
@@ -252,7 +256,11 @@ mod tests {
                 LayerKind::Rows,
                 LayerKind::Pins,
                 LayerKind::Blockages,
-                LayerKind::Labels
+                LayerKind::Labels,
+                LayerKind::Routes,
+                LayerKind::Vias,
+                LayerKind::PowerPins,
+                LayerKind::CellObstructions
             ]
         );
         assert_eq!(
@@ -593,21 +601,11 @@ fn domain() -> CoreRect {
         },
     }
 }
-const LAYERS: [LayerKind; 9] = [
-    LayerKind::Die,
-    LayerKind::Core,
-    LayerKind::Rows,
-    LayerKind::Instances,
-    LayerKind::Pins,
-    LayerKind::Blockages,
-    LayerKind::LogicalConnections,
-    LayerKind::Labels,
-    LayerKind::Density,
-];
+const LAYERS: [LayerKind; LayerKind::COUNT] = LayerKind::ALL;
 
 /// Fixed identity for the existing bounded protocol layer selector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct VisibleLayers([bool; 9]);
+struct VisibleLayers([bool; LayerKind::COUNT]);
 impl VisibleLayers {
     fn from_visibility(visibility: &SceneVisibility) -> Self {
         Self(LAYERS.map(|layer| {
@@ -670,6 +668,7 @@ pub(crate) mod test_support {
                         source: pin,
                         bounds: [10, 20, 30, 40],
                         anchor: [10, 20],
+                        technology_layer: None,
                     },
                 },
                 NetEndpoint {
@@ -682,6 +681,7 @@ pub(crate) mod test_support {
                         source: object(ObjectKind::Pin, 4),
                         bounds: [50, 20, 70, 40],
                         anchor: [50, 20],
+                        technology_layer: None,
                     },
                 },
                 NetEndpoint {
@@ -694,6 +694,7 @@ pub(crate) mod test_support {
                         source: object(ObjectKind::Pin, 5),
                         bounds: [90, 20, 110, 40],
                         anchor: [90, 20],
+                        technology_layer: None,
                     },
                 },
                 NetEndpoint {
@@ -901,6 +902,7 @@ pub(crate) mod test_support {
             data: TileMetadata {
                 tile_id,
                 unavailable_layers: unavailable,
+                technology_layers: vec![],
             },
             truncated,
             next: None,
@@ -1010,6 +1012,7 @@ pub struct Session {
     pub die: Option<Rect>,
     pub viewport: Viewport,
     pub visibility: SceneVisibility,
+    technology_failed_key: Option<sc_view::ViewKey>,
     pub inspection: Inspection,
     pub fit_pending: bool,
     pub fit_target: Option<Rect>,
@@ -1108,7 +1111,10 @@ impl Session {
     }
     /// Small read-only measurement summary for the maintained review helper.
     #[must_use]
-    pub fn review_measurement(&self, bounds: Rect) -> (bool, [bool; 9], Option<u64>) {
+    pub fn review_measurement(
+        &self,
+        bounds: Rect,
+    ) -> (bool, [bool; LayerKind::COUNT], Option<u64>) {
         (
             self.wanted == Some(wire_rect(bounds))
                 && self
@@ -1248,6 +1254,7 @@ impl Session {
             die: None,
             viewport: Viewport::physical(),
             visibility: SceneVisibility::default(),
+            technology_failed_key: None,
             inspection: Inspection::default(),
             fit_pending: false,
             fit_target: None,
@@ -1346,6 +1353,37 @@ impl Session {
             }
         }
         self.drive_after_events();
+        self.sync_technology_visibility();
+    }
+    fn sync_technology_visibility(&mut self) {
+        let Some(scene) = self.scene.as_ref().or_else(|| {
+            self.cover
+                .as_ref()
+                .and_then(|cover| cover.regions().first().map(|region| &region.scene))
+        }) else {
+            return;
+        };
+        let key = scene.key();
+        if self.visibility.technology_scope() == Some(key)
+            || self.technology_failed_key == Some(key)
+        {
+            return;
+        }
+        let count = scene.metadata().data.technology_layers.len();
+        let catalog = scene.metadata_handle().clone();
+        self.visibility.clear_technology_scope();
+        self.technology_failed_key = Some(key);
+        let Some(bytes) = SceneVisibility::technology_storage_bytes(count) else {
+            return;
+        };
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+        if let Ok(credit) = client.reserve_foreground_resident_bytes(bytes)
+            && self.visibility.set_technology_scope(key, catalog, credit)
+        {
+            self.technology_failed_key = None;
+        }
     }
     fn drive_after_events(&mut self) {
         self.settle_foreground();
@@ -1799,6 +1837,14 @@ impl Session {
         let proof = ViewReply::Tile(tile.clone());
         match Scene::from_tile(key, tile) {
             Ok(scene) => {
+                if self.scene.as_ref().is_some_and(|old| {
+                    old.key() == scene.key()
+                        && old.metadata().data.technology_layers
+                            != scene.metadata().data.technology_layers
+                }) {
+                    self.status = "Geometry unavailable: inconsistent technology catalog.".into();
+                    return false;
+                }
                 let metadata = scene.metadata();
                 let status = if metadata.truncated {
                     "Ready · geometry truncated"

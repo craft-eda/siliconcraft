@@ -20,7 +20,7 @@ pub struct Version {
     pub minor: u16,
 }
 impl Version {
-    pub const CURRENT: Self = Self { major: 1, minor: 7 };
+    pub const CURRENT: Self = Self { major: 1, minor: 8 };
 }
 impl Validate for Version {
     fn validate(&self, _limits: &Limits) -> Result<(), ViewError> {
@@ -28,7 +28,7 @@ impl Validate for Version {
             return Err(ViewError::new(
                 ErrorKind::IncompatibleProtocol,
                 format!(
-                    "version {}.{} is unsupported; expected 1.7",
+                    "version {}.{} is unsupported; expected 1.8",
                     self.major, self.minor
                 ),
             ));
@@ -131,8 +131,28 @@ pub enum LayerKind {
     LogicalConnections = 7,
     Labels = 8,
     Density = 9,
+    Routes = 10,
+    Vias = 11,
+    PowerPins = 12,
+    CellObstructions = 13,
 }
 impl LayerKind {
+    pub const ALL: [Self; 13] = [
+        Self::Die,
+        Self::Core,
+        Self::Rows,
+        Self::Instances,
+        Self::Pins,
+        Self::Blockages,
+        Self::LogicalConnections,
+        Self::Labels,
+        Self::Density,
+        Self::Routes,
+        Self::Vias,
+        Self::PowerPins,
+        Self::CellObstructions,
+    ];
+    pub const COUNT: usize = Self::ALL.len();
     #[must_use]
     pub const fn tag(self) -> u16 {
         self as u16
@@ -192,17 +212,17 @@ fn bounded_layers<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<LayerKind>, D::
     impl<'de> serde::de::Visitor<'de> for Layers {
         type Value = Vec<LayerKind>;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("at most nine unique layers")
+            f.write_str("at most thirteen unique layers")
         }
         fn visit_seq<A: serde::de::SeqAccess<'de>>(
             self,
             mut seq: A,
         ) -> Result<Self::Value, A::Error> {
-            let mut layers = Vec::with_capacity(9);
+            let mut layers = Vec::with_capacity(LayerKind::COUNT);
             while let Some(layer) = seq.next_element()? {
-                if layers.len() == 9 || layers.contains(&layer) {
+                if layers.len() == LayerKind::COUNT || layers.contains(&layer) {
                     return Err(serde::de::Error::custom(
-                        "layers must be unique and contain at most nine entries",
+                        "layers must be unique and contain at most thirteen entries",
                     ));
                 }
                 layers.push(layer);
@@ -224,6 +244,9 @@ impl Validate for TileQuery {
             return Err(invalid(
                 "max_records exceeds the configured or protocol limit",
             ));
+        }
+        if self.layers.len() > LayerKind::COUNT {
+            return Err(invalid("too many layers"));
         }
         for (index, layer) in self.layers.iter().enumerate() {
             if self.layers[..index].contains(layer) {

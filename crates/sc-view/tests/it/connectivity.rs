@@ -77,3 +77,22 @@ fn net_projection_roundtrips_with_explicit_logical_line_and_rejects_unknown_fiel
         .contains("unknown field")
     );
 }
+
+#[test]
+fn endpoint_technology_layer_round_trips() {
+    let endpoint = EndpointGeometry::Available {
+        source: sc_view::ObjectId {
+            kind: sc_view::ObjectKind::Pin,
+            raw: 1,
+        },
+        bounds: [0, 0, 10, 10],
+        anchor: [0, 0],
+        technology_layer: Some(7),
+    };
+    let json = serde_json::to_string(&endpoint).unwrap();
+    assert!(json.contains("\"technology_layer\":7"));
+    assert_eq!(
+        serde_json::from_str::<EndpointGeometry>(&json).unwrap(),
+        endpoint
+    );
+}

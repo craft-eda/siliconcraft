@@ -34,3 +34,6 @@ mod tests;
 
 #[cfg(all(test, unix))]
 mod scene_tests;
+
+#[cfg(unix)]
+pub use scene_canvas::technology_color;

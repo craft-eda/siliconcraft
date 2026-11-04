@@ -275,6 +275,22 @@ fn screen_rect(viewport: &Viewport, bounds: Rect) -> egui::Rect {
     )
 }
 
+/// Stable technology swatch used by the canvas and layer controls.
+#[must_use]
+pub fn technology_color(id: u32) -> Color32 {
+    const COLORS: [Color32; 8] = [
+        Color32::from_rgb(0, 220, 220),
+        Color32::from_rgb(233, 148, 237),
+        Color32::from_rgb(240, 190, 85),
+        Color32::from_rgb(130, 205, 125),
+        Color32::from_rgb(100, 165, 245),
+        Color32::from_rgb(235, 130, 115),
+        Color32::from_rgb(190, 180, 245),
+        Color32::from_rgb(205, 205, 115),
+    ];
+    COLORS[id as usize % COLORS.len()]
+}
+
 fn layer_color(layer: LayerKind) -> Color32 {
     match layer {
         LayerKind::Die => DIE,
@@ -285,6 +301,10 @@ fn layer_color(layer: LayerKind) -> Color32 {
         LayerKind::Blockages => BOUND,
         LayerKind::Labels | LayerKind::LogicalConnections => Color32::WHITE,
         LayerKind::Density => Color32::TRANSPARENT,
+        LayerKind::Routes
+        | LayerKind::Vias
+        | LayerKind::PowerPins
+        | LayerKind::CellObstructions => MACRO,
     }
 }
 
@@ -310,21 +330,23 @@ fn paint_scene_content(
     let canvas = painter.clip_rect();
     for record in scene
         .paint_records()
-        .filter(|record| visibility.show_source(record.layer, record.object))
+        .filter(|record| visibility.show_record(record))
     {
         // Coarse objectless pin and row rectangles are bounding unions, not
         // source shapes or pin categories. Their outlines/fills are misleading.
         if scene.lod() < 2
             && record.object.is_none()
             && matches!(record.layer, LayerKind::Pins | LayerKind::Rows)
-            && record.value == RecordValue::Rectangle
+            && record.value.is_rectangle()
         {
             continue;
         }
-        let color = layer_color(record.layer);
+        let color = record
+            .technology_layer()
+            .map_or_else(|| layer_color(record.layer), technology_color);
         let rect = screen_rect(viewport, record_bounds(record));
         match record.value {
-            RecordValue::Rectangle if rect.intersects(canvas) => {
+            RecordValue::Rectangle | RecordValue::LayerRectangle(_) if rect.intersects(canvas) => {
                 if record.layer == LayerKind::Pins {
                     painter.rect_filled(rect, 0.0, color);
                 } else {
@@ -369,7 +391,10 @@ fn paint_scene_content(
                 }
             }
             // Quantitative density needs a defined legend and units before painting.
-            RecordValue::Rectangle | RecordValue::Label(_) | RecordValue::Density(_) => {}
+            RecordValue::Rectangle
+            | RecordValue::LayerRectangle(_)
+            | RecordValue::Label(_)
+            | RecordValue::Density(_) => {}
         }
     }
 }
@@ -387,7 +412,7 @@ fn paint_selection(
     }
     for record in scene
         .paint_records()
-        .filter(|record| visibility.show_source(record.layer, record.object))
+        .filter(|record| visibility.show_record(record))
     {
         let Some(object) = record.object else {
             continue;
@@ -431,7 +456,7 @@ fn paint_cover(
         if !visibility.show(layer) {
             continue;
         }
-        let mut only = *visibility;
+        let mut only = visibility.clone();
         for other in crate::scene::LAYERS {
             only.set(other, other == layer && visibility.show(other));
         }
@@ -463,7 +488,7 @@ fn paint_cover(
             let Some(object) = record.object else {
                 continue;
             };
-            if !visibility.show_source(record.layer, record.object)
+            if !visibility.show_record(record)
                 || !selected.contains(&ObjectRef {
                     key: cover.key(),
                     object,

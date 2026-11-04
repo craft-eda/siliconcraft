@@ -97,6 +97,12 @@ impl InspectionOverlay<'_> {
         visible: &SceneVisibility,
     ) -> bool {
         visible.show_source(record.layer, source)
+            && (record.layer != LayerKind::Pins
+                || record
+                    .technology_layer()
+                    .map_or(!visible.any_hidden_technology(), |id| {
+                        visible.show_technology(id)
+                    }))
             && (matches!(self, Self::Endpoint { .. })
                 || visible.show(LayerKind::LogicalConnections))
     }
@@ -134,7 +140,13 @@ impl InspectionOverlay<'_> {
                     .map(|endpoint| (endpoint.object, endpoint.geometry))
                     .chain(endpoint)
                     .filter_map(|(object, geometry)| {
-                        let EndpointGeometry::Available { source, bounds, .. } = geometry else {
+                        let EndpointGeometry::Available {
+                            source,
+                            bounds,
+                            technology_layer,
+                            ..
+                        } = geometry
+                        else {
                             return None;
                         };
                         Some((
@@ -142,7 +154,8 @@ impl InspectionOverlay<'_> {
                                 layer: LayerKind::Pins,
                                 object: Some(object),
                                 coordinates: bounds,
-                                value: RecordValue::Rectangle,
+                                value: technology_layer
+                                    .map_or(RecordValue::Rectangle, RecordValue::LayerRectangle),
                             },
                             Some(source),
                         ))
@@ -189,6 +202,7 @@ mod tests {
                         source: pin,
                         bounds: [100, 200, 120, 240],
                         anchor: [100, 200],
+                        technology_layer: None,
                     },
                 },
                 NetEndpoint {
@@ -201,6 +215,7 @@ mod tests {
                         source: object(ObjectKind::IoPin, 7),
                         bounds: [500, 200, 520, 240],
                         anchor: [500, 200],
+                        technology_layer: None,
                     },
                 },
             ],
@@ -320,6 +335,7 @@ mod tests {
                     source: object(kind, 0),
                     bounds: [0, 0, 40, 40],
                     anchor: [0, 0],
+                    technology_layer: None,
                 },
             };
             for (ports, cells) in [(true, true), (false, true), (true, false), (false, false)] {
@@ -352,5 +368,24 @@ mod tests {
             assert_eq!(overlay.pick([10.0, 10.0], 0.0, &visible), None);
             visible.set(LayerKind::Pins, true);
         }
+    }
+    #[test]
+    fn endpoint_technology_filter_applies_to_picking() {
+        let (key, mut page) = pin_page();
+        if let EndpointGeometry::Available {
+            technology_layer, ..
+        } = &mut page.endpoints[0].geometry
+        {
+            *technology_layer = Some(42);
+        } else {
+            panic!("expected geometry");
+        }
+        let overlay = InspectionOverlay::Net { key, page: &page };
+        let mut visible = SceneVisibility::default();
+        visible.test_technology_scope(key, 1);
+        visible.set(LayerKind::LogicalConnections, true);
+        assert!(overlay.pick([110.0, 220.0], 0.0, &visible).is_some());
+        assert!(visible.set_technology(42, false));
+        assert!(overlay.pick([110.0, 220.0], 0.0, &visible).is_none());
     }
 }

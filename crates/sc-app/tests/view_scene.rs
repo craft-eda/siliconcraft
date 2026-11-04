@@ -1542,7 +1542,23 @@ fn retained_scene_checks_expiry_disconnect_and_complete_generation_key() {
 
 #[test]
 fn query_limits_refuse_long_labels_and_bound_small_frames() {
-    let db = placed();
+    use sc_core::{
+        geom::Orient,
+        id::{LibCellId, ModuleId},
+    };
+    use sc_db::{MasterRef, PlaceStatus};
+    let mut db = placed();
+    let mut tx = db.begin();
+    let inst = tx
+        .add_inst(
+            "long_instance_label",
+            ModuleId::new(0),
+            MasterRef::LibCell(LibCellId::new(0)),
+        )
+        .unwrap();
+    tx.place(inst, Point { x: 160, y: 0 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = tx.commit("long label");
     let limits = Limits::default();
     let (catalog, _publisher, lease, _view) = publish(&db, &limits);
     let job = Job::new(None);
@@ -1558,6 +1574,10 @@ fn query_limits_refuse_long_labels_and_bound_small_frames() {
     };
     let mut small = limits.clone();
     small.string_bytes = 1;
+    let error = index.tile(&catalog, &q, &small, &job).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResourceExhausted);
+    assert_eq!(error.message, "technology layer name exceeds string limit");
+    small.string_bytes = 5;
     let error = index.tile(&catalog, &q, &small, &job).unwrap_err();
     assert_eq!(error.kind, ErrorKind::ResourceExhausted);
     assert_eq!(error.message, "tile label exceeds string limit");

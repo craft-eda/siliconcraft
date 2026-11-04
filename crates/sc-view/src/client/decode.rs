@@ -30,7 +30,7 @@ fn observation_scratch_bytes(payload: usize) -> Result<u64, ViewError> {
 }
 #[derive(Clone, Copy)]
 pub(super) struct Layers {
-    values: [crate::request::LayerKind; 9],
+    values: [crate::request::LayerKind; crate::request::LayerKind::COUNT],
     len: usize,
 }
 impl Layers {
@@ -115,10 +115,10 @@ impl Expectation {
             Request::ReleaseLease(q) => Self::ReleaseLease(q.key),
             Request::TileQuery(q) => {
                 let mut layers = Layers {
-                    values: [crate::request::LayerKind::Die; 9],
+                    values: [crate::request::LayerKind::Die; crate::request::LayerKind::COUNT],
                     len: 0,
                 };
-                for layer in q.layers.iter().take(9) {
+                for layer in q.layers.iter().take(crate::request::LayerKind::COUNT) {
                     layers.values[layers.len] = *layer;
                     layers.len += 1;
                 }
@@ -502,6 +502,20 @@ impl ResponseDecoder {
             if tile.records.iter().any(|r| !query.layers.contains(r.layer)) {
                 return Err(invalid("tile contains an unrequested layer"));
             }
+            if tile
+                .records
+                .iter()
+                .filter_map(|r| r.technology_layer())
+                .any(|id| {
+                    metadata
+                        .data
+                        .technology_layers
+                        .binary_search_by_key(&id, |layer| layer.id)
+                        .is_err()
+                })
+            {
+                return Err(invalid("tile technology layer is absent from metadata"));
+            }
             let record_bytes =
                 std::alloc::Layout::array::<crate::tile::TileRecord>(tile.records.capacity())
                     .map_err(|_| invalid("retained tile record allocation overflow"))?
@@ -591,10 +605,13 @@ impl ResponseDecoder {
                 ViewReply::Lease(ReplyHandle::new(v, credit, stamp))
             }
             Expectation::TileQuery(q) => {
+                // The existing 16P+4096 JSON reservation also covers catalog Vec
+                // growth and owned names: each entry has an id and name in P, and
+                // retained metadata keeps this reservation through its last owner.
                 let v = typed!(QueryResult<TileMetadata>);
                 check_key(q.key, &v)?;
                 check_cursor(v.next.as_ref(), &self.limits)?;
-                if v.data.unavailable_layers.len() > 9 {
+                if v.data.unavailable_layers.len() > crate::request::LayerKind::COUNT {
                     return Err(invalid("too many unavailable tile layers"));
                 }
                 for layer in &v.data.unavailable_layers {
@@ -602,6 +619,17 @@ impl ResponseDecoder {
                     if !q.layers.contains(layer.layer) {
                         return Err(invalid("unavailable layer was not requested"));
                     }
+                }
+                if v.data.technology_layers.len() as u64 > self.limits.tile_records {
+                    return Err(invalid("too many technology layers"));
+                }
+                let mut previous = None;
+                for layer in &v.data.technology_layers {
+                    check_string(&layer.name, &self.limits)?;
+                    if previous.is_some_and(|id| id >= layer.id) {
+                        return Err(invalid("technology layers must have sorted unique ids"));
+                    }
+                    previous = Some(layer.id);
                 }
                 expected.metadata = Some(ReplyHandle::new(v, credit, stamp));
                 return Ok(None);
@@ -903,6 +931,85 @@ pub(super) fn request_key(request: &Request) -> Option<ViewKey> {
 mod raw_owner_tests {
     use super::*;
     #[test]
+    fn technology_catalog_is_sorted_and_correlates_with_binary_records() {
+        use crate::request::{LayerKind, TileBounds, TileQuery};
+        use crate::tile::{RecordValue, Tile, TileRecord};
+        let limits = Limits::default();
+        let key = ViewKey {
+            session: crate::SessionId([4; 16]),
+            design: 1,
+            generation: 0,
+            epoch: 1,
+            revision: 0,
+        };
+        let request = Request::TileQuery(TileQuery {
+            lease: crate::LeaseId(1),
+            key,
+            rect: sc_core::geom::Rect::new(
+                sc_core::geom::Point { x: 0, y: 0 },
+                sc_core::geom::Point { x: 10, y: 10 },
+            ),
+            lod: 2,
+            bounds: TileBounds::Source,
+            layers: vec![LayerKind::Routes],
+            max_records: 10,
+        });
+        let run = |catalog: serde_json::Value, id: u32| {
+            let mut decoder = ResponseDecoder::with_budget(limits.clone(), Budget::new(10_000_000));
+            decoder.expect(RequestId(2), &request).unwrap();
+            let payload = serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":"2","result":{"key":key,"data":{"tile_id":42,"unavailable_layers":[],"technology_layers":catalog},"truncated":false,"next":null}})).unwrap();
+            let metadata = crate::frame::encode_frame(
+                &Frame {
+                    kind: FrameKind::Json,
+                    request_id: 2,
+                    payload,
+                },
+                &limits,
+            )
+            .unwrap();
+            decoder.feed(&metadata)?;
+            let tile = Tile {
+                key,
+                tile_id: 42,
+                lod: 2,
+                label_pool: vec![],
+                records: vec![TileRecord {
+                    layer: LayerKind::Routes,
+                    object: None,
+                    coordinates: [0, 0, 10, 10],
+                    value: RecordValue::LayerRectangle(id),
+                }],
+            };
+            let payload = crate::tile::encode_tile(&tile, &limits).unwrap();
+            let frame = crate::frame::encode_frame(
+                &Frame {
+                    kind: FrameKind::Tile,
+                    request_id: 2,
+                    payload,
+                },
+                &limits,
+            )
+            .unwrap();
+            decoder.feed(&frame).map(|_| ())
+        };
+        assert!(run(serde_json::json!([{"id": 1, "name":"metal1"}]), 1).is_ok());
+        assert!(
+            run(serde_json::json!([{"id": 1, "name":"metal1"}]), 2)
+                .unwrap_err()
+                .message
+                .contains("absent")
+        );
+        assert!(
+            run(
+                serde_json::json!([{"id": 1, "name":"a"}, {"id":1,"name":"b"}]),
+                1
+            )
+            .unwrap_err()
+            .message
+            .contains("sorted unique")
+        );
+    }
+    #[test]
     #[expect(
         clippy::too_many_lines,
         reason = "one witness checks peak admission and both owner lifetimes"
@@ -935,6 +1042,7 @@ mod raw_owner_tests {
             data: TileMetadata {
                 tile_id: 42,
                 unavailable_layers: vec![],
+                technology_layers: vec![],
             },
             truncated: false,
             next: None,

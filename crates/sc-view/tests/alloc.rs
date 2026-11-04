@@ -93,6 +93,7 @@ fn measure_retained_tile(limits: &Limits) {
         data: TileMetadata {
             tile_id: 42,
             unavailable_layers: vec![],
+            technology_layers: vec![],
         },
         truncated: false,
         next: None,

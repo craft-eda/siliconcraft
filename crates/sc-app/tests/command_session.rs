@@ -235,7 +235,7 @@ fn attach(run: &std::path::Path) -> (UnixStream, Value) {
         &mut socket,
         1,
         "hello",
-        json!({"version":{"major":1,"minor":7}}),
+        json!({"version":{"major":1,"minor":8}}),
     );
     let hello = reply(&mut socket, 1);
     assert_eq!(hello["result"]["status"]["readiness"], "ready");
@@ -1342,7 +1342,7 @@ fn protocol_16_peer_is_explicitly_rejected_by_17_service() {
         old["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("expected 1.7")
+            .contains("expected 1.8")
     );
     drop(socket);
     fixture.server.join().unwrap();
@@ -1375,7 +1375,7 @@ fn client_reply(
     }
 }
 #[test]
-#[ignore = "requires explicit SC_ACTION_CHECKPOINT and matching SC_ACTION_SC protocol 1.7 companion"]
+#[ignore = "requires explicit SC_ACTION_CHECKPOINT and matching SC_ACTION_SC protocol 1.8 companion"]
 #[allow(
     clippy::too_many_lines,
     reason = "one real companion witness spans command, action, two leases, display replacement and shutdown"

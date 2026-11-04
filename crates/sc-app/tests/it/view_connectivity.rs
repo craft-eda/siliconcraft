@@ -394,6 +394,220 @@ fn library() -> sc_db::LibSet {
 }
 
 #[test]
+fn physical_tile_projects_oriented_library_obstructions_and_power_pins() {
+    use sc_app::view::SceneIndex;
+    use sc_core::{
+        geom::{Orient, Point},
+        id::{LayerId, LibCellId},
+    };
+    use sc_db::{
+        PlaceStatus, RouteKind, RouteShape, RouteStatus, Seg, Via, ViaRef,
+        library::{PinUse, Shape, ViaParams},
+    };
+    use sc_view::{
+        request::{LayerKind, TileBounds, TileQuery},
+        tile::RecordValue,
+    };
+    let mut lib = library();
+    let master = &mut Arc::make_mut(&mut lib.libs[0].library).masters[0];
+    let mut power = master.pins[0].clone();
+    power.name = "VPWR".into();
+    power.use_ = PinUse::Power;
+    master.pins.push(power);
+    master.obstructions.push(Shape {
+        layer: LayerId::new(0),
+        rect: rect(2, 1, 6, 3),
+    });
+    let mut db = Db::new();
+    db.configure_view_accounting(100_000);
+    let mut tx = db.begin();
+    tx.set_libs(lib).unwrap();
+    let top = tx.add_module("top");
+    tx.set_top(Some(top)).unwrap();
+    let net = tx.add_net("vdd", top).unwrap();
+    let mut seg = Seg::wire(
+        net,
+        LayerId::new(0),
+        Point { x: 10, y: 20 },
+        Point { x: 30, y: 20 },
+        4,
+    );
+    seg.kind = RouteKind::Special;
+    seg.shape = RouteShape::FollowPin;
+    tx.add_seg(seg).unwrap();
+    let params = ViaParams {
+        rule: "rule".into(),
+        cut_size: Point { x: 2, y: 2 },
+        cut_spacing: Point { x: 2, y: 2 },
+        enc_bottom: Point { x: 1, y: 1 },
+        enc_top: Point { x: 2, y: 2 },
+        rows: 1,
+        cols: 2,
+        origin: Point::default(),
+        offset_bottom: Point::default(),
+        offset_top: Point::default(),
+        pattern: None,
+    };
+    let def = tx
+        .add_via_def(
+            "v",
+            LayerId::new(0),
+            LayerId::new(0),
+            LayerId::new(0),
+            vec![],
+            Some(&params),
+        )
+        .unwrap();
+    tx.add_via(Via {
+        net,
+        via: ViaRef::Design(def),
+        at: Point { x: 40, y: 50 },
+        orient: Orient::N,
+        kind: RouteKind::Special,
+        status: RouteStatus::Fixed,
+        shape: RouteShape::Stripe,
+    })
+    .unwrap();
+    let inst = tx
+        .add_inst("u", top, MasterRef::LibCell(LibCellId::new(0)))
+        .unwrap();
+    tx.place(
+        inst,
+        Point { x: 100, y: 200 },
+        Orient::FS,
+        PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = tx.commit("physical tile");
+    let limits = Limits::default();
+    let (catalog, _publisher, q) = publish(&db, &limits);
+    let tile_query = TileQuery {
+        lease: q.lease,
+        key: q.key,
+        rect: rect(0, 0, 500, 500),
+        lod: 3,
+        bounds: TileBounds::Source,
+        layers: vec![
+            LayerKind::Routes,
+            LayerKind::Vias,
+            LayerKind::PowerPins,
+            LayerKind::CellObstructions,
+        ],
+        max_records: 100,
+    };
+    let scene = SceneIndex::build(&catalog, q.lease, q.key, &limits, &Job::new(None)).unwrap();
+    let tile = scene
+        .tile(&catalog, &tile_query, &limits, &Job::new(None))
+        .unwrap();
+    assert_eq!(tile.metadata.data.technology_layers[0].id, 0);
+    assert_eq!(tile.metadata.data.technology_layers[0].name, "metal");
+    assert!(
+        tile.tile
+            .records
+            .iter()
+            .any(|r| r.layer == LayerKind::PowerPins
+                && r.object.is_none()
+                && r.coordinates == [101, 205, 103, 208]
+                && r.value == RecordValue::LayerRectangle(0))
+    );
+    assert!(
+        tile.tile
+            .records
+            .iter()
+            .any(|r| r.layer == LayerKind::CellObstructions
+                && r.object.is_none()
+                && r.coordinates == [102, 207, 106, 209]
+                && r.value == RecordValue::LayerRectangle(0))
+    );
+    assert!(
+        tile.tile
+            .records
+            .iter()
+            .any(|r| r.layer == LayerKind::Routes
+                && r.coordinates == [10, 18, 30, 22]
+                && r.value == RecordValue::LayerRectangle(0))
+    );
+    assert!(tile.tile.records.iter().any(|r| r.layer == LayerKind::Vias
+        && r.coordinates == [37, 49, 39, 51]
+        && r.value == RecordValue::LayerRectangle(0)));
+    assert!(tile.tile.records.iter().any(|r| r.layer == LayerKind::Vias
+        && r.coordinates == [41, 49, 43, 51]
+        && r.value == RecordValue::LayerRectangle(0)));
+}
+
+#[test]
+fn physical_tile_omits_uncatalogued_routes_and_keeps_unlayered_blockages() {
+    use sc_app::view::SceneIndex;
+    use sc_core::{geom::Point, id::LayerId};
+    use sc_db::{BlockageKind, Seg};
+    use sc_view::{
+        request::{LayerKind, TileBounds, TileQuery},
+        tile::RecordValue,
+    };
+    let mut db = Db::new();
+    db.configure_view_accounting(100_000);
+    let mut tx = db.begin();
+    let top = tx.add_module("top");
+    tx.set_top(Some(top)).unwrap();
+    let net = tx.add_net("n", top).unwrap();
+    tx.add_seg(Seg::wire(
+        net,
+        LayerId::new(3),
+        Point { x: 10, y: 20 },
+        Point { x: 30, y: 20 },
+        4,
+    ))
+    .unwrap();
+    tx.add_blockage(
+        BlockageKind::Routing,
+        rect(1, 1, 3, 3),
+        0.0,
+        Some(LayerId::new(3)),
+    )
+    .unwrap();
+    tx.add_blockage(BlockageKind::Placement, rect(4, 4, 8, 8), 0.0, None)
+        .unwrap();
+    let _ = tx.commit("uncatalogued geometry");
+    let limits = Limits::default();
+    let (catalog, _publisher, q) = publish(&db, &limits);
+    let query = TileQuery {
+        lease: q.lease,
+        key: q.key,
+        rect: rect(0, 0, 100, 100),
+        lod: 3,
+        bounds: TileBounds::Source,
+        layers: vec![LayerKind::Blockages, LayerKind::Routes],
+        max_records: 100,
+    };
+    let scene = SceneIndex::build(&catalog, q.lease, q.key, &limits, &Job::new(None)).unwrap();
+    let tile = scene
+        .tile(&catalog, &query, &limits, &Job::new(None))
+        .unwrap();
+    assert!(tile.metadata.data.technology_layers.is_empty());
+    assert_eq!(tile.tile.records.len(), 1);
+    assert_eq!(tile.tile.records[0].coordinates, [4, 4, 8, 8]);
+    assert_eq!(tile.tile.records[0].value, RecordValue::Rectangle);
+    assert!(
+        tile.metadata
+            .data
+            .unavailable_layers
+            .iter()
+            .any(|v| v.layer == LayerKind::Routes
+                && v.reason.contains("library or master is unavailable")
+                && !v.partial)
+    );
+    assert!(
+        tile.metadata
+            .data
+            .unavailable_layers
+            .iter()
+            .any(|v| v.layer == LayerKind::Blockages
+                && v.reason.contains("library or master is unavailable")
+                && v.partial)
+    );
+}
+
+#[test]
 #[allow(
     clippy::too_many_lines,
     reason = "one geometry fixture verifies source identity, orientations and bounded logical lines"
@@ -459,7 +673,8 @@ fn logical_connections_use_real_oriented_first_shape_and_distinct_io_source() {
         EndpointGeometry::Available {
             source: object(ObjectKind::Pin, 0),
             bounds: [102, 217, 105, 219],
-            anchor: [102, 217]
+            anchor: [102, 217],
+            technology_layer: Some(0),
         }
     );
     assert_eq!(
@@ -467,7 +682,8 @@ fn logical_connections_use_real_oriented_first_shape_and_distinct_io_source() {
         EndpointGeometry::Available {
             source: object(ObjectKind::Pin, 1),
             bounds: [217, 302, 219, 305],
-            anchor: [217, 302]
+            anchor: [217, 302],
+            technology_layer: Some(0),
         }
     );
     assert_eq!(
@@ -489,7 +705,8 @@ fn logical_connections_use_real_oriented_first_shape_and_distinct_io_source() {
         EndpointGeometry::Available {
             source: object(ObjectKind::IoPin, 1),
             bounds: [297, 398, 301, 404],
-            anchor: [297, 398]
+            anchor: [297, 398],
+            technology_layer: None,
         }
     );
     assert_eq!(page.data.unavailable_geometry, 2);
