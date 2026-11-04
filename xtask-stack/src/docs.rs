@@ -410,7 +410,7 @@ fn arg_label(arg: &Arg) -> String {
 }
 
 /// Escapes text for a Markdown table cell that may hold inline HTML. A `$name` outside a code
-/// span (a SystemVerilog system task) becomes a code span: the site reads `$...$` as math.
+/// span (a system task name) becomes a code span: the site reads `$...$` as math.
 fn escape(text: &str) -> String {
     code_dollar_names(&text.replace('|', "\\|").replace('<', "&lt;"))
 }
