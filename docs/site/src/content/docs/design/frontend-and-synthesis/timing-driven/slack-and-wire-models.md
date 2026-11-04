@@ -3,7 +3,7 @@ title: Slack and wire models
 description: The timing provider of synthesis, its delay modes, the wire model interface, the trial placement, calibrated tables and the correlation gate.
 ---
 
-The provider, its interface, the delay modes `nldm` and `gain` and the wire model `none` are built; the section "The provider as built" describes them. The mode `nldm_drc`, the other wire models, the trial placement and the correlation gate are the design the code follows.
+The provider, its interface, the delay modes `nldm` and `gain` and the wire models `none` and `trial` are built; the section "The provider as built" describes them, and "Trial placement" the placement behind `trial`. The mode `nldm_drc` and the wire models `wlm`, `table` and `route` are the design the code follows. The correlation gate has run on the corpus designs that fit the host; the section "The correlation gate" has the result.
 
 ## Decision
 
@@ -59,9 +59,9 @@ The trait `sc_synth::TimingProvider` has `bounds(module)`, `slack(module, litera
 
 **Delay modes.** `nldm` builds the timer with `timing.delay_calc = correlate`. `gain` builds it in the timer's gain mode at the target gain `timing.gain_target` (default 4), with the smallest buffer as the reference buffer (see [Delay calculation](/design/library-and-delay/delay-calculation/)); the timer does not read `synth.dont_use`, only the Liberty flag. The ideal tree of a net whose gain `H` exceeds the target `h` is the driver at gain `h` plus `ceil(log_h(H)) - 1` buffer stages at gain `h`: the formula above with `C_in` the input capacitance of the tree root, which the driver loads at gain `h`. `nldm_drc` is `SYN0702`: this build has no design-rule buffering. The other knobs of the timer are the caller's, except `timing.wire`, which is `none`: the wire model of the provider sets the wires.
 
-**Wire model.** `WireModel` answers per net, from its sink count and pin capacitance, with a lumped wire or none. `NoWire` (`none`) gives none. The provider asks the model about every net and refuses a model that gives a wire (`SYN0703`), so only `none` runs.
+**Wire model.** `WireModel::net` answers per net, from its sink count and pin capacitance, with a lumped wire or none. `NoWire` (`none`) gives none. The provider asks the model about every net and refuses a lumped model that gives a wire (`SYN0703`). `WireModel::placed` names a timer wire source: `TrialWire` (`trial`) gives no lumped wire and names `PlacedWire::Steiner`, and `sc-app` builds the timer with `timing.wire = steiner` on the trial placement. A placed model needs a trial (`SYN0705` without one). `synth.map` and the scoped map build their provider in one place (`build_provider` in `sc-app`), which runs the trial first. The delay pass of the mapper costs nets without a wire under `trial` (its wire model gives none); the boundary times and slacks it reads include the Steiner wires.
 
-**Knobs.** `synth.provider.delay` and `synth.provider.wire` (`ProviderKnobs`) are defined and registered by the first command that reads them; the target gain is the timer knob `timing.gain_target`.
+**Knobs.** `synth.provider.delay` and `synth.provider.wire` (`ProviderKnobs`) are defined and registered by the first command that reads them; the target gain is the timer knob `timing.gain_target`. The trial has the knobs `synth.wire.*` (`WireTrialKnobs`, below).
 
 **Tests.** A hand-made netlist with a library whose delays are linear in load gives every arrival, required time and slack by hand, per literal and per region, in `nldm` and `gain`; a multicycle path from one of two launches keeps the tighter required time with `SYN0701`; a second module below the top gives the cut points across module ports; the error codes; `refresh`; the same bits at 1, 8 and 16 threads (`crates/sc-app/src/synth/provider_tests.rs`). The gain mode of the timer has its own hand cases (`sc-timing`, `delay/gain.rs`).
 
@@ -78,40 +78,98 @@ The provider is within one full timer update; the reads cost a few milliseconds.
 
 ## Trial placement
 
-1. `floorplan.init` from a utilisation (`synth.wire.utilisation`), aspect ratio 1 and a margin from knobs.
-2. `place.global` with a coarse stop (`synth.wire.overflow_stop`, `synth.wire.max_iters`, passed to `place.global.overflow_stop` and `place.global.max_iters`).
-3. A Steiner tree and an RC tree per net, as the timer's steiner wire model builds them.
+`trial_placement` in `sc-app` (the query `place.trial` reports one) does three things:
 
-Nothing is committed. Die, rows, I/O pins and positions live in an overlay that the provider reads; the design never gets the fact `placed`. The trial is refreshed after large netlist changes: after a remap of the whole design, after `opt.buffer`, and when the share of instances changed since the last trial exceeds `synth.wire.refresh_share`. Between refreshes a new instance takes the centroid of its fan-in (a buffer sits at its driver).
+1. A floorplan of the whole hierarchy. `sc_floorplan::init_flat` sums the leaf cell areas of every module the top module reaches (the hierarchy must have one instance per module, as `design.uniquify` makes it, `FLP0044`) and plans die, core, rows and I/O pins from `synth.wire.utilisation`, `synth.wire.aspect_ratio` and `synth.wire.margin_um`, on `synth.wire.site` and `synth.wire.io_layer`. Blocks are movable macros.
+2. The electrostatic global placement solver of `place.global` [@eplace15] with the coarse stop `synth.wire.overflow_stop` and `synth.wire.max_iters`; every other knob is that of `place.global` and `place.mlg`. Positions are rounded to database units and not legalised.
+3. A Steiner tree and an RC tree per net, as the timer's steiner wire model builds them [@alpert07; @alpert08].
 
-The `table` model is fitted from the trial: mean wire capacitance and resistance per fanout bin and length bin, stored with its source design and placement settings, refitted at each refresh.
+Nothing is committed. Die, rows, I/O pins and the position of every instance live in a placement overlay (`PlacementOverlay` in `sc-db`) beside the design: the epoch does not move and the design gets no die, no row, no I/O pin and no fact `placed`. The placement model (`PlaceModel::build_overlay`) and the timer (`NetlistSource::with_overlay`, `Timer::new_overlay`) read the overlay in place of the rows, the I/O pins and the positions of the design; the committed blockages and fixed status are left out of the overlay model (`PLC0015`). An overlay belongs to one generation of the design (`PLC0014`, `TIM0411`). The overlay holds 12 bytes per instance slot besides its rows and pins; the model and the solver state of a run are freed when it returns. The positions are the same at any thread count. The overlay has the lookups that the `PlacedView` of the routing estimate needs (the place of an instance, the pin of a port), so `sc-app` can implement that trait on it.
 
-### What the trial needs from floorplanning and placement
+**Refresh.** `NetlistTiming::refresh` extends the overlay and builds the timer again (the overlay is not part of the timer's incremental update). A new instance takes the centroid of the placed drivers of the nets it reads, so a buffer sits at its driver; one with no driver in the overlay takes the centroid of its other placed neighbours, and one with none the centre of the core (`SYN0707`). Instances are placed in ID order, so an earlier new one anchors a later one. The note `SYN0706` says that the instances put at a centroid since the trial exceed `synth.wire.refresh_share` of the netlist. The step that owns the environment runs a new trial; no refresh does.
 
-`floorplan.init` and `place.global` run as commands on a committed design today. The trial needs:
+| Knob | Default | Status |
+|---|---|---|
+| `synth.wire.utilisation` | 0.5 | proposed: the utilisation of the reference flow of X-TRIAL |
+| `synth.wire.aspect_ratio` | 1.0 | proposed |
+| `synth.wire.margin_um` | 5.0 | proposed |
+| `synth.wire.site` | none: the only CORE site (`FLP0002` with several) | a list of at most one name (`SYN0708`) |
+| `synth.wire.io_layer` | none: `FLP0003`, which lists the routing layers | a list of at most one name |
+| `synth.wire.overflow_stop` | 0.3 | proposed: X-TRIAL below |
+| `synth.wire.max_iters` | 200 | proposed; reaching it is the solver warning `PLC0401` |
+| `synth.wire.refresh_share` | 0.1 | proposed, not measured |
 
-1. A flat view. `floorplan.init` rejects a top module with module instances (`FLP0006`) and kept instances (`FLP0018`). The synthesis netlist keeps its modules; the trial reads the flat view of the hierarchy instead of running `design.flatten`, which changes the netlist.
-2. A plan without a commit. `floorplan.init` rejects a design that has a die, rows or I/O pins (`FLP0004`) and commits all three. Its planning step is pure on a snapshot; the trial applies the plan to the overlay.
-3. A placement model from the overlay. The placement model reads die and rows from the committed snapshot. The solver already returns positions before its commit, so the trial keeps them.
-4. Locations for the timer. The steiner wire model reads pin locations from the committed design and requires `placed` (`TIM0404`); the trial gives it the overlay's locations.
-5. Parameters. `floorplan.init` has no defaults for utilisation, aspect ratio, margin, site and I/O layer; the trial passes knobs. Blocks are placed as movable.
+### What the trial takes from floorplanning and placement
 
-The coarse stop needs no change: `place.global.overflow_stop` and `place.global.max_iters` exist.
+- A flat view: `PlaceModel` walks a uniquified hierarchy, and `init_flat` counts the cells of all modules, so `design.flatten` does not run and the netlist keeps its modules.
+- A plan without a commit: `init_flat` is the planning step of `floorplan.init` for a design that may have a floorplan already; its plan becomes an overlay.
+- The placement model from the overlay, the timer's locations from the overlay (no `TIM0404`), and the parameters of the floorplan as knobs (`floorplan.init` has none).
+- The coarse stop is the existing `place.global.overflow_stop` and `place.global.max_iters`.
 
 ## The correlation gate
 
-For each technology, each wire model and each delay mode: the rank correlation (Spearman) of endpoint slack before placement against slack after OpenROAD placement, routing and extraction, timed by OpenSTA on our netlist. The model with the best correlation is the default for that technology (`synth.wire.model`). The gate runs on sky130 and on the open predictive kits GT2N and ASAP7 [@gt2n; @asap7-16].
+For each technology, each wire model and each delay mode: the rank correlation (Spearman) of endpoint slack before placement against slack after OpenROAD placement, routing and extraction, timed by OpenSTA on our netlist. The model with the best correlation is the default for that technology (`synth.provider.wire`). The gate runs on sky130 and on the open predictive kits GT2N and ASAP7 [@gt2n; @asap7-16].
+
+### Result of X-TRIAL
+
+The reference flow is OpenROAD [@ajayi19] on the netlists of the `pnr` variants of the PULP corpus that fit the host (`bench/corpus/pulp.toml`; `cva6` has memory macros and no `pnr` target): `initialize_floorplan` at the utilisation of the trial, `global_placement`, `detailed_placement`, `global_route`, and OpenSTA on parasitics from `estimate_parasitics -global_routing`, with our unit RC set on both sides so that only the wire lengths differ. It runs no repair and no clock tree synthesis, and no detailed routing (the host has no extraction rules for it). The netlists are those of `synth.map` with the sweep flow of `bench corpus synth`; the constraints are the corpus files with the clock period set to 10 ns, which does not change a ranking. Our timer is the provider's in the delay mode `nldm` (`none`, `trial`) with `timing.delay_calc = correlate`; the third column is the committed flow on the same floorplan (`floorplan.init`, `place.global` to its default stop, `place.legalize`, the steiner wire model), the best that a placement of ours gives. The setup slack of every endpoint with a constraint is matched by name; all matched.
+
+Settings: utilisation 0.5, aspect ratio 1, margin 5 um, `overflow_stop` 0.3, `max_iters` 200; release build; the host was shared (load average 10 to 40 during the runs of the small designs and above 100 during `ibex.full`, so wall times carry that noise and CPU times do not). Inputs, scripts and the commands are in `.scratch/experiments/trial-placement-20261104/` (not in the repository).
+
+Time and memory of the trial against `synth.map`:
+
+| Technology | Design | Cells | `synth.map` wall / CPU (s) | Trial wall at 16 / 1 threads (s) | Trial CPU (s) | Trial / map, wall and CPU | Peak RSS growth (MiB) |
+|---|---|---|---|---|---|---|---|
+| sky130 | serial_link | 12542 | 0.43 / 1.05 | 0.62 / 2.70 | 5.4 | 1.4, 5.1 | 21 |
+| sky130 | cvfpu.fp32_fma | 6212 | 1.03 / 1.03 | 0.28 / 0.64 | 1.9 | 0.3, 1.8 | 10 |
+| sky130 | ibex.minimal | 17184 | 0.74 / 2.35 | 0.71 / 3.78 | 6.2 | 1.0, 2.6 | 26 |
+| sky130 | spi_host | 24909 | 1.00 / 1.88 | 2.27 / 4.17 | 7.5 | 2.3, 4.0 | 34 |
+| sky130 | cv32e40p | 37818 | 2.01 / 5.40 | 1.86 / 9.08 | 17.9 | 0.9, 3.3 | 74 |
+| sky130 | ibex.full | 290371 | 6.09 / 14.29 | 126.46 (load above 100) / not run | 100.0 | not usable, 7.0 | 435 |
+| asap7 | serial_link | 13449 | 0.33 / 0.77 | 0.71 / 2.55 | 5.8 | 2.2, 7.6 | 24 |
+| asap7 | cvfpu.fp32_fma | 6105 | 0.91 / 0.94 | 0.29 / 0.65 | 1.9 | 0.3, 2.1 | 10 |
+| asap7 | ibex.minimal | 18113 | 0.95 / 2.99 | 0.81 / 2.80 | 6.4 | 0.9, 2.1 | 30 |
+| asap7 | spi_host | 25660 | 0.71 / 1.46 | 0.78 / 3.29 | 7.5 | 1.1, 5.1 | 36 |
+| asap7 | cv32e40p | 35418 | 3.76 / 6.43 | 2.99 / 8.65 | 17.6 | 0.8, 2.7 | 65 |
+
+Spearman's rho of endpoint slack in the delay mode `nldm` (`none`, `trial`, the committed flow) and in `gain`, against OpenROAD after global routing:
+
+| Technology | Design | Endpoints | `none` | `trial` | Committed `place.global` and Steiner | `none`, `gain` | `trial`, `gain` |
+|---|---|---|---|---|---|---|---|
+| sky130 | serial_link | 2801 | 0.994 | 0.991 | 0.981 | 0.313 | 0.679 |
+| sky130 | cvfpu.fp32_fma | 42 | 0.988 | 0.968 | 0.970 | 0.487 | 0.387 |
+| sky130 | ibex.minimal | 2536 | 0.998 | 0.983 | 0.983 | 0.801 | 0.718 |
+| sky130 | spi_host | 5365 | 0.935 | 0.919 | 0.963 | 0.370 | 0.371 |
+| sky130 | cv32e40p | 2688 | 0.534 | 0.530 | 0.508 | 0.521 | 0.508 |
+| asap7 | serial_link | 2801 | 0.999 | 0.982 | 0.985 | 0.735 | 0.700 |
+| asap7 | cvfpu.fp32_fma | 42 | 0.998 | 0.998 | 0.998 | 0.995 | 0.995 |
+| asap7 | ibex.minimal | 2311 | 1.000 | 0.997 | 0.998 | 0.971 | 0.978 |
+| asap7 | spi_host | 5365 | 0.997 | 0.849 | 0.848 | 0.331 | -0.731 |
+| asap7 | cv32e40p | 2688 | 0.554 | 0.506 | 0.528 | 0.498 | 0.489 |
+
+- The trial is not within 20 percent of the `synth.map` time. At 16 threads its wall time is 0.3 to 2.3 times that of the map on the designs of 6 thousand to 38 thousand cells, and its CPU time 2 to 5 times; the map is fast and parallel. On `ibex.full` (sky130, 290 thousand cells) the trial took 100 s of CPU against 14 s for the map, 7 times; its wall time of 126 s was measured at a load average above 100 and says nothing. Single-threaded the trial takes 2 to 5 times its 16-thread wall time. The growth of the peak resident set is 2 KiB per cell at 1 and 16 threads alike.
+- `none` ranks the endpoints at least as well as `trial` on every design of both technologies (the two tie on the one design of 42 endpoints on ASAP7), and also as well as the committed placement with its Steiner wires, except `spi_host` on sky130, where the committed flow is better (0.963 against 0.935). The wires of two different placers disagree more than the wires add to the ranking: the netlists are unbuffered, and the slack depends on logic depth and on the pin capacitance behind each net. No design shows a gain from wires.
+- The mode `gain` correlates lower than `nldm` under the same wire model in every case here (down to 0.31 for `none` and negative for `trial` on `spi_host` on ASAP7). The reference has no repair, so its nets are unbuffered and the ideal buffering of the gain mode is not what it timed; the S1 gate judges the delay modes against the slack after `opt.size`.
+- The cap `max_iters` of 200, not the stop, ends the trial on the larger designs: `spi_host` and `cv32e40p` end at an overflow of 0.36 to 0.37 and `ibex.full` (290 thousand cells) at 0.56, where the stop is 0.3. The designs of 6 to 18 thousand cells reach the stop in 155 to 194 iterations. The ranking did not depend on it in the sweep below.
+- `cv32e40p` has a rho near 0.5 for every timing, including the committed flow; its cause is not found.
+- The settings change little: over utilisation 0.5 and 0.7 and the stop 0.1 to 0.3 on `ibex.minimal` and `spi_host`, rho of `trial` moves by 0.03 at most with `nldm`, and the iterations go from 190 to 670 (the lower the stop, the more). The default stop is 0.3, the fastest.
+- On ASAP7 the tech LEF has no wire resistance or capacitance, so the library has none and `timing.wire = steiner` (hence `trial`) stops with `TIM0403`. The ASAP7 runs used a copy of the tech LEF with the per-micron values of `set_layer_rc` of the OpenROAD-Flow-Scripts platform [@ajayi19] added to each routing layer (the layer `Pad` takes those of `M9`); the library of the repository is unchanged.
+- Not run: GT2N (no kit in the repository), a reference for designs above 38 thousand cells (`ibex.full` has the trial time and memory only), detailed routing, and a buffered netlist.
+
+The default wire model stays `none` on both technologies: the best correlation is `none`'s, and `trial` costs more than the map it serves.
 
 ## Evidence
 
 - The timer already gives arrival and required times per vertex, slack per pin, an incremental update and a what-if for moves; the provider adds no timing code besides the gain mode of the timer.
 - The timer's steiner wire model and `sc-steiner` exist and are checked against OpenSTA on placed designs (see [Timing correlation](/design/timing/timing-correlation/) and [Steiner trees](/design/timing/steiner-trees/)).
 - On ibex-small with sky130 hd, the area-only netlist has no buffers. In NLDM mode its worst slack is -13.98 ns with slews up to 8.8 ns; in the fitted-plane mode it is +5.0 ns with clamped gains; the reference netlist, which is buffered and resized, has -0.19 ns in OpenSTA. Unbuffered fanout, not logic depth, decides the NLDM numbers.
+- The trial is checked by tests in `sc-app` (`tests/it/trial_placement.rs`, `synth_map.rs`): the command and the provider leave the epoch and the facts unchanged, the positions are the same at 1 and 8 threads, a refresh puts a new buffer at its driver, and `synth.map` (whole and scoped) runs it. The timer on the overlay gives the bits of the timer on the same positions committed (`sc-timing`).
 - Wire-load models: [@gopalakrishnan02] analyses why statistical fanout-to-length tables cannot predict a placed net; [@puri02] fits wire delay from placement instead.
 
 ## Revisit when
 
 - One delay mode wins the correlation gate on every technology: the others become options only.
-- A commercial-grade kit arrives: the wire models are compared again on it.
-- The trial placement costs more than the mapping it serves: `table`, fitted once per design, becomes the default.
+- A commercial-grade kit arrives, or GT2N and a wire RC source for ASAP7 do: the wire models are compared again on them.
+- The netlist is buffered and sized before the gate is read (`opt.buffer`, `opt.size`), or a design is wire-dominated so that `none` correlates worse than the committed flow: `trial` joins the comparison with a chance to win.
+- The trial placement costs more than the mapping it serves, as it does (the table above): `table`, fitted once per design, is the candidate for a cheaper wire model.
 - The routing estimate exists: `route` joins the comparison.
