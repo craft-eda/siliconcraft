@@ -159,6 +159,10 @@ fn the_hash_bytes_follow_the_values_and_not_the_order() {
     let a = wires(vec![rc("m1", 1.0, 2.0), rc("m2", 3.0, 4.0)]);
     let b = wires(vec![rc("m2", 3.0, 4.0), rc("m1", 1.0, 2.0)]);
     assert_eq!(a.canonical_bytes(), b.canonical_bytes());
+    // A negative zero is a zero.
+    let z = wires(vec![rc("m1", 0.0, 2.0)]);
+    let nz = wires(vec![rc("m1", -0.0, 2.0)]);
+    assert_eq!(z.canonical_bytes(), nz.canonical_bytes());
     let c = wires(vec![rc("m1", 1.0, 2.0), rc("m2", 3.0, 4.5)]);
     assert_ne!(a.canonical_bytes(), c.canonical_bytes());
     let d = TechRc {

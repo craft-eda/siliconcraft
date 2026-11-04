@@ -673,10 +673,10 @@ pub const CODES: &[CodeInfo] = &[
         code: LAYER_NO_RC,
         summary: "routing layer without resistance, capacitance or direction",
         explanation: "The unit resistance and capacitance of a direction are the mean over the \
-                      routing layers in use (`wire.layers`). A layer in use has no resistance \
+                      routing layers in use (`wire.layers`, or `wire.clock_layers` for the nets of the clock network). A layer in use has no resistance \
                       per micron, no capacitance per micron, or a direction that is neither \
                       horizontal nor vertical. The message names the layer and what is \
-                      missing. Add the values to the technology file, or lower `wire.layers` \
+                      missing. Give the values with the `lib.build` parameter `layer_rc`, or lower the layer count \
                       below the layer. Severity: error.",
     },
     CodeInfo {

@@ -111,11 +111,11 @@ via_rc = [
 # The knobs `wire.layers` (signal nets) and `wire.clock_layers` (clock nets). Lines 11 and 12
 # of the same file are `set_wire_rc -signal -resistance 2.65684E-02 -capacitance 1.65790E-01`
 # and `set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`. They name no
-# layer: they are one value per kind of net, and no count of the lowest layers gives them (the
-# means of the layer rows above are 0.017 to 0.030 kOhm per um and 0.08 to 0.18 fF per um by
-# direction). The counts are the ones whose means by direction come closest to the two lines
-# (the least mean relative error over the four numbers): 9 for the signal line, and for the
-# clock line 7, the best count below the signal one.
+# layer: they are one value per kind of net, and no count of the lowest layers gives them. The
+# count with the least mean relative error of the means by direction to the signal line is 9
+# (3 to 36 percent per number). It is also the best for the clock line; 7, the next best, is
+# taken for the clock knob (7 to 55 percent per number) so that the two knobs differ. This is a
+# choice, not a fit.
 wire_layers = 9
 wire_clock_layers = 7
 

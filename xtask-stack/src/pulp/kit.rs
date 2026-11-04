@@ -71,11 +71,17 @@ pub(crate) struct KitEntry {
     pub via_rc: Vec<ViaRcRow>,
     /// `wire.layers` of a timing flow on the kit.
     #[serde(default)]
-    #[allow(dead_code, reason = "read by the timing flows with a wire model")]
+    #[allow(
+        dead_code,
+        reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
+    )]
     pub wire_layers: Option<i64>,
     /// `wire.clock_layers` of a timing flow on the kit.
     #[serde(default)]
-    #[allow(dead_code, reason = "read by the timing flows with a wire model")]
+    #[allow(
+        dead_code,
+        reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
+    )]
     pub wire_clock_layers: Option<i64>,
 }
 

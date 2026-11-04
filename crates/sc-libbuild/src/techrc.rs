@@ -72,8 +72,8 @@ impl TechRc {
         for l in layers {
             out.extend_from_slice(&len_bytes(l.layer.len()));
             out.extend_from_slice(l.layer.as_bytes());
-            out.extend_from_slice(&l.resistance_kohm_per_um.to_bits().to_le_bytes());
-            out.extend_from_slice(&l.capacitance_ff_per_um.to_bits().to_le_bytes());
+            out.extend_from_slice(&(l.resistance_kohm_per_um + 0.0).to_bits().to_le_bytes());
+            out.extend_from_slice(&(l.capacitance_ff_per_um + 0.0).to_bits().to_le_bytes());
         }
         let mut vias: Vec<&ViaRc> = self.vias.iter().collect();
         vias.sort_by(|a, b| a.layer.cmp(&b.layer));
@@ -81,7 +81,7 @@ impl TechRc {
         for v in vias {
             out.extend_from_slice(&len_bytes(v.layer.len()));
             out.extend_from_slice(v.layer.as_bytes());
-            out.extend_from_slice(&v.resistance_kohm.to_bits().to_le_bytes());
+            out.extend_from_slice(&(v.resistance_kohm + 0.0).to_bits().to_le_bytes());
         }
         out
     }
@@ -174,8 +174,8 @@ impl TechRc {
                     None,
                 );
             }
-            l.r_kohm_per_um = Some(p.resistance_kohm_per_um);
-            l.c_ff_per_um = Some(p.capacitance_ff_per_um);
+            l.r_kohm_per_um = Some(p.resistance_kohm_per_um + 0.0);
+            l.c_ff_per_um = Some(p.capacitance_ff_per_um + 0.0);
         }
         for p in &self.vias {
             let Some(l) = layers
@@ -202,7 +202,7 @@ impl TechRc {
                     None,
                 );
             }
-            l.via_r_kohm = Some(p.resistance_kohm);
+            l.via_r_kohm = Some(p.resistance_kohm + 0.0);
         }
     }
 }

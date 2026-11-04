@@ -782,8 +782,12 @@ mod tests {
         let e = run(&reg, "lib.build", &mut lib_ctx(), p.clone()).unwrap_err();
         assert_eq!(e.code().as_str(), "LB0078");
         // An unknown field of a row is refused.
-        p["layer_rc"] = json!([{"layer": "M2", "r": 1.0}]);
-        assert!(run(&reg, "lib.build", &mut lib_ctx(), p).is_err());
+        p["layer_rc"] = json!([{
+            "layer": "M2", "resistance_kohm_per_um": 1.0, "capacitance_ff_per_um": 0.2,
+            "extra": 1.0
+        }]);
+        let e = run(&reg, "lib.build", &mut lib_ctx(), p).unwrap_err();
+        assert!(e.message.contains("extra"), "{}", e.message);
     }
 
     #[test]

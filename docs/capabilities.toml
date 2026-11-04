@@ -179,7 +179,7 @@ need = "Layer RC for a technology LEF that has none, without changing the LEF"
 reference = "ORFS asap7 setRC.tcl"
 status = "done"
 issues = [883]
-note = "`lib.build` `layer_rc` and `via_rc`: stored in the library and in its input hash; the parameter wins over the LEF (note `LB0076`), an unknown layer is `LB0075`; `wire.layers` and `wire.clock_layers` choose the estimate. The bench kit entry of ASAP7 passes the values of `setRC.tcl`"
+note = "`lib.build` `layer_rc` and `via_rc`: stored in the library and in its input hash; the parameter wins over the LEF (note `LB0076`), an unknown layer is `LB0075`; `wire.layers` and `wire.clock_layers` choose the estimate. The bench kit entry of ASAP7 passes the values of `setRC.tcl` to `lib.build` and records the knob counts; a Steiner run on ASAP7 sets `wire.layers` to 9 (`wire.layers` 0 takes the layer `Pad`, which has no RC)"
 
 [[capability]]
 area = "Formats"

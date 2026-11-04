@@ -541,6 +541,16 @@ impl Timer {
         if self.clk.in_ideal_net(VertexId(driver)) {
             return Err(bad(format!("net `{net_name}` is in an ideal network")));
         }
+        // The overlay times both nets of the move with the signal unit RC, which is not what a
+        // committed buffer on a data-carrying clock net would get.
+        if self.clk.is_member(VertexId(driver))
+            && self.wire_ctx.is_some_and(|c| c.clock_unit != c.unit)
+        {
+            return Err(bad(format!(
+                "net `{net_name}` is on the clock network and `wire.clock_layers` gives it \
+                 another unit RC than the signal nets"
+            )));
+        }
         if g.nets.tie[ni] {
             return Err(bad(format!("net `{net_name}` is a constant")));
         }
