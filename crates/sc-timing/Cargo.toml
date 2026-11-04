@@ -32,6 +32,11 @@ path = "tests/it/main.rs"
 
 # Own process: global allocation accounting.
 [[test]]
+name = "timer_build_peak"
+path = "tests/timer_build_peak.rs"
+
+# Own process: global allocation accounting.
+[[test]]
 name = "graph_index_admission"
 path = "tests/graph_index_admission.rs"
 

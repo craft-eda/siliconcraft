@@ -31,7 +31,7 @@ use crate::codes::{
     NO_LIBRARY, TIED_ONLY, UNCONSTRAINED,
 };
 use crate::cons::clocks::{ClockNet, check_waveforms, trace};
-use crate::cons::{ClockCx, Resolved, pin_recs, resolve};
+use crate::cons::{ClockCx, Resolved, resolve};
 use crate::delay::gain::{gain_model, reference_buffer};
 use crate::delay::{
     ArcModel, DelayCalc, DelayMode, PackedLib, calc, ideal_clock_note, out_of_range_note,
@@ -352,28 +352,25 @@ impl Timer {
                 format!("{lines} cell arcs are lines in gain, which have no input capacitance"),
             ));
         }
-        let vertex_pins = pin_recs(&input, &graph);
-        let kinds: Vec<PinKind> = vertex_pins
-            .iter()
-            .map(|r| r.map_or(SPARE_INFO.kind, |r| r.kind))
-            .collect();
-        let clk_cx = ClockCx {
-            names: src.names(),
-            kinds: &kinds,
-        };
-        let (mut res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
-            .map_err(|ds| first_error(&ds))?;
-        diags.extend(rd);
-
-        // What each vertex is.
+        // What each vertex is, then the input is not needed any more. The pins of the input
+        // are in ascending order of ID, so each vertex finds its record by bisection: no table
+        // of the pins is made.
         let nv = graph.vertices();
+        let mut kinds: Vec<PinKind> = Vec::with_capacity(nv);
         let mut info = Vec::with_capacity(nv);
-        for rec in vertex_pins {
+        for src_pin in &graph.vertex_src {
+            let rec = input
+                .pins
+                .binary_search_by_key(&src_pin.0, |p| p.id.0)
+                .ok()
+                .map(|i| &input.pins[i]);
             let Some(rec) = rec else {
                 // A spare slot.
+                kinds.push(SPARE_INFO.kind);
                 info.push(SPARE_INFO);
                 continue;
             };
+            kinds.push(rec.kind);
             let cell = rec.cell.and_then(|c| match input.cells[c as usize].model {
                 CellModel::Lib(id) => Some(id),
                 CellModel::Arcs(_) => None,
@@ -384,6 +381,14 @@ impl Timer {
                 pin: rec.lib_pin.unwrap_or(0),
             });
         }
+        drop(input);
+        let clk_cx = ClockCx {
+            names: src.names(),
+            kinds: &kinds,
+        };
+        let (mut res, rd) = resolve(cons, src.objects(), &graph, &lib, Some(libs), clk_cx)
+            .map_err(|ds| first_error(&ds))?;
+        diags.extend(rd);
 
         // The clock network, which also makes the waveforms of the generated clocks.
         let (clk, cd) = trace(&graph, &lib, &mut res, src.names(), &kinds);

@@ -302,15 +302,16 @@ pub struct ClockCx<'a> {
 /// `None` for a spare slot.
 #[must_use]
 pub fn pin_recs<'a>(input: &'a GraphInput, g: &Graph) -> Vec<Option<&'a SrcPinRec>> {
-    let rec: std::collections::BTreeMap<u32, usize> = input
-        .pins
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (p.id.0, i))
-        .collect();
+    // The pins of an input are in strictly ascending order of ID.
     g.vertex_src
         .iter()
-        .map(|p| rec.get(&p.0).map(|&i| &input.pins[i]))
+        .map(|p| {
+            input
+                .pins
+                .binary_search_by_key(&p.0, |r| r.id.0)
+                .ok()
+                .map(|i| &input.pins[i])
+        })
         .collect()
 }
 
