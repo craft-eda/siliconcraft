@@ -539,10 +539,18 @@ fn physical_tile_projects_oriented_library_obstructions_and_power_pins() {
     );
     assert!(tile.tile.records.iter().any(|r| r.layer == LayerKind::Vias
         && r.coordinates == [37, 49, 39, 51]
-        && r.value == RecordValue::LayerRectangle(0)));
+        && r.value
+            == RecordValue::ViaRectangle {
+                layer: 0,
+                cut_layer: 0
+            }));
     assert!(tile.tile.records.iter().any(|r| r.layer == LayerKind::Vias
         && r.coordinates == [41, 49, 43, 51]
-        && r.value == RecordValue::LayerRectangle(0)));
+        && r.value
+            == RecordValue::ViaRectangle {
+                layer: 0,
+                cut_layer: 0
+            }));
 }
 
 #[test]

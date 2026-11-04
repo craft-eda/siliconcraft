@@ -768,8 +768,8 @@ fn physical_io_tiles_report_exact_omissions_and_ignore_deleted_shapes() {
             let job = Job::new(None);
             let index = SceneIndex::build(&catalog, lease.id, lease.key, &limits, &job).unwrap();
             if !partial {
-                // Each pass visits both the design and its omitted or deleted I/O row.
-                assert_eq!(job.progress().done, 4);
+                // Each of the two passes visits only the omitted or deleted I/O row.
+                assert_eq!(job.progress().done, 2);
             }
             let query = TileQuery {
                 bounds: sc_view::request::TileBounds::Clipped,
