@@ -347,3 +347,68 @@ fn nonblocking_writes_are_not_known_values() {
     assert!(has_mux, "the condition on n was folded as a known constant");
     assert!(y.written.iter().all(|w| *w));
 }
+
+/// The pseudo-LRU update of a 4 entry TLB, as the SV of `loop_in_branch` writes it.
+fn plru(hit: u32, acc: bool, q: u32) -> u32 {
+    let mut t = q;
+    for i in 0..4u32 {
+        if (hit >> i) & 1 == 1 && acc {
+            for lvl in 0..2u32 {
+                let base = (1u32 << lvl) - 1;
+                let sh = 2 - lvl;
+                let ni = !((i >> (sh - 1)) & 1) & 1;
+                let at = base + (i >> sh);
+                t = (t & !(1 << at)) | (ni << at);
+            }
+        }
+    }
+    t
+}
+
+#[test]
+fn a_for_header_variable_under_a_branch_is_known_by_its_own_init_condition_and_step() {
+    let m = ok("loop_in_branch");
+    for hit in 0..16u32 {
+        for acc in [false, true] {
+            for q in [0u32, 5, 7] {
+                let (ht, qt) = (bin(hit, 4), bin(q, 3));
+                let ins = [
+                    ("hit", ht.as_str()),
+                    ("acc", if acc { "1" } else { "0" }),
+                    ("q", qt.as_str()),
+                ];
+                assert_eq!(
+                    out(&m, &ins, "t"),
+                    bin(plru(hit, acc, q), 3),
+                    "hit {hit} acc {acc} q {q}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loop_bound_with_a_system_call_on_a_parameter_is_a_constant() {
+    let m = ok("loop_clog2_bound");
+    for a in 0..16u32 {
+        let at = bin(a, 4);
+        // $clog2(4) is 2: the loop copies bits 0 and 1.
+        assert_eq!(
+            out(&m, &[("a", at.as_str())], "y"),
+            bin(a & 3, 4),
+            "a = {a}"
+        );
+    }
+}
+
+#[test]
+fn a_body_that_writes_the_control_variable_under_a_condition_is_still_refused() {
+    let d = err("loop_ctl_written");
+    assert_eq!(d[0].code(), EQV0123, "{d:?}");
+    // The message names the loop condition by file, line and column.
+    assert!(
+        d[0].message.ends_with("at loop_ctl_written.sv:14:34"),
+        "{}",
+        d[0].message
+    );
+}

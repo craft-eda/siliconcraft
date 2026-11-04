@@ -563,7 +563,8 @@ fn not_constant(at: &Node, what: &str) -> Vec<Diagnostic> {
              variable that is not a constant of the loop",
             line(at)
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(at)))
 }
 
 fn over_cap(at: &Node, what: &str, iters: u32, cap: u32) -> Vec<Diagnostic> {

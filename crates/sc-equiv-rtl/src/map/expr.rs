@@ -677,6 +677,9 @@ impl<'a> ExprCtx<'a> {
                     }
                     continue;
                 }
+                // A call that slang evaluated (`$clog2(N)`) is a constant: its arguments are not
+                // read.
+                "Call" if matches!(x.get("constant"), Some(Value::Const(_))) => continue,
                 "HierarchicalValue" | "Call" | "Assignment" => return false,
                 _ => {}
             }
