@@ -1132,6 +1132,11 @@ pub fn registered() -> Vec<CrateCodes> {
             codes: &[sc_steiner::CODES],
         },
         CrateCodes {
+            krate: "sc-opt",
+            about: "The buffering stage (`OPT`).",
+            codes: &[sc_opt::CODES],
+        },
+        CrateCodes {
             krate: "sc-timing",
             about: "The timer (`TIM`).",
             codes: &[sc_timing::CODES],

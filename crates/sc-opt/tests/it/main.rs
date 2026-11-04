@@ -1,0 +1,7 @@
+//! Integration tests of `sc-opt`.
+
+mod buffers;
+mod common;
+mod edit;
+mod segment;
+mod verify;

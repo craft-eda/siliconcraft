@@ -45,6 +45,7 @@ sc-frontend = { path = "../sc-frontend" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
+sc-opt = { path = "../sc-opt" }
 sc-sat = { path = "../sc-sat" }
 sc-synth = { path = "../sc-synth" }
 sc-steiner = { path = "../sc-steiner" }

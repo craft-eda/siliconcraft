@@ -1,0 +1,148 @@
+//! Applying buffer and resize plans to a transaction.
+//!
+//! An edit uses single `Txn` operations only: `add_net`, `add_inst`, `add_pin`, `connect` and
+//! `set_master`. It never uses `bulk` (the operation log would not list the edit), and never
+//! `connect_port`, so a module keeps its interface: a port stays bound to the net it was bound
+//! to, and a new net lives in one module only. The pattern is that of `synth.insert_ties`.
+//! [`crate::verify::verify`] checks the result without reading the plans.
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{InstId, NetId};
+use sc_db::library::{FnVar, Function, Master, PinDirection};
+use sc_db::{LibSet, MasterRef, Txn};
+use sc_synth::is_buffer;
+
+use crate::codes::{NOT_A_BUFFER, SELF_CHECK};
+use crate::names::Names;
+use crate::plan::{BufferPlan, NetRef, ResizePlan};
+
+/// What an edit made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// The new buffers with their positions in the overlay, in creation order.
+    pub buffers: Vec<(InstId, Point)>,
+    /// The new nets, in creation order.
+    pub nets: Vec<NetId>,
+    /// The number of pins that moved.
+    pub moved: usize,
+    /// The number of instances that changed their cell.
+    pub resized: usize,
+}
+
+/// The names of the input and output pin of a buffer, `None` when `m` is no buffer.
+#[must_use]
+pub fn buffer_pins(m: &Master) -> Option<(&str, &str)> {
+    // A plain buffer: the function of a buffer, exactly one input and one output pin of signal
+    // use, no three-state condition and no sequential behaviour.
+    let signal = |p: &&sc_db::library::MasterPin| p.use_ == sc_db::library::PinUse::Signal;
+    if !is_buffer(m)
+        || m.seq.is_some()
+        || m.pins.iter().filter(signal).count() != 2
+        || m.pins.iter().any(|p| p.three_state.is_some())
+    {
+        return None;
+    }
+    let out = m
+        .pins
+        .iter()
+        .find(|p| p.direction == PinDirection::Output)?;
+    let Some(Function::TruthTable { vars, .. }) = &out.function else {
+        return None;
+    };
+    let [FnVar::Pin(i)] = vars.as_slice() else {
+        return None;
+    };
+    let input = m.pins.get(usize::from(*i))?;
+    Some((input.name.as_str(), out.name.as_str()))
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "callers hand over a built message"
+)]
+fn bad_plan(why: String) -> Diagnostic {
+    Diagnostic::new(SELF_CHECK, format!("the edit plan is malformed: {why}"))
+}
+
+/// Applies `plans` and then `resizes` to `txn`, in the order given. Names come from `names`,
+/// which must have been scanned for every module the plans put a net or a buffer in.
+///
+/// The caller drops the transaction on `Err`.
+///
+/// # Errors
+/// `DB` codes when the database refuses an operation, `OPT0020` for a buffer that is no buffer,
+/// `OPT0004` for a malformed plan (a new net out of range, an instance that has another cell
+/// than the plan says, an unscanned module).
+pub fn apply(
+    txn: &mut Txn<'_>,
+    libs: &LibSet,
+    names: &mut Names,
+    plans: &[BufferPlan],
+    resizes: &[ResizePlan],
+) -> Result<Applied, Diagnostic> {
+    let mut out = Applied::default();
+    for plan in plans {
+        let first_net = out.nets.len();
+        for &m in &plan.nets {
+            let name = names.net(m)?;
+            out.nets.push(txn.add_net(&name, m)?);
+        }
+        let resolve = |r: NetRef| -> Result<NetId, Diagnostic> {
+            match r {
+                NetRef::Existing(n) => Ok(n),
+                NetRef::New(k) => out
+                    .nets
+                    .get(first_net + k as usize)
+                    .copied()
+                    .filter(|_| (k as usize) < plan.nets.len())
+                    .ok_or_else(|| {
+                        bad_plan(format!(
+                            "new net {k} of a plan with {} new nets",
+                            plan.nets.len()
+                        ))
+                    }),
+            }
+        };
+        let mut made = Vec::with_capacity(plan.buffers.len());
+        for b in &plan.buffers {
+            let master = libs.master(b.cell);
+            let Some((input, output)) = buffer_pins(master) else {
+                return Err(Diagnostic::new(
+                    NOT_A_BUFFER,
+                    format!(
+                        "the plan puts `{}` in as a buffer, but it is not one",
+                        master.name
+                    ),
+                ));
+            };
+            let (input, output) = (input.to_owned(), output.to_owned());
+            let (in_net, out_net) = (resolve(b.input)?, resolve(b.output)?);
+            let name = names.inst(b.module)?;
+            let inst = txn.add_inst(&name, b.module, MasterRef::LibCell(b.cell))?;
+            let pin_in = txn.add_pin(inst, &input)?;
+            let pin_out = txn.add_pin(inst, &output)?;
+            txn.connect(pin_in, Some(in_net))?;
+            txn.connect(pin_out, Some(out_net))?;
+            made.push((inst, b.at));
+        }
+        out.buffers.extend(made);
+        for m in &plan.moves {
+            let to = resolve(m.to)?;
+            txn.connect(m.pin, Some(to))?;
+            out.moved += 1;
+        }
+    }
+    for r in resizes {
+        let now = txn.design().insts.master.get(r.inst.raw()).to_owned();
+        if now != MasterRef::LibCell(r.from) {
+            return Err(bad_plan(format!(
+                "resize of instance {} expects cell {} but it has another",
+                r.inst, r.from
+            )));
+        }
+        txn.set_master(r.inst, MasterRef::LibCell(r.to))?;
+        out.resized += 1;
+    }
+    Ok(out)
+}

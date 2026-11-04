@@ -3832,6 +3832,7 @@ dependencies = [
  "sc-io",
  "sc-kernel",
  "sc-libbuild",
+ "sc-opt",
  "sc-place",
  "sc-sat",
  "sc-steiner",
@@ -4131,6 +4132,17 @@ version = "0.0.0"
 dependencies = [
  "memmap2",
  "tempfile",
+]
+
+[[package]]
+name = "sc-opt"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-synth",
+ "serde_json",
 ]
 
 [[package]]

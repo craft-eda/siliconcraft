@@ -107,6 +107,18 @@ impl<'a> Txn<'a> {
         &self.design
     }
 
+    /// The operations logged so far, in call order, or `None` in a bulk transaction
+    /// ([`Txn::bulk`]), which counts its netlist calls instead of logging them.
+    ///
+    /// Not every operation goes through the netlist log that `bulk` replaces: `place` and the
+    /// calls on rows, tracks, I/O pins, regions and the like push their operation directly, so
+    /// they appear here even though a bulk transaction would not count them. A caller that
+    /// needs the full list of netlist edits must treat `None` as "not known".
+    #[must_use]
+    pub fn ops(&self) -> Option<&[Op]> {
+        self.bulk.is_none().then_some(self.ops.as_slice())
+    }
+
     /// The text of a name. Looks in the name store of the database, which is up to date
     /// while the transaction is open.
     ///
@@ -2064,6 +2076,38 @@ mod tests {
         let n1 = t.add_net_bit("n", Some(1), top).unwrap();
         let _ = t.commit("logic");
         (top, n0, n1)
+    }
+
+    /// `ops` lists the logged operations in call order, and is `None` in a bulk transaction,
+    /// even before the first netlist call.
+    #[test]
+    fn ops_lists_the_log_and_is_unknown_in_a_bulk_transaction() {
+        let mut db = Db::new();
+        let (top, n0, _) = logic(&mut db);
+        let mut t = db.begin();
+        assert_eq!(t.ops().unwrap().len(), 0);
+        let u0 = t.add_inst("u0", top, MasterRef::Module(top)).unwrap();
+        let pin = t.add_pin(u0, "a").unwrap();
+        t.connect(pin, Some(n0)).unwrap();
+        t.place(
+            u0,
+            sc_core::geom::Point { x: 1, y: 2 },
+            sc_core::geom::Orient::N,
+            crate::PlaceStatus::Placed,
+        )
+        .unwrap();
+        let ops = t.ops().unwrap();
+        assert!(matches!(
+            ops,
+            [
+                Op::AddInst { .. },
+                Op::AddPin { .. },
+                Op::Connect { prev: None, .. },
+                Op::Place { .. }
+            ]
+        ));
+        t.bulk();
+        assert!(t.ops().is_none());
     }
 
     /// A bulk transaction counts its netlist calls into one operation at the end and keeps

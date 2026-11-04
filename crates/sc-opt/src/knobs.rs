@@ -1,0 +1,69 @@
+//! The knobs of the buffering stage.
+
+sc_api::knobs! {
+    /// Knobs of the design-rule stage.
+    pub struct OptKnobs in "opt" {
+        /// The buffers `opt.buffer` may insert, as library cell names. Empty takes every
+        /// buffer of the library set (by function) that Liberty `dont_use`, `synth.dont_use`
+        /// and the special-purpose flags do not exclude. An entry that is no cell is
+        /// `OPT0002`, one that is no buffer `OPT0020`, and an empty result `OPT0001`.
+        buffers: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The largest load per input capacitance that a buffer stage may have. 0 takes
+        /// `map.gain`.
+        fanout_gain: f64 = 0.0, range(0.0, 1.0e6), proposed, experimental, semantic;
+        /// The largest fanout of a net in `fanout_load` units, on top of the library and the
+        /// constraints. 0 sets none.
+        max_fanout: i64 = 0, range(0, 1_000_000_000), proposed, experimental, semantic;
+        /// Sinks with a slack in ps below this value are critical, in mode `full`.
+        critical_slack: f64 = 0.0, range(-1.0e12, 1.0e12), proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// Knobs of `opt.buffer`.
+    pub struct OptBufferKnobs in "opt.buffer" {
+        /// Which nets get a tree: `drc` the nets that break a design rule, `threshold` the
+        /// nets at `timing.hfn.threshold`, `full` both with critical sinks near the root.
+        mode: String = "threshold", one_of("drc", "threshold", "full"), proposed, experimental, semantic;
+        /// Where the sinks are taken from: `placed` the trial placement, `logical` every sink
+        /// at the driver.
+        topology: String = "placed", one_of("placed", "logical"), proposed, experimental, semantic;
+        /// The tree builder: `cluster` clusters sinks along a Steiner tree, `vg` runs a
+        /// dynamic program on moderate nets.
+        builder: String = "cluster", one_of("cluster", "vg"), proposed, experimental, semantic;
+        /// The most sinks of a net that the dynamic program takes.
+        dp_sinks: i64 = 64, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The step in um between the candidate positions of the dynamic program.
+        dp_step_um: f64 = 20.0, range(0.001, 1.0e9), proposed, experimental, semantic;
+        /// The most repair rounds.
+        rounds: i64 = 4, range(1, 1000), proposed, experimental, semantic;
+        /// The share of a limit that a built stage may use.
+        limit_share: f64 = 0.9, range(0.01, 1.0), proposed, experimental, semantic;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sc_api::knob::{KnobValue, Knobs};
+
+    use super::*;
+
+    #[test]
+    fn names_and_defaults() {
+        let defs = OptKnobs::defs();
+        let names: Vec<_> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "opt.buffers",
+                "opt.fanout_gain",
+                "opt.max_fanout",
+                "opt.critical_slack"
+            ]
+        );
+        let defs = OptBufferKnobs::defs();
+        assert_eq!(defs[0].name, "opt.buffer.mode");
+        assert_eq!(defs[0].default, KnobValue::Str("threshold".into()));
+        assert_eq!(defs.len(), 7);
+    }
+}

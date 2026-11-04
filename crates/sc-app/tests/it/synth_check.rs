@@ -32,7 +32,7 @@ fn rtl() -> String {
     format!("{}/../sc-frontend/tests/rtl", crate::manifest_dir())
 }
 
-fn registry() -> Arc<Registry> {
+pub(crate) fn registry() -> Arc<Registry> {
     let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
     Arc::new(Registry::standard(&build).unwrap())
 }
@@ -44,7 +44,7 @@ fn file(path: &Path) -> SourceFile {
     }
 }
 
-fn sky130() -> &'static LibSet {
+pub(crate) fn sky130() -> &'static LibSet {
     static S: OnceLock<LibSet> = OnceLock::new();
     S.get_or_init(|| {
         let dir = sc_io::testdata::sky130_hd();
@@ -70,14 +70,14 @@ fn sky130() -> &'static LibSet {
 }
 
 /// The fake slang and the fake `abc` (identity answers), pinned in one workers file.
-struct Rig {
+pub(crate) struct Rig {
     _dir: tempfile::TempDir,
     workers: sc_worker::Workers,
     scratch: PathBuf,
     root: PathBuf,
 }
 
-fn rig() -> Rig {
+pub(crate) fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let abc = dir.path().join("abc");
     std::fs::copy(ABC, &abc).unwrap();
@@ -105,7 +105,7 @@ fn rig() -> Rig {
     }
 }
 
-fn ctx(reg: &Registry, rig: Option<&Rig>, libs: bool) -> Ctx {
+pub(crate) fn ctx(reg: &Registry, rig: Option<&Rig>, libs: bool) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
@@ -124,11 +124,16 @@ fn ctx(reg: &Registry, rig: Option<&Rig>, libs: bool) -> Ctx {
     c
 }
 
-fn call(reg: &Registry, c: &mut Ctx, id: &str, params: Value) -> Result<Value, Diagnostic> {
+pub(crate) fn call(
+    reg: &Registry,
+    c: &mut Ctx,
+    id: &str,
+    params: Value,
+) -> Result<Value, Diagnostic> {
     reg.command(id).unwrap().run_json(c, params)
 }
 
-fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
+pub(crate) fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
     c.env
         .events
         .take_sorted()
@@ -140,12 +145,12 @@ fn emitted(c: &mut Ctx) -> Vec<Diagnostic> {
 
 /// Reads the register `ff_async_reset` through the fake slang, elaborates, lowers, optimises
 /// and maps it.
-fn flow(reg: &Registry, rig: &Rig) -> Ctx {
+pub(crate) fn flow(reg: &Registry, rig: &Rig) -> Ctx {
     flow_live(reg, rig, None)
 }
 
 /// `flow` of the module `top`, read from `<top>.sv` with its recorded exchange.
-fn flow_of(reg: &Registry, rig: &Rig, top: &str) -> Ctx {
+pub(crate) fn flow_of(reg: &Registry, rig: &Rig, top: &str) -> Ctx {
     flow_top(reg, rig, top, None)
 }
 

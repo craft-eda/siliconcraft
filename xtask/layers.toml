@@ -23,6 +23,7 @@
 "sc-sat" = 3
 "sc-check" = 3
 "sc-synth" = 3
+"sc-opt" = 3
 "sc-timing" = 3
 "sc-floorplan" = 3
 "sc-place" = 3
@@ -48,6 +49,7 @@
 "sc-bit" = ["sc-aiger", "sc-db", "sc-irtext"]
 "sc-check" = ["sc-sat"]
 "sc-synth" = ["sc-sat", "sc-check"]
+"sc-opt" = ["sc-synth"]
 "sc-irtext" = ["sc-db"]
 "sc-worker" = ["sc-kernel"]
 "sc-frontend" = ["sc-kernel", "sc-slang", "sc-worker"]
