@@ -419,3 +419,120 @@ fn generated_nets_of_1000_10000_and_40000_sinks_meet_the_design_rules() {
         }
     }
 }
+
+/// `at_threads` on a given netlist and knobs.
+fn at_threads_with(
+    dir: &Path,
+    threads: usize,
+    verilog: &str,
+    threshold: i64,
+    knobs: &[(&str, KnobValue)],
+) -> (String, Vec<u8>, Value) {
+    let (reg, mut c) = setup(dir, verilog, threshold);
+    c.env.knobs.insert(
+        "run.threads".into(),
+        KnobValue::Int(i64::try_from(threads).unwrap()),
+    );
+    for (k, v) in knobs {
+        c.env.knobs.insert((*k).to_owned(), v.clone());
+    }
+    let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "opt.buffer", json!({})))
+        .unwrap()
+        .unwrap();
+    let v = dir.join("out.v");
+    call(
+        &reg,
+        &mut c,
+        "io.write_verilog",
+        json!({"out": v.display().to_string(), "hierarchy": "stored"}),
+    )
+    .unwrap();
+    let ck = dir.join("c.sckpt");
+    let _ = std::fs::remove_file(&ck);
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    (
+        std::fs::read_to_string(&v).unwrap(),
+        std::fs::read(&ck).unwrap(),
+        out,
+    )
+}
+
+/// The dynamic program (`builder = vg`) in mode `full` on a moderate net and on the upward
+/// net (repeaters and clusters across segments): the same bytes at 1, 8 and 16 threads.
+#[test]
+fn the_vg_builder_and_mode_full_give_the_same_result_at_1_8_and_16_threads() {
+    let knobs = [
+        ("opt.buffer.builder", KnobValue::Str("vg".into())),
+        ("opt.buffer.mode", KnobValue::Str("full".into())),
+    ];
+    for (name, verilog, threshold) in [
+        ("moderate", generated(60, true), 10),
+        ("upward", upward(2500), 1000),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (v1, k1, o1) = at_threads_with(dir.path(), 1, &verilog, threshold, &knobs);
+        for t in [8, 16] {
+            let (v, k, o) = at_threads_with(dir.path(), t, &verilog, threshold, &knobs);
+            assert!(v == v1, "{name}: the Verilog differs at {t} threads");
+            assert!(k == k1, "{name}: the checkpoint differs at {t} threads");
+            assert_eq!(o, o1, "{name}: the output differs at {t} threads");
+        }
+        assert!(v1.contains("sc_hfn0"), "{name}");
+        if name == "moderate" {
+            assert!(o1["vg_work"].as_u64().unwrap() > 0, "{o1}");
+        }
+    }
+}
+
+/// A moderate net under a 30 fF limit: the dynamic program meets the limits (clean on the
+/// trial placement afterwards), every sink is reached, and no net above `dp_sinks` is taken
+/// (`OPT0017`).
+#[test]
+fn the_vg_builder_meets_the_limits_on_a_moderate_net() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &generated(60, true),
+        10,
+        "set_max_capacitance 0.03 [get_pins d/X]\n",
+    );
+    c.env
+        .knobs
+        .insert("opt.buffer.builder".into(), KnobValue::Str("vg".into()));
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_buffered"], 1, "{out}");
+    assert!(out["vg_work"].as_u64().unwrap() > 0, "{out}");
+    assert!(
+        out["drc_before"]["capacitance"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+    for class in ["capacitance", "transition", "fanout"] {
+        assert_eq!(out["drc_after"][class], 0, "{class}: {out}");
+    }
+    assert_eq!(reached(&c), 60);
+    let cs = codes(&mut c);
+    assert!(
+        !cs.iter().any(|x| x == "OPT0017" || x == "OPT0018"),
+        "{cs:?}"
+    );
+    // Above dp_sinks the cluster builder takes the net, with the note.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup_with(
+        dir.path(),
+        &generated(60, true),
+        10,
+        "set_max_capacitance 0.03 [get_pins d/X]\n",
+    );
+    c.env
+        .knobs
+        .insert("opt.buffer.builder".into(), KnobValue::Str("vg".into()));
+    c.env
+        .knobs
+        .insert("opt.buffer.dp_sinks".into(), KnobValue::Int(50));
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["vg_work"], 0, "{out}");
+    let cs = codes(&mut c);
+    assert!(cs.contains(&"OPT0017".to_owned()), "{cs:?}");
+}

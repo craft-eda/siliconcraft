@@ -35,6 +35,10 @@ pub const MODE_DRC: Code = Code::note("OPT0014");
 pub const LOGICAL: Code = Code::note("OPT0015");
 /// A sink is too large for any buffer.
 pub const LARGE_SINK: Code = Code::warning("OPT0016");
+/// A net is above `opt.buffer.dp_sinks`.
+pub const DP_SINKS: Code = Code::note("OPT0017");
+/// The dynamic program found no solution within the limits.
+pub const DP_FALLBACK: Code = Code::note("OPT0031");
 /// A level did not reduce the terminals.
 pub const NO_PROGRESS: Code = Code::warning("OPT0018");
 /// A net was skipped: its driver is three-state.
@@ -161,7 +165,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: NO_PROGRESS,
         summary: "buffer levels stopped without progress",
-        explanation: "A level of the tree did not reduce the number of terminals: every cluster holds one terminal because the terminals are too far apart for one stage of the largest allowed buffer. The tree is left as it is. The message names the net, the segment and the terminals left. Severity: warning.",
+        explanation: "A level of the tree did not reduce the number of terminals: every cluster holds one terminal because the terminals are too far apart for one stage of the largest allowed buffer, and the repeaters along the Steiner edges could not bridge them. The message names the net, the segment, the terminals left and the reason the repeaters were not built (too many terminals for `opt.buffer.dp_sinks`, no placement at the candidate step within the limits, or the terminals still do not fit after the repeaters). The tree is left as it is. Severity: warning.",
+    },
+    CodeInfo {
+        code: DP_SINKS,
+        summary: "net above dp_sinks",
+        explanation: "`opt.buffer.builder = vg` and the net has more sinks than `opt.buffer.dp_sinks`, so the dynamic program does not take it; the cluster builder does. The message names the net and the counts. Severity: note.",
+    },
+    CodeInfo {
+        code: DP_FALLBACK,
+        summary: "dynamic program found no solution",
+        explanation: "`opt.buffer.builder = vg` and no placement of buffers at the candidate positions gives every stage within the limits (the step `opt.buffer.dp_step_um` may be too coarse). The cluster builder takes the net. The message names the net and the step. Severity: note.",
     },
     CodeInfo {
         code: SKIP_TRISTATE,
@@ -225,6 +239,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 24);
+        assert_eq!(CODES.len(), 26);
     }
 }

@@ -34,10 +34,11 @@ use sc_steiner::Lut;
 
 use crate::choose::{Stage, by_area, largest, pick};
 use crate::cluster::{Cx, centroid};
-use crate::codes::{FIXED_PORTS, LARGE_SINK, NO_PROGRESS};
+use crate::codes::{DP_FALLBACK, DP_SINKS, FIXED_PORTS, LARGE_SINK, NO_PROGRESS};
 use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
 use crate::segment::{Entry, Link};
-use crate::tree::{NetBuild, NetInput, Src, StageSink, Term};
+use crate::tree::{NetBuild, NetInput, Q_FREE, Src, StageSink, Term};
+use crate::vg::{Extra, Node, Out, Shape, Solution, Source, Vg};
 
 /// A fixed load on the port-bound net of a segment.
 #[derive(Clone, Copy)]
@@ -82,6 +83,8 @@ struct Builder<'a> {
     expo: Vec<Option<Expo>>,
     levels: u32,
     root_load: f64,
+    vg_work: u64,
+    vg_candidates: u64,
 }
 
 /// Builds the tree of one flat net. The plan is empty when the net needs nothing; with
@@ -107,6 +110,8 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         expo: vec![None; input.segs.segs.len()],
         levels: 0,
         root_load: 0.0,
+        vg_work: 0,
+        vg_candidates: 0,
     };
     for &s in &input.segs.post {
         if !b.segment(s as usize)? {
@@ -116,6 +121,8 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
                 levels: 0,
                 root_load_ff: 0.0,
                 given_up: true,
+                vg_work: 0,
+                vg_candidates: 0,
             });
         }
     }
@@ -125,6 +132,8 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         levels: b.levels,
         root_load_ff: b.root_load,
         given_up: false,
+        vg_work: b.vg_work,
+        vg_candidates: b.vg_candidates,
     })
 }
 
@@ -218,12 +227,18 @@ impl Builder<'_> {
         entry: Point,
         terms: &[Term],
     ) -> Result<Option<Vec<Term>>, Diagnostic> {
+        // Mode `full`: critical sinks stay on the input net [@singh90]; the rest is clustered.
+        let (crit, rest): (Vec<Term>, Vec<Term>) = terms
+            .iter()
+            .cloned()
+            .partition(|t| self.input.knobs.full && t.q_ps < self.input.knobs.critical_slack);
+        let terms = rest.as_slice();
         let order = self.cx.order(entry, terms);
         let clusters = self.cx.cut(terms, &order)?;
         if clusters.iter().all(|c| c.len() == 1) {
             return Ok(None);
         }
-        let mut out = Vec::with_capacity(clusters.len());
+        let mut out = Vec::with_capacity(clusters.len() + crit.len());
         for c in clusters {
             if let [one] = c.as_slice() {
                 out.push(terms[*one].clone());
@@ -232,6 +247,7 @@ impl Builder<'_> {
             let members: Vec<&Term> = c.iter().map(|&i| &terms[i]).collect();
             out.push(self.buffer_for(module, &members, None)?);
         }
+        out.extend(crit);
         Ok(Some(out))
     }
 
@@ -282,7 +298,150 @@ impl Builder<'_> {
             cap_ff: cell.in_cap_ff,
             fanout: cell.in_fanout,
             max_trans: cell.in_max_trans,
+            q_ps: if self.input.knobs.full {
+                members.iter().map(|t| t.q_ps).fold(f64::INFINITY, f64::min)
+            } else {
+                0.0
+            },
         })
+    }
+
+    /// Writes the decisions of `sol` into the plan and returns the terminals left on the input
+    /// net: unbuffered terminals and the inputs of the top buffers.
+    fn apply_vg(&mut self, module: ModuleId, sol: &Solution, terms: &[Term]) -> Vec<Term> {
+        let mut top = Vec::new();
+        let mut stack: Vec<(u32, Option<u32>)> = vec![(sol.root, None)];
+        while let Some((n, dest)) = stack.pop() {
+            match sol.arena[n as usize] {
+                Node::Leaf(i) => {
+                    let t = terms[i as usize].clone();
+                    match dest {
+                        None => top.push(t),
+                        Some(net) => self.attach(&t, NetRef::New(net)),
+                    }
+                }
+                Node::Join(a, b) => {
+                    stack.push((b, dest));
+                    stack.push((a, dest));
+                }
+                Node::Buf { at, buf, child, q } => {
+                    let cell = self.input.buffers[buf as usize].clone();
+                    let net = self.new_net(module);
+                    self.plan.buffers.push(NewBuffer {
+                        module,
+                        cell: cell.cell,
+                        at,
+                        input: NetRef::New(u32::MAX),
+                        output: NetRef::New(net),
+                    });
+                    let j = u32::try_from(self.plan.buffers.len() - 1).unwrap_or(u32::MAX);
+                    let t = Term {
+                        src: Src::Buf(j),
+                        at,
+                        cap_ff: cell.in_cap_ff,
+                        fanout: cell.in_fanout,
+                        max_trans: cell.in_max_trans,
+                        q_ps: q,
+                    };
+                    match dest {
+                        None => top.push(t),
+                        Some(d) => self.attach(&t, NetRef::New(d)),
+                    }
+                    stack.push((child, Some(net)));
+                }
+            }
+        }
+        top
+    }
+
+    /// Runs the dynamic program on `terms` entered at `entry`.
+    fn run_vg(
+        &mut self,
+        source: Source,
+        entry: Point,
+        terms: &[Term],
+        extra: &Extra,
+    ) -> Result<Out, Diagnostic> {
+        let input = self.input;
+        let shape = Shape::new(entry, terms, &input.knobs, self.cx.lut);
+        let vg = Vg {
+            model: input.model,
+            buffers: &input.buffers,
+            knobs: &input.knobs,
+            lut: self.cx.lut,
+            prune_by_cost: true,
+        };
+        let out = vg.solve(source, &shape, terms, extra)?;
+        self.vg_work += out.work;
+        self.vg_candidates += out.candidates;
+        Ok(out)
+    }
+
+    /// Repeaters: when no cluster holds two terminals, the dynamic program puts buffers along
+    /// the Steiner edges so that every stage meets the limits. The terminals left on the input
+    /// net, or the reason it could not be done.
+    fn repeaters(
+        &mut self,
+        module: ModuleId,
+        entry: Point,
+        terms: &[Term],
+        fixed: &[Fixed],
+        top: Top,
+    ) -> Result<Result<Vec<Term>, String>, Diagnostic> {
+        let k = &self.input.knobs;
+        if k.logical {
+            return Ok(Err(
+                "the logical topology has no distances to bridge".to_owned()
+            ));
+        }
+        if terms.len() > k.dp_sinks {
+            return Ok(Err(format!(
+                "{} terminals are more than `opt.buffer.dp_sinks` = {}",
+                terms.len(),
+                k.dp_sinks
+            )));
+        }
+        let source = match top {
+            Top::Driver {
+                cap,
+                fanout,
+                trans,
+                cell,
+                out_pin,
+            } => Source::Driver(crate::tree::DriverIn {
+                cell,
+                out_pin,
+                max_trans: trans,
+                max_cap: cap,
+                max_fanout: fanout,
+            }),
+            Top::Stage => Source::Stage,
+        };
+        let extra = Extra {
+            sinks: fixed
+                .iter()
+                .map(|f| StageSink {
+                    at: f.at,
+                    cap_ff: f.cap,
+                })
+                .collect(),
+            fanout: fixed.iter().map(|f| f.fanout).sum(),
+            mt: min_trans(fixed.iter().map(|f| &f.max_trans)),
+        };
+        let out = self.run_vg(source, entry, terms, &extra)?;
+        match out.sol {
+            None => Ok(Err(format!(
+                "no placement of buffers at the candidates (step {} database units) gives \
+                 every stage within the limits",
+                k.step_dbu
+            ))),
+            Some(sol) if sol.cost <= 0.0 => Ok(Err(
+                "the dynamic program needs no buffer, the terminals fit one stage of the \
+                 largest buffer"
+                    .to_owned(),
+            )),
+            Some(sol) => Ok(Ok(self.apply_vg(module, &sol, terms))),
+        }
     }
 
     /// Processes segment `s`. `false` gives the net up.
@@ -331,6 +490,7 @@ impl Builder<'_> {
                     cap_ff: e.cap,
                     fanout: e.fanout,
                     max_trans: e.max_trans,
+                    q_ps: Q_FREE,
                 });
             }
         }
@@ -406,84 +566,140 @@ impl Builder<'_> {
         let mut drive_buf: Option<usize> = None;
         let mut mode_b = false;
         let mut depth = 0_u32;
-        loop {
-            if self.fits(&terms, &fixed, top, entry_at)? {
-                break;
-            }
-            if port_bound && !fixed.is_empty() {
-                let f_alone = self.fits(&[], &fixed, Top::Stage, entry_at)?;
-                if !f_alone {
-                    // `+ 0.0` turns a sum of -0.0 into 0.
-                    let load: f64 = fixed.iter().map(|f| f.cap).sum::<f64>() + 0.0;
+        let mut repeated = false;
+        // The whole net by the dynamic program: one plain segment with its driver.
+        let mut done = false;
+        let plain = input.knobs.vg
+            && !input.knobs.logical
+            && s == 0
+            && input.segs.segs.len() == 1
+            && seg.pins.is_empty()
+            && seg.ports.is_empty()
+            && matches!(seg.entry, Entry::Driver(_));
+        if plain && let Some(d) = input.driver {
+            if terms.len() > input.knobs.dp_sinks {
+                self.notes.push(Diagnostic::new(
+                    DP_SINKS,
+                    format!(
+                        "net `{}` has {} sinks, above `opt.buffer.dp_sinks` = {}; the cluster \
+                         builder takes it",
+                        input.net_name,
+                        terms.len(),
+                        input.knobs.dp_sinks
+                    ),
+                ));
+            } else if !terms.is_empty() {
+                let out = self.run_vg(Source::Driver(d), entry_at, &terms, &Extra::default())?;
+                if let Some(sol) = out.sol {
+                    terms = self.apply_vg(seg.module, &sol, &terms);
+                    done = true;
+                } else {
                     self.notes.push(Diagnostic::new(
-                        FIXED_PORTS,
+                        DP_FALLBACK,
                         format!(
-                            "net `{}`, module `{}`: the {} fixed port boundaries put {load} fF \
+                            "net `{}`: no placement of buffers at the candidates (step {} \
+                             database units) gives every stage within the limits; the cluster \
+                             builder takes it",
+                            input.net_name, input.knobs.step_dbu
+                        ),
+                    ));
+                }
+            }
+        }
+        if !done {
+            loop {
+                if self.fits(&terms, &fixed, top, entry_at)? {
+                    break;
+                }
+                if port_bound && !fixed.is_empty() {
+                    let f_alone = self.fits(&[], &fixed, Top::Stage, entry_at)?;
+                    if !f_alone {
+                        // `+ 0.0` turns a sum of -0.0 into 0.
+                        let load: f64 = fixed.iter().map(|f| f.cap).sum::<f64>() + 0.0;
+                        self.notes.push(Diagnostic::new(
+                            FIXED_PORTS,
+                            format!(
+                                "net `{}`, module `{}`: the {} fixed port boundaries put {load} fF \
                              of pin load on one net, and with the wire to them they do not \
                              fit one stage of `{}`; a new port is needed",
+                                input.net_name,
+                                inp.module_name,
+                                seg.ports.len(),
+                                big_cell.name
+                            ),
+                        ));
+                        return Ok(false);
+                    }
+                    // Nothing can be put in front of a port-bound net entered through a port.
+                    if can_move_input {
+                        // With the input buffer the terminals and its input pin share the input net.
+                        let bi = if let Some(i) = drive_buf {
+                            i
+                        } else {
+                            let sinks: Vec<StageSink> = fixed
+                                .iter()
+                                .map(|f| StageSink {
+                                    at: f.at,
+                                    cap_ff: f.cap,
+                                })
+                                .collect();
+                            let st = Stage {
+                                at: entry_at,
+                                sinks: &sinks,
+                                fanout: fixed.iter().map(|f| f.fanout).sum(),
+                                min_trans: min_trans(fixed.iter().map(|f| &f.max_trans)),
+                            };
+                            let i = pick(&self.cx, &input.buffers, &self.order, self.big, &st)?;
+                            drive_buf = Some(i);
+                            i
+                        };
+                        let bc = &input.buffers[bi];
+                        let mut probe = terms.clone();
+                        probe.push(Term {
+                            src: Src::Buf(u32::MAX),
+                            at: entry_at,
+                            cap_ff: bc.in_cap_ff,
+                            fanout: bc.in_fanout,
+                            max_trans: bc.in_max_trans,
+                            q_ps: Q_FREE,
+                        });
+                        if self.fits(&probe, &[], top, entry_at)? {
+                            mode_b = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(next) = self.level(seg.module, entry_at, &terms)? {
+                    terms = next;
+                    depth += 1;
+                } else {
+                    let why = if repeated {
+                        "the repeaters were built and the terminals still do not fit".to_owned()
+                    } else {
+                        repeated = true;
+                        match self.repeaters(seg.module, entry_at, &terms, &fixed, top)? {
+                            Ok(next) => {
+                                terms = next;
+                                depth += 1;
+                                continue;
+                            }
+                            Err(why) => why,
+                        }
+                    };
+                    self.notes.push(Diagnostic::new(
+                        NO_PROGRESS,
+                        format!(
+                            "net `{}`, segment {s} (module `{}`): a level did not reduce the {} \
+                         terminals, they are too far apart for one stage of `{}`, and no \
+                         repeaters were built: {why}; the tree stops here",
                             input.net_name,
                             inp.module_name,
-                            seg.ports.len(),
+                            terms.len(),
                             big_cell.name
                         ),
                     ));
-                    return Ok(false);
+                    break;
                 }
-                // Nothing can be put in front of a port-bound net entered through a port.
-                if can_move_input {
-                    // With the input buffer the terminals and its input pin share the input net.
-                    let bi = if let Some(i) = drive_buf {
-                        i
-                    } else {
-                        let sinks: Vec<StageSink> = fixed
-                            .iter()
-                            .map(|f| StageSink {
-                                at: f.at,
-                                cap_ff: f.cap,
-                            })
-                            .collect();
-                        let st = Stage {
-                            at: entry_at,
-                            sinks: &sinks,
-                            fanout: fixed.iter().map(|f| f.fanout).sum(),
-                            min_trans: min_trans(fixed.iter().map(|f| &f.max_trans)),
-                        };
-                        let i = pick(&self.cx, &input.buffers, &self.order, self.big, &st)?;
-                        drive_buf = Some(i);
-                        i
-                    };
-                    let bc = &input.buffers[bi];
-                    let mut probe = terms.clone();
-                    probe.push(Term {
-                        src: Src::Buf(u32::MAX),
-                        at: entry_at,
-                        cap_ff: bc.in_cap_ff,
-                        fanout: bc.in_fanout,
-                        max_trans: bc.in_max_trans,
-                    });
-                    if self.fits(&probe, &[], top, entry_at)? {
-                        mode_b = true;
-                        break;
-                    }
-                }
-            }
-            if let Some(next) = self.level(seg.module, entry_at, &terms)? {
-                terms = next;
-                depth += 1;
-            } else {
-                self.notes.push(Diagnostic::new(
-                    NO_PROGRESS,
-                    format!(
-                        "net `{}`, segment {s} (module `{}`): a level did not reduce the {} \
-                         terminals, they are too far apart for one stage of `{}`; the tree \
-                         stops here",
-                        input.net_name,
-                        inp.module_name,
-                        terms.len(),
-                        big_cell.name
-                    ),
-                ));
-                break;
             }
         }
         self.levels = self.levels.max(depth);

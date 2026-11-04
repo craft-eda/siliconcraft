@@ -1039,7 +1039,7 @@ need = "Buffer trees, slew, cap, fanout repair"
 reference = "rsz repair_design"
 status = "in-progress"
 issues = [78, 102, 851]
-note = "`opt.buffer` builds clustered buffer trees for the nets at the high-fanout threshold on a trial placement, per module segment, and checks the design rules after. Repair of the other violations and the dynamic program are not built."
+note = "`opt.buffer` builds clustered buffer trees for the nets at the high-fanout threshold on a trial placement, per module segment, and checks the design rules after. With `opt.buffer.builder = vg` nets of up to `opt.buffer.dp_sinks` sinks are solved by dynamic programming (least area under the limits, or in mode `full` the largest required time), and terminals too far apart for one stage get repeaters along the Steiner edges. Repair of the other violations is not built."
 
 [[capability]]
 area = "Optimisation"

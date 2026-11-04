@@ -10,6 +10,7 @@
 //! - `knobs`: [`OptKnobs`] and [`OptBufferKnobs`].
 //! - `tree`: the types of a tree builder and the [`StageModel`] trait.
 //! - `cluster`, `choose`, `run`: [`build_net`], the tree of one flat net.
+//! - `vg`: the dynamic program ([`vg::Vg`]) for moderate nets and repeater chains.
 
 pub mod buffers;
 pub mod choose;
@@ -23,6 +24,7 @@ pub mod run;
 pub mod segment;
 pub mod tree;
 pub mod verify;
+pub mod vg;
 
 pub use buffers::usable_buffers;
 pub use codes::CODES;
@@ -33,7 +35,7 @@ pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, ResizePlan};
 pub use run::build_net;
 pub use segment::{Entry, Hier, Link, PinEdge, PortEdge, SegError, Segment, Segments};
 pub use tree::{
-    BufferCell, BuildKnobs, DriverIn, NetBuild, NetInput, SegInput, Src, StageEst, StageModel,
-    StageSink, Term,
+    BufferCell, BuildKnobs, DriverIn, NetBuild, NetInput, Q_FREE, SegInput, Src, StageEst,
+    StageModel, StageSink, Term,
 };
 pub use verify::{Verified, verify};

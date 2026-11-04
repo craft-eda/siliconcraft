@@ -144,6 +144,20 @@ impl StageModel for TimerModel<'_> {
             worst_slew_ps: e.worst_slew_ps,
         })
     }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.rc()
+    }
+}
+
+impl TimerModel<'_> {
+    fn rc(&self) -> (f64, f64) {
+        if self.lumped {
+            (0.0, 0.0)
+        } else {
+            self.timer.wire_rc_per_dbu().unwrap_or((0.0, 0.0))
+        }
+    }
 }
 
 /// What a net is read from.
@@ -153,6 +167,8 @@ pub(super) struct Source<'a> {
     pub design: &'a Design,
     pub libs: &'a LibSet,
     pub logical: bool,
+    /// The slack in ps of every vertex of the timer (mode `full`), else empty.
+    pub slacks: &'a [f64],
 }
 
 fn guarded(d: &Design, module: sc_core::id::ModuleId) -> bool {
@@ -266,6 +282,10 @@ impl Source<'_> {
                     cap_ff: pin.cap_ff,
                     fanout: pin.fanout_load.unwrap_or(1.0),
                     max_trans: by_pin.get(&p.raw()).copied().unwrap_or(f64::INFINITY),
+                    q_ps: self
+                        .slacks
+                        .get(pin.vertex as usize)
+                        .map_or(sc_opt::Q_FREE, |s| s.min(sc_opt::Q_FREE)),
                 });
             }
             let mut port_loads = Vec::with_capacity(seg.ports.len());

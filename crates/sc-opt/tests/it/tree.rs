@@ -34,6 +34,10 @@ struct Mock {
 }
 
 impl StageModel for Mock {
+    fn wire_rc(&self) -> (f64, f64) {
+        (0.0, self.wire)
+    }
+
     fn estimate_driver(
         &self,
         cell: LibCellId,
@@ -90,6 +94,11 @@ fn knobs() -> BuildKnobs {
         max_fanout: f64::INFINITY,
         logical: false,
         steiner: SteinerKnobs::new(12, 0.3),
+        full: false,
+        critical_slack: 0.0,
+        vg: false,
+        dp_sinks: 64,
+        step_dbu: 1000,
     }
 }
 
@@ -138,6 +147,7 @@ fn input_of<'a>(
                     cap_ff: cap,
                     fanout: 1.0,
                     max_trans: f64::INFINITY,
+                    q_ps: 0.0,
                 })
                 .collect(),
             port_loads: vec![(0.0, 0.0); s.ports.len()],
@@ -693,4 +703,208 @@ fn generated_nets_are_served_by_stages_within_their_limits() {
             }
         }
     }
+}
+
+/// The mock with a buffer delay of 1 ps per stage.
+struct Slow(Mock);
+
+impl StageModel for Slow {
+    fn estimate_driver(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageEst, Diagnostic> {
+        self.0.estimate_driver(cell, out_pin, at, sinks)
+    }
+
+    fn estimate(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageEst, Diagnostic> {
+        Ok(StageEst {
+            delay_ps: 1.0,
+            ..self.0.estimate(cell, at, sinks, in_slew_ps)?
+        })
+    }
+
+    fn wire_rc(&self) -> (f64, f64) {
+        self.0.wire_rc()
+    }
+}
+
+fn moved(b: &NetBuild, pin: sc_core::id::PinId) -> bool {
+    b.plan.moves.iter().any(|m| m.pin == pin)
+}
+
+/// Ten sinks on a line; the sink with index 3 is critical (slack -5 ps) in mode `full`.
+fn full_case(builder_vg: bool, full: bool) -> (NetBuild, bool) {
+    let s = star(10);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |i: usize| Point {
+        x: i as i32 * 10,
+        y: 0,
+    };
+    let m = Slow(Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    });
+    let mut kn = knobs();
+    kn.full = full;
+    kn.vg = builder_vg;
+    let mut input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
+    for t in &mut input.segments[0].sinks {
+        t.q_ps = 100.0;
+    }
+    input.segments[0].sinks[3].q_ps = -5.0;
+    let b = build_net(&input).unwrap();
+    let critical = segs.segs[0].sinks[3];
+    let is_moved = moved(&b, critical);
+    (b, is_moved)
+}
+
+/// Mode `full` keeps the critical sink on the driver net (depth 1): the cluster builder holds
+/// it out of the clusters, the dynamic program leaves it unbuffered because a buffer costs
+/// 1 ps. Without mode `full` the same sink is clustered.
+#[test]
+fn mode_full_puts_the_most_critical_sink_at_depth_1() {
+    for vg in [false, true] {
+        let (b, is_moved) = full_case(vg, true);
+        assert!(!b.plan.buffers.is_empty(), "vg {vg}");
+        assert!(
+            !is_moved,
+            "vg {vg}: the critical sink was moved behind a buffer"
+        );
+        assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    }
+    let (_, is_moved) = full_case(false, false);
+    assert!(is_moved, "without mode full the sink is clustered");
+}
+
+#[test]
+fn a_net_above_dp_sinks_is_opt0017_and_goes_to_the_cluster_builder() {
+    let s = star(10);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |i: usize| Point {
+        x: i as i32 * 10,
+        y: 0,
+    };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.vg = true;
+    kn.dp_sinks = 9;
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0017", &b), 1, "{:?}", b.notes);
+    assert!(
+        b.notes[0].message.contains("10") && b.notes[0].message.contains('9'),
+        "{}",
+        b.notes[0].message
+    );
+    // The cluster builder's result.
+    assert_eq!(cluster_sizes(&b), [8, 2]);
+    assert_eq!(b.vg_work, 0);
+    // At the limit the dynamic program takes it.
+    let mut kn = knobs();
+    kn.vg = true;
+    kn.dp_sinks = 10;
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0017", &b), 0, "{:?}", b.notes);
+    assert!(b.vg_work > 0);
+    assert!(cluster_sizes(&b).iter().all(|&n| n <= 8));
+    // Same plan on a second run.
+    let again = build_net(&input).unwrap();
+    assert_eq!(format!("{:?}", b.plan), format!("{:?}", again.plan));
+}
+
+/// A two-point net across a large die: the sink is 100,000 units from the driver, 0.0001 fF
+/// per unit. One stage of the driver (3 fF) reaches 20,000 units, one of `BUF1` (4 fF) 30,000
+/// and one of `BUF2` (8 fF) 70,000. The cluster builder alone cannot reduce one terminal
+/// (`OPT0018`); the repeaters bridge it.
+#[test]
+fn a_long_two_point_net_gets_a_repeater_chain_meeting_the_limits() {
+    let s = star(1);
+    let snap = s.w.db.snapshot();
+    let libs0 = s.w.libs.clone();
+    let hier = Hier::new(&snap.design, &libs0).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |_| Point { x: 100_000, y: 0 };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.step_dbu = 20_000;
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0018", &b), 0, "{:?}", b.notes);
+    assert!(b.plan.buffers.len() >= 2, "{:?}", b.plan.buffers);
+    // The stages: the driver, then each buffer to the next one or the sink.
+    let mut chain: Vec<(i32, f64)> = b
+        .plan
+        .buffers
+        .iter()
+        .map(|x| {
+            let lim = if x.cell == cell(&s.w.libs, "BUF1") {
+                4.0
+            } else {
+                8.0
+            };
+            (x.at.x, lim)
+        })
+        .collect();
+    chain.sort_by_key(|c| c.0);
+    let load = |from: i32, to: i32| 1.0 + 0.0001 * f64::from(to - from);
+    assert!(load(0, chain[0].0) <= DRIVER_CAP + 1e-9);
+    for w in chain.windows(2) {
+        assert!(load(w[0].0, w[1].0) <= w[0].1 + 1e-9, "{chain:?}");
+    }
+    let last = chain[chain.len() - 1];
+    assert!(load(last.0, 100_000) <= last.1 + 1e-9, "{chain:?}");
+    assert!(b.vg_work > 0 && b.vg_candidates > 0);
+    // The edit passes the self-check.
+    let mut names = Names::scan(&snap.design, &[s.top]);
+    let libs = s.w.libs.clone();
+    let mut w = s.w;
+    let mut t = w.db.begin();
+    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    verify(&hier, &t).unwrap();
+}
+
+/// What still cannot be met keeps `OPT0018`, with the reason: here the candidate step is
+/// coarser than the net.
+#[test]
+fn opt0018_names_the_reason_when_the_repeaters_cannot_bridge() {
+    let s = star(1);
+    let snap = s.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &s.w.libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let at = |_| Point { x: 100_000, y: 0 };
+    let m = Mock {
+        wire: 0.0001,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.step_dbu = 200_000;
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(DRIVER_CAP)), kn, &m);
+    let b = build_net(&input).unwrap();
+    assert_eq!(count("OPT0018", &b), 1, "{:?}", b.notes);
+    assert!(
+        b.notes[0].message.contains("no placement of buffers"),
+        "{}",
+        b.notes[0].message
+    );
+    assert!(b.plan.buffers.is_empty());
 }

@@ -57,6 +57,10 @@ pub trait StageModel: Sync {
         at: Point,
         sinks: &[StageSink],
     ) -> Result<StageEst, Diagnostic>;
+
+    /// The wire as `(kOhm, fF)` per database unit, for the Elmore delays of the dynamic
+    /// program; `(0, 0)` for a lumped model.
+    fn wire_rc(&self) -> (f64, f64);
 }
 
 /// A buffer the builder may insert, with the limits of its pins resolved for the net (the
@@ -106,7 +110,14 @@ pub struct Term {
     pub fanout: f64,
     /// The transition limit of the pin in ps (`f64::INFINITY` for none).
     pub max_trans: f64,
+    /// The required time of the pin in ps, relative to the driver: the slack of the pin in
+    /// mode `full`, else 0 (and `opt.buffer.mode` other than `full` ignores it). A pin with
+    /// no constrained path has [`Q_FREE`].
+    pub q_ps: f64,
 }
+
+/// The required time of a pin with no constrained path, in ps.
+pub const Q_FREE: f64 = 1.0e6;
 
 /// The input of one segment.
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +162,17 @@ pub struct BuildKnobs {
     pub logical: bool,
     /// The tree builder parameters of the order of the terminals.
     pub steiner: SteinerKnobs,
+    /// Mode `full`: the required times count (`opt.buffer.mode`).
+    pub full: bool,
+    /// Sinks with a required time in ps below this are critical, in mode `full`
+    /// (`opt.critical_slack`).
+    pub critical_slack: f64,
+    /// `opt.buffer.builder = vg`.
+    pub vg: bool,
+    /// The most sinks of a net that the dynamic program takes (`opt.buffer.dp_sinks`).
+    pub dp_sinks: usize,
+    /// The step between candidates in database units (`opt.buffer.dp_step_um`), at least 1.
+    pub step_dbu: i64,
 }
 
 /// Everything the builder reads for one flat net.
@@ -177,7 +199,7 @@ pub struct NetInput<'a> {
 pub struct NetBuild {
     /// The edit. Empty when nothing was built.
     pub plan: BufferPlan,
-    /// The warnings of the build: `OPT0016`, `OPT0018`, `OPT0024`.
+    /// The notes of the build: `OPT0016`, `OPT0017`, `OPT0018`, `OPT0024`, `OPT0031`.
     pub notes: Vec<Diagnostic>,
     /// The most levels of any segment.
     pub levels: u32,
@@ -185,4 +207,9 @@ pub struct NetBuild {
     pub root_load_ff: f64,
     /// Whether the net was given up (`OPT0024`): the plan is empty.
     pub given_up: bool,
+    /// The work of the dynamic programs of the net: one unit per solution pair merged and per
+    /// solution and buffer tried at a candidate.
+    pub vg_work: u64,
+    /// The candidate positions of the dynamic programs of the net.
+    pub vg_candidates: u64,
 }

@@ -3,7 +3,7 @@ title: Sizing and buffering
 description: Buffer trees for high-fanout nets on a trial placement (built), and the design of design-rule repair, gain-based sizing, greedy upsizing and area recovery (not built).
 ---
 
-`opt.buffer` is built. `opt.size`, the repair of the other design-rule violations and the dynamic program for moderate nets are not; the sections for them state the design the code follows.
+`opt.buffer` is built, with the clustering builder, the dynamic program for moderate nets and the repeaters along long edges. `opt.size` and the repair of the other design-rule violations are not; the sections for them state the design the code follows.
 
 ## Decision
 
@@ -18,7 +18,7 @@ description: Buffer trees for high-fanout nets on a trial placement (built), and
 
 ### `opt.buffer`
 
-The command needs a uniquified design (`design.uniquify`; `OPT0003` otherwise). It runs the trial placement of `place.trial` itself (the knobs `synth.wire`, `place.global` and `place.mlg`; nothing is committed for it), builds a timer on it with `timing.hfn.mode = off` and `timing.wire = steiner`, and works on each net with at least `timing.hfn.threshold` load terminals. With `opt.buffer.topology = logical` it skips the trial, takes every sink at its driver and sums the pin capacitances (`OPT0015`). With `opt.buffer.mode = drc` it builds nothing (`OPT0014`); mode `full` and critical sinks near the root are not built.
+The command needs a uniquified design (`design.uniquify`; `OPT0003` otherwise). It runs the trial placement of `place.trial` itself (the knobs `synth.wire`, `place.global` and `place.mlg`; nothing is committed for it), builds a timer on it with `timing.hfn.mode = off` and `timing.wire = steiner`, and works on each net with at least `timing.hfn.threshold` load terminals. With `opt.buffer.topology = logical` it skips the trial, takes every sink at its driver and sums the pin capacitances (`OPT0015`). With `opt.buffer.mode = drc` it builds nothing (`OPT0014`). Mode `full` reads the slack of every sink pin from the timer (the late slack, with unconstrained pins at a large value) and puts the critical sinks near the root.
 
 **Left alone, and counted.** Nets of the clock network (`OPT0010`), ideal nets (`OPT0011`), nets with a fixed driver (`OPT0012`), several drivers (`OPT0013`), a three-state driver (`OPT0021`), constant nets (`OPT0022`), nets with a segment in a module that a multiply instantiated block reaches, where the database refuses edits (`OPT0023`), and nets with no driver, a bidirectional terminal or no place in the hierarchy (`OPT0028`).
 
@@ -36,7 +36,13 @@ The command needs a uniquified design (`design.uniquify`; `OPT0003` otherwise). 
 
 **Buffers left out.** A cell of the buffer list that the timer does not see as a buffer (`OPT0029`) or that has no area (`OPT0030`) is left out with a note.
 
-**What is ours.** The cut of the Steiner order into clusters, the bisection on its length, the buffer choice, `opt.buffer.limit_share`, the transition limit as the assumed input slew of a stage, the segment and upward rules and the stop and progress rules are our own; the bottom-up clustering of sinks under a bound on each group is that of [@alpert02], and the gain target is that of [@rezvani03]. Nothing here is a published algorithm as a whole.
+**Dynamic program.** With `opt.buffer.builder = vg`, a net that is one plain segment (the driver and leaf sinks, no port or child pin on the net) with at most `opt.buffer.dp_sinks` sinks is solved by dynamic programming over the Steiner tree of the driver and the sinks [@vanginneken90]. A larger net is `OPT0017` and goes to the clustering builder. Candidate positions are the Steiner points, the entry (behind the driver) and the points every `opt.buffer.dp_step_um` along the edges (ours). Going up the tree each position holds solutions of three numbers: the open capacitance of the unbuffered part below, the required time there, and the buffer area used. A wire subtracts its Elmore delay from the required time and adds its capacitance, a join adds the capacitances and takes the smaller required time, and a buffer of any allowed size closes the open part into a stage [@vanginneken90; @lillis96]. A solution is dropped when another is no worse in the numbers the objective needs (ours: capacitance and required time in mode `full`, capacitance and area otherwise; the limits do not depend on the required time). A buffer is allowed at a candidate only when the stage it closes meets the limits through the same stage model as the clustering (`limit_share` times the capacitance, slew and fanout limits, the wire through the timer's own model), and the solution at the driver only when the driver's stage does. The required time at a buffer input is the required time below minus the buffer delay at its load from the stage model; the wire delay and the open capacitance use the unit RC of the timer on the tree edges, which is not the load the stage model computes from its own tree of the stage, so the pruning is a heuristic where the wire is not lumped (ours). The objective in modes `threshold` and `drc` is the least buffer area among the solutions that meet the limits, the slew-constrained minimum-cost objective of [@hu07] (ties: the larger required time). In mode `full` it is the largest required time at the driver input (ties: the lower area). The required time of a sink is its late slack from the timer, relative to the driver; a sink without a constrained path is at a large value. If no placement meets the limits at the candidate step, `OPT0031` and the clustering builder takes the net. The work is counted (`opt.buffer.vg_work`, one unit per pair of solutions joined and per solution and buffer tried at a candidate; `opt.buffer.vg_candidates`).
+
+**Critical sinks.** In mode `full` the clustering builder does not cluster the sinks with a slack below `opt.critical_slack`: they stay on the net of the level, so the most critical sink is driven at depth 1 [@singh90]. The dynamic program reaches the same by its objective, as every buffer costs delay.
+
+**Repeaters.** When a level of the clustering cannot reduce the terminals of a segment because they are too far apart for one stage (`OPT0018` before), the dynamic program runs on the terminals of the segment with the segment's driver (or one stage of the largest buffer, for a segment entered by a pin) as the source, the fixed port loads of the segment counted in the stage at the entry, and buffers along the Steiner edges between the far terminals and at the entry. The terminals left on the input net are the unbuffered terminals and the inputs of the top buffers, and the levels go on from them. Repeaters are built once per segment, for at most `opt.buffer.dp_sinks` terminals and on a placed topology. `OPT0018` stays for what the repeaters cannot bridge, and the message gives the reason: more terminals than `dp_sinks`, no placement of buffers at the candidate step within the limits, no buffer needed by the program although the levels do not fit, or the terminals still not fitting after the repeaters. The call from the level step and the use of the program along edges between segment terminals, with the driver stage as the source, are ours.
+
+**What is ours.** The cut of the Steiner order into clusters, the bisection on its length, the buffer choice, `opt.buffer.limit_share`, the transition limit as the assumed input slew of a stage, the segment and upward rules and the stop and progress rules are our own; the bottom-up clustering of sinks under a bound on each group is that of [@alpert02], the gain target is that of [@rezvani03], the dynamic program is that of [@vanginneken90] with the buffer library of [@lillis96] and the objective of [@hu07]. The candidate step, the two-number dominance test, the call of the program from the level step and its use along the edges between terminals, the entry candidate and the hold-out of critical sinks are ours. Nothing here is a published algorithm as a whole.
 
 ### `opt.size`
 
@@ -63,6 +69,10 @@ Buffers keep the function. Inserted buffers get names that the netlist import re
 | `opt.max_fanout` | 0: no extra limit | |
 | `opt.buffer.mode` | `threshold` | |
 | `opt.buffer.topology` | `placed` | |
+| `opt.buffer.builder` | `cluster` | |
+| `opt.buffer.dp_sinks` | 64 | ours |
+| `opt.buffer.dp_step_um` | 20 | ours |
+| `opt.critical_slack` | 0 | mode `full` |
 | `opt.buffer.limit_share` | 0.9 | ours, proposed |
 | `timing.hfn.threshold` | 1000 | the nets this step works on |
 | `opt.size.gain_slack`, `.rounds`, `.patience`, `.recover_margin` | not built | [@fishburn85] |
@@ -70,10 +80,12 @@ Buffers keep the function. Inserted buffers get names that the netlist import re
 ## Evidence
 
 - On ibex-small with sky130 hd, our area-only netlist has no buffers, while the reference netlist has 1115 clock buffers and 108 buffers (4591 um², 3.7 % of its area). Ours has a worst slack of -13.98 ns with slews up to 8.8 ns in NLDM mode; the reference has -0.19 ns in OpenSTA. The reference flow runs `buffer; upsize; dnsize` after mapping (see [Reference synthesis](/design/frontend-and-synthesis/reference-synthesis/)).
+- Buffer insertion by dynamic programming over a Steiner tree with an area or required-time objective [@vanginneken90; @lillis96], and with a slew constraint and a minimum-cost objective [@hu07].
 - Fast electrical correction [@karandikar07] fixes slew, capacitance and fanout by resizing and buffering before timing optimisation.
 - Trees that hold a gain target per level [@rezvani03] and group sinks bottom up [@alpert02]. The place-first order, where positions come before buffering, is the one of [@alpert07].
 - Crate search, 2026-11-04 on crates.io for buffer insertion, van Ginneken, buffered Steiner, fanout tree, gate sizing and rsmt: none to adopt. `steiner-tree` 0.0.5 is not adopted; `sc-steiner` (FLUTE and Prim-Dijkstra, shared with the timer) is used.
 - Tests: a hand stage model on hand designs (a hand case that pins the cluster sizes, so a bound off by one terminal fails it, and the centroids and names; `OPT0016`, `OPT0018` without a hang, `OPT0024`; the upward case; a middle module without sinks; a weak driver whose transition alone makes a level); nets of 1000, 10,000 and 40,000 sinks on a grid and at random places (fixed seed) where every stage meets its capacitance limit, no pin moves twice and every buffer chain ends at the driver; on hierarchical sky130 netlists through the command (the upward case with 3000 sinks in the parent, clean on capacitance and transition on the trial placement afterwards; a driver in the top over two children with no new port; generated flat nets of 1000, 10,000 and 40,000 sinks, all of one cell and a fixed-seed mix, where every sink is reached and capacitance, transition and fanout are clean on the trial placement afterwards; the skip notes; a failed trial, an empty buffer list and a design that is not uniquified leave the epoch); and the same checkpoint and Verilog bytes at 1, 8 and 16 threads.
+- Tests of the dynamic program: a two-sink case with the Elmore delays worked by hand (the optimum is one buffer at 500 units, -8.6 ps; a slower buffer is not worth it); a brute force over every assignment of buffer sizes to at most 6 candidates on 40 random nets, where the program meets the limits at the least area, and a mutation (a prune by required time where the area is the objective) that the brute force catches; mode `full` keeps the critical sink at depth 1 for both builders; a net above `dp_sinks` is `OPT0017`; a two-point net 100,000 units long gets a repeater chain whose stages meet the driver and buffer limits where the clustering gave `OPT0018`; the same bytes at 1, 8 and 16 threads with `builder = vg` and mode `full`.
 
 ### Measurements
 
@@ -95,11 +107,20 @@ Violations by class after the trial placement (transition pins, capacitance nets
 | cva6 | 21, 8, 6 | 4627 | 124,182 | 88,417 / 9,047 / 0 | 57,613 / 9,043 / 0 | 0 / 8,364 / 0 | 0 / 8,358 / 0 |
 | snitch_cluster.minimal | 328, 322, 0 | 43,427 | 1,183,438 | 155,420 / 6,419 / 0 | 44,118 / 6,103 / 0 | 0 / 5,563 / 0 | 0 / 5,246 / 0 |
 
-Most violating nets have fewer than 1000 terminals and are not selected, so the capacitance count barely moves: repair of those nets is not built. The six cva6 nets given up have fixed port boundaries over one stage (`OPT0024`, a new port is needed), and the trees of the global reset stop with `OPT0018` in many module segments because the modules sit far apart after the coarse trial.
+Most violating nets have fewer than 1000 terminals and are not selected, so the capacitance count barely moves: repair of those nets is not built. The six cva6 nets given up have fixed port boundaries over one stage (`OPT0024`, a new port is needed). With the repeaters the trees of the global reset no longer stop with `OPT0018`: the same run with the repeaters switched off in the code gives 45 segments with `OPT0018` and 4591 buffers, and with them 0 and 4657 buffers; transition violations with trial wires after the trees go from 58,246 to 58,142, the capacitance count stays at 8969 against 8966.
+
+**Dynamic program.** Work of the program on a line with a growing number of candidates (hand stage model, two buffer sizes, step 500 units; the work is one unit per pair of solutions joined and per solution and buffer tried at a candidate):
+
+| Candidates | 19 | 39 | 79 | 159 |
+|---|---|---|---|---|
+| Work, objective required time | 220 | 500 | 1062 | 2184 |
+| Work, objective area | 74 | 154 | 314 | 634 |
+
+On a line the solution sets stay small, so the work is linear in the candidates; at a join the pairs multiply, so a tree with many branches grows faster. On `cva6.default` (the netlist above, 16 threads, the load average at 14 to 15, one run each) with `timing.hfn.threshold = 100`, `builder = vg` meets 786 of 876 selected nets (654 are above `dp_sinks` = 64, `OPT0017`), with 794,721 work units over 5584 candidates, 14,493 buffers and 383,404 um², and the transition violations after the trees fall from 90,077 to 30,946; with mode `full` the work is 3,804,159 units (the required-time dominance keeps more solutions at a join), 14,544 buffers. Wall time 17.7 s and 22.2 s against 17.2 s for the clustering at the default threshold, peak RSS 1.6 GiB in all runs.
 
 ## Revisit when
 
-- A dynamic program on moderate nets with a buffer library, or placement-aware sizing, wins on worst slack, total negative slack and area: it replaces the clustering for those nets.
+- The dynamic program on moderate nets wins on worst slack, total negative slack and area over the clustering: `opt.buffer.builder` defaults to `vg`. The fast merge of Shi and Li is needed if the work of a large `dp_sinks` is too high.
 - Port punching is built: the nets that `OPT0024` gives up are buffered across modules.
 - Buffer removal after placement undoes most of these trees: the default mode moves to `drc`.
 - A library offers inverters but few buffer sizes: inverter pairs join the tree builders.

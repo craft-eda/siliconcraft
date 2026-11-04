@@ -67,6 +67,8 @@ pub struct LeafPin {
     /// The `fanout_load` of the pin when the library gives one (the pin's own, else the
     /// library default).
     pub fanout_load: Option<f64>,
+    /// The vertex of the pin in the graph, an index into [`Timer::pin_slack_all`].
+    pub vertex: u32,
 }
 
 impl Timer {
@@ -134,7 +136,27 @@ impl Timer {
             at: self.src.location(s),
             cap_ff: rec.cap_ff[0].max(rec.cap_ff[1]),
             fanout_load: rec.limits.fanout_load.map(|l| l.value),
+            vertex: v,
         })
+    }
+
+    /// The resistance in kOhm and the capacitance in fF of one database unit of wire, the mean
+    /// of the two directions. `None` without a wire model.
+    #[must_use]
+    pub fn wire_rc_per_dbu(&self) -> Option<(f64, f64)> {
+        let ctx = self.wire_ctx.as_ref()?;
+        let u = ctx.unit;
+        let d = ctx.dbu_per_um;
+        Some((
+            f64::midpoint(u.h.0, u.v.0) / d,
+            f64::midpoint(u.h.1, u.v.1) / d,
+        ))
+    }
+
+    /// Database units per micron of the wire model, `None` without one.
+    #[must_use]
+    pub fn dbu_per_um(&self) -> Option<f64> {
+        self.wire_ctx.as_ref().map(|c| c.dbu_per_um)
     }
 
     /// The live design nets that join in net `n` of the graph, ascending; empty for another

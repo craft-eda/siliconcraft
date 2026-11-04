@@ -2291,3 +2291,27 @@ url = "https://docs.rs/crate/quick_cache/0.7.0"
 [quick-cache-070-manifest]
 title = "quick_cache 0.7.0 Cargo manifest"
 url = "https://github.com/arthurprs/quick-cache/blob/v0.7.0/Cargo.toml"
+
+[lillis96]
+authors = ["J. Lillis", "Chung-Kuan Cheng", "T.-T. Y. Lin"]
+title = "Optimal wire sizing and buffer insertion for low power and a generalized delay model"
+venue = "IEEE Journal of Solid-State Circuits, vol. 31, no. 3"
+pages = "437-447"
+year = 1996
+doi = "10.1109/4.494206"
+
+[hu07]
+authors = [
+  "Shiyan Hu",
+  "Charles J. Alpert",
+  "Jiang Hu",
+  "Shrirang K. Karandikar",
+  "Zhuo Li",
+  "Weiping Shi",
+  "C. N. Sze",
+]
+title = "Fast Algorithms for Slew-Constrained Minimum Cost Buffering"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, vol. 26, no. 11"
+pages = "2009-2022"
+year = 2007
+doi = "10.1109/TCAD.2007.906477"

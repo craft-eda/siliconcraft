@@ -87,6 +87,10 @@ pub struct BufferOut {
     pub buffer_area_um2: f64,
     /// The most levels of any tree.
     pub max_levels: u32,
+    /// The work units of the dynamic programs (`opt.buffer.builder = vg` and repeaters).
+    pub vg_work: u64,
+    /// The candidate positions of the dynamic programs.
+    pub vg_candidates: u64,
     /// The largest load left on the root of a tree, in fF.
     pub max_root_load_ff: f64,
     /// The nets left out.
@@ -126,7 +130,8 @@ impl Command<Ctx> for BufferCmd {
         .with_description(
             "Builds a buffer tree for each net with at least `timing.hfn.threshold` load terminals, so that the stage of every driver meets the capacitance, transition and fanout limits of the library and the constraints. It needs a uniquified design (`design.uniquify`, `OPT0003`).\n\n\
             With `opt.buffer.topology = placed` the command runs the trial placement of `place.trial` itself (the knobs `synth.wire`, `place.global` and `place.mlg`; nothing is committed for it) and times the design on it. With `logical` every sink is taken at its driver and loads are the sum of the pin capacitances (`OPT0015`). With `opt.buffer.mode = drc` no tree is built (`OPT0014`).\n\n\
-            A net is read per module segment: the part of the net inside one module. Trees are built per segment, and no port is added or rebound, so a module keeps its interface. In each segment the sinks are cut into clusters along the depth-first order of their Steiner tree; a cluster ends where one more sink would break a limit, taken at `opt.buffer.limit_share` of the limit, for the load, the worst slew and the fanout of one stage of the largest allowed buffer. Each cluster gets the smallest buffer that meets the limits with a load of at most `opt.fanout_gain` times its input capacitance (0 takes `map.gain`). Levels repeat on the buffer inputs until they fit the driver, and each level must reduce their number (`OPT0018`). When the driver is in a child module and most sinks are outside it, the sinks of the outer module are clustered first, and a buffer between the driver and the net bound to the port of the child carries their load. If the ports of a module on one net put more load on it than one stage drives, the net is left as it is (`OPT0024`). A sink that no buffer can drive goes alone behind the largest buffer (`OPT0016`).\n\n\
+            A net is read per module segment: the part of the net inside one module. Trees are built per segment, and no port is added or rebound, so a module keeps its interface. In each segment the sinks are cut into clusters along the depth-first order of their Steiner tree; a cluster ends where one more sink would break a limit, taken at `opt.buffer.limit_share` of the limit, for the load, the worst slew and the fanout of one stage of the largest allowed buffer. Each cluster gets the smallest buffer that meets the limits with a load of at most `opt.fanout_gain` times its input capacitance (0 takes `map.gain`). Levels repeat on the buffer inputs until they fit the driver, and each level must reduce their number; when terminals are too far apart for one stage, buffers are put along the Steiner edges between them (repeaters, by dynamic programming), and what still cannot be met is `OPT0018` with the reason. When the driver is in a child module and most sinks are outside it, the sinks of the outer module are clustered first, and a buffer between the driver and the net bound to the port of the child carries their load. If the ports of a module on one net put more load on it than one stage drives, the net is left as it is (`OPT0024`). A sink that no buffer can drive goes alone behind the largest buffer (`OPT0016`).\n\n\
+            With `opt.buffer.builder = vg`, a net that is one plain segment with at most `opt.buffer.dp_sinks` sinks is solved by dynamic programming over its Steiner tree with candidate buffer positions every `opt.buffer.dp_step_um`: the least buffer area that meets the limits, or with `opt.buffer.mode = full` the largest required time at the driver. Larger nets are `OPT0017` and go to the clustering; a net with no solution within the limits is `OPT0031`. In mode `full` the clustering keeps the sinks with a slack below `opt.critical_slack` out of the clusters.\n\n\
             Nets of the clock network, ideal nets, constant nets, nets with several drivers, a fixed driver or a three-state driver, and nets with a segment in a module of a multiply instantiated block are left out and counted (`OPT0010` to `OPT0013`, `OPT0021` to `OPT0023`, `OPT0028`). The buffers are the cells of `opt.buffers`, or every buffer of the library set that `synth.dont_use` and the Liberty `dont_use` flag do not exclude. New cells are named `g<k>` and new nets `sc_hfn<k>`; both are unplaced.\n\n\
             All trees are checked by an independent check of the edit (`OPT0004`) and committed in one transaction in net ID order. The result is the same at any thread count. The command then checks the design rules on the trial placement and reports the counts per class before and after.",
         )
@@ -165,8 +170,8 @@ params = {}
         .with_see_also(&["place.trial", "timing.drc", "design.uniquify"])
         .with_diagnostics(&[
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011",
-            "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0018", "OPT0020",
-            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "FLP0044", "KRN0002",
+            "OPT0012", "OPT0013", "OPT0014", "OPT0015", "OPT0016", "OPT0017", "OPT0018", "OPT0020",
+            "OPT0021", "OPT0022", "OPT0023", "OPT0024", "OPT0028", "OPT0029", "OPT0030", "OPT0031", "FLP0044", "KRN0002",
             "KRN0003",
         ])
         .with_phases(&["build", "verify", "commit", "check"])
@@ -188,6 +193,13 @@ params = {}
     fn run(&self, ctx: &mut Ctx, _: BufferParams) -> Result<BufferOut, Diagnostic> {
         run(ctx)
     }
+}
+
+/// The candidate step in database units, at least 1.
+fn step_dbu(um: f64, dbu_per_um: Option<f64>) -> i64 {
+    #[allow(clippy::cast_possible_truncation, reason = "a rounded step in dbu")]
+    let v = (um * dbu_per_um.unwrap_or(1.0)).round() as i64;
+    v.max(1)
 }
 
 fn metric(ctx: &mut Ctx, name: &str, v: f64) {
@@ -232,6 +244,8 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         by_cell: BTreeMap::new(),
         buffer_area_um2: 0.0,
         max_levels: 0,
+        vg_work: 0,
+        vg_candidates: 0,
         max_root_load_ff: 0.0,
         skipped: Skipped::default(),
         drc_before: None,
@@ -282,6 +296,12 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     let before = sc_timing::drc::DrcNets::All;
     let rep = tm.design_rules(before)?;
     out.drc_before = Some(DrcCounts::of(&rep));
+    // The required times of the sinks, in mode `full`.
+    let slacks = if bk.mode == "full" && !logical {
+        tm.pin_slack_all(sc_timing::Scenario(0), sc_timing::El::Late)?
+    } else {
+        Vec::new()
+    };
     let tm = tm;
     let (bufs, buf_notes) = usable(
         ids.iter()
@@ -311,6 +331,7 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         design,
         libs,
         logical,
+        slacks: &slacks,
     };
     let ix = tm.drc_index();
     let threshold = usize::try_from(hk.threshold).unwrap_or(usize::MAX);
@@ -359,6 +380,11 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         },
         logical,
         steiner: steiner_knobs(&tk),
+        full: bk.mode == "full",
+        critical_slack: ok.critical_slack,
+        vg: bk.builder == "vg",
+        dp_sinks: usize::try_from(bk.dp_sinks).unwrap_or(usize::MAX),
+        step_dbu: step_dbu(bk.dp_step_um, tm.dbu_per_um()),
     };
     let builds = try_map(&jobs, |_, job| {
         let input = source.input(job, &bufs, &model, bknobs)?;
@@ -370,6 +396,8 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     let mut touched: Vec<ModuleId> = Vec::new();
     for (job, b) in jobs.iter().zip(builds) {
         let name = tm.net_name(job.flat);
+        out.vg_work += b.vg_work;
+        out.vg_candidates += b.vg_candidates;
         for n in b.notes {
             ctx.env.emit(n);
         }
@@ -484,6 +512,8 @@ fn record(ctx: &mut Ctx, o: &BufferOut) {
     count(ctx, "opt.buffer.buffers", o.buffers);
     metric(ctx, "opt.buffer.area_um2", o.buffer_area_um2);
     metric(ctx, "opt.buffer.levels", f64::from(o.max_levels));
+    count(ctx, "opt.buffer.vg_work", o.vg_work);
+    count(ctx, "opt.buffer.vg_candidates", o.vg_candidates);
     metric(ctx, "opt.buffer.root_load_ff", o.max_root_load_ff);
     for (cell, n) in &o.by_cell {
         count(ctx, &format!("opt.buffer.cell.{cell}"), *n);

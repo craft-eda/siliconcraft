@@ -84,3 +84,9 @@ pub fn pick(
     }
     Ok(largest)
 }
+
+/// The largest allowed buffer of `buffers` (see [`largest`]), `None` for an empty list.
+#[must_use]
+pub fn largest_of(buffers: &[BufferCell]) -> Option<&BufferCell> {
+    (!buffers.is_empty()).then(|| &buffers[largest(buffers)])
+}
