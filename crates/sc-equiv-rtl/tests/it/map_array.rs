@@ -843,3 +843,59 @@ fn a_positional_pattern_orders_the_elements_by_declaration_for_both_ranges() {
     assert_eq!(out(&m, &ins, "desc3"), "0001");
     assert_eq!(out(&m, &ins, "desc0"), "1000");
 }
+
+#[test]
+fn an_assign_driven_index_read_in_a_block_is_defined() {
+    let m = ok("array_order_assign");
+    for (s, want) in [10u32, 20, 30, 40].iter().enumerate() {
+        let s = bin(s as u32, 2);
+        assert_eq!(out(&m, &[("s", &s)], "y"), bin(*want, 32), "s = {s}");
+    }
+}
+
+#[test]
+fn an_assign_driven_index_with_an_x_bit_is_eqv0119_with_its_position() {
+    let d = err("array_order_x");
+    assert_eq!(*d[0].code(), EQV0119, "{d:?}");
+    assert!(
+        d[0].message
+            .starts_with("a two-state value is selected with an index that may be x at "),
+        "{}",
+        d[0].message
+    );
+    // `always_comb y = TABLE[w];` is line 6; the select starts at the column of `TABLE`.
+    assert!(
+        d[0].message.ends_with("array_order_x.sv:6:19"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_for_header_variable_written_by_its_initial_value_only_is_a_write_of_the_block() {
+    let m = ok("array_order_loop");
+    assert_eq!(out(&m, &[("s", "0110")], "y"), "1001");
+}
+
+#[test]
+fn bits_a_block_reads_of_its_own_variable_driven_with_x_elsewhere_are_eqv0119() {
+    let d = err("array_order_self");
+    assert_eq!(*d[0].code(), EQV0119, "{d:?}");
+    // `y = TABLE[w[3:2]];` is line 9; the select starts at the column of `TABLE`.
+    assert!(
+        d[0].message.ends_with("array_order_self.sv:9:9"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_cycle_between_blocks_keeps_the_order_after_it() {
+    let m = ok("array_order_cycle");
+    for (s, want) in [10u32, 20, 30, 40].iter().enumerate() {
+        let s = bin(s as u32, 2);
+        let o = run(&m, &[("s", &s)]);
+        assert_eq!(o["o"], s, "s = {s}");
+        assert_eq!(o["y"], bin(*want, 32), "s = {s}");
+    }
+}

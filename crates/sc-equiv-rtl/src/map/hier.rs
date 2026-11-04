@@ -28,9 +28,11 @@
 //! - Every signal is "maybe x" unless it is proved otherwise (see `ExprCtx::mark_defined`). An
 //!   input port is defined if its instances connect it, all of them, from a defined signal (the
 //!   top: always). A symbol is defined if all its bits are driven by defined pieces. The bodies are
-//!   mapped parents first, and the assignments and instances of one body in the order of their
-//!   dependencies (a driver before the items that read its symbol; a cycle falls back to the
-//!   source order), so the definedness of a wire does not depend on where it is written.
+//!   mapped parents first, and the procedural blocks, assignments and instances of one body in
+//!   the order of their dependencies (a driver before the items that read its symbol; a cycle
+//!   falls back to the source order), so the definedness of a wire does not depend on where it
+//!   is written. A symbol is joined, and so can be defined, only after every item that may write
+//!   it; an item mapped before that reads it as maybe x.
 //! - A module the compilation does not define is a library cell ([`cells`]);
 //!   procedural blocks, subroutines, interfaces, initial values and tri-state drivers belong to
 //!   their own modules, which are called from here and refuse until they exist.
@@ -61,7 +63,9 @@ use crate::codes::{
     EQV0146, EQV0160, EQV0161, EQV0162, EQV0163, EQV0190, EQV0191,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
-use crate::map::{MapOptions, array, cells, iface, init, proc_comb, proc_ff, subprog, tristate};
+use crate::map::{
+    MapOptions, array, cells, iface, init, proc_comb, proc_ff, proc_loop, subprog, tristate,
+};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -212,6 +216,90 @@ fn reads_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+/// The symbols that the procedural code below `root` may write, added to `out`: the base symbol
+/// of the left side of every assignment (the output arguments of a call are assignments too),
+/// of the operand of every `++` and `--`, and the variable of every declaration. A left side of another form adds every symbol it
+/// names, so the set never misses a symbol the mapping drives. A call writes no variable of the
+/// module (`subprog`, `EQV0124`), so the bodies of subroutines are not read. Iterative, each
+/// node is visited once and each left side once more.
+fn writes_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
+    let mut nodes = vec![root];
+    while let Some(n) = nodes.pop() {
+        let target = match n.kind.as_str() {
+            "Assignment" => ast.child(n, "left").ok().flatten(),
+            "UnaryOp" if proc_loop::is_incdec(n) => ast.child(n, "operand").ok().flatten(),
+            _ => None,
+        };
+        if let Some(t) = target {
+            lvalue_bases(ast, t, out);
+        }
+        // A declaration in the block writes its variable with its initial value (a `for`
+        // header variable, an automatic variable).
+        if n.kind == "VariableDeclaration"
+            && let Some(Value::Link(l)) = n.get("symbol")
+            && let Ok(t) = ast.target(l)
+        {
+            out.insert(t);
+        }
+        let mut values: Vec<&Value> = n
+            .fields
+            .iter()
+            .filter(|(k, _)| k != "type")
+            .map(|(_, v)| v)
+            .collect();
+        while let Some(v) = values.pop() {
+            match v {
+                Value::Node(id) => {
+                    if let Ok(c) = ast.node(*id) {
+                        nodes.push(c);
+                    }
+                }
+                Value::List(items) => values.extend(items.iter()),
+                Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The symbols an lvalue writes: the base of each select and member access, each operand of a
+/// concatenation; any other form adds every symbol it reads.
+fn lvalue_bases(ast: &Ast, left: &Node, out: &mut BTreeSet<NodeId>) {
+    let mut stack = vec![left];
+    while let Some(n) = stack.pop() {
+        match n.kind.as_str() {
+            "ElementSelect" | "RangeSelect" | "MemberAccess" => match ast.child(n, "value") {
+                Ok(Some(v)) => stack.push(v),
+                _ => reads_of(ast, n, out),
+            },
+            "Concatenation" => match n.get("operands") {
+                Some(Value::List(items)) => {
+                    for v in items {
+                        match v {
+                            Value::Node(id) => {
+                                if let Ok(c) = ast.node(*id) {
+                                    stack.push(c);
+                                }
+                            }
+                            _ => reads_of(ast, n, out),
+                        }
+                    }
+                }
+                _ => reads_of(ast, n, out),
+            },
+            "NamedValue" | "HierarchicalValue" => match n.get("symbol") {
+                Some(Value::Link(l)) => {
+                    if let Ok(t) = ast.target(l) {
+                        out.insert(t);
+                    }
+                }
+                _ => reads_of(ast, n, out),
+            },
+            _ => reads_of(ast, n, out),
         }
     }
 }
@@ -1626,6 +1714,8 @@ fn declare_signal_as(
 enum Work {
     /// `lhs = rhs`.
     Assign { rhs: NodeId, lhs: Vec<LvPart> },
+    /// A combinational, clocked or latch block.
+    Proc(NodeId),
     /// An instance with its connections in the port order of the callee.
     Inst {
         node: NodeId,
@@ -1806,6 +1896,23 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
 fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()> {
     let ast = bm.ctx.ast;
     match &item.work {
+        Work::Proc(id) => {
+            let n = ast.node(*id).map_err(one)?;
+            tristate::refuse_procedural_z(&mut bm.ctx, n)?;
+            match n.get("procedureKind") {
+                Some(Value::Str(k))
+                    if k == "AlwaysComb"
+                        || k == "AlwaysLatch"
+                        || proc_comb::is_star_block(ast, n) =>
+                {
+                    proc_comb::map_block(bm, n)
+                }
+                Some(Value::Str(k)) if k == "Always" || k == "AlwaysFF" => {
+                    proc_ff::map_block(bm, n)
+                }
+                _ => Err(malformed(n, "procedureKind")),
+            }
+        }
         Work::Assign { rhs, lhs } => {
             let rhs_node = ast.node(*rhs).map_err(one)?;
             let (s, tri) = tristate::map_value(&mut bm.ctx, rhs_node)?;
@@ -1990,7 +2097,9 @@ fn map_body(
     }
     let raws = std::mem::take(&mut bm.raw);
     // Mapping modules for the constructs that drive signals in ways of their own run first; the
-    // items below see the pieces they registered.
+    // items below see the pieces they registered. Procedural blocks are items: they are mapped
+    // in the dependency order with the assignments and instances.
+    let mut blocks = BTreeSet::new();
     for r in &raws {
         match r.0 {
             Raw::Proc(id) => {
@@ -2005,20 +2114,7 @@ fn map_body(
                     init::map_assertion_block(bm, n)?;
                     continue;
                 }
-                tristate::refuse_procedural_z(&mut bm.ctx, n)?;
-                match n.get("procedureKind") {
-                    Some(Value::Str(k))
-                        if k == "AlwaysComb"
-                            || k == "AlwaysLatch"
-                            || proc_comb::is_star_block(ast, n) =>
-                    {
-                        proc_comb::map_block(bm, n)?;
-                    }
-                    Some(Value::Str(k)) if k == "Always" || k == "AlwaysFF" => {
-                        proc_ff::map_block(bm, n)?;
-                    }
-                    _ => return Err(malformed(n, "procedureKind")),
-                }
+                blocks.insert(id);
             }
             Raw::Sub(id) => {
                 let n = ast.node(id).map_err(one)?;
@@ -2035,7 +2131,19 @@ fn map_body(
     }
     let mut items = Vec::new();
     for r in &raws {
-        if let Some(item) = build_item(bm, infos, r)? {
+        if let Raw::Proc(id) = r.0 {
+            if blocks.contains(&id) {
+                let n = ast.node(id).map_err(one)?;
+                let (mut reads, mut writes) = (BTreeSet::new(), BTreeSet::new());
+                reads_of(ast, n, &mut reads);
+                writes_of(ast, n, &mut writes);
+                items.push(Item {
+                    work: Work::Proc(id),
+                    reads,
+                    writes,
+                });
+            }
+        } else if let Some(item) = build_item(bm, infos, r)? {
             items.push(item);
         }
     }
@@ -2046,15 +2154,15 @@ fn map_body(
             *writers.entry(*w).or_insert(0) += 1;
         }
     }
-    // A symbol that only procedural blocks and the like drive is complete now: join it before
-    // the items that read it, so that its definedness is known to them.
-    let procedural_only: Vec<NodeId> = bm
+    // A symbol that only cells and initial values drive is complete now: join it before the
+    // items that read it, so that its definedness is known to them.
+    let no_item_writer: Vec<NodeId> = bm
         .syms
         .keys()
         .copied()
         .filter(|s| !writers.contains_key(s))
         .collect();
-    for s in procedural_only {
+    for s in no_item_writer {
         bm.join(s)?;
     }
     let mut waiting = vec![0u32; items.len()];
