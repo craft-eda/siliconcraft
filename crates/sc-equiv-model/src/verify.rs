@@ -1204,6 +1204,23 @@ impl<'a> Bits<'a> {
         }
     }
 
+    /// `And` and `Or`: when an operand is a two-valued constant of the width of the result
+    /// whose bits are all 0 (`And`) or all 1 (`Or`), the result is that constant whatever the
+    /// other operands are (x included) and reads nothing. This is the rule of `decide_by_constants`
+    /// in `seq`, which the encoder applies; the two must agree, or a design passes here and
+    /// cannot be ordered there.
+    fn dominated(&mut self, op: &Op, args: &[SigId], out: SigId) {
+        let w = self.width(out);
+        if w <= 64 && args.iter().all(|a| self.width(*a) == w) {
+            let ones = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+            let control = if matches!(op, Op::Or) { ones } else { 0 };
+            if args.iter().any(|a| self.consts[a.index()] == Some(control)) {
+                return;
+            }
+        }
+        self.same(args, out);
+    }
+
     /// Result bit `j` reads bits 0 to `j` of every operand.
     fn prefix(&mut self, args: &[SigId], out: SigId) {
         let w = self.width(out);
@@ -1274,7 +1291,8 @@ impl<'a> Bits<'a> {
         let total: u64 = args.iter().map(|a| u64::from(self.width(*a))).sum();
         match &n.op {
             Op::Const(_) | Op::Free | Op::Undriven => {}
-            Op::Not | Op::And | Op::Or | Op::Xor | Op::Xnor | Op::Resolve => self.same(args, out),
+            Op::And | Op::Or => self.dominated(&n.op, args, out),
+            Op::Not | Op::Xor | Op::Xnor | Op::Resolve => self.same(args, out),
             Op::Add | Op::Sub | Op::Mul | Op::Neg => self.prefix(args, out),
             Op::Shl | Op::Shr | Op::AShr if args.len() == 2 => self.shift(&n.op, args, out),
             Op::Concat if total == u64::from(w) => {

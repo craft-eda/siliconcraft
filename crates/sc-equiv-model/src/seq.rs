@@ -2010,6 +2010,43 @@ impl BitSources<'_> {
     }
 }
 
+/// Replaces a node of `stuck` that is an `And` with an all-zero constant operand, or an `Or`
+/// with an all-one one, of the width of its result, by that constant: the result is the
+/// constant whatever the other operands are (x included), so the node reads nothing. A
+/// parameter that gates a path (`FALL_THROUGH & push`) closes a cycle of words through the
+/// other operand and no cycle of bits. Returns whether a node changed.
+fn decide_by_constants(sub: &mut Module, stuck: &[usize]) -> bool {
+    let consts: HashMap<SigId, Bits4> = sub
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.op {
+            Op::Const(b) if b.is_two_valued() => Some((n.out, b.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut changed = false;
+    for &k in stuck {
+        let control = match sub.nodes[k].op {
+            Op::And => Bit4::Zero,
+            Op::Or => Bit4::One,
+            _ => continue,
+        };
+        let w = sub.sigs[sub.nodes[k].out.index()].width;
+        let decided = sub.nodes[k].args.iter().any(|a| {
+            consts
+                .get(a)
+                .is_some_and(|b| b.width() == w && b.bits().iter().all(|x| *x == control))
+        });
+        if decided {
+            let n = &mut sub.nodes[k];
+            n.op = Op::Const(Bits4::repeat(control, w));
+            n.args.clear();
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Makes the dependencies of the slices on a word-level cycle exact. A cell that reads one bit
 /// of a bus and drives another bit of it is a cycle of words (the bus, the slice, the cell, the
 /// concatenation that builds the bus) but not of bits; the verifier accepts it, as it checks
@@ -2032,9 +2069,15 @@ fn fold_wiring(
     origin: &mut Vec<usize>,
     known: &BTreeMap<SigId, Vec<XLit>>,
 ) -> Result<(), Refusal> {
-    let stuck = word_stuck(sub, known);
+    let mut stuck = word_stuck(sub, known);
     if stuck.is_empty() {
         return Ok(());
+    }
+    if decide_by_constants(sub, &stuck) {
+        stuck = word_stuck(sub, known);
+        if stuck.is_empty() {
+            return Ok(());
+        }
     }
     let mut src = BitSources {
         m: sub,

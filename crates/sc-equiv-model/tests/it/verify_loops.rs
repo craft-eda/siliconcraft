@@ -1613,3 +1613,100 @@ fn an_approximate_class_with_one_input_bit_is_still_approximate() {
          more than 100000 words) and gave up on the cycle through bits sig 0[0]"
     );
 }
+
+/// `x = k & y; y = ~x` is a cycle of words. With `k = 0` it is no cycle of bits and blasts to
+/// `x = 0, y = 1`; with `k = 1` it is a loop and `verify` says so.
+#[test]
+fn a_gating_constant_makes_a_word_cycle_that_blasts() {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    for (k, op) in [(0u64, Op::And), (1, Op::Or)] {
+        let mut b = B::new("top");
+        let kk = konst(&mut b, 1, k);
+        let x = b.sig(1);
+        let y = b.sig(1);
+        b.node(op, &[kk, y], x);
+        b.node(Op::Not, &[x], y);
+        b.port("y", Dir::Out, y);
+        let m = model(vec![b.0]);
+        verify(&m).unwrap();
+        let rules = Rules::exact();
+        let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+        let mut ab = AigBuilder::new();
+        let blasted = one_clock(&m, &nets, Encoding::Dual, &rules, &mut ab).unwrap();
+        let (xb, yb) = (blasted.sigs[&x][0], blasted.sigs[&y][0]);
+        let aig = ab.finish().unwrap();
+        let ev = eval(
+            &aig,
+            &Trace {
+                init: vec![false; aig.latches().len()],
+                steps: vec![vec![]],
+            },
+        );
+        assert!(!ev.value(0, xb.x) && !ev.value(0, yb.x));
+        assert_eq!(
+            (ev.value(0, xb.v), ev.value(0, yb.v)),
+            (k == 1, k == 0),
+            "k {k}"
+        );
+    }
+    // The negative control: the identity constants make a loop of bits.
+    for (k, op) in [(1u64, Op::And), (0, Op::Or)] {
+        let mut b = B::new("top");
+        let kk = konst(&mut b, 1, k);
+        let x = b.sig(1);
+        let y = b.sig(1);
+        b.node(op, &[kk, y], x);
+        b.node(Op::Not, &[x], y);
+        b.port("y", Dir::Out, y);
+        let d = err(&model(vec![b.0]));
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert_eq!(*d[0].code(), EQV0303);
+        assert_eq!(
+            d[0].message,
+            "module `top`: combinational loop through bits sig 1[0], sig 2[0]"
+        );
+    }
+}
+
+/// A callee `c` with a 2-bit input `i` and the output `o = op(i, k)`, and a top that feeds the
+/// output back to the input through an instance.
+fn gated_feedback(op: Op, k: u64) -> Model {
+    let mut callee = B::new("callee");
+    let inp = callee.input("inp", 2);
+    let konst_sig = konst(&mut callee, 2, k);
+    let outp = callee.sig(2);
+    callee.node(op, &[inp, konst_sig], outp);
+    callee.port("outp", Dir::Out, outp);
+    let mut top = B::new("top");
+    let fb = top.sig(2);
+    top.inst(
+        "u",
+        InstTarget::Module(ModuleId(1)),
+        &[("inp", Dir::In, fb), ("outp", Dir::Out, fb)],
+    );
+    top.port("fb", Dir::Out, fb);
+    model(vec![top.0, callee.0])
+}
+
+#[test]
+fn a_constant_that_decides_every_bit_of_and_or_cuts_the_loop() {
+    // `and` with 0b00 and `or` with 0b11: the result is the constant, no loop.
+    assert_eq!(verify(&gated_feedback(Op::And, 0)), Ok(()));
+    assert_eq!(verify(&gated_feedback(Op::Or, 3)), Ok(()));
+    // Anything else keeps both bit loops: the constant does not decide every bit (the encoder
+    // folds only the full-width case, so the verifier must not accept more).
+    for (op, k) in [(Op::And, 3), (Op::And, 1), (Op::Or, 0), (Op::Or, 2)] {
+        let d = err(&gated_feedback(op.clone(), k));
+        assert_eq!(d.len(), 2, "{op:?} {k}: {d:#?}");
+        for (j, x) in d.iter().enumerate() {
+            assert_eq!(*x.code(), EQV0303);
+            assert_eq!(
+                x.message,
+                format!("module `top`: combinational loop through bits sig 0[{j}]")
+            );
+        }
+    }
+}
