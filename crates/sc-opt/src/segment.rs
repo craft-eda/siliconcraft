@@ -1,7 +1,7 @@
 //! Module segments of a flat net.
 //!
 //! In a hierarchical netlist a net is a set of module-local nets joined at ports and instance
-//! pins. A new net cannot leave its module without a new port, and a port is never added or
+//! pins. A new net cannot leave its module without a new port, and a port is added only by port punching (see `run.rs`), never
 //! rebound here, so a buffer tree is built per segment: one module-local net, joined to the
 //! next segments at the ports of its module and at the pins of its child instances.
 //!
@@ -311,6 +311,28 @@ impl<'a> Hier<'a> {
     #[must_use]
     pub fn ports_of(&self, net: NetId) -> &[PortId] {
         self.net_ports.row(net.index())
+    }
+
+    /// The one instance of `module`, `None` for the top and for a module nobody instantiates.
+    #[must_use]
+    pub fn parent_inst(&self, module: ModuleId) -> Option<InstId> {
+        self.parent_inst.get(module.index()).copied().flatten()
+    }
+
+    /// The port that the pin of a module instance stands for, in the snapshot of the index;
+    /// `None` for a pin of a leaf cell and for a pin whose port is not in the snapshot.
+    #[must_use]
+    pub fn port_of_pin(&self, d: &Design, pin: PinId) -> Option<PortId> {
+        let inst = *d.pins.inst.get(pin.raw());
+        let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
+            return None;
+        };
+        let key = (
+            sub.raw(),
+            d.pins.port.get(pin.raw()).raw(),
+            bit_key(d.pins.bit_of(pin)),
+        );
+        self.port_of.get(&key).copied()
     }
 
     /// The direction of a pin of a leaf cell of `d`, `None` when the master has no such pin.

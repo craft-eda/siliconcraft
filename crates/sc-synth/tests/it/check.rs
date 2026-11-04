@@ -967,3 +967,131 @@ fn unread_registers_are_dropped_in_every_module() {
     let c = check(&golden, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
     assert_eq!((c.registers, c.unread), (0, 2));
 }
+
+// ---- punched ports (`opt.buffer`) -------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum How {
+    /// The new port copies port `y[0]` of the leaf; the top reads it where it read `y[0]`.
+    OfY,
+    /// The new port copies port `q[0]`; the top reads it where it read `y[0]`.
+    OfQ,
+    /// The new port copies an input of the leaf.
+    OfInput,
+}
+
+fn module_named(d: &Design, name: &str) -> sc_core::id::ModuleId {
+    use sc_core::names::NameLookup;
+    (0..d.modules.len())
+        .map(sc_core::id::ModuleId::new)
+        .find(|&m| d.modules.is_alive(m) && d.name(*d.modules.name.get(m.raw())) == name)
+        .unwrap()
+}
+
+fn port_named(
+    d: &Design,
+    module: sc_core::id::ModuleId,
+    name: &str,
+    bit: Option<i32>,
+) -> sc_core::id::PortId {
+    use sc_core::names::NameLookup;
+    (0..d.ports.len())
+        .map(sc_core::id::PortId::new)
+        .find(|&p| {
+            d.ports.is_alive(p)
+                && *d.ports.module.get(p.raw()) == module
+                && d.name(*d.ports.name.get(p.raw())) == name
+                && d.ports.bit_of(p) == bit
+        })
+        .unwrap()
+}
+
+/// The hierarchical design of `hier_ir`, with a port punched on `leaf` as `how` says.
+fn punched(how: How) -> (WordIr, Db) {
+    use sc_core::names::NameLookup;
+    let ir = hier_ir(false, false);
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    let d = t.design();
+    let (leaf, top) = (module_named(d, "leaf"), module_named(d, "top"));
+    let src_port = match how {
+        How::OfY => port_named(d, leaf, "y", Some(0)),
+        How::OfQ => port_named(d, leaf, "q", Some(0)),
+        How::OfInput => port_named(d, leaf, "a", Some(0)),
+    };
+    let src = d.ports.net_of(src_port).unwrap();
+    let u = (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == "u")
+        .unwrap();
+    let top_y = port_named(d, top, "y", Some(0));
+    let m = t.add_net("sc_hfn0", leaf).unwrap();
+    let g = t
+        .add_inst("g90000", leaf, MasterRef::LibCell(cell("buf_1")))
+        .unwrap();
+    let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
+    t.connect(pa, Some(src)).unwrap();
+    t.connect(px, Some(m)).unwrap();
+    let q = t
+        .add_port(leaf, "sc_hfn0", None, sc_db::PortDir::Output)
+        .unwrap();
+    t.connect_port(q, Some(m)).unwrap();
+    let b = t.add_net("sc_hfn0", top).unwrap();
+    let pin = t.add_pin(u, "sc_hfn0").unwrap();
+    t.connect(pin, Some(b)).unwrap();
+    t.connect_port(top_y, Some(b)).unwrap();
+    let _ = t.commit("punch");
+    (ir, db)
+}
+
+#[test]
+fn a_punched_port_that_copies_a_port_passes_the_check() {
+    let (ir, db) = punched(How::OfY);
+    let snap = db.snapshot();
+    let c = check(&ir, &snap.design, 200_000).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.modules, 2);
+}
+
+#[test]
+fn a_punched_port_that_copies_another_port_fails_the_check() {
+    let (ir, db) = punched(How::OfQ);
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert_eq!(errs[0].code().as_str(), "CHK0001", "{errs:?}");
+    assert_eq!(errs[0].payload["module"], "top");
+}
+
+#[test]
+fn an_extra_port_that_copies_no_port_is_syn0528() {
+    let (ir, db) = punched(How::OfInput);
+    let snap = db.snapshot();
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert_eq!(*errs[0].code(), SYN0528, "{errs:?}");
+}
+
+#[test]
+fn an_extra_top_port_that_copies_a_port_is_syn0528() {
+    use sc_core::names::NameLookup;
+    let ir = hier_ir(false, false);
+    let mut db = mapped(&ir);
+    let mut t = db.begin();
+    let d = t.design();
+    let top = module_named(d, "top");
+    let src = d.ports.net_of(port_named(d, top, "z", Some(0))).unwrap();
+    let m = t.add_net("sc_hfn0", top).unwrap();
+    let g = t
+        .add_inst("g90000", top, MasterRef::LibCell(cell("buf_1")))
+        .unwrap();
+    let (pa, px) = (t.add_pin(g, "A").unwrap(), t.add_pin(g, "X").unwrap());
+    t.connect(pa, Some(src)).unwrap();
+    t.connect(px, Some(m)).unwrap();
+    let q = t
+        .add_port(top, "sc_hfn0", None, sc_db::PortDir::Output)
+        .unwrap();
+    t.connect_port(q, Some(m)).unwrap();
+    let _ = t.commit("top port");
+    let snap = db.snapshot();
+    let _ = snap.design.name(*snap.design.ports.name.get(q.raw()));
+    let errs = check(&ir, &snap.design, 200_000).unwrap_err();
+    assert_eq!(*errs[0].code(), SYN0528, "{errs:?}");
+}

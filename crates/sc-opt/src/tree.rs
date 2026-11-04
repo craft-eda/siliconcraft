@@ -3,7 +3,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::{LibCellId, PinId};
+use sc_core::id::{InstId, LibCellId, PinId};
 use sc_steiner::SteinerKnobs;
 
 use crate::plan::BufferPlan;
@@ -95,6 +95,8 @@ pub enum Src {
     Pin(PinId),
     /// The input of the buffer `j` of the plan; its input net is set when the cluster is known.
     Buf(u32),
+    /// A load in the parent module behind a punched port: nothing moves for it here.
+    Outer,
 }
 
 /// A terminal of a segment: a load the tree serves.
@@ -132,6 +134,11 @@ pub struct SegInput {
     pub port_loads: Vec<(f64, f64)>,
     /// Where the signal enters the segment: the driver pin, the entry pin or the port.
     pub entry_at: Point,
+    /// The one instance of the module, `None` for the top. A port can be punched on a module
+    /// that has one.
+    pub parent_inst: Option<InstId>,
+    /// Per port of the segment, parallel to `Segment::ports`: whether it is a scalar output.
+    pub port_out: Vec<bool>,
 }
 
 /// The limits of the driver of the flat net, `f64::INFINITY` for none.
@@ -151,6 +158,10 @@ pub struct DriverIn {
 
 /// The knobs of the builder.
 #[derive(Clone, Copy, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of the builder"
+)]
 pub struct BuildKnobs {
     /// The share of a limit that a built stage may use (`opt.buffer.limit_share`).
     pub share: f64,
@@ -174,6 +185,8 @@ pub struct BuildKnobs {
     /// The step between candidates in database units (`opt.buffer.dp_step_um`), 0 when the
     /// timer has no wire model (no repeaters, no dynamic program).
     pub step_dbu: i64,
+    /// `opt.buffer.punch`: fixed port boundaries beyond one stage get a new port.
+    pub punch: bool,
 }
 
 /// Everything the builder reads for one flat net.

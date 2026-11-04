@@ -16,7 +16,8 @@
 //!    input side gets its own net and a buffer drives the port-bound net from it (the upward
 //!    rule). The input side is the driver pin or the entry pin; an entry through a port or a
 //!    driver that is a port cannot move, so nothing is inserted there. If the fixed loads alone
-//!    exceed one stage, the net is given up (`OPT0024`): that needs a new port.
+//!    exceed one stage, the output ports that lead to movable segments of the parent module are
+//!    punched (`try_punch`), else the net is given up (`OPT0024`).
 //! 4. The load left on the input side of the segment is exposed to the segment on the other
 //!    side of that boundary.
 //!
@@ -34,8 +35,8 @@ use sc_steiner::Lut;
 
 use crate::choose::{Stage, by_area, largest, pick};
 use crate::cluster::{Cx, centroid};
-use crate::codes::{DP_FALLBACK, DP_SINKS, FIXED_PORTS, LARGE_SINK, NO_PROGRESS};
-use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove};
+use crate::codes::{DP_FALLBACK, DP_SINKS, FIXED_PORTS, LARGE_SINK, NO_PROGRESS, PUNCHED};
+use crate::plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch};
 use crate::segment::{Entry, Link};
 use crate::tree::{NetBuild, NetInput, Q_FREE, Src, StageSink, Term};
 use crate::vg::{Extra, Node, Out, Shape, Solution, Source, Vg};
@@ -43,6 +44,10 @@ use crate::vg::{Extra, Node, Out, Shape, Solution, Source, Vg};
 /// A fixed load on the port-bound net of a segment.
 #[derive(Clone, Copy)]
 struct Fixed {
+    /// The index of the port in `Segment::ports`, `usize::MAX` for none.
+    port: usize,
+    /// The segment behind the port, when the port leads to one.
+    child: Option<u32>,
     at: Point,
     cap: f64,
     fanout: f64,
@@ -81,6 +86,10 @@ struct Builder<'a> {
     plan: BufferPlan,
     notes: Vec<Diagnostic>,
     expo: Vec<Option<Expo>>,
+    /// The final terminals of a segment that a port of its parent can take over: entered by a
+    /// pin, no port, no cycle pin, no input buffer.
+    roots: Vec<Option<Vec<Term>>>,
+    punched: u32,
     levels: u32,
     root_load: f64,
     vg_work: u64,
@@ -108,6 +117,8 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         plan: BufferPlan::default(),
         notes: Vec::new(),
         expo: vec![None; input.segs.segs.len()],
+        roots: vec![None; input.segs.segs.len()],
+        punched: 0,
         levels: 0,
         root_load: 0.0,
         vg_work: 0,
@@ -146,6 +157,8 @@ impl Builder<'_> {
         match t.src {
             Src::Pin(pin) => self.plan.moves.push(PinMove { pin, to }),
             Src::Buf(j) => self.plan.buffers[j as usize].input = to,
+            // The load is behind a punched port: its terminals were attached already.
+            Src::Outer => {}
         }
     }
 
@@ -466,10 +479,115 @@ impl Builder<'_> {
         }
     }
 
+    /// Port punching. The fixed ports of segment `s` put more on its net than one stage drives;
+    /// the segments behind them are in the one parent module of `s` (the module has one
+    /// instance), entered by the pins of that instance. Their terminals join one new net of the
+    /// parent, whose tree is built here, and one new output port brings that net up: a buffer
+    /// in the module drives it from the net of the segment. The ports that led to the merged
+    /// segments keep their pins on nets that are left without a load. Ours; the tree in the
+    /// parent and the buffer are the usual levels. Returns whether it punched.
+    fn try_punch(
+        &mut self,
+        s: usize,
+        terms: &mut Vec<Term>,
+        fixed: &mut Vec<Fixed>,
+    ) -> Result<bool, Diagnostic> {
+        let input = self.input;
+        let seg = &input.segs.segs[s];
+        let inp = &input.segments[s];
+        let Some(inst) = inp.parent_inst else {
+            return Ok(false);
+        };
+        if !input.knobs.punch {
+            return Ok(false);
+        }
+        let elig: Vec<usize> = (0..fixed.len())
+            .filter(|&i| {
+                fixed[i]
+                    .child
+                    .is_some_and(|c| self.roots[c as usize].is_some())
+                    && inp.port_out.get(fixed[i].port).copied().unwrap_or(false)
+            })
+            .collect();
+        if elig.len() < 2 {
+            return Ok(false);
+        }
+        let kids: Vec<u32> = elig.iter().filter_map(|&i| fixed[i].child).collect();
+        let outer_module = input.segs.segs[kids[0] as usize].module;
+        let mut group: Vec<Term> = Vec::new();
+        for &c in &kids {
+            group.extend(self.roots[c as usize].take().into_iter().flatten());
+        }
+        let n_group = group.len();
+        let at = centroid(group.iter().map(|t| t.at));
+        let mut depth = 0_u32;
+        while !self.fits(&group, &[], Top::Stage, at)? {
+            let Some(next) = self.level(outer_module, at, &group)? else {
+                self.notes.push(Diagnostic::new(
+                    NO_PROGRESS,
+                    format!(
+                        "net `{}`, segment {s} (module `{}`): the {n_group} loads behind \
+                         the fixed ports are too far apart for one stage of `{}`, so the \
+                         new port was not made",
+                        input.net_name, inp.module_name, input.buffers[self.big].name
+                    ),
+                ));
+                return Ok(false);
+            };
+            group = next;
+            depth += 1;
+        }
+        let outer = self.new_net(outer_module);
+        for t in &group {
+            self.attach(t, NetRef::New(outer));
+        }
+        let member = Term {
+            src: Src::Outer,
+            at,
+            cap_ff: group.iter().map(|t| t.cap_ff).sum(),
+            fanout: group.iter().map(|t| t.fanout).sum(),
+            max_trans: min_trans(group.iter().map(|t| &t.max_trans)),
+            q_ps: Q_FREE,
+        };
+        let buf = self.buffer_for(seg.module, &[&member], None)?;
+        let NetRef::New(net) = self.plan.buffers[self.plan.buffers.len() - 1].output else {
+            unreachable!("a buffer of the builder drives a new net");
+        };
+        self.plan.punches.push(Punch {
+            module: seg.module,
+            inst,
+            net,
+            outer,
+        });
+        terms.push(buf);
+        // `+ 0.0` turns a sum of -0.0 into 0.
+        let load: f64 = elig.iter().map(|&i| fixed[i].cap).sum::<f64>() + 0.0;
+        let mut k = 0;
+        fixed.retain(|_| {
+            k += 1;
+            !elig.contains(&(k - 1))
+        });
+        self.punched += 1;
+        self.levels = self.levels.max(depth + 1);
+        self.notes.push(Diagnostic::new(
+            PUNCHED,
+            format!(
+                "net `{}`, module `{}`: one new port takes the {} fixed port boundaries \
+                 ({load} fF of pin load); their {n_group} loads are on one net of the parent \
+                 module, {} terminals after {depth} levels",
+                input.net_name,
+                inp.module_name,
+                elig.len(),
+                group.len()
+            ),
+        ));
+        Ok(true)
+    }
+
     /// Processes segment `s`. `false` gives the net up.
     #[allow(
         clippy::too_many_lines,
-        reason = "one rule of the module documentation"
+        reason = "one pass over a segment, in the order of its rules"
     )]
     fn segment(&mut self, s: usize) -> Result<bool, Diagnostic> {
         let input = self.input;
@@ -522,6 +640,8 @@ impl Builder<'_> {
                 Link::Child(c) => {
                     if let Some(e) = self.expo[c as usize] {
                         fixed.push(Fixed {
+                            port: i,
+                            child: Some(c),
                             at: e.at,
                             cap: e.cap,
                             fanout: e.fanout,
@@ -533,6 +653,8 @@ impl Builder<'_> {
                     let (cap, fanout) = inp.port_loads[i];
                     if cap > 0.0 || fanout > 0.0 {
                         fixed.push(Fixed {
+                            port: i,
+                            child: None,
                             at: entry_at,
                             cap,
                             fanout,
@@ -589,6 +711,7 @@ impl Builder<'_> {
         let mut mode_b = false;
         let mut depth = 0_u32;
         let mut repeated = false;
+        let mut punched_here = false;
         // The whole net by the dynamic program: one plain segment with its driver.
         let mut done = false;
         let plain = input.knobs.vg
@@ -638,6 +761,10 @@ impl Builder<'_> {
                 }
                 if port_bound && !fixed.is_empty() {
                     let f_alone = self.fits(&[], &fixed, Top::Stage, entry_at)?;
+                    if !f_alone && !punched_here && self.try_punch(s, &mut terms, &mut fixed)? {
+                        punched_here = true;
+                        continue;
+                    }
                     if !f_alone {
                         // `+ 0.0` turns a sum of -0.0 into 0.
                         let load: f64 = fixed.iter().map(|f| f.cap).sum::<f64>() + 0.0;
@@ -781,6 +908,13 @@ impl Builder<'_> {
         };
         if s == 0 {
             self.root_load = expo.cap;
+        }
+        if matches!(seg.entry, Entry::Pin(_))
+            && seg.ports.is_empty()
+            && seg.fixed_pins() == 0
+            && !mode_b
+        {
+            self.roots[s] = Some(terms);
         }
         self.expo[s] = Some(expo);
         Ok(true)

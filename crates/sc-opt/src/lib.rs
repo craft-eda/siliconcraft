@@ -31,7 +31,7 @@ pub use codes::CODES;
 pub use edit::{Applied, apply, buffer_pins};
 pub use knobs::{OptBufferKnobs, OptKnobs};
 pub use names::Names;
-pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, ResizePlan};
+pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};
 pub use run::build_net;
 pub use segment::{Entry, Hier, Link, PinEdge, PortEdge, SegError, Segment, Segments};
 pub use tree::{

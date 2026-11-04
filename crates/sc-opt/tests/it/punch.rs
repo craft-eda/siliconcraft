@@ -1,0 +1,307 @@
+//! Port punching: the builder, the edit and the self-check on a module with two output ports
+//! on one net.
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::cast_precision_loss,
+    reason = "test code"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_core::geom::Point;
+use sc_core::id::{InstId, ModuleId, NetId, PortId};
+use sc_core::names::NameLookup;
+use sc_db::{Design, Keep, PortDir, set_keep};
+use sc_opt::{
+    BufferPlan, Hier, Names, NetRef, NewBuffer, PinMove, Punch, Verified, apply, build_net, verify,
+};
+
+use crate::common::{cell, inst, pin_of};
+use crate::tree::{Mock, TwoPorts, count, driver, input_of, knobs, two_ports};
+
+fn inst_named(d: &Design, name: &str) -> InstId {
+    (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+        .unwrap()
+}
+
+/// The input pins of leaf cells on `net`, each 1 fF in the test library.
+fn leaf_loads(d: &Design, net: NetId) -> usize {
+    d.net_pins()
+        .row(net.index())
+        .iter()
+        .filter(|&&p| {
+            let i = *d.pins.inst.get(p.raw());
+            matches!(d.insts.master.get(i.raw()), sc_db::MasterRef::LibCell(_))
+                && d.name(*d.pins.port.get(p.raw())) == "A"
+        })
+        .count()
+}
+
+fn run_builder(u: &mut TwoPorts, punch: bool, limit: f64) -> sc_opt::NetBuild {
+    let snap = u.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &u.w.libs).unwrap();
+    let segs = hier.segments(u.n1).unwrap();
+    let at = |_| Point { x: 0, y: 0 };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let mut kn = knobs();
+    kn.punch = punch;
+    let mut input = input_of(&u.w, &segs, &at, 1.0, Some(driver(limit)), kn, &m);
+    input.segments[0].parent_inst = hier.parent_inst(u.m1);
+    build_net(&input).unwrap()
+}
+
+/// The ten sinks behind the two ports are served by buffers in `top`, one buffer in `m1`
+/// drives the new port from `n1`, the limits are met in every module, and the self-check
+/// passes.
+#[test]
+fn two_ports_beyond_one_stage_get_one_new_port() {
+    let mut u = two_ports(5);
+    let b = run_builder(&mut u, true, 4.0);
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
+    assert_eq!(count("OPT0032", &b), 1, "{:?}", b.notes);
+    assert_eq!(b.plan.punches.len(), 1);
+    let snap = u.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &u.w.libs).unwrap();
+    let libs = u.w.libs.clone();
+    let mut names = Names::scan(&snap.design, &[u.top, u.m1]);
+    let mut t = u.w.db.begin();
+    apply(&mut t, &libs, &mut names, &[b.plan], &[]).unwrap();
+    let v = verify(&hier, &t).unwrap();
+    assert!(v.buffers >= 2, "{v:?}");
+    let d = t.design();
+    // One new output port on `m1`, named like its net, bound to a new net.
+    let fresh: Vec<PortId> = (0..d.ports.len())
+        .map(PortId::new)
+        .filter(|&q| {
+            d.ports.is_alive(q) && d.name(*d.ports.name.get(q.raw())).starts_with("sc_hfn")
+        })
+        .collect();
+    assert_eq!(fresh.len(), 1);
+    let q = fresh[0];
+    assert_eq!(*d.ports.module.get(q.raw()), u.m1);
+    assert_eq!(*d.ports.dir.get(q.raw()), PortDir::Output);
+    let m = d.ports.net_of(q).unwrap();
+    assert_ne!(m, u.n1);
+    assert_eq!(
+        d.name(*d.nets.name.get(m.raw())),
+        d.name(*d.ports.name.get(q.raw()))
+    );
+    // The old ports stay on `n1`; its load is the driver's limit of 4 fF at most: one buffer.
+    assert_eq!(hier.ports_of(u.n1).len(), 2);
+    assert_eq!(d.ports.net_of(hier.ports_of(u.n1)[0]), Some(u.n1));
+    // The old nets of the sinks are empty; the instance pin of the new port feeds the tree.
+    assert_eq!(leaf_loads(d, u.a), 0);
+    assert_eq!(leaf_loads(d, u.b), 0);
+    let newpin = d
+        .pins_of(u.c1)
+        .into_iter()
+        .find(|&p| d.name(*d.pins.port.get(p.raw())).starts_with("sc_hfn"))
+        .unwrap();
+    let outer = (*d.pins.net.get(newpin.raw())).unwrap();
+    assert_eq!(*d.nets.parent.get(outer.raw()), u.top);
+    // Limits: every net of `top` with a driver and `m1` holds at most 8 fF (4 for `y`).
+    for n in 0..d.nets.len() {
+        let id = NetId::new(n);
+        if !d.nets.is_alive(id) {
+            continue;
+        }
+        let module = *d.nets.parent.get(n);
+        let loads = leaf_loads(d, id) as f64;
+        let limit = if id == u.n1 { 4.0 } else { 8.0 };
+        assert!(
+            loads <= limit,
+            "net {} of module {module}: {loads} fF above {limit}",
+            d.name(*d.nets.name.get(n))
+        );
+    }
+    // The stage in `m1` that feeds the new port: the buffer input is on `n1`.
+    assert_eq!(leaf_loads(d, u.n1), 1);
+}
+
+#[test]
+fn without_the_knob_the_net_is_given_up() {
+    let mut u = two_ports(5);
+    let b = run_builder(&mut u, false, 4.0);
+    assert!(b.given_up);
+    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+    assert_eq!(b.plan.punches.len(), 0);
+}
+
+#[test]
+fn the_top_cannot_get_a_port() {
+    // `top` of the module has no instance: no parent instance is given.
+    let u = two_ports(5);
+    let snap = u.w.db.snapshot();
+    let hier = Hier::new(&snap.design, &u.w.libs).unwrap();
+    let segs = hier.segments(u.n1).unwrap();
+    let at = |_| Point { x: 0, y: 0 };
+    let m = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    let input = input_of(&u.w, &segs, &at, 1.0, Some(driver(4.0)), knobs(), &m);
+    let b = build_net(&input).unwrap();
+    assert!(b.given_up);
+    assert_eq!(count("OPT0024", &b), 1, "{:?}", b.notes);
+}
+
+/// Hand-made punch edits on `two_ports(5)`, with a way to spoil each.
+struct Spoil {
+    from: Option<NetId>,
+    port_dir: PortDir,
+    on_top: bool,
+    bind_to: Option<NetId>,
+    extra_pin: bool,
+}
+
+impl Default for Spoil {
+    fn default() -> Spoil {
+        Spoil {
+            from: None,
+            port_dir: PortDir::Output,
+            on_top: false,
+            bind_to: None,
+            extra_pin: false,
+        }
+    }
+}
+
+fn manual(sp: &Spoil) -> Result<Verified, Diagnostic> {
+    let mut u = two_ports(5);
+    let libs = u.w.libs.clone();
+    let before = u.w.db.snapshot().design;
+    let hier = Hier::new(&before, &libs).unwrap();
+    let mut t = u.w.db.begin();
+    let module = if sp.on_top { u.top } else { u.m1 };
+    let m = t.add_net("sc_hfn0", module).unwrap();
+    let b = t.add_net("sc_hfn0", u.top).unwrap();
+    let src = sp.from.unwrap_or(if sp.on_top { u.a } else { u.n1 });
+    inst(&libs, &mut t, module, "g0", "BUF1", &[("A", src), ("X", m)]);
+    let q = t.add_port(module, "sc_hfn0", None, sp.port_dir).unwrap();
+    t.connect_port(q, Some(sp.bind_to.unwrap_or(m))).unwrap();
+    if !sp.on_top {
+        let pin = t.add_pin(u.c1, "sc_hfn0").unwrap();
+        t.connect(pin, Some(b)).unwrap();
+    }
+    if sp.extra_pin {
+        t.add_pin(u.c1, "other_pin").unwrap();
+    }
+    for i in 0..5 {
+        let s = inst_named(&before, &format!("s{i}"));
+        t.connect(pin_of(&before, s, "A"), Some(b)).unwrap();
+    }
+    let _ = u.y;
+    verify(&hier, &t)
+}
+
+fn expect(e: &Diagnostic, check: &str, parts: &[&str]) {
+    assert_eq!(e.code().as_str(), "OPT0004", "{}", e.message);
+    assert_eq!(e.payload["check"], check, "{}", e.message);
+    for p in parts {
+        assert!(e.message.contains(p), "`{p}` not in: {}", e.message);
+    }
+}
+
+#[test]
+fn a_hand_made_punch_passes() {
+    let v = manual(&Spoil::default()).unwrap();
+    assert_eq!((v.buffers, v.moved), (1, 5));
+}
+
+#[test]
+fn a_punched_port_off_the_path_of_the_net_is_refused() {
+    // The buffer reads `other`, driven by `z`, not by `y`: the sinks come from `y`.
+    let u = two_ports(5);
+    let e = manual(&Spoil {
+        from: Some(u.other),
+        ..Spoil::default()
+    })
+    .unwrap_err();
+    // Net ids are those of a fresh world with the same construction.
+    expect(&e, "c", &["is now driven by", "not on its old net"]);
+}
+
+#[test]
+fn a_punched_port_on_the_top_is_refused() {
+    let e = manual(&Spoil {
+        on_top: true,
+        ..Spoil::default()
+    })
+    .unwrap_err();
+    expect(&e, "f", &["the top or has no instance"]);
+}
+
+#[test]
+fn a_new_port_bound_to_an_old_net_is_refused() {
+    let u = two_ports(5);
+    let e = manual(&Spoil {
+        bind_to: Some(u.n1),
+        ..Spoil::default()
+    })
+    .unwrap_err();
+    expect(&e, "f", &["not bound to a new net of its module"]);
+}
+
+#[test]
+fn a_new_input_port_is_refused() {
+    let e = manual(&Spoil {
+        port_dir: PortDir::Input,
+        ..Spoil::default()
+    })
+    .unwrap_err();
+    expect(&e, "f", &["not a scalar output"]);
+}
+
+#[test]
+fn a_pin_that_no_port_stands_for_is_refused() {
+    let e = manual(&Spoil {
+        extra_pin: true,
+        ..Spoil::default()
+    })
+    .unwrap_err();
+    expect(&e, "a", &["no new port of its module stands for"]);
+}
+
+/// A module that a multiply instantiated block reaches is guarded: the database refuses the
+/// port (`DB0021`) before the self-check is asked.
+#[test]
+fn a_guarded_module_refuses_the_port() {
+    let mut u = two_ports(5);
+    let mut t = u.w.db.begin();
+    set_keep(&mut t, "m1", Some(Keep::Mib)).unwrap();
+    let _ = t.commit("keep");
+    let libs = u.w.libs.clone();
+    let before = u.w.db.snapshot().design;
+    let plan = BufferPlan {
+        net: None,
+        nets: vec![u.m1, u.top],
+        buffers: vec![NewBuffer {
+            module: u.m1,
+            cell: cell(&libs, "BUF1"),
+            at: Point { x: 0, y: 0 },
+            input: NetRef::Existing(u.n1),
+            output: NetRef::New(0),
+        }],
+        moves: vec![PinMove {
+            pin: pin_of(&before, inst_named(&before, "s0"), "A"),
+            to: NetRef::New(1),
+        }],
+        punches: vec![Punch {
+            module: u.m1,
+            inst: u.c1,
+            net: 0,
+            outer: 1,
+        }],
+    };
+    let mut names = Names::scan(&before, &[u.top, u.m1]);
+    let mut t = u.w.db.begin();
+    let e = apply(&mut t, &libs, &mut names, &[plan], &[]).unwrap_err();
+    assert!(e.message.contains("m1"), "{}", e.message);
+    let _: ModuleId = u.m1;
+}

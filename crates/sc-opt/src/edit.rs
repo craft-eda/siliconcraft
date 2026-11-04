@@ -1,16 +1,17 @@
 //! Applying buffer and resize plans to a transaction.
 //!
 //! An edit uses single `Txn` operations only: `add_net`, `add_inst`, `add_pin`, `connect` and
-//! `set_master`. It never uses `bulk` (the operation log would not list the edit), and never
-//! `connect_port`, so a module keeps its interface: a port stays bound to the net it was bound
-//! to, and a new net lives in one module only. The pattern is that of `synth.insert_ties`.
+//! `set_master`. It never uses `bulk` (the operation log would not list the edit). A module
+//! keeps its interface except for a punched port (`add_port`, `connect_port` to a new net, and
+//! the pin of the one instance): an old port stays bound to the net it was bound to, and a new
+//! net lives in one module only. The pattern is that of `synth.insert_ties`.
 //! [`crate::verify::verify`] checks the result without reading the plans.
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::id::{InstId, NetId};
 use sc_db::library::{FnVar, Function, Master, PinDirection};
-use sc_db::{LibSet, MasterRef, Txn};
+use sc_db::{LibSet, MasterRef, PortDir, Txn};
 use sc_synth::is_buffer;
 
 use crate::codes::{BAD_PLAN, PLAN_NOT_A_BUFFER};
@@ -95,9 +96,11 @@ pub fn apply(
             last = Some(n);
         }
         let first_net = out.nets.len();
+        let mut net_names: Vec<String> = Vec::with_capacity(plan.nets.len());
         for &m in &plan.nets {
             let name = names.net(m)?;
             out.nets.push(txn.add_net(&name, m)?);
+            net_names.push(name);
         }
         let resolve = |r: NetRef| -> Result<NetId, Diagnostic> {
             match r {
@@ -115,6 +118,25 @@ pub fn apply(
                     }),
             }
         };
+        // The punched ports: the port and its net, and the pin of the instance and its net.
+        for p in &plan.punches {
+            let (Some(name), Some(&net), Some(&outer)) = (
+                net_names.get(p.net as usize),
+                out.nets.get(first_net + p.net as usize),
+                out.nets.get(first_net + p.outer as usize),
+            ) else {
+                return Err(bad_plan(format!(
+                    "punch with nets {} and {} of a plan with {} new nets",
+                    p.net,
+                    p.outer,
+                    plan.nets.len()
+                )));
+            };
+            let port = txn.add_port(p.module, name, None, PortDir::Output)?;
+            txn.connect_port(port, Some(net))?;
+            let pin = txn.add_pin(p.inst, name)?;
+            txn.connect(pin, Some(outer))?;
+        }
         let mut made = Vec::with_capacity(plan.buffers.len());
         for b in &plan.buffers {
             let master = libs.master(b.cell);

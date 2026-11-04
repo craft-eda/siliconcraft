@@ -38,6 +38,22 @@ pub struct PinMove {
     pub to: NetRef,
 }
 
+/// A punched port: a new output port on `module` bound to the new net `net`, and a new pin of
+/// the one instance `inst` of the module on the new net `outer` of the parent module. Applying
+/// it adds the port, binds it, adds the pin and connects it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Punch {
+    /// The module that gets the port.
+    pub module: ModuleId,
+    /// The one instance of `module`.
+    pub inst: InstId,
+    /// The index of the net in [`BufferPlan::nets`] that the port is bound to (in `module`).
+    pub net: u32,
+    /// The index of the net in [`BufferPlan::nets`] that the instance pin joins (in the parent
+    /// module of `inst`).
+    pub outer: u32,
+}
+
 /// The edit of one flat net. Buffers and nets are in creation order; `apply` creates them in
 /// that order, so names and IDs follow the plan.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,6 +67,9 @@ pub struct BufferPlan {
     pub buffers: Vec<NewBuffer>,
     /// The pins that move, in the order of the calls.
     pub moves: Vec<PinMove>,
+    /// The new ports, in creation order. `apply` makes them after the nets and before the
+    /// buffers; the port and the nets of a punch carry the name of the net `net`.
+    pub punches: Vec<Punch>,
 }
 
 /// A resize: the instance changes to another cell of the same function.

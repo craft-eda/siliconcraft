@@ -33,6 +33,7 @@ fn plain(f: &crate::common::Flat, moved: &[usize]) -> (BufferPlan, sc_db::Snapsh
     (
         BufferPlan {
             net: None,
+            punches: Vec::new(),
             nets: vec![f.top],
             buffers: vec![buf],
             moves,
@@ -132,6 +133,7 @@ fn the_upward_insert_keeps_the_port_net() {
     let y_pin = pin_of(&snap.design, u.y, "Y");
     let plan = BufferPlan {
         net: None,
+        punches: Vec::new(),
         nets: vec![u.m1],
         buffers: vec![NewBuffer {
             module: u.m1,

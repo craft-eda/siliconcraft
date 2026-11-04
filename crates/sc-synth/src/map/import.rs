@@ -211,6 +211,9 @@ fn is_tri_name(name: &str) -> bool {
 
 // ---- the design, indexed once ------------------------------------------------------------------
 
+/// A port by name and bit.
+type PortKey = (String, Option<i32>);
+
 /// A port bit of a module.
 #[derive(Clone)]
 struct PortRow {
@@ -375,6 +378,12 @@ struct Imp<'a> {
     seqs: BTreeMap<u32, Result<Arc<SeqShape>, String>>,
     tris: BTreeMap<u32, Option<TriShape>>,
     ports: BTreeMap<u32, Arc<Vec<PortRow>>>,
+    /// Per module: the output ports that only copy another output port (a punched port of
+    /// `opt.buffer`), as `(port, bit)` of the copy and of the port it copies. They are not
+    /// ports of the Bit IR module; an instance pin of one reads what the copied pin reads.
+    aliases: BTreeMap<u32, Vec<(PortKey, PortKey)>>,
+    /// The copy links of the design, to find the hints of a copy by its origin.
+    origins: BTreeMap<u32, ModuleId>,
     built: BTreeMap<u32, BModuleId>,
     active: BTreeSet<u32>,
     holders: Vec<(NodeId, Lit)>,
@@ -454,6 +463,8 @@ fn import_one(
         seqs: BTreeMap::new(),
         tris: BTreeMap::new(),
         ports: BTreeMap::new(),
+        aliases: BTreeMap::new(),
+        origins: super::copies::copy_origins(d),
         built: BTreeMap::new(),
         active: BTreeSet::new(),
         holders: Vec::new(),
@@ -522,6 +533,7 @@ impl Imp<'_> {
                 },
             ));
         }
+        self.take_aliases(dm, &mut rows);
         // The order of the Bit IR the netlist was written from, when it is known; else the
         // order of the first appearance of the name and ascending bits.
         let hint_pos: Option<BTreeMap<(String, u32, bool), usize>> = self
@@ -546,6 +558,116 @@ impl Imp<'_> {
         let rows = Arc::new(rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>());
         self.ports.insert(dm.raw(), Arc::clone(&rows));
         Ok(rows)
+    }
+
+    /// The ports of the Bit IR module `dm` was written from, when they are known.
+    fn gold_ports(&self, dm: ModuleId) -> Option<&Vec<(String, u32, BitPortDir)>> {
+        let h = self.hints?;
+        let own = h.modules.get(&self.mname(dm));
+        let from = own.or_else(|| {
+            let o = self.origins.get(&dm.raw())?;
+            h.modules.get(&self.mname(*o))
+        })?;
+        Some(&from.ports)
+    }
+
+    /// Takes the output ports out of `rows` that the Bit IR lacks and that copy an output port
+    /// it has: the net of the port and the net of that port start from the same net through
+    /// buffers only (a port that `opt.buffer` punched; never a port the Bit IR has). Anything else stays, and the comparison of the ports reports it.
+    fn take_aliases(&mut self, dm: ModuleId, rows: &mut Vec<(usize, PortRow)>) {
+        // Only a module that has an instance: the interface of the top is the design's.
+        if self.d.top == Some(dm) {
+            return;
+        }
+        let Some(gold) = self.gold_ports(dm) else {
+            return;
+        };
+        let in_gold = |r: &PortRow| {
+            gold.iter()
+                .any(|(n, b, dir)| *n == r.name && *b == r.bit_u32 && *dir == BitPortDir::Out)
+        };
+        let extra: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, r))| {
+                r.dir == PortDir::Output
+                    && r.bit.is_none()
+                    && !gold.iter().any(|(n, _, _)| *n == r.name)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if extra.is_empty() {
+            return;
+        }
+        // The input net of each buffer, by its output net.
+        let d = self.d;
+        let mut through: BTreeMap<u32, NetId> = BTreeMap::new();
+        for &inst in &self.ix.insts[dm.index()] {
+            let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
+                continue;
+            };
+            let m = self.libs.master(c);
+            if !super::scope::is_buffer(m) {
+                continue;
+            }
+            let (mut a, mut x) = (None, None);
+            for p in d.pins_of(inst) {
+                let Some(net) = *d.pins.net.get(p.raw()) else {
+                    continue;
+                };
+                let name = d.name(*d.pins.port.get(p.raw()));
+                match m.pins.iter().find(|q| q.name == name).map(|q| q.direction) {
+                    Some(PinDirection::Input) => a = Some(net),
+                    Some(PinDirection::Output) => x = Some(net),
+                    _ => {}
+                }
+            }
+            if let (Some(a), Some(x)) = (a, x) {
+                through.insert(x.raw(), a);
+            }
+        }
+        // The net a buffer chain starts from: both nets carry the same value.
+        let root = |net: Option<NetId>| -> Option<NetId> {
+            let mut cur = net?;
+            for _ in 0..=through.len() {
+                match through.get(&cur.raw()) {
+                    Some(&a) => cur = a,
+                    None => return Some(cur),
+                }
+            }
+            None
+        };
+        let mut found: Vec<(usize, (String, Option<i32>))> = Vec::new();
+        for &i in &extra {
+            let Some(r0) = root(rows[i].1.net) else {
+                continue;
+            };
+            // A punched port is driven by a buffer; a port on the net of another port is not
+            // one.
+            if rows[i].1.net == Some(r0) {
+                continue;
+            }
+            if let Some((_, t)) = rows
+                .iter()
+                .find(|(_, r)| r.dir == PortDir::Output && in_gold(r) && root(r.net) == Some(r0))
+            {
+                found.push((i, (t.name.clone(), t.bit)));
+            }
+        }
+        let mut list = Vec::new();
+        for (i, target) in &found {
+            let r = &rows[*i].1;
+            list.push(((r.name.clone(), r.bit), target.clone()));
+        }
+        let gone: BTreeSet<usize> = found.iter().map(|(i, _)| *i).collect();
+        let mut k = 0;
+        rows.retain(|_| {
+            k += 1;
+            !gone.contains(&(k - 1))
+        });
+        if !list.is_empty() {
+            self.aliases.insert(dm.raw(), list);
+        }
     }
 
     /// The Bit IR module for design module `dm`, built once.
@@ -709,8 +831,12 @@ impl Imp<'_> {
             match *d.insts.master.get(inst.raw()) {
                 MasterRef::Module(cm) => {
                     let cports = self.ports_of(cm)?;
-                    let known: BTreeSet<(String, Option<i32>)> =
-                        cports.iter().map(|p| (p.name.clone(), p.bit)).collect();
+                    let alias = self.aliases.get(&cm.raw()).cloned().unwrap_or_default();
+                    let known: BTreeSet<(String, Option<i32>)> = cports
+                        .iter()
+                        .map(|p| (p.name.clone(), p.bit))
+                        .chain(alias.iter().map(|(q, _)| q.clone()))
+                        .collect();
                     let pinmap: BTreeMap<(String, Option<i32>), Option<NetId>> =
                         pins.into_iter().map(|(n, b, net)| ((n, b), net)).collect();
                     if let Some(extra) = pinmap.keys().find(|k| !known.contains(*k)) {
@@ -732,23 +858,39 @@ impl Imp<'_> {
                             let what = format!("instance {iname} pin {}", pin_text(&key));
                             inline_ins.push((ph, net, what));
                         }
+                        let by_key: BTreeMap<(String, Option<i32>), Lit> =
+                            out.outputs.iter().cloned().collect();
                         for (key, lit) in out.outputs {
                             if let Some(Some(net)) = pinmap.get(&key) {
                                 let what = format!("instance {iname} pin {}", pin_text(&key));
                                 self.set_driver(&mut sc, *net, Some(lit), what)?;
                             }
                         }
+                        for (q, t) in &alias {
+                            if let (Some(Some(net)), Some(&lit)) = (pinmap.get(q), by_key.get(t)) {
+                                let what = format!("instance {iname} pin {}", pin_text(q));
+                                self.set_driver(&mut sc, *net, Some(lit), what)?;
+                            }
+                        }
                     } else {
                         let callee = self.module(cm)?;
                         let mut outs = Vec::new();
+                        let mut ph_of: BTreeMap<(String, Option<i32>), NodeId> = BTreeMap::new();
                         for p in cports.iter().filter(|p| p.dir == PortDir::Output) {
                             let ph = self.placeholder(bm)?;
                             outs.push(ph);
+                            ph_of.insert((p.name.clone(), p.bit), ph);
                             if let Some(Some(net)) = pinmap.get(&(p.name.clone(), p.bit)) {
                                 let what = format!(
                                     "instance {iname} pin {}",
                                     pin_text(&(p.name.clone(), p.bit))
                                 );
+                                self.set_driver(&mut sc, *net, Some(Lit::new(ph, false)), what)?;
+                            }
+                        }
+                        for (q, t) in &alias {
+                            if let (Some(Some(net)), Some(&ph)) = (pinmap.get(q), ph_of.get(t)) {
+                                let what = format!("instance {iname} pin {}", pin_text(q));
                                 self.set_driver(&mut sc, *net, Some(Lit::new(ph, false)), what)?;
                             }
                         }

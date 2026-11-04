@@ -39,6 +39,9 @@ sc_api::knobs! {
         rounds: i64 = 4, range(1, 1000), proposed, experimental, semantic;
         /// The share of a limit that a built stage may use.
         limit_share: f64 = 0.9, range(0.01, 1.0), proposed, experimental, semantic;
+        /// Whether a net whose fixed module-port boundaries exceed one buffer stage gets a new
+        /// output port on the module (port punching) instead of being given up (`OPT0024`).
+        punch: bool = true, any, proposed, experimental, semantic;
     }
 }
 
@@ -64,6 +67,6 @@ mod tests {
         let defs = OptBufferKnobs::defs();
         assert_eq!(defs[0].name, "opt.buffer.mode");
         assert_eq!(defs[0].default, KnobValue::Str("threshold".into()));
-        assert_eq!(defs.len(), 7);
+        assert_eq!(defs.len(), 8);
     }
 }

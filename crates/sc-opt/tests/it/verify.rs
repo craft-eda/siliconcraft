@@ -40,6 +40,7 @@ fn run_flat(f: &mut Flat, mutate: impl FnOnce(&mut Txn<'_>, &Ctx)) -> Result<Ver
     let before = f.w.db.snapshot().design;
     let plan = BufferPlan {
         net: None,
+        punches: Vec::new(),
         nets: vec![f.top],
         buffers: vec![NewBuffer {
             module: f.top,
@@ -231,7 +232,7 @@ fn a_connect_port_op() {
     let nn = t.add_net("elsewhere", u.m1).unwrap();
     t.connect_port(u.q, Some(nn)).unwrap();
     let e = verify(&hier, &t).unwrap_err();
-    expect(&e, "a", &["ConnectPort"]);
+    expect(&e, "a", &["bound again"]);
 }
 
 /// A good upward edit for the mutations below: `Y` and the local sink move to a new net that
@@ -246,6 +247,7 @@ fn run_up(
     let input = b_input(u).map_or(NetRef::New(0), NetRef::Existing);
     let plan = BufferPlan {
         net: None,
+        punches: Vec::new(),
         nets: vec![u.m1],
         buffers: vec![NewBuffer {
             module: u.m1,

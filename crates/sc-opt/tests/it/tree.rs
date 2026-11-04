@@ -28,9 +28,9 @@ use crate::common::{World, cell, inst, pin_of, port, sub};
 
 /// The load is the pin capacitance plus `wire` fF per unit of distance to the driver; the slew
 /// is 0.
-struct Mock {
-    wire: f64,
-    slew_per_ff: f64,
+pub(crate) struct Mock {
+    pub(crate) wire: f64,
+    pub(crate) slew_per_ff: f64,
 }
 
 impl StageModel for Mock {
@@ -87,7 +87,7 @@ fn buffers(w: &World) -> Vec<BufferCell> {
     vec![b("BUF1", 2.0, 4.0), b("BUF2", 3.0, 8.0)]
 }
 
-fn knobs() -> BuildKnobs {
+pub(crate) fn knobs() -> BuildKnobs {
     BuildKnobs {
         share: 1.0,
         gain: 100.0,
@@ -98,6 +98,7 @@ fn knobs() -> BuildKnobs {
         critical_slack: 0.0,
         vg: false,
         dp_sinks: 64,
+        punch: true,
         step_dbu: 1000,
     }
 }
@@ -126,7 +127,7 @@ fn star(n: usize) -> Star {
 }
 
 /// The input of a net: sink `i` of every segment is at `at(i)`, has `cap` fF.
-fn input_of<'a>(
+pub(crate) fn input_of<'a>(
     w: &World,
     segs: &'a Segments,
     at: &dyn Fn(usize) -> Point,
@@ -151,6 +152,8 @@ fn input_of<'a>(
                 })
                 .collect(),
             port_loads: vec![(0.0, 0.0); s.ports.len()],
+            parent_inst: None,
+            port_out: vec![true; s.ports.len()],
             // The driver is at the origin; any other entry is among its sinks.
             entry_at: if s.sinks.is_empty() || matches!(s.entry, sc_opt::Entry::Driver(_)) {
                 Point { x: 0, y: 0 }
@@ -170,7 +173,7 @@ fn input_of<'a>(
     }
 }
 
-fn count(code: &str, b: &NetBuild) -> usize {
+pub(crate) fn count(code: &str, b: &NetBuild) -> usize {
     b.notes.iter().filter(|n| n.code().as_str() == code).count()
 }
 
@@ -186,7 +189,7 @@ fn cluster_sizes(b: &NetBuild) -> Vec<usize> {
 }
 
 /// A driver with a capacitance limit and no other limit; the model ignores its cell.
-fn driver(max_cap: f64) -> DriverIn {
+pub(crate) fn driver(max_cap: f64) -> DriverIn {
     DriverIn {
         cell: LibCellId::new(0),
         out_pin: 0,
@@ -477,6 +480,55 @@ fn upward_the_parent_gets_clusters_and_the_child_a_buffer_in_front_of_its_port_n
         })
         .collect();
     assert_eq!(into_n1.len(), 1, "one buffer drives the port net");
+}
+
+/// The world of the two-port test: `top` instantiates `m1` (`c1`); `y` drives `n1` in `m1`,
+/// bound to the output ports `q1` and `q2`, which lead to `a` and `b` of `top`, each with
+/// `sinks` 1 fF sinks.
+pub(crate) struct TwoPorts {
+    pub(crate) w: World,
+    pub(crate) m1: ModuleId,
+    pub(crate) n1: NetId,
+    pub(crate) c1: InstId,
+    pub(crate) y: InstId,
+    pub(crate) top: ModuleId,
+    pub(crate) a: NetId,
+    pub(crate) b: NetId,
+    /// A net of `m1` with another driver, `z`.
+    pub(crate) other: NetId,
+}
+
+pub(crate) fn two_ports(sinks: usize) -> TwoPorts {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let m1 = t.add_module("m1");
+    t.set_top(Some(top)).unwrap();
+    let (a, b2) = (t.add_net("a", top).unwrap(), t.add_net("b", top).unwrap());
+    let n1 = t.add_net("n1", m1).unwrap();
+    let i1 = t.add_net("i1", m1).unwrap();
+    port(&mut t, m1, "q1", PortDir::Output, n1);
+    port(&mut t, m1, "q2", PortDir::Output, n1);
+    let y = inst(&w.libs, &mut t, m1, "y", "INV1", &[("A", i1), ("Y", n1)]);
+    let other = t.add_net("other", m1).unwrap();
+    inst(&w.libs, &mut t, m1, "z", "INV1", &[("A", i1), ("Y", other)]);
+    for i in 0..sinks {
+        inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]);
+        inst(&w.libs, &mut t, top, &format!("t{i}"), "INV1", &[("A", b2)]);
+    }
+    let c1 = sub(&mut t, top, "c1", m1, &[("q1", a), ("q2", b2)]);
+    let _ = t.commit("two ports");
+    TwoPorts {
+        w,
+        m1,
+        n1,
+        c1,
+        y,
+        top,
+        a,
+        b: b2,
+        other,
+    }
 }
 
 #[test]

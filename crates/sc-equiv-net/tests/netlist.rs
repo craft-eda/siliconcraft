@@ -448,6 +448,28 @@ fn supply_nets_are_constants() {
 
 // ---- hierarchy ----
 
+/// A port that `opt.buffer` punched: an inner module has one more output port, a buffer copy
+/// of another, and its instance reads it. The mapping takes it as plain wiring.
+#[test]
+fn an_extra_output_port_of_an_inner_module_is_wiring() {
+    let src = "
+module leaf (a, y, sc_hfn0);
+  input a; output y; output sc_hfn0;
+  assign y = a;
+  sky130_fd_sc_hd__buf_1 g0 (.A(y), .X(sc_hfn0));
+endmodule
+module top (p, r);
+  input p; output r;
+  wire sc_hfn0;
+  wire unused;
+  leaf u (.a(p), .y(unused), .sc_hfn0(sc_hfn0));
+  assign r = sc_hfn0;
+endmodule";
+    let m = map(src, "top").unwrap();
+    assert_eq!(m.modules.len(), 3);
+    assert_eq!(m.modules[m.top.index()].ports.len(), 2);
+}
+
 #[test]
 fn module_instances_bind_by_name_and_by_position() {
     let src = "

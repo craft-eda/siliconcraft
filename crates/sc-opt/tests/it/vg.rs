@@ -87,6 +87,7 @@ fn knobs(full: bool, step: i64) -> BuildKnobs {
         critical_slack: 0.0,
         vg: true,
         dp_sinks: 64,
+        punch: true,
         step_dbu: step,
     }
 }

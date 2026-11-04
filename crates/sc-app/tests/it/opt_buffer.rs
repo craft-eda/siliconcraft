@@ -536,3 +536,105 @@ fn the_vg_builder_meets_the_limits_on_a_moderate_net() {
     let cs = codes(&mut c);
     assert!(cs.contains(&"OPT0017".to_owned()), "{cs:?}");
 }
+
+/// The driver is in `child` and one net is bound to `ports` output ports; each port leads to
+/// its own net of `top` with `n` sinks.
+fn many_ports(ports: usize, n: usize) -> String {
+    let mut child = String::from("module child (input a");
+    for i in 0..ports {
+        write!(child, ", output y{i}").unwrap();
+    }
+    writeln!(child, ");\n  wire x;\n  {BUF} d (.A(a), .X(x));").unwrap();
+    for i in 0..ports {
+        writeln!(child, "  assign y{i} = x;").unwrap();
+    }
+    child.push_str("endmodule\n");
+    let mut top = String::from("module top (input clk, input a);\n");
+    for i in 0..ports {
+        writeln!(top, "  wire w{i};").unwrap();
+    }
+    write!(top, "  child c1 (.a(a)").unwrap();
+    for i in 0..ports {
+        write!(top, ", .y{i}(w{i})").unwrap();
+    }
+    top.push_str(");\n");
+    for i in 0..ports {
+        top.push_str(&sinks(&format!("w{i}"), &format!("_{i}_"), n));
+    }
+    top.push_str("endmodule\n");
+    format!("{child}{top}")
+}
+
+fn written(reg: &std::sync::Arc<sc_app::Registry>, c: &mut Ctx, path: &Path) -> String {
+    call(
+        reg,
+        c,
+        "io.write_verilog",
+        json!({"out": path.display().to_string(), "hierarchy": "stored"}),
+    )
+    .unwrap();
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn many_fixed_ports_get_one_punched_port_and_meet_the_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    // Without the knob the net is given up.
+    let (reg, mut c) = setup(dir.path(), &many_ports(30, 40), 1000);
+    c.env
+        .knobs
+        .insert("opt.buffer.punch".into(), KnobValue::Bool(false));
+    let off = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(off["nets_given_up"], 1, "{off}");
+    assert!(codes(&mut c).contains(&"OPT0024".to_owned()));
+    // With it the net is buffered, the limits are met and a port was added to `child`.
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = setup(dir.path(), &many_ports(30, 40), 1000);
+    let ports_before = c.db.snapshot().design.ports.len();
+    let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
+    assert_eq!(out["nets_buffered"], 1, "{out}");
+    assert_eq!(out["nets_given_up"], 0, "{out}");
+    assert_eq!(out["drc_after"]["capacitance"], 0, "{out}");
+    assert_eq!(out["drc_after"]["transition"], 0, "{out}");
+    assert_eq!(out["drc_after"]["fanout"], 0, "{out}");
+    let cs = codes(&mut c);
+    assert!(cs.contains(&"OPT0032".to_owned()), "{cs:?}");
+    assert!(!cs.contains(&"OPT0024".to_owned()), "{cs:?}");
+    assert_eq!(c.db.snapshot().design.ports.len(), ports_before + 1);
+    // The stored hierarchy writes the port and reads back to the same connections.
+    let text = written(&reg, &mut c, &dir.path().join("out.v"));
+    assert!(text.contains("output sc_hfn"), "{text}");
+    let dir2 = tempfile::tempdir().unwrap();
+    let (reg2, mut c2) = setup(dir2.path(), &text, 1000);
+    let again = written(&reg2, &mut c2, &dir2.path().join("again.v"));
+    assert!(text == again, "the Verilog differs after reading it back");
+}
+
+fn many_at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>) {
+    let (reg, mut c) = setup(dir, &many_ports(30, 40), 1000);
+    c.env.knobs.insert(
+        "run.threads".into(),
+        KnobValue::Int(i64::try_from(threads).unwrap()),
+    );
+    sc_kernel::run_at(threads, || call(&reg, &mut c, "opt.buffer", json!({})))
+        .unwrap()
+        .unwrap();
+    let v = written(&reg, &mut c, &dir.join("out.v"));
+    let ck = dir.join("c.sckpt");
+    let _ = std::fs::remove_file(&ck);
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&c.db, facts).unwrap();
+    sc_db::checkpoint::write(&c.db, hash, "test", facts, &ck).unwrap();
+    (v, std::fs::read(&ck).unwrap())
+}
+
+#[test]
+fn a_punched_net_is_the_same_at_1_8_and_16_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let (v1, k1) = many_at_threads(dir.path(), 1);
+    for t in [8, 16] {
+        let (v, k) = many_at_threads(dir.path(), t);
+        assert!(v == v1, "the Verilog differs at {t} threads");
+        assert!(k == k1, "the checkpoint differs at {t} threads");
+    }
+}

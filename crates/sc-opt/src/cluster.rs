@@ -98,6 +98,7 @@ impl Cx<'_> {
             o.sort_by_key(|&i| match terms[i].src {
                 Src::Pin(p) => (0, p.raw()),
                 Src::Buf(j) => (1, j),
+                Src::Outer => (2, 0),
             });
             return o;
         }

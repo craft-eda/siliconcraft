@@ -308,6 +308,12 @@ impl Source<'_> {
                 sinks,
                 port_loads,
                 entry_at,
+                parent_inst: self.hier.parent_inst(seg.module),
+                port_out: seg
+                    .ports
+                    .iter()
+                    .map(|pe| *d.ports.dir.get(pe.port.raw()) == PortDir::Output)
+                    .collect(),
             });
         }
         let driver = match job.segs.driver() {

@@ -4,8 +4,8 @@
 //! index of the snapshot before it ([`Hier`]). No plan is read, so a bug in a builder cannot
 //! hide itself. The checks:
 //!
-//! - (a) The log has operations of six kinds only: `AddInst`, `AddNet`, `AddPin`, `Connect`,
-//!   `SetMaster` and `Place`. Any other kind, and a bulk transaction (whose log is unknown),
+//! - (a) The log has operations of eight kinds only: `AddInst`, `AddNet`, `AddPin`, `Connect`,
+//!   `SetMaster`, `Place`, and for a punched port `AddPort` and `ConnectPort`. Any other kind, and a bulk transaction (whose log is unknown),
 //!   fails. The changed pins, new instances and new nets come from the log; the design is not
 //!   scanned.
 //! - (b) Every new instance is a buffer by function with its input and output pin connected,
@@ -17,6 +17,13 @@
 //!   the walk ends at a driver that the old net had. A moved driver pin must be the only driver
 //!   of its new net, and a new net. The walk is bounded by the number of new buffers plus one.
 //! - (d) Every new buffer reaches at least one terminal that is not a dangling buffer.
+//! - (f) A punched port (`AddPort` with its `ConnectPort` and the `AddPin` on the one instance
+//!   of the module) is a scalar output port of a module that is not the top and has one
+//!   instance; it is bound once, to a new net of the module that a new buffer drives; the pin
+//!   of the instance is the only driver of a new net of the parent module. A pin that moves
+//!   to the new net of the parent must have had, once the module output pins on the way are
+//!   followed down through their ports, the driver that the walk from the new port reaches
+//!   (check (c)). No old port is bound again, and no old instance gets any other pin.
 //! - (e) A resize keeps the pin names and directions, the function of every pin, the
 //!   three-state condition of every pin and the sequential behaviour of the cell.
 //!
@@ -26,7 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
+use sc_core::id::{InstId, ModuleId, NameId, NetId, PinId, PortId};
 use sc_db::library::Master;
 use sc_db::{Design, MasterRef, Op, PortDir, Txn};
 
@@ -65,6 +72,9 @@ enum Drv {
     Port(PortId),
 }
 
+/// A port added: module, name, bit and direction.
+type NewPort = (ModuleId, NameId, Option<i32>, PortDir);
+
 /// The edit as the log tells it.
 #[derive(Default)]
 struct Log {
@@ -77,6 +87,14 @@ struct Log {
     old_net: BTreeMap<PinId, Option<NetId>>,
     /// For a pre-existing instance whose master changed: the master it had before.
     old_master: BTreeMap<InstId, MasterRef>,
+    /// The ports added: module, name, bit and direction.
+    new_ports: BTreeMap<PortId, NewPort>,
+    /// The net each new port was bound to.
+    port_net: BTreeMap<PortId, NetId>,
+    /// The pins added to existing instances: instance, port name and bit.
+    ext_pins: BTreeMap<PinId, (InstId, NameId, Option<i32>)>,
+    /// The new port that each of those pins stands for, once checked.
+    punch_pins: BTreeMap<PinId, PortId>,
 }
 
 /// The variant name of an operation, for a message.
@@ -95,14 +113,40 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
             Op::AddNet { id, parent, .. } => {
                 log.new_nets.insert(*id, *parent);
             }
-            Op::AddPin { id, inst, .. } => {
+            Op::AddPin {
+                id,
+                inst,
+                port,
+                bit,
+            } => {
                 if !log.new_insts.contains_key(inst) {
-                    return Err(fail(
-                        "a",
-                        format!("a pin was added to the existing instance {inst}"),
-                    ));
+                    // Allowed for the pin of a punched port; checked with the design.
+                    log.ext_pins.insert(*id, (*inst, *port, *bit));
                 }
                 log.new_pins.insert(*id);
+            }
+            Op::AddPort {
+                module,
+                name,
+                bit,
+                dir,
+                id,
+            } => {
+                log.new_ports.insert(*id, (*module, *name, *bit, *dir));
+            }
+            Op::ConnectPort { port, net, prev } => {
+                if !log.new_ports.contains_key(port) || prev.is_some() {
+                    return Err(fail(
+                        "a",
+                        format!("the existing port {port} was bound again"),
+                    ));
+                }
+                let Some(net) = net else {
+                    return Err(fail("a", format!("the new port {port} was unbound")));
+                };
+                if log.port_net.insert(*port, *net).is_some() {
+                    return Err(fail("a", format!("the new port {port} was bound twice")));
+                }
             }
             Op::Connect { pin, prev, .. } => {
                 log.touched.insert(*pin);
@@ -121,7 +165,7 @@ fn read_log(ops: &[Op]) -> Result<Log, Diagnostic> {
                     "a",
                     format!(
                         "operation `{}` is not allowed in a buffer edit (allowed: AddInst, \
-                         AddNet, AddPin, Connect, SetMaster, Place)",
+                         AddNet, AddPin, Connect, SetMaster, Place, AddPort, ConnectPort)",
                         op_name(other)
                     ),
                 ));
@@ -145,7 +189,7 @@ struct Check<'t, 'a, 'x> {
     before_drivers: HashMap<NetId, usize>,
 }
 
-impl<'t, 'a> Check<'t, 'a, '_> {
+impl<'a> Check<'_, 'a, '_> {
     fn pin_label(&self, pin: PinId) -> String {
         let a = self.after;
         let inst = *a.pins.inst.get(pin.raw());
@@ -195,17 +239,27 @@ impl<'t, 'a> Check<'t, 'a, '_> {
     /// Whether `pin` drives its net: `Some(true)` for an output, `Some(false)` for an input,
     /// `None` when it is neither.
     fn drives(&self, pin: PinId) -> Option<bool> {
+        if let Some(q) = self.log.punch_pins.get(&pin) {
+            return Some(*self.after.ports.dir.get(q.raw()) == PortDir::Output);
+        }
         self.hier.pin_drives(self.after, pin)
     }
 
     /// The live pins and ports on `net` after the edit.
-    fn members(&self, net: NetId) -> (Vec<PinId>, &'t [PortId]) {
+    fn members(&self, net: NetId) -> (Vec<PinId>, Vec<PortId>) {
         let mut pins = Vec::new();
-        let mut ports: &[PortId] = &[];
+        let mut ports: Vec<PortId> = Vec::new();
         if self.log.new_nets.contains_key(&net) {
             pins.extend(self.by_net.get(&net).into_iter().flatten().copied());
+            ports.extend(
+                self.log
+                    .port_net
+                    .iter()
+                    .filter(|(_, n)| **n == net)
+                    .map(|(q, _)| *q),
+            );
         } else {
-            ports = self.hier.ports_of(net);
+            ports.extend_from_slice(self.hier.ports_of(net));
             for &p in self.hier.net_pins.row(net.index()) {
                 if self.net_of(p) == Some(net) {
                     pins.push(p);
@@ -245,7 +299,7 @@ impl<'t, 'a> Check<'t, 'a, '_> {
                 }
             }
         }
-        for &q in ports {
+        for q in ports {
             match *self.after.ports.dir.get(q.raw()) {
                 PortDir::Input => out.push(Drv::Port(q)),
                 PortDir::Output => {}
@@ -282,7 +336,7 @@ impl<'t, 'a> Check<'t, 'a, '_> {
         if let Some(d) = self.ends.get(&start) {
             return Ok(*d);
         }
-        let bound = self.log.new_insts.len() + 1;
+        let bound = self.log.new_insts.len() + self.log.new_ports.len() + 1;
         let mut cur = start;
         for _ in 0..=bound {
             let ds = self.drivers_of(cur)?;
@@ -298,6 +352,17 @@ impl<'t, 'a> Check<'t, 'a, '_> {
                 ));
             };
             match *d {
+                // The pin of a punched port: the walk goes on at the net of the port.
+                Drv::Pin(p) if self.log.punch_pins.contains_key(&p) => {
+                    let q = self.log.punch_pins[&p];
+                    let Some(&next) = self.log.port_net.get(&q) else {
+                        return Err(fail(
+                            "f",
+                            format!("the punched port of pin {} is not bound", self.pin_label(p)),
+                        ));
+                    };
+                    cur = next;
+                }
                 Drv::Pin(p) if self.log.new_pins.contains(&p) => {
                     let inst = *self.after.pins.inst.get(p.raw());
                     let Some((pi, _)) = self.buffer_io(inst) else {
@@ -326,6 +391,69 @@ impl<'t, 'a> Check<'t, 'a, '_> {
                 "the walk from net {} passes more than {bound} buffers: a loop of buffers",
                 self.net_label(start)
             ),
+        ))
+    }
+
+    /// The drivers of `net` in the snapshot.
+    fn snap_drivers(&self, net: NetId) -> Vec<Drv> {
+        let d = self.hier.design;
+        let mut out: Vec<Drv> = self
+            .hier
+            .net_pins
+            .row(net.index())
+            .iter()
+            .filter(|&&p| self.hier.pin_drives(d, p) != Some(false))
+            .map(|&p| Drv::Pin(p))
+            .collect();
+        out.extend(
+            self.hier
+                .ports_of(net)
+                .iter()
+                .filter(|q| *d.ports.dir.get(q.raw()) != PortDir::Output)
+                .map(|&q| Drv::Port(q)),
+        );
+        out
+    }
+
+    /// The cell pin or input port that drives, from `d`: a pin of a module instance is followed
+    /// into the module, through its port, to what drives the net of the port. Pre-existing
+    /// drivers only.
+    fn flat(&self, d: Drv) -> Result<Drv, Diagnostic> {
+        let snap = self.hier.design;
+        let mut cur = d;
+        for _ in 0..=snap.modules.len() {
+            let Drv::Pin(p) = cur else {
+                return Ok(cur);
+            };
+            let Some(q) = self.hier.port_of_pin(snap, p) else {
+                return Ok(cur);
+            };
+            let Some(n) = snap.ports.net_of(q) else {
+                return Err(fail(
+                    "c",
+                    format!(
+                        "the port of pin {} is not bound inside its module",
+                        self.pin_label(p)
+                    ),
+                ));
+            };
+            let ds = self.snap_drivers(n);
+            let [one] = ds.as_slice() else {
+                return Err(fail(
+                    "c",
+                    format!(
+                        "net {} inside the module of pin {} has {} drivers, not one",
+                        self.net_label(n),
+                        self.pin_label(p),
+                        ds.len()
+                    ),
+                ));
+            };
+            cur = *one;
+        }
+        Err(fail(
+            "c",
+            "the walk down the hierarchy does not end".to_owned(),
         ))
     }
 
@@ -373,6 +501,16 @@ impl<'t, 'a> Check<'t, 'a, '_> {
             }
             return Ok(());
         }
+        // With a punched port the walk may have left the module: both drivers are followed
+        // down through the module output pins to the cell or port that drives.
+        if !self.log.new_ports.is_empty() {
+            let old_ds = self.snap_drivers(old);
+            if let [one] = old_ds.as_slice()
+                && self.flat(*one)? == self.flat(end)?
+            {
+                return Ok(());
+            }
+        }
         let who = match end {
             Drv::Pin(p) => format!("pin {}", self.pin_label(p)),
             Drv::Port(q) => format!(
@@ -388,6 +526,181 @@ impl<'t, 'a> Check<'t, 'a, '_> {
                 self.net_label(old)
             ),
         ))
+    }
+}
+
+impl Check<'_, '_, '_> {
+    /// The pins added to existing instances belong to new ports, and every new port is a
+    /// punched port of the right shape (check (f)).
+    #[allow(clippy::too_many_lines, reason = "one pass over the new ports")]
+    fn check_punches(&mut self) -> Result<(), Diagnostic> {
+        let after = self.after;
+        let ext: Vec<(PinId, InstId, NameId, Option<i32>)> = self
+            .log
+            .ext_pins
+            .iter()
+            .map(|(&p, &(i, n, b))| (p, i, n, b))
+            .collect();
+        for (pin, inst, name, bit) in ext {
+            let label = self.txn.name(*after.insts.name.get(inst.raw())).to_owned();
+            let MasterRef::Module(sub) = *after.insts.master.get(inst.raw()) else {
+                return Err(fail(
+                    "a",
+                    format!("a pin was added to the existing instance `{label}`, a library cell"),
+                ));
+            };
+            let q = self
+                .log
+                .new_ports
+                .iter()
+                .find(|(_, (m, n, b, _))| *m == sub && *n == name && *b == bit)
+                .map(|(q, _)| *q);
+            let Some(q) = q else {
+                return Err(fail(
+                    "a",
+                    format!(
+                        "a pin was added to the existing instance `{label}` that no new port \
+                         of its module stands for"
+                    ),
+                ));
+            };
+            if self.log.punch_pins.values().any(|&x| x == q) {
+                return Err(fail(
+                    "f",
+                    format!("the new port {q} got a second pin on instance `{label}`"),
+                ));
+            }
+            self.log.punch_pins.insert(pin, q);
+        }
+        let ports: Vec<(PortId, NewPort)> =
+            self.log.new_ports.iter().map(|(&q, &v)| (q, v)).collect();
+        // How many ports, nets and instances of each module have the name of a new port: one
+        // pass over the tables, not one per port.
+        let want: BTreeSet<(ModuleId, NameId)> =
+            ports.iter().map(|(_, (m, n, _, _))| (*m, *n)).collect();
+        let mut uses: BTreeMap<(ModuleId, NameId), [u32; 3]> = BTreeMap::new();
+        for p in 0..after.ports.len() {
+            if after.ports.is_alive(PortId::new(p)) {
+                let key = (*after.ports.module.get(p), *after.ports.name.get(p));
+                if want.contains(&key) {
+                    uses.entry(key).or_default()[0] += 1;
+                }
+            }
+        }
+        for n in 0..after.nets.len() {
+            if after.nets.is_alive(NetId::new(n)) {
+                let key = (*after.nets.parent.get(n), *after.nets.name.get(n));
+                if want.contains(&key) {
+                    uses.entry(key).or_default()[1] += 1;
+                }
+            }
+        }
+        for i in 0..after.insts.len() {
+            if after.insts.is_alive(InstId::new(i)) {
+                let key = (*after.insts.parent.get(i), *after.insts.name.get(i));
+                if want.contains(&key) {
+                    uses.entry(key).or_default()[2] += 1;
+                }
+            }
+        }
+        for (q, (module, name, bit, dir)) in ports {
+            let pname = self.txn.name(name).to_owned();
+            let mname = self
+                .txn
+                .name(*after.modules.name.get(module.raw()))
+                .to_owned();
+            let what = format!("punched port `{pname}` of module `{mname}`");
+            if dir != PortDir::Output || bit.is_some() {
+                return Err(fail("f", format!("{what} is not a scalar output")));
+            }
+            let Some(inst) = self.hier.parent_inst(module) else {
+                return Err(fail(
+                    "f",
+                    format!("{what}: the module is the top or has no instance"),
+                ));
+            };
+            let Some(&m) = self.log.port_net.get(&q) else {
+                return Err(fail("f", format!("{what} is not bound")));
+            };
+            if !self.log.new_nets.contains_key(&m) || *after.nets.parent.get(m.raw()) != module {
+                return Err(fail(
+                    "f",
+                    format!("{what} is not bound to a new net of its module"),
+                ));
+            }
+            let Some((&pin, _)) = self.log.punch_pins.iter().find(|(_, x)| **x == q) else {
+                return Err(fail("f", format!("{what} has no pin on its instance")));
+            };
+            if *after.pins.inst.get(pin.raw()) != inst {
+                return Err(fail(
+                    "f",
+                    format!("{what}: the pin is not on the one instance of the module"),
+                ));
+            }
+            // The name is free: no other port of the module (of any bit), no other net, no
+            // instance, and no other pin of the instance has it.
+            let taken = |kind: &str| {
+                fail(
+                    "f",
+                    format!("{what}: the name is already used by another {kind}"),
+                )
+            };
+            let [n_ports, n_nets, n_insts] = uses.get(&(module, name)).copied().unwrap_or([0; 3]);
+            if n_ports > 1 {
+                return Err(taken("port of the module"));
+            }
+            if n_nets > 1 {
+                return Err(taken("net of the module"));
+            }
+            if n_insts > 0 {
+                return Err(taken("instance of the module"));
+            }
+            if after
+                .pins_of(inst)
+                .into_iter()
+                .any(|p| p != pin && *after.pins.port.get(p.raw()) == name)
+            {
+                return Err(taken("pin of the instance"));
+            }
+            let outer_module = *after.insts.parent.get(inst.raw());
+            let Some(b) = self.net_of(pin) else {
+                return Err(fail("f", format!("{what}: its pin has no net")));
+            };
+            if !self.log.new_nets.contains_key(&b)
+                || *after.nets.parent.get(b.raw()) != outer_module
+            {
+                return Err(fail(
+                    "f",
+                    format!("{what}: its pin is not on a new net of the parent module"),
+                ));
+            }
+            if self.drivers_of(b)? != [Drv::Pin(pin)] {
+                return Err(fail(
+                    "f",
+                    format!(
+                        "{what}: its pin is not the only driver of net {}",
+                        self.net_label(b)
+                    ),
+                ));
+            }
+            let ds = self.drivers_of(m)?;
+            let from_buffer = matches!(
+                ds.as_slice(),
+                [Drv::Pin(p)] if self.log.new_pins.contains(p) && !self.log.punch_pins.contains_key(p)
+            );
+            if !from_buffer {
+                return Err(fail(
+                    "f",
+                    format!(
+                        "{what}: net {} is not driven by one new buffer",
+                        self.net_label(m)
+                    ),
+                ));
+            }
+            // The walk from the port ends at a driver that existed; every net on it has one.
+            self.end_driver(m)?;
+        }
+        Ok(())
     }
 }
 
@@ -436,6 +749,9 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
         ends: HashMap::new(),
         before_drivers: HashMap::new(),
     };
+
+    // (a, f) The pins added to existing instances, and the punched ports.
+    c.check_punches()?;
 
     // (b) New instances and the module rule.
     let new_insts: Vec<(InstId, ModuleId)> =
@@ -611,9 +927,22 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Verified, Diagnostic> {
             }
             let Some(no) = c.net_of(po) else { continue };
             let (pins, ports) = c.members(no);
-            let mut reaches = ports
-                .iter()
-                .any(|q| *after.ports.dir.get(q.raw()) == PortDir::Output);
+            let mut reaches = false;
+            for q in &ports {
+                if *after.ports.dir.get(q.raw()) != PortDir::Output {
+                    continue;
+                }
+                // A punched port is read when its net in the parent module is.
+                reaches |= match c.log.punch_pins.iter().find(|(_, x)| *x == q) {
+                    Some((&pp, _)) => c.net_of(pp).is_some_and(|b| {
+                        c.members(b).0.into_iter().any(|p| {
+                            c.drives(p) == Some(false)
+                                && input_of.get(&p).is_none_or(|next| live.contains(next))
+                        })
+                    }),
+                    None => true,
+                };
+            }
             for p in pins {
                 if c.drives(p) == Some(false) {
                     reaches |= match input_of.get(&p) {

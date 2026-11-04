@@ -52,6 +52,9 @@ pub const FIXED_PORTS: Code = Code::warning("OPT0024");
 /// A net was skipped: no driver, a bidirectional terminal or out of the hierarchy.
 pub const SKIP_SHAPE: Code = Code::note("OPT0028");
 
+/// A port was punched: one new port takes the fixed port boundaries of a net.
+pub const PUNCHED: Code = Code::note("OPT0032");
+
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
 /// A buffer was left out: its library cell has no area.
@@ -195,7 +198,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: FIXED_PORTS,
         summary: "fixed port boundaries exceed one stage",
-        explanation: "The ports of a module on one net are fixed, and the load they put on it is above what one stage of the largest allowed buffer drives. A buffer cannot split it without a new port. The net is left as it is. The message names the net, the module, the number of ports and the load. Severity: warning.",
+        explanation: "The ports of a module on one net are fixed, and the load they put on it is above what one stage of the largest allowed buffer drives. A buffer cannot split it without a new port, and no port could be punched: `opt.buffer.punch` is off, the module is the top, fewer than two of the ports lead to segments that can move to a new net, or the remaining ports still exceed one stage. The net is left as it is. The message names the net, the module, the number of ports and the load. Severity: warning.",
+    },
+    CodeInfo {
+        code: PUNCHED,
+        summary: "a port was punched",
+        explanation: "The fixed port boundaries of a net were above one stage, so the stage added one output port to the module. The loads behind the ports that lead to segments of the parent module that could move (entered by a pin, no port on the net, no cycle) were joined on one new net of the parent module, which has its own tree, and a buffer in the module drives the new port from the net. The former ports keep their pins on nets that are left without a load. The message names the net, the module, the number of ports taken over, the load they put on the net and the loads behind them. Severity: note.",
     },
     CodeInfo {
         code: SKIP_SHAPE,
@@ -239,6 +247,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 26);
+        assert_eq!(CODES.len(), 27);
     }
 }
