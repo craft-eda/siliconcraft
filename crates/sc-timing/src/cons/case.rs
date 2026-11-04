@@ -1,7 +1,7 @@
 //! `set_case_analysis`: the objects of the command as vertices with a constant value.
 //!
 //! [`case_analysis`](super::case_analysis) reads only these commands, before
-//! [`resolve`](super::resolve); [`crate::constants::propagate`] then applies the values to the
+//! [`resolve`](super::resolve); `constants::propagate` then applies the values to the
 //! graph.
 
 use sc_db::constraints::{Constraint, ObjSpec};

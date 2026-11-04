@@ -431,7 +431,7 @@ pub type CaseSeeds = (Vec<(VertexId, bool)>, Vec<Diagnostic>);
 
 /// The values `set_case_analysis` gives to ports and pins, as vertices in command order, with
 /// the diagnostics of finding them (`TIM0201`, `TIM0202`, `TIM0204`). Run before [`resolve`],
-/// which skips the command: the values change the graph ([`crate::constants::propagate`]), and
+/// which skips the command: the values change the graph (`constants::propagate`), and
 /// the resolution reads the graph.
 ///
 /// # Errors

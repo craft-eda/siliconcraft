@@ -2,7 +2,7 @@
 //! combinational cells.
 //!
 //! The graph disables the net arcs of a net tied to 0 or 1, or driven by a tie cell
-//! (`Graph::build`), so the net and its sinks have no arrival. [`propagate`] then carries the
+//! (`Graph::build`), so the net and its sinks have no arrival. `propagate` then carries the
 //! values on through the logic by the Liberty function of each cell (a three-valued
 //! evaluation of its truth table): an output the function holds constant under the constant
 //! inputs is a constant net, and a cell arc whose input cannot change the output under those
@@ -24,7 +24,7 @@ use crate::graph::{ArcKind, Graph, NONE};
 use crate::prop::VInfo;
 use crate::types::{NetIdx, VertexId};
 
-/// What [`propagate`] did.
+/// What `propagate` did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Propagated {
     /// Nets that became constant: by a cell function, or by case analysis on a driver.

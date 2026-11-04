@@ -216,7 +216,7 @@ fn estimated_note(d: &sc_db::Design, libs: &LibSet) -> Option<Diagnostic> {
     })
 }
 
-/// The notes of [`crate::constants::propagate`]: `TIM0111` with the counts when anything
+/// The notes of `constants::propagate`: `TIM0111` with the counts when anything
 /// changed, `TIM0112` and `TIM0113` for the seeds that need a word.
 fn constant_notes(
     p: &crate::constants::Propagated,

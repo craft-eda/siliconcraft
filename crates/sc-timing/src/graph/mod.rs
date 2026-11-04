@@ -196,9 +196,9 @@ pub struct Graph {
     pub nets: NetTable,
     /// The vertices that case analysis gave a value on a sink pin (not a driver), ascending:
     /// their net arc is disabled and they carry no arrival. Empty unless
-    /// [`crate::constants::propagate`] ran with such a seed.
+    /// `constants::propagate` ran with such a seed.
     pub sink_const: Vec<u32>,
-    /// Whether [`crate::constants::propagate`] disabled an arc or made a net constant. Levels
+    /// Whether `constants::propagate` disabled an arc or made a net constant. Levels
     /// count those arcs (a build levelises before the pass), so a topology edit that would
     /// level the graph again builds it instead.
     pub derived: bool,
