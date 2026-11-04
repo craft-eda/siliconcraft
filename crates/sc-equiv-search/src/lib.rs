@@ -24,9 +24,9 @@ pub struct SearchBudget {
     /// call costs one unit plus its conflicts). It decides where a search stops, so the same
     /// input gives the same result on every machine, at every load and thread count.
     pub work: u64,
-    /// A wall-clock backstop of the whole run, never part of a decision: it only cuts a run
-    /// that the work budget did not bound in the time the caller can wait. A result that
-    /// depends on it depends on the host.
+    /// A wall-clock guard against hangs for the whole run (`equiv.time_s`), never part of a
+    /// decision and no budget: it only cuts a run that the work budget did not bound in the
+    /// time the caller can wait. A result that depends on it depends on the host.
     pub backstop: Duration,
     /// The most simulation rounds or engine rounds.
     pub rounds: u32,
@@ -39,7 +39,7 @@ pub enum SearchStop {
     Conflicts,
     /// The work budget of the search was used (`SearchBudget::work`).
     Work,
-    /// The wall-clock backstop passed (`SearchBudget::backstop`).
+    /// The wall-clock hang guard passed (`SearchBudget::backstop`). It is no budget.
     Time,
     /// The round limit was reached.
     Rounds,

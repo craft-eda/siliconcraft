@@ -107,12 +107,14 @@ pub enum Action {
         /// the verdict, statistics and report of each check stay in its log folder.
         #[arg(long)]
         equiv: bool,
-        /// `equiv.time_s` of each check, in seconds. Its CPU time counts against
+        /// `equiv.time_s` of each check, in seconds: the guard against hangs, not a budget.
+        /// Without it the check uses the default of the knob. Its CPU time counts against
         /// `--cpu-limit` too.
-        #[arg(long, value_name = "SECONDS", default_value_t = 600)]
-        equiv_time: u64,
-        /// `equiv.engine` of each check: `induct`, `ric3` or `both`.
-        #[arg(long, value_name = "ENGINE", default_value = "both")]
+        #[arg(long, value_name = "SECONDS")]
+        equiv_time: Option<u64>,
+        /// `equiv.engine` of each check: `induct`, `ric3` or `both`. The default is `induct`,
+        /// so rIC3 runs in no corpus sign-off path.
+        #[arg(long, value_name = "ENGINE", default_value = "induct")]
         equiv_engine: String,
         /// The technology kit: `sky130` (`sky130_fd_sc_hd`, target `sc-synth-sky130`) or `asap7`
         /// (asap7sc7p5t RVT TT, `SC_ASAP7`, target `sc-synth-asap7`).

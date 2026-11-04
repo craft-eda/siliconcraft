@@ -31,7 +31,7 @@
 //! verdict does not depend on `Budget::jobs`. Each search has a budget of work units
 //! (`Budget::induct_work` for an induction, `Budget::bmc_work` for a bounded search), so where
 //! a search stops depends on the input and never on the host. The wall time of the run
-//! (`Budget::time`) is a backstop of the whole run and of the processes it starts; the
+//! (`Budget::time`) is the hang guard of the whole run and of the processes it starts; the
 //! searches do not split it.
 //!
 //! # Determinism
@@ -55,7 +55,6 @@ use sc_equiv_model::miter::{Miter, MiterSpec, OutputBitRef, StartPair, build};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
-use sc_equiv_search::SearchBudget;
 use sc_equiv_search::bmc::{BmcResult, bmc, covers_counted};
 use sc_equiv_search::induct::{Induction, StepCheck, induct_staged, induct_with};
 use sc_equiv_search::names::name_pairs;
@@ -64,12 +63,13 @@ use sc_equiv_search::regpair::{register_pairs, seeds};
 use sc_equiv_search::sim::{Candidate, SimScope, candidates_in};
 use sc_equiv_search::witness::witness;
 use sc_equiv_search::xrate::x_rate;
+use sc_equiv_search::{SearchBudget, SearchStop};
 
 use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
-    EQV0018,
+    EQV0018, EQV0020, EQV0021,
 };
 use crate::cone;
 use crate::outputs::{Layout, write_file};
@@ -511,6 +511,39 @@ pub fn run_frontend_forcing_zeros(
     )
 }
 
+/// Reports why a search stopped, when it stopped on its work budget (`EQV0021`) or on the hang
+/// guard (`EQV0020`), and counts it as `stopped-<phase>-work` or `stopped-<phase>-guard`.
+fn report_stop(st: &mut State, phase: &str, knob: &str, stop: Option<SearchStop>) {
+    match stop {
+        Some(SearchStop::Work) => {
+            st.counts.push((format!("stopped-{phase}-work"), 1));
+            st.diags.push(Diagnostic::new(
+                EQV0021,
+                format!("the {phase} search used its work budget (`{knob}`) and stopped"),
+            ));
+        }
+        Some(SearchStop::Time) => {
+            st.counts.push((format!("stopped-{phase}-guard"), 1));
+            st.diags.push(Diagnostic::new(
+                EQV0020,
+                format!(
+                    "the hang guard `equiv.time_s` stopped the {phase} search; the guard is no \
+                     budget, the search budget is `{knob}`"
+                ),
+            ));
+        }
+        _ => {}
+    }
+}
+
+/// The first stop of a bounded search among its results.
+fn first_stop(results: &[(u32, BmcResult)]) -> Option<SearchStop> {
+    results.iter().find_map(|(_, r)| match r {
+        BmcResult::Stopped(s) => Some(*s),
+        _ => None,
+    })
+}
+
 /// The wall clock, for the search limits and `stats.json`. Times never reach `verdict.json`.
 struct Clock(std::time::Instant);
 
@@ -566,7 +599,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// The wall time left of the run, the backstop of the searches and the limit of the
+    /// The wall time left of the run, the hang guard of the searches and the limit of the
     /// processes the run starts.
     fn remaining(&self) -> Duration {
         self.p
@@ -576,7 +609,7 @@ impl Ctx<'_> {
     }
 
     /// The search budget of a phase: `work` units, and the wall time left of the run as the
-    /// backstop. The work is recorded in the counts as `budget-<phase>-work`.
+    /// hang guard. The work is recorded in the counts as `budget-<phase>-work`.
     fn search_budget(&self, st: &mut State, phase: &str, work: u64) -> SearchBudget {
         st.counts.push((format!("budget-{phase}-work"), work));
         SearchBudget {
@@ -1472,7 +1505,9 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         &budget,
         cx.step_check(),
     );
+    let stop = staged.stop;
     let ind = staged_counts(st, staged);
+    report_stop(st, "induct", "equiv.induct_work", stop);
     for (name, n) in [
         ("candidates", n_cands),
         ("lemmas", ind.lemmas.len()),
@@ -1885,6 +1920,7 @@ fn counterexamples(
     let budget = cx.search_budget(st, "bmc", cx.p.budget.bmc_work);
     let (results, work) = covers_counted(&sub.aig, cx.p.bmc_depth, &budget);
     st.counts.push(("work-bmc".to_owned(), work));
+    report_stop(st, "bmc", "equiv.bmc_work", first_stop(&results));
     st.sat_calls += 1;
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {
@@ -2088,6 +2124,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
     let budget = cx.search_budget(st, "cover-bmc", cx.p.budget.bmc_work);
     let (results, work) = covers_counted(&red.aig, cx.p.bmc_depth, &budget);
     st.counts.push(("work-cover-bmc".to_owned(), work));
+    report_stop(st, "cover-bmc", "equiv.bmc_work", first_stop(&results));
     st.sat_calls += 1;
     let mut open = Vec::new();
     for (target, r) in results {
@@ -2125,6 +2162,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         );
         st.sat_calls += calls(&ind);
         st.counts.push(("work-cover-induct".to_owned(), ind.work));
+        report_stop(st, "cover-induct", "equiv.induct_work", ind.stopped);
         if ind.stopped.is_none() {
             for k in ind.proves {
                 if let Some(&target) = open.get(k as usize) {

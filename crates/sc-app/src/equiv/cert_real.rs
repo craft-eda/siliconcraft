@@ -161,7 +161,7 @@ fn time_limit_stops_the_checker() {
     assert!(!dir.path().join("checker-tmp").exists());
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
-        "outcome: stopped at the time limit of 30ms\n"
+        "outcome: stopped at the time limit of 30ms, the hang guard `equiv.time_s` (no budget)\n"
     );
 }
 

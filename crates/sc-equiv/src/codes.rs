@@ -40,6 +40,10 @@ pub const EQV0017: Code = Code::note("EQV0017");
 pub const EQV0018: Code = Code::error("EQV0018");
 /// The own certificate checker cannot read the model.
 pub const EQV0019: Code = Code::error("EQV0019");
+/// The hang guard of the run stopped a search.
+pub const EQV0020: Code = Code::warning("EQV0020");
+/// A search used its work budget.
+pub const EQV0021: Code = Code::note("EQV0021");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -116,7 +120,9 @@ pub const CODES: &[CodeInfo] = &[
         summary: "tool limit",
         explanation: "A tool was stopped at its time or memory limit. The message names \
                       the tool and the limit. The result of the run may be undecided. \
-                      Raise the limit. Severity: warning.",
+                      The time limit of the certificate checker is the hang guard \
+                      `equiv.time_s`, no budget; the time limit of rIC3 is a share of it. \
+                      Raise the memory limit for a memory stop. Severity: warning.",
     },
     CodeInfo {
         code: EQV0011,
@@ -190,6 +196,29 @@ pub const CODES: &[CodeInfo] = &[
                       error of the model writer, never a difference in the design. Report it \
                       with the run directory. Severity: error.",
     },
+    CodeInfo {
+        code: EQV0020,
+        summary: "hang guard stopped a search",
+        explanation: "The wall-clock guard `equiv.time_s` of the run passed and stopped a \
+                      search of the run (the induction or a bounded search). The guard is \
+                      there to end a hung run, it is no budget: the searches are bounded by \
+                      `equiv.induct_work` and `equiv.bmc_work`, which do not depend on the \
+                      host. A run that reaches the guard has searched less than its work \
+                      budgets allow and its undecided bits depend on the load of the host. \
+                      Find why the run is slow (load, a search that does not progress) \
+                      before raising the guard. Severity: warning.",
+    },
+    CodeInfo {
+        code: EQV0021,
+        summary: "search used its work budget",
+        explanation: "A search of the run used its work budget (`equiv.induct_work` for an \
+                      induction, `equiv.bmc_work` for a bounded search) and stopped. The \
+                      stop point depends on the input and the budget only. An induction \
+                      loop that stops gives no lemma and no proof (the lemmas and proofs \
+                      of a finished first loop stay), a bounded search leaves its open \
+                      targets open. Raise the budget to search further. \
+                      Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -218,7 +247,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 19);
+        assert_eq!(seen.len(), 21);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -239,6 +268,8 @@ mod tests {
             (EQV0017, Severity::Note),
             (EQV0018, Severity::Error),
             (EQV0019, Severity::Error),
+            (EQV0020, Severity::Warning),
+            (EQV0021, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

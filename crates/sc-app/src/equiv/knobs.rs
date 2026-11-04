@@ -33,12 +33,14 @@ sc_api::knobs! {
         /// active in the steps of the reset phase (`reset_steps`) and free after it. The default is the empty table: the
         /// design has no reset port.
         resets: BTreeMap<String, String> = BTreeMap::<String, String>::new(), one_of("high", "low"), proposed, experimental, semantic;
-        /// The wall time of the run, in seconds: a backstop of the whole run and the limit of
-        /// the processes it starts (rIC3, the certificate checker). No search stops on it by
-        /// design: the searches stop on `induct_work` and `bmc_work`, which do not depend on
-        /// the host. A run that reaches it ends with the bits it has proved by then and the
-        /// rest undecided.
-        time_s: i64 = 600, range(1, 604_800), proposed, experimental, semantic;
+        /// The guard against hangs, in seconds of wall time for the whole run and for each
+        /// process it starts (rIC3, the certificate checker). It is no budget: the searches
+        /// stop on `induct_work` and `bmc_work`, which do not depend on the host, and the
+        /// default is twice the time the default budgets need at the worst measured speed (design
+        /// page, Search budgets).
+        /// A run that reaches it ends with the bits it has proved by then and the rest
+        /// undecided, and says so with `EQV0020`.
+        time_s: i64 = 20_520, range(1, 604_800), proposed, experimental, semantic;
         /// The work of one induction, in kernel work units (one per solver call plus its
         /// conflicts; propagations are not counted). The induction of the proof and the one on
         /// the cover model have one budget each. A run that uses it ends with no lemma from
@@ -401,7 +403,20 @@ mod tests {
                 "{note:?}"
             );
         }
-        // The time knob is a backstop: it no longer feeds a search budget.
+        let d = settings(&with_clock(&["none"])).unwrap();
+        // The guard is the four default budgets at the worst measured 0.256 ms per unit,
+        // twice, rounded up to whole minutes.
+        #[allow(clippy::cast_precision_loss, reason = "test arithmetic")]
+        let units = (2 * d.budget.induct_work + 2 * d.budget.bmc_work) as f64;
+        let worst_s = units * 0.000_256 * 2.0;
+        assert!(
+            d.budget.time.as_secs_f64() >= worst_s,
+            "{:?}",
+            d.budget.time
+        );
+        assert_eq!(d.budget.time.as_secs() % 60, 0);
+        assert!(d.budget.time.as_secs_f64() < worst_s + 60.0);
+        // The time knob is a hang guard: it no longer feeds a search budget.
         let mut v = with_clock(&["none"]);
         v.insert("equiv.time_s".into(), KnobValue::Int(7));
         let s = settings(&v).unwrap();

@@ -36,7 +36,7 @@
 //! ([`SearchBudget::work`], the units of `Job::charge`: a unit and the conflicts per call)
 //! bounds the whole run, and the solver stops inside a call when it is used. Both count work,
 //! so the same AIG, targets, depth and limits give the same traces and the same stop point on
-//! every machine and at every load. The wall-clock [`SearchBudget::backstop`] is checked before
+//! every machine and at every load. The wall-clock hang guard [`SearchBudget::backstop`] is checked before
 //! every SAT question, and a watcher thread cancels the solver at the deadline, so a call in
 //! progress stops too; it is no part of a decision. The caller's [`Job`] ([`bmc_with_job`],
 //! [`covers_with_job`]) cancels the run in the same way.
@@ -72,6 +72,8 @@ struct Watch {
     job: Job,
     caller: Job,
     deadline: Instant,
+    /// The work budget of `job`.
+    work: u64,
     timed_out: Arc<AtomicBool>,
     done: Option<mpsc::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -115,6 +117,7 @@ impl Watch {
         Some(Watch {
             job,
             caller: caller.clone(),
+            work,
             deadline,
             timed_out,
             done: Some(tx),
@@ -130,7 +133,9 @@ impl Watch {
     fn stop(&self) -> Option<SearchStop> {
         #[cfg(test)]
         crate::slowdown::apply();
-        if self.timed_out.load(Ordering::Relaxed) || Instant::now() >= self.deadline {
+        if self.job.progress().done > self.work {
+            Some(SearchStop::Work)
+        } else if self.timed_out.load(Ordering::Relaxed) || Instant::now() >= self.deadline {
             Some(SearchStop::Time)
         } else if self.job.is_cancelled() || self.caller.is_cancelled() {
             Some(SearchStop::Cancelled)
@@ -599,7 +604,7 @@ mod tests {
             "{short:?}"
         );
         assert_ne!(short, full);
-        // A slow solver, with the backstop far away, changes nothing.
+        // A slow solver, with the hang guard far away, changes nothing.
         crate::slowdown::set(Duration::from_millis(3));
         let (slow_short, slow_full) = (run(3), run(u64::MAX));
         crate::slowdown::set(Duration::ZERO);
@@ -608,6 +613,15 @@ mod tests {
             bmc(&counter(), 0, 10, &SearchBudget { work: 0, ..BUDGET }),
             BmcResult::Stopped(SearchStop::Work)
         );
+    }
+
+    #[test]
+    fn a_charge_over_the_budget_is_a_work_stop_even_when_the_guard_fired_too() {
+        let watch = Watch::start(3, Duration::from_mins(1), &Job::new(None)).unwrap();
+        watch.timed_out.store(true, Ordering::Relaxed);
+        assert_eq!(watch.stop(), Some(SearchStop::Time));
+        assert!(watch.job.charge(5).is_err());
+        assert_eq!(watch.stop(), Some(SearchStop::Work));
     }
 
     #[test]

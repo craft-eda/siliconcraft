@@ -194,7 +194,13 @@ pub fn fit_trace(aig: &Aig, trace: Trace) -> Result<Trace, String> {
 
 fn stop_text(why: StopReason, limits: &Limits) -> (String, sc_api::diag::Code) {
     match why {
-        StopReason::Time => (format!("the time limit of {:?}", limits.time), EQV0010),
+        StopReason::Time => (
+            format!(
+                "the time limit of {:?}, a share of the hang guard `equiv.time_s`",
+                limits.time
+            ),
+            EQV0010,
+        ),
         StopReason::Memory => (
             format!("the memory limit of {} bytes", limits.memory_bytes),
             EQV0010,

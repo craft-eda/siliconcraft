@@ -535,6 +535,62 @@ fn the_searches_have_work_budgets_not_time_shares() {
     );
 }
 
+/// A run that uses a work budget says so (`EQV0021`, a note, and the count
+/// `stopped-induct-work`); a run that reaches the hang guard says that (`EQV0020`, a warning,
+/// `stopped-induct-guard`) and never the other.
+#[test]
+fn a_work_stop_and_a_guard_stop_are_reported_apart() {
+    let run = |work: u64, secs: u64| {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = clocked(d.path(), "net_ff", FF);
+        j.budget.induct_work = work;
+        j.budget.time = std::time::Duration::from_secs(secs);
+        let r = run_netlist(&j, &runner(d.path(), "accept"), &meter());
+        let codes: Vec<String> = r
+            .diagnostics
+            .iter()
+            .map(|d| d.code().as_str().to_owned())
+            .filter(|c| c == "EQV0020" || c == "EQV0021")
+            .collect();
+        let counts: Vec<String> = r
+            .stats
+            .counts
+            .iter()
+            .filter(|(n, _)| n.starts_with("stopped-induct"))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let msg = r
+            .diagnostics
+            .iter()
+            .find(|d| d.code().as_str().starts_with("EQV002"))
+            .map(|d| d.message.clone());
+        (codes, counts, msg)
+    };
+    let (codes, counts, msg) = run(1, 100);
+    assert_eq!(codes, ["EQV0021"]);
+    assert_eq!(counts, ["stopped-induct-work"]);
+    let msg = msg.unwrap();
+    assert!(
+        msg.contains("work budget") && msg.contains("equiv.induct_work"),
+        "{msg}"
+    );
+    let (codes, counts, msg) = run(u64::MAX, 0);
+    // Every search that starts after the guard has passed is stopped by it.
+    assert!(
+        codes.len() >= 2 && codes.iter().all(|c| c == "EQV0020"),
+        "{codes:?}"
+    );
+    assert_eq!(counts, ["stopped-induct-guard"]);
+    let msg = msg.unwrap();
+    assert!(
+        msg.contains("hang guard") && msg.contains("no budget"),
+        "{msg}"
+    );
+    // Within both limits nothing is reported.
+    let (codes, counts, _) = run(u64::MAX, 100);
+    assert!(codes.is_empty() && counts.is_empty());
+}
+
 /// The work a search uses and the bits it proves do not depend on the job count or on the
 /// wall time of the run.
 #[test]

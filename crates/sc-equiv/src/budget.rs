@@ -8,7 +8,7 @@ use sc_api::diag::Diagnostic;
 /// The budget of one run. It has no `Default`: the values come from knobs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
-    /// The wall time of the run: a backstop of the whole run and the limit of the processes it
+    /// The wall time of the run: the hang guard of the whole run and the limit of the processes it
     /// starts. A search does not stop on it by design (see `induct_work`, `bmc_work`); a run
     /// that reaches it ends with what it has proved by then.
     pub time: Duration,

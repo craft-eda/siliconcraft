@@ -268,7 +268,9 @@ fn stopped_tool_leaves_a_log_and_no_temp_dir() {
             r.log,
             format!("outcome: stopped at {}\n", {
                 match why {
-                    StopReason::Time => "the time limit of 5s".to_owned(),
+                    StopReason::Time => {
+                        "the time limit of 5s, the hang guard `equiv.time_s` (no budget)".to_owned()
+                    }
                     StopReason::Memory => "the memory limit of 1073741824 bytes".to_owned(),
                     StopReason::Cancelled => "a cancellation".to_owned(),
                 }

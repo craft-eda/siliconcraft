@@ -49,7 +49,7 @@
 //! every solver call, and [`SearchBudget::work`] the whole run, in work units: the internal
 //! job is charged one unit and the conflicts of each solver call, and the solver stops inside
 //! a call when the units are used (the result is `Work`). The stop point depends on the
-//! input only, never on the host. [`SearchBudget::backstop`] is a wall-clock limit of the whole run
+//! input only, never on the host. [`SearchBudget::backstop`] is the wall-clock hang guard of the whole run
 //! and no part of a decision: a watchdog thread cancels the job at the deadline (if the
 //! thread cannot start there is no watchdog, and the check before each solve bounds the run
 //! between calls only), and the result is `Time`. The certificate decides, so a stop can only
@@ -352,10 +352,14 @@ impl Run {
         }
     }
 
-    /// Why a call failed: the backstop, the caller's cancellation or, otherwise, the work
-    /// budget of the job (the only other error of a call).
+    /// Why a call failed: the work budget when a charge went over it, else the hang guard,
+    /// the caller's cancellation or, otherwise, the work budget of the job (the only other
+    /// error of a call).
     fn stop_of(&self) -> SearchStop {
-        if self.timed_out.load(Ordering::SeqCst) {
+        // A charge that went over the budget is a work stop, whatever the clock did after it.
+        if self.work() > self.budget.work {
+            SearchStop::Work
+        } else if self.timed_out.load(Ordering::SeqCst) {
             SearchStop::Time
         } else if self.job.is_cancelled() {
             SearchStop::Cancelled
@@ -377,7 +381,7 @@ impl Run {
         }
     }
 
-    /// The backstop check before a call (and the test seam that slows a call down).
+    /// The hang guard check before a call (and the test seam that slows a call down).
     fn before_call(&self) -> Result<(), SearchStop> {
         #[cfg(test)]
         crate::slowdown::apply();
@@ -448,6 +452,9 @@ pub struct Staged {
     pub paired: Option<Induction>,
     /// The loop whose lemmas and proofs count.
     pub last: Induction,
+    /// Why the last loop that ran stopped, if it did. It stays set when the lemmas and proofs
+    /// of the first loop are kept, because the stop still limits the proved set.
+    pub stop: Option<SearchStop>,
 }
 
 /// [`induct_with`] in two loops: the pairs of names and registers alone to their fixed point
@@ -476,14 +483,17 @@ pub fn induct_staged(
     };
     if paired.is_empty() || simulated.is_empty() {
         let all = merge(paired, simulated);
+        let last = induct_with(aig, rails, first, all, budget, check);
+        let stop = last.stopped;
         return Staged {
             paired: None,
-            last: induct_with(aig, rails, first, all, budget, check),
+            last,
+            stop,
         };
     }
     #[allow(
         clippy::disallowed_methods,
-        reason = "wall time only splits the backstop; the certificate decides"
+        reason = "wall time only splits the hang guard; the certificate decides"
     )]
     let started = Instant::now();
     let one = induct_with(aig, rails, first, paired.clone(), budget, check);
@@ -503,6 +513,7 @@ pub fn induct_staged(
         return Staged {
             paired: Some(one),
             last,
+            stop: None,
         };
     }
     let seeds = if one.stopped.is_some() {
@@ -518,6 +529,7 @@ pub fn induct_staged(
     let mut last = induct_with(aig, rails, first, merge(seeds, simulated), &rest, check);
     // Each finished fixed point is inductive by itself: keep the one that proves more (the
     // second on a tie), and the first when the second stops.
+    let stop = last.stopped;
     let first_better = last.stopped.is_some() || one.proves.len() > last.proves.len();
     if first_better && one.stopped.is_none() {
         last = first_result(
@@ -530,6 +542,7 @@ pub fn induct_staged(
     Staged {
         paired: Some(one),
         last,
+        stop,
     }
 }
 
@@ -1712,6 +1725,20 @@ mod tests {
     }
 
     #[test]
+    fn a_charge_over_the_budget_is_a_work_stop_even_when_the_guard_fired_too() {
+        let run = Run::new(SearchBudget {
+            work: 3,
+            ..budget()
+        });
+        run.timed_out.store(true, Ordering::SeqCst);
+        // Nothing over the budget: the guard is the reason.
+        assert_eq!(run.stop_of(), SearchStop::Time);
+        assert!(run.job.charge(5).is_err());
+        // The same state after a charge over the budget: a work stop, not a time stop.
+        assert_eq!(run.stop_of(), SearchStop::Work);
+    }
+
+    #[test]
     fn the_second_loop_of_a_staged_run_gets_the_work_the_first_left() {
         let (aig, first, ac, pr) = staged_design_with(true);
         let Candidate::Equal(p, _) = pr else {
@@ -1742,6 +1769,8 @@ mod tests {
         let enough = run(one.work + full.last.work);
         assert_eq!(essence(&enough.last), essence(&full.last));
         let short = run(one.work + 1);
+        assert_eq!(short.stop, Some(SearchStop::Work));
+        assert_eq!(enough.stop, None);
         assert_eq!(short.paired.as_ref().map(|o| o.work), Some(one.work));
         assert_eq!(short.last.stopped, None);
         assert_eq!(short.last.lemmas, one.lemmas);

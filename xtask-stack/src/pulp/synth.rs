@@ -71,8 +71,8 @@ pub(crate) fn equiv_table(text: &str) -> Result<BTreeMap<String, EquivEntry>> {
 
 /// The netlist check of a sweep (`--equiv`).
 pub(crate) struct EquivRun {
-    /// `equiv.time_s` of each check.
-    pub time_s: u64,
+    /// `equiv.time_s` of each check, or `None` for the default of the knob.
+    pub time_s: Option<u64>,
     /// `equiv.engine`.
     pub engine: String,
     /// The table of [`EQUIV_TABLE`].
@@ -602,9 +602,11 @@ fn set_args(v: &Variant, dont_use: &[String], equiv: Option<&EquivRun>) -> Resul
             // `--set` reads a TOML value: the table is an inline table (`{ "a" = "low" }`),
             // whose keys and strings are written as JSON strings, which TOML reads the same.
             ("equiv.resets", toml_inline_table(&entry.resets)?),
-            ("equiv.time_s", e.time_s.to_string()),
             ("equiv.engine", serde_json::to_string(&e.engine)?),
-        ] {
+        ]
+        .into_iter()
+        .chain(e.time_s.map(|t| ("equiv.time_s", t.to_string())))
+        {
             out.push("--set".to_owned());
             out.push(format!("{name}={value}"));
         }
@@ -2255,7 +2257,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     #[test]
     fn the_equiv_knobs_come_from_the_table() {
         let run = EquivRun {
-            time_s: 60,
+            time_s: Some(60),
             engine: "both".into(),
             table: equiv_table(TABLE).unwrap(),
         };
@@ -2275,7 +2277,18 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .unwrap();
         let v: toml::Table = toml::from_str(&format!("v = {resets}")).unwrap();
         assert_eq!(v["v"]["rst_ni"].as_str(), Some("low"), "{resets}");
-        let e = set_args(&broken_variant("x.y"), &[], Some(&run)).unwrap_err();
+        // Without a time the sweep passes no `equiv.time_s`: the default of the knob applies.
+        let no_time = EquivRun {
+            time_s: None,
+            ..run
+        };
+        let sets = set_args(&broken_variant("a.b"), &[], Some(&no_time)).unwrap();
+        assert!(!sets.iter().any(|s| s.contains("equiv.time_s")), "{sets:?}");
+        assert!(
+            sets.iter().any(|s| s == "equiv.engine=\"both\""),
+            "{sets:?}"
+        );
+        let e = set_args(&broken_variant("x.y"), &[], Some(&no_time)).unwrap_err();
         assert!(e.to_string().contains("x.y"), "{e}");
     }
 

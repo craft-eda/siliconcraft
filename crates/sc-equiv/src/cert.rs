@@ -73,7 +73,13 @@ fn read_stdout(path: &Path) -> std::io::Result<(Vec<u8>, bool)> {
 /// What stopped the tool, and the code for it.
 fn stop_text(why: StopReason, limits: &Limits) -> (String, sc_api::diag::Code) {
     match why {
-        StopReason::Time => (format!("the time limit of {:?}", limits.time), EQV0010),
+        StopReason::Time => (
+            format!(
+                "the time limit of {:?}, the hang guard `equiv.time_s` (no budget)",
+                limits.time
+            ),
+            EQV0010,
+        ),
         StopReason::Memory => (
             format!("the memory limit of {} bytes", limits.memory_bytes),
             EQV0010,
@@ -345,7 +351,8 @@ fn own_outcome(
             Err(Diagnostic::new(
                 EQV0010,
                 format!(
-                    "the own certificate checker was stopped at the time limit of {:?}",
+                    "the own certificate checker was stopped at the time limit of {:?}, the hang \
+                     guard `equiv.time_s` (no budget)",
                     limits.time
                 ),
             ))
