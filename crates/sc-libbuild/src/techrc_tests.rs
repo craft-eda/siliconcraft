@@ -156,21 +156,21 @@ fn a_covered_layer_has_no_lb0011() {
 #[test]
 fn the_hash_bytes_follow_the_values_and_not_the_order() {
     assert_eq!(TechRc::default().canonical_bytes(), Vec::<u8>::new());
-    let a = wires(vec![rc("m1", 1.0, 2.0), rc("m2", 3.0, 4.0)]);
-    let b = wires(vec![rc("m2", 3.0, 4.0), rc("m1", 1.0, 2.0)]);
-    assert_eq!(a.canonical_bytes(), b.canonical_bytes());
+    let base = wires(vec![rc("m1", 1.0, 2.0), rc("m2", 3.0, 4.0)]);
+    let swapped = wires(vec![rc("m2", 3.0, 4.0), rc("m1", 1.0, 2.0)]);
+    assert_eq!(base.canonical_bytes(), swapped.canonical_bytes());
     // A negative zero is a zero.
-    let z = wires(vec![rc("m1", 0.0, 2.0)]);
+    let zero = wires(vec![rc("m1", 0.0, 2.0)]);
     let nz = wires(vec![rc("m1", -0.0, 2.0)]);
-    assert_eq!(z.canonical_bytes(), nz.canonical_bytes());
-    let c = wires(vec![rc("m1", 1.0, 2.0), rc("m2", 3.0, 4.5)]);
-    assert_ne!(a.canonical_bytes(), c.canonical_bytes());
-    let d = TechRc {
-        layers: a.layers.clone(),
+    assert_eq!(zero.canonical_bytes(), nz.canonical_bytes());
+    let other = wires(vec![rc("m1", 1.0, 2.0), rc("m2", 3.0, 4.5)]);
+    assert_ne!(base.canonical_bytes(), other.canonical_bytes());
+    let with_via = TechRc {
+        layers: base.layers.clone(),
         vias: vec![ViaRc {
             layer: "v1".into(),
             resistance_kohm: 0.1,
         }],
     };
-    assert_ne!(a.canonical_bytes(), d.canonical_bytes());
+    assert_ne!(base.canonical_bytes(), with_via.canonical_bytes());
 }
