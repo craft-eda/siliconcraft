@@ -33,6 +33,10 @@
 //!   the branches differ in reads 0 and the bits they agree on keep their value. A write through
 //!   an index that may be x, and the statements after a `return` in an `if` that may be x, are
 //!   still `EQV0151`.
+//! - In a subroutine, a `case` whose selector or label may be x takes the statements that follow
+//!   it in its list into each arm that can go on ([`Lower::case_with`]), and a block that holds a
+//!   `return` is opened in place for that: `return` in the items of nested cases keeps the value
+//!   of every path (13.4.1, 12.5), also with a two-state result.
 //! - A `case` without `default` whose constant items cover every two-state value of the selector
 //!   is a full case: it infers no latch. The cover is decided by splitting the selector bits
 //!   with a budget of 65536 steps; past it the case counts as not covered.
@@ -102,6 +106,10 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
 };
 
 type R<T> = Result<T, Vec<Diagnostic>>;
+
+/// The statements the `case` constructs of one body may lower again, once more in each arm that
+/// goes on (see [`Lower::case_with`]).
+const DUP_BUDGET: usize = 1 << 12;
 
 /// The deepest nesting of statements the lowering follows.
 pub const MAX_STMT_DEPTH: u32 = 256;
@@ -286,6 +294,7 @@ fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) 
         pend: Vec::new(),
         open_conts: 0,
         last_returned: false,
+        dup_left: DUP_BUDGET,
     };
     for s in stmts {
         l.stmt(s)?;
@@ -333,6 +342,7 @@ pub(super) fn lower_body(
         pend: Vec::new(),
         open_conts: 0,
         last_returned: false,
+        dup_left: DUP_BUDGET,
         sub: Some(SubState {
             key,
             ret_var,
@@ -764,6 +774,9 @@ pub(super) struct Lower<'c, 'a> {
     open_conts: usize,
     /// Whether the last branch lowered ended with a `return` on its whole path.
     last_returned: bool,
+    /// The statements that `case` constructs may still lower again in their arms (see
+    /// [`Lower::case_with`]).
+    dup_left: usize,
 }
 
 /// Which slot of a construct falls through to the statements after it.
@@ -899,12 +912,10 @@ impl Lower<'_, '_> {
         if !self.ctx.is_defined(sel) {
             return Err(one(Diagnostic::new(
                 EQV0182,
-                format!(
-                    "the statement at line {} follows a return under a condition that may be x \
-                     in a form the mapping cannot lower exactly",
-                    n.span.map_or(0, |s| s.line)
-                ),
-            )));
+                "the statement follows a return under a condition that may be x in a form the \
+                 mapping cannot lower exactly",
+            )
+            .with_payload(crate::ast::at_payload(n))));
         }
         let depth = self.frames.len();
         self.frames.push(BTreeMap::new());
@@ -1014,6 +1025,111 @@ impl Lower<'_, '_> {
         Ok(())
     }
 
+    /// Lowers a list of statements in order. In a subroutine, a statement that holds a `return`
+    /// and is followed by more statements takes them along ([`Lower::push_rest`]).
+    fn seq<'n>(&mut self, nodes: &[&'n Node]) -> R<()> {
+        for (k, node) in nodes.iter().enumerate() {
+            if self.jump.is_some() {
+                break;
+            }
+            let rest = &nodes[k + 1..];
+            if node.kind == "VariableDeclaration" && self.loop_var_init(node, rest)? {
+                continue;
+            }
+            if !rest.is_empty()
+                && self.sub.is_some()
+                && self.depth < MAX_STMT_DEPTH
+                && self.path_state() == Some(false)
+                && self.push_rest(node, rest)?
+            {
+                return Ok(());
+            }
+            self.stmt(node)?;
+        }
+        Ok(())
+    }
+
+    /// Lowers `node` followed by `rest` as one list when that makes the lowering exact: a block
+    /// that holds a `return` is opened in place, and a `case` on a selector that may be x takes
+    /// the statements after it into each of its arms. Returns whether it did.
+    fn push_rest<'n>(&mut self, node: &'n Node, rest: &[&'n Node]) -> R<bool> {
+        if !matches!(node.kind.as_str(), "Block" | "List" | "Case") || !self.holds_return(node) {
+            return Ok(false);
+        }
+        let ast = self.ctx.ast;
+        if node.kind == "Block" && text(node, "blockKind")? != "Sequential" {
+            return Ok(false);
+        }
+        self.depth += 1;
+        let r = if node.kind == "Case" {
+            self.case_with(node, rest)
+        } else {
+            let mut all: Vec<&Node> = Vec::new();
+            if node.kind == "Block" {
+                match ast.child(node, "body").map_err(one)? {
+                    Some(b) if b.kind == "List" => all.extend(self.list_nodes(b)?),
+                    Some(b) => all.push(b),
+                    None => {}
+                }
+            } else {
+                all.extend(self.list_nodes(node)?);
+            }
+            all.extend_from_slice(rest);
+            self.seq(&all).map(|()| true)
+        };
+        self.depth -= 1;
+        r
+    }
+
+    /// The statements of a `List` node.
+    fn list_nodes<'n>(&self, n: &Node) -> R<Vec<&'n Node>>
+    where
+        Self: 'n,
+    {
+        let ast: &'n Ast = self.ctx.ast;
+        let Some(Value::List(items)) = n.get("list") else {
+            return Err(malformed(n, "list"));
+        };
+        let mut nodes = Vec::with_capacity(items.len());
+        for it in items {
+            let Value::Node(id) = it else {
+                return Err(malformed(n, "list"));
+            };
+            nodes.push(ast.node(*id).map_err(one)?);
+        }
+        Ok(nodes)
+    }
+
+    /// Whether a `return` statement is somewhere below `root`.
+    fn holds_return(&self, root: &Node) -> bool {
+        let ast = self.ctx.ast;
+        let mut nodes = vec![root];
+        while let Some(n) = nodes.pop() {
+            if n.kind == "Return" {
+                return true;
+            }
+            let mut values: Vec<&Value> = n
+                .fields
+                .iter()
+                .filter(|(k, _)| k != "type")
+                .map(|(_, v)| v)
+                .collect();
+            while let Some(v) = values.pop() {
+                match v {
+                    Value::Node(id) => {
+                        if let Ok(c) = ast.node(*id) {
+                            nodes.push(c);
+                        }
+                    }
+                    Value::List(items) => values.extend(items.iter()),
+                    Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
     #[allow(clippy::too_many_lines, reason = "one arm for each statement kind")]
     fn stmt_inner(&mut self, n: &Node) -> R<()> {
         let ast = self.ctx.ast;
@@ -1079,18 +1195,7 @@ impl Lower<'_, '_> {
                     };
                     nodes.push(ast.node(*id).map_err(one)?);
                 }
-                for (k, node) in nodes.iter().enumerate() {
-                    if self.jump.is_some() {
-                        break;
-                    }
-                    if node.kind == "VariableDeclaration"
-                        && self.loop_var_init(node, &nodes[k + 1..])?
-                    {
-                        continue;
-                    }
-                    self.stmt(node)?;
-                }
-                Ok(())
+                self.seq(&nodes)
             }
             "Block" => {
                 if text(n, "blockKind")? != "Sequential" {
@@ -1115,7 +1220,7 @@ impl Lower<'_, '_> {
                 self.stmt(child(ast, n, "stmt")?)
             }
             "Conditional" => self.conditional(n),
-            "Case" => self.case(n),
+            "Case" => self.case_with(n, &[]).map(|_| ()),
             "ForLoop" | "WhileLoop" | "DoWhileLoop" | "RepeatLoop" | "ForeachLoop" => {
                 self.loop_stmt(n)
             }
@@ -1433,6 +1538,20 @@ impl Lower<'_, '_> {
             Some(s) => self.stmt(s),
             None => Ok(()),
         };
+        if r.is_ok() {
+            r = self.resolve_pending(depth + 1);
+        }
+        self.last_returned = r.is_ok() && self.returned();
+        let b = self.pop_frame();
+        r?;
+        Ok(b)
+    }
+
+    /// Lowers `stmts` as a branch, like [`Lower::branch`].
+    fn branch_seq(&mut self, stmts: &[&Node]) -> R<Branch> {
+        let depth = self.frames.len();
+        self.frames.push(BTreeMap::new());
+        let mut r = self.seq(stmts);
         if r.is_ok() {
             r = self.resolve_pending(depth + 1);
         }
@@ -2065,8 +2184,17 @@ impl Lower<'_, '_> {
 
     // ---- case ----
 
+    /// Lowers a `case`. `rest` are the statements that follow it in its list, when the caller
+    /// offers them: if the selector or a label may be x, each arm that can go on (every item,
+    /// the `default`, and the case that no item matches when there is no `default` and no check
+    /// keyword) is lowered followed by `rest`, so the statements after the construct run on the
+    /// state of that arm only, as in the standard (IEEE 1800-2023 12.5, 13.4.1), and the arms
+    /// join by the rules of the selector. The answer says whether `rest` was lowered. Each
+    /// lowering of `rest` is paid from a budget of [`DUP_BUDGET`] statements for the body; past
+    /// it the statements are left to the caller (`EQV0182` when they cannot be lowered
+    /// exactly).
     #[allow(clippy::too_many_lines, reason = "one pass: labels, branches, join")]
-    fn case(&mut self, n: &Node) -> R<()> {
+    fn case_with(&mut self, n: &Node, rest: &[&Node]) -> R<bool> {
         let ast = self.ctx.ast;
         let check = Check::of(n)?;
         let kind = text(n, "condition")?.to_owned();
@@ -2132,17 +2260,38 @@ impl Lower<'_, '_> {
                 None => default_stmt,
             };
             return match live {
-                Some(body) => self.stmt(body),
-                None => Ok(()),
+                Some(body) => self.stmt(body).map(|()| false),
+                None => Ok(false),
             };
         }
         let full = default_stmt.is_none() && all_const && Self::covers(&labels, sel_w);
+        let may_x = sel_may_x || labels.iter().any(|(l, _)| l.may_x);
+        let implicit_arm = default_stmt.is_none() && check == Check::None && !full;
+        let arms_n = bodies.len() + usize::from(default_stmt.is_some() || implicit_arm);
+        let carry = !rest.is_empty()
+            && may_x
+            && self.sub.is_some()
+            && arms_n.saturating_mul(rest.len()) <= self.dup_left;
+        if carry {
+            self.dup_left -= arms_n * rest.len();
+        }
+        fn with_rest<'n>(b: &'n Node, rest: &[&'n Node]) -> Vec<&'n Node> {
+            let mut v = vec![b];
+            v.extend_from_slice(rest);
+            v
+        }
         let mut branches = Vec::new();
         for b in &bodies {
-            branches.push(self.branch(Some(b))?);
+            branches.push(if carry {
+                self.branch_seq(&with_rest(b, rest))?
+            } else {
+                self.branch(Some(b))?
+            });
         }
         let default_branch = match default_stmt {
+            Some(d) if carry => Some(self.branch_seq(&with_rest(d, rest))?),
             Some(d) => Some(self.branch(Some(d))?),
+            None if carry && implicit_arm => Some(self.branch_seq(rest)?),
             None => None,
         };
         let form = check.form(SelectForm::Case);
@@ -2151,8 +2300,13 @@ impl Lower<'_, '_> {
             .chain(default_branch.iter())
             .flat_map(|b| b.keys().copied())
             .collect();
-        let convert = if sel_may_x || labels.iter().any(|(l, _)| l.may_x) {
-            let arms: Vec<&Node> = bodies.iter().copied().chain(default_stmt).collect();
+        let convert = if may_x {
+            let arms: Vec<&Node> = bodies
+                .iter()
+                .copied()
+                .chain(default_stmt)
+                .chain(rest.iter().copied().filter(|_| carry))
+                .collect();
             let inner = self.declared_in(&arms);
             self.two_state_syms(&syms, &inner)?
         } else {
@@ -2218,7 +2372,7 @@ impl Lower<'_, '_> {
             }
             self.put(sym, st);
         }
-        Ok(())
+        Ok(carry)
     }
 
     /// The labels of one item expression.

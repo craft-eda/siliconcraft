@@ -783,8 +783,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A statement of a function or task follows a `return` that sits under \
                       a condition the mapping cannot show to be free of x, in a form where \
                       the rest of the body cannot be lowered inside the arm that goes on \
-                      (a return in a `case`, in several arms that go on, or in a nested \
-                      block that goes on only partly). The value for an x condition would \
+                      (a return in several arms of an `if` that go on, a nested block \
+                      under an `if` that goes on only partly, or a `case` with more \
+                      statements after it than the mapping repeats in its arms). The value for an x condition would \
                       be wrong. Write the return as an `if` whose other arm goes on, or \
                       make the condition a defined value. Severity: error.",
     },
