@@ -19,9 +19,10 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152, EQV0155};
+use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152, EQV0155, EQV0192};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_comb::SUPPORTED;
+use sc_equiv_rtl::map::{MapOptions, map_noted};
 
 type J = serde_json::Value;
 
@@ -554,4 +555,81 @@ fn statement_nesting_at_the_cap_fits_a_small_stack() {
     verify(&m).unwrap();
     let d = map_nested(300).expect_err("300 levels");
     assert_eq!(*d[0].code(), EQV0152);
+}
+
+// ---- unread variables ----
+
+fn noted(name: &str) -> Result<(Model, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    map_noted(&ast, name, None, &Rules::exact(), &MapOptions::default())
+}
+
+fn dropped_note(name: &str, var: &str, declared: &str, block: &str) {
+    let (m, notes) = noted(name).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    verify(&m).unwrap();
+    let n: Vec<_> = notes.iter().filter(|d| *d.code() == EQV0192).collect();
+    assert_eq!(n.len(), 1, "{notes:?}");
+    assert_eq!(
+        n[0].message,
+        format!(
+            "the unread variable `{var}` declared at {name}.sv:{declared} is dropped: the \
+             combinational block at {name}.sv:{block} assigns it on some paths only and \
+             nothing reads it"
+        ),
+    );
+}
+
+fn latch_error(name: &str, var: &str, block: &str) {
+    let d = noted(name)
+        .err()
+        .unwrap_or_else(|| panic!("{name}: mapped"));
+    assert_eq!(*d[0].code(), EQV0122, "{d:?}");
+    assert_eq!(
+        d[0].message,
+        format!(
+            "the combinational block assigns bit 0 of `{var}` on some paths only, which \
+             infers a latch at {name}.sv:{block}"
+        ),
+    );
+}
+
+#[test]
+fn a_latch_read_only_under_a_zero_parameter_is_dropped_with_a_note() {
+    dropped_note("comb_unread_param0", "n", "6:15", "7:3");
+}
+
+#[test]
+fn the_same_latch_under_a_one_parameter_is_eqv0122() {
+    latch_error("comb_unread_param1", "n", "6:3");
+}
+
+#[test]
+fn a_latch_read_by_an_output_is_eqv0122() {
+    latch_error("comb_unread_out", "n", "3:3");
+}
+
+#[test]
+fn a_latch_read_only_by_unread_variables_is_dropped() {
+    dropped_note("comb_unread_chain", "p", "3:15", "5:3");
+}
+
+#[test]
+fn a_latch_read_through_a_chain_that_reaches_an_output_is_eqv0122() {
+    latch_error("comb_unread_chain_read", "p", "4:3");
+}
+
+#[test]
+fn a_latch_read_only_by_an_unread_register_is_dropped() {
+    dropped_note("comb_unread_reg", "n", "3:15", "4:3");
+}
+
+#[test]
+fn a_latch_read_by_a_register_that_an_output_reads_is_eqv0122() {
+    latch_error("comb_unread_reg_read", "n", "4:3");
+}
+
+#[test]
+fn a_latch_read_by_a_three_state_driver_is_eqv0122() {
+    latch_error("comb_unread_tri_data", "n", "4:3");
+    latch_error("comb_unread_tri_en", "n", "4:3");
 }

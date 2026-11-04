@@ -147,6 +147,8 @@ pub const EQV0183: Code = Code::error("EQV0183");
 pub const EQV0190: Code = Code::note("EQV0190");
 /// A variable with a non-constant initial value is read.
 pub const EQV0191: Code = Code::error("EQV0191");
+/// An unread variable that a combinational block assigns on some paths only is dropped.
+pub const EQV0192: Code = Code::note("EQV0192");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -339,9 +341,10 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0122,
         summary: "inferred latch",
-        explanation: "A combinational always block assigns a variable on some paths only \
-                      and the block is not an always_latch. The check refuses the \
-                      inferred latch instead of guessing its enable. Assign the variable \
+        explanation: "A combinational always block assigns a variable on some paths only, \
+                      the block is not an always_latch, and the variable is read (an \
+                      unread one is dropped, EQV0192). The check refuses the inferred \
+                      latch instead of guessing its enable. Assign the variable \
                       on every path or write an always_latch. Severity: error.",
     },
     CodeInfo {
@@ -788,5 +791,15 @@ pub const CODES: &[CodeInfo] = &[
                       the signals at that time, which hardware does not have. Give the \
                       variable a constant initial value, or assign it with a continuous \
                       assignment or a procedural block. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0192,
+        summary: "unread variable with an incomplete assignment dropped",
+        explanation: "A combinational always block assigns a variable on some paths only, \
+                      which would infer a latch, but nothing reads the variable: no output \
+                      port, no instance input and no register, latch or clock gate that \
+                      one of those reads depends on it, once the constant conditions are \
+                      folded. Logic nothing observes has no effect, so the mapping drops \
+                      the variable. A read variable is refused with EQV0122. Severity: note.",
     },
 ];

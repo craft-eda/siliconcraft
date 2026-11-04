@@ -34,8 +34,9 @@
 //! - A constant `if` condition folds before the branches are lowered, so a dead branch is never
 //!   read and cannot make a loop or a latch.
 //! - A bit that is written on some path of a combinational block and assigned on every path
-//!   infers no latch; the others are `EQV0122`. A bit read before the block has assigned it, and
-//!   assigned later, makes its value depend on its own previous value: `EQV0147`.
+//!   infers no latch; the others are `EQV0122` if anything reads the variable and are dropped
+//!   with the note `EQV0192` if nothing does (`BodyMap::settle_latches`). A bit read before the
+//!   block has assigned it, and assigned later, makes its value depend on its own previous value: `EQV0147`.
 //! - Definedness (see `ExprCtx::mark_defined`): a bit of a variable is defined only if every
 //!   path assigns a defined value and every selector on the way is defined. The lowering keeps a
 //!   mask for it and marks the signal of the variable only when the mask is full.
@@ -378,9 +379,9 @@ pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
 ///
 /// # Errors
 ///
-/// `EQV0122` for a bit that some path leaves unassigned (an inferred latch), `EQV0112` for a bit
-/// with another driver, and the errors of [`lower_stmts`]. An `always_latch` block, and an
-/// `always @*` block of the clock gate latch form, are mapped by [`proc_ff::map_latch`].
+/// `EQV0112` for a bit with another driver, and the errors of [`lower_stmts`]. A bit that some
+/// path leaves unassigned is decided after the body is mapped: `EQV0122` if read, else dropped
+/// (`EQV0192`). An `always_latch` block, and an `always @*` block of the clock gate latch form, are mapped by [`proc_ff::map_latch`].
 pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
     let ast = bm.ctx.ast;
     if matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "AlwaysLatch")
@@ -396,20 +397,34 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
         body = child(ast, body, "stmt")?;
     }
     let lowered = lower_stmts(&mut bm.ctx, &[body], Assign::Blocking)?;
+    // A variable some path leaves unassigned is a latch if anything reads it. Whether anything
+    // does is known once the whole body is mapped, so the decision waits ([`BodyMap::settle_latches`])
+    // and the variable is not driven.
+    let mut latches = BTreeSet::new();
     for (sym, st) in &lowered.syms {
         if let Some(bit) = st.first_latch_bit() {
-            let name = ast.node(*sym).map_err(one)?.name.clone();
-            return Err(one(Diagnostic::new(
-                EQV0122,
-                format!(
-                    "the combinational block assigns bit {bit} of `{name}` on some paths only, \
-                     which infers a latch"
-                ),
-            )
-            .with_payload(crate::ast::at_payload(block))));
+            let node = ast.node(*sym).map_err(one)?;
+            let name = node.name.clone();
+            bm.defer_latch(
+                *sym,
+                Diagnostic::new(
+                    EQV0122,
+                    format!(
+                        "the combinational block assigns bit {bit} of `{name}` on some paths \
+                         only, which infers a latch"
+                    ),
+                )
+                .with_payload(crate::ast::at_payload(block)),
+                crate::ast::place(&ast.files, node),
+                crate::ast::place(&ast.files, block),
+            );
+            latches.insert(*sym);
         }
     }
     for (sym, st) in &lowered.syms {
+        if latches.contains(sym) {
+            continue;
+        }
         for (lo, len) in runs(&st.written) {
             let width = len;
             let full = u32::try_from(st.written.len()).unwrap_or(u32::MAX);

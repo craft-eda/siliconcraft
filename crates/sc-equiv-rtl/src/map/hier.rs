@@ -60,7 +60,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0112, EQV0133, EQV0139, EQV0141, EQV0142, EQV0143, EQV0144, EQV0145,
-    EQV0146, EQV0160, EQV0161, EQV0162, EQV0163, EQV0190, EQV0191,
+    EQV0146, EQV0160, EQV0161, EQV0162, EQV0163, EQV0190, EQV0191, EQV0192,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
 use crate::map::{
@@ -383,6 +383,8 @@ pub struct BodyMap<'a> {
     ports: Vec<PortRec>,
     /// Variables with a non-constant initial value and their description, decided at the end.
     deferred_inits: Vec<(NodeId, String)>,
+    /// Variables a combinational block assigns on some paths only, decided at the end.
+    latches: Vec<PendingLatch>,
     /// The interface instances this body declares (their signals are signals of the body).
     local_ifaces: BTreeSet<NodeId>,
     /// What the instance of this body connects to each of its interface ports, by port name.
@@ -397,6 +399,17 @@ pub struct BodyMap<'a> {
     /// this instance. The keys are not nodes of the AST.
     iface_alias: BTreeMap<NodeId, BTreeMap<NodeId, NodeId>>,
     next_key: u32,
+}
+
+/// A variable that a combinational block assigns on some paths only: a latch if anything reads
+/// it, else dropped.
+struct PendingLatch {
+    symbol: NodeId,
+    /// `EQV0122` at the block, for the case that the variable is read.
+    error: Diagnostic,
+    /// `file:line:column` of the declaration of the variable and of the block.
+    declared: String,
+    block: String,
 }
 
 /// The interface instance and the modport an instance connects to an interface port.
@@ -434,6 +447,7 @@ impl<'a> BodyMap<'a> {
             raw: Vec::new(),
             ports: Vec::new(),
             deferred_inits: Vec::new(),
+            latches: Vec::new(),
             local_ifaces: BTreeSet::new(),
             iface_conns: BTreeMap::new(),
             iface_in: Vec::new(),
@@ -449,6 +463,111 @@ impl<'a> BodyMap<'a> {
         self.deferred_inits.push((symbol, what));
     }
 
+    /// Records a variable that the combinational block at `block` assigns on some paths only,
+    /// with the refusal `error` (`EQV0122`) for the case that anything reads it. The block does
+    /// not drive the variable. [`BodyMap::settle_latches`] decides once the body is mapped.
+    pub(crate) fn defer_latch(
+        &mut self,
+        symbol: NodeId,
+        error: Diagnostic,
+        declared: String,
+        block: String,
+    ) {
+        self.latches.push(PendingLatch {
+            symbol,
+            error,
+            declared,
+            block,
+        });
+    }
+
+    /// Decides the variables of [`BodyMap::defer_latch`]. A variable that is read is an inferred
+    /// latch: `EQV0122`, the first in the order the blocks were mapped. A variable that is not
+    /// read is dropped with the note `EQV0192`.
+    ///
+    /// A variable is read if its signal is in the cone of an output port, of an input of an
+    /// instance, or, through the registers, latches and clock gates, of a signal that is. The
+    /// walk goes back from those signals along the drivers; a signal that only unread logic
+    /// reads is not read. The reads that a constant condition removed were never mapped (see
+    /// [`crate::map::proc_comb`]), so they do not count. Dropping needs no more than that:
+    /// logic whose outputs nothing observes changes no observable value, so the model without
+    /// the variable has the same behaviour at every output port and instance input.
+    ///
+    /// Cost: `O(signals + nodes)` of this module, once, and only if a variable was deferred.
+    fn settle_latches(&mut self, ports: &[PortRec]) -> R<()> {
+        if self.latches.is_empty() {
+            return Ok(());
+        }
+        let m = &self.ctx.module;
+        // The driver of each signal: the arguments its value depends on.
+        let mut deps: Vec<Vec<SigId>> = vec![Vec::new(); m.sigs.len()];
+        for n in &m.nodes {
+            if let Some(d) = deps.get_mut(n.out.index()) {
+                d.extend(n.args.iter().copied());
+                if let Op::Tristate { en, d: dv } = n.op {
+                    d.extend([en, dv]);
+                }
+            }
+        }
+        for r in &m.regs {
+            if let Some(d) = deps.get_mut(r.q.index()) {
+                d.extend([r.clk, r.d]);
+                d.extend(r.en);
+                d.extend(r.sync_rst.iter().map(|(s, _)| *s));
+                d.extend(r.async_rst.iter().map(|(s, _, _)| *s));
+            }
+        }
+        for l in &m.latches {
+            if let Some(d) = deps.get_mut(l.q.index()) {
+                d.extend([l.en, l.d]);
+            }
+        }
+        for g in &m.clock_gates {
+            if let Some(d) = deps.get_mut(g.gclk.index()) {
+                d.extend([g.clk, g.en, g.te]);
+            }
+        }
+        let mut live = vec![false; m.sigs.len()];
+        let mut work: Vec<SigId> = Vec::new();
+        for i in &m.insts {
+            work.extend(i.conns.iter().filter(|c| c.dir == Dir::In).map(|c| c.sig));
+        }
+        // The ports are not in the module yet: an output port reads its internal symbol.
+        for p in ports.iter().filter(|p| p.dir == Dir::Out) {
+            if let Some(sym) = self.syms.get(&p.symbol) {
+                work.push(sym.sig);
+            }
+        }
+        while let Some(s) = work.pop() {
+            let Some(flag) = live.get_mut(s.index()) else {
+                continue;
+            };
+            if std::mem::replace(flag, true) {
+                continue;
+            }
+            work.extend(deps[s.index()].iter().copied());
+        }
+        let ast = self.ctx.ast;
+        for l in std::mem::take(&mut self.latches) {
+            let Some(sym) = self.syms.get(&l.symbol) else {
+                continue;
+            };
+            if live.get(sym.sig.index()).copied().unwrap_or(true) {
+                return Err(one(l.error));
+            }
+            let name = ast.node(l.symbol).map_err(one)?.name.clone();
+            self.ctx.notes.push(Diagnostic::new(
+                EQV0192,
+                format!(
+                    "the unread variable `{name}` declared at {} is dropped: the combinational \
+                     block at {} assigns it on some paths only and nothing reads it",
+                    l.declared, l.block
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Drops the variables with a non-constant initial value that nothing reads (`EQV0190`) and
     /// refuses the others (`EQV0191`). A variable whose drivers cover every bit ignores the
     /// initial value (the register rule) and gets neither; a partly driven one is decided as an
@@ -462,6 +581,9 @@ impl<'a> BodyMap<'a> {
         let mut read: BTreeSet<SigId> = BTreeSet::new();
         for n in &m.nodes {
             read.extend(n.args.iter().copied());
+            if let Op::Tristate { en, d } = n.op {
+                read.extend([en, d]);
+            }
         }
         for r in &m.regs {
             read.extend([r.clk, r.d]);
@@ -2221,6 +2343,7 @@ fn map_body(
     for s in rest {
         bm.join(s)?;
     }
+    bm.settle_latches(&infos[me].ports)?;
     bm.settle_deferred_inits(&infos[me].ports)?;
     // An output element port is a slice of the signal of its array.
     for p in &infos[me].ports {
