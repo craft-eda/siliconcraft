@@ -125,6 +125,10 @@ sc_api::knobs! {
         /// layers; 0 uses all of them. Proposed; the correlation against the reference timer
         /// cannot tell which layers the routes will use, see the design page.
         layers: i64 = 0, range(0, i64::MAX), proposed, experimental, semantic;
+        /// The same for the nets of the clock network that have a wire model (the analogue of
+        /// the clock estimate of a physical flow); -1 takes `wire.layers`. A clock network
+        /// net that carries no data is ideal and has no wire. Proposed.
+        clock_layers: i64 = -1, range(-1, i64::MAX), proposed, experimental, semantic;
     }
 }
 

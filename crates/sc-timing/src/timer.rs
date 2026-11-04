@@ -534,9 +534,24 @@ impl Timer {
                 &first.layers,
                 u32::try_from(wire.layers).unwrap_or(u32::MAX),
             )?;
+            // A clock layer count below 0 takes the layers of the signal nets.
+            let clock_layers = if wire.clock_layers < 0 {
+                wire.layers
+            } else {
+                wire.clock_layers
+            };
+            let clock_unit = if clock_layers == wire.layers {
+                unit
+            } else {
+                UnitRc::from_layers(
+                    &first.layers,
+                    u32::try_from(clock_layers).unwrap_or(u32::MAX),
+                )?
+            };
             let lut = Lut::load()?;
             let ctx = WireCtx {
                 unit,
+                clock_unit,
                 dbu_per_um: f64::from(first.dbu_per_micron),
                 knobs: crate::wire::steiner_knobs(knobs),
             };
@@ -550,6 +565,7 @@ impl Timer {
                 src: &*src,
                 names: src.names(),
                 unit: &ctx.unit,
+                clock_unit: &ctx.clock_unit,
                 dbu_per_um: ctx.dbu_per_um,
                 knobs: ctx.knobs,
                 lut,
@@ -1251,6 +1267,7 @@ impl Timer {
             src: &*self.src,
             names: self.src.names(),
             unit: &ctx.unit,
+            clock_unit: &ctx.clock_unit,
             dbu_per_um: ctx.dbu_per_um,
             knobs: ctx.knobs,
             lut,
@@ -1258,6 +1275,7 @@ impl Timer {
         })?;
         Ok(Some(Parasitics {
             unit: ctx.unit,
+            clock_unit: ctx.clock_unit,
             dbu_per_um: ctx.dbu_per_um,
             nets,
         }))

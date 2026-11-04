@@ -645,6 +645,7 @@ impl Timer {
                 src: &*self.src,
                 names,
                 unit: &ctx.unit,
+                clock_unit: &ctx.clock_unit,
                 dbu_per_um: ctx.dbu_per_um,
                 knobs: ctx.knobs,
                 lut,
