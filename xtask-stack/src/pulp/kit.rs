@@ -69,20 +69,32 @@ pub(crate) struct KitEntry {
     /// The via resistance of the cut layers (`lib.build` `via_rc`).
     #[serde(default)]
     pub via_rc: Vec<ViaRcRow>,
-    /// `wire.layers` of a timing flow on the kit.
+    /// The signal estimate of a timing flow on the kit (`wire.signal_*` knobs).
     #[serde(default)]
     #[allow(
         dead_code,
         reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
     )]
-    pub wire_layers: Option<i64>,
-    /// `wire.clock_layers` of a timing flow on the kit.
+    pub wire_signal: Option<WireRcRow>,
+    /// The clock estimate of a timing flow on the kit (`wire.clock_*` knobs).
     #[serde(default)]
     #[allow(
         dead_code,
         reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
     )]
-    pub wire_clock_layers: Option<i64>,
+    pub wire_clock: Option<WireRcRow>,
+}
+
+/// A wire estimate of `bench/reference/synth.toml`: kOhm and fF per um.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(
+    dead_code,
+    reason = "kit data for the knobs of a timing flow with a wire model; no flow reads it yet"
+)]
+pub(crate) struct WireRcRow {
+    pub resistance_kohm_per_um: f64,
+    pub capacitance_ff_per_um: f64,
 }
 
 /// A `layer_rc` row of `bench/reference/synth.toml`.
@@ -267,6 +279,11 @@ mod tests {
         assert_eq!(e.layer_rc[8].capacitance_ff_per_um, 9.28446E-02);
         assert_eq!(e.via_rc.len(), 9);
         assert_eq!(e.via_rc[8].resistance_kohm, 6.30E-03);
-        assert_eq!((e.wire_layers, e.wire_clock_layers), (Some(9), Some(7)));
+        // The estimate is the `set_wire_rc` lines of the same file.
+        let (signal, clock) = (e.wire_signal.unwrap(), e.wire_clock.unwrap());
+        assert_eq!(signal.resistance_kohm_per_um, 2.65684E-02);
+        assert_eq!(signal.capacitance_ff_per_um, 1.65790E-01);
+        assert_eq!(clock.resistance_kohm_per_um, 2.14161E-02);
+        assert_eq!(clock.capacitance_ff_per_um, 1.45426E-01);
     }
 }

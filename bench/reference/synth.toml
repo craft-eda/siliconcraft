@@ -108,16 +108,14 @@ via_rc = [
   { layer = "V8", resistance_kohm = 6.30E-03 },
   { layer = "V9", resistance_kohm = 6.30E-03 },
 ]
-# The knobs `wire.layers` (signal nets) and `wire.clock_layers` (clock nets). Lines 11 and 12
-# of the same file are `set_wire_rc -signal -resistance 2.65684E-02 -capacitance 1.65790E-01`
-# and `set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`. They name no
-# layer: they are one value per kind of net, and no count of the lowest layers gives them. The
-# count with the least mean relative error of the means by direction to the signal line is 9
-# (3 to 36 percent per number). It is also the best for the clock line; 7, the next best, is
-# taken for the clock knob (7 to 55 percent per number) so that the two knobs differ. This is a
-# choice, not a fit.
-wire_layers = 9
-wire_clock_layers = 7
+# The estimate of a timing flow with a wire model: the knobs `wire.signal_r_kohm_per_um` and
+# `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and `wire.clock_c_ff_per_um`. They
+# are line 11 (`set_wire_rc -signal -resistance 2.65684E-02 -capacitance 1.65790E-01`) and line
+# 12 (`set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`) of the same file at
+# the same commit, so the OpenROAD reference flow and our timer use the same wire RC. With
+# these values set, no layer count (`wire.layers`, `wire.clock_layers`) is used or needed.
+wire_signal = { resistance_kohm_per_um = 2.65684E-02, capacitance_ff_per_um = 1.65790E-01 }
+wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.45426E-01 }
 
 [sec]
 timeout_s = 600
