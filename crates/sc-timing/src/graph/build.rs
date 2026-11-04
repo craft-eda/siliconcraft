@@ -248,11 +248,13 @@ impl Graph {
         // Net arcs.
         let mut floating = Vec::new();
         let mut ties = vec![false; input.nets.len()];
+        let mut vals = vec![false; input.nets.len()];
         for (i, net) in input.nets.iter().enumerate() {
             checkpoint(Some(job), "graph.net")?;
             let idx = NetIdx(to_u32(i, "nets")?);
             let Some(driver) = net.driver else {
                 ties[i] = net.constant.is_some();
+                vals[i] = net.constant == Some(true);
                 // A net tied to a constant has a value, so its sinks are not startpoints
                 // without one.
                 if !net.sinks.is_empty() && net.constant.is_none() {
@@ -273,6 +275,16 @@ impl Graph {
                     _ => false,
                 };
             ties[i] = tie;
+            vals[i] = match net.constant {
+                Some(b) => b,
+                None => match (rec.cell, rec.lib_pin) {
+                    (Some(c), Some(k)) => match &input.cells[c as usize].model {
+                        CellModel::Lib(id) => lib.pin_tie_value(*id, k) == Some(true),
+                        CellModel::Arcs(_) => false,
+                    },
+                    _ => false,
+                },
+            };
             for &s in &net.sinks {
                 checkpoint(Some(job), "graph.net_arc")?;
                 push(&mut arcs, f, pos(s)?, ArcKind::Net(idx), false);
@@ -408,6 +420,7 @@ impl Graph {
             driver,
             sinks: Rows::new(sinks),
             tie: ties,
+            val: vals,
         };
 
         let mut vertex_src = vec![NO_PIN; total];
@@ -435,6 +448,7 @@ impl Graph {
                 vertex_src,
                 src_vertex,
                 nets,
+                sink_const: Vec::new(),
             },
             diags,
         ))

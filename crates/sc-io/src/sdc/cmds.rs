@@ -59,6 +59,7 @@ pub(super) const PARSERS: &[(&str, ParseFn)] = &[
     ("set_load", set_load),
     ("set_driving_cell", set_driving_cell),
     ("set_input_transition", set_input_transition),
+    ("set_case_analysis", set_case_analysis),
     ("set_ideal_network", set_ideal_network),
     ("set_max_transition", set_max_transition),
     ("set_max_capacitance", set_max_capacitance),
@@ -875,6 +876,31 @@ fn set_max_fanout(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
     let a = scan(cx, c, &[], &[])?;
     let (value, objects) = limit_and_objects(cx, &a, "a fanout")?;
     Ok(Cmd::SetMaxFanout { value, objects })
+}
+
+fn set_case_analysis(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {
+    let a = scan(cx, c, &[], &[])?;
+    a.at_most(cx, 2)?;
+    let value = {
+        let v = a.need(cx, 0, "the value")?;
+        match cx.string(v, "the value of `set_case_analysis`")?.as_str() {
+            "0" => false,
+            "1" => true,
+            _ => {
+                return cx.fail(
+                    SDC0005,
+                    "the value of `set_case_analysis` must be 0 or 1; `rising` and `falling` \
+                     are not supported",
+                    v.span(),
+                );
+            }
+        }
+    };
+    let objects = {
+        let v = a.need(cx, 1, "the ports or pins")?;
+        cx.some_objects(v, "the object list")?
+    };
+    Ok(Cmd::SetCaseAnalysis { value, objects })
 }
 
 fn set_ideal_network(cx: &mut Cx<'_>, c: &Command) -> Res<Cmd> {

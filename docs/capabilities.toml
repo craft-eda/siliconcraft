@@ -939,7 +939,7 @@ need = "Constraint semantics"
 reference = "OpenSTA"
 status = "in-progress"
 issues = [126, 127]
-note = "Nets of tie cells and tied nets have their arcs disabled (`TIM0275`); no propagation through logic"
+note = "Nets of tie cells and tied nets, and `set_case_analysis` (0 and 1) on ports and pins, are propagated through combinational cells by their Liberty function and the arcs they make false are disabled (`TIM0111`); endpoints only constants reach are not timed (`TIM0275`); `when` conditions, `rising` and `falling`, `set_logic_*` and path groups are not done"
 
 [[capability]]
 area = "Timing"

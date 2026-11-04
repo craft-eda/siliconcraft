@@ -1359,7 +1359,7 @@ pub const CODES: &[CodeInfo] = &[
                       text fits, a hierarchy separator that is not one of the six SDC lists, an instance name for `current_instance` with a wildcard or an empty level, text mixed with queries in a `list`, a query used as a pattern, a query that is not `get_clocks` \
                       or that carries flags where clock names are needed, a name that is not \
                       text, or a number outside what the option takes (finite, sign, \
-                      bounds, whole number, a list of the wrong shape or a unit that is not \
+                      bounds, whole number, a `set_case_analysis` value other than 0 or 1, a list of the wrong shape or a unit that is not \
                       known). The message names the argument. Severity: error.",
     },
     CodeInfo {

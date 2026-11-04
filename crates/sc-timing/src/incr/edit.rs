@@ -338,6 +338,7 @@ fn set_net(g: &mut Graph, drives: &mut [u32], n: u32, np: &NetPins, ch: &mut Cha
     }
     g.nets.driver[ni] = np.driver.unwrap_or(NONE);
     g.nets.tie[ni] = np.tie;
+    g.nets.val[ni] = false;
     g.nets.sinks.set(ni, np.sinks.clone());
     if old != NONE && Some(old) != np.driver && drives.get(old as usize) == Some(&n) {
         drives[old as usize] = NONE;
@@ -434,6 +435,17 @@ impl Timer {
             .collect();
         nets.extend(added_nets.iter().map(|x| x.0));
 
+        // Constants propagate through the cells of a net: an edit on a constant net, or one
+        // with a case analysis value on a sink pin, may change which arcs are disabled, and
+        // a fresh build decides that (`constants::propagate`).
+        if !self.graph.sink_const.is_empty()
+            || nets
+                .iter()
+                .any(|&n| self.graph.nets.tie.get(n as usize).copied().unwrap_or(false))
+        {
+            return Ok(Patched::Rebuild(Rebuild::Topology));
+        }
+
         self.graph.edited = true;
         // A net that was a constant before its driver changed: tied, or tied and driven by a
         // tie cell. The classification keeps the constant of every net.
@@ -505,6 +517,7 @@ impl Timer {
             self.graph.nets.name_id.push(root);
             self.graph.nets.driver.push(NONE);
             self.graph.nets.tie.push(false);
+            self.graph.nets.val.push(false);
             self.loads.push(NetLoad::default());
             if let Some(w) = &mut self.wire {
                 w.nets.push(None);
@@ -637,6 +650,7 @@ impl Timer {
             g.nets.name_id.truncate(count);
             g.nets.driver.truncate(count);
             g.nets.tie.truncate(count);
+            g.nets.val.truncate(count);
             self.loads.truncate(count);
             if let Some(w) = &mut self.wire {
                 w.nets.truncate(count);

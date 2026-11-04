@@ -1430,3 +1430,275 @@ fn a_common_fraction_above_64_bits_is_exact() {
     close(r.setup * 2_f64.powi(40) * 3_f64.powi(24) / 1000.0, 1.0);
     close(r.hold, 0.0);
 }
+
+// Constants through logic and case analysis. The hand library gives `AND2`, `OR2` and `INV`
+// their Liberty function; `TIEHI` and `TIELO` are the tie cells.
+
+const CONST_PORTS: &[(&str, PortDir, &str)] = &[
+    ("clk", PortDir::Input, "n_clk"),
+    ("din", PortDir::Input, "n_din"),
+    ("en", PortDir::Input, "n_en"),
+    ("dout", PortDir::Output, "n_o"),
+];
+
+/// Whether the cell arc from pin `from` to pin `to` is disabled.
+fn cell_arc_off(t: &Timer, from: &str, to: &str) -> bool {
+    let (f, v) = (t.vertex(from).unwrap(), t.vertex(to).unwrap());
+    let g = t.graph();
+    let arcs: Vec<bool> = g
+        .fanin
+        .row(v.0 as usize)
+        .iter()
+        .filter(|a| {
+            g.arcs.from[a.0 as usize] == f.0
+                && matches!(g.arcs.kind[a.0 as usize], ArcKind::Cell(_))
+        })
+        .map(|a| g.arcs.disabled[a.0 as usize])
+        .collect();
+    assert_eq!(arcs.len(), 1, "{from} to {to}");
+    arcs[0]
+}
+
+type Inst<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+/// `AND2(n_a, din) -> u_ff/D` and the instances `extra` (which drive or use `n_a`).
+fn and_into_flop(extra: &[Inst<'_>]) -> sc_db::Snapshot {
+    let mut insts: Vec<Inst<'_>> = vec![
+        (
+            "u_and",
+            "AND2",
+            &[("A", "n_a"), ("B", "n_din"), ("Y", "n_y")],
+        ),
+        (
+            "u_ff",
+            "DFF",
+            &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_o")],
+        ),
+    ];
+    insts.extend_from_slice(extra);
+    design(&insts, CONST_PORTS)
+}
+
+const TIE_LO_A: Inst<'static> = ("u_t", "TIELO", &[("LO", "n_a")]);
+const TIE_HI_A: Inst<'static> = ("u_t", "TIEHI", &[("HI", "n_a")]);
+const DIN_DELAY: &str = "set_input_delay 100 -clock clk [get_ports din]\n";
+
+#[test]
+fn constant_zero_into_and_disables_both_arcs_and_the_flop_check() {
+    let snap = and_into_flop(&[TIE_LO_A]);
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{DIN_DELAY}"));
+    // A 0 on an AND input forces 0: the other input cannot change the output.
+    assert!(cell_arc_off(&t, "u_and/A", "u_and/Y"));
+    assert!(cell_arc_off(&t, "u_and/B", "u_and/Y"));
+    let n = only(&diags, "TIM0111");
+    assert_eq!(n.severity(), Severity::Note);
+    assert_eq!(
+        n.message,
+        "constants disable 2 cell arcs and 1 net arcs: 1 nets became constant through logic or \
+         case analysis and 0 sink pins took a case analysis value"
+    );
+    // The flop data pin is behind a constant net: it is not timed, like a tied pin.
+    let tied = only(&diags, TIED_ONLY.as_str());
+    assert!(tied.message.ends_with("first: `u_ff/D`"), "{}", tied.message);
+    let d = at(&mut t, "u_ff/D");
+    assert_eq!(t.arrival(d, SC).unwrap(), Vec::new());
+    assert!(t.slack(d, SC, El::Late).unwrap().is_none());
+    assert!(t.slack(d, SC, El::Early).unwrap().is_none());
+}
+
+#[test]
+fn constant_one_into_and_disables_only_its_own_arc() {
+    let snap = and_into_flop(&[TIE_HI_A]);
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{DIN_DELAY}"));
+    assert!(cell_arc_off(&t, "u_and/A", "u_and/Y"));
+    assert!(!cell_arc_off(&t, "u_and/B", "u_and/Y"));
+    let n = only(&diags, "TIM0111");
+    assert!(
+        n.message
+            .starts_with("constants disable 1 cell arcs and 0 net arcs: 0 nets"),
+        "{}",
+        n.message
+    );
+    let d = at(&mut t, "u_ff/D");
+    assert!(t.slack(d, SC, El::Late).unwrap().is_some());
+}
+
+/// `TIELO -> AND2.A` makes `n_y` 0, the inverter makes `n_i` 1, and a 1 on an OR input forces
+/// 1: the arc from `din` through the second gate is disabled two levels from the tie.
+#[test]
+fn constant_through_two_levels() {
+    let snap = design(
+        &[
+            TIE_LO_A,
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_a"), ("B", "n_din"), ("Y", "n_y")],
+            ),
+            ("u_inv", "INV", &[("A", "n_y"), ("Y", "n_i")]),
+            (
+                "u_or",
+                "OR2",
+                &[("A", "n_i"), ("B", "n_din"), ("Y", "n_z")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_z"), ("Q", "n_o")],
+            ),
+        ],
+        CONST_PORTS,
+    );
+    let (mut t, diags) = timer(&snap, &format!("{HEAD}{DIN_DELAY}"));
+    for (f, to) in [
+        ("u_and/A", "u_and/Y"),
+        ("u_and/B", "u_and/Y"),
+        ("u_inv/A", "u_inv/Y"),
+        ("u_or/A", "u_or/Y"),
+        ("u_or/B", "u_or/Y"),
+    ] {
+        assert!(cell_arc_off(&t, f, to), "{f}");
+    }
+    let n = only(&diags, "TIM0111");
+    assert!(
+        n.message
+            .starts_with("constants disable 5 cell arcs and 3 net arcs: 3 nets became"),
+        "{}",
+        n.message
+    );
+    let d = at(&mut t, "u_ff/D");
+    assert!(t.slack(d, SC, El::Late).unwrap().is_none());
+}
+
+/// Two tie instances at different values: the gate is constant whichever the order.
+#[test]
+fn ties_at_different_values_make_the_gate_constant() {
+    let snap = design(
+        &[
+            ("u_t1", "TIEHI", &[("HI", "n_a")]),
+            ("u_t2", "TIELO", &[("LO", "n_din")]),
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_a"), ("B", "n_din"), ("Y", "n_y")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_o")],
+            ),
+        ],
+        &[
+            ("clk", PortDir::Input, "n_clk"),
+            ("dout", PortDir::Output, "n_o"),
+        ],
+    );
+    let (t, diags) = timer(&snap, HEAD);
+    assert!(cell_arc_off(&t, "u_and/A", "u_and/Y"));
+    assert!(cell_arc_off(&t, "u_and/B", "u_and/Y"));
+    let tied = only(&diags, TIED_ONLY.as_str());
+    assert!(tied.message.ends_with("first: `u_ff/D`"), "{}", tied.message);
+}
+
+#[test]
+fn case_analysis_on_a_port() {
+    let snap = design(
+        &[
+            (
+                "u_and",
+                "AND2",
+                &[("A", "n_en"), ("B", "n_din"), ("Y", "n_y")],
+            ),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_y"), ("Q", "n_o")],
+            ),
+        ],
+        CONST_PORTS,
+    );
+    let sdc =
+        |v: u8| format!("{HEAD}{DIN_DELAY}set_case_analysis {v} [get_ports en]\n");
+    let (mut t, diags) = timer(&snap, &sdc(0));
+    assert!(cell_arc_off(&t, "u_and/A", "u_and/Y"));
+    assert!(cell_arc_off(&t, "u_and/B", "u_and/Y"));
+    let n = only(&diags, "TIM0111");
+    assert!(
+        n.message
+            .starts_with("constants disable 2 cell arcs and 2 net arcs: 2 nets became"),
+        "{}",
+        n.message
+    );
+    let d = at(&mut t, "u_ff/D");
+    assert!(t.slack(d, SC, El::Late).unwrap().is_none());
+    // A 1 is the non-controlling value of AND: the data input stays timed.
+    let (mut t, _) = timer(&snap, &sdc(1));
+    assert!(cell_arc_off(&t, "u_and/A", "u_and/Y"));
+    assert!(!cell_arc_off(&t, "u_and/B", "u_and/Y"));
+    let d = at(&mut t, "u_ff/D");
+    assert!(t.slack(d, SC, El::Late).unwrap().is_some());
+}
+
+#[test]
+fn case_analysis_on_an_input_pin() {
+    let snap = and_into_flop(&[("u_b", "INV", &[("A", "n_din"), ("Y", "n_a")])]);
+    let sdc = format!("{HEAD}{DIN_DELAY}set_case_analysis 1 [get_pins u_and/A]\n");
+    let (mut t, diags) = timer(&snap, &sdc);
+    // Only that sink takes the value: the inverter's output net stays a net.
+    assert!(cell_arc_off(&t, "u_and/A", "u_and/Y"));
+    assert!(!cell_arc_off(&t, "u_and/B", "u_and/Y"));
+    assert!(!cell_arc_off(&t, "u_b/A", "u_b/Y"));
+    let n = only(&diags, "TIM0111");
+    assert!(n.message.contains("1 sink pins took"), "{}", n.message);
+    assert!(!t.graph().sink_const.is_empty());
+    let d = at(&mut t, "u_ff/D");
+    assert!(t.slack(d, SC, El::Late).unwrap().is_some());
+}
+
+#[test]
+fn case_analysis_against_a_tie_is_tim0112() {
+    let snap = and_into_flop(&[TIE_HI_A]);
+    let sdc = format!("{HEAD}set_case_analysis 0 [get_pins u_and/A]\n");
+    let (t, diags) = timer(&snap, &sdc);
+    let c = only(&diags, "TIM0112");
+    assert_eq!(c.severity(), Severity::Warning);
+    assert_eq!(
+        c.message,
+        "1 `set_case_analysis` values on a pin that is held at the other value; the value of \
+         the command is used; first: `u_and/A`"
+    );
+    // The command's 0 wins: the AND is constant 0.
+    assert!(cell_arc_off(&t, "u_and/B", "u_and/Y"));
+}
+
+#[test]
+fn no_constants_no_change() {
+    let snap = and_into_flop(&[("u_b", "INV", &[("A", "n_din"), ("Y", "n_a")])]);
+    let (t, diags) = timer(&snap, &format!("{HEAD}{DIN_DELAY}"));
+    assert!(!codes(&diags).contains(&"TIM0111"), "{diags:?}");
+    assert!(t.graph().arcs.disabled.iter().all(|&d| !d));
+    assert!(t.graph().sink_const.is_empty());
+}
+
+/// A flop whose D pin is a constant: the endpoint is not timed (`TIM0275`), so there is no
+/// setup or hold slack and it does not enter WNS or TNS. `OpenSTA` disables the clock to D
+/// check arcs of a constant D pin as `constant` and reports no check for it.
+#[test]
+fn constant_flop_d_has_no_check() {
+    let snap = design(
+        &[
+            ("u_t", "TIEHI", &[("HI", "n_a")]),
+            (
+                "u_ff",
+                "DFF",
+                &[("CK", "n_clk"), ("D", "n_a"), ("Q", "n_o")],
+            ),
+        ],
+        CONST_PORTS,
+    );
+    let (mut t, diags) = timer(&snap, HEAD);
+    let d = at(&mut t, "u_ff/D");
+    assert!(t.slack(d, SC, El::Late).unwrap().is_none());
+    assert!(t.slack(d, SC, El::Early).unwrap().is_none());
+    only(&diags, TIED_ONLY.as_str());
+}

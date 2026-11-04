@@ -216,6 +216,57 @@ fn estimated_note(d: &sc_db::Design, libs: &LibSet) -> Option<Diagnostic> {
     })
 }
 
+/// The notes of [`crate::constants::propagate`]: `TIM0111` with the counts when anything
+/// changed, `TIM0112` and `TIM0113` for the seeds that need a word.
+fn constant_notes(
+    p: &crate::constants::Propagated,
+    graph: &Graph,
+    names: &dyn crate::source::Names,
+) -> Vec<Diagnostic> {
+    use crate::codes::{CASE_CONFLICT, CASE_UNCONNECTED, CONSTANTS_PROPAGATED};
+    let mut out = Vec::new();
+    if p.nets + p.sink_pins + p.cell_arcs + p.net_arcs > 0 {
+        out.push(Diagnostic::new(
+            CONSTANTS_PROPAGATED,
+            format!(
+                "constants disable {} cell arcs and {} net arcs: {} nets became constant \
+                 through logic or case analysis and {} sink pins took a case analysis value",
+                p.cell_arcs, p.net_arcs, p.nets, p.sink_pins
+            ),
+        ));
+    }
+    for (code, what, list) in [
+        (
+            CASE_CONFLICT,
+            "on a pin that is held at the other value; the value of the command is used",
+            &p.conflicts,
+        ),
+        (
+            CASE_UNCONNECTED,
+            "on a pin that has no net; nothing is applied",
+            &p.unconnected,
+        ),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        let first: Vec<String> = list
+            .iter()
+            .take(3)
+            .map(|&v| format!("`{}`", names.pin(graph.vertex_src[v as usize])))
+            .collect();
+        out.push(Diagnostic::new(
+            code,
+            format!(
+                "{} `set_case_analysis` values {what}; first: {}",
+                list.len(),
+                first.join(", ")
+            ),
+        ));
+    }
+    out
+}
+
 impl Timer {
     /// A timer for the design of `snap` and its stored constraints.
     ///
@@ -332,7 +383,7 @@ impl Timer {
             lib.gain = Some(gain_model(libs, &lib, knobs.gain_target, buffer));
         }
         let input = src.input(&lib, job)?;
-        let (graph, gd) = Graph::build_with(
+        let (mut graph, gd) = Graph::build_with(
             &input,
             &lib,
             job,
@@ -382,6 +433,16 @@ impl Timer {
             });
         }
         drop(input);
+        // Constants: case analysis, then the values through the logic. Before the resolution,
+        // which reads the disabled arcs.
+        let (seeds, sd) = crate::cons::case_analysis(cons, src.objects(), &graph, &lib, Some(libs))
+            .map_err(|ds| first_error(&ds))?;
+        diags.extend(sd);
+        diags.extend(constant_notes(
+            &crate::constants::propagate(&mut graph, &lib, &info, &seeds),
+            &graph,
+            src.names(),
+        ));
         let clk_cx = ClockCx {
             names: src.names(),
             kinds: &kinds,

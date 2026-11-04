@@ -56,3 +56,5 @@ set_max_delay 4.5 -from [all_inputs] -to [all_outputs]
 set_max_delay 3 -rise_to [get_ports dout]
 set_max_delay 3 -fall_to [get_ports dout]
 set_max_delay 6 -from [all_inputs] -through [get_pins u1/A] -to [all_outputs]
+
+set_case_analysis 0 [get_ports test_mode]

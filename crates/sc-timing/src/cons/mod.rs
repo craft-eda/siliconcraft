@@ -34,6 +34,7 @@ use crate::source::{GraphInput, Names, ObjRef, ObjectIndex, PinKind, SrcPinRec};
 use crate::types::{ClockId, El, Rf, VertexId};
 
 pub mod clocks;
+mod case;
 mod drc;
 mod ideal;
 mod io;
@@ -292,6 +293,10 @@ pub(crate) struct Cx<'a> {
     defining: Option<&'static str>,
     /// Only the commands that define clocks are resolved.
     only_clocks: bool,
+    /// Only `set_case_analysis` is resolved, into `case`.
+    only_case: bool,
+    /// The values of `set_case_analysis`, vertex and value.
+    case: Vec<(VertexId, bool)>,
     /// The name of the design the last `current_design NAME` gave: a bare name that equals it
     /// is the design in a design-rule command.
     design: Option<String>,
@@ -378,9 +383,18 @@ struct Env<'a> {
 }
 
 /// One walk over the commands in file order, with the clock network `net` if there is one.
-fn walk<'a>(e: Env<'a>, net: Option<&'a ClockNet>, only_clocks: bool) -> (Cx<'a>, Resolved) {
+fn walk<'a>(
+    e: Env<'a>,
+    net: Option<&'a ClockNet>,
+    only_clocks: bool,
+    only_case: bool,
+) -> (Cx<'a>, Resolved) {
     let mut diags = Vec::new();
     let units = units::Units::scan(e.cons, &mut diags);
+    if only_case {
+        // `resolve` reports the units.
+        diags.clear();
+    }
     let mut cx = Cx {
         cons: e.cons,
         src: e.src,
@@ -397,6 +411,8 @@ fn walk<'a>(e: Env<'a>, net: Option<&'a ClockNet>, only_clocks: bool) -> (Cx<'a>
         restart: false,
         defining: None,
         only_clocks,
+        only_case,
+        case: Vec::new(),
         design: None,
     };
     let mut r = Resolved::default();
@@ -407,6 +423,35 @@ fn walk<'a>(e: Env<'a>, net: Option<&'a ClockNet>, only_clocks: bool) -> (Cx<'a>
         }
     }
     (cx, r)
+}
+
+/// The values `set_case_analysis` gives to ports and pins, as vertices in command order, with
+/// the diagnostics of finding them (`TIM0201`, `TIM0202`, `TIM0204`). Run before [`resolve`],
+/// which skips the command: the values change the graph ([`crate::constants::propagate`]), and
+/// the resolution reads the graph.
+///
+/// # Errors
+/// All diagnostics, when at least one is an error.
+pub fn case_analysis(
+    cons: &Constraints,
+    src: &dyn ObjectIndex,
+    g: &Graph,
+    lib: &PackedLib,
+    libs: Option<&LibSet>,
+) -> Result<(Vec<(VertexId, bool)>, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let env = Env {
+        cons,
+        src,
+        g,
+        lib,
+        libs,
+    };
+    let (cx, _) = walk(env, None, false, true);
+    if cx.diags.iter().any(|d| d.severity() == Severity::Error) {
+        Err(cx.diags)
+    } else {
+        Ok((cx.case, cx.diags))
+    }
 }
 
 /// Resolves the stored constraints.
@@ -441,14 +486,14 @@ pub fn resolve(
         lib,
         libs,
     };
-    let (mut cx, mut r) = walk(env, None, false);
+    let (mut cx, mut r) = walk(env, None, false, false);
     let net;
     if cx.restart {
         // The clocks alone give the network; their diagnostics come again in the full walk.
-        let (mut only, mut rc) = walk(env, None, true);
+        let (mut only, mut rc) = walk(env, None, true, false);
         only.finish_clocks(&mut rc);
         net = clocks::trace(g, lib, &mut rc, clk.names, clk.kinds).0;
-        (cx, r) = walk(env, Some(&net), false);
+        (cx, r) = walk(env, Some(&net), false, false);
     }
     cx.port_defaults();
     cx.take_io(&mut r);
@@ -487,6 +532,9 @@ impl Cx<'_> {
 
     #[allow(clippy::too_many_lines, reason = "one arm per command")]
     fn command(&mut self, k: &Constraint, r: &mut Resolved) {
+        if self.only_case && !matches!(k.cmd, Cmd::SetCaseAnalysis { .. }) {
+            return;
+        }
         if self.only_clocks
             && !matches!(
                 k.cmd,
@@ -682,6 +730,12 @@ impl Cx<'_> {
                 no_propagate,
                 objects,
             } => self.ideal_network(k, r, *no_propagate, objects),
+            // Applied before the walk, by `case_analysis`: it changes the graph.
+            Cmd::SetCaseAnalysis { value, objects } => {
+                if self.only_case {
+                    self.case_seeds(k, *value, objects);
+                }
+            }
             Cmd::SetMaxTransition {
                 value,
                 rf,

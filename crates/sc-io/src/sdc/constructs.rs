@@ -28,6 +28,7 @@ pub const PARSED: &[&str] = &[
     "set_load",
     "set_driving_cell",
     "set_input_transition",
+    "set_case_analysis",
     "set_ideal_network",
     "set_max_transition",
     "set_max_capacitance",
@@ -78,7 +79,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("top", "stored as a constraint";
         "set_driving_cell", "set_input_transition", "set_load", "create_clock",
         "create_generated_clock", "set_clock_groups", "set_clock_latency", "set_clock_uncertainty",
-        "set_ideal_network", "set_max_transition", "set_max_capacitance", "set_max_fanout",
+        "set_ideal_network", "set_case_analysis", "set_max_transition", "set_max_capacitance", "set_max_fanout",
         "set_input_delay", "set_output_delay", "set_false_path", "set_max_delay",
         "set_multicycle_path", "current_design", "set_units");
     Supported("top", "run by the evaluator, not stored";
@@ -102,7 +103,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("top", "power limits are not checked";
         "set_max_dynamic_power", "set_max_leakage_power");
     Ignored("top", "case analysis is not applied, so more paths are timed (#127)";
-        "set_case_analysis", "set_logic_dc", "set_logic_one", "set_logic_zero");
+        "set_logic_dc", "set_logic_one", "set_logic_zero");
     Error("top", "operating conditions are not applied, so delays could be too low";
         "set_operating_conditions");
     Error("top", "wire load models are not applied, so wire delay could be too low";
@@ -396,7 +397,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
 
     Ignored("set_max_leakage_power argument", "power limits are not checked"; "power", "unit");
 
-    Ignored("set_case_analysis argument", "case analysis is not applied, so more paths are timed (#127)";
+    Supported("set_case_analysis argument", "";
         "value", "port_or_pin_list");
 
     Ignored("set_logic_dc argument", "case analysis is not applied, so more paths are timed (#127)";
@@ -565,6 +566,7 @@ mod tests {
                     "set_units"
                         | "current_design"
                         | "set_ideal_network"
+                        | "set_case_analysis"
                         | "set_max_transition"
                         | "set_max_capacitance"
                         | "set_max_fanout"
@@ -844,6 +846,10 @@ mod tests {
                 args("set_input_transition", &["value", "objects"]),
             ]
             .concat(),
+            Cmd::SetCaseAnalysis {
+                value: _,
+                objects: _,
+            } => args("set_case_analysis", &["value", "port_or_pin_list"]),
             Cmd::SetIdealNetwork {
                 no_propagate: _,
                 objects: _,
@@ -1031,6 +1037,10 @@ mod tests {
                 rf: RiseFall::Both,
                 mm: MinMax::Both,
                 ports: o.clone(),
+            },
+            Cmd::SetCaseAnalysis {
+                value: false,
+                objects: o.clone(),
             },
             Cmd::SetIdealNetwork {
                 no_propagate: false,

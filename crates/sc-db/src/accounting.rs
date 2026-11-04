@@ -365,6 +365,7 @@ fn constraints(a: &mut Accounting, c: &crate::Constraints) -> Result<(), Account
             }
             Cmd::SetLoad { objects, .. }
             | Cmd::SetIdealNetwork { objects, .. }
+            | Cmd::SetCaseAnalysis { objects, .. }
             | Cmd::SetMaxTransition { objects, .. }
             | Cmd::SetMaxCapacitance { objects, .. }
             | Cmd::SetMaxFanout { objects, .. } => {

@@ -267,6 +267,28 @@ fn tie_hi() -> sc_db::library::Master {
     master("TIEHI", vec![hi], vec![])
 }
 
+/// A tie cell: one output `LO` whose function is the constant 0, and no arc.
+fn tie_lo() -> sc_db::library::Master {
+    let mut lo = pin("LO", sc_db::library::PinDirection::Output, 0.0, None, None);
+    lo.function = Some(Function::TruthTable {
+        vars: vec![],
+        bits: 0,
+    });
+    master("TIELO", vec![lo], vec![])
+}
+
+/// The Liberty function of the output of a hand master that has one: `AND2`, `OR2` and `INV`.
+fn with_function(m: &mut sc_db::library::Master) {
+    let (bits, vars): (u64, Vec<FnVar>) = match m.name.as_str() {
+        "AND2" => (0b1000, vec![FnVar::Pin(0), FnVar::Pin(1)]),
+        "OR2" => (0b1110, vec![FnVar::Pin(0), FnVar::Pin(1)]),
+        "INV" => (0b01, vec![FnVar::Pin(0)]),
+        _ => return,
+    };
+    let out = m.pins.len() - 1;
+    m.pins[out].function = Some(Function::TruthTable { vars, bits });
+}
+
 /// A flop with an asynchronous reset: `CK` (0), `D` (1), `Q` (2), `RB` (3), with a clear arc
 /// from `RB` to `Q` (the clock-to-output tables), recovery and removal checks on `RB` and a
 /// minimum pulse width check on `CK`, none of which the timer does.
@@ -408,7 +430,7 @@ fn shaped(mut p: MasterPin) -> MasterPin {
 /// The library, in name order: `AND2`, `DFF`, `DFFN`, `DFFR` (recovery, removal and minimum
 /// pulse width checks), `DFFS` (no hold arc), `ICG`, `INV`, `LAT`, `LATF` (a latch whose
 /// data-to-output delay falls with the slew), `NU`, `OR2`, `RO` (rising output edge only),
-/// `TBUF` (a three-state buffer), `TIEHI`.
+/// `TBUF` (a three-state buffer), `TIEHI`, `TIELO`. `AND2`, `OR2` and `INV` have their Liberty function.
 pub(crate) fn libs() -> LibSet {
     libs_with_estimated(&[])
 }
@@ -459,10 +481,12 @@ pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
             rise_only(),
             tbuf(),
             tie_hi(),
+            tie_lo(),
         ],
     );
     for m in &mut l.masters {
         m.estimated = names.contains(&m.name.as_str());
+        with_function(m);
     }
     // The flops' pins need shapes for the placed test.
     for m in &mut l.masters {
@@ -516,7 +540,7 @@ pub(crate) fn design_db(insts: Insts<'_>, ports: Ports<'_>) -> Db {
 pub(crate) fn design_db_in(libs: LibSet, insts: Insts<'_>, ports: Ports<'_>) -> Db {
     let cells: Vec<(String, LibCellId)> = [
         "AND2", "DFF", "DFFN", "DFFR", "DFFS", "ICG", "INV", "LAT", "LATF", "NU", "OR2", "RO",
-        "TBUF", "TIEHI",
+        "TBUF", "TIEHI", "TIELO",
     ]
     .iter()
     .map(|n| ((*n).to_owned(), libs.cell(n).unwrap()))

@@ -97,8 +97,32 @@ pub struct PinRec {
     /// The pin is the output of a tie cell: an output whose function has no variable and
     /// that has no three-state condition, so its net is a constant.
     pub tie: bool,
+    /// The logic function of an output pin over pins of the cell only (no state variable, no
+    /// three-state condition, at most 6 variables), if the library gives one. A tie output has
+    /// it with no variable.
+    pub func: Option<PinFunc>,
     /// The design-rule limits of the Liberty file for the pin.
     pub limits: PinLimits,
+}
+
+/// The logic function of an output pin: a truth table over at most 6 pins of its cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinFunc {
+    /// The number of variables.
+    pub n: u8,
+    /// The pin number of variable `i` in its cell, for `i < n`.
+    pub vars: [u16; 6],
+    /// Bit `r` is the output for row `r`: variable `i` is bit `i` of `r`. Only the low
+    /// `2^n` bits are used.
+    pub bits: u64,
+}
+
+impl PinFunc {
+    /// The output for row `r`.
+    #[must_use]
+    pub fn at(&self, r: u32) -> bool {
+        self.bits >> r & 1 == 1
+    }
 }
 
 /// A limit of the library and where it comes from.
@@ -272,6 +296,59 @@ fn is_tie(pin: &sc_db::library::MasterPin) -> bool {
         }
 }
 
+/// The function of an output pin as a truth table over pins of its cell, when it has no state
+/// variable, no three-state condition and at most 6 variables.
+fn pin_func(pin: &sc_db::library::MasterPin) -> Option<PinFunc> {
+    use sc_db::library::{FnVar, Function, PinDirection};
+    if pin.direction != PinDirection::Output || pin.three_state.is_some() {
+        return None;
+    }
+    let pins_of = |vars: &[FnVar]| -> Option<([u16; 6], u8)> {
+        if vars.len() > 6 {
+            return None;
+        }
+        let mut out = [0u16; 6];
+        for (o, v) in out.iter_mut().zip(vars) {
+            match v {
+                FnVar::Pin(p) => *o = *p,
+                FnVar::State(_) => return None,
+            }
+        }
+        Some((out, u8::try_from(vars.len()).ok()?))
+    };
+    match pin.function.as_ref()? {
+        Function::TruthTable { vars, bits } => {
+            let (vars, n) = pins_of(vars)?;
+            let mask = if n == 6 { u64::MAX } else { (1u64 << (1u32 << n)) - 1 };
+            Some(PinFunc {
+                n,
+                vars,
+                bits: bits & mask,
+            })
+        }
+        Function::Aig(a) => {
+            let (vars, n) = pins_of(&a.vars)?;
+            let mut bits = 0u64;
+            for r in 0..(1u32 << n) {
+                let mut node = vec![false; 1 + a.vars.len() + a.ands.len()];
+                for i in 0..usize::from(n) {
+                    node[1 + i] = r >> i & 1 == 1;
+                }
+                let lit = |node: &[bool], l: u32| -> Option<bool> {
+                    Some(*node.get((l >> 1) as usize)? ^ (l & 1 == 1))
+                };
+                for (k, [x, y]) in a.ands.iter().enumerate() {
+                    node[1 + a.vars.len() + k] = lit(&node, *x)? && lit(&node, *y)?;
+                }
+                if lit(&node, a.output)? {
+                    bits |= 1 << r;
+                }
+            }
+            Some(PinFunc { n, vars, bits })
+        }
+    }
+}
+
 impl PackedLib {
     /// Packs the timing data of every cell of `libs`.
     ///
@@ -363,6 +440,7 @@ impl PackedLib {
                         ],
                         thresholds: PinThr::new(&lib.thresholds, &pin.thresholds),
                         tie: is_tie(pin),
+                        func: pin_func(pin),
                         limits: PinLimits::of(pin, &lib.design_rules),
                     });
                 }
@@ -669,6 +747,22 @@ impl PackedLib {
         self.pins_of(id)
             .get(usize::from(pin))
             .is_some_and(|p| p.tie)
+    }
+
+    /// The constant a tie output holds, or `None` for another pin.
+    #[must_use]
+    pub fn pin_tie_value(&self, id: LibCellId, pin: u16) -> Option<bool> {
+        let p = self.pins_of(id).get(usize::from(pin))?;
+        if !p.tie {
+            return None;
+        }
+        p.func.map(|f| f.at(0))
+    }
+
+    /// The logic function of pin `pin` of cell `id`, if it has one ([`PinRec::func`]).
+    #[must_use]
+    pub fn pin_func(&self, id: LibCellId, pin: u16) -> Option<PinFunc> {
+        self.pins_of(id).get(usize::from(pin))?.func
     }
 
     /// The fit of `a`, if it has one.

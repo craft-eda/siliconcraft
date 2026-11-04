@@ -158,6 +158,8 @@ pub struct NetTable {
     /// Whether each net is a constant: tied to 0 or 1, or driven by the output of a tie cell.
     /// Its net arcs are disabled, so it has no arrival.
     pub tie: Vec<bool>,
+    /// The value of each constant net (`tie`); `false` for a net that is not one.
+    pub val: Vec<bool>,
 }
 
 /// The timing graph. See the module comment.
@@ -192,6 +194,10 @@ pub struct Graph {
     pub src_vertex: Vec<u32>,
     /// The nets.
     pub nets: NetTable,
+    /// The vertices that case analysis gave a value on a sink pin (not a driver), ascending:
+    /// their net arc is disabled and they carry no arrival. Empty unless
+    /// [`crate::constants::propagate`] ran with such a seed.
+    pub sink_const: Vec<u32>,
 }
 
 impl Graph {

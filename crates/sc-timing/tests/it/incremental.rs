@@ -660,7 +660,8 @@ fn run_edits(
         assert_eq!(ex[0].to.pins.len(), cells / 40);
         assert_eq!(ex[1].to.pins.len(), cells / 40);
         assert_eq!(ex[3].from.pins.len(), cells / 10 - cells / 20 + 1);
-        assert_eq!(t.graph().nets.tie.iter().filter(|&&x| x).count(), 2);
+        // The two tie outputs, and the nets of the gates that read them and that they hold constant.
+        assert!(t.graph().nets.tie.iter().filter(|&&x| x).count() >= 2);
         assert!(
             notes.iter().all(|n| n.code().as_str() != "TIM0274"),
             "{notes:?}"
@@ -1486,6 +1487,18 @@ fn remove_in(t: &mut sc_db::Txn<'_>, inst: InstId) {
 /// Applies the topology edit `kind`, from two random numbers, in one commit. For the kinds
 /// with an undo, `t` syncs after the commit and the undo follows it. Returns whether the
 /// design changed.
+/// Whether the net on gate input `p` is a constant in the graph of `t`, tied or by
+/// propagation: its net arc is disabled.
+fn on_constant_net(t: &Timer, p: PinId) -> bool {
+    let g = t.graph();
+    g.vertex(sc_timing::source::SrcPin(p.raw())).is_some_and(|v| {
+        g.fanin
+            .row(v as usize)
+            .iter()
+            .any(|a| g.arcs.disabled[a.0 as usize])
+    })
+}
+
 fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64) -> bool {
     let k = d.added;
     match kind {
@@ -1502,6 +1515,9 @@ fn apply_topology(d: &mut Design, t: &mut Timer, kind: Topology, a: u64, b: u64)
                         .net
                         .get(p.raw())
                         .is_some_and(|n| kind != Topology::Through || !d.special.contains(&n))
+                        // A net that constants make constant (a gate reading a tie cell) is
+                        // built again by an edit, not patched.
+                        && (kind != Topology::Through || !on_constant_net(t, *p))
                 })
                 .collect();
             let p = pick(&on, a);

@@ -86,7 +86,7 @@ pub enum Plan {
 }
 
 /// Whether library cells `a` and `b` time alike in the graph: the same pins (name, direction
-/// and whether an output is a tie output), the same arcs in the same order (pins, kind,
+/// and whether an output is a tie output, with its logic function), the same arcs in the same order (pins, kind,
 /// unateness, condition) and the same sequential kind. Then the graph (with the disabled arcs
 /// of constant nets), the clock network, the generated clocks, the endpoints and the resolved
 /// constraints are the same with either, and only the tables and capacitances differ.
@@ -111,7 +111,11 @@ pub fn same_shape(libs: &LibSet, lib: &PackedLib, a: LibCellId, b: LibCellId) ->
             .zip(&mb.pins)
             .all(|(x, y)| x.name == y.name && x.direction == y.direction)
         // Whether an output is a tie output: it disables the arcs of its net.
-        && lib.pins_of(a).iter().map(|p| p.tie).eq(lib.pins_of(b).iter().map(|p| p.tie))
+        && lib
+            .pins_of(a)
+            .iter()
+            .map(|p| (p.tie, p.func))
+            .eq(lib.pins_of(b).iter().map(|p| (p.tie, p.func)))
         && ca.arcs.len() == cb.arcs.len()
         && lib.arcs[ca.arcs.start as usize..ca.arcs.end as usize]
             .iter()

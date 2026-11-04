@@ -57,6 +57,12 @@ pub const NO_LIBRARY: Code = Code::error("TIM0108");
 pub const ARC_MODEL_BAD: Code = Code::error("TIM0109");
 /// Asynchronous preset and clear arcs are left out of the graph.
 pub const PRESET_CLEAR_OFF: Code = Code::note("TIM0110");
+/// Constants were propagated through the logic and their arcs disabled.
+pub const CONSTANTS_PROPAGATED: Code = Code::note("TIM0111");
+/// A case analysis value meets another constant on the same pin.
+pub const CASE_CONFLICT: Code = Code::warning("TIM0112");
+/// A case analysis value on a pin that has no net.
+pub const CASE_UNCONNECTED: Code = Code::note("TIM0113");
 
 /// A constraint query or name resolves to nothing.
 pub const QUERY_EMPTY: Code = Code::error("TIM0201");
@@ -969,6 +975,34 @@ pub const CODES: &[CodeInfo] = &[
                       the first arc. Severity: note.",
     },
     CodeInfo {
+        code: CONSTANTS_PROPAGATED,
+        summary: "constants propagated through the logic",
+        explanation: "The values of tie cells, of nets tied in the design and of \
+                      `set_case_analysis` were carried through the combinational cells by their \
+                      Liberty functions. A net whose driver is constant under them is a \
+                      constant net, and a cell arc is disabled when its output is constant or \
+                      its input cannot change the output under the constants of the other \
+                      inputs, so no path is timed through it. The message gives the number of \
+                      nets that became constant through logic, of sink pins that case analysis \
+                      set, and of cell arcs and net arcs disabled. Values do not pass registers \
+                      or latches. Severity: note.",
+    },
+    CodeInfo {
+        code: CASE_CONFLICT,
+        summary: "case analysis value differs from the constant of the pin",
+        explanation: "A `set_case_analysis` value is on a pin that a tie cell, a tied net or \
+                      another command already holds at the other value. The value of the \
+                      command is used. The message gives the count and names the first pins. \
+                      Severity: warning.",
+    },
+    CodeInfo {
+        code: CASE_UNCONNECTED,
+        summary: "case analysis on a pin with no net",
+        explanation: "A `set_case_analysis` names a pin or port that is on no net, so the \
+                      value reaches nothing and is not applied. The message gives the count \
+                      and names the first pins. Severity: note.",
+    },
+    CodeInfo {
         code: NO_LAUNCH,
         summary: "endpoints not timed: no launch reaches them",
         explanation: "These endpoints have a capture clock, but no startpoint with a clock \
@@ -1326,7 +1360,7 @@ mod tests {
             seen.into_iter().collect::<Vec<_>>(),
             [
                 "TIM0001", "TIM0003", "TIM0101", "TIM0102", "TIM0103", "TIM0104", "TIM0105",
-                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0110", "TIM0201", "TIM0202",
+                "TIM0106", "TIM0107", "TIM0108", "TIM0109", "TIM0110", "TIM0111", "TIM0112", "TIM0113", "TIM0201", "TIM0202",
                 "TIM0204", "TIM0205", "TIM0207", "TIM0208", "TIM0209", "TIM0210", "TIM0211",
                 "TIM0212", "TIM0213", "TIM0214", "TIM0215", "TIM0216", "TIM0217", "TIM0218",
                 "TIM0219", "TIM0220", "TIM0221", "TIM0222", "TIM0223", "TIM0251", "TIM0252",

@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sc_api::diag::Diagnostic;
 use sc_db::library::Sense;
 
-pub use packed::{ArcRec, CellRec, LibLimit, PackedLib, PinLimits, PinRec, PinThr, TableRef};
+pub use packed::{ArcRec, CellRec, LibLimit, PackedLib, PinFunc, PinLimits, PinRec, PinThr, TableRef};
 pub use packed_build::{
     AdmittedPacked, PackedAdmissionError, PackedBuildBounds, PackedBuildPlan, PackedFailureRef,
     PackedPlanError, PackedStorageError,

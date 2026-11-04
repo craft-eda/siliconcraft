@@ -634,6 +634,34 @@ mod tests {
     }
 
     #[test]
+    fn case_analysis_is_stored_with_a_constant_value() {
+        let src = "set_case_analysis 1 [get_ports test_mode]";
+        assert_eq!(
+            one(src),
+            Cmd::SetCaseAnalysis {
+                value: true,
+                objects: vec![ports(src, "[get_ports test_mode]", &["test_mode"])],
+            }
+        );
+        let src = "set_case_analysis 0 u/sel";
+        assert_eq!(
+            one(src),
+            Cmd::SetCaseAnalysis {
+                value: false,
+                objects: vec![nm(src, "set_case_analysis 0 ", "u/sel")],
+            }
+        );
+        // An edge value is not a constant: it is refused, never read as 0 or 1.
+        for v in ["rising", "falling", "2"] {
+            let d = errs(&format!("set_case_analysis {v} a"));
+            assert_eq!(codes(&d), ["SDC0005"], "{v}");
+            assert!(d[0].message.contains("must be 0 or 1"), "{}", d[0].message);
+        }
+        assert_eq!(codes(&errs("set_case_analysis 1")), ["SDC0010"]);
+        assert_eq!(codes(&errs("set_case_analysis 1 a b")), ["SDC0014"]);
+    }
+
+    #[test]
     fn design_rule_limits_are_stored() {
         use sc_db::constraints::PathClass;
         let src = "set_max_transition -clock_path -rise 0.2 [get_ports a]";
@@ -1224,6 +1252,7 @@ mod tests {
                 Cmd::SetLoad { .. } => "set_load",
                 Cmd::SetDrivingCell { .. } => "set_driving_cell",
                 Cmd::SetInputTransition { .. } => "set_input_transition",
+                Cmd::SetCaseAnalysis { .. } => "set_case_analysis",
                 Cmd::SetIdealNetwork { .. } => "set_ideal_network",
                 Cmd::SetMaxTransition { .. } => "set_max_transition",
                 Cmd::SetMaxCapacitance { .. } => "set_max_capacitance",
