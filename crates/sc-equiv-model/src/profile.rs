@@ -717,7 +717,7 @@ fn x_reach_from(m: &Module, only: Option<usize>) -> Reach {
                 }
             } else {
                 match &n.op {
-                    Op::Const(_) | Op::Free => all(false),
+                    Op::Const(_) | Op::Free | Op::TwoState => all(false),
                     Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => {
                         crate::blast::taint(&n.op, &args, w as u32, |_| false, false)
                     }

@@ -512,6 +512,25 @@ fn x_read_of_a_two_state_array_reads_0_11_5_1() {
 }
 
 #[test]
+fn two_state_bit_and_part_selects_read_0_for_an_x_or_outside_index() {
+    let m = ok("array_two_state_x");
+    let v = 0b1011_0101u32;
+    for s in 0..4u32 {
+        let (st, vt) = (bin(s, 2), bin(v, 8));
+        let ins = [("s", st.as_str()), ("v", vt.as_str())];
+        assert_eq!(out(&m, &ins, "b_x"), "0", "s = {s}");
+        assert_eq!(out(&m, &ins, "p_x"), "0000", "s = {s}");
+        // `v[{2'b10, s}]` is bit 8 to 11: outside the 8 bits.
+        assert_eq!(out(&m, &ins, "b_oob"), "0", "s = {s}");
+        // `v[{s, 1'b1} +: 4]` starts at 1, 3, 5, 7; bits 8 and above read 0.
+        let want = (v >> (2 * s + 1)) & 0xf;
+        assert_eq!(out(&m, &ins, "p_part"), bin(want, 4), "s = {s}");
+        let count = ((v >> (2 * s)) & 0xf).count_ones();
+        assert_eq!(out(&m, &ins, "cnt"), bin(count, 4), "s = {s}");
+    }
+}
+
+#[test]
 fn two_state_tables_read_0_for_an_x_or_outside_index_and_the_element_otherwise() {
     let m = ok("array_two_state_x");
     for s in 0..4u32 {

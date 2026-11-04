@@ -19,12 +19,12 @@
 //!   operator reads it, so the mapping never turns a z into an x.
 //! - A conversion from a four-state to a two-state type turns x and z into 0 (6.11.2, p. 110).
 //!   A constant is converted exactly; another value only if it is provably free of x
-//!   (`EQV0114` otherwise), because the mapping uses `Op::TwoState` only for the select of a two-state value. A signal
-//!   is provably free of x only if it is the result of nodes of defined operands or the caller
-//!   marked it with [`ExprCtx::mark_defined`]; everything else may be x.
+//!   (`EQV0114` otherwise): the mapping uses `Op::TwoState` for the select of a two-state value
+//!   only. A signal is provably free of x only if it is the result of nodes of defined operands
+//!   or the caller marked it with [`ExprCtx::mark_defined`]; everything else may be x.
 //! - A two-state value never carries a gold x: a constant select outside it reads 0, a dynamic one
-//!   reads 0 for an index that may be x (`Op::TwoState`), and the bit-count functions need a defined operand
-//!   (`EQV0120`, 20.9 p. 634).
+//!   reads 0 for an index that may be x (`Op::TwoState`), and the bit-count functions need a
+//!   defined operand (`EQV0120`, 20.9 p. 634).
 //! - A `?:` whose condition is a known constant maps the live arm only (11.4.11, p. 285), so a
 //!   dead arm that reads its own target is no loop.
 //!
@@ -327,8 +327,8 @@ impl<'a> ExprCtx<'a> {
 
     /// Marks `sig` as provably free of x and z: an input port of the top module, or a signal
     /// whose every driver the caller has built from defined values. Everything else may be x,
-    /// so a two-state conversion, a select of a two-state value with it as index and a bit-count
-    /// function of it are refused (`EQV0114`, `EQV0120`).
+    /// so a two-state conversion and a bit-count function of it are refused (`EQV0114`,
+    /// `EQV0120`).
     pub fn mark_defined(&mut self, sig: SigId) {
         self.set_defined(sig, true);
     }
@@ -1392,6 +1392,8 @@ fn dynamic_part(
     // the conversion to two-state reads it as 0 (11.5.1, p. 295). A defined index needs no
     // conversion: in range the slice reads padded bits only, so it is defined if the value is.
     if ctx.is_defined(index) {
+        let defined = ctx.is_defined(src.v);
+        ctx.set_defined(out, defined);
         return Ok(out);
     }
     ctx.emit(Op::TwoState, &[out], width)
