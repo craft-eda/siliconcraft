@@ -94,7 +94,7 @@ pub fn check_golden_with(
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Checked, Vec<Diagnostic>> {
-    let lowered = lower(
+    let mut lowered = lower(
         golden,
         libs,
         lib,
@@ -102,6 +102,28 @@ pub fn check_golden_with(
             datapath,
             carriers: None,
         },
+    )?;
+    // `synth.lower` propagates the constants of the instances into the modules, so the netlist
+    // is compared with the propagated modules, as the Bit IR of `synth.map` is. The pass is
+    // checked here as it is in `synth.lower`, so its folding rules are not trusted: the facts
+    // are read again from the result, and every changed module is compared with the lowered
+    // module with only those constants substituted.
+    let tops = crate::specialise::tops_in(
+        &lowered.bit,
+        golden,
+        design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
+    );
+    let before = lowered.bit.clone();
+    let tied = crate::specialise::propagate_port_constants(&mut lowered.bit, &tops)
+        .map_err(|d| vec![d])?;
+    tied.verify_premises(&lowered.bit, &tops)
+        .map_err(|d| vec![d])?;
+    crate::specialise::check_propagation(
+        &tied.reference(&before).map_err(|d| vec![d])?,
+        &lowered.bit,
+        &tied,
+        opts,
+        job,
     )?;
     let hints = subject.map(|(s, t)| golden_hints(&lowered.bit, s, t));
     let c = compare_netlist(

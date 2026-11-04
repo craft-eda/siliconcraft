@@ -1211,6 +1211,7 @@ fn section_registry_has_rtl() {
             "pdn",
             "rtl",
             "slang.bundle",
+            "tops",
             "word",
             "word.golden"
         ]

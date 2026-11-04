@@ -26,9 +26,11 @@ pub mod map;
 pub mod matchlib;
 pub mod narrow;
 pub mod runner;
+pub mod specialise;
 pub mod stored;
 pub mod sweep;
 pub mod timing;
+pub mod tops;
 pub mod word;
 
 pub use check::{Checked, check_golden, check_golden_with};
@@ -61,10 +63,15 @@ pub use matchlib::{
 };
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
+pub use specialise::{
+    Forced, ModuleConstants, Premise, Propagated, check_propagation, propagate_port_constants,
+    tops_in,
+};
 pub use stored::{LIT_NETS, MAP_RECORD, MapRecord, StoredLitNets};
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
 pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
     TimingProvider, TrialWire, WireModel, wire_model,
 };
+pub use tops::{TOPS, Tops};
 pub use word::{WordRefinement, WordSubject};

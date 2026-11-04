@@ -226,6 +226,7 @@ fn finish(
     let ir = subject.ir;
     let modules = ir.modules();
     let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();
+    let top_ids: Vec<u32> = lowered.tops.iter().map(|m| m.raw()).collect();
     let tops = lowered
         .tops
         .iter()
@@ -243,6 +244,7 @@ fn finish(
     let set = t
         .set_extension(Arc::new(ir))
         .and_then(|()| t.set_extension(Arc::new(golden)))
+        .and_then(|()| t.set_extension(Arc::new(sc_synth::Tops::new(&top_ids))))
         .and_then(|()| t.set_extension(Arc::new(ElabBundle::new(bundle))));
     if let Err(e) = set {
         drop(t);

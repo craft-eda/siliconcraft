@@ -499,6 +499,14 @@ title = "Reducing the multiplicative complexity in logic networks for cryptograp
 venue = "DAC"
 year = 2019
 
+[callahan86]
+authors = ["David Callahan", "Keith D. Cooper", "Ken Kennedy", "Linda Torczon"]
+title = "Interprocedural constant propagation"
+venue = "Proceedings of the 1986 SIGPLAN symposium on Compiler construction"
+pages = "152-161"
+year = 1986
+doi = "10.1145/12276.13327"
+
 [parhami]
 authors = ["Parhami"]
 title = "Computer Arithmetic: Algorithms and Hardware Designs"

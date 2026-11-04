@@ -18,6 +18,7 @@ mod narrow;
 mod runner;
 mod scope;
 mod seq;
+mod specialise;
 mod stored;
 mod sweep;
 mod word;

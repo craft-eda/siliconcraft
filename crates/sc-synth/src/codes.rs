@@ -52,6 +52,14 @@ pub const SYN0117: Code = Code::error("SYN0117");
 pub const SYN0118: Code = Code::note("SYN0118");
 /// The SAT model of the proof of a redundant hold is not a difference.
 pub const SYN0119: Code = Code::error("SYN0119");
+/// Input bits of a module are tied to the same constant at every instance.
+pub const SYN0120: Code = Code::note("SYN0120");
+/// Outputs of instances are constant because the callee drives them with a constant.
+pub const SYN0121: Code = Code::note("SYN0121");
+/// The constant propagation across modules fails its own check.
+pub const SYN0122: Code = Code::error("SYN0122");
+/// The check of the constant propagation across modules does not decide.
+pub const SYN0123: Code = Code::error("SYN0123");
 /// A worker job of the logic optimisation failed.
 pub const SYN0201: Code = Code::error("SYN0201");
 /// A job result was not accepted: its gain is below the threshold.
@@ -349,6 +357,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0119,
         summary: "the SAT model of the proof of a redundant hold is not a difference",
         explanation: "The proof that a hold of a register is redundant, and the check after its removal (see `SYN0117`), use the SAT solver above 8 atoms, and turn a model of the solver back into atom values that they walk through both sides. Here the walk reaches the same bits on both sides, so the clauses do not describe the register as the walk reads it. The fault is in the check, not in the design or in the pass; the Word IR is left as it was. The message names the module and the register. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0120,
+        summary: "input bits of a module are tied to the same constant at every instance",
+        explanation: "Modules are kept (`hier.mode = keep`) and lowered once, so a parent that ties an input of a child to a constant cannot change the logic of the child by itself. The lowering propagates the constant into the child when every instance of the child ties the bit to the same constant (a constant that comes through the input of the parent counts when all instances of the parent tie it): the input node is replaced by the constant in the child and the gates it decides are folded. A top gets none, even when another module instantiates it. The message names the module, the number of input bits and the number of gates folded. The ports and the instance connections do not change. An input bit that two instances tie to different values, or that any instance drives with a signal, is left alone. One note for each module that got a constant input. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0121,
+        summary: "outputs of instances are constant because the callee drives them with a constant",
+        explanation: "Modules are kept and lowered once. When a module drives an output port bit with a constant, the matching output of each instance of the module is that constant, and the lowering replaces the instance output node in the parent by it and folds the gates it decides. The message names the module that holds the instances, the number of instance outputs and the number of gates folded. The ports and the instance connections do not change. One note for each module that got a constant instance output. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0122,
+        summary: "the constant propagation across modules fails its own check",
+        explanation: "After it propagates constants across module boundaries (see `SYN0120`), the lowering reads the facts again from the result (every instance of the module ties the bit to the constant; the callee drives the instance output with the constant) and compares each changed module with the module before the pass with only those constants substituted and no gate folded. A fact that does not hold, or a module that differs from that reference, is this code; the message names the module and, for a difference, gives a counterexample. The fault is in the pass, not in the design; the Bit IR is left as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0123,
+        summary: "the check of the constant propagation across modules does not decide",
+        explanation: "The comparison of a module after the constant propagation (see `SYN0122`) is bounded by `sat.inproc_conflicts`. The module here has outputs that the comparison leaves open, so the result is not accepted: an unchecked output is never a pass. Raise the budget to decide it. The message names the module and the number of open outputs. The Bit IR is left as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,

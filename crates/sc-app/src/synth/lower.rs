@@ -10,11 +10,15 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::{Code, Diagnostic, Severity};
 use sc_api::knob::Knobs;
 use sc_bit::{BitIr, NodeKind};
-use sc_check::CheckKnobs;
+use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_kernel::{Ctx, TaskKey};
+use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0001, SYN0005, SYN0006, SYN0109, SYN0110};
 use sc_synth::lower::check::self_check_with;
-use sc_synth::{DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, lower_with};
+use sc_synth::{
+    DatapathKnobs, DontUse, LowerOpts, MatchLib, SynthKnobs, TOPS, Tops, check_propagation,
+    lower_with, propagate_port_constants, tops_in,
+};
 use sc_word::{VerifyOptions, WORD, WordIr, verify};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -111,6 +115,47 @@ fn refuse(ctx: &mut Ctx, diags: Vec<Diagnostic>, code: Code, side: &str) -> Resu
     ))
 }
 
+/// Propagates the constants across module boundaries, verifies the result and reports the
+/// counts as metrics and the notes `SYN0120` and `SYN0121`.
+fn propagate_constants(
+    ctx: &mut Ctx,
+    bit: &mut BitIr,
+    design: &sc_db::Design,
+    word: &WordIr,
+    opts: Option<&CheckOpts>,
+) -> Result<(), Diagnostic> {
+    let tops = tops_in(bit, word, design.ext::<Tops>(&TOPS));
+    let before = bit.clone();
+    let tied = propagate_port_constants(bit, &tops)
+        .map_err(|d| fail(ctx, vec![d], "propagating the constants"))?;
+    let report = sc_bit::verify(bit, &design.dp_regions);
+    refuse(ctx, report.diags, SYN0001, "result")?;
+    tied.verify_premises(bit, &tops)
+        .map_err(|d| fail(ctx, vec![d], "checking the constant propagation"))?;
+    if let Some(opts) = opts.filter(|_| !tied.modules.is_empty()) {
+        let _check = ctx.env.live.phase("propagation_check");
+        let reference = tied
+            .reference(&before)
+            .map_err(|d| fail(ctx, vec![d], "checking the constant propagation"))?;
+        if let Err(diags) = check_propagation(&reference, bit, &tied, opts, &ctx.env.job) {
+            return Err(fail(ctx, diags, "checking the constant propagation"));
+        }
+    }
+    for (name, v) in [
+        ("constant_inputs", tied.ports()),
+        ("constant_outputs", tied.outputs()),
+        ("folded_gates", tied.gates()),
+    ] {
+        ctx.env
+            .events
+            .metric(None, &format!("synth.lower.{name}"), f64::from(v));
+    }
+    for d in tied.notes(bit) {
+        ctx.env.emit(d);
+    }
+    Ok(())
+}
+
 /// Records the counts as metrics.
 fn record(ctx: &mut Ctx, out: &Lowering) {
     for (name, v) in [
@@ -140,13 +185,14 @@ impl Command<Ctx> for LowerCmd {
             "Lower the Word IR to the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "datapath", "check"],
+            &["synth", "datapath", "check", "sat"],
             &[],
         )
         .with_description(
             "Lowers the Word IR of the design to the Bit IR: one module for each module that is not a library module, with the same name and one port per bit. A module is lowered after the modules it instantiates.\n\n\
             The rules: constants and `slice`, `concat`, `replicate`, `zext` and `sext` make no node. `and`, `or` and `xor` of any number of operands, and the reductions, are balanced trees. `mux` is `(s & t) | (!s & f)` per bit. `onehot_mux` is the OR of the data ANDed with their select bits. `dontcare` takes 0 (`SYN0102`, one note per module). A register is one named flop per bit, a latch one named latch per bit and a clock gate one named element. The enable and the synchronous reset of a register stay controls of its flops where a usable flop of the library can carry them, so `synth.map` chooses how to build them; a control that no flop can carry goes into the data, where the logic optimisation sees it. The name is the declared name of the bit, such as `q[5]`. An instance of a library cell is a fixed cell whose pins are named by their index in the master. A `tristate` that drives an output port is a tri-state port node on the smallest usable cell with a three-state output (`SYN0103` when there is none). Any other `tristate` is `SYN0105`. `add` of two operands, `sub` and `neg` are one Brent-Kung adder (`a - b` is `a + !b + 1`). `icmp` is an XOR and a balanced OR for equality and the carry of `a - b` for the orderings, with the overflow correction for the signed ones. `shl`, `shru` and `shrs` are a logarithmic barrel shifter, and an amount at or above the width gives 0, or the sign fill for `shrs`. `add` of more than two operands and `mul` are a Dadda counter tree of full and half adders followed by the Brent-Kung adder; a product of two sign extensions is a Baugh-Wooley array and a constant factor is a sum of shifts by canonical signed digits. `divu`, `divs`, `modu` and `mods` are a slice or a shift for a power of two and a restoring array otherwise; a divisor that is the constant 0 gives 0 (`SYN0113`). An op without a rule is `SYN0101`. Every node carries the datapath region tag of its op.\n\n\
-            With `synth.self_check` on, which is the default, the result is compared with the Word IR of the design by the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
+            After the lowering, constants are propagated across module boundaries (interprocedural constant propagation, Callahan et al. 1986): a constant that every instance of a module ties to the same input bit replaces the input node in the module, and an output bit of a module that is a constant makes the matching output of each instance a constant. The gates a constant decides are folded and the constants that follow cross the next boundary, until nothing new is found. The ports and the instance connections do not change; an input bit that two instances tie to different values, or that one instance drives with a signal, is left alone. One note `SYN0120` for each module that got constant inputs and `SYN0121` for each that got constant instance outputs. A top (`synth.elaborate` records them) gets no constants on its inputs. The pass checks itself: the facts are read again from the result and, with `synth.self_check`, each changed module is compared by SAT (`sat.inproc_conflicts`) with the module before the pass with only those constants substituted, in the optional phase `propagation_check` (`SYN0122`, `SYN0123`). `synth.check` runs the same pass and the same checks on the lowered Word IR before it compares.\n\n\
+            With `synth.self_check` on, which is the default, the result (before that propagation) is compared with the Word IR of the design by the reference evaluator on `check.sim_words` words of 64 random patterns for each module, on the care bits of the evaluator. A difference is `CHK0001`. This is a check of our own work; sign-off is the external checker. The command fails on any error and leaves the design as it was.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -176,13 +222,14 @@ command = "synth.lower"
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0101", "SYN0102", "SYN0103", "SYN0105",
             "SYN0106", "SYN0107", "SYN0108", "SYN0109", "SYN0110", "SYN0111", "SYN0112", "SYN0113",
+            "SYN0120", "SYN0121", "SYN0122", "SYN0123",
             "SYN0303", "SYN0304",
             "CHK0001",
         ])
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["verify_input", "lower", "verify_result", "commit"])
-        .with_optional_phases(&["self_check"])
+        .with_optional_phases(&["self_check", "propagation_check"])
         .with_progress(&[("lower", "modules"), ("self_check", "modules")])
         .with_summary(&["synth.lower.flops", "synth.lower.and_nodes"])
         .with_facts(
@@ -224,7 +271,7 @@ command = "synth.lower"
             Ok(l) => l,
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
-        let lowered = match lower_with(
+        let mut lowered = match lower_with(
             word,
             libs,
             &lib,
@@ -270,6 +317,18 @@ command = "synth.lower"
                 "pass synth.lower was not compared with its input",
             ));
         }
+        // The modules are compared with the Word IR above; from here on a constant that every
+        // instance ties to an input is part of the module (`synth.check` does the same).
+        let sat = SatKnobs::from_values(&ctx.env.knobs)?;
+        let opts = synth.self_check.then(|| CheckOpts {
+            sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
+            budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
+            escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
+            members: MEMBER_TRIES,
+            local: check.local_match,
+            seed: ctx.env.rng(TaskKey(1)).next_u64(),
+        });
+        propagate_constants(ctx, &mut lowered.bit, design, word, opts.as_ref())?;
         let _commit = ctx.env.live.phase("commit");
         record(ctx, &out);
         for d in lowered.diags {

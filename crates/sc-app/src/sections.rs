@@ -27,6 +27,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_word::WORD_GOLDEN,
         &sc_synth::LIT_NETS,
         &sc_synth::MAP_RECORD,
+        &sc_synth::TOPS,
     ] {
         reg.register(def)
             .expect("the extension definitions of this build are valid");
@@ -59,6 +60,7 @@ mod tests {
                 "pdn",
                 "rtl",
                 "slang.bundle",
+                "tops",
                 "word",
                 "word.golden"
             ]

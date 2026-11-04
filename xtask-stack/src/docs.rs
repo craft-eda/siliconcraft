@@ -1407,6 +1407,7 @@ mod tests {
             ("pdn", "The power grid: supply nets, patterns"),
             ("rtl", "The RTL sources"),
             ("slang.bundle", "request bundle"),
+            ("tops", "The top modules of the elaboration"),
             ("word", "The Word IR: word-level modules, ops and values."),
             ("word.golden", "frozen copy"),
         ] {
@@ -1416,7 +1417,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 9);
+        assert_eq!(page.matches("### Extension `").count(), 10);
     }
 
     #[test]
