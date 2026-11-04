@@ -504,65 +504,6 @@ fn establish_cut_relation(layers: &mut [TechnologyLayer], bottom: u32, cut: u32,
     }
 }
 
-#[cfg(test)]
-mod technology_tests {
-    use super::*;
-
-    #[test]
-    fn technology_source_kinds_and_all_directions_are_preserved() {
-        use sc_db::library::{Direction as D, LayerKind as K};
-        for (source, expected) in [
-            (K::Routing, TechnologyLayerKind::Routing),
-            (K::Cut, TechnologyLayerKind::Cut),
-            (K::Masterslice, TechnologyLayerKind::Masterslice),
-            (K::Overlap, TechnologyLayerKind::Overlap),
-            (K::Implant, TechnologyLayerKind::Implant),
-        ] {
-            assert_eq!(technology_kind(source), expected);
-        }
-        for (source, expected) in [
-            (D::Horizontal, RoutingDirection::Horizontal),
-            (D::Vertical, RoutingDirection::Vertical),
-            (D::Diag45, RoutingDirection::Diag45),
-            (D::Diag135, RoutingDirection::Diag135),
-        ] {
-            assert_eq!(technology_direction(source), expected);
-        }
-    }
-
-    #[test]
-    fn technology_cut_relation_requires_consistent_explicit_vias() {
-        let mut layers: Vec<_> = [
-            TechnologyLayerKind::Routing,
-            TechnologyLayerKind::Cut,
-            TechnologyLayerKind::Routing,
-            TechnologyLayerKind::Routing,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(id, kind)| TechnologyLayer {
-            id: id as u32,
-            name: id.to_string(),
-            kind,
-            direction: None,
-            stack_order: id as u32,
-            lower_routing_layer: None,
-            content: LayerContent::Unknown,
-        })
-        .collect();
-        assert_eq!(layers[1].lower_routing_layer, None);
-        establish_cut_relation(&mut layers, 0, 1, 2);
-        assert_eq!(layers[1].lower_routing_layer, Some(0));
-        establish_cut_relation(&mut layers, 0, 1, 2);
-        assert_eq!(layers[1].lower_routing_layer, Some(0));
-        establish_cut_relation(&mut layers, 0, 1, 3);
-        assert_eq!(layers[1].lower_routing_layer, Some(u32::MAX));
-        establish_cut_relation(&mut layers, 0, 1, 2);
-        assert_eq!(layers[1].lower_routing_layer, Some(u32::MAX));
-        assert_eq!(layers[0].lower_routing_layer, None);
-    }
-}
-
 fn write_labels(
     records: &mut Vec<TileRecord>,
     pool: &mut Vec<u8>,
@@ -603,4 +544,66 @@ fn write_labels(
     }
     records.truncate(write);
     Ok(())
+}
+
+#[cfg(test)]
+mod technology_tests {
+    use super::*;
+
+    #[test]
+    fn technology_source_kinds_and_all_directions_are_preserved() {
+        use sc_db::library::{Direction as D, LayerKind as K};
+        for (source, expected) in [
+            (K::Routing, TechnologyLayerKind::Routing),
+            (K::Cut, TechnologyLayerKind::Cut),
+            (K::Masterslice, TechnologyLayerKind::Masterslice),
+            (K::Overlap, TechnologyLayerKind::Overlap),
+            (K::Implant, TechnologyLayerKind::Implant),
+        ] {
+            assert_eq!(technology_kind(source), expected);
+        }
+        for (source, expected) in [
+            (D::Horizontal, RoutingDirection::Horizontal),
+            (D::Vertical, RoutingDirection::Vertical),
+            (D::Diag45, RoutingDirection::Diag45),
+            (D::Diag135, RoutingDirection::Diag135),
+        ] {
+            assert_eq!(technology_direction(source), expected);
+        }
+    }
+
+    #[test]
+    fn technology_cut_relation_requires_consistent_explicit_vias() {
+        let mut layers: Vec<_> = [
+            TechnologyLayerKind::Routing,
+            TechnologyLayerKind::Cut,
+            TechnologyLayerKind::Routing,
+            TechnologyLayerKind::Routing,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(id, kind)| {
+            let id = u32::try_from(id).unwrap();
+            TechnologyLayer {
+                id,
+                name: id.to_string(),
+                kind,
+                direction: None,
+                stack_order: id,
+                lower_routing_layer: None,
+                content: LayerContent::Unknown,
+            }
+        })
+        .collect();
+        assert_eq!(layers[1].lower_routing_layer, None);
+        establish_cut_relation(&mut layers, 0, 1, 2);
+        assert_eq!(layers[1].lower_routing_layer, Some(0));
+        establish_cut_relation(&mut layers, 0, 1, 2);
+        assert_eq!(layers[1].lower_routing_layer, Some(0));
+        establish_cut_relation(&mut layers, 0, 1, 3);
+        assert_eq!(layers[1].lower_routing_layer, Some(u32::MAX));
+        establish_cut_relation(&mut layers, 0, 1, 2);
+        assert_eq!(layers[1].lower_routing_layer, Some(u32::MAX));
+        assert_eq!(layers[0].lower_routing_layer, None);
+    }
 }

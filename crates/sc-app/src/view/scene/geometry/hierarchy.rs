@@ -1,6 +1,16 @@
-use super::*;
+use super::{
+    Availability, Leaf, MISSING_LIBRARY, MISSING_SHAPES, Projection, UNPLACED, charge, coordinates,
+    exhausted, oriented, rect64,
+};
 use crate::view::{ViewBudget, ViewReservation};
-use sc_view::request::TileQuery;
+use sc_core::geom::{Orient, Point, Rect};
+use sc_db::{Design, MasterRef, PlaceStatus};
+use sc_kernel::Job;
+use sc_view::{
+    ObjectId, ObjectKind,
+    error::ViewError,
+    request::{LayerKind, TileQuery},
+};
 use std::mem::size_of;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -64,6 +74,10 @@ pub(in crate::view::scene) struct Prepared {
     _credit: ViewReservation,
 }
 impl Prepared {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass that sizes, reserves and fills every summary table"
+    )]
     pub(in crate::view::scene) fn new(
         d: &Design,
         budget: &ViewBudget,
@@ -172,8 +186,10 @@ impl Prepared {
             }
             for via in libs.vias() {
                 charge(job, 1)?;
-                let mut s = Summary::default();
-                s.unsupported = via.shapes.is_empty();
+                let mut s = Summary {
+                    unsupported: via.shapes.is_empty(),
+                    ..Summary::default()
+                };
                 for shape in &via.shapes {
                     charge(job, 1)?;
                     if shape.layer.raw() as usize >= libs.layers().len() {
@@ -317,6 +333,10 @@ pub(in crate::view::scene) struct Owner {
     pub layers: u16,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over every owner table with its availability bookkeeping"
+)]
 pub(in crate::view::scene) fn enumerate_owners(
     d: &Design,
     prepared: &Prepared,
@@ -533,7 +553,7 @@ pub(in crate::view::scene) fn enumerate_owners(
                 LayerKind::Vias,
                 match *d.vias.via.get(row) {
                     sc_db::ViaRef::Lib(_) => MISSING_LIBRARY,
-                    _ => 1 << 9,
+                    sc_db::ViaRef::Design(_) => 1 << 9,
                 },
             );
         }
@@ -568,6 +588,10 @@ pub(in crate::view::scene) fn enumerate_owners(
     Ok(availability)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one dispatch over the owner kinds sharing one emitter"
+)]
 pub(in crate::view::scene) fn expand_owner(
     d: &Design,
     prepared: &Prepared,
@@ -660,7 +684,7 @@ pub(in crate::view::scene) fn expand_owner(
             if q.lod >= 2 {
                 let summary = match *d.insts.master.get(owner.row) {
                     MasterRef::LibCell(id) => prepared.masters.get(id.raw() as usize),
-                    _ => None,
+                    MasterRef::Module(_) => None,
                 };
                 let admits = |index| {
                     q.min_area == 0 || summary.is_none_or(|s| s.max_area[index] >= q.min_area)
@@ -1001,7 +1025,7 @@ mod tests {
         let measure = |shape_count| {
             let mut libs = library();
             let master = &mut Arc::make_mut(&mut libs.libs[0].library).masters[0];
-            let shape = master.pins[0].shapes[0].clone();
+            let shape = master.pins[0].shapes[0];
             master.pins[0].shapes = vec![shape; shape_count];
             let mut db = Db::new();
             db.configure_view_accounting(100_000);
@@ -1099,6 +1123,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario with its setup and expectations"
+    )]
     fn generated_via_small_window_visits_only_nearby_cuts() {
         use sc_core::id::LayerId;
         use sc_db::{RouteKind, RouteShape, RouteStatus, Via, ViaRef};
@@ -1216,7 +1244,7 @@ mod tests {
         })
         .unwrap();
         got.retain(intersects);
-        assert!(!got.is_empty());
+        assert_ne!(got.len(), 0);
         assert!(got.iter().all(|leaf| leaf.via_cut == Some(0)));
         got.sort();
         want.sort();
@@ -1434,14 +1462,14 @@ mod tests {
 
     #[test]
     fn area_uses_both_dimensions_even_for_thin_routes() {
+        use sc_core::id::LayerId;
+        use sc_db::{RouteKind, RouteShape, RouteStatus, Seg, SegForm};
         assert_eq!(area([-10, 7, 990, 8]), 1000);
         assert!(area([-10, 7, 990, 8]) >= 500);
         assert_eq!(
             area([i32::MIN, i32::MIN, i32::MAX, i32::MAX]),
             u64::from(u32::MAX) * u64::from(u32::MAX)
         );
-        use sc_core::id::LayerId;
-        use sc_db::{RouteKind, RouteShape, RouteStatus, Seg, SegForm};
         let mut db = Db::new();
         db.configure_view_accounting(100_000);
         let mut tx = db.begin();
@@ -1520,6 +1548,6 @@ mod tests {
             })
             .unwrap();
         }
-        assert!(leaves.is_empty());
+        assert_eq!(leaves.len(), 0);
     }
 }

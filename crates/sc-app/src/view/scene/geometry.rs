@@ -488,6 +488,10 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
     fn generated_via(&mut self, index: u32, at: Point, orient: Orient) -> Result<(), ViewError> {
         self.generated_via_window(index, at, orient, None, 0)
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one grid walk with its window clipping"
+    )]
     fn generated_via_window(
         &mut self,
         index: u32,
@@ -575,7 +579,9 @@ impl<'a, F: FnMut(Leaf) -> Result<(), ViewError>> Projection<'a, F> {
                 .div_euclid(step)
                 .saturating_add(1)
                 .clamp(0, i64::from(count));
-            (first as u32)..(last.max(first) as u32)
+            // Both bounds are clamped to 0..=count, so the conversion always fits.
+            let to_u32 = |v: i64| u32::try_from(v).unwrap_or(count);
+            to_u32(first)..to_u32(last.max(first))
         };
         let (rows, cols) = if let Some(w) = window {
             (
