@@ -125,7 +125,8 @@ Each arc can carry a fit per output edge. The decision and its evidence are on t
 "Cell delay model".
 
 Delay is the plane `d = a + b*h + c*s + e*ln(s)`. `h` is the gain, the load over the
-capacitance of the arc's `from` pin. `s` is the input slew in ps. The output slew is the line
+capacitance of the arc's `from` pin (`Master::gain_cap_ff`: for a `from` pin that is an output, whose
+`cap_ff` is 0, the smallest positive input capacitance of the cell). `s` is the input slew in ps. The output slew is the line
 `s_out = f + g*h`.
 
 Sampling, per arc and edge, from the NLDM tables:
@@ -165,7 +166,7 @@ without the log term (note `LB0033`). A final fit with `b < 0`, or `c < 0` witho
 is kept and reported (warning `LB0034`). An edge with no transition table gets no output slew
 fit (note `LB0035`). Too few distinct sampled slews drop the slew terms or the log term (note
 `LB0036`). One load point gives `b = 0` (warning `LB0009`). `C_in <= 0` gives no fit
-(`LB0010`). A constant table, a table without a load axis, or no `cell_rise` and no
+(`LB0010`, or `LB0083` for an arc from an output pin). A constant table, a table without a load axis, or no `cell_rise` and no
 `cell_fall` gives no fit (note `LB0027`). An arc with one of the two tables gets a fit for that
 edge only. A table value or axis point that is not finite (`LB0007`), above 1e9 in magnitude
 (`LB0030`) or a malformed table (`LB0015`) gives an error and no fit; no value is replaced by 0. A

@@ -78,7 +78,7 @@ fn arc_delay(lib: &Library, m: &Master, arc: &TimingArc, gain: f64) -> f64 {
             .map(|f| f.delay_ps(gain, slew))
             .fold(0.0, f64::max);
     }
-    let cap = m.pins.get(usize::from(arc.from)).map_or(0.0, |p| p.cap_ff);
+    let cap = m.gain_cap_ff(arc.from);
     let value = |v: TableVar| match v {
         TableVar::LoadFf => gain * cap,
         _ => slew,

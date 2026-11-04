@@ -204,8 +204,9 @@ pub struct ArcRec {
     pub constraint: [Option<TableRef>; 2],
     /// The index of the fit in [`PackedLib::fits`], if the arc has one.
     pub fit: Option<u32>,
-    /// The plain `cap_ff` of the `from` pin: the `C_in` the gain `h = C_load / C_in` of the fit
-    /// is defined with.
+    /// `Master::gain_cap_ff` of the `from` pin: the `C_in` the gain `h = C_load / C_in` of the
+    /// fit is defined with (the pin capacitance, or for an output pin the smallest positive
+    /// input capacitance of the cell).
     pub from_cap_ff: f64,
     /// The fixed delay of a [`DelayKind::Unit`] library. Such an arc has slew 0 in both modes.
     pub unit_ps: Option<f64>,
@@ -425,7 +426,7 @@ impl PackedLib {
             s
         };
         let [cr, cf, sr, sf, kr, kf] = six;
-        let from_cap_ff = m.pins.get(usize::from(arc.from)).map_or(0.0, |p| p.cap_ff);
+        let from_cap_ff = m.gain_cap_ff(arc.from);
         // A fit scales the load by the capacitance of the `from` pin, so it needs one. The
         // library build makes no fit without it; an arc that has one anyway reads its tables.
         let fit = match &arc.fit {

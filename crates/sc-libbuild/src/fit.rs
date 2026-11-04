@@ -1,6 +1,6 @@
 //! Fitted cell delay: `d = a + b*h + c*s + e*ln(s)` per timing arc and output edge.
 //!
-//! `h = C_load / C_in` is the gain, with `C_in` the `cap_ff` of the arc's `from` pin, and `s`
+//! `h = C_load / C_in` is the gain, with `C_in` the `Master::gain_cap_ff` of the arc's `from` pin, and `s`
 //! is the input slew in ps. The model is the logical-effort line `d = p + g*h` (Sutherland,
 //! Sproull and Harris, "Logical Effort: Designing Fast CMOS Circuits", 1999) with `p` a
 //! function of the input slew. The output slew is the line `s_out = f + g*h`. The decision and
@@ -70,7 +70,7 @@ use std::sync::Arc;
 
 use crate::codes::{
     LB0007, LB0009, LB0010, LB0015, LB0025, LB0027, LB0029, LB0030, LB0031, LB0032, LB0033, LB0034,
-    LB0035, LB0036, LB0043,
+    LB0035, LB0036, LB0043, LB0083,
 };
 use crate::ctx::Ctx;
 use crate::units::MAX_TABLE_VALUE;
@@ -1195,7 +1195,7 @@ impl FitSummary {
 /// Sets `lib.ref_slew` and `arc.fit` for every arc of `lib`. See the module comment for the
 /// outcomes.
 ///
-/// `C_in` is the `cap_ff` of the arc's `from` pin. An out-of-range `from` is `LB0025`. A
+/// `C_in` is the `Master::gain_cap_ff` of the arc's `from` pin. An out-of-range `from` is `LB0025`. A
 /// library without any arc that has both delay tables needs no reference slew; its
 /// `ref_slew` is `None`.
 pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) -> FitSummary {
@@ -1239,7 +1239,15 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) -> FitSu
     };
     let mut stats = Stats::default();
     for m in &mut lib.masters {
-        let pins: Vec<(String, f64)> = m.pins.iter().map(|p| (p.name.clone(), p.cap_ff)).collect();
+        let caps: Vec<f64> = (0..m.pins.len())
+            .map(|i| u16::try_from(i).map_or(0.0, |i| m.gain_cap_ff(i)))
+            .collect();
+        let pins: Vec<(String, f64)> = m
+            .pins
+            .iter()
+            .zip(caps)
+            .map(|(p, c)| (p.name.clone(), c))
+            .collect();
         for arc in &mut m.arcs {
             let name_of = |i: u16| pins.get(usize::from(i)).map_or("?", |p| p.0.as_str());
             let name = Name {
@@ -1259,6 +1267,21 @@ pub(crate) fn apply(lib: &mut Library, knobs: &FitKnobs, ctx: &mut Ctx) -> FitSu
                 arc.fit = None;
                 continue;
             };
+            if *c_in <= 0.0
+                && m.pins
+                    .get(usize::from(arc.from))
+                    .is_some_and(|p| p.direction == PinDirection::Output)
+                && is_fitted_kind(arc.kind)
+            {
+                ctx.fold(
+                    LB0083,
+                    "",
+                    &format!("no delay fit ({name}): the arc starts at an output pin and the cell has no input with capacitance"),
+                    None,
+                );
+                arc.fit = None;
+                continue;
+            }
             arc.fit = fit_arc(arc, *c_in, &su, &name, &mut stats, ctx).map(Arc::new);
         }
     }
@@ -1902,6 +1925,43 @@ mod tests {
         let g = f.rise_slew.as_ref().unwrap();
         assert!(g.g_ps > 0.0);
         assert!(f.rise.as_ref().unwrap().in_range(1.0, 1e6));
+    }
+
+    #[test]
+    fn arc_from_an_output_takes_the_smallest_input_cap_as_its_gain_unit() {
+        let mut m = inverter();
+        let (i, o) = inverter_pins(&m).unwrap();
+        let cap = m.pins[i].cap_ff;
+        assert!(cap > 0.0);
+        m.arcs[0].from = u16::try_from(o).unwrap();
+        m.arcs[0].to = u16::try_from(i).unwrap();
+        let mut lib = lib_of(vec![m]);
+        apply(&mut lib, &FitKnobs::default(), &mut Ctx::new());
+        assert!(lib.masters[0].arcs[0].fit.is_some());
+        assert_eq!(
+            lib.masters[0]
+                .gain_cap_ff(u16::try_from(o).unwrap())
+                .to_bits(),
+            cap.to_bits()
+        );
+    }
+
+    #[test]
+    fn arc_from_an_output_in_a_cell_without_input_cap_is_lb0083() {
+        let mut m = inverter();
+        let (i, o) = inverter_pins(&m).unwrap();
+        m.pins[i].cap_ff = 0.0;
+        m.arcs[0].from = u16::try_from(o).unwrap();
+        m.arcs[0].to = u16::try_from(i).unwrap();
+        let mut lib = lib_of(vec![m]);
+        let mut ctx = Ctx::new();
+        apply(&mut lib, &FitKnobs::default(), &mut ctx);
+        let d = ctx.finish();
+        let d: Vec<_> = d.iter().filter(|d| d.code().as_str() == "LB0083").collect();
+        assert_eq!(d.len(), 1);
+        assert!(d[0].message.contains("inv_1"), "{}", d[0].message);
+        assert_eq!(d[0].severity(), Severity::Warning);
+        assert!(lib.masters[0].arcs[0].fit.is_none());
     }
 
     #[test]

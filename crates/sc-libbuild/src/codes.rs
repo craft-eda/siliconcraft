@@ -265,6 +265,15 @@ pub const LB0079: Code = Code::note("LB0079");
 /// A design-rule limit of a Liberty file is negative.
 pub const LB0080: Code = Code::error("LB0080");
 
+/// A timing group has an output pin as `related_pin`.
+pub const LB0081: Code = Code::note("LB0081");
+
+/// A timing group with an output `related_pin` has no `timing_sense`.
+pub const LB0082: Code = Code::warning("LB0082");
+
+/// An arc from an output pin has no gain unit: the cell has no input with capacitance.
+pub const LB0083: Code = Code::warning("LB0083");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -908,6 +917,33 @@ pub const CODES: &[CodeInfo] = &[
                       after unit conversion. The limit is left out. The message names the \
                       attribute. Severity: error.",
     },
+    CodeInfo {
+        code: LB0081,
+        summary: "timing group from an output pin",
+        explanation: "A timing group has an output pin as `related_pin`. The Liberty \
+                      Reference Manual (R-2020.09 p330) implies it is allowed and requires a \
+                      `timing_sense`. The group is stored as an arc from the output pin, \
+                      and its delay fit takes the smallest input capacitance of the cell \
+                      as the unit of the gain. One note with a count, naming the first \
+                      arc. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0082,
+        summary: "output related_pin without timing_sense",
+        explanation: "A timing group with an output pin as `related_pin` has no \
+                      `timing_sense`, which the Liberty Reference Manual (R-2020.09 p330) \
+                      requires for it. The sense is not derived from the function of the \
+                      output, so the arc is stored as `non_unate`. One warning with a \
+                      count, naming the first arc. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0083,
+        summary: "arc from an output pin without a gain unit",
+        explanation: "A timing arc starts at an output pin and its cell has no input or \
+                      inout pin with a capacitance above zero, so the gain of a delay fit \
+                      has no unit. The arc gets no delay fit. One warning with a count, \
+                      naming the first arc. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -923,9 +959,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0080 with no gap.
-        assert_eq!(CODES.len(), 80);
-        for n in 1..=80 {
+        // LB0001 to LB0083 with no gap.
+        assert_eq!(CODES.len(), 83);
+        for n in 1..=83 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

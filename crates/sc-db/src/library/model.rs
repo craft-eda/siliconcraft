@@ -783,6 +783,31 @@ pub fn ideal_tree_stages(gain: f64, target: f64) -> u32 {
     k - 1
 }
 
+impl Master {
+    /// The capacitance `C_in` in fF that the gain `h = C_load / C_in` of a delay fit of an arc
+    /// from pin `from` is defined with.
+    ///
+    /// The `cap_ff` of the pin when it is an input or inout. A pin that only drives (an arc
+    /// whose `related_pin` is an output, Liberty RM R-2020.09 p330) has none, so the gain takes
+    /// the smallest positive input capacitance of the cell as its unit: a convention, since the
+    /// arc has no input of its own. Zero when there is none, or `from` is not a pin.
+    #[must_use]
+    pub fn gain_cap_ff(&self, from: u16) -> f64 {
+        let Some(pin) = self.pins.get(usize::from(from)) else {
+            return 0.0;
+        };
+        if pin.direction != PinDirection::Output {
+            return pin.cap_ff;
+        }
+        self.pins
+            .iter()
+            .filter(|p| matches!(p.direction, PinDirection::Input | PinDirection::Inout))
+            .map(|p| p.cap_ff)
+            .filter(|c| *c > 0.0)
+            .fold(0.0, |m: f64, c| if m == 0.0 || c < m { c } else { m })
+    }
+}
+
 impl Fit {
     /// The delay in ps at gain `h` and input slew `s_ps`.
     ///
