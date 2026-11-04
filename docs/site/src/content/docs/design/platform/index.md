@@ -32,3 +32,31 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 7. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
 8. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
 9. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.
+
+## Allocator
+
+### Decision
+
+The sc tool and its workers use the system allocator (glibc malloc). No allocator crate is linked, and no code calls `malloc_trim`.
+
+The rule was fixed before the runs. Another allocator is adopted when, on the pulp_c910 and snitch_cluster.default timing flows, peak RSS drops by at least 10 %, CPU time is no worse than 3 % at comparable load and the outputs are byte-identical. Otherwise `malloc_trim(0)` at the step boundary is adopted when it meets the same rule. Neither option met the rule on both designs, so neither is used.
+
+### Evidence
+
+Measured on 2026-11-04 with the `timing_estimate` flow on the sky130 netlists: pulp_c910 with 1.33 M cells and snitch_cluster with 3.67 M cells, on 16 cores. Runs were interleaved A/B, three pairs per design and thread count. The report files were byte-identical in every sample. Peak RSS was stable within 2 % across the samples, and the load average was between 2 and 32.
+
+| Variant | Design | Peak RSS | Change |
+| --- | --- | --- | --- |
+| mimalloc 3.5.3, loaded with `LD_PRELOAD` | pulp_c910, N threads | 4011 to 4253 MiB | +6.0 % |
+| mimalloc 3.5.3, loaded with `LD_PRELOAD` | pulp_c910, 1 thread | 3972 to 4011 MiB | +1.0 % |
+| mimalloc 3.5.3, loaded with `LD_PRELOAD` | snitch_cluster, N threads | 11886 to 9828 MiB | -17.3 % |
+| mimalloc 3.5.3, loaded with `LD_PRELOAD` | snitch_cluster, 1 thread | 11903 to 9825 MiB | -17.5 % |
+| `malloc_trim(0)` after every step | pulp_c910, N and 1 threads | - | +1.0 % and -0.4 % |
+| `malloc_trim(0)` after every step | snitch_cluster, N and 1 threads | - | -16.1 % and -18.3 % |
+
+The pulp_c910 peak is live timer data in the timing report step, so neither allocator has memory to return there. On snitch_cluster about 2 GB is free memory kept after reading and flattening. Both variants return it. The rule needs the drop on both designs, and pulp_c910 does not reach it with either variant.
+
+### What would change it
+
+- A peak that is freed memory kept by the allocator on both designs. An example is a timer peak that falls below the read and flatten peak, which would make the pulp_c910 peak return memory too.
+- A worker-heavy flow measured the same way. The slang workers were not part of this measurement.
