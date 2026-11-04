@@ -22,7 +22,7 @@ use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{InstId, LayerId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, MasterClass, Site, SiteClass};
-use sc_db::{Design, MasterRef, Snapshot};
+use sc_db::{Design, MasterRef, OverlayPin, OverlayRow, PlacementOverlay, Snapshot};
 
 use crate::codes;
 use crate::io_pins::{Tracks, boundary_points};
@@ -132,6 +132,33 @@ pub struct Plan {
 /// codes' causes: parameters, library, top module, existing floorplan, site, layer,
 /// instances, size, pins.
 pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
+    plan_scope(snap, p, Scope::Committed)
+}
+
+/// Plans the floorplan of the whole hierarchy for a trial placement: the area is the sum over
+/// the leaf instances of every module the top module reaches, module instances are walked
+/// (not `FLP0006`, not `FLP0018`), and an existing die, rows or I/O pins do not matter
+/// (no `FLP0004`): the plan goes to an overlay ([`Plan::overlay`]), never into the design. The
+/// hierarchy must be a tree, as `design.uniquify` makes it. The I/O pins are those of the top
+/// module. Nothing changes the design.
+///
+/// # Errors
+/// As [`init`], except `FLP0004`, `FLP0006` and `FLP0018`; `FLP0044` for a module that is
+/// instantiated twice.
+pub fn init_flat(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
+    plan_scope(snap, p, Scope::Flat)
+}
+
+/// Which instances a plan counts and which existing floorplan it tolerates.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// The top module's own instances, on a design with no floorplan.
+    Committed,
+    /// The leaf instances of every module below the top; any existing floorplan.
+    Flat,
+}
+
+fn plan_scope(snap: &Snapshot, p: &InitParams, scope: Scope) -> Result<Plan, Diagnostic> {
     check_params(p)?;
     let d = &snap.design;
     let libs = d
@@ -141,10 +168,12 @@ pub fn init(snap: &Snapshot, p: &InitParams) -> Result<Plan, Diagnostic> {
     let top = d
         .top
         .ok_or_else(|| Diagnostic::new(codes::NO_TOP, "the design has no top module"))?;
-    check_empty(d)?;
+    if scope == Scope::Committed {
+        check_empty(d)?;
+    }
     let (site_name, site) = choose_site(libs.sites(), p.site.as_deref())?;
     let (layer_id, layer) = choose_layer(libs, &p.io_layer)?;
-    let areas = cell_area(d, libs, top, p.macros)?;
+    let areas = cell_area(d, libs, top, p.macros, scope)?;
     let area = areas.cells + areas.macros;
 
     let geo = Geometry::new(p, libs.dbu_per_micron(), site, site_name, area)?;
@@ -459,12 +488,31 @@ struct Areas {
 /// The sum of the cell instance areas of the top module in square DBU, and the blocks apart.
 /// An instance of a pad, cover or ring master, of a block master when `macros` is `None`, or of
 /// a module is an error, so no area is left out.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the instances, then one check per cause"
+)]
 fn cell_area(
     d: &Design,
     libs: &sc_db::LibSet,
     top: sc_core::id::ModuleId,
     macros: Option<MacroMode>,
+    scope: Scope,
 ) -> Result<Areas, Diagnostic> {
+    // The modules whose instances count: the top module, or every module it reaches.
+    let reached: Option<Vec<Option<String>>> = if scope == Scope::Flat {
+        Some(sc_db::hier::module_prefixes(d).map_err(|s| {
+            Diagnostic::new(
+                codes::SHARED_MODULE,
+                format!(
+                    "instance {} is a second instance of module {} ({} in all); run design.uniquify before a trial floorplan",
+                    s.inst, s.module, s.count
+                ),
+            )
+        })?)
+    } else {
+        None
+    };
     let mut area: i128 = 0;
     let mut block_area: i128 = 0;
     let mut cells = 0_u64;
@@ -474,11 +522,20 @@ fn cell_area(
     let record = d.ext::<sc_db::HierRecord>(&sc_db::HIER);
     let mut blocks: Vec<Block> = Vec::new();
     for i in 0..d.insts.len() {
-        if !*d.insts.alive.get(i) || *d.insts.parent.get(i) != top {
+        if !*d.insts.alive.get(i) {
+            continue;
+        }
+        let parent = *d.insts.parent.get(i);
+        let counted = match &reached {
+            Some(r) => r[parent.index()].is_some(),
+            None => parent == top,
+        };
+        if !counted {
             continue;
         }
         let name = d.name(*d.insts.name.get(i));
         match *d.insts.master.get(i) {
+            MasterRef::Module(_) if scope == Scope::Flat => {}
             MasterRef::Module(m) => {
                 let module = d.name(*d.modules.name.get(m.raw()));
                 match record.and_then(|r| r.keep_of(module)) {
@@ -686,5 +743,39 @@ fn fit(v: i64) -> Option<Dbu> {
     Dbu::try_from(v).ok()
 }
 
+impl Plan {
+    /// The floorplan as an overlay for a design of `generation` with `insts` instance slots,
+    /// none placed: the rows, the I/O
+    /// pins (each with the plan's pin shape) and the die and core. The design is not touched.
+    #[must_use]
+    pub fn overlay(&self, insts: usize, generation: u32) -> PlacementOverlay {
+        let rows = self
+            .rows
+            .iter()
+            .map(|r| OverlayRow {
+                name: r.name.clone(),
+                site: r.site.clone(),
+                origin: r.origin,
+                orient: r.orient,
+                count: r.count,
+                step: r.step,
+            })
+            .collect();
+        let io = self
+            .io
+            .iter()
+            .map(|p| OverlayPin {
+                port: p.port,
+                at: p.at,
+                orient: p.orient,
+                shape: self.io_shape,
+            })
+            .collect();
+        PlacementOverlay::new(self.die, self.core, rows, io, insts, generation)
+    }
+}
+
+#[cfg(test)]
+mod flat_tests;
 #[cfg(test)]
 mod tests;

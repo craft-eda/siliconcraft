@@ -30,6 +30,8 @@ pub const ROW_SITE: Code = Code::error("PLC0011");
 pub const PIN_POSITION: Code = Code::error("PLC0012");
 /// The site of a row has no positive size.
 pub const SITE_SIZE: Code = Code::error("PLC0013");
+/// A placement overlay does not belong to the design.
+pub const OVERLAY_STALE: Code = Code::error("PLC0014");
 
 /// A fixed object moved.
 pub const FIXED_MOVED: Code = Code::error("PLC0101");
@@ -212,6 +214,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SITE_SIZE,
         summary: "row site has no positive size",
         explanation: "The site of a row has a width or a height that is zero or negative, so the row height and the site pitch are unknown. The message names the row and the site. Severity: error.",
+    },
+    CodeInfo {
+        code: OVERLAY_STALE,
+        summary: "placement overlay does not belong to the design",
+        explanation: "A placement overlay is made for one generation of a design and holds one place per instance slot. The one given was made for another generation (compaction renumbers instances) or has more instance slots than the design. The message gives both. Make the overlay again from the current snapshot. Severity: error.",
     },
     CodeInfo {
         code: FIXED_MOVED,

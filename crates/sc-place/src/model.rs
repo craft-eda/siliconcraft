@@ -21,12 +21,12 @@ use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{InstId, LibCellId, PinId, PortId};
 use sc_db::hier::{join_nets, module_prefixes};
 use sc_db::library::model::MasterClass;
-use sc_db::{BlockageKind, Csr, MasterRef, PlaceStatus, RegionKind, Snapshot};
+use sc_db::{BlockageKind, Csr, MasterRef, PlaceStatus, PlacementOverlay, RegionKind, Snapshot};
 use sc_kernel::Job;
 
 use crate::codes::{
-    BLOCKAGE_IGNORED, HIERARCHICAL, MIXED_ROWS, NO_MOVABLE, NO_ROWS, PIN_POSITION, PORT_NO_IO_PIN,
-    REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE, UNPLACED_FIXED,
+    BLOCKAGE_IGNORED, HIERARCHICAL, MIXED_ROWS, NO_MOVABLE, NO_ROWS, OVERLAY_STALE, PIN_POSITION,
+    PORT_NO_IO_PIN, REGION_MEMBERS, ROW_SHAPE, ROW_SITE, SITE_SIZE, UNPLACED_FIXED,
 };
 
 /// What an object stands for.
@@ -36,6 +36,14 @@ pub enum ObjSrc {
     Inst(InstId),
     /// A top-module port, as a fixed zero-size object at its I/O pin.
     Port(PortId),
+}
+
+/// A placed I/O pin as the model reads it: from the design's pin table or from an overlay.
+#[derive(Copy, Clone)]
+struct IoIn {
+    at: Point,
+    orient: Orient,
+    shape: Rect,
 }
 
 /// What a pin slot stands for in the database.
@@ -187,20 +195,61 @@ struct Rows {
     site_w: Dbu,
 }
 
-fn read_rows(snap: &Snapshot) -> Result<Rows, Diagnostic> {
+/// A row as the model reads it: from the design's row table or from an overlay.
+struct RowIn {
+    name: Arc<str>,
+    site: Arc<str>,
+    origin: Point,
+    step: Point,
+    count: u32,
+    orient: Orient,
+}
+
+/// The live rows with sites of the design, in table order.
+fn design_rows(d: &sc_db::Design) -> Vec<RowIn> {
+    (0..d.rows.len())
+        .filter(|&r| *d.rows.alive.get(r) && *d.rows.count.get(r) != 0)
+        .map(|r| RowIn {
+            name: d.names.get(d.rows.name.get(r).raw()).clone(),
+            site: d.names.get(d.rows.site.get(r).raw()).clone(),
+            origin: *d.rows.origin.get(r),
+            step: *d.rows.step.get(r),
+            count: *d.rows.count.get(r),
+            orient: *d.rows.orient.get(r),
+        })
+        .collect()
+}
+
+/// The rows of an overlay, the same way (a row without sites is left out).
+fn overlay_rows(ov: &PlacementOverlay) -> Vec<RowIn> {
+    ov.rows
+        .iter()
+        .filter(|r| r.count != 0)
+        .map(|r| RowIn {
+            name: Arc::from(r.name.as_str()),
+            site: Arc::from(r.site.as_str()),
+            origin: r.origin,
+            step: r.step,
+            count: r.count,
+            orient: r.orient,
+        })
+        .collect()
+}
+
+fn read_rows(snap: &Snapshot, input: Vec<RowIn>) -> Result<Rows, Diagnostic> {
     let d = &snap.design;
     let mut rows: Vec<Segment> = Vec::new();
     // The first live row fixes the site, height and pitch: (site name, row name, height, pitch).
     let mut first: Option<(Arc<str>, Arc<str>, Dbu, Dbu)> = None;
-    for r in 0..d.rows.len() {
-        let count = *d.rows.count.get(r);
-        if !*d.rows.alive.get(r) || count == 0 {
-            continue;
-        }
-        let name = d.names.get(d.rows.name.get(r).raw()).clone();
-        let site_name = d.names.get(d.rows.site.get(r).raw()).clone();
-        let origin = *d.rows.origin.get(r);
-        let step = *d.rows.step.get(r);
+    for row in input {
+        let RowIn {
+            name,
+            site: site_name,
+            origin,
+            step,
+            count,
+            orient,
+        } = row;
         if count > 1 && (step.y != 0 || step.x <= 0) {
             return Err(Diagnostic::new(
                 ROW_SHAPE,
@@ -259,7 +308,7 @@ fn read_rows(snap: &Snapshot) -> Result<Rows, Diagnostic> {
             x_lo: origin.x,
             x_hi,
             site_w: pitch,
-            orient: *d.rows.orient.get(r),
+            orient,
         });
     }
     let Some((_, _, height, site_w)) = first else {
@@ -337,16 +386,54 @@ impl PlaceModel {
     /// (a region with members), `PLC0002` (an unplaced fixed-class instance) and `PLC0012` (a
     /// pin without a position), each naming the first offender. `KRN0003` when `job` is
     /// cancelled.
+    pub fn build(snap: &Snapshot, job: &Job) -> Result<(PlaceModel, Vec<Diagnostic>), Diagnostic> {
+        PlaceModel::build_in(snap, None, job)
+    }
+
+    /// Builds the model of `snap` with the rows and I/O pins of `overlay` instead of the ones
+    /// in the design (which are ignored, as is any placement of its own I/O pins). The
+    /// instances come from the snapshot: movable ones start where the snapshot has them. This
+    /// is how a trial placement works on a design that has no floorplan; the design is not
+    /// changed and needs no `placed` fact.
+    ///
+    /// # Errors
+    /// As [`PlaceModel::build`]; `PLC0001` when the overlay has no row with sites.
+    pub fn build_overlay(
+        snap: &Snapshot,
+        overlay: &PlacementOverlay,
+        job: &Job,
+    ) -> Result<(PlaceModel, Vec<Diagnostic>), Diagnostic> {
+        PlaceModel::build_in(snap, Some(overlay), job)
+    }
+
     #[allow(
         clippy::too_many_lines,
         clippy::many_single_char_names,
         reason = "one pass per table, kept in order; coordinates"
     )]
-    pub fn build(snap: &Snapshot, job: &Job) -> Result<(PlaceModel, Vec<Diagnostic>), Diagnostic> {
+    fn build_in(
+        snap: &Snapshot,
+        overlay: Option<&PlacementOverlay>,
+        job: &Job,
+    ) -> Result<(PlaceModel, Vec<Diagnostic>), Diagnostic> {
         job.check()?;
         let d = &snap.design;
         let mut notes = Vec::new();
-        let rows = read_rows(snap)?;
+        if let Some(ov) = overlay
+            && (ov.generation != d.generation || ov.inst.len() > d.insts.len() as usize)
+        {
+            return Err(Diagnostic::new(
+                OVERLAY_STALE,
+                format!(
+                    "the overlay was made for generation {} with {} instance slots; the design is at generation {} with {}",
+                    ov.generation,
+                    ov.inst.len(),
+                    d.generation,
+                    d.insts.len()
+                ),
+            ));
+        }
+        let rows = read_rows(snap, overlay.map_or_else(|| design_rows(d), overlay_rows))?;
         let libs = d.libs.as_ref();
         let top = d.top;
         let prefix = module_prefixes(d).map_err(|s| {
@@ -418,15 +505,36 @@ impl PlaceModel {
             } else {
                 Arc::from(format!("{base}{local}"))
             };
-            if status == PlaceStatus::Unplaced && fixed_class(m.class) {
+            if status == PlaceStatus::Unplaced
+                && fixed_class(m.class)
+                && overlay.is_none_or(|ov| ov.inst_place(id).is_none())
+            {
                 unplaced = Some(match unplaced {
                     None => (name.to_string(), 1),
                     Some((f, n)) => (f, n + 1),
                 });
             }
-            let o = *d.insts.orient.get(i);
+            // On an overlay every instance is movable and starts where the overlay has it:
+            // the design's own placement, fixed status and blockages belong to another frame.
+            let (at, o, movable) = match overlay {
+                Some(ov) => {
+                    let pl = ov.inst_place(id);
+                    (
+                        pl.map_or(Point { x: 0, y: 0 }, |p| p.at),
+                        pl.map_or(Orient::N, |p| p.orient),
+                        true,
+                    )
+                }
+                None => (
+                    Point {
+                        x: *d.insts.x.get(i),
+                        y: *d.insts.y.get(i),
+                    },
+                    *d.insts.orient.get(i),
+                    status != PlaceStatus::Fixed,
+                ),
+            };
             let height = if sideways(o) { m.size.x } else { m.size.y };
-            let movable = status != PlaceStatus::Fixed;
             obj_of_inst[i as usize] = to_u32(objs.len());
             objs.src.push(ObjSrc::Inst(id));
             objs.name.push(name);
@@ -434,10 +542,7 @@ impl PlaceModel {
             objs.h.push(m.size.y);
             objs.movable.push(movable);
             objs.multi_row.push(movable && height > rows.height);
-            objs.at.push(Point {
-                x: *d.insts.x.get(i),
-                y: *d.insts.y.get(i),
-            });
+            objs.at.push(at);
             objs.orient.push(o);
         }
         if let Some((first, n)) = unplaced {
@@ -450,12 +555,30 @@ impl PlaceModel {
         }
 
         // Objects: ports with a placed I/O pin.
-        let mut io_of_port: Vec<Option<u32>> = vec![None; d.ports.len() as usize];
-        for p in 0..d.io_pins.len() {
-            if *d.io_pins.alive.get(p) && *d.io_pins.status.get(p) != PlaceStatus::Unplaced {
-                let slot = &mut io_of_port[d.io_pins.port.get(p).index()];
-                if slot.is_none() {
-                    *slot = Some(p);
+        let mut io_of_port: Vec<Option<IoIn>> = vec![None; d.ports.len() as usize];
+        if let Some(ov) = overlay {
+            for pin in &ov.io {
+                if let Some(slot) = io_of_port.get_mut(pin.port.index())
+                    && slot.is_none()
+                {
+                    *slot = Some(IoIn {
+                        at: pin.at,
+                        orient: pin.orient,
+                        shape: pin.shape,
+                    });
+                }
+            }
+        } else {
+            for p in 0..d.io_pins.len() {
+                if *d.io_pins.alive.get(p) && *d.io_pins.status.get(p) != PlaceStatus::Unplaced {
+                    let slot = &mut io_of_port[d.io_pins.port.get(p).index()];
+                    if slot.is_none() {
+                        *slot = Some(IoIn {
+                            at: *d.io_pins.at.get(p),
+                            orient: *d.io_pins.orient.get(p),
+                            shape: *d.io_pins.shape.get(p),
+                        });
+                    }
                 }
             }
         }
@@ -474,7 +597,7 @@ impl PlaceModel {
                 skipped += 1;
                 continue;
             };
-            let shape = *d.io_pins.shape.get(io);
+            let shape = io.shape;
             let name = d.names.get(d.ports.name.get(p).raw());
             let name: Arc<str> = match d.ports.bit_of(id) {
                 Some(b) => Arc::from(format!("{name}[{b}]")),
@@ -494,8 +617,8 @@ impl PlaceModel {
             objs.h.push(0);
             objs.movable.push(false);
             objs.multi_row.push(false);
-            objs.at.push(*d.io_pins.at.get(io));
-            objs.orient.push(*d.io_pins.orient.get(io));
+            objs.at.push(io.at);
+            objs.orient.push(io.orient);
         }
         if skipped > 0 {
             notes.push(Diagnostic::new(
@@ -577,7 +700,7 @@ impl PlaceModel {
         let mut blockages = Vec::new();
         let (mut soft, mut partial) = (0_u32, 0_u32);
         for b in 0..d.blockages.len() {
-            if !*d.blockages.alive.get(b) {
+            if !*d.blockages.alive.get(b) || overlay.is_some() {
                 continue;
             }
             match *d.blockages.kind.get(b) {

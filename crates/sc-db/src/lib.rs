@@ -24,6 +24,7 @@ pub mod journal;
 mod layout_identity;
 pub mod library;
 pub mod libset;
+pub mod overlay;
 pub mod route_tables;
 pub mod tables;
 mod tag;
@@ -47,6 +48,7 @@ pub use flatten::{Flattened, flatten, merged_note, set_keep, unflatten, unflatte
 pub use hierarchy::{HIER, HierRecord, Keep};
 pub use journal::{Dirty, Group, Op};
 pub use libset::{LibSet, LibSetError, LoadedLib};
+pub use overlay::{OverlayPin, OverlayPlace, OverlayRow, PlacementOverlay};
 pub use route_tables::{
     GcellGridTable, RouteKind, RouteRule, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef,
     ViaDefParams, ViaDefTable, ViaRef, ViaTable,

@@ -91,6 +91,8 @@ pub const REMOVE_PARAMS: Code = Code::error("FLP0041");
 pub const VIA_SKIPPED: Code = Code::note("FLP0042");
 /// Declaring the supply nets again dropped strategies that name a net no longer declared.
 pub const STRATEGY_DROPPED: Code = Code::warning("FLP0043");
+/// A trial floorplan met a module that is instantiated twice.
+pub const SHARED_MODULE: Code = Code::error("FLP0044");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -308,5 +310,10 @@ pub const CODES: &[CodeInfo] = &[
         code: STRATEGY_DROPPED,
         summary: "strategies of nets no longer declared are dropped",
         explanation: "`floorplan.supply_nets` replaces the list of supply nets. A strategy of the power grid plan that names a net the new list does not declare cannot be built, so it is removed from the plan; its pattern stays. The message names each dropped strategy with its missing nets. Declare the strategies again with `floorplan.pdn_plan`. Severity: warning.",
+    },
+    CodeInfo {
+        code: SHARED_MODULE,
+        summary: "a trial floorplan met a module instantiated twice",
+        explanation: "The floorplan of a trial placement sums the cells of every module below the top module and needs a hierarchy in which each module has one instance. The message names the first instance that reaches a module for the second time, the module and the number of such instances. Run `design.uniquify` first. Severity: error.",
     },
 ];

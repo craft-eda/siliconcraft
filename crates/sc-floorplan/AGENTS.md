@@ -22,6 +22,7 @@ Layer 3, see `xtask/layers.toml`. Owns the floorplan: `init` (`init.rs`) turns a
 - Supply connections are a rule in the record, never pin table rows: placement and timing must not see supply nets.
 - The plan and the supply nets cannot change while a strategy is built (`FLP0024`). A via records the strategy of the shape it lands on, so removing that strategy removes the via. Every strategy whose stack uses a via made by a strategy records it, so it stays until no kept record needs it; a via no strategy made is never recorded.
 - Tap positions follow the reference source cited on the power grid page; keep the edge-row and orientation rules with it.
+- `init_flat` is `init` for a trial: leaf instances of every module the top reaches (`module_prefixes`, one pass over the instance table), no `FLP0004`, `FLP0006` or `FLP0018`; a shared module is `FLP0044`. Its plan becomes a `PlacementOverlay` (`Plan::overlay`); it never goes into the design. `init` is unchanged.
 
 ## Recurring mistakes
 

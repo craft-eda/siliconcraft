@@ -11,4 +11,5 @@ mod hpwl;
 mod lg;
 mod mixed;
 mod model;
+mod overlay;
 mod wa;

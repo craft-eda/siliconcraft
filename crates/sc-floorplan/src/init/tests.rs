@@ -114,7 +114,7 @@ fn libset(sites: Vec<Site>, extra: Vec<Master>) -> LibSet {
 
 /// A design with the library, a top module with `cells` instances of `master` and `ports`
 /// input ports.
-fn design(sites: Vec<Site>, master: &str, cells: usize, ports: usize) -> Db {
+pub(super) fn design(sites: Vec<Site>, master: &str, cells: usize, ports: usize) -> Db {
     design_with(sites, Vec::new(), master, cells, ports)
 }
 
@@ -145,11 +145,11 @@ fn design_with(
     db
 }
 
-fn unit() -> Vec<Site> {
+pub(super) fn unit() -> Vec<Site> {
     vec![site("unit", SiteClass::Core)]
 }
 
-fn params() -> InitParams {
+pub(super) fn params() -> InitParams {
     InitParams {
         utilisation: 0.5,
         aspect_ratio: 2.0,
@@ -160,11 +160,11 @@ fn params() -> InitParams {
     }
 }
 
-fn plan(db: &Db, p: &InitParams) -> Result<Plan, sc_api::diag::Diagnostic> {
+pub(super) fn plan(db: &Db, p: &InitParams) -> Result<Plan, sc_api::diag::Diagnostic> {
     init(&db.snapshot(), p)
 }
 
-fn code(r: Result<Plan, sc_api::diag::Diagnostic>) -> (String, String) {
+pub(super) fn code(r: Result<Plan, sc_api::diag::Diagnostic>) -> (String, String) {
     let e = r.unwrap_err();
     (e.code().as_str().to_owned(), e.message)
 }
@@ -843,7 +843,7 @@ fn with_blocks(blocks: usize, estimated: bool) -> Db {
     db
 }
 
-fn movable() -> InitParams {
+pub(super) fn movable() -> InitParams {
     InitParams {
         macros: Some(MacroMode::Movable),
         ..params()
