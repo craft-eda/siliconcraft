@@ -1,0 +1,234 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "power_var_other",
+"kind": "Instance",
+"source_file": "power_var_other.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "power_var_other",
+"kind": "InstanceBody",
+"source_file": "power_var_other.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "e",
+"kind": "Port",
+"source_file": "power_var_other.sv",
+"source_line": 3,
+"source_column": 20,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "8 e"
+},
+{
+"name": "e",
+"kind": "Net",
+"source_file": "power_var_other.sv",
+"source_line": 3,
+"source_column": 20,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 10,
+"isSigned": false
+}
+}
+},
+{
+"name": "p_other_base",
+"kind": "Port",
+"source_file": "power_var_other.sv",
+"source_line": 4,
+"source_column": 22,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 10
+},
+"range": "[7:0]"
+},
+"direction": "Out",
+"internalSymbol": "13 p_other_base"
+},
+{
+"name": "p_other_base",
+"kind": "Variable",
+"source_file": "power_var_other.sv",
+"source_line": 4,
+"source_column": 22,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "power_var_other.sv",
+"source_line": 6,
+"source_column": 10,
+"addr": 14,
+"assignment": {
+"source_file_start": "power_var_other.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 34,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"left": {
+"source_file_start": "power_var_other.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 10,
+"source_column_end": 22,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "13 p_other_base"
+},
+"right": {
+"source_file_start": "power_var_other.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 25,
+"source_column_end": 34,
+"kind": "BinaryOp",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"op": "Power",
+"left": {
+"source_file_start": "power_var_other.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 25,
+"source_column_end": 29,
+"kind": "Conversion",
+"conversionKind": "Propagated"     ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"operand": {
+"source_file_start": "power_var_other.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 25,
+"source_column_end": 29,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[7:0]"
+},
+"value": "8'd3",
+"constant": "8'd3"
+},
+"constant": "8'd3"
+},
+"right": {
+"source_file_start": "power_var_other.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 33,
+"source_column_end": 34,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 e"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "16 power_var_other"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "power_var_other",
+"kind": "Definition",
+"source_file": "power_var_other.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 16,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

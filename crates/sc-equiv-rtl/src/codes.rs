@@ -116,6 +116,8 @@ pub const EQV0156: Code = Code::error("EQV0156");
 pub const EQV0157: Code = Code::error("EQV0157");
 /// An assignment pattern form the mapping does not read.
 pub const EQV0158: Code = Code::error("EQV0158");
+/// A power with an operand that is not a constant, other than the base 2.
+pub const EQV0159: Code = Code::error("EQV0159");
 /// An interface port has no modport or no connected interface instance.
 pub const EQV0160: Code = Code::error("EQV0160");
 /// A modport member is not an input or output variable port.
@@ -646,6 +648,15 @@ pub const CODES: &[CodeInfo] = &[
                       applies to the members of any other packed struct or array member. \
                       Write the members out or give the default the member type. \
                       Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0159,
+        summary: "power with a base or exponent that is not a constant",
+        explanation: "A power `a ** b` (IEEE 1800-2023 11.4.3, Table 11-4, p. 276) has an \
+                      operand that the mapping cannot fold to a constant, and it is not \
+                      the base 2 with a variable exponent, the only variable power the \
+                      mapping builds (as a shift of 1). Make the operands constants, \
+                      or write the power as a shift. Severity: error.",
     },
     CodeInfo {
         code: EQV0160,

@@ -22,7 +22,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0133, EQV0151};
+use sc_equiv_rtl::codes::{EQV0101, EQV0133, EQV0151, EQV0159};
 use sc_equiv_rtl::json::read;
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -915,4 +915,47 @@ fn a_cycle_between_blocks_keeps_the_order_after_it() {
         assert_eq!(o["o"], s, "s = {s}");
         assert_eq!(o["y"], bin(*want, 32), "s = {s}");
     }
+}
+
+#[test]
+fn power_of_two_with_a_variable_exponent_follows_table_11_4() {
+    let m = ok("power_var");
+    for e in 0..16u32 {
+        let et = bin(e, 4);
+        let ins = [("e", et.as_str()), ("se", et.as_str())];
+        // Unsigned exponent: 1 << e in 8 bits, 0 when the 1 is shifted out.
+        let want = if e < 8 { 1u32 << e } else { 0 };
+        assert_eq!(out(&m, &ins, "p_u"), bin(want, 8), "e = {e}");
+        assert_eq!(
+            out(&m, &ins, "p_base_s"),
+            bin(want, 8),
+            "signed base, e = {e}"
+        );
+        // Signed exponent: negative gives 0 (base other than 0, 1 and -1), else as above.
+        let want_s = if e < 8 { 1u32 << e } else { 0 };
+        assert_eq!(out(&m, &ins, "p_s"), bin(want_s, 8), "se = {e}");
+        // 4 bits: 2 ** 3 = 8, and 2 ** 4 and above wrap to 0.
+        let want_n = if e < 4 { (1u32 << e) & 0xf } else { 0 };
+        assert_eq!(out(&m, &ins, "p_narrow"), bin(want_n, 4), "e = {e}");
+    }
+}
+
+#[test]
+fn power_of_two_with_an_exponent_with_an_x_bit_is_x() {
+    let m = ok("power_var");
+    for s in 0..4u32 {
+        let st = bin(s, 2);
+        assert_eq!(out(&m, &[("s", st.as_str())], "p_x"), "xxxxxxxx", "s = {s}");
+    }
+}
+
+#[test]
+fn power_of_another_base_with_a_variable_exponent_is_eqv0159() {
+    let d = err("power_var_other");
+    assert_eq!(*d[0].code(), EQV0159, "{d:?}");
+    assert!(
+        d[0].message.ends_with("at line 6 column 25"),
+        "{}",
+        d[0].message
+    );
 }

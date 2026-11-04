@@ -47,7 +47,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0111, EQV0113, EQV0114, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135,
-    EQV0139, EQV0140, EQV0157, EQV0158, EQV0172,
+    EQV0139, EQV0140, EQV0157, EQV0158, EQV0159, EQV0172,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -83,7 +83,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("BinaryOperator", "addition"; "Add");
     Supported("BinaryOperator", "subtraction"; "Subtract");
     Supported("BinaryOperator", "multiplication"; "Multiply");
-    Supported("BinaryOperator", "power of two constant operands, Table 11-4; any other power is refused"; "Power");
+    Supported("BinaryOperator", "power of two constant operands, or the base 2 with a variable exponent, Table 11-4; any other power is refused"; "Power");
     Supported("BinaryOperator", "division, signed by the type"; "Divide");
     Supported("BinaryOperator", "remainder, signed by the type"; "Mod");
     Supported("BinaryOperator", "bitwise and"; "BinaryAnd");
@@ -954,15 +954,7 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let l = map_expr(ctx, ln)?;
     let r = map_expr(ctx, rn)?;
     if op == "Power" {
-        // Constant operands only: the value by Table 11-4 of IEEE 1800-2023 (11.4.3, p. 276).
-        let (Some(base), Some(exp)) = (ctx.fold(l), ctx.fold(r)) else {
-            return Err(unsupported(
-                e,
-                "a power whose operands are not constants the mapping can fold",
-            ));
-        };
-        ctx.expect_width(e, l, ty.width, "the base")?;
-        return ctx.constant(power(&base, lt.signed, &exp, rt.signed));
+        return power_expr(ctx, e, (l, lt.signed), (r, rt.signed), ty.width);
     }
     let cmp_signed = lt.signed && rt.signed;
     // The width every operand must have for the op, and the model op.
@@ -1020,6 +1012,66 @@ fn binary(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         ctx.set_defined(out, true);
     }
     ctx.expect_width(e, out, ty.width, "the result")
+}
+
+/// `a ** b` (IEEE 1800-2023 11.4.3, Table 11-4, p. 276). Two constants fold by [`power`]. The
+/// constant base 2 with an exponent that is not a constant is `1 << b` in the width of the
+/// base: a shift by an amount past the width gives 0, which is `2 ** b` modulo 2 to the width,
+/// an exponent with an x bit gives x in every bit, as the table says, and a negative signed
+/// exponent (its top bit set) gives 0, because 2 is none of 0, 1 and -1. Cost: one shift and,
+/// for a signed exponent, one mux. Any other power with a variable operand is `EQV0159`.
+fn power_expr(
+    ctx: &mut ExprCtx<'_>,
+    e: &Node,
+    (l, l_signed): (SigId, bool),
+    (r, r_signed): (SigId, bool),
+    width: u32,
+) -> R<SigId> {
+    let base = ctx.fold(l);
+    if let (Some(base), Some(exp)) = (&base, ctx.fold(r)) {
+        ctx.expect_width(e, l, width, "the base")?;
+        return ctx.constant(power(base, l_signed, &exp, r_signed));
+    }
+    let is_two = base.as_ref().is_some_and(|b| {
+        b.is_two_valued()
+            && b.bits()
+                .iter()
+                .enumerate()
+                .all(|(i, x)| (*x == Bit4::One) == (i == 1))
+    });
+    if !is_two {
+        return Err(one(Diagnostic::new(
+            EQV0159,
+            format!(
+                "a power has an operand that is not a constant and is not the base 2 with a \
+                 variable exponent at {}",
+                where_is(e)
+            ),
+        )));
+    }
+    ctx.expect_width(e, l, width, "the base")?;
+    let one_w = ctx.constant_i(1, width)?;
+    let shifted = ctx.emit(Op::Shl, &[one_w, r], width)?;
+    if !r_signed {
+        return Ok(shifted);
+    }
+    let wr = ctx.width(r);
+    let sign = ctx.emit(
+        Op::Slice {
+            lo: wr - 1,
+            width: 1,
+        },
+        &[r],
+        1,
+    )?;
+    let zero = ctx.constant(Bits4::repeat(Bit4::Zero, width))?;
+    ctx.emit(
+        Op::Mux {
+            form: SelectForm::Cond,
+        },
+        &[sign, zero, shifted],
+        width,
+    )
 }
 
 /// `a ** b` of two constants, in the width of `a` (IEEE 1800-2023 11.4.3, Table 11-4, p. 276):

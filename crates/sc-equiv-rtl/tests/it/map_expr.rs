@@ -23,7 +23,7 @@ use sc_equiv_model::rules::Rules;
 use sc_equiv_rtl::ast::{Ast, NodeId, Value};
 use sc_equiv_rtl::codes::{
     EQV0101, EQV0107, EQV0111, EQV0114, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135, EQV0139,
-    EQV0140, EQV0157, EQV0158,
+    EQV0140, EQV0157, EQV0158, EQV0159,
 };
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::expr::{ExprCtx, SUPPORTED, map_expr};
@@ -461,7 +461,7 @@ fn power_of_constants_follows_table_11_4() {
     }
     assert_eq!(const_text(&h, h.sig("p_zero")), "8'bxxxxxxxx");
     let d = h.err("p_var");
-    assert!(is(d, &EQV0101), "{d:?}");
+    assert!(is(d, &EQV0159), "{d:?}");
     assert!(d[0].message.contains("power"), "{d:?}");
 }
 
