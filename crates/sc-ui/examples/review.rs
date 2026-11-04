@@ -742,12 +742,12 @@ struct ReviewSettings {
 }
 
 fn review_settings(path: Option<&String>) -> Result<ReviewSettings, Box<dyn std::error::Error>> {
+    use std::io::Read as _;
     let mut persistence = None;
     let saved = if let Some(path) = path.filter(|p| !p.is_empty()) {
         if std::fs::metadata(path)?.len() > 256 * 1024 {
             return Err("Review settings exceed 256 KiB".into());
         }
-        use std::io::Read as _;
         let mut text = String::new();
         File::open(path)?
             .take(256 * 1024 + 1)

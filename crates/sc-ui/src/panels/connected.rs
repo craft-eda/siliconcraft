@@ -223,7 +223,7 @@ fn category_layers(ui: &mut egui::Ui, session: &mut Session) {
                 label,
                 style.category(layer).stroke.color,
                 outline,
-            )
+            );
         })
         .response
         .on_hover_text(category_description(layer));
@@ -260,7 +260,7 @@ fn technology_layers(ui: &mut egui::Ui, session: &mut Session) {
                         &technology.name,
                         style.technology(technology.id).stroke.color,
                         false,
-                    )
+                    );
                 })
                 .response
                 .on_hover_text(technology_description(technology));

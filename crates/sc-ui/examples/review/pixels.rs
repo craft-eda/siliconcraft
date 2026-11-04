@@ -44,23 +44,23 @@ impl Evidence {
         Ok(())
     }
 }
+fn rgb([r, g, b, _]: [u8; 4]) -> [u8; 3] {
+    [r, g, b]
+}
+
 impl OutlineCheck {
     pub fn with_style(mut self, style: &sc_render::RenderStyle) -> Self {
         self.outline_colors = Some([
-            style
+            rgb(style
                 .object(sc_render::ObjectRole::Die)
                 .stroke
                 .color
-                .to_array()[..3]
-                .try_into()
-                .expect("RGB channels"),
-            style
+                .to_array()),
+            rgb(style
                 .object(sc_render::ObjectRole::Selection)
                 .stroke
                 .color
-                .to_array()[..3]
-                .try_into()
-                .expect("RGB channels"),
+                .to_array()),
         ]);
         self
     }

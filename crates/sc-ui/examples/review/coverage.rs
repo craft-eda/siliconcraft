@@ -16,10 +16,7 @@ fn intersects(record: &TileRecord, clip: Rect) -> bool {
         && y.max(top) >= clip.y
 }
 
-fn identity<'a>(
-    record: &TileRecord,
-    label: Option<&'a str>,
-) -> (
+type Identity<'a> = (
     LayerKind,
     Option<sc_view::ObjectId>,
     [i32; 4],
@@ -27,7 +24,9 @@ fn identity<'a>(
     u32,
     Option<u32>,
     Option<&'a str>,
-) {
+);
+
+fn identity<'a>(record: &TileRecord, label: Option<&'a str>) -> Identity<'a> {
     let (kind, value) = match record.value {
         RecordValue::Rectangle => (0, 0),
         RecordValue::LogicalSegment => (1, 0),

@@ -8,8 +8,10 @@ use sc_view::response::{LayerContent, RoutingDirection, TechnologyLayer, Technol
 // Both start routing with vertical, then alternate horizontal/vertical.
 fn catalog(devices: &[&str], names: &[&str], cuts: &[&str]) -> Vec<TechnologyLayer> {
     let mut result = Vec::with_capacity(devices.len() + names.len() * 2);
-    for (index, name) in devices.iter().enumerate() {
-        let id = u32::try_from(index).expect("fixed review catalog");
+    let mut next = 0u32;
+    for name in devices {
+        let id = next;
+        next += 1;
         result.push(TechnologyLayer {
             id,
             name: (*name).into(),
@@ -21,8 +23,8 @@ fn catalog(devices: &[&str], names: &[&str], cuts: &[&str]) -> Vec<TechnologyLay
         });
     }
     for (index, name) in names.iter().enumerate() {
-        let routing_id =
-            u32::try_from(devices.len() + index * 2 + 1).expect("fixed review catalog");
+        let routing_id = next + 1;
+        next += 2;
         result.push(TechnologyLayer {
             id: routing_id - 1,
             name: cuts[index].into(),
