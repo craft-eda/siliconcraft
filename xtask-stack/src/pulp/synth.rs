@@ -24,7 +24,7 @@ use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
-use super::timing::{self, ModeTiming, TimingOutcome, TimingRow};
+use super::timing::{self, TimingOutcome, TimingRow};
 use crate::synth_area::{LibCells, Totals, design_totals, flow_text, liberty_files_cells};
 
 /// The version of the row layout of a synthesis sweep.
@@ -847,28 +847,109 @@ fn run_steps(
     (steps, None)
 }
 
-/// Reads the files of one finished timing step into `result`.
+/// One timing step of a variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimingJob {
+    /// Our timer in a delay mode at the harness period, from the netlist.
+    Mode(&'static str),
+    /// Our timer in a delay mode at the period of the variant, resumed after the netlist.
+    Design(&'static str),
+    /// `OpenSTA`: both periods and our worst setup endpoint.
+    Opensta,
+    /// Our timer on the worst setup endpoint of `OpenSTA`, resumed after the flat view.
+    Cross,
+}
+
+impl TimingJob {
+    fn step(self) -> String {
+        match self {
+            Self::Mode(m) => format!("timing_{m}"),
+            Self::Design(m) => format!("timing_{m}_design"),
+            Self::Opensta => "timing_opensta".to_owned(),
+            Self::Cross => "timing_cross".to_owned(),
+        }
+    }
+}
+
+/// The delay mode of our timer that the cross columns use.
+const CROSS_MODE: &str = "correlate";
+
+/// Reads the files of one finished timing step into `result`. `design_period_ns` is the period
+/// of the variant, when it has one.
 fn read_timing(
     work: &Path,
-    kind: &str,
+    job: TimingJob,
     log: &str,
     unit_ns: f64,
+    design_period_ns: Option<f64>,
     result: &mut TimingRow,
 ) -> Result<()> {
-    if kind == "opensta" {
-        result.opensta = Some(timing::parse_sta(log, unit_ns)?);
-        result.opensta_warnings = timing::sta_warnings(log);
-        return Ok(());
-    }
-    let read = |f: &str| {
-        std::fs::read_to_string(work.join(format!("timing-{kind}")).join(f))
-            .with_context(|| format!("timing-{kind}/{f}"))
+    let read = |dir: &str, f: &str| {
+        std::fs::read_to_string(work.join(dir).join(f)).with_context(|| format!("{dir}/{f}"))
     };
-    let m: ModeTiming = timing::parse_mode(&read("summary.txt")?, &read("paths.json")?)?;
-    if kind == "estimate" {
-        result.estimate = Some(m);
-    } else {
-        result.correlate = Some(m);
+    match job {
+        TimingJob::Opensta => {
+            let mut m = timing::parse_sta(log, unit_ns)?;
+            if let Some(p) = design_period_ns {
+                m.at_design_period = Some(timing::parse_sta_design(log, unit_ns, p)?);
+            }
+            if let Some(ours) = result.correlate.as_ref()
+                && let Some(end) = ours.setup_worst.endpoint.as_deref()
+            {
+                let cross = result.cross.get_or_insert(timing::Cross {
+                    agreement_threshold_relative: timing::AGREEMENT_THRESHOLD,
+                    ours_worst_endpoint_in_opensta: None,
+                    opensta_worst_endpoint_in_ours: None,
+                });
+                cross.ours_worst_endpoint_in_opensta =
+                    timing::parse_sta_cross(log, unit_ns, end, ours.setup_worst.path_delay_ns);
+            }
+            result.opensta = Some(m);
+            result.opensta_warnings = timing::sta_warnings(log);
+        }
+        TimingJob::Mode(kind) => {
+            let dir = format!("timing-{kind}");
+            let m = timing::parse_mode(&read(&dir, "summary.txt")?, &read(&dir, "paths.json")?)?;
+            if kind == "estimate" {
+                result.estimate = Some(m);
+            } else {
+                result.correlate = Some(m);
+            }
+        }
+        TimingJob::Design(kind) => {
+            let p = design_period_ns.context("the variant has no period")?;
+            let d = timing::parse_design_period(
+                &read(&format!("timing-{kind}-design"), "summary.txt")?,
+                p,
+            )?;
+            let slot = if kind == "estimate" {
+                result.estimate.as_mut()
+            } else {
+                result.correlate.as_mut()
+            };
+            slot.context("the timer has no setup column to put the design period in")?
+                .at_design_period = Some(d);
+        }
+        TimingJob::Cross => {
+            let opensta = result
+                .opensta
+                .as_ref()
+                .context("no OpenSTA path to time in our timer")?;
+            let end = opensta
+                .setup_worst
+                .endpoint
+                .clone()
+                .context("OpenSTA gave no endpoint")?;
+            let c = timing::cross_in_ours(log, &end, opensta.setup_worst.path_delay_ns)?;
+            result
+                .cross
+                .get_or_insert(timing::Cross {
+                    agreement_threshold_relative: timing::AGREEMENT_THRESHOLD,
+                    ours_worst_endpoint_in_opensta: None,
+                    opensta_worst_endpoint_in_ours: None,
+                })
+                .opensta_worst_endpoint_in_ours = Some(c);
+        }
     }
     Ok(())
 }
@@ -884,10 +965,46 @@ fn opensta_binary() -> Result<Option<PathBuf>> {
     crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta").map(Some)
 }
 
-/// Runs the timing steps on the written netlist of `work`: our timer in both delay modes and,
-/// when `env.opensta` is set, `OpenSTA`. Each is a measured step; a failure is a failed step
-/// and the column stays absent. The outcome of each step (status, first error, code) is in
-/// `TimingRow::steps`; it is not a failure of the row.
+/// The `sc run` command line of one of our timer's timing steps.
+fn sc_timing_argv(
+    sc: &Path,
+    mode: &str,
+    flow: &str,
+    run: &str,
+    resume: Option<(&str, &str)>,
+) -> Vec<String> {
+    let mut a = vec![
+        sc.to_string_lossy().into_owned(),
+        "run".into(),
+        flow.into(),
+        "--color".into(),
+        "never".into(),
+        "--run-dir".into(),
+        run.into(),
+        "--set".into(),
+        format!("timing.delay_calc={mode}"),
+        "--set".into(),
+        "timing.wire=none".into(),
+    ];
+    if let Some((from, input)) = resume {
+        a.extend([
+            "--from".into(),
+            from.into(),
+            "--input-run".into(),
+            input.into(),
+        ]);
+    }
+    a
+}
+
+/// Runs the timing steps on the written netlist of `work`: our timer in both delay modes at the
+/// harness period and at the period of the variant, `OpenSTA` (both periods and our worst setup
+/// endpoint), and our timer on the worst setup endpoint of `OpenSTA`. Each is a measured step; a
+/// failure is a failed step and the column stays absent. The outcome of each step (status,
+/// first error, code) is in `TimingRow::steps`; it is not a failure of the row.
+///
+/// The steps after the first of a mode resume from its checkpoints (`--input-run`): the
+/// netlist is read once per mode, whatever the number of periods and endpoints.
 #[allow(
     clippy::too_many_lines,
     reason = "one measured step per timer, each with its own failure handling"
@@ -914,16 +1031,27 @@ fn run_timing(
         .to_owned(),
         ..TimingRow::default()
     };
+    // The period of the variant: its constraint file has it in ps, whatever the kit.
+    let design_period_ns = v
+        .asap7_period_ps
+        .map(|ps| f64::from(u32::try_from(ps).unwrap_or(u32::MAX)) / 1000.0);
+    let unit_ns = env.o.kit.time_unit_ns();
     let timed = std::fs::read_to_string(sdc)
         .map_err(anyhow::Error::from)
         .and_then(|t| {
-            timing::timed_text(
-                &t,
-                env.o.kit.time_unit_ns(),
-                env.o.kit.keeps_driving_cells(),
-            )
-        })
-        .and_then(|t| std::fs::write(work.join("timing.sdc"), t).map_err(anyhow::Error::from));
+            let keep = env.o.kit.keeps_driving_cells();
+            std::fs::write(
+                work.join("timing.sdc"),
+                timing::timed_text(&t, timing::CLOCK_PERIOD, unit_ns, keep)?,
+            )?;
+            if let Some(p) = design_period_ns {
+                std::fs::write(
+                    work.join("timing-design.sdc"),
+                    timing::timed_text(&t, p, unit_ns, keep)?,
+                )?;
+            }
+            Ok(())
+        });
     if let Err(e) = timed {
         fail(&mut rows, "timing", Status::Error, format!("{e:#}"));
         result.steps = outcomes(&rows, &codes);
@@ -931,56 +1059,105 @@ fn run_timing(
     }
     let netlist = work.join("out/netlist.v");
     let sdc = work.join("timing.sdc");
+    let design_sdc = work.join("timing-design.sdc");
     let cap_kib = env.mem_cap_mib * 1024;
     let (mut cpu_spent, mut wall_spent) = spent;
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
-    let mut steps: Vec<(String, Vec<String>, &str)> = Vec::new();
+    let mut jobs: Vec<TimingJob> = Vec::new();
     for mode in ["estimate", "correlate"] {
-        let flow = timing::flow_text(env.sclibs, &netlist, &sdc, &format!("timing-{mode}"))
-            .and_then(|t| {
-                std::fs::write(work.join(format!("timing-{mode}.toml")), t).map_err(Into::into)
-            });
-        let name = format!("timing_{mode}");
-        if let Err(e) = flow {
-            fail(&mut rows, &name, Status::Error, format!("{e:#}"));
-            continue;
+        jobs.push(TimingJob::Mode(mode));
+        if design_period_ns.is_some() {
+            jobs.push(TimingJob::Design(mode));
         }
-        let argv = vec![
-            env.sc.to_string_lossy().into_owned(),
-            "run".into(),
-            format!("timing-{mode}.toml"),
-            "--color".into(),
-            "never".into(),
-            "--run-dir".into(),
-            format!("run-timing-{mode}"),
-            "--set".into(),
-            format!("timing.delay_calc={mode}"),
-            "--set".into(),
-            "timing.wire=none".into(),
-        ];
-        steps.push((name, argv, mode));
     }
-    if let Some(sta) = env.opensta {
-        let script = work.join("timing.tcl");
-        match std::fs::write(
-            &script,
-            timing::sta_script(env.libertys, &netlist, &v.top, &sdc),
-        ) {
-            Ok(()) => steps.push((
-                "timing_opensta".to_owned(),
-                vec![
+    if env.opensta.is_some() {
+        jobs.push(TimingJob::Opensta);
+        jobs.push(TimingJob::Cross);
+    }
+    for job in jobs {
+        let name = job.step();
+        // The command line, from what the earlier steps found.
+        let argv: Result<Vec<String>> = (|| match job {
+            TimingJob::Mode(mode) => {
+                let flow =
+                    timing::flow_text(env.sclibs, &netlist, &sdc, &format!("timing-{mode}"))?;
+                std::fs::write(work.join(format!("timing-{mode}.toml")), flow)?;
+                Ok(sc_timing_argv(
+                    env.sc,
+                    mode,
+                    &format!("timing-{mode}.toml"),
+                    &format!("run-timing-{mode}"),
+                    None,
+                ))
+            }
+            TimingJob::Design(mode) => {
+                let flow = timing::flow_text(
+                    env.sclibs,
+                    &netlist,
+                    &design_sdc,
+                    &format!("timing-{mode}-design"),
+                )?;
+                std::fs::write(work.join(format!("timing-{mode}-design.toml")), flow)?;
+                Ok(sc_timing_argv(
+                    env.sc,
+                    mode,
+                    &format!("timing-{mode}-design.toml"),
+                    &format!("run-timing-{mode}-design"),
+                    Some(("constraints", &format!("run-timing-{mode}"))),
+                ))
+            }
+            TimingJob::Opensta => {
+                let sta = env.opensta.context("no OpenSTA")?;
+                let ours = result
+                    .correlate
+                    .as_ref()
+                    .and_then(|m| m.setup_worst.endpoint.as_deref());
+                let script = work.join("timing.tcl");
+                std::fs::write(
+                    &script,
+                    timing::sta_script(
+                        env.libertys,
+                        &netlist,
+                        &v.top,
+                        &sdc,
+                        ours,
+                        design_period_ns.map(|_| design_sdc.as_path()),
+                    ),
+                )?;
+                Ok(vec![
                     sta.to_string_lossy().into_owned(),
                     "-no_init".into(),
                     "-no_splash".into(),
                     "-exit".into(),
                     script.to_string_lossy().into_owned(),
-                ],
-                "opensta",
-            )),
-            Err(e) => fail(&mut rows, "timing_opensta", Status::Error, format!("{e:#}")),
-        }
-    }
-    for (name, argv, kind) in steps {
+                ])
+            }
+            TimingJob::Cross => {
+                let end = result
+                    .opensta
+                    .as_ref()
+                    .and_then(|m| m.setup_worst.endpoint.as_deref())
+                    .context("OpenSTA found no setup endpoint, or did not run")?;
+                let flow = timing::cross_flow_text(env.sclibs, &netlist, &sdc, end)?;
+                std::fs::write(work.join("timing-cross.toml"), flow)?;
+                let mut a = sc_timing_argv(
+                    env.sc,
+                    CROSS_MODE,
+                    "timing-cross.toml",
+                    "run-timing-cross",
+                    Some((timing::CROSS_STEP, &format!("run-timing-{CROSS_MODE}"))),
+                );
+                a.push("--print-output".into());
+                Ok(a)
+            }
+        })();
+        let argv = match argv {
+            Ok(a) => a,
+            Err(e) => {
+                fail(&mut rows, &name, Status::Error, format!("{e:#}"));
+                continue;
+            }
+        };
         let (Some(cpu_left), Some(wall_left)) = (
             seconds_left(env.o.cpu_limit_s, cpu_spent),
             seconds_left(wall_limit, wall_spent),
@@ -1029,7 +1206,7 @@ fn run_timing(
             codes.insert(name.clone(), c);
         }
         if status == Status::Ok {
-            let parsed = read_timing(work, kind, &log, env.o.kit.time_unit_ns(), &mut result);
+            let parsed = read_timing(work, job, &log, unit_ns, design_period_ns, &mut result);
             if let Err(e) = parsed {
                 status = Status::Error;
                 why = Some(format!("{e:#}"));
@@ -1366,6 +1543,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::timing::ModeTiming;
     use super::*;
 
     fn step(name: &str, status: Status) -> StepRow {
@@ -1573,7 +1751,17 @@ mod tests {
             let text = std::fs::read_to_string(e.path()).unwrap();
             let s = Sweep::parse(&text).unwrap();
             assert_eq!(format!("{}.json", s.id), e.file_name().to_string_lossy());
-            assert_eq!(s.text().unwrap(), text, "{}", e.path().display());
+            if text.contains("critical_path_ns") {
+                // A file from before `setup_worst` is read and never rewritten: its timer
+                // columns come out in the new form, which reads back to the same sweep.
+                let again = Sweep::parse(&s.text().unwrap()).unwrap();
+                assert_eq!(again.text().unwrap(), s.text().unwrap());
+                let t = s.rows.iter().find_map(|r| r.timing.as_ref()).unwrap();
+                let m = t.correlate.as_ref().or(t.opensta.as_ref()).unwrap();
+                assert!(m.setup_worst.slack_ns.is_none() && m.setup_endpoints > 0);
+            } else {
+                assert_eq!(s.text().unwrap(), text, "{}", e.path().display());
+            }
             let mut used = std::collections::BTreeSet::new();
             for r in &s.rows {
                 if let Some(step) = &r.failed_step {
@@ -2027,10 +2215,15 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     fn mode() -> ModeTiming {
         ModeTiming {
-            critical_path_ns: 1.5,
-            startpoint: Some("a".into()),
-            endpoint: Some("b".into()),
-            timed_endpoints: 3,
+            setup_worst: timing::PathTiming {
+                path_delay_ns: 1.5,
+                slack_ns: Some(9.0),
+                startpoint: Some("a".into()),
+                endpoint: Some("b".into()),
+            },
+            setup_endpoints: 3,
+            async_worst: None,
+            at_design_period: None,
         }
     }
 
@@ -2067,15 +2260,33 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         )
         .unwrap();
         let mut t = TimingRow::default();
-        assert!(read_timing(tmp.path(), "estimate", "", 1.0, &mut t).is_err());
+        assert!(
+            read_timing(
+                tmp.path(),
+                TimingJob::Mode("estimate"),
+                "",
+                1.0,
+                None,
+                &mut t
+            )
+            .is_err()
+        );
         std::fs::write(
             dir.join("paths.json"),
             r#"{"setup":[{"endpoint":"e","arrival":2000.0,"points":[{"name":"s"}]}],"hold":[]}"#,
         )
         .unwrap();
-        read_timing(tmp.path(), "estimate", "", 1.0, &mut t).unwrap();
+        read_timing(
+            tmp.path(),
+            TimingJob::Mode("estimate"),
+            "",
+            1.0,
+            None,
+            &mut t,
+        )
+        .unwrap();
         let m = t.estimate.unwrap();
-        assert_eq!((m.critical_path_ns, m.timed_endpoints), (2.0, 7));
+        assert_eq!((m.setup_worst.path_delay_ns, m.setup_endpoints), (2.0, 7));
         assert!(t.correlate.is_none() && t.opensta.is_none());
     }
 

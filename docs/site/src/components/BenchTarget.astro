@@ -34,6 +34,8 @@ const runText = (id?: string): string => {
   const r = id === undefined ? undefined : byId.get(id);
   return r ? `${shortHash(r.commit)} (${stampText(r.date)})` : (id ?? "");
 };
+const rel = (x?: number): string => (x === undefined ? "" : x.toExponential(2));
+const agree = (a?: boolean): string => (a === undefined ? "" : a ? "agrees" : "disagrees");
 const markText = (r: Run): string => (isMarked(r) ? r.marks.map((m) => m.replaceAll("_", " ")).join(", ") : "none");
 
 const pct = (c: Change): string =>
@@ -77,9 +79,10 @@ const data = trendData(t);
               <th scope="col" class="num">Cells</th>
               <th scope="col" class="num">Flip-flops</th>
               <th scope="col" class="num">Area (um^2)</th>
-              <th scope="col" class="num">Path, estimate (ns)</th>
-              <th scope="col" class="num">Path, correlate (ns)</th>
-              <th scope="col" class="num">Path, OpenSTA (ns)</th>
+              <th scope="col" class="num">Setup path, estimate (ns)</th>
+              <th scope="col" class="num">Setup path, correlate (ns)</th>
+              <th scope="col" class="num">Setup path, OpenSTA (ns)</th>
+              <th scope="col" class="num">Recovery path, OpenSTA (ns)</th>
             </>
           ) : (
             <>
@@ -108,9 +111,10 @@ const data = trendData(t);
                 <td class="num">{num(r.cells)}</td>
                 <td class="num">{num(r.flops)}</td>
                 <td class="num">{num(r.area_um2, 1)}</td>
-                <td class="num">{num(r.crit_estimate_ns, 3)}</td>
-                <td class="num">{num(r.crit_correlate_ns, 3)}</td>
-                <td class="num">{num(r.crit_opensta_ns, 3)}</td>
+                <td class="num">{num(r.setup_path_delay_estimate_ns, 3)}</td>
+                <td class="num">{num(r.setup_path_delay_correlate_ns, 3)}</td>
+                <td class="num">{num(r.setup_path_delay_opensta_ns, 3)}</td>
+                <td class="num">{num(r.async_path_delay_opensta_ns, 3)}</td>
               </>
             ) : (
               <>
@@ -135,6 +139,61 @@ const data = trendData(t);
       </tbody>
     </table>
   </div>
+
+  {
+    synth ? (
+      <>
+        <h2 id="timing-agreement">Timer agreement and the setup checks at the clock period</h2>
+        <p>
+          The cross columns time the worst setup endpoint of one timer in the other; the relative delta is against the delay of the timer that chose the endpoint,
+          and a row disagrees above the threshold of its run. The numbers at the clock period are the TNS and WNS (ns) and the count of violating setup endpoints of
+          each timer at the period of the variant. A blank cell was not measured.
+        </p>
+        <div class="bench-scroll">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th scope="col">Design</th>
+                <th scope="col" class="num">Ours in OpenSTA, relative delta</th>
+                <th scope="col">Ours in OpenSTA</th>
+                <th scope="col" class="num">OpenSTA in ours, relative delta</th>
+                <th scope="col">OpenSTA in ours</th>
+                <th scope="col" class="num">TNS, estimate (ns)</th>
+                <th scope="col" class="num">TNS, correlate (ns)</th>
+                <th scope="col" class="num">TNS, OpenSTA (ns)</th>
+                <th scope="col" class="num">WNS, estimate (ns)</th>
+                <th scope="col" class="num">WNS, correlate (ns)</th>
+                <th scope="col" class="num">WNS, OpenSTA (ns)</th>
+                <th scope="col" class="num">Violating endpoints, estimate</th>
+                <th scope="col" class="num">Violating endpoints, correlate</th>
+                <th scope="col" class="num">Violating endpoints, OpenSTA</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr>
+                  <th scope="row"><code>{r.design_id}</code></th>
+                  <td class="num">{rel(r.cross_ours_in_opensta_delta_relative)}</td>
+                  <td>{agree(r.cross_ours_in_opensta_agrees)}</td>
+                  <td class="num">{rel(r.cross_opensta_in_ours_delta_relative)}</td>
+                  <td>{agree(r.cross_opensta_in_ours_agrees)}</td>
+                  <td class="num">{num(r.tns_at_design_period_estimate_ns, 3)}</td>
+                  <td class="num">{num(r.tns_at_design_period_correlate_ns, 3)}</td>
+                  <td class="num">{num(r.tns_at_design_period_opensta_ns, 3)}</td>
+                  <td class="num">{num(r.wns_at_design_period_estimate_ns, 3)}</td>
+                  <td class="num">{num(r.wns_at_design_period_correlate_ns, 3)}</td>
+                  <td class="num">{num(r.wns_at_design_period_opensta_ns, 3)}</td>
+                  <td class="num">{num(r.violating_endpoints_at_design_period_estimate)}</td>
+                  <td class="num">{num(r.violating_endpoints_at_design_period_correlate)}</td>
+                  <td class="num">{num(r.violating_endpoints_at_design_period_opensta)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
+    ) : null
+  }
 
   <h2 id="changed">Changed since the previous run</h2>
   {

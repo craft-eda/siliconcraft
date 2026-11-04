@@ -8,7 +8,7 @@ sidebar:
 import BenchTarget from "../../../components/BenchTarget.astro";
 import { findTarget } from "../../../lib/benchmarks.ts";
 
-The [benchmark corpus](/benchmarks/corpus-method/) synthesised to the ASAP7 7.5-track RVT cells at the TT corner by `sc-synth-asap7` (`cargo xtask bench corpus synth --kit asap7`): the same flow and columns as [the sky130 target](/benchmarks/corpus-synth/). The constraint file of each variant is read as written, in the ps and fF of the library, with its `set_driving_cell` and `set_load`. Integrated clock gates are counted by the Liberty attribute `clock_gating_integrated_cell`. For the timing columns the clocks get a period so large that nothing fails and the input and output delays are set to 0, as for sky130, so the critical path is the logic delay. A column that was not measured is empty.
+The [benchmark corpus](/benchmarks/corpus-method/) synthesised to the ASAP7 7.5-track RVT cells at the TT corner by `sc-synth-asap7` (`cargo xtask bench corpus synth --kit asap7`): the same flow and columns as [the sky130 target](/benchmarks/corpus-synth/). The constraint file of each variant is read as written, in the ps and fF of the library, with its `set_driving_cell` and `set_load`. Integrated clock gates are counted by the Liberty attribute `clock_gating_integrated_cell`. For the timing columns the clocks get a period so large that nothing fails and the input and output delays are set to 0, as for sky130, so the setup path delay is the logic delay; a second table has the setup checks at the clock period of the variant. A column that was not measured is empty.
 
 {findTarget("corpus/pulp", "sc-synth-asap7") ? (
   <BenchTarget suite="corpus/pulp" target="sc-synth-asap7" />

@@ -35,6 +35,22 @@ The limits are in `bench/reference/timing.toml`. The rank correlations of `corre
 
 ## Evidence
 
+### The corpus columns: `bench corpus synth`
+
+The synthesis sweep of the [benchmark corpus](/benchmarks/corpus-method/) times each written netlist with our timer in both delay modes and with OpenSTA, with no wires, and records the setup path with the least setup slack of each (`setup_worst`), the setup endpoints, and for OpenSTA the recovery or removal path with the least slack apart (`async_worst`). OpenSTA reports one path per path group, and its group `asynchronous` holds the recovery and removal checks of the reset pins; our timer has no such check. The main column therefore compares setup checks only: taking the least slack over all groups compared a recovery check of OpenSTA (a data arrival at a `SETN` or `RESET_B` pin) with a setup path of ours on `cva6` and `pulp_c910`. The recovery column is compared with ours once our timer has the check.
+
+Two cross columns time the worst setup endpoint of one timer in the other: ours (`correlate` mode) in OpenSTA with `report_checks -path_delay max -to <pin>`, and that of OpenSTA in our timer with `timing.paths` (`check = setup`, `count = 1`, `endpoint = <pin>`). A row disagrees when the relative delta (the difference of the two delays over the delay of the timer that chose the endpoint) is above 1e-3. The threshold is ours: setup paths of the corpus agree to 2e-5 (below), 1e-3 leaves room for the single-precision times of OpenSTA and its rounding, and a different path or a wrong arc is far above it.
+
+TNS, WNS and the count of violating setup endpoints are compared at the clock period of the variant (`asap7_period_ps` of the manifest, in ns, so 1 ns for both kits; the harness period of 10 us fails nothing). Our timer resumes from the checkpoint after the netlist with the second constraint file (a second `io.read_sdc` in one flow is `TIM0214`); OpenSTA reads the second file over the first, which replaces the periods. Its numbers leave out the group `asynchronous`. Evidence from the sweeps of 2026-11-04 (`--jobs 1`, not recorded; delays in ns, `correlate` against OpenSTA):
+
+| variant | setup path, ours / OpenSTA | relative delta | recovery path, OpenSTA | TNS at 1 ns, ours / OpenSTA | violating endpoints, ours / OpenSTA |
+|---|---|---|---|---|---|
+| `cva6` ASAP7 | 122.589 / 122.592 | 2.1e-5 | 103.858 | -1231041.9 / -1229597.6 | 28305 / 28287 |
+| `cva6` sky130 | 527.698 / 527.584 | 2.2e-4 | 527.584 | -3678652.8 / -3671507.3 | 28794 / 28776 |
+| `pulp_c910` ASAP7 | 38.3436 / 38.3430 | 1.5e-5 | 139.569 | -470066.2 / -467817.9 | 91888 / 91663 |
+
+Both cross columns agree on every row, and each timer chose the same endpoint. The sky130 delta is the largest: the path runs through a reset net with 24389 sinks. TNS differs by 0.12 % (`cva6`) and 0.5 % (`pulp_c910`) and the counts of violating endpoints by 18 and 225: the two timers agree on the worst path and differ in the tail. The `estimate` mode has a setup path of 5.18 ns on `cva6` ASAP7 against 122.6 ns of `correlate`, the clamp of the gain described on the [delay calculation](/design/library-and-delay/delay-calculation/) page. OpenSTA counts 84 setup endpoints fewer than ours on `cva6` ASAP7 (31749 against 31833).
+
 ### Results
 
 The pinned netlists of Yosys 0.70, OpenSTA and OpenROAD at the commits above, `sc` at the commit that adds these numbers (the run prints it). Unit RC of all routing layers of `sky130_fd_sc_hd__nom.tlef` (`wire.layers = 0`): horizontal 0.000356 kOhm and 0.0861 fF per um, vertical 0.0254 kOhm and 0.0805 fF per um. Slacks and errors in ps.

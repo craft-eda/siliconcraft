@@ -7,6 +7,6 @@ sidebar:
 
 import BenchTarget from "../../../components/BenchTarget.astro";
 
-The [benchmark corpus](/benchmarks/corpus-method/) synthesised to sky130 by `sc-synth-sky130`: cells, flip-flops, area, the critical path delay from our timer in both delay modes and from OpenSTA, wall and CPU time, peak memory and the equivalence verdict per design. The timing columns are measured once on the written netlist with no wires and the clocks of the constraint file at a period so large that nothing fails; input and output delays set to 0; a column that was not measured is empty. A row that is not proved equivalent is marked. The same corpus on ASAP7 has [its own page](/benchmarks/corpus-synth-asap7/).
+The [benchmark corpus](/benchmarks/corpus-method/) synthesised to sky130 by `sc-synth-sky130`: cells, flip-flops, area, the delay of the worst setup path from our timer in both delay modes and from OpenSTA (and its worst recovery path), the agreement of the two timers on each other's worst endpoint, TNS, WNS and violating endpoints at the clock period of the variant, wall and CPU time, peak memory and the equivalence verdict per design. The timing columns are measured once on the written netlist with no wires and the clocks of the constraint file at a period so large that nothing fails; input and output delays set to 0; a column that was not measured is empty. A row that is not proved equivalent is marked. The same corpus on ASAP7 has [its own page](/benchmarks/corpus-synth-asap7/).
 
 <BenchTarget suite="corpus/pulp" target="sc-synth-sky130" />

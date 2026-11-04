@@ -13,9 +13,27 @@ export interface Row {
   cells?: number;
   flops?: number;
   area_um2?: number;
-  crit_estimate_ns?: number;
-  crit_correlate_ns?: number;
-  crit_opensta_ns?: number;
+  // The delay of the worst setup path (no wires, harness period) by timer; `async` is the worst
+  // recovery or removal path of OpenSTA.
+  setup_path_delay_estimate_ns?: number;
+  setup_path_delay_correlate_ns?: number;
+  setup_path_delay_opensta_ns?: number;
+  async_path_delay_opensta_ns?: number;
+  // The worst setup endpoint of one timer timed in the other.
+  cross_ours_in_opensta_delta_relative?: number;
+  cross_ours_in_opensta_agrees?: boolean;
+  cross_opensta_in_ours_delta_relative?: number;
+  cross_opensta_in_ours_agrees?: boolean;
+  // The setup checks at the clock period of the variant.
+  tns_at_design_period_estimate_ns?: number;
+  tns_at_design_period_correlate_ns?: number;
+  tns_at_design_period_opensta_ns?: number;
+  wns_at_design_period_estimate_ns?: number;
+  wns_at_design_period_correlate_ns?: number;
+  wns_at_design_period_opensta_ns?: number;
+  violating_endpoints_at_design_period_estimate?: number;
+  violating_endpoints_at_design_period_correlate?: number;
+  violating_endpoints_at_design_period_opensta?: number;
   ops?: number;
   registers?: number;
   wall_s: number;
@@ -112,9 +130,10 @@ export interface Metric {
     | "cells"
     | "flops"
     | "area_um2"
-    | "crit_estimate_ns"
-    | "crit_correlate_ns"
-    | "crit_opensta_ns"
+    | "setup_path_delay_estimate_ns"
+    | "setup_path_delay_correlate_ns"
+    | "setup_path_delay_opensta_ns"
+    | "async_path_delay_opensta_ns"
     | "wall_s"
     | "cpu_s"
     | "max_rss_mib";
@@ -126,9 +145,10 @@ const M = {
   ops: { key: "ops", label: "Word operations", unit: "" },
   cells: { key: "cells", label: "Cells", unit: "" },
   area: { key: "area_um2", label: "Area", unit: "um^2" },
-  critEstimate: { key: "crit_estimate_ns", label: "Critical path, estimate", unit: "ns" },
-  critCorrelate: { key: "crit_correlate_ns", label: "Critical path, correlate", unit: "ns" },
-  critOpensta: { key: "crit_opensta_ns", label: "Critical path, OpenSTA", unit: "ns" },
+  setupEstimate: { key: "setup_path_delay_estimate_ns", label: "Setup path delay, estimate", unit: "ns" },
+  setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path delay, correlate", unit: "ns" },
+  setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path delay, OpenSTA", unit: "ns" },
+  asyncOpensta: { key: "async_path_delay_opensta_ns", label: "Recovery or removal path delay, OpenSTA", unit: "ns" },
   wall: { key: "wall_s", label: "Wall time", unit: "s" },
   cpu: { key: "cpu_s", label: "CPU time", unit: "s" },
   rss: { key: "max_rss_mib", label: "Peak memory", unit: "MiB" },
@@ -138,9 +158,10 @@ export const metricsOf = (kind: Target["kind"]): Metric[] =>
   kind === "elaborate" ? [M.ops, M.wall, M.rss] : [
         M.cells,
         M.area,
-        M.critEstimate,
-        M.critCorrelate,
-        M.critOpensta,
+        M.setupEstimate,
+        M.setupCorrelate,
+        M.setupOpensta,
+        M.asyncOpensta,
         M.wall,
         M.cpu,
         M.rss,

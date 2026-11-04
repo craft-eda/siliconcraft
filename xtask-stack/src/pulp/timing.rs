@@ -9,12 +9,16 @@
 //! port, and on ASAP7 the column keeps the same meaning).
 //! The arrival is then the pure logic delay of the critical path (register to register, port to
 //! register, register to port, port to port), the shortest clock period of the area-only flow.
-//! The columns are the path with the worst setup slack, its delay from the launch edge (the time
-//! of the launch edge itself is not counted), start and end (pin names of our timer,
-//! instance or port names of `OpenSTA`) and the number of endpoints with a setup slack. WNS, TNS
-//! and violators belong to the flows that set a period.
+//!
+//! The main column of a timer is `setup_worst`: the setup path with the least setup slack, its
+//! delay from the launch edge (the time of the launch edge itself is not counted), start and end
+//! (pin or port names in both timers). `OpenSTA` also checks recovery and removal; its worst
+//! recovery path is its own column (`async_worst`), never the main one. Two cross columns time
+//! the worst setup endpoint of one timer in the other. The numbers at the clock period of the
+//! variant (`at_design_period`: TNS, WNS and the violating setup endpoints) come from a second
+//! constraint file read in the same run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -43,15 +47,21 @@ pub(crate) const CONSTRAINTS_KEPT_DRIVERS: &str = "clock periods set to the reco
 io delays 0, the rest of the constraint file as written (set_driving_cell and set_load in the \
 ps and fF of the library)";
 
-/// The constraint text that both timers read: every clock period set to [`CLOCK_PERIOD`]
-/// (written in the time unit of the library, `unit_ns` ns), the io delays set to 0 for both
+/// The constraint text that both timers read: every clock period set to `period_ns`
+/// ([`CLOCK_PERIOD`] or the period of the variant; written in the time unit of the library,
+/// `unit_ns` ns), the io delays set to 0 for both
 /// kits (the column is the logic delay, so a port path has no budget of its own), and the
 /// `set_driving_cell` commands removed unless the kit has their cell.
 ///
 /// # Errors
 /// The errors of [`with_period`].
-pub(crate) fn timed_text(sdc: &str, unit_ns: f64, keep_drivers: bool) -> Result<String> {
-    let t = with_zero_io_delays(&with_period(sdc, CLOCK_PERIOD / unit_ns)?);
+pub(crate) fn timed_text(
+    sdc: &str,
+    period_ns: f64,
+    unit_ns: f64,
+    keep_drivers: bool,
+) -> Result<String> {
+    let t = with_zero_io_delays(&with_period(sdc, period_ns / unit_ns)?);
     Ok(if keep_drivers {
         t
     } else {
@@ -59,16 +69,152 @@ pub(crate) fn timed_text(sdc: &str, unit_ns: f64, keep_drivers: bool) -> Result<
     })
 }
 
-/// The columns of one timer.
+/// The relative difference at or below which the two timers agree on a path delay (a proposal of
+/// ours, not a published figure). The agreement of the setup paths of the corpus so far is about
+/// 2e-5; 1e-3 leaves room for the single-precision times of `OpenSTA` and the rounding of its
+/// report and is far below the differences of a different path.
+pub(crate) const AGREEMENT_THRESHOLD: f64 = 1e-3;
+
+/// One timed path of a timer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ModeTiming {
-    /// The delay (ns) from the launch edge to the endpoint of the path with the worst setup slack.
-    pub critical_path_ns: f64,
+pub(crate) struct PathTiming {
+    /// The delay (ns) from the launch edge to the endpoint.
+    pub path_delay_ns: f64,
+    /// The slack (ns) of the path at the clock period of the run. Absent in files from before
+    /// the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack_ns: Option<f64>,
     pub startpoint: Option<String>,
+    /// The endpoint pin, or the port.
     pub endpoint: Option<String>,
-    /// The endpoints with a setup slack.
-    pub timed_endpoints: u64,
+}
+
+/// The setup checks of a timer at the clock period of the variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DesignPeriod {
+    /// The period (ns) of every clock: the period of the variant, as written in its constraint
+    /// file in ps, converted to ns.
+    pub period_ns: f64,
+    /// The sum (ns, not positive) of the negative setup slacks, one slack per endpoint.
+    pub tns_ns: f64,
+    /// The worst setup slack (ns).
+    pub wns_ns: f64,
+    /// The setup endpoints with a negative slack.
+    pub violating_endpoints: u64,
+}
+
+/// The columns of one timer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ModeTiming {
+    /// The setup path with the least setup slack.
+    pub setup_worst: PathTiming,
+    /// The endpoints with a setup slack (recovery and removal checks are not counted).
+    pub setup_endpoints: u64,
+    /// The recovery or removal path with the least slack. `OpenSTA` only: our timer has no such
+    /// check yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub async_worst: Option<PathTiming>,
+    /// Absent when the variant has no period or the step failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_design_period: Option<DesignPeriod>,
+}
+
+/// The fields of [`ModeTiming`] and those of the files from before `setup_worst`
+/// (`critical_path_ns`, `startpoint`, `endpoint`, `timed_endpoints`), which stay readable.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModeWire {
+    setup_worst: Option<PathTiming>,
+    setup_endpoints: Option<u64>,
+    async_worst: Option<PathTiming>,
+    at_design_period: Option<DesignPeriod>,
+    critical_path_ns: Option<f64>,
+    startpoint: Option<String>,
+    endpoint: Option<String>,
+    timed_endpoints: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for ModeTiming {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let w = ModeWire::deserialize(d)?;
+        let setup_worst = match (w.setup_worst, w.critical_path_ns) {
+            (Some(p), None) => p,
+            (None, Some(path_delay_ns)) => PathTiming {
+                path_delay_ns,
+                slack_ns: None,
+                startpoint: w.startpoint,
+                endpoint: w.endpoint,
+            },
+            _ => {
+                return Err(D::Error::custom(
+                    "a timer has `setup_worst` or, in a file from before it, `critical_path_ns`",
+                ));
+            }
+        };
+        let setup_endpoints = w
+            .setup_endpoints
+            .or(w.timed_endpoints)
+            .ok_or_else(|| D::Error::missing_field("setup_endpoints"))?;
+        Ok(Self {
+            setup_worst,
+            setup_endpoints,
+            async_worst: w.async_worst,
+            at_design_period: w.at_design_period,
+        })
+    }
+}
+
+/// The worst setup endpoint of one timer, timed in the other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CrossPath {
+    /// The endpoint pin, as the timer that chose it names it.
+    pub endpoint: String,
+    /// The delay (ns) of the worst setup path to that endpoint in the timer that did not choose it.
+    pub path_delay_ns: f64,
+    /// That delay minus the `setup_worst` delay of the timer that chose the endpoint (ns).
+    pub delta_ns: f64,
+    /// `|delta_ns|` over the delay of the timer that chose the endpoint.
+    pub delta_relative: f64,
+    /// Whether `delta_relative` is at most the threshold of the row.
+    pub agrees: bool,
+}
+
+/// The two cross columns. Our side is the `correlate` delay mode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Cross {
+    /// The relative delta at or below which a cross column agrees ([`AGREEMENT_THRESHOLD`]).
+    pub agreement_threshold_relative: f64,
+    /// Our worst setup endpoint, timed in `OpenSTA`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ours_worst_endpoint_in_opensta: Option<CrossPath>,
+    /// The worst setup endpoint of `OpenSTA`, timed in our timer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opensta_worst_endpoint_in_ours: Option<CrossPath>,
+}
+
+impl CrossPath {
+    /// The cross column of `endpoint`, chosen by a timer whose worst setup delay is `chosen_ns`
+    /// and timed at `other_ns` by the other timer.
+    pub(crate) fn new(endpoint: &str, chosen_ns: f64, other_ns: f64) -> Self {
+        let delta_ns = other_ns - chosen_ns;
+        let delta_relative = if chosen_ns == 0.0 {
+            if delta_ns == 0.0 { 0.0 } else { f64::INFINITY }
+        } else {
+            delta_ns.abs() / chosen_ns.abs()
+        };
+        Self {
+            endpoint: endpoint.to_owned(),
+            path_delay_ns: other_ns,
+            delta_ns,
+            delta_relative,
+            agrees: delta_relative <= AGREEMENT_THRESHOLD,
+        }
+    }
 }
 
 /// The timing columns of a row. A timer that did not run or failed has no entry (not measured).
@@ -84,6 +230,8 @@ pub(crate) struct TimingRow {
     /// Absent when `SC_OPENSTA` is not set or the run failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opensta: Option<ModeTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross: Option<Cross>,
     /// The warning lines of `OpenSTA`, recorded and not fatal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opensta_warnings: Vec<String>,
@@ -113,8 +261,11 @@ impl TimingRow {
         let order = [
             "timing",
             "timing_estimate",
+            "timing_estimate_design",
             "timing_correlate",
+            "timing_correlate_design",
             "timing_opensta",
+            "timing_cross",
         ];
         order
             .iter()
@@ -270,17 +421,15 @@ pub(crate) fn without_driving_cells(sdc: &str) -> String {
     out
 }
 
-/// The flow of one timer run: the library, the written netlist, the constraints, the flat view.
-pub(crate) fn flow_text(
+/// The steps that every flow of one timer run starts with: the library, the written netlist, the
+/// constraints, the flat view. A run that resumes from the end of them must repeat them exactly.
+fn base_steps(
     sclibs: &[PathBuf],
     netlist: &Path,
     sdc: &Path,
-    out_dir: &str,
-) -> Result<String> {
-    use crate::corpus::step_text;
+) -> Vec<(&'static str, &'static str, serde_json::Value)> {
     use serde_json::json;
-    let mut t = String::new();
-    for (path, cmd, params) in [
+    vec![
         (
             "load",
             "lib.load",
@@ -297,13 +446,63 @@ pub(crate) fn flow_text(
             json!({"files": [sdc.to_string_lossy()]}),
         ),
         ("flatten", "design.flatten", json!({})),
-        (
-            "report",
-            "timing.report",
-            json!({"out_dir": out_dir, "paths": 1, "digits": 4, "fanout": false, "cap": false,
-                   "nets": false, "slack_bins": []}),
-        ),
-    ] {
+    ]
+}
+
+fn report_params(out_dir: &str) -> serde_json::Value {
+    serde_json::json!({"out_dir": out_dir, "paths": 1, "digits": 4, "fanout": false, "cap": false,
+                   "nets": false, "slack_bins": []})
+}
+
+/// The flow of one timer run: the library, the written netlist, the constraints, the flat view,
+/// the report to `out_dir`.
+///
+/// # Errors
+/// A step that cannot be written.
+pub(crate) fn flow_text(
+    sclibs: &[PathBuf],
+    netlist: &Path,
+    sdc: &Path,
+    out_dir: &str,
+) -> Result<String> {
+    use crate::corpus::step_text;
+    let mut steps = base_steps(sclibs, netlist, sdc);
+    steps.push(("report", "timing.report", report_params(out_dir)));
+    let mut t = String::new();
+    for (path, cmd, params) in steps {
+        t += &step_text(path, cmd, &params)?;
+        t.push('\n');
+    }
+    Ok(t)
+}
+
+/// The step that times one endpoint of the cross column, resumed from the flat view of the run
+/// of [`flow_text`] (same first steps, so the checkpoint fits). A run of [`flow_text`] with the
+/// constraint file of another period resumes from the step `constraints`, the one after the
+/// netlist.
+pub(crate) const CROSS_STEP: &str = "cross";
+
+/// The flow that times `endpoint` (an endpoint pin or port of `OpenSTA`) in our timer, after the
+/// steps that [`flow_text`] starts with.
+///
+/// # Errors
+/// A step that cannot be written.
+pub(crate) fn cross_flow_text(
+    sclibs: &[PathBuf],
+    netlist: &Path,
+    sdc: &Path,
+    endpoint: &str,
+) -> Result<String> {
+    use crate::corpus::step_text;
+    use serde_json::json;
+    let mut steps = base_steps(sclibs, netlist, sdc);
+    steps.push((
+        CROSS_STEP,
+        "timing.paths",
+        json!({"check": "setup", "count": 1, "endpoint": endpoint}),
+    ));
+    let mut t = String::new();
+    for (path, cmd, params) in steps {
         t += &step_text(path, cmd, &params)?;
         t.push('\n');
     }
@@ -314,7 +513,28 @@ fn after<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.lines().find_map(|l| l.trim().strip_prefix(prefix))
 }
 
-/// The columns from `summary.txt` and `paths.json` of `timing.report`.
+/// The path delay (ns) from the launch edge of a path of `paths.json` (or of `timing.paths`).
+fn delay_ns(path: &serde_json::Value) -> Result<f64> {
+    let arrival = path["arrival"].as_f64().context("path without arrival")?
+        - path["launch"]["clock_time"].as_f64().unwrap_or(0.0);
+    Ok(arrival / 1000.0)
+}
+
+/// The first path of a list of `paths.json` (or of `timing.paths`) as a column.
+fn path_timing(first: &serde_json::Value) -> Result<PathTiming> {
+    Ok(PathTiming {
+        path_delay_ns: delay_ns(first)?,
+        slack_ns: first["slack"].as_f64().map(|s| s / 1000.0),
+        startpoint: first["points"][0]["name"].as_str().map(str::to_owned),
+        endpoint: first["endpoint"].as_str().map(str::to_owned),
+    })
+}
+
+/// The columns from `summary.txt` and `paths.json` of `timing.report`. The setup path is the
+/// first one of the list: our timer times no recovery or removal check.
+///
+/// # Errors
+/// A missing line, a missing path, or a path without arrival.
 pub(crate) fn parse_mode(summary: &str, paths: &str) -> Result<ModeTiming> {
     let timed = after(summary, "Timed:")
         .and_then(|t| t.trim().strip_prefix("setup "))
@@ -323,20 +543,79 @@ pub(crate) fn parse_mode(summary: &str, paths: &str) -> Result<ModeTiming> {
         .context("no `Timed: setup` line in summary.txt")?;
     let v: serde_json::Value = serde_json::from_str(paths).context("paths.json")?;
     let first = v["setup"].get(0).context("no setup path in paths.json")?;
-    // The delay from the launch edge: a path launched on the falling edge does not add the half
-    // period.
-    let arrival = first["arrival"].as_f64().context("path without arrival")?
-        - first["launch"]["clock_time"].as_f64().unwrap_or(0.0);
     Ok(ModeTiming {
-        critical_path_ns: arrival / 1000.0,
-        startpoint: first["points"][0]["name"].as_str().map(str::to_owned),
-        endpoint: first["endpoint"].as_str().map(str::to_owned),
-        timed_endpoints: timed,
+        setup_worst: path_timing(first)?,
+        setup_endpoints: timed,
+        async_worst: None,
+        at_design_period: None,
     })
 }
 
-/// The script of `OpenSTA`: the script of `bench ref-synth --design` and the critical path.
-pub(crate) fn sta_script(libs: &[PathBuf], netlist: &Path, top: &str, sdc: &Path) -> String {
+/// The setup `(total)` row of the `summary.txt` of the run at the period of the variant (ps in
+/// the file).
+///
+/// # Errors
+/// No such row.
+pub(crate) fn parse_design_period(summary: &str, period_ns: f64) -> Result<DesignPeriod> {
+    let t = crate::ref_designs::parse_summary(summary)
+        .context("no `(total) all` rows in the design period summary")?;
+    Ok(DesignPeriod {
+        period_ns,
+        tns_ns: t.setup_tns,
+        wns_ns: t.setup_worst,
+        violating_endpoints: t
+            .setup_violators
+            .context("no violators in the design period summary")?,
+    })
+}
+
+/// The text of a step log of `sc run --print-output` from its JSON object on (the output of the
+/// last step comes as JSON, the diagnostics around it).
+///
+/// # Errors
+/// No line that opens an object.
+pub(crate) fn first_json(log: &str) -> Result<&str> {
+    let at = if log.starts_with("{\n") {
+        0
+    } else {
+        log.find("\n{\n")
+            .map(|i| i + 1)
+            .context("no JSON output in the log")?
+    };
+    Ok(&log[at..])
+}
+
+/// The cross column of the worst setup endpoint of `OpenSTA` (`endpoint`, delay `opensta_ns`),
+/// from the output of `timing.paths` (JSON) of our timer.
+///
+/// # Errors
+/// Output that is not JSON, has no path, or a path without arrival.
+pub(crate) fn cross_in_ours(output: &str, endpoint: &str, opensta_ns: f64) -> Result<CrossPath> {
+    let v: serde_json::Value = serde_json::Deserializer::from_str(first_json(output)?)
+        .into_iter()
+        .next()
+        .context("no JSON output")?
+        .context("timing.paths output")?;
+    let first = v["paths"]
+        .get(0)
+        .with_context(|| format!("our timer has no setup path to {endpoint}"))?;
+    Ok(CrossPath::new(endpoint, opensta_ns, delay_ns(first)?))
+}
+
+/// The script of `OpenSTA`: the script of `bench ref-synth --design` and the paths. Inside it:
+/// the critical path of each group (`CRITICAL_*`); with `cross_endpoint` the worst setup path to
+/// that endpoint (`CROSS_*`); with `design_sdc` the constraint file of the variant's period read
+/// over the first one (a clock of the same name takes the new period) and the setup endpoint
+/// tables at it (`DESIGN_*`: the worst of each group, then every endpoint with a negative
+/// slack).
+pub(crate) fn sta_script(
+    libs: &[PathBuf],
+    netlist: &Path,
+    top: &str,
+    sdc: &Path,
+    cross_endpoint: Option<&str>,
+    design_sdc: Option<&Path>,
+) -> String {
     let mut s = String::new();
     // The first file is read by the script of `bench ref-synth`; the others go before it.
     for l in libs.iter().skip(1) {
@@ -349,29 +628,68 @@ pub(crate) fn sta_script(libs: &[PathBuf], netlist: &Path, top: &str, sdc: &Path
          report_checks -path_delay max -group_path_count 1 -digits 4 -format full\n\
          puts \"CRITICAL_END\"\n",
     );
+    if let Some(pin) = cross_endpoint {
+        let _ = write!(
+            s,
+            "puts \"CROSS_BEGIN\"\n\
+             set sc_end [get_pins -quiet {{{pin}}}]\n\
+             if {{[llength $sc_end] == 0}} {{ set sc_end [get_ports -quiet {{{pin}}}] }}\n\
+             if {{[llength $sc_end] == 0}} {{ puts \"CROSS_NOT_FOUND\" }} else {{\n\
+             report_checks -path_delay max -to $sc_end -digits 4 -format full }}\n\
+             puts \"CROSS_END\"\n"
+        );
+    }
+    if let Some(d) = design_sdc {
+        let _ = write!(
+            s,
+            "read_sdc {}\n\
+             puts \"DESIGN_BEGIN\"\n\
+             report_checks -path_delay max -group_path_count 1 -digits 6 -format end\n\
+             puts \"DESIGN_VIOLATORS\"\n\
+             report_checks -path_delay max -group_path_count 1000000 -unique_paths_to_endpoint \
+             -slack_max 0 -digits 6 -format end\n\
+             puts \"DESIGN_END\"\n",
+            d.display()
+        );
+    }
     s
 }
 
-/// The columns from the output of [`sta_script`]: of the paths between the markers, the one with
-/// the least slack. `OpenSTA` prints times in the time unit of the Liberty files, `unit_ns` ns
-/// (the files of a kit have one unit, `LB0074`).
-pub(crate) fn parse_sta(text: &str, unit_ns: f64) -> Result<ModeTiming> {
-    let base = crate::ref_designs::parse_sta(text).context("no slack in the OpenSTA output")?;
-    let block = text
-        .split("CRITICAL_BEGIN")
-        .nth(1)
-        .and_then(|t| t.split("CRITICAL_END").next())
-        .context("no critical path block")?;
-    let (mut start, mut end, mut arrival, mut launch) = (None, None, None, None);
-    let mut best: Option<(f64, Option<String>, Option<String>, f64)> = None;
+/// The text between two markers of an `OpenSTA` output.
+fn between<'a>(text: &'a str, begin: &str, end: &str) -> Option<&'a str> {
+    text.split(begin).nth(1)?.split(end).next()
+}
+
+/// One path of a `report_checks -format full` output of `OpenSTA`.
+#[derive(Debug, PartialEq)]
+struct StaPath {
+    start: Option<String>,
+    /// The endpoint pin or port (the last point), else the endpoint name of the header.
+    end: Option<String>,
+    /// The delay (library unit) from the launch edge.
+    delay: f64,
+    slack: f64,
+    /// A recovery or removal check (path group `asynchronous`).
+    asynchronous: bool,
+}
+
+/// The paths of a `report_checks -format full` output of `OpenSTA`, in order.
+fn sta_paths(block: &str) -> Vec<StaPath> {
+    let mut out = Vec::new();
+    let (mut start, mut end, mut pin, mut arrival, mut launch) = (None, None, None, None, None);
+    let mut asynchronous = false;
     for l in block.lines() {
         let t = l.trim();
         if let Some(x) = t.strip_prefix("Startpoint:") {
             start = x.split_whitespace().next().map(str::to_owned);
-            arrival = None;
-            launch = None;
+            (end, pin, arrival, launch, asynchronous) = (None, None, None, None, false);
         } else if let Some(x) = t.strip_prefix("Endpoint:") {
             end = x.split_whitespace().next().map(str::to_owned);
+        } else if t.contains("recovery check")
+            || t.contains("removal check")
+            || (t.starts_with("Path Group:") && t.ends_with("asynchronous"))
+        {
+            asynchronous = true;
         } else if launch.is_none() && t.contains("clock ") && t.ends_with("edge)") {
             // `<delay> <time> clock <name> (rise edge)`: the time of the launch edge.
             launch = t.split_whitespace().next().and_then(number);
@@ -380,21 +698,156 @@ pub(crate) fn parse_sta(text: &str, unit_ns: f64) -> Result<ModeTiming> {
             if arrival.is_none() {
                 arrival = t.split_whitespace().next().and_then(number);
             }
+        } else if arrival.is_none() && t.ends_with(')') {
+            // `<delay> <time> ^ <pin> (<cell>)`: the last such line is the endpoint pin.
+            let f: Vec<&str> = t.split_whitespace().collect();
+            if f.len() >= 4 && (f[2] == "^" || f[2] == "v") {
+                pin = Some(f[3].to_owned());
+            }
         } else if t.ends_with("slack (MET)") || t.ends_with("slack (VIOLATED)") {
             let slack = t.split_whitespace().next().and_then(number);
-            if let (Some(s), Some(a)) = (slack, arrival)
-                && best.as_ref().is_none_or(|b| s < b.0)
-            {
-                best = Some((s, start.clone(), end.clone(), a - launch.unwrap_or(0.0)));
+            if let (Some(slack), Some(a)) = (slack, arrival) {
+                out.push(StaPath {
+                    start: start.clone(),
+                    end: pin.clone().or_else(|| end.clone()),
+                    delay: a - launch.unwrap_or(0.0),
+                    slack,
+                    asynchronous,
+                });
             }
         }
     }
-    let (_, startpoint, endpoint, arrival) = best.context("no timed path in the OpenSTA output")?;
+    out
+}
+
+/// The path with the least slack of those that are (or are not) recovery or removal checks.
+fn worst(paths: &[StaPath], asynchronous: bool) -> Option<&StaPath> {
+    paths
+        .iter()
+        .filter(|p| p.asynchronous == asynchronous)
+        .min_by(|a, b| a.slack.total_cmp(&b.slack))
+}
+
+fn sta_path_timing(p: &StaPath, unit_ns: f64) -> PathTiming {
+    PathTiming {
+        path_delay_ns: p.delay * unit_ns,
+        slack_ns: Some(p.slack * unit_ns),
+        startpoint: p.start.clone(),
+        endpoint: p.end.clone(),
+    }
+}
+
+/// The endpoints of the setup tables (`report_checks -format end`) before the paths: the
+/// different ones that are not in the group `asynchronous` (the recovery and removal checks).
+fn setup_endpoints(text: &str) -> u64 {
+    let mut pins = BTreeSet::new();
+    let mut counted = false;
+    for l in text.lines() {
+        if l.starts_with("max_delay/setup group") {
+            counted = !l.trim_end().ends_with(" asynchronous");
+        } else if l.starts_with("min_delay/hold") {
+            counted = false;
+        } else if counted
+            && (l.trim_end().ends_with("(MET)") || l.trim_end().ends_with("(VIOLATED)"))
+            && let Some(pin) = l.split_whitespace().next()
+        {
+            pins.insert(pin);
+        }
+    }
+    pins.len() as u64
+}
+
+/// The columns from the output of [`sta_script`]: of the paths between the markers, the setup
+/// path with the least slack (`setup_worst`) and the recovery or removal path with the least
+/// slack (`async_worst`). `OpenSTA` prints times in the time unit of the Liberty files, `unit_ns`
+/// ns (the files of a kit have one unit, `LB0074`).
+///
+/// # Errors
+/// No slack line, no critical path block, or no setup path in it.
+pub(crate) fn parse_sta(text: &str, unit_ns: f64) -> Result<ModeTiming> {
+    // The numbers are those of the script of `bench ref-synth`: it has to be there.
+    crate::ref_designs::parse_sta(text).context("no slack in the OpenSTA output")?;
+    let block =
+        between(text, "CRITICAL_BEGIN", "CRITICAL_END").context("no critical path block")?;
+    let paths = sta_paths(block);
+    let setup = worst(&paths, false).context("no timed setup path in the OpenSTA output")?;
+    let before = text.split("CRITICAL_BEGIN").next().unwrap_or_default();
     Ok(ModeTiming {
-        critical_path_ns: arrival * unit_ns,
-        startpoint,
-        endpoint,
-        timed_endpoints: base.counts.timed_setup,
+        setup_worst: sta_path_timing(setup, unit_ns),
+        setup_endpoints: setup_endpoints(before),
+        async_worst: worst(&paths, true).map(|p| sta_path_timing(p, unit_ns)),
+        at_design_period: None,
+    })
+}
+
+/// The cross column of our worst setup endpoint (`endpoint`, delay `ours_ns`), timed by
+/// `OpenSTA`: the setup path with the least slack of the `CROSS_*` block. `None`: `OpenSTA` does
+/// not know the pin, or has no setup path to it.
+pub(crate) fn parse_sta_cross(
+    text: &str,
+    unit_ns: f64,
+    endpoint: &str,
+    ours_ns: f64,
+) -> Option<CrossPath> {
+    let block = between(text, "CROSS_BEGIN", "CROSS_END")?;
+    let paths = sta_paths(block);
+    let p = worst(&paths, false)?;
+    Some(CrossPath::new(endpoint, ours_ns, p.delay * unit_ns))
+}
+
+/// The setup slacks of the `report_checks -format end` tables of `OpenSTA`: for each endpoint of
+/// a group that is not `asynchronous`, its least slack, in library units.
+fn table_slacks(text: &str) -> BTreeMap<&str, f64> {
+    let mut out: BTreeMap<&str, f64> = BTreeMap::new();
+    let mut counted = false;
+    for l in text.lines() {
+        if l.starts_with("max_delay/setup group") {
+            counted = !l.trim_end().ends_with(" asynchronous");
+        } else if l.starts_with("min_delay/hold") {
+            counted = false;
+        } else if counted
+            && let t = l.trim_end()
+            && (t.ends_with("(MET)") || t.ends_with("(VIOLATED)"))
+        {
+            let f: Vec<&str> = t.split_whitespace().collect();
+            if f.len() >= 3
+                && let Some(s) = f[f.len() - 2].parse::<f64>().ok().filter(|x| x.is_finite())
+            {
+                let e = out.entry(f[0]).or_insert(s);
+                *e = e.min(s);
+            }
+        }
+    }
+    out
+}
+
+/// The numbers at the period of the variant from the output of [`sta_script`]: the worst setup
+/// slack of the groups (`DESIGN_BEGIN` to `DESIGN_VIOLATORS`) and the sum and count of the
+/// endpoints with a negative slack (to `DESIGN_END`). The recovery and removal checks (group
+/// `asynchronous`) are left out, as our timer has none.
+///
+/// # Errors
+/// A missing block or a block without a setup slack.
+pub(crate) fn parse_sta_design(text: &str, unit_ns: f64, period_ns: f64) -> Result<DesignPeriod> {
+    let block = between(text, "DESIGN_BEGIN", "DESIGN_END").context("no design period block")?;
+    let (worst_tables, violators) = block
+        .split_once("DESIGN_VIOLATORS")
+        .context("no violators block")?;
+    let wns = table_slacks(worst_tables)
+        .values()
+        .copied()
+        .min_by(f64::total_cmp)
+        .context("no setup slack at the design period")?;
+    let neg: Vec<f64> = table_slacks(violators)
+        .values()
+        .copied()
+        .filter(|s| *s < 0.0)
+        .collect();
+    Ok(DesignPeriod {
+        period_ns,
+        tns_ns: neg.iter().sum::<f64>() * unit_ns,
+        wns_ns: wns * unit_ns,
+        violating_endpoints: neg.len() as u64,
     })
 }
 
@@ -488,7 +941,7 @@ mod tests {
                    set_input_delay 100 -clock c [get_ports a]\n\
                    set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [get_ports a]\n\
                    set_load 1.0 [all_outputs]\n";
-        let t = timed_text(sdc, 0.001, true).unwrap();
+        let t = timed_text(sdc, CLOCK_PERIOD, 0.001, true).unwrap();
         assert!(t.contains("set clk_period 10000000\n"), "{t}");
         assert!(
             t.contains("set_driving_cell -lib_cell INVx1_ASAP7_75t_R"),
@@ -496,7 +949,7 @@ mod tests {
         );
         assert!(t.contains("set_input_delay 0 -clock c"), "{t}");
         assert!(t.contains("set_load 1.0 [all_outputs]"), "{t}");
-        let hd = timed_text(sdc, 1.0, false).unwrap();
+        let hd = timed_text(sdc, CLOCK_PERIOD, 1.0, false).unwrap();
         assert!(hd.contains("set clk_period 10000\n"), "{hd}");
         assert!(!hd.contains("set_driving_cell"), "{hd}");
     }
@@ -508,41 +961,290 @@ mod tests {
             PathBuf::from("/b.lib"),
             PathBuf::from("/c.lib"),
         ];
-        let s = sta_script(&libs, Path::new("/n.v"), "top", Path::new("/t.sdc"));
+        let s = sta_script(
+            &libs,
+            Path::new("/n.v"),
+            "top",
+            Path::new("/t.sdc"),
+            None,
+            None,
+        );
         let reads: Vec<&str> = s
             .lines()
             .filter(|l| l.starts_with("read_liberty"))
             .collect();
         assert_eq!(reads.len(), 3, "{s}");
         assert!(s.find("read_liberty /a.lib").unwrap() < s.find("read_verilog").unwrap());
+        // No cross endpoint and no design period: only the critical paths.
+        assert!(!s.contains("CROSS_") && !s.contains("DESIGN_"), "{s}");
+    }
+
+    #[test]
+    fn the_script_times_our_endpoint_and_reads_the_design_period_after_the_paths() {
+        let s = sta_script(
+            &[PathBuf::from("/a.lib")],
+            Path::new("/n.v"),
+            "top",
+            Path::new("/t.sdc"),
+            Some("u/r[3]/D"),
+            Some(Path::new("/d.sdc")),
+        );
+        // The bracketed pin is braced, a port is the fallback, and the cross paths come before
+        // the second constraint file replaces the periods.
+        assert!(s.contains("get_pins -quiet {u/r[3]/D}"), "{s}");
+        assert!(s.contains("get_ports -quiet {u/r[3]/D}"), "{s}");
+        assert!(s.contains("-to $sc_end"), "{s}");
+        let at = |k: &str| s.find(k).unwrap_or_else(|| panic!("{k} in {s}"));
+        assert!(at("CRITICAL_END") < at("CROSS_BEGIN"));
+        assert!(at("CROSS_END") < at("read_sdc /d.sdc"));
+        assert!(at("read_sdc /d.sdc") < at("DESIGN_BEGIN"));
+        assert!(at("DESIGN_VIOLATORS") < at("DESIGN_END"));
+        assert!(s.contains("-slack_max 0"), "{s}");
     }
 
     #[test]
     fn a_mode_is_read_from_the_report_files() {
         let summary = "Endpoints: 9\nTimed: setup 7, hold 5\n";
-        let paths = r#"{"setup":[{"endpoint":"u/q/D","arrival":1234.5,"launch":{"clock_time":234.5},"points":[{"name":"clk_i"}]}],"hold":[]}"#;
+        let paths = r#"{"setup":[{"endpoint":"u/q/D","arrival":1234.5,"slack":500.0,"launch":{"clock_time":234.5},"points":[{"name":"clk_i"}]}],"hold":[]}"#;
         let m = parse_mode(summary, paths).unwrap();
-        assert!((m.critical_path_ns - 1.0).abs() < 1e-12);
-        assert_eq!(m.startpoint.as_deref(), Some("clk_i"));
-        assert_eq!(m.endpoint.as_deref(), Some("u/q/D"));
-        assert_eq!(m.timed_endpoints, 7);
+        assert!((m.setup_worst.path_delay_ns - 1.0).abs() < 1e-12);
+        assert_eq!(m.setup_worst.slack_ns, Some(0.5));
+        assert_eq!(m.setup_worst.startpoint.as_deref(), Some("clk_i"));
+        assert_eq!(m.setup_worst.endpoint.as_deref(), Some("u/q/D"));
+        assert_eq!(m.setup_endpoints, 7);
+        assert_eq!(m.async_worst, None);
         assert!(parse_mode("Endpoints: 1\n", paths).is_err());
     }
 
+    /// The tables and the two paths of a real run (cva6, ASAP7, ps): the recovery check of the
+    /// group `asynchronous` has the least slack and comes first, the setup check of `clk` second.
+    const CVA6: &str = "worst slack max 9865144.0000\nworst slack min 21.5\ntns max 0.0000\nENDPOINTS 5\n\
+max_delay/setup group asynchronous\n\nEndpoint  Required  Actual  Slack\n----\n\
+ex/asid_reg[0]/SETN (DFFASRHQNx1_ASAP7_75t_R)  9969002.0  103857.9  9865144.0 (MET)\n\
+ex/asid_reg[1]/SETN (DFFASRHQNx1_ASAP7_75t_R)  9969002.0  103857.9  9865144.0 (MET)\n\n\
+max_delay/setup group clk\n\nEndpoint  Required  Actual  Slack\n----\n\
+iss/aes_reg[0]/D (DFFHQNx1_ASAP7_75t_R)  9999728.0  122591.8  9877136.0 (MET)\n\
+q_o (output)  10000000.0  4000.0  9996000.0 (MET)\n\
+min_delay/hold group clk\n\nEndpoint  Required  Actual  Slack\n----\n\
+iss/aes_reg[0]/D (DFFHQNx1_ASAP7_75t_R)  50.0  80.0  30.0 (MET)\n\
+CRITICAL_BEGIN\n\
+Startpoint: rst_uarch_n_reg (rising edge-triggered flip-flop clocked by clk)\n\
+Endpoint: ex/asid_reg[0]\n          (recovery check against rising-edge clock clk)\n\
+Path Group: asynchronous\nPath Type: max\n\n    Delay      Time   Description\n----\n\
+   0.0000    0.0000   clock clk (rise edge)\n   0.0000    0.0000   clock network delay (ideal)\n\
+   0.0000    0.0000 ^ rst_uarch_n_reg/CLK (DFFASRHQNx1_ASAP7_75t_R)\n\
+103857.9844 103857.9844 ^ rst_uarch_n_reg/QN (DFFASRHQNx1_ASAP7_75t_R)\n\
+   0.0000 103857.9844 ^ ex/asid_reg[0]/SETN (DFFASRHQNx1_ASAP7_75t_R)\n\
+          103857.9844   data arrival time\n\n\
+10000000.0000 10000000.0000   clock clk (rise edge)\n\
+          9969002.0000   data required time\n\
+          9969002.0000   data required time\n          -103857.9844   data arrival time\n----\n\
+          9865144.0000   slack (MET)\n\n\n\
+Startpoint: rst_uarch_n_reg (rising edge-triggered flip-flop clocked by clk)\n\
+Endpoint: iss/aes_reg[0]\n          (rising edge-triggered flip-flop clocked by clk)\n\
+Path Group: clk\nPath Type: max\n\n    Delay      Time   Description\n----\n\
+   0.0000    0.0000   clock clk (rise edge)\n   0.0000    0.0000   clock network delay (ideal)\n\
+   0.0000    0.0000 ^ rst_uarch_n_reg/CLK (DFFASRHQNx1_ASAP7_75t_R)\n\
+103857.9844 103857.9844 ^ rst_uarch_n_reg/QN (DFFASRHQNx1_ASAP7_75t_R)\n\
+16869.2227 120727.2109 v iss/g9583/Y (NOR2x1_ASAP7_75t_R)\n\
+   0.0000 122591.8750 v iss/aes_reg[0]/D (DFFHQNx1_ASAP7_75t_R)\n\
+          122591.8750   data arrival time\n\n\
+10000000.0000 10000000.0000   clock clk (rise edge)\n\
+          9999728.0000   data required time\n\
+          9999728.0000   data required time\n          -122591.8750   data arrival time\n----\n\
+          9877136.0000   slack (MET)\n\n\n\
+CRITICAL_END\n";
+
     #[test]
-    fn the_opensta_output_gives_the_path_with_the_least_slack() {
+    fn a_recovery_path_with_the_least_slack_is_not_the_setup_column() {
+        let m = parse_sta(CVA6, 0.001).unwrap();
+        let s = &m.setup_worst;
+        assert_eq!(s.endpoint.as_deref(), Some("iss/aes_reg[0]/D"));
+        assert_eq!(s.startpoint.as_deref(), Some("rst_uarch_n_reg"));
+        assert!((s.path_delay_ns - 122.591_875).abs() < 1e-9, "{s:?}");
+        assert!((s.slack_ns.unwrap() - 9877.136).abs() < 1e-6);
+        let a = m.async_worst.as_ref().unwrap();
+        assert_eq!(a.endpoint.as_deref(), Some("ex/asid_reg[0]/SETN"));
+        assert!((a.path_delay_ns - 103.857_984_4).abs() < 1e-9, "{a:?}");
+        assert!((a.slack_ns.unwrap() - 9865.144).abs() < 1e-6);
+        // The endpoints of the group `asynchronous` are not setup endpoints: the flop pin and the
+        // port of the group `clk`.
+        assert_eq!(m.setup_endpoints, 2);
+    }
+
+    #[test]
+    fn the_opensta_output_gives_the_setup_path_with_the_least_slack() {
         let text = "worst slack max 1.0\nworst slack min 0.5\ntns max 0.0\nENDPOINTS 3\n\
             CRITICAL_BEGIN\nStartpoint: a (input port)\n0.0 0.0 clock c (rise edge)\nEndpoint: b (output port)\n\
             3.0 data arrival time\n-3.0 data arrival time\n9.0 slack (MET)\n\
             Startpoint: c (flop)\n10.0 10.0 clock c (fall edge)\nEndpoint: d (flop)\n15.5 data arrival time\n-15.5 data arrival time\n2.0 slack (MET)\n\
             CRITICAL_END\n";
         let m = parse_sta(text, 1.0).unwrap();
-        assert_eq!(m.startpoint.as_deref(), Some("c"));
-        assert_eq!(m.endpoint.as_deref(), Some("d"));
-        assert!((m.critical_path_ns - 5.5).abs() < 1e-12);
+        assert_eq!(m.setup_worst.startpoint.as_deref(), Some("c"));
+        // No pin line: the endpoint of the header.
+        assert_eq!(m.setup_worst.endpoint.as_deref(), Some("d"));
+        assert!((m.setup_worst.path_delay_ns - 5.5).abs() < 1e-12);
+        assert_eq!(m.async_worst, None);
         // A library in ps: the same numbers are ps.
         let ps = parse_sta(text, 0.001).unwrap();
-        assert!((ps.critical_path_ns - 0.0055).abs() < 1e-15);
+        assert!((ps.setup_worst.path_delay_ns - 0.0055).abs() < 1e-15);
         assert!(parse_sta("nothing", 1.0).is_err());
+    }
+
+    #[test]
+    fn the_cross_delta_is_relative_to_the_timer_that_chose_the_endpoint() {
+        // 122.589 against 122.5918: 2.3e-5, within the threshold.
+        let c = CrossPath::new("a/D", 122.589, 122.5918);
+        assert!((c.delta_ns - 0.0028).abs() < 1e-9);
+        assert!((c.delta_relative - 2.284e-5).abs() < 1e-7, "{c:?}");
+        assert!(c.agrees);
+        assert_eq!(c.path_delay_ns, 122.5918);
+        // 1 percent: disagrees; the sign of the delta is kept.
+        let d = CrossPath::new("a/D", 100.0, 99.0);
+        assert!((d.delta_ns + 1.0).abs() < 1e-12);
+        assert!((d.delta_relative - 0.01).abs() < 1e-12);
+        assert!(!d.agrees);
+        // At the threshold it agrees; just above it does not.
+        assert!(CrossPath::new("a", 1000.0, 1001.0).agrees);
+        assert!(!CrossPath::new("a", 1000.0, 1001.01).agrees);
+        // A zero delay on one side: equal agrees, unequal never does.
+        assert!(CrossPath::new("a", 0.0, 0.0).agrees);
+        assert!(!CrossPath::new("a", 0.0, 1e-9).agrees);
+    }
+
+    #[test]
+    fn our_endpoint_is_timed_in_opensta_by_its_setup_path() {
+        // The `-to` report of a flop pin: one setup path (the recovery check would be another pin).
+        let text = format!(
+            "{CVA6}CROSS_BEGIN\nStartpoint: rst_uarch_n_reg (rising edge-triggered flip-flop clocked by clk)\n\
+Endpoint: iss/aes_reg[0]\n          (rising edge-triggered flip-flop clocked by clk)\nPath Group: clk\n\
+   0.0000    0.0000   clock clk (rise edge)\n\
+   0.0000    0.0000 v iss/aes_reg[0]/D (DFFHQNx1_ASAP7_75t_R)\n\
+          122591.8750   data arrival time\n\
+          9877136.0000   slack (MET)\nCROSS_END\n"
+        );
+        let c = parse_sta_cross(&text, 0.001, "iss/aes_reg[0]/D", 122.5918).unwrap();
+        assert_eq!(c.endpoint, "iss/aes_reg[0]/D");
+        assert!((c.path_delay_ns - 122.591_875).abs() < 1e-9);
+        assert!(c.agrees, "{c:?}");
+        // A pin that OpenSTA does not know.
+        let nf = "CROSS_BEGIN\nCROSS_NOT_FOUND\nCROSS_END\n";
+        assert_eq!(parse_sta_cross(nf, 0.001, "x/D", 1.0), None);
+    }
+
+    #[test]
+    fn our_timer_times_the_endpoint_of_opensta() {
+        let out = r#"{"check":"setup","paths":[{"endpoint":"x/D","slack":5.0,"arrival":1500.0,"launch":{"clock_time":500.0},"points":[{"name":"a"}]}]}"#;
+        // The log has diagnostics around the object.
+        let log = format!(
+            "note[TIM0215]: a\n   |\n{}\nwarning: b\n",
+            out.replace("{\"check", "{\n\"check")
+        );
+        let c = cross_in_ours(&log, "x/D", 1.0).unwrap();
+        assert!((c.path_delay_ns - 1.0).abs() < 1e-12);
+        assert!(c.agrees);
+        let c = cross_in_ours(&log, "x/D", 2.0).unwrap();
+        assert!((c.delta_ns + 1.0).abs() < 1e-12 && !c.agrees, "{c:?}");
+        assert!(cross_in_ours("{\n\"paths\": []}", "x/D", 1.0).is_err());
+        assert!(cross_in_ours("nothing", "x/D", 1.0).is_err());
+    }
+
+    #[test]
+    fn tns_wns_and_violators_are_read_from_both_timers() {
+        // Ours: the `(total) all` row of `summary.txt`, in ps.
+        let summary = "Endpoints: 4\nTimed: setup 4, hold 4\n\nSetup\nGroup    Class  WNS (ps)  TNS (ps)  Violators\n\
+clk      all    -225.3177  -237.4241  2\n(total)  all    -225.3177  -237.4241  2\n\nHold\nGroup Class WNS TNS Violators\n\
+(total)  all    21.5  0.0  0\n";
+        let d = parse_design_period(summary, 0.3).unwrap();
+        assert_eq!(d.period_ns, 0.3);
+        assert!((d.wns_ns + 0.225_317_7).abs() < 1e-12);
+        assert!((d.tns_ns + 0.237_424_1).abs() < 1e-12);
+        assert_eq!(d.violating_endpoints, 2);
+        assert!(parse_design_period("Endpoints: 1\n", 1.0).is_err());
+        // OpenSTA: the worst slack of each group, then the endpoints with a negative slack.
+        // The group `asynchronous` (recovery) is left out, an endpoint in two groups counts once
+        // with its worst slack.
+        let text = "DESIGN_BEGIN\n\
+max_delay/setup group asynchronous\n\nEndpoint Required Actual Slack\n----\n\
+f1/RESET_B (dfrtp)  0.5283  0.0000  -9.0000 (VIOLATED)\n\n\
+max_delay/setup group clk\n\nEndpoint Required Actual Slack\n----\n\
+f2/D (dfrtp)  0.1841  0.4094  -0.2253 (VIOLATED)\n\
+DESIGN_VIOLATORS\n\
+max_delay/setup group asynchronous\n\nEndpoint Required Actual Slack\n----\n\
+f1/RESET_B (dfrtp)  0.5283  0.0000  -9.0000 (VIOLATED)\n\n\
+max_delay/setup group clk\n\nEndpoint Required Actual Slack\n----\n\
+f2/D (dfrtp)  0.1841  0.4094  -0.2253 (VIOLATED)\n\
+q (output)  0.3000  0.3121  -0.0121 (VIOLATED)\n\
+max_delay/setup group gated\n\nEndpoint Required Actual Slack\n----\n\
+q (output)  0.3000  0.3500  -0.0500 (VIOLATED)\n\
+DESIGN_END\n";
+        let d = parse_sta_design(text, 1.0, 0.3).unwrap();
+        assert!((d.wns_ns + 0.2253).abs() < 1e-12, "{d:?}");
+        assert!((d.tns_ns + 0.2753).abs() < 1e-12, "{d:?}");
+        assert_eq!(d.violating_endpoints, 2);
+        // Units: a library in ps.
+        let ps = parse_sta_design(text, 0.001, 0.3).unwrap();
+        assert!((ps.tns_ns + 0.000_275_3).abs() < 1e-15);
+        // No violators: WNS is the least slack of the groups and TNS is 0.
+        let ok = "DESIGN_BEGIN\nmax_delay/setup group clk\n\nEndpoint Required Actual Slack\n----\n\
+f2/D (dfrtp)  0.1841  0.1  0.0841 (MET)\nDESIGN_VIOLATORS\nDESIGN_END\n";
+        let d = parse_sta_design(ok, 1.0, 1.0).unwrap();
+        assert_eq!((d.tns_ns, d.violating_endpoints), (0.0, 0));
+        assert!((d.wns_ns - 0.0841).abs() < 1e-12);
+        assert!(parse_sta_design("nothing", 1.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn a_recorded_timer_from_before_setup_worst_still_loads() {
+        let old = r#"{"critical_path_ns": 3.5, "startpoint": "a", "endpoint": "b", "timed_endpoints": 9}"#;
+        let m: ModeTiming = serde_json::from_str(old).unwrap();
+        assert_eq!(m.setup_worst.path_delay_ns, 3.5);
+        assert_eq!(m.setup_worst.slack_ns, None);
+        assert_eq!(m.setup_worst.startpoint.as_deref(), Some("a"));
+        assert_eq!(m.setup_endpoints, 9);
+        // It is written in the new form and reads back.
+        let again: ModeTiming = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(again, m);
+        // Unknown fields and a mix of the two forms are errors.
+        assert!(
+            serde_json::from_str::<ModeTiming>(
+                r#"{"critical_path_ns": 1, "x": 1, "timed_endpoints": 1}"#
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<ModeTiming>(r#"{"critical_path_ns": 1, "timed_endpoints": 1, "setup_worst": {"path_delay_ns": 1, "startpoint": null, "endpoint": null}}"#).is_err());
+        assert!(serde_json::from_str::<ModeTiming>(r#"{"critical_path_ns": 1}"#).is_err());
+        // A row of a file from before keeps its other fields.
+        let row: TimingRow = serde_json::from_str(
+            r#"{"clock_period_ns": 1e6, "constraints": "c", "opensta": {"critical_path_ns": 2.0, "startpoint": null, "endpoint": null, "timed_endpoints": 1}}"#,
+        )
+        .unwrap();
+        assert_eq!(row.opensta.unwrap().setup_worst.path_delay_ns, 2.0);
+        assert!(row.cross.is_none());
+    }
+
+    #[test]
+    fn the_design_flow_differs_from_the_first_flow_only_in_the_constraints_and_the_report() {
+        let libs = [PathBuf::from("/a.sclib")];
+        let a = flow_text(&libs, Path::new("/n.v"), Path::new("/p.sdc"), "r").unwrap();
+        let d = flow_text(&libs, Path::new("/n.v"), Path::new("/d.sdc"), "r-design").unwrap();
+        let c = cross_flow_text(&libs, Path::new("/n.v"), Path::new("/p.sdc"), "u/r[3]/D").unwrap();
+        // The cross flow repeats the steps of the first flow up to the flat view, so it can
+        // resume there; the design flow repeats those up to the netlist.
+        let upto = |t: &str, step: &str| {
+            t.split(&format!("path = \"{step}\""))
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(upto(&a, "constraints"), upto(&d, "constraints"));
+        assert_ne!(a, d);
+        assert!(d.contains("/d.sdc") && !d.contains("/p.sdc"));
+        assert_eq!(upto(&c, "cross"), upto(&a, "report"));
+        assert!(c.contains("timing.paths") && c.contains("u/r[3]/D"), "{c}");
+        assert!(
+            c.contains("\"check\":\"setup\"") || c.contains("check = \"setup\""),
+            "{c}"
+        );
     }
 }
