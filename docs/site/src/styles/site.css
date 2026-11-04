@@ -532,3 +532,12 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Math: both themes use the text colour; a wide display formula scrolls in its box. */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.sl-markdown-content .katex {
+  font-size: 1.05em;
+}

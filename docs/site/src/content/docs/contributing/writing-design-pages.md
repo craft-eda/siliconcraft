@@ -63,6 +63,24 @@ flowchart LR
 
 The diagram is drawn in the browser, in the colours of the current theme. Without JavaScript the reader sees its source text, so keep the labels readable as text. A diagram flows top-down (`flowchart TD`) unless it is short, and long labels are shortened. A diagram keeps its natural size and scrolls in its box when it is wider than the page; the reader can open any diagram enlarged.
 
+## Math
+
+Formulas are TeX between dollar signs. `$O(n \log n)$` is inline math and a block between two lines of `$$` is display math:
+
+```md
+The cost is $O(n \log n)$ for $n$ pins. The field of a bin is
+
+$$
+\xi = \mathrm{idct2}\left(\frac{A\,\omega_u}{\omega_u^2 + \omega_v^2}\right)
+$$
+```
+
+- Math is for formulas: an equation, an inequality, a bound such as $O(n \log n)$, a power such as $2^{k-1}$, a fit or a delay equation. Code is for knob names, identifiers, commands, file names, literals and expressions of the source code (`a ^ b` on bits, `x << 3`, `logic_opt.recipes`, `$SC_SKY130_HD`).
+- Name a word in a formula with `\mathrm{...}`, a subscript with `_{...}`, and use `\le`, `\ge`, `\cdot`, `\lvert x \rvert` (not a bare `|`, which splits a table cell).
+- KaTeX renders the formulas when the site is built, with MathML for screen readers. The page reads without JavaScript, in both themes, and the fonts come from the site. Invalid TeX fails the site build with the file and the formula.
+- A dollar sign that is not math (a shell variable, a price) goes in a code span. A `$` in the text outside code fails the site build, and so does inline math that reads like prose (it starts or ends with a space, or holds a word of three letters or more between spaces), which is what an accidental pair such as `$A and $B` looks like. Both checks are tested in `docs/site/test/math.test.ts`.
+- In MDX, `{` starts an expression: put a formula with braces in a `.md` page, or use a form without them.
+
 ## Style
 
 - Current state only. No before and after, no counts of past errors, no changelog prose.

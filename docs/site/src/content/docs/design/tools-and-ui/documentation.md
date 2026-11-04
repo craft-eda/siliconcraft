@@ -20,6 +20,8 @@ Notes use the native application's stroke icons, a subdued surface and horizonta
 Their titles retain the note type in text. Prose links are underlined. Focus, selection,
 scrollbars and text cursors use the same theme tokens.
 
+Formulas are TeX in `$...$` and `$$...$$`, rendered to HTML with MathML when the site is built (KaTeX, MIT licence, version 0.19.0, maintained with a release in October 2026). The page reads without JavaScript, and screen readers get the MathML. The stylesheet and the fonts of KaTeX are part of the site, with no CDN. The writing rules are on [Writing design pages](/contributing/writing-design-pages/).
+
 ## Evidence
 
 The theme is in `src/styles/atlas.css`. It supplies both palettes through Starlight's
@@ -27,6 +29,8 @@ existing CSS variables, so switching themes does not require a second component 
 The font is one local file, about 234 KiB, shared by all pages. It uses `font-display: swap`
 so text remains visible while the font loads. The header references the canonical SVG
 directly; the build emits the font and icon assets with content hashes.
+
+The site's Markdown processor is Satteri, which parses the math syntax itself (`features.math`). So `remark-math` and `rehype-katex`, which are plugins of the unified pipeline, are not used: `src/plugins/math.ts` turns the parsed math nodes into the output of the `katex` package (`output: "htmlAndMathml"`), the same renderer `rehype-katex` calls. KaTeX renders synchronously and in the build, has no runtime script, and `katex` is already in the dependency tree through Mermaid. MathJax needs a larger runtime or a Node renderer for the same result. The plugin fails the build on invalid TeX, on a `$` in text outside code, and on inline math that reads like prose (an accidental `$` pair).
 
 ## What would change this
 

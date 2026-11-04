@@ -140,5 +140,20 @@ export function formatReference(ref: Reference): Phrase[] {
   if (ref.url) {
     out.push(text(" "), { type: "link", url: ref.url, children: [text(ref.url)] });
   }
-  return out;
+  return out.flatMap(codeDollarNames);
+}
+
+/** A `$name` in the text of an entry (an internal cell of a tool) becomes a code span: the site
+ *  reads `$...$` as math. */
+function codeDollarNames(phrase: Phrase): Phrase[] {
+  if (phrase.type === "text") {
+    return phrase.value
+      .split(/(\$[A-Za-z_][A-Za-z0-9_]*)/)
+      .filter((part) => part !== "")
+      .map((part): Phrase => (part.startsWith("$") ? { type: "inlineCode", value: part } : text(part)));
+  }
+  if (phrase.type === "emphasis" || phrase.type === "link") {
+    return [{ ...phrase, children: phrase.children.flatMap(codeDollarNames) }];
+  }
+  return [phrase];
 }

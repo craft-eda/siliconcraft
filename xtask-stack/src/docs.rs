@@ -409,9 +409,32 @@ fn arg_label(arg: &Arg) -> String {
     label
 }
 
-/// Escapes text for a Markdown table cell that may hold inline HTML.
+/// Escapes text for a Markdown table cell that may hold inline HTML. A `$name` outside a code
+/// span (a SystemVerilog system task) becomes a code span: the site reads `$...$` as math.
 fn escape(text: &str) -> String {
-    text.replace('|', "\\|").replace('<', "&lt;")
+    code_dollar_names(&text.replace('|', "\\|").replace('<', "&lt;"))
+}
+
+/// Wraps every `$name` that is outside a code span in a code span.
+fn code_dollar_names(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_code = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '`' {
+            in_code = !in_code;
+            out.push(c);
+        } else if c == '$' && !in_code && chars.peek().is_some_and(|n| n.is_ascii_alphabetic() || *n == '_') {
+            out.push_str("`$");
+            while let Some(n) = chars.next_if(|n| n.is_ascii_alphanumeric() || *n == '_') {
+                out.push(n);
+            }
+            out.push('`');
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A code span for a table cell: `|` is escaped, and the fence is one backtick longer than the
@@ -1543,6 +1566,15 @@ mod tests {
         assert!(page.contains("## Master\n"));
         assert!(page.contains("The footprint class of this cell."));
         assert!(!page.contains('\u{2014}'));
+    }
+
+    #[test]
+    fn dollar_names_in_cells_become_code_spans() {
+        assert_eq!(
+            escape("Sums for $onehot and $onehot0 | `$clog2` stays"),
+            "Sums for `$onehot` and `$onehot0` \\| `$clog2` stays"
+        );
+        assert_eq!(escape("a $ b and $5"), "a $ b and $5");
     }
 
     #[test]

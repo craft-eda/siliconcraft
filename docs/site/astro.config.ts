@@ -7,6 +7,7 @@ import starlightLinksValidator from "starlight-links-validator";
 import { fileURLToPath } from "node:url";
 import { citations } from "./src/plugins/citations.ts";
 import { codeLinks } from "./src/plugins/codes.ts";
+import { math } from "./src/plugins/math.ts";
 
 export default defineConfig({
   site: "https://siliconcraft.doc.zaruba.email",
@@ -24,12 +25,13 @@ export default defineConfig({
     }),
     citations({ file: fileURLToPath(new URL("../references.toml", import.meta.url)) }),
     codeLinks({ file: fileURLToPath(new URL("./generated/codes.json", import.meta.url)) }),
+    math(),
     starlight({
       title: "SiliconCraft",
       logo: { src: "../../assets/app-icon/siliconcraft.svg", replacesTitle: false },
       // Fails the build on a broken internal link or anchor.
       plugins: [starlightLinksValidator()],
-      customCss: ["./src/styles/coverage.css", "./src/styles/site.css", "./src/styles/atlas.css", "./src/styles/benchmarks.css"],
+      customCss: ["katex/dist/katex-swap.min.css", "./src/styles/coverage.css", "./src/styles/site.css", "./src/styles/atlas.css", "./src/styles/benchmarks.css"],
       components: {
         PageTitle: "./src/components/AtlasPageTitle.astro",
         Sidebar: "./src/components/AtlasSidebar.astro",
