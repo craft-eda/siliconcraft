@@ -357,7 +357,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WORK_BUDGET,
         summary: "global placement stopped at its work budget",
-        explanation: "Global placement used the work budget it was given (solver work units: per iteration the nets, the objects and fillers, and the squared bin count) and the density overflow is still above the stop. The positions of the last iteration are kept. The message gives the budget, the iteration count and the overflow reached against the target. With movable macros the filler iterations and macro legalisation run outside the budget. The trial placement behind the wire model `trial` takes the budget from `synth.wire.work_budget`; a note means the trial is coarser than `synth.wire.overflow_stop` asked. Severity: note.",
+        explanation: "Global placement used the work budget it was given (solver work units: per iteration the nets, the objects and fillers, and the squared bin count) and the density overflow is still above the stop. The positions of the last iteration are kept. The message gives the budget (with the units per cell when it was set per cell), the iteration count and the overflow reached against the target. With movable macros the filler iterations and macro legalisation run outside the budget. The trial placement behind the wire model `trial` takes the budget from `synth.wire.work_per_cell` times its cells; a note means the trial is coarser than `synth.wire.overflow_stop` asked. Severity: note.",
     },
     CodeInfo {
         code: NO_DBU_PER_UM,

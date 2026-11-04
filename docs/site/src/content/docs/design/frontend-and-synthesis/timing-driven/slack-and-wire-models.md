@@ -81,7 +81,7 @@ The provider is within one full timer update; the reads cost a few milliseconds.
 `trial_placement` in `sc-app` (the query `place.trial` reports one) does three things:
 
 1. A floorplan of the whole hierarchy. `sc_floorplan::init_flat` sums the leaf cell areas of every module the top module reaches (the hierarchy must have one instance per module, as `design.uniquify` makes it, `FLP0044`) and plans die, core, rows and I/O pins from `synth.wire.utilisation`, `synth.wire.aspect_ratio` and `synth.wire.margin_um`, on `synth.wire.site` and `synth.wire.io_layer`. Blocks are movable macros.
-2. The electrostatic global placement solver of `place.global` [@eplace15] with the coarse stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_budget`; every other knob is that of `place.global` and `place.mlg`. A design with movable macros takes the same stop for its second phase (`place.global.cgp_overflow_stop`), and the budget bounds the iterations of both phases together (the filler phase and macro legalisation run outside it). Positions are rounded to database units and not legalised.
+2. The electrostatic global placement solver of `place.global` [@eplace15] with the coarse stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_per_cell`; every other knob is that of `place.global` and `place.mlg`. A design with movable macros takes the same stop for its second phase (`place.global.cgp_overflow_stop`), and the budget bounds the iterations of both phases together (the filler phase and macro legalisation run outside it). Positions are rounded to database units and not legalised.
 3. A Steiner tree and an RC tree per net, as the timer's steiner wire model builds them [@alpert07; @alpert08].
 
 Nothing is committed. Die, rows, I/O pins and the position of every instance live in a placement overlay (`PlacementOverlay` in `sc-db`) beside the design: the epoch does not move and the design gets no die, no row, no I/O pin and no fact `placed`. The placement model (`PlaceModel::build_overlay`) and the timer (`NetlistSource::with_overlay`, `Timer::new_overlay`) read the overlay in place of the rows, the I/O pins and the positions of the design; the committed blockages and fixed status are left out of the overlay model (`PLC0015`). An overlay belongs to one generation of the design (`PLC0014`, `TIM0411`). The overlay holds 12 bytes per instance slot besides its rows and pins; the model and the solver state of a run are freed when it returns. The positions are the same at any thread count. The overlay has the lookups that the `PlacedView` of the routing estimate needs (the place of an instance, the pin of a port), so `sc-app` can implement that trait on it.
@@ -96,7 +96,7 @@ Nothing is committed. Die, rows, I/O pins and the position of every instance liv
 | `synth.wire.site` | none: the only CORE site (`FLP0002` with several) | a list of at most one name (`SYN0708`) |
 | `synth.wire.io_layer` | none: `FLP0003`, which lists the routing layers | a list of at most one name |
 | `synth.wire.overflow_stop` | 0.3 | proposed: X-TRIAL below |
-| `synth.wire.work_budget` | 200 000 000 solver work units | measured: [Work budget](#work-budget) below; reaching it above the stop is the note `PLC0408` |
+| `synth.wire.work_per_cell` | 6000 solver work units per cell | measured: [Work budget](#work-budget) below, 2.0 times the largest need; reaching the budget above the stop is the note `PLC0408` |
 | `synth.wire.refresh_share` | 0.1 | proposed, not measured |
 
 ### What the trial takes from floorplanning and placement
@@ -160,24 +160,34 @@ The default wire model stays `none` on both technologies: the best correlation i
 
 ### Work budget
 
-The solver charges one work unit per net, per object (movable object and filler) and per bin (the square of the bin count per side) for each iteration (`work_per_iter` in `sc-place`, the charge of `place.global`). The trial stops when the overflow reaches `synth.wire.overflow_stop`, or after the last whole iteration that fits `synth.wire.work_budget` units; in the second case it gives the note `PLC0408` with the budget, the iteration count and the overflow reached. The budget is a count of work, so the result is the same at any thread count. The iterations of a net weigher are not in it (the trial has none). The solver's own `place.global.max_iters` (3000) stays as the last bound.
+The solver charges one work unit per net, per object (movable object and filler) and per bin (the square of the bin count per side) for each iteration (`work_per_iter` in `sc-place`, the charge of `place.global`). The trial stops when the overflow reaches `synth.wire.overflow_stop`, or after the last whole iteration that fits its budget, which is `synth.wire.work_per_cell` units times the number of cells it places; in the second case it gives the note `PLC0408` with the budget, the units per cell, the iteration count and the overflow reached. A budget below one iteration runs none and gives the note. The budget is a count of work, so the result is the same at any thread count. The iterations of a net weigher are not in it (the trial has none). The solver's own `place.global.max_iters` (3000) stays as the last bound.
 
-Measured: the units that the trial needs to reach the stop 0.3 (no budget, `place.global.max_iters` 100000), release build, utilisation 0.5, the netlists of the `pnr` variants of the PULP corpus after `synth.map` with the sweep flow of `bench corpus synth` (inputs of X-TRIAL above), 8 threads:
+The budget is per cell because a fixed number stops large designs early: the work to reach the stop grows with the design. A budget of 200 million units ended `cva6` (322 thousand cells) at an overflow of 0.83.
 
-| Technology | Design | Cells | Iterations | Work units | Overflow reached |
-|---|---|---|---|---|---|
-| sky130 | serial_link | 12542 | 192 | 27 062 208 | 0.299 |
-| sky130 | cvfpu.fp32_fma | 6212 | 155 | 7 810 140 | 0.299 |
-| sky130 | ibex.minimal | 17184 | 194 | 33 124 918 | 0.300 |
-| sky130 | spi_host | 24909 | 228 | 47 460 480 | 0.296 |
-| sky130 | cv32e40p | 37818 | 221 | 107 049 748 | 0.299 |
-| asap7 | serial_link | 13449 | 193 | 28 779 195 | 0.299 |
-| asap7 | cvfpu.fp32_fma | 6105 | 161 | 8 104 096 | 0.299 |
-| asap7 | ibex.minimal | 18113 | 191 | 34 021 684 | 0.299 |
-| asap7 | spi_host | 25660 | 236 | 50 232 600 | 0.298 |
-| asap7 | cv32e40p | 35418 | 217 | 103 658 513 | 0.299 |
+Measured: the units that the trial needs to reach the stop 0.3 (no budget: `synth.wire.work_per_cell` at 10^9, `place.global.max_iters` 100000), release build, utilisation 0.5, the netlists of the PULP corpus variants after `synth.map` with the flow of `bench corpus synth` (inputs of X-TRIAL above; the `default` variants, `snitch_cluster.minimal` and `nvdla.top`), on a shared host at the host's thread count. The wall time of the trial step alone is given for orientation only: the load average of the host went from 4 to 20 during the runs, so it says nothing about speed.
 
-Every design reaches the stop in 155 to 236 iterations; the iterations to the stop vary by 1.5 between designs and the cost per iteration grows with the size, so the work grows with the design. The default is 200 000 000 units, 1.9 times the largest need (`cv32e40p` on sky130, 107 million): the designs above reach the stop under it, and a design of about 70 thousand cells or more ends at the budget with the note and its overflow. At the measured 17.9 s of CPU for 107 million units, the default bounds the trial at about 35 s of CPU. `ibex.full` (290 thousand cells) was not measured for the budget: it has no place-and-route target in the corpus yet.
+| Technology | Design | Cells | Iterations | Work units | Units per cell | Overflow reached | Wall time (s) |
+|---|---|---|---|---|---|---|---|
+| sky130 | cvfpu.fp32_fma | 6212 | 156 | 7 860 528 | 1265 | 0.299 | 0.3 |
+| sky130 | serial_link | 12542 | 187 | 26 357 463 | 2102 | 0.299 | 0.6 |
+| sky130 | ibex.minimal | 17184 | 198 | 33 807 906 | 1967 | 0.298 | 0.7 |
+| sky130 | spi_host | 24909 | 225 | 46 836 000 | 1880 | 0.299 | 0.9 |
+| sky130 | cv32e40p | 37818 | 225 | 108 987 300 | 2882 | 0.299 | 2.1 |
+| sky130 | cva6 | 322310 | 310 | 923 052 590 | 2864 | 0.298 | 17.5 |
+| sky130 | nvdla.top | 875044 | 355 | 2 167 281 745 | 2477 | 0.299 | 45.5 |
+| sky130 | snitch_cluster.minimal | 1232956 | 379 | 3 168 839 845 | 2570 | 0.298 | 106.8 |
+| sky130 | pulp_c910 | 1329417 | 378 | 3 426 251 724 | 2577 | 0.299 | 166.9 |
+| asap7 | cvfpu.fp32_fma | 6105 | 160 | 8 053 760 | 1319 | 0.298 | 1.7 |
+| asap7 | serial_link | 13449 | 192 | 28 630 080 | 2129 | 0.297 | 9.3 |
+| asap7 | ibex.minimal | 18113 | 192 | 34 199 808 | 1888 | 0.298 | 3.6 |
+| asap7 | spi_host | 25660 | 234 | 49 806 900 | 1941 | 0.300 | 3.2 |
+| asap7 | cv32e40p | 35418 | 221 | 105 569 269 | 2981 | 0.298 | 1.9 |
+| asap7 | cva6 | 322583 | 295 | 897 953 450 | 2784 | 0.299 | 19.6 |
+| asap7 | nvdla.top | 1100821 | 298 | 2 183 247 830 | 1983 | 0.299 | 48.0 |
+| asap7 | pulp_c910 | 1336135 | 312 | 2 881 665 072 | 2157 | 0.299 | 75.1 |
+| asap7 | snitch_cluster.minimal | 1471567 | 299 | 2 930 950 191 | 1992 | 0.299 | 103.2 |
+
+Every design reaches the stop, in 156 to 379 iterations. The units per cell lie between 1265 and 2981 over cell counts from 6 thousand to 1.5 million, with no trend in the size: the iterations grow with the design but the cost per cell of an iteration falls, so the work is close to linear in the cells and a per-cell budget is the right form (no logarithmic factor). The default is 6000 units per cell, 2.0 times the largest need (`cv32e40p` on ASAP7, 2981): every design above reaches the stop under it, and a design that needs twice the work of the worst corpus design ends at the budget with the note and its overflow. The factor is ours, a margin over the measurement; it is not a literature value. The budget bounds the trial at about twice the work of the worst measured design per cell, so its time is linear in the cells.
 
 ## Evidence
 
@@ -193,6 +203,6 @@ Every design reaches the stop in 155 to 236 iterations; the iterations to the st
 - One delay mode wins the correlation gate on every technology: the others become options only.
 - A commercial-grade kit arrives, or GT2N and a wire RC source for ASAP7 do: the wire models are compared again on them.
 - The netlist is buffered and sized before the gate is read (`opt.buffer`, `opt.size`), or a design is wire-dominated so that `none` correlates worse than the committed flow: `trial` joins the comparison with a chance to win.
-- The trial reaches its budget on the designs of the corpus that are placed and routed in X-TRIAL, or the corpus gains a design above 70 thousand cells with a place-and-route target: the default is measured again.
+- A design of the corpus needs more than 3000 units per cell to reach the stop, or the schedule or the stop of the solver changes: the default is measured again.
 - The trial placement costs more than the mapping it serves, as it does (the table above): `table`, fitted once per design, is the candidate for a cheaper wire model.
 - The routing estimate exists: `route` joins the comparison.

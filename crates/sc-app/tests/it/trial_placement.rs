@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use sc_api::knob::{KnobValue, Knobs};
-use sc_app::{NetlistTiming, ProviderOpts, Registry, trial_placement};
+use sc_app::{NetlistTiming, ProviderOpts, Registry, trial_budget, trial_placement};
 use sc_core::geom::Orient;
 use sc_core::id::InstId;
 use sc_db::{MasterRef, PlaceStatus};
@@ -160,12 +160,19 @@ fn the_work_budget_ends_the_trial_with_a_note_that_names_the_overflow() {
     assert!(notes.is_empty(), "the stop was reached: {notes:?}");
     let per = full.work / full.iters as u64;
 
+    // 3.5 iterations of budget: the per-cell figure rounds up, so 3 whole iterations fit.
+    let cells = full.cells;
     let tight = WireTrialKnobs {
-        work_budget: i64::try_from(per * 3 + per / 2).unwrap(),
+        work_per_cell: i64::try_from((per * 7).div_ceil(2 * cells)).unwrap(),
         ..k.clone()
     };
+    let budget = trial_budget(u64::try_from(tight.work_per_cell).unwrap(), cells);
+    assert!(
+        budget >= per * 3 && budget < per * 4,
+        "{budget} against {per}"
+    );
     let mut first: Option<Vec<_>> = None;
-    for threads in [1, 8] {
+    for threads in [1, 8, 16] {
         let t = run_at(threads, || {
             trial_placement(&snap, &tight, &mut ctx.env).unwrap()
         })
@@ -175,8 +182,10 @@ fn the_work_budget_ends_the_trial_with_a_note_that_names_the_overflow() {
         let (codes, notes) = budget_notes(&mut ctx);
         assert_eq!(notes.len(), 1, "{codes:?}");
         assert!(
-            notes[0].contains(&format!("after 3 iterations at overflow {}", t.overflow))
-                && notes[0].ends_with(&format!("above overflow_stop {}", k.overflow_stop)),
+            notes[0].contains(&format!(
+                "work budget of {budget} units ({} per cell) after 3 iterations at overflow {}",
+                tight.work_per_cell, t.overflow
+            )) && notes[0].ends_with(&format!("above overflow_stop {}", k.overflow_stop)),
             "{}",
             notes[0]
         );
@@ -192,6 +201,73 @@ fn the_work_budget_ends_the_trial_with_a_note_that_names_the_overflow() {
             Some(f) => assert!(*f == got, "positions differ at {threads} threads"),
         }
     }
+}
+
+/// The trial of a design of `cells` instances under `per_cell` units: its iterations, work and
+/// whether it ended with `PLC0408`.
+fn under_per_cell(cells: usize, per_cell: i64) -> (usize, u64, u64, bool) {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), cells);
+    let k = WireTrialKnobs {
+        work_per_cell: per_cell,
+        ..WireTrialKnobs::from_values(&ctx.env.knobs).unwrap()
+    };
+    let snap = ctx.db.snapshot();
+    let _ = ctx.env.events.take_sorted();
+    let t = trial_placement(&snap, &k, &mut ctx.env).unwrap();
+    let (_, notes) = budget_notes(&mut ctx);
+    (t.iters, t.work, t.cells, !notes.is_empty())
+}
+
+#[test]
+fn the_work_budget_scales_with_the_cell_count() {
+    // One figure per cell: a design twice as large gets twice the budget.
+    assert_eq!(trial_budget(100, 1000), 100_000);
+    assert_eq!(trial_budget(100, 2000), 200_000);
+    assert_eq!(trial_budget(u64::MAX, 3), u64::MAX, "saturates");
+    assert_eq!(trial_budget(5, 0), 1, "never the no-budget value 0");
+    // Through the trial: 3.5 iterations of the small design per cell, on the small and on a
+    // design twice as large. Both end at the budget with the note; the large one fits the
+    // iterations its own budget pays for and spends more work than the small one.
+    let (iters, work, small, _) = under_per_cell(1500, 1 << 40);
+    let per = work / iters as u64;
+    let per_cell = i64::try_from((per * 7).div_ceil(2 * small)).unwrap();
+    let (si, sw, sc, snote) = under_per_cell(1500, per_cell);
+    let (li, lw, lc, lnote) = under_per_cell(3000, per_cell);
+    assert!(lc > sc, "{lc} against {sc}");
+    assert!(snote && lnote, "both end at the budget");
+    let (sb, lb) = (per_cell.cast_unsigned() * sc, per_cell.cast_unsigned() * lc);
+    assert!(sw <= sb && sw + sw / si as u64 > sb, "{sw} of {sb}");
+    assert!(lw <= lb && lw + lw / li as u64 > lb, "{lw} of {lb}");
+    assert!(lw > sw, "{li} iterations, {lw} units against {si}, {sw}");
+}
+
+#[test]
+fn a_budget_below_one_iteration_runs_none_and_says_so() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), 1200);
+    let k = WireTrialKnobs {
+        work_per_cell: 1,
+        ..WireTrialKnobs::from_values(&ctx.env.knobs).unwrap()
+    };
+    let snap = ctx.db.snapshot();
+    let _ = ctx.env.events.take_sorted();
+    let t = trial_placement(&snap, &k, &mut ctx.env).unwrap();
+    assert_eq!((t.iters, t.work), (0, 0));
+    assert!(t.overflow > k.overflow_stop, "{}", t.overflow);
+    assert!(
+        t.overlay.inst.iter().flatten().count() >= 1200,
+        "every cell has its start position"
+    );
+    let (codes, notes) = budget_notes(&mut ctx);
+    assert_eq!(notes.len(), 1, "{codes:?}");
+    assert!(
+        notes[0].contains("(1 per cell) after 0 iterations at overflow"),
+        "{}",
+        notes[0]
+    );
 }
 
 /// A provider on the design under `wire`, with the trial for a placed model.

@@ -690,6 +690,28 @@ fn work_budget_stops_with_a_note_plc0408() {
 }
 
 #[test]
+fn the_note_names_the_units_per_cell_when_the_budget_came_from_them() {
+    let m = synth(2000);
+    let (iters, work) = unbudgeted(&m);
+    let per = work / u64::try_from(iters).unwrap();
+    let k = GlobalKnobs {
+        work_budget: per * 5 + per / 2,
+        work_per_cell: 1234,
+        ..GlobalKnobs::default()
+    };
+    let (r, diags, _, _) = run(&m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(
+        diags[0].message,
+        format!(
+            "global placement stopped at the work budget of {} units (1234 per cell) after 5 iterations at overflow {}, above overflow_stop 0.1",
+            k.work_budget, r.tau
+        )
+    );
+}
+
+#[test]
 fn overflow_stop_before_the_budget_has_no_note() {
     let m = synth(2000);
     let (iters, work) = unbudgeted(&m);

@@ -76,8 +76,12 @@ pub struct GlobalKnobs {
     /// The work budget of the solver iterations, in the units of
     /// [`crate::gp::nesterov::work_per_iter`]; 0 is none. A run that has used it stops at the
     /// last whole iteration with the note `PLC0408` when the overflow is above its stop. Not a
-    /// knob of `place.global`: the trial placement sets it from `synth.wire.work_budget`.
+    /// knob of `place.global`: the trial placement sets it from `synth.wire.work_per_cell` and
+    /// its cell count.
     pub work_budget: u64,
+    /// The units per cell that `work_budget` was made from; 0 when it was not. Only the message
+    /// of `PLC0408` reads it.
+    pub work_per_cell: u64,
     /// The knobs of macro legalisation (namespace `place.mlg`).
     pub mlg: MlgKnobs,
 }
@@ -104,6 +108,7 @@ impl Default for GlobalKnobs {
             buffer_div: 10,
             filler_iters: 20,
             work_budget: 0,
+            work_per_cell: 0,
             mlg: MlgKnobs::default(),
         }
     }
@@ -329,6 +334,7 @@ impl PlaceGlobalKnobs {
             buffer_div: count(self.buffer_div),
             filler_iters: count(self.filler_iters),
             work_budget: 0,
+            work_per_cell: 0,
             mlg: MlgKnobs::default(),
         }
     }

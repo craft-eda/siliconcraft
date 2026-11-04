@@ -5,7 +5,7 @@
 //! The steps are `sc_floorplan::init_flat` (utilisation, aspect ratio and margin from
 //! `synth.wire.*`), `PlaceModel::build_overlay` and the `place.global` solver (`sc_place::global`)
 //! with the coarse stop `synth.wire.overflow_stop` under the work budget
-//! `synth.wire.work_budget` (the note `PLC0408` when it ends the run; a block design also takes
+//! `synth.wire.work_per_cell` times the cells (the note `PLC0408` when it ends the run; a block design also takes
 //! `place.global.cgp_overflow_stop` from `synth.wire.overflow_stop`); every other knob
 //! of the solver is that of `place.global` and `place.mlg`. Cells are not legalised: a trial
 //! position is the rounded output of the solver. Movable macros are placed as movable
@@ -46,7 +46,7 @@ pub struct TrialPlacement {
     pub overlay: PlacementOverlay,
     /// The iterations of the solver.
     pub iters: usize,
-    /// The solver work units charged (the unit of `synth.wire.work_budget`).
+    /// The solver work units charged (the unit of `synth.wire.work_per_cell`).
     pub work: u64,
     /// The density overflow of the result.
     pub overflow: f64,
@@ -69,6 +69,20 @@ fn one_name(list: &[String], knob: &str) -> Result<Option<String>, Diagnostic> {
             ),
         )),
     }
+}
+
+/// The movable instances of `model`: the cells that the work budget is counted in.
+fn movable_cells(model: &PlaceModel) -> u64 {
+    (0..model.objs.len())
+        .filter(|&i| model.objs.movable[i] && matches!(model.objs.src[i], ObjSrc::Inst(_)))
+        .count() as u64
+}
+
+/// The work budget of a trial of `cells` cells at `per_cell` units each, at least one unit (0
+/// would be no budget).
+#[must_use]
+pub fn trial_budget(per_cell: u64, cells: u64) -> u64 {
+    per_cell.saturating_mul(cells).max(1)
 }
 
 /// Places the design of `snap` coarsely into an overlay.
@@ -114,7 +128,9 @@ pub fn trial_placement(
     // The trial stops on the overflow, or on the work budget; a mixed-size run takes the same
     // stop for its second phase.
     gk.cgp_overflow_stop = k.overflow_stop;
-    gk.work_budget = u64::try_from(k.work_budget).unwrap_or(u64::MAX);
+    let per_cell = u64::try_from(k.work_per_cell).unwrap_or(u64::MAX);
+    gk.work_per_cell = per_cell;
+    gk.work_budget = trial_budget(per_cell, movable_cells(&model));
     let r = global(&model, Init::Center, &gk, None, env)?;
     let mut pos = model.objs.at.clone();
     let mut cells = 0_u64;
@@ -162,7 +178,7 @@ pub struct PlaceTrialed {
     pub cells: u64,
     /// The number of iterations.
     pub iters: u64,
-    /// The solver work units charged (the unit of `synth.wire.work_budget`).
+    /// The solver work units charged (the unit of `synth.wire.work_per_cell`).
     pub work: u64,
     /// The density overflow of the result.
     pub overflow: f64,
@@ -197,7 +213,7 @@ impl Command<Ctx> for PlaceTrialCmd {
             &[],
         )
         .with_description(
-            "Plans a floorplan from the cell area of every module below the top (`synth.wire.utilisation`, `synth.wire.aspect_ratio`, `synth.wire.margin_um`, `synth.wire.site`, `synth.wire.io_layer`) and places the cells coarsely with the global placement solver (`place.global.*`, with the stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_budget`, which ends the run with the note `PLC0408` that names the overflow reached). Die, rows, I/O pins and positions are held in an overlay that the timing provider of synthesis reads for the wire model `trial`; the design keeps its epoch, gets no die, no row, no I/O pin and no `placed` fact. The positions are not legalised.\n\n\
+            "Plans a floorplan from the cell area of every module below the top (`synth.wire.utilisation`, `synth.wire.aspect_ratio`, `synth.wire.margin_um`, `synth.wire.site`, `synth.wire.io_layer`) and places the cells coarsely with the global placement solver (`place.global.*`, with the stop `synth.wire.overflow_stop` under the work budget `synth.wire.work_per_cell` per cell, which ends the run with the note `PLC0408` that names the overflow reached). Die, rows, I/O pins and positions are held in an overlay that the timing provider of synthesis reads for the wire model `trial`; the design keeps its epoch, gets no die, no row, no I/O pin and no `placed` fact. The positions are not legalised.\n\n\
             The design needs a library set and, when it has module instances, one instance per module (`design.uniquify`, `FLP0044`). Blocks are placed as movable macros. An empty `synth.wire.io_layer` is `FLP0003`, which lists the routing layers; an empty `synth.wire.site` takes the only CORE site (`FLP0002` with several).\n\n\
             The output has the instances placed, the iterations, the work units charged, the overflow, the half-perimeter wirelength and the size of the core. The metrics are those of `place.global`.",
         )

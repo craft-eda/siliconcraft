@@ -81,14 +81,15 @@ sc_api::knobs! {
         /// The density overflow at which the trial stops (`place.global.overflow_stop` of the
         /// trial). Proposed: coarse, set by the time and correlation of X-TRIAL.
         overflow_stop: f64 = 0.3, range(0.0, 1.0), proposed, experimental, semantic;
-        /// The work budget of the trial in solver work units (per iteration of the solver: the
-        /// nets, the objects and fillers, and the squared bin count). The trial stops at the
-        /// last whole iteration that fits; reaching it above `overflow_stop` is the note
-        /// `PLC0408`. Set from the work units that the trial needs to reach `overflow_stop` on
-        /// the corpus designs, about 1.9 times the largest need (design page "Slack and wire models").
-        /// A design with movable macros also runs the filler phase and macro legalisation in
-        /// full, outside the budget.
-        work_budget: i64 = 200_000_000, range(1, 1_000_000_000_000_000), measured("X-TRIAL, sky130 and ASAP7 PULP corpus designs, trial placement design page"), experimental, semantic;
+        /// The work budget of the trial per cell, in solver work units (per iteration of the
+        /// solver: the nets, the objects and fillers, and the squared bin count). The budget is
+        /// this number times the cells the trial places, so a large design is not stopped early.
+        /// The trial stops at the last whole iteration that fits; reaching it above
+        /// `overflow_stop` is the note `PLC0408`. Set from the work units per cell that the
+        /// trial needs to reach `overflow_stop` on the corpus designs (design page "Slack and
+        /// wire models"). A design with movable macros also runs the filler phase and macro
+        /// legalisation in full, outside the budget.
+        work_per_cell: i64 = 6_000, range(1, 1_000_000_000), measured("X-TRIAL, sky130 and ASAP7 PULP corpus designs, trial placement design page"), experimental, semantic;
         /// The share of instances that are new since the last trial from which the provider
         /// notes (`SYN0706`) that the trial is out of date. Proposed.
         refresh_share: f64 = 0.1, range(0.0, 1.0), proposed, experimental, semantic;

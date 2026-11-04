@@ -106,7 +106,7 @@ pub struct GpResult {
     pub work: u64,
 }
 
-/// The work units of one iteration: pins, objects and fillers, and bins.
+/// The work units of one iteration: nets, objects and fillers, and bins.
 #[must_use]
 pub fn work_per_iter(m: &PlaceModel, objects: usize, bins: usize) -> u64 {
     let n = m.nets.items.len() + objects + bins * bins;
@@ -452,10 +452,15 @@ pub(crate) fn work_budget_note(
     stop: f64,
     knobs: &GlobalKnobs,
 ) -> Diagnostic {
+    let per_cell = if knobs.work_per_cell == 0 {
+        String::new()
+    } else {
+        format!(" ({} per cell)", knobs.work_per_cell)
+    };
     Diagnostic::new(
         WORK_BUDGET,
         format!(
-            "{what} stopped at the work budget of {} units after {iters} iterations at overflow {tau}, above {knob} {stop}",
+            "{what} stopped at the work budget of {} units{per_cell} after {iters} iterations at overflow {tau}, above {knob} {stop}",
             knobs.work_budget
         ),
     )

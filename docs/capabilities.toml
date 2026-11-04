@@ -432,7 +432,7 @@ need = "Place the cells of the whole hierarchy coarsely without committing a flo
 reference = "OpenROAD global_placement with estimate_parasitics -placement"
 status = "in-progress"
 issues = [407]
-note = "`place.trial` and the wire model `trial` of the synthesis timing provider: a floorplan of the whole hierarchy from the cell area (`synth.wire.*`), global placement at a coarse overflow stop under a work budget (the note `PLC0408` when the budget ends it), and die, rows, I/O pins and positions held in a placement overlay beside the design (no epoch, no `placed` fact); the timer reads the pin locations from the overlay and times each net on its Steiner tree. A refresh puts a new instance at the centroid of its fan-in. The defaults of the floorplan and the stop are proposed, the work budget is measured on the corpus; the correlation gate against placed and routed slack does not set a default wire model yet."
+note = "`place.trial` and the wire model `trial` of the synthesis timing provider: a floorplan of the whole hierarchy from the cell area (`synth.wire.*`), global placement at a coarse overflow stop under a work budget per cell (`synth.wire.work_per_cell`; the note `PLC0408` when the budget ends it), and die, rows, I/O pins and positions held in a placement overlay beside the design (no epoch, no `placed` fact); the timer reads the pin locations from the overlay and times each net on its Steiner tree. A refresh puts a new instance at the centroid of its fan-in. The defaults of the floorplan and the stop are proposed, the work per cell is measured on the corpus; the correlation gate against placed and routed slack does not set a default wire model yet."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

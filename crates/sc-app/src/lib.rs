@@ -42,7 +42,7 @@ pub use buildid::BuildId;
 pub use registry::Registry;
 
 pub mod view;
-pub use place::trial::{TrialPlacement, trial_placement};
+pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
 pub use synth::provider::{NetlistTiming, ProviderOpts};
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
