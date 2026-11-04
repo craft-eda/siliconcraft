@@ -247,6 +247,18 @@ pub const LB0073: Code = Code::error("LB0073");
 /// A further Liberty file of a build has other units or library thresholds than the first.
 pub const LB0074: Code = Code::error("LB0074");
 
+/// The wire RC parameter names a layer the technology LEF does not have (or of the wrong kind).
+pub const LB0075: Code = Code::error("LB0075");
+
+/// The wire RC parameter and the technology LEF both give RC for a layer; the parameter is used.
+pub const LB0076: Code = Code::note("LB0076");
+
+/// A value of the wire RC parameter is not a finite number of at least 0.
+pub const LB0077: Code = Code::error("LB0077");
+
+/// The wire RC parameter gives a layer twice.
+pub const LB0078: Code = Code::error("LB0078");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -840,6 +852,36 @@ pub const CODES: &[CodeInfo] = &[
                       derate. The message names the file that differs and the first file. \
                       Build such files into separate libraries. Severity: error.",
     },
+    CodeInfo {
+        code: LB0075,
+        summary: "wire RC parameter names an unknown layer",
+        explanation: "A layer of the wire RC parameter of `lib.build` (`layer_rc`) is not a \
+                      routing layer of the technology LEF, or a layer of the via parameter \
+                      (`via_rc`) is not a cut layer of it. The message names the layer. Use the \
+                      layer names of the technology LEF. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0076,
+        summary: "wire RC parameter replaces the LEF values",
+        explanation: "A layer has resistance or capacitance in the technology LEF and in the \
+                      wire RC parameter of `lib.build`. The library takes the parameter. The \
+                      message gives both values (none for a value the LEF lacks). The LEF is \
+                      not changed. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0077,
+        summary: "wire RC value out of range",
+        explanation: "A resistance or capacitance of the wire RC parameter of `lib.build` is \
+                      not a finite number of at least 0. The message names the layer and the \
+                      value. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0078,
+        summary: "wire RC parameter gives a layer twice",
+        explanation: "A layer appears twice in the wire RC parameter (`layer_rc`) or twice in \
+                      the via parameter (`via_rc`) of `lib.build`. The message names the layer. \
+                      Give each layer once. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -855,9 +897,9 @@ mod tests {
             assert!(seen.insert(s.to_owned()), "duplicate {s}");
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
-        // LB0001 to LB0074 with no gap.
-        assert_eq!(CODES.len(), 74);
-        for n in 1..=74 {
+        // LB0001 to LB0078 with no gap.
+        assert_eq!(CODES.len(), 78);
+        for n in 1..=78 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),
                 "LB{n:04} not registered"

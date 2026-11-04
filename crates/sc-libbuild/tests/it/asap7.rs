@@ -7,7 +7,9 @@ use std::sync::OnceLock;
 
 use sc_api::diag::Severity;
 use sc_db::library::{GateEdge, GateTest, SeqKind, SpacingTable};
-use sc_libbuild::{Built, FitKnobs, LibInputs, SourceFile, build_multi};
+use sc_libbuild::{
+    Built, FitKnobs, LayerRc, LibInputs, SourceFile, TechRc, ViaRc, build_multi, build_multi_rc,
+};
 
 const TECH: &str = "asap7_tech_1x_201209.lef";
 const CELLS: &str = "asap7sc7p5t_28_R_1x_220121a.lef";
@@ -93,6 +95,67 @@ fn a_file_with_other_units_is_lb0074() {
         "{}",
         d.message
     );
+}
+
+fn rc(layer: &str, r: f64, c: f64) -> LayerRc {
+    LayerRc {
+        layer: layer.to_owned(),
+        resistance_kohm_per_um: r,
+        capacitance_ff_per_um: c,
+    }
+}
+
+fn with_rc(tech_rc: &TechRc) -> Result<Built, Vec<sc_api::diag::Diagnostic>> {
+    let more: Vec<SourceFile> = GROUPS[1..].iter().map(|g| file(g)).collect();
+    build_multi_rc(
+        &inputs(GROUPS[0]),
+        &more,
+        &FitKnobs::default(),
+        tech_rc,
+        "test",
+    )
+}
+
+#[test]
+fn the_lef_has_no_layer_rc_and_the_parameter_gives_it() {
+    let plain = seq();
+    let m2 = |b: &Built| {
+        let l = b.library.layers.iter().find(|l| l.name == "M2").unwrap();
+        (l.r_kohm_per_um, l.c_ff_per_um)
+    };
+    assert_eq!(m2(plain), (None, None));
+    let p = TechRc {
+        layers: vec![rc("M1", 0.07, 0.0001), rc("M2", 0.0297127, 0.174942)],
+        vias: vec![ViaRc {
+            layer: "V1".into(),
+            resistance_kohm: 0.0172,
+        }],
+    };
+    let b = with_rc(&p).unwrap();
+    assert_eq!(m2(&b), (Some(0.0297127), Some(0.174942)));
+    let v1 = b.library.layers.iter().find(|l| l.name == "V1").unwrap();
+    assert_eq!(v1.via_r_kohm, Some(0.0172));
+    // The LEF has nothing to replace: no LB0076 note.
+    assert!(b.diags.iter().all(|d| d.code().as_str() != "LB0076"));
+    // The library and its input hash carry the parameter.
+    assert_ne!(b.input_hash, plain.input_hash);
+    assert_ne!(b.digest, plain.digest);
+    let p2 = TechRc {
+        layers: vec![rc("M1", 0.07, 0.0001), rc("M2", 0.03, 0.174942)],
+        vias: p.vias.clone(),
+    };
+    assert_ne!(with_rc(&p2).unwrap().input_hash, b.input_hash);
+}
+
+#[test]
+fn a_parameter_layer_the_lef_lacks_is_lb0075() {
+    let e = with_rc(&TechRc {
+        layers: vec![rc("M12", 0.01, 0.1)],
+        vias: vec![],
+    })
+    .unwrap_err();
+    let d = e.iter().find(|d| d.code().as_str() == "LB0075").unwrap();
+    assert!(d.message.contains("`M12`"), "{}", d.message);
 }
 
 #[test]
