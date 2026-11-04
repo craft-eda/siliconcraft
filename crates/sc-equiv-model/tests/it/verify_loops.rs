@@ -1710,3 +1710,86 @@ fn a_constant_that_decides_every_bit_of_and_or_cuts_the_loop() {
         }
     }
 }
+
+/// The loop goes through an instance: the flattened design has the callee's constant.
+#[test]
+fn a_deciding_constant_in_a_callee_lets_the_flat_design_blast() {
+    use sc_equiv_model::aig::{AigBuilder, Trace, eval};
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    for (op, k, want) in [(Op::And, 0u64, [false, false]), (Op::Or, 3, [true, true])] {
+        let m = gated_feedback(op, k);
+        verify(&m).unwrap();
+        let rules = Rules::exact();
+        let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+        let mut ab = AigBuilder::new();
+        let blasted = one_clock(&m, &nets, Encoding::Dual, &rules, &mut ab).unwrap();
+        let fb = m.modules[0]
+            .ports
+            .iter()
+            .find(|p| p.name.to_string() == "fb")
+            .map(|p| p.sig)
+            .unwrap();
+        let bits = blasted.sigs[&fb].clone();
+        let aig = ab.finish().unwrap();
+        let ev = eval(
+            &aig,
+            &Trace {
+                init: vec![false; aig.latches().len()],
+                steps: vec![vec![]],
+            },
+        );
+        let got: Vec<bool> = bits.iter().map(|x| ev.value(0, x.v)).collect();
+        assert_eq!(got, want, "k {k}");
+        assert!(bits.iter().all(|x| !ev.value(0, x.x)));
+    }
+}
+
+/// `x = 0 & w` with `w = {tri, x[0]}` (a constant z in the high half, a word cycle through the low half
+/// that `verify` accepts) or `w = {tri, lo}` (no cycle). Both must refuse the z the same way.
+fn z_into_gated_and(cycle: bool) -> Model {
+    let mut b = B::new("top");
+    let tri = b.sig(1);
+    b.node(Op::Const(Bits4::repeat(Bit4::Z, 1)), &[], tri);
+    let zero = konst(&mut b, 2, 0);
+    let x = b.sig(2);
+    let low = if cycle {
+        bit(&mut b, x, 0)
+    } else {
+        b.input("lo", 1)
+    };
+    let w = cat(&mut b, tri, low);
+    b.node(Op::And, &[zero, w], x);
+    b.port("x", Dir::Out, x);
+    model(vec![b.0])
+}
+
+#[test]
+fn a_z_into_a_gating_and_is_refused_on_a_word_cycle_like_off_it() {
+    use sc_equiv_model::aig::AigBuilder;
+    use sc_equiv_model::blast::Encoding;
+    use sc_equiv_model::codes::EQV0311;
+    use sc_equiv_model::rules::Rules;
+    use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
+    let mut got = Vec::new();
+    for cycle in [false, true] {
+        let m = z_into_gated_and(cycle);
+        verify(&m).unwrap();
+        let rules = Rules::exact();
+        let nets = clock_nets_with(&m, &ClockSpec::None, &rules).unwrap();
+        let mut ab = AigBuilder::new();
+        let d = one_clock(&m, &nets, Encoding::Dual, &rules, &mut ab).unwrap_err();
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert_eq!(*d[0].code(), EQV0311, "cycle {cycle}");
+        got.push(d[0].message.clone());
+    }
+    // The same message; the cycle fixture has one more node (the slice) before the `And`.
+    assert_eq!(
+        got,
+        [
+            "node 3 (And) in the top module has an operand 1 that may be z at bit 0",
+            "node 4 (And) in the top module has an operand 1 that may be z at bit 0",
+        ]
+    );
+}

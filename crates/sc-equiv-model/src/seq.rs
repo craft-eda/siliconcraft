@@ -1503,7 +1503,16 @@ fn encode(
         sub.regs.clear();
         sub.latches.clear();
         sub.clock_gates.clear();
-        fold_wiring(&mut sub, &mut live, &values).map_err(|e| one(refusal_diag(&e)))?;
+        fold_wiring(&mut sub, &mut live, &values, &input_z).map_err(|e| {
+            let d = refusal_diag(&e);
+            match &e {
+                Refusal::ZOperand { node, .. } => match live.get(*node) {
+                    Some(i) => one(d.with_message(refusal_text(flat, *i, &e))),
+                    None => one(d),
+                },
+                _ => one(d),
+            }
+        })?;
         let live = &live;
         let mut spans = prof.as_ref().map(|_| Vec::new());
         let (b, zmap) =
@@ -2010,12 +2019,64 @@ impl BitSources<'_> {
     }
 }
 
+/// The signals that may carry a z: the `input_z` signals, three-state drivers and constants
+/// with a z bit, followed through the ops that pass bits through unchanged (the same ops as
+/// `blast::comb` follows). An over-approximation by signal, not by bit.
+fn may_be_z(m: &Module, input_z: &BTreeMap<SigId, Vec<bool>>) -> HashSet<SigId> {
+    let mut z: HashSet<SigId> = input_z.keys().copied().collect();
+    let mut readers: HashMap<SigId, Vec<usize>> = HashMap::new();
+    let mut sources: Vec<SigId> = Vec::new();
+    for (i, n) in m.nodes.iter().enumerate() {
+        for a in &n.args {
+            readers.entry(*a).or_default().push(i);
+        }
+        let source = match &n.op {
+            Op::Tristate { .. } => true,
+            Op::Const(b) => b.bits().contains(&Bit4::Z),
+            _ => false,
+        };
+        if source && z.insert(n.out) {
+            sources.push(n.out);
+        }
+    }
+    sources.extend(input_z.keys().copied());
+    let mut work: Vec<usize> = Vec::new();
+    for s in &sources {
+        work.extend(readers.get(s).into_iter().flatten().copied());
+    }
+    while let Some(i) = work.pop() {
+        let n = &m.nodes[i];
+        let data: Vec<SigId> = match &n.op {
+            Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => n.args.clone(),
+            Op::Mux { .. } => n.args.iter().skip(1).copied().collect(),
+            Op::Select { .. } => n
+                .args
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| k % 2 == 0 && *k > 0 || *k == n.args.len() - 1)
+                .map(|(_, a)| *a)
+                .collect(),
+            Op::DynSlice { .. } => n.args.iter().take(1).copied().collect(),
+            _ => continue,
+        };
+        if data.iter().any(|a| z.contains(a)) && z.insert(n.out) {
+            work.extend(readers.get(&n.out).into_iter().flatten().copied());
+        }
+    }
+    z
+}
+
 /// Replaces a node of `stuck` that is an `And` with an all-zero constant operand, or an `Or`
 /// with an all-one one, of the width of its result, by that constant: the result is the
 /// constant whatever the other operands are (x included), so the node reads nothing. A
 /// parameter that gates a path (`FALL_THROUGH & push`) closes a cycle of words through the
-/// other operand and no cycle of bits. Returns whether a node changed.
-fn decide_by_constants(sub: &mut Module, stuck: &[usize]) -> bool {
+/// other operand and no cycle of bits. A node whose other operand may be z is refused with
+/// `Refusal::ZOperand` like an `And` of a z anywhere else. Returns whether a node changed.
+fn decide_by_constants(
+    sub: &mut Module,
+    stuck: &[usize],
+    input_z: &BTreeMap<SigId, Vec<bool>>,
+) -> Result<bool, Refusal> {
     let consts: HashMap<SigId, Bits4> = sub
         .nodes
         .iter()
@@ -2024,6 +2085,7 @@ fn decide_by_constants(sub: &mut Module, stuck: &[usize]) -> bool {
             _ => None,
         })
         .collect();
+    let mut zs: Option<HashSet<SigId>> = None;
     let mut changed = false;
     for &k in stuck {
         let control = match sub.nodes[k].op {
@@ -2037,14 +2099,25 @@ fn decide_by_constants(sub: &mut Module, stuck: &[usize]) -> bool {
                 .get(a)
                 .is_some_and(|b| b.width() == w && b.bits().iter().all(|x| *x == control))
         });
-        if decided {
-            let n = &mut sub.nodes[k];
-            n.op = Op::Const(Bits4::repeat(control, w));
-            n.args.clear();
-            changed = true;
+        if !decided {
+            continue;
         }
+        let zs = zs.get_or_insert_with(|| may_be_z(sub, input_z));
+        let n = &sub.nodes[k];
+        if let Some(operand) = n.args.iter().position(|a| zs.contains(a)) {
+            return Err(Refusal::ZOperand {
+                node: k,
+                op: if control == Bit4::Zero { "And" } else { "Or" }.to_owned(),
+                operand,
+                bit: 0,
+            });
+        }
+        let n = &mut sub.nodes[k];
+        n.op = Op::Const(Bits4::repeat(control, w));
+        n.args.clear();
+        changed = true;
     }
-    changed
+    Ok(changed)
 }
 
 /// Makes the dependencies of the slices on a word-level cycle exact. A cell that reads one bit
@@ -2068,12 +2141,13 @@ fn fold_wiring(
     sub: &mut Module,
     origin: &mut Vec<usize>,
     known: &BTreeMap<SigId, Vec<XLit>>,
+    input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<(), Refusal> {
     let mut stuck = word_stuck(sub, known);
     if stuck.is_empty() {
         return Ok(());
     }
-    if decide_by_constants(sub, &stuck) {
+    if decide_by_constants(sub, &stuck, input_z)? {
         stuck = word_stuck(sub, known);
         if stuck.is_empty() {
             return Ok(());
