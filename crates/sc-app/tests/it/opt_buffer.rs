@@ -255,9 +255,10 @@ fn a_design_that_is_not_uniquified_is_opt0003() {
 /// Runs the command in a pool of `threads` and returns the Verilog text and the design.
 fn at_threads(dir: &Path, threads: usize) -> (String, Vec<u8>, Value) {
     let (reg, mut c) = setup(dir, &upward(2500), 1000);
-    c.env
-        .knobs
-        .insert("run.threads".into(), KnobValue::Int(i64::try_from(threads).unwrap()));
+    c.env.knobs.insert(
+        "run.threads".into(),
+        KnobValue::Int(i64::try_from(threads).unwrap()),
+    );
     let out = sc_kernel::run_at(threads, || call(&reg, &mut c, "opt.buffer", json!({})))
         .unwrap()
         .unwrap();
@@ -314,7 +315,9 @@ fn clock_and_constant_nets_are_skipped_with_their_notes() {
     let (reg, mut c) = setup(dir.path(), &v, 100);
     // The tie cells drive the constants, as in a mapped design; `a` is a data net that gets a
     // tree, the one net with 1200 clock pins is not touched.
-    c.env.knobs.insert("tie.max_fanout".into(), KnobValue::Int(300));
+    c.env
+        .knobs
+        .insert("tie.max_fanout".into(), KnobValue::Int(300));
     call(&reg, &mut c, "synth.insert_ties", json!({})).unwrap();
     let out = call(&reg, &mut c, "opt.buffer", json!({})).unwrap();
     assert_eq!(out["skipped"]["clock"], 1, "{out}");

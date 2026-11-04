@@ -1037,8 +1037,9 @@ area = "Optimisation"
 name = "Buffering, high-fanout and design-rule repair"
 need = "Buffer trees, slew, cap, fanout repair"
 reference = "rsz repair_design"
-status = "planned"
-issues = [78]
+status = "in-progress"
+issues = [78, 102, 851]
+note = "`opt.buffer` builds clustered buffer trees for the nets at the high-fanout threshold on a trial placement, per module segment, and checks the design rules after. Repair of the other violations and the dynamic program are not built."
 
 [[capability]]
 area = "Optimisation"

@@ -433,7 +433,11 @@ fn run(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
         }
         Arc::new(o)
     });
-    out.drc_after = Some(counts(&after, ov_after, &tk2, &wk, &hk2, &ctx.env.job)?);
+    // The netlist is committed: a check that fails now only leaves the counts out.
+    match counts(&after, ov_after, &tk2, &wk, &hk2, &ctx.env.job) {
+        Ok(c) => out.drc_after = Some(c),
+        Err(e) => ctx.env.emit(e),
+    }
     drop(check);
     record(ctx, &out);
     Ok(out)

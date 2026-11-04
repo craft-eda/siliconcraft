@@ -17,7 +17,7 @@ Each stage ends with a gate on the [verification](/design/frontend-and-synthesis
 | S0 Timing for synthesis | The `TimingProvider` trait with a delay mode and a wire model; boundary times per module; slack per cover root and per region; the `timing.drc` query; SDC design-rule limits supported |
 | W Wire model | The `WireModel` interface; `none`, Liberty wire-load models, calibrated tables and the trial placement; refresh after large changes; the correlation harness against placed and routed timing; a default per technology |
 | S1 Delay-oriented mapping | Delay per match at a target gain on a recorded library view; one structural load model with the fanout term; delay-ranked cuts; the delay-optimal pass; area recovery under required times; the critical-set selector; scope and splice with a map record; shared modules mapped once; register builds by arrival; K covers per node; the `area_delay` objective |
-| S2 Buffering and sizing | The crate `sc-opt`; `opt.buffer` and `opt.size`; the move interface with rollback; a report of drivers it cannot fix |
+| S2 Buffering and sizing | The crate `sc-opt`; `opt.buffer` (built: clustered buffer trees for the nets at the high-fanout threshold, per module segment, on a trial placement) and `opt.size`; the move interface with rollback; a report of drivers it cannot fix |
 | S3 Logic optimisation by slack | Cone replacement moves; a recipe per job by slack class as the first move policy |
 | S4 Datapath by slack | `synth.datapath` with a first candidate catalogue and a slack-regime cost; region boundaries as cut points; `synth.reselect` as a swap move per region |
 
@@ -79,7 +79,8 @@ synth.map    objective=area  (first netlist; provider and wire model read it)
 synth.datapath               (optional; then lower, remove_unread, logic_opt, map area again)
 synth.logic_opt              (slack mode: cone replacement moves)
 synth.map    objective=delay scope=critical
-opt.buffer                   (wire model refreshed after it)
+design.uniquify              (before opt.buffer)
+opt.buffer                   (trial placement inside; wire model refreshed after it)
 opt.size
 synth.reselect               (optional: swap moves per region)
 synth.map    objective=area  scope=noncritical
@@ -110,7 +111,7 @@ Every decision has its evidence and its revisit condition here or on the page in
 | Delay-ranked cuts, a delay-optimal pass, then the existing area passes under required times | Published pass order [@mishchenko07; @mishchenko07b; @chen04; @kukimoto98] on the structure the mapper already has | The area cost at loose constraints exceeds its gate | [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/) |
 | `map.scope` with a netlist splice; delay mapping does nothing when timing is met | Remapping only critical logic keeps the rest of the netlist, its names and positions | Splice boundaries cost more area than a full remap gains | [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/) |
 | Up to K non-dominated covers per node, K = 1 by default; a weighted `area_delay` objective | Area-delay curves per node [@chaudhary95] keep choices a single best cover loses | The frontier at K above 1 is not better at the named points | [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/) |
-| Post-map buffering and sizing in a new crate `sc-opt`, without placement and without Lagrangian sizing | The open reference flow buffers and resizes after mapping; design-rule repair and greedy sizing are published and simple [@karandikar07; @fishburn85] | Sizing after placement replaces it on every gated design | [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/) |
+| Post-map buffering and sizing in a new crate `sc-opt`, without Lagrangian sizing; the buffer trees cluster sinks on the trial placement, per module segment | The open reference flow buffers and resizes after mapping; design-rule repair and greedy sizing are published and simple [@karandikar07; @fishburn85]; bottom-up clustering of sinks [@alpert02] | Sizing after placement replaces it on every gated design | [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/) |
 | Logic changes and datapath swaps are moves judged by the timer's what-if, with rollback | One acceptance rule for every kind of change; timer-driven restructuring [@singh88] | A move kind whose prediction the cone check rejects too often | [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/) |
 | Datapath region boundaries are hard cut points; reselection is a swap per region | A swap stays local and the region's pins stay stable; the area lost at boundaries is measured | The measured boundary loss exceeds what reselection gains | [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/) |
 | The verdict comes from external tools: OpenSTA after OpenROAD place and route; reference rows from Yosys plus ABC and OpenROAD repair | Our own timing numbers are self-checks; the open flow [@ajayi19] is independent code | A packaging problem blocks a tool | [Verification](/design/frontend-and-synthesis/timing-driven/verification/) |
@@ -120,4 +121,4 @@ Every decision has its evidence and its revisit condition here or on the page in
 
 - Clock nets belong to clock tree synthesis; synthesis leaves them alone.
 - One scenario, as the timer.
-- Placement-aware buffering, Lagrangian sizing, cloning and retiming belong to optimisation after placement. The trial placement of the wire model gives wire delay only; no move reads its positions.
+- Lagrangian sizing, cloning and retiming belong to optimisation after placement. The trial placement of the wire model gives wire delay; `opt.buffer` also reads its positions to cluster sinks, and no other move does.

@@ -114,6 +114,14 @@ impl Cx<'_> {
                 out.push(c - 1);
             }
         }
+        // A terminal that the tree did not list stays in the order, after the others.
+        if out.len() != terms.len() {
+            let mut seen = vec![false; terms.len()];
+            for &i in &out {
+                seen[i] = true;
+            }
+            out.extend((0..terms.len()).filter(|&i| !seen[i]));
+        }
         out
     }
 

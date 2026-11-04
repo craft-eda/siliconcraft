@@ -123,7 +123,12 @@ fn input_of<'a>(
                 })
                 .collect(),
             port_loads: vec![(0.0, 0.0); s.ports.len()],
-            entry_at: Point { x: 0, y: 0 },
+            // The driver is at the origin; any other entry is among its sinks.
+            entry_at: if s.sinks.is_empty() || matches!(s.entry, sc_opt::Entry::Driver(_)) {
+                Point { x: 0, y: 0 }
+            } else {
+                sc_opt::cluster::centroid((0..s.sinks.len()).map(at))
+            },
         })
         .collect();
     NetInput {
@@ -453,4 +458,49 @@ fn fixed_port_boundaries_beyond_one_stage_are_opt0024() {
         msg.contains("2 fixed port boundaries") && msg.contains("10 fF"),
         "{msg}"
     );
+}
+
+/// The driver is in a grandchild and the middle module has no sink of its own: its entry has no
+/// place of its own, so it must not fall to the die corner (a false `OPT0024`).
+#[test]
+fn a_middle_module_without_sinks_is_not_placed_at_the_corner() {
+    let mut w = World::new();
+    let mut t = w.db.begin();
+    let top = t.add_module("top");
+    let mid = t.add_module("mid");
+    let gc = t.add_module("gc");
+    t.set_top(Some(top)).unwrap();
+    let a = t.add_net("a", top).unwrap();
+    let nm = t.add_net("nm", mid).unwrap();
+    let ng = t.add_net("ng", gc).unwrap();
+    let ig = t.add_net("ig", gc).unwrap();
+    port(&mut t, gc, "q", PortDir::Output, ng);
+    port(&mut t, mid, "r", PortDir::Output, nm);
+    inst(&w.libs, &mut t, gc, "y", "INV1", &[("A", ig), ("Y", ng)]);
+    sub(&mut t, mid, "g1", gc, &[("q", nm)]);
+    sub(&mut t, top, "m1", mid, &[("r", a)]);
+    for i in 0..600 {
+        inst(&w.libs, &mut t, top, &format!("s{i}"), "INV1", &[("A", a)]);
+    }
+    let _ = t.commit("deep");
+    let snap = w.db.snapshot();
+    let libs = w.libs.clone();
+    let hier = Hier::new(&snap.design, &libs).unwrap();
+    let segs = hier.segments(ng).unwrap();
+    assert_eq!(segs.segs.len(), 3);
+    // The sinks are far from the origin; a stage from the origin to them is over the limit.
+    let at = |i: usize| Point {
+        x: 500_000 + (i as i32 % 25) * 20,
+        y: 500_000 + (i as i32 / 25) * 20,
+    };
+    let m = Mock { wire: 0.0001 };
+    let mut input = input_of(&w, &segs, &at, 1.0, Some(DRIVER), knobs(), &m);
+    // The driver sits next to its sinks.
+    input.segments[0].entry_at = Point {
+        x: 500_000,
+        y: 500_000,
+    };
+    let b = build_net(&input).unwrap();
+    assert!(!b.given_up, "{:?}", b.notes);
+    assert_eq!(count("OPT0024", &b), 0, "{:?}", b.notes);
 }

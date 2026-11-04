@@ -29,7 +29,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
-use sc_core::id::{ModuleId, PinId};
+use sc_core::id::ModuleId;
 use sc_steiner::Lut;
 
 use crate::choose::{Stage, by_area, largest, pick};
@@ -279,7 +279,27 @@ impl Builder<'_> {
         let input = self.input;
         let seg = &input.segs.segs[s];
         let inp = &input.segments[s];
-        let entry_at = inp.entry_at;
+        // A segment entered through a pin or a port with no leaf sink of its own has no
+        // place for its entry; the centroid of what it leads to stands in.
+        let entry_at =
+            if inp.sinks.is_empty() && !matches!(seg.entry, Entry::Driver(_) | Entry::TopPort(_)) {
+                let kids = seg
+                    .pins
+                    .iter()
+                    .map(|e| e.link)
+                    .chain(seg.ports.iter().map(|e| e.link))
+                    .filter_map(|l| match l {
+                        Link::Child(c) => self.expo[c as usize].map(|e| e.at),
+                        _ => None,
+                    });
+                let mut v: Vec<Point> = kids.collect();
+                if v.is_empty() {
+                    v.push(inp.entry_at);
+                }
+                centroid(v)
+            } else {
+                inp.entry_at
+            };
         let mut terms: Vec<Term> = Vec::new();
         for (i, &p) in seg.sinks.iter().enumerate() {
             let mut t = inp.sinks[i].clone();
@@ -372,16 +392,17 @@ impl Builder<'_> {
             if self.fits(&terms, &fixed, top, entry_at)? {
                 break;
             }
-            if port_bound && can_move_input && !fixed.is_empty() {
+            if port_bound && !fixed.is_empty() {
                 let f_alone = self.fits(&[], &fixed, Top::Stage, entry_at)?;
                 if !f_alone {
-                    let load: f64 = fixed.iter().map(|f| f.cap).sum();
+                    // `+ 0.0` turns a sum of -0.0 into 0.
+                    let load: f64 = fixed.iter().map(|f| f.cap).sum::<f64>() + 0.0;
                     self.notes.push(Diagnostic::new(
                         FIXED_PORTS,
                         format!(
                             "net `{}`, module `{}`: the {} fixed port boundaries put {load} fF \
-                             on one net, more than one stage of `{}` drives; a new port is \
-                             needed",
+                             of pin load on one net, and with the wire to them they do not \
+                             fit one stage of `{}`; a new port is needed",
                             input.net_name,
                             inp.module_name,
                             seg.ports.len(),
@@ -390,39 +411,42 @@ impl Builder<'_> {
                     ));
                     return Ok(false);
                 }
-                // With the input buffer the terminals and its input pin share the input net.
-                let bi = if let Some(i) = drive_buf {
-                    i
-                } else {
-                    let sinks: Vec<StageSink> = fixed
-                        .iter()
-                        .map(|f| StageSink {
-                            at: f.at,
-                            cap_ff: f.cap,
-                        })
-                        .collect();
-                    let st = Stage {
-                        at: entry_at,
-                        sinks: &sinks,
-                        fanout: fixed.iter().map(|f| f.fanout).sum(),
-                        min_trans: min_trans(fixed.iter().map(|f| &f.max_trans)),
+                // Nothing can be put in front of a port-bound net entered through a port.
+                if can_move_input {
+                    // With the input buffer the terminals and its input pin share the input net.
+                    let bi = if let Some(i) = drive_buf {
+                        i
+                    } else {
+                        let sinks: Vec<StageSink> = fixed
+                            .iter()
+                            .map(|f| StageSink {
+                                at: f.at,
+                                cap_ff: f.cap,
+                            })
+                            .collect();
+                        let st = Stage {
+                            at: entry_at,
+                            sinks: &sinks,
+                            fanout: fixed.iter().map(|f| f.fanout).sum(),
+                            min_trans: min_trans(fixed.iter().map(|f| &f.max_trans)),
+                        };
+                        let i = pick(&self.cx, &input.buffers, &self.order, self.big, &st)?;
+                        drive_buf = Some(i);
+                        i
                     };
-                    let i = pick(&self.cx, &input.buffers, &self.order, self.big, &st)?;
-                    drive_buf = Some(i);
-                    i
-                };
-                let bc = &input.buffers[bi];
-                let mut probe = terms.clone();
-                probe.push(Term {
-                    src: Src::Buf(u32::MAX),
-                    at: entry_at,
-                    cap_ff: bc.in_cap_ff,
-                    fanout: bc.in_fanout,
-                    max_trans: bc.in_max_trans,
-                });
-                if self.fits(&probe, &[], top, entry_at)? {
-                    mode_b = true;
-                    break;
+                    let bc = &input.buffers[bi];
+                    let mut probe = terms.clone();
+                    probe.push(Term {
+                        src: Src::Buf(u32::MAX),
+                        at: entry_at,
+                        cap_ff: bc.in_cap_ff,
+                        fanout: bc.in_fanout,
+                        max_trans: bc.in_max_trans,
+                    });
+                    if self.fits(&probe, &[], top, entry_at)? {
+                        mode_b = true;
+                        break;
+                    }
                 }
             }
             if let Some(next) = self.level(seg.module, entry_at, &terms)? {
@@ -451,7 +475,8 @@ impl Builder<'_> {
         let mt = min_trans(terms.iter().map(|t| &t.max_trans));
         let expo = if mode_b {
             let n_new = self.new_net(seg.module);
-            let at = centroid(terms.iter().map(|t| t.at).chain(std::iter::once(entry_at)));
+            // Where the stage was checked.
+            let at = entry_at;
             let bi = drive_buf.unwrap_or(self.big);
             let cell = input.buffers[bi].clone();
             let (Entry::Driver(pin) | Entry::Pin(pin)) = seg.entry else {
@@ -500,14 +525,5 @@ impl Builder<'_> {
         }
         self.expo[s] = Some(expo);
         Ok(true)
-    }
-}
-
-/// The pin of a terminal, for tests.
-#[must_use]
-pub fn pin_of(t: &Term) -> Option<PinId> {
-    match t.src {
-        Src::Pin(p) => Some(p),
-        Src::Buf(_) => None,
     }
 }

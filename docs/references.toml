@@ -1071,6 +1071,25 @@ pages = "1671-1678"
 year = 2003
 doi = "10.1109/TCAD.2003.819423"
 
+[alpert02]
+authors = [
+  "Charles J. Alpert",
+  "Gopal Gandham",
+  "Milos Hrkic",
+  "Jiang Hu",
+  "Andrew B. Kahng",
+  "John Lillis",
+  "Bao Liu",
+  "Stephen T. Quay",
+  "Sachin S. Sapatnekar",
+  "A. J. Sullivan",
+]
+title = "Buffered Steiner Trees for Difficult Instances"
+venue = "IEEE TCAD"
+volume = "21(1)"
+year = 2002
+doi = "10.1109/43.974132"
+
 [singh90]
 authors = ["Kanwar Jit Singh", "Alberto Sangiovanni-Vincentelli"]
 title = "A Heuristic Algorithm for the Fanout Problem"
