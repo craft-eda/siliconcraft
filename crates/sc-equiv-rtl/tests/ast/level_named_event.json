@@ -1,0 +1,251 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "level_named_event",
+"kind": "Instance",
+"source_file": "level_named_event.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "level_named_event",
+"kind": "InstanceBody",
+"source_file": "level_named_event.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "level_named_event.sv",
+"source_line": 4,
+"source_column": 20,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "8 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "level_named_event.sv",
+"source_line": 4,
+"source_column": 20,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 10,
+"isSigned": false
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "level_named_event.sv",
+"source_line": 5,
+"source_column": 22,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 10
+},
+"range": "[3:0]"
+},
+"direction": "Out",
+"internalSymbol": "13 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "level_named_event.sv",
+"source_line": 5,
+"source_column": 22,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"lifetime": "Static"
+},
+{
+"name": "ev",
+"kind": "Variable",
+"source_file": "level_named_event.sv",
+"source_line": 7,
+"source_column": 9,
+"addr": 14,
+"type": {
+"name": "event",
+"kind": "EventType",
+"addr": 15
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "level_named_event.sv",
+"source_line": 8,
+"source_column": 3,
+"addr": 16,
+"procedureKind": "Always",
+"body": {
+"source_file_start": "level_named_event.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 22,
+"kind": "Timed",
+"timing": {
+"source_file_start": "level_named_event.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 12,
+"source_column_end": 14,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "level_named_event.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 12,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "event",
+"kind": "EventType",
+"addr": 15
+},
+"symbol": "14 ev"
+},
+"edge": "None"
+},
+"stmt": {
+"source_file_start": "level_named_event.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 16,
+"source_column_end": 22,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "level_named_event.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 16,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"left": {
+"source_file_start": "level_named_event.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 16,
+"source_column_end": 17,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "13 y"
+},
+"right": {
+"source_file_start": "level_named_event.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"operand": {
+"source_file_start": "level_named_event.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+},
+"isNonBlocking": false
+}
+}
+}
+}
+],
+"definition": "17 level_named_event"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "level_named_event",
+"kind": "Definition",
+"source_file": "level_named_event.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 17,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false
+}
+]
+}

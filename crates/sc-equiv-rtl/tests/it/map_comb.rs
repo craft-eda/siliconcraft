@@ -19,7 +19,9 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152, EQV0155, EQV0192};
+use sc_equiv_rtl::codes::{
+    EQV0101, EQV0114, EQV0122, EQV0147, EQV0151, EQV0152, EQV0155, EQV0164, EQV0192,
+};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_comb::SUPPORTED;
 use sc_equiv_rtl::map::{MapOptions, map_noted};
@@ -688,4 +690,41 @@ fn static_local_of_a_named_branch_block_is_still_eqv0151() {
         "the condition may be x and the construct assigns the two-state variable `t` at \
          comb_two_named_static.sv:8:5",
     );
+}
+
+// ---- event lists without edges ----
+
+#[test]
+fn an_incomplete_level_list_is_one_note_naming_the_missing_signal() {
+    let (m, notes) = noted("level_event").unwrap();
+    verify(&m).unwrap();
+    // `always @(a or b)` is complete; `always @(a)` reads b too.
+    let n: Vec<_> = notes.iter().filter(|d| *d.code() == EQV0164).collect();
+    assert_eq!(n.len(), 1, "{notes:?}");
+    assert!(
+        n[0].message
+            .contains("block at level_event.sv:8:3 does not name `b`,"),
+        "{}",
+        n[0].message
+    );
+    assert!(!n[0].message.contains("`a`"), "{}", n[0].message);
+}
+
+#[test]
+fn a_complete_level_list_and_a_star_list_give_no_note() {
+    for name in ["comb_star", "ff_gate_level"] {
+        let (_, notes) = noted(name).unwrap();
+        assert!(
+            notes.iter().all(|d| *d.code() != EQV0164),
+            "{name}: {notes:?}"
+        );
+    }
+}
+
+#[test]
+fn a_named_event_in_the_list_is_refused_and_never_a_level() {
+    // A named event is a symbol the mapping refuses, so no block waits for one.
+    let d = noted("level_named_event").err().unwrap();
+    assert_eq!(*d[0].code(), EQV0101, "{d:?}");
+    assert!(d[0].message.contains("EventType"), "{}", d[0].message);
 }

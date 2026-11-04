@@ -539,7 +539,7 @@ fn sync_reset_pattern() {
 
 #[test]
 fn prim_clock_gating_latch_is_accepted() {
-    for name in ["ff_gate", "ff_gate_star"] {
+    for name in ["ff_gate", "ff_gate_star", "ff_gate_level"] {
         let m = ok(name);
         let t = top(&m);
         assert_eq!(t.latches.len(), 1, "{name}");

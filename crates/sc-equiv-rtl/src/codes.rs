@@ -126,6 +126,8 @@ pub const EQV0161: Code = Code::error("EQV0161");
 pub const EQV0162: Code = Code::error("EQV0162");
 /// An interface instantiated again with the same parameters has logic or an initial value.
 pub const EQV0163: Code = Code::error("EQV0163");
+/// An event list without edges leaves out a signal the body reads (a note).
+pub const EQV0164: Code = Code::note("EQV0164");
 /// A system task call that the mapping neither ignores nor maps.
 pub const EQV0170: Code = Code::error("EQV0170");
 /// An argument of an ignored system task has a side effect.
@@ -698,6 +700,18 @@ pub const CODES: &[CodeInfo] = &[
                       instances once, so the symbols of the later instance are not in the \
                       file and the mapping declares its signals again from declarations \
                       only. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0164,
+        summary: "event list without edges leaves out a signal the body reads",
+        explanation: "An always block has an event list of signals without an edge and \
+                      its body reads a signal the list does not name. The list does not \
+                      change the synthesized netlist (IEEE 1364.1-2002 clause 5.1, p. 6), \
+                      so the block is mapped as combinational logic of every value it \
+                      reads, as synthesis does. A simulation runs the body only when a \
+                      listed signal changes, so it can differ from the synthesized logic \
+                      (annex B.4, p. 95). Name every signal the body reads, or write \
+                      always_comb. Severity: note.",
     },
     CodeInfo {
         code: EQV0170,

@@ -62,7 +62,8 @@ use sc_equiv_model::rules::Rules;
 
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
-    EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0151, EQV0152, EQV0156, EQV0182,
+    EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0151, EQV0152, EQV0156, EQV0164,
+    EQV0182,
 };
 use crate::map::constant::truth;
 use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
@@ -368,9 +369,10 @@ pub(super) fn lower_body(
 }
 
 /// Whether the `always` block `block` is combinational by its event control: `@*`, or a list
-/// of signals with no edge (`@(a or b)`, `@(a, b)`). The synthesis reading of IEEE 1364.1-2002
-/// takes such a block as combinational logic of the values it reads, so the list is not
-/// compared with the signals the body reads.
+/// of signals with no edge (`@(a or b)`, `@(a, b)`). "The event list does not affect the
+/// synthesized netlist" (IEEE 1364.1-2002 clause 5.1, p. 6), so such a block is combinational
+/// logic of the values it reads; the note `EQV0164` names a signal the body reads and the list
+/// leaves out.
 #[must_use]
 pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
     if !matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "Always") {
@@ -387,7 +389,7 @@ pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
     };
     match timing.kind.as_str() {
         "ImplicitEvent" => true,
-        "SignalEvent" => is_level_event(timing),
+        "SignalEvent" => is_level_event(ast, timing),
         "EventList" => {
             let Some(Value::List(items)) = timing.get("events") else {
                 return false;
@@ -395,17 +397,148 @@ pub fn is_star_block(ast: &Ast, block: &Node) -> bool {
             !items.is_empty()
                 && items.iter().all(|it| {
                     matches!(it, Value::Node(id)
-                        if matches!(ast.node(*id), Ok(e) if e.kind == "SignalEvent" && is_level_event(e)))
+                        if matches!(ast.node(*id), Ok(e) if e.kind == "SignalEvent" && is_level_event(ast, e)))
                 })
         }
         _ => false,
     }
 }
 
-/// A signal event without an edge and without an `iff` guard.
-fn is_level_event(e: &Node) -> bool {
+/// A signal event without an edge and without an `iff` guard, on a signal: a named `event`
+/// variable is not a level (the block runs when the event is triggered, 15.5).
+fn is_level_event(ast: &Ast, e: &Node) -> bool {
+    let named_event = matches!(ast.child(e, "expr"), Ok(Some(x))
+        if matches!(x.get("type"), Some(Value::Node(t))
+            if matches!(ast.node(*t), Ok(t) if t.kind == "EventType")));
     matches!(e.get("edge"), Some(Value::Str(k)) if k == "None")
         && matches!(e.get("iffCondition"), None | Some(Value::Null))
+        && !named_event
+}
+
+/// The signals (variables and nets) of the module that `root` names: every `NamedValue`, with
+/// the symbols the subtree declares itself (locals and loop variables) apart. Cost: one pass
+/// over the subtree.
+fn named_signals<'a>(
+    ast: &'a Ast,
+    root: &'a Node,
+    body_reads: bool,
+) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+    fn push<'a>(ast: &'a Ast, stack: &mut Vec<(&'a Node, bool)>, v: &Value, target: bool) {
+        if let Value::Node(id) = v
+            && let Ok(c) = ast.node(*id)
+        {
+            stack.push((c, target));
+        }
+    }
+    let mut named = BTreeSet::new();
+    let mut declared = BTreeSet::new();
+    // A node, and whether it is the target of an assignment (only its indices are reads).
+    let mut stack: Vec<(&Node, bool)> = vec![(root, false)];
+    while let Some((n, target)) = stack.pop() {
+        match n.kind.as_str() {
+            "NamedValue" => {
+                if !target
+                    && let Some(Value::Link(l)) = n.get("symbol")
+                    && let Ok(t) = ast.target(l)
+                    && ast
+                        .node(t)
+                        .is_ok_and(|s| matches!(s.kind.as_str(), "Variable" | "Net"))
+                {
+                    named.insert(t);
+                }
+                continue;
+            }
+            "VariableDeclaration" => {
+                if let Some(Value::Link(l)) = n.get("symbol")
+                    && let Ok(t) = ast.target(l)
+                {
+                    declared.insert(t);
+                }
+            }
+            "Assignment" if body_reads => {
+                // A compound assignment (`+=`) reads its target as well.
+                let compound = matches!(n.get("op"), Some(Value::Str(_)));
+                if let Some(v) = n.get("left") {
+                    push(ast, &mut stack, v, !compound);
+                }
+                if let Some(v) = n.get("right") {
+                    push(ast, &mut stack, v, false);
+                }
+                continue;
+            }
+            "ElementSelect" | "RangeSelect" | "MemberAccess" if target => {
+                for (k, v) in &n.fields {
+                    push(ast, &mut stack, v, k == "value");
+                }
+                continue;
+            }
+            "Concatenation" if target => {
+                if let Some(Value::List(items)) = n.get("operands") {
+                    for v in items {
+                        push(ast, &mut stack, v, true);
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut values: Vec<&Value> = n
+            .fields
+            .iter()
+            .filter(|(k, _)| k != "type")
+            .map(|(_, v)| v)
+            .collect();
+        while let Some(v) = values.pop() {
+            match v {
+                Value::Node(_) => push(ast, &mut stack, v, false),
+                Value::List(items) => values.extend(items.iter()),
+                Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+                _ => {}
+            }
+        }
+    }
+    (named, declared)
+}
+
+/// The note `EQV0164` for a level-sensitive event list that leaves out a signal the body reads
+/// (IEEE 1364.1-2002 5.1, p. 6; annex B.4, p. 95). The block is combinational logic of what it
+/// reads either way. Cost: two passes over the block.
+fn note_incomplete_list(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
+    let ast = bm.ctx.ast;
+    let body = child(ast, block, "body")?;
+    if body.kind != "Timed" {
+        return Ok(());
+    }
+    let timing = child(ast, body, "timing")?;
+    if timing.kind == "ImplicitEvent" {
+        return Ok(());
+    }
+    let stmt = child(ast, body, "stmt")?;
+    let (listed, _) = named_signals(ast, timing, false);
+    let (reads, declared) = named_signals(ast, stmt, true);
+    let mut missing: Vec<String> = Vec::new();
+    for id in reads {
+        if listed.contains(&id) || declared.contains(&id) {
+            continue;
+        }
+        missing.push(ast.node(id).map_err(one)?.name.clone());
+    }
+    missing.sort();
+    missing.dedup();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = missing.iter().map(|m| format!("`{m}`")).collect();
+    bm.ctx.notes.push(Diagnostic::new(
+        EQV0164,
+        format!(
+            "the event list of the combinational block at {} does not name {}, which the body \
+             reads; the block is mapped as logic of the values it reads",
+            crate::ast::place(&ast.files, block),
+            names.join(", ")
+        ),
+    ));
+    Ok(())
 }
 
 /// Maps an `always_comb` block, or an `always @*` block, into `bm`: every bit the block writes
@@ -418,6 +551,9 @@ fn is_level_event(e: &Node) -> bool {
 /// (`EQV0192`). An `always_latch` block, and an `always @*` block of the clock gate latch form, are mapped by [`proc_ff::map_latch`].
 pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
     let ast = bm.ctx.ast;
+    if is_star_block(ast, block) {
+        note_incomplete_list(bm, block)?;
+    }
     if matches!(block.get("procedureKind"), Some(Value::Str(k)) if k == "AlwaysLatch")
         || (is_star_block(ast, block) && proc_ff::is_gate_latch(ast, block))
     {
