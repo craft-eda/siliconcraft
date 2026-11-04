@@ -320,7 +320,7 @@ command = "synth.lower"
         // The modules are compared with the Word IR above; from here on a constant that every
         // instance ties to an input is part of the module (`synth.check` does the same).
         let sat = SatKnobs::from_values(&ctx.env.knobs)?;
-        let opts = synth.self_check.then(|| CheckOpts {
+        let check_opts = synth.self_check.then(|| CheckOpts {
             sim_words: u32::try_from(check.sim_words).unwrap_or(u32::MAX),
             budget: Budget::conflicts(u64::try_from(sat.inproc_conflicts).unwrap_or(1)),
             escalation: u64::try_from(check.escalation_conflicts).unwrap_or(0),
@@ -328,7 +328,7 @@ command = "synth.lower"
             local: check.local_match,
             seed: ctx.env.rng(TaskKey(1)).next_u64(),
         });
-        propagate_constants(ctx, &mut lowered.bit, design, word, opts.as_ref())?;
+        propagate_constants(ctx, &mut lowered.bit, design, word, check_opts.as_ref())?;
         let _commit = ctx.env.live.phase("commit");
         record(ctx, &out);
         for d in lowered.diags {
