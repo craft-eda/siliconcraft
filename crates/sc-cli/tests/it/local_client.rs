@@ -321,7 +321,7 @@ fn observation_query_local_real_service_round_trip() {
         panic!("missing hello")
     };
     assert_eq!(hello.version, sc_view::request::Version::CURRENT);
-    assert_eq!(hello.version.minor, 9);
+    assert_eq!(hello.version.minor, 10);
     assert!(hello.status.capabilities.observations);
     let session = hello.status.session;
     let key = hello.status.key.unwrap();
@@ -514,7 +514,7 @@ fn live_executable_executes_real_mutation_and_query_without_changing_source() {
         let ViewReply::Hello(hello) = wait(&mut client, RequestId(1)).unwrap() else {
             panic!("missing hello")
         };
-        assert_eq!(hello.version.minor, 9);
+        assert_eq!(hello.version.minor, 10);
         assert_eq!(hello.status.readiness, sc_view::response::Readiness::Ready);
         let initial = hello.status.key.unwrap();
         assert_eq!(hello.limits.lease_per_client, 2);
